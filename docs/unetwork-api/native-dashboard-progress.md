@@ -17,7 +17,7 @@ backfill is performed. The default is process-local, with an opt-in AES-256-GCM
 single-process file adapter available for restart persistence; multi-instance
 encrypted transactional storage remains required for external production. No
 real alias has been changed yet and lease mutations remain unimplemented. Full
-verification now passes with 171 tests.
+verification now passes with 173 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
