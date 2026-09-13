@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, Check, Download, Filter, MoreHorizontal, SlidersHorizontal, X } from "lucide-react";
+import { ArrowRight, Check, Download, Filter, MoreHorizontal, Search, SlidersHorizontal, X } from "lucide-react";
 import type { LicensesOverview, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
@@ -54,15 +54,25 @@ function statusTone(label: string): "success" | "warning" | "info" | "muted" {
 }
 
 function ActionDialog({ title, description, onClose, children }: { title: string; description?: string; onClose: () => void; children: ReactNode }) {
+  const dialogRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const controls = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], summary, textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]') ?? []).filter(element => element.getClientRects().length > 0);
+    controls()[0]?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+      if (event.key !== "Tab") return;
+      const elements = controls(), first = elements[0], last = elements.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    };
     document.addEventListener("keydown", onKeyDown);
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => { document.removeEventListener("keydown", onKeyDown); document.body.style.overflow = previousOverflow; };
+    return () => { document.removeEventListener("keydown", onKeyDown); document.body.style.overflow = previousOverflow; previousFocus?.focus(); };
   }, [onClose]);
   return <div className="action-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className="action-dialog" role="dialog" aria-modal="true" aria-labelledby="license-action-title">
+    <section ref={dialogRef} className="action-dialog" role="dialog" aria-modal="true" aria-labelledby="license-action-title">
       <header className="action-dialog-header">
         <div className="min-w-0"><h2 id="license-action-title" className="text-base font-semibold text-[var(--text-strong)]">{title}</h2>{description && <p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{description}</p>}</div>
         <Button variant="ghost" size="icon" aria-label="Close action dialog" onClick={onClose}><X size={18} aria-hidden="true" /></Button>
@@ -161,7 +171,7 @@ export function LicenseInventory({ data, missing, performance = [], performanceU
     <Card className="license-ops-panel">
       <CardHeader className="license-ops-header"><div><CardTitle>License inventory</CardTitle><p className="panel-note mt-1">Search, inspect, and review account-scoped actions from this page.</p></div><div className="license-header-actions"><Button variant="outline" size="sm" onClick={exportCsv} disabled={visibleInventory.length === 0}><Download size={14} aria-hidden="true" />Export CSV</Button><Button variant="outline" size="sm" onClick={() => setAdvancedOpen(value => !value)} aria-expanded={advancedOpen}><Filter size={14} aria-hidden="true" />More filters{activeFilters > 0 && <span className="license-filter-count">{activeFilters}</span>}</Button></div></CardHeader>
       <CardContent>
-        <div className="license-filter-bar" role="search" aria-label="License inventory filters"><label className="license-search-field"><span className="sr-only">Search licenses on this page</span><Input aria-label="Search licenses on this page" type="search" placeholder="Search alias, license, node, or device" value={query} onChange={event => setQuery(event.target.value)} /><span className="license-search-icon" aria-hidden="true">⌕</span></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => setSortBy(event.target.value as SortKey)}><option value="alias">Alias</option><option value="uptime">Highest uptime</option><option value="rewards">Highest rewards</option><option value="leaseEnd">Lease ending soon</option></select></label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear <X size={14} aria-hidden="true" /></Button>}</div>
+        <div className="license-filter-bar" role="search" aria-label="License inventory filters"><label className="license-search-field"><span className="sr-only">Search licenses on this page</span><Input aria-label="Search licenses on this page" type="search" placeholder="Search alias, license, node, or device" value={query} onChange={event => setQuery(event.target.value)} /><Search className="license-search-icon" size={16} aria-hidden="true" /></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => setSortBy(event.target.value as SortKey)}><option value="alias">Alias</option><option value="uptime">Highest uptime</option><option value="rewards">Highest rewards</option><option value="leaseEnd">Lease ending soon</option></select></label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear <X size={14} aria-hidden="true" /></Button>}</div>
         <div className="license-chip-row" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} onClick={() => setStatusFilter(key)} />)}</div>
         <div className="license-group-row"><span className="license-section-label">Group</span><span className="license-group-summary"><span className="license-chip-dot" aria-hidden="true" />{data.groups.length ? `${data.groups.length} groups returned` : "No groups returned"}</span><Button variant="ghost" size="sm" onClick={() => { setGroupNotice(true); setAction("group"); }}><MoreHorizontal size={14} aria-hidden="true" />Browse groups</Button></div>
         {advancedOpen && <div className="license-advanced-filters" aria-label="Additional license filters"><label><input type="checkbox" checked={onlineOnly} onChange={event => setOnlineOnly(event.target.checked)} />Online only</label><label><input type="checkbox" checked={attestedOnly} onChange={event => setAttestedOnly(event.target.checked)} />Attested only</label><label><input type="checkbox" checked={inTransitOnly} onChange={event => setInTransitOnly(event.target.checked)} />In transit only</label><span className="panel-note">Filters apply to the licenses returned on this page. Provider-wide filtering is not claimed.</span></div>}

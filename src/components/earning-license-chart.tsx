@@ -75,8 +75,8 @@ function ObservedHistory({ daily, history, chartType }: { daily: DailyRewardReco
       <text x="797" y="34" fontSize="11" fill="var(--chart-label)">{maxLicenses.toLocaleString()}</text><text x="797" y="184" fontSize="11" fill="var(--chart-label)">0</text>
           {chartType === "bar" ? <>
             {plotted.map(point => <rect key={point.row.date} x={point.x - 14} y={point.rewardY === null ? rewardBaseline : Math.min(point.rewardY, rewardBaseline)} width="18" height={point.rewardY === null ? 0 : Math.abs(rewardBaseline - point.rewardY)} rx="3" fill="var(--chart-bar)"><title>{`${point.row.date}: ${point.row.rewardsMicros === null ? "Rewards unavailable" : formatRewards(point.row.rewardsMicros)} · ${point.row.licenseCount.toLocaleString()} ${licenseCountLabel}`}</title></rect>)}
-            <path d={linePath(licensePoints)} fill="none" stroke="var(--chart-line)" strokeWidth="2.25" />
-            {licenseObservedPoints.map(point => <circle key={`observed-license-bar-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-line)" />)}
+            <path d={linePath(licensePoints)} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.25" />
+            {licenseObservedPoints.map(point => <circle key={`observed-license-bar-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-secondary)" />)}
           </> : <>
         {chartType === "area" && <><path d={areaPath(rewardPoints, rewardBaseline)} fill="var(--chart-line)" opacity="0.14" /><path d={areaPath(licensePoints, 180)} fill="var(--chart-secondary)" opacity="0.14" /></>}
         <path d={linePath(rewardPoints)} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" /><path d={linePath(licensePoints)} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" />
@@ -134,8 +134,8 @@ export function EarningLicenseChart({
           <text x="812" y="184" fontSize="11" fill="var(--chart-label)">0</text>
           {chartType === "bar" ? <>
             {plotted.map(point => <rect key={point.row.key} x={point.x - 22} y={point.rewardY === null ? rewardBaseline : Math.min(point.rewardY, rewardBaseline)} width="28" height={point.rewardY === null ? 0 : Math.abs(rewardBaseline - point.rewardY)} rx="4" fill="var(--chart-bar)"><title>{`${point.row.label}: ${point.row.rewardsMicros === null ? "Rewards unavailable" : formatRewards(point.row.rewardsMicros)} · ${point.row.licenseCount === null ? "License count unavailable" : `${point.row.licenseCount.toLocaleString()} licenses`}`}</title></rect>)}
-            <path d={linePath(licensePoints)} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" />
-            {licenseObservedPoints.map(point => <circle key={`license-bar-${point.x}`} cx={point.x} cy={point.y} r="4" fill="var(--chart-line)" />)}
+            <path d={linePath(licensePoints)} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" />
+            {licenseObservedPoints.map(point => <circle key={`license-bar-${point.x}`} cx={point.x} cy={point.y} r="4" fill="var(--chart-secondary)" />)}
           </> : <>
             {chartType === "area" && <><path d={areaPath(rewardPoints, rewardBaseline)} fill="var(--chart-line)" opacity="0.14" /><path d={areaPath(licensePoints, 180)} fill="var(--chart-secondary)" opacity="0.14" /></>}
             <path d={linePath(rewardPoints)} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" />

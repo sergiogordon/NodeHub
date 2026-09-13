@@ -127,11 +127,14 @@ test("primary button and muted-copy colors meet normal-text contrast on their su
   const luminance = hex => hex.match(/[\da-f]{2}/gi).map(x => parseInt(x, 16) / 255).map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
   const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05);
   const button = readFileSync(new URL("../src/components/ui/button.tsx", import.meta.url), "utf8");
-  const color = button.match(/default: "bg-\[#([\da-f]+)\] text-white/)?.[1];
-  assert.ok(color && contrast(color, "ffffff") >= 4.5);
-  assert.ok(contrast("475569", "f7f9fb") >= 4.5);
-  assert.doesNotMatch(shellSource, /text-slate-400/);
   const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  assert.match(button, /default: "bg-\[var\(--button-bg\)\] text-\[var\(--accent-ink\)\]/);
+  const token = (source, name) => source.match(new RegExp(`--${name}: #([\\da-f]+);`))?.[1];
+  const color = token(css, "button-bg");
+  assert.ok(color && contrast(color, token(css, "accent-ink")) >= 4.5);
+  const themes = [css.split(':root[data-theme="dark"]')[0], css.split(':root[data-theme="dark"]')[1]];
+  for (const theme of themes) assert.ok(contrast(token(theme, "text-muted"), token(theme, "surface")) >= 4.5);
+  assert.doesNotMatch(shellSource, /text-slate-400/);
   assert.match(css, /prefers-reduced-motion: reduce/);
   assert.match(css, /:focus-visible/);
 });

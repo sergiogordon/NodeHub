@@ -8,7 +8,10 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-[#1e8259] text-white shadow-sm hover:bg-[#176b48]",
+        default: "bg-[var(--button-bg)] text-[var(--accent-ink)] shadow-sm hover:bg-[var(--accent-hover)]",
+        destructive: "bg-[var(--danger)] text-white hover:opacity-90",
+        secondary: "bg-[var(--surface-inset)] text-[var(--text-strong)] hover:bg-[var(--surface-hover)]",
+        link: "text-[var(--accent-strong)] underline-offset-4 hover:underline",
         outline: "border border-[var(--border)] bg-transparent text-[var(--text)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-strong)]",
         ghost: "text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-strong)]",
       },
@@ -30,5 +33,5 @@ export interface ButtonProps
 
 export function Button({ className, variant, size, asChild = false, ...props }: ButtonProps) {
   const Comp = asChild ? Slot : "button";
-  return <Comp className={cn(buttonVariants({ variant, size, className }))} {...props} />;
+  return <Comp data-slot="button" className={cn(buttonVariants({ variant, size, className }))} {...props} />;
 }

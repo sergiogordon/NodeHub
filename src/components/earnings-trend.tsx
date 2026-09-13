@@ -44,8 +44,8 @@ export function Trend({ daily, unavailable = false, boundedPeriod }: { daily: Da
         <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 770 215" role="img" aria-label={(cumulative ? "Cumulative" : "Daily") + " rewards for " + (boundedPeriod ?? range) + " · " + chartType + " chart in USD"}>
           {[30, 80, 130, 180].map(y => <line key={y} x1={CHART_START_X} x2={CHART_END_X} y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="3 5" />)}
           <line x1={CHART_START_X} x2={CHART_END_X} y1={geometry.zeroY} y2={geometry.zeroY} stroke="var(--chart-axis)" />
-          {geometry.max !== geometry.min && <text x="75" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)" fontFamily="IBM Plex Mono, ui-monospace, monospace">{axisLabel(geometry.max)}</text>}
-          <text x="75" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)" fontFamily="IBM Plex Mono, ui-monospace, monospace">{axisLabel(geometry.min)}</text>
+          {geometry.max !== geometry.min && <text x="75" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)" fontFamily="Geist Mono, ui-monospace, monospace">{axisLabel(geometry.max)}</text>}
+          <text x="75" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)" fontFamily="Geist Mono, ui-monospace, monospace">{axisLabel(geometry.min)}</text>
           {chartType === "bar" ? <>
             {geometry.bars.map(bar => <rect key={bar.date} x={bar.x} y={bar.y} width={bar.width} height={bar.height} rx="3" fill="var(--chart-bar)" />)}
             <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2" />

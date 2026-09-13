@@ -8,7 +8,7 @@ try {
     : (window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light");
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
-  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#09090b" : "#f4f4f5");
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#060606" : "#fcfcfc");
 } catch {
   // The CSS variables provide the light fallback if storage or media queries
   // are unavailable during the very first paint.

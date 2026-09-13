@@ -116,8 +116,8 @@ export function LicensePerformanceChart({ data }: { data: LicenseHistoryData }) 
           <text x="745" y="34" fontSize="11" fill="var(--chart-label)">100%</text><text x="745" y="184" fontSize="11" fill="var(--chart-label)">0%</text>
           {chartType === "bar" ? <>
             {geometry.points.map(point => <rect key={point.date} x={point.x - barWidth / 2} y={point.rewardY === null ? geometry.zeroY : Math.min(point.rewardY, geometry.zeroY)} width={barWidth} height={point.rewardY === null ? 0 : Math.abs(point.rewardY - geometry.zeroY)} rx="3" fill="var(--chart-bar)"><title>{`${point.date} · ${point.reward === null ? "Rewards unavailable" : formatRewards(point.reward)} · ${point.uptime === null ? "Uptime unavailable" : formatUptime(point.uptime)} · ${point.allocationCount.toLocaleString()} allocations`}</title></rect>)}
-            <path d={uptimePath} fill="none" stroke="var(--chart-line)" strokeWidth="2.25" />
-            {geometry.points.flatMap(point => point.uptimeY === null ? [] : [<circle key={`uptime-bar-${point.date}`} cx={point.x} cy={point.uptimeY} r="3" fill="var(--chart-line)" />])}
+            <path d={uptimePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.25" />
+            {geometry.points.flatMap(point => point.uptimeY === null ? [] : [<circle key={`uptime-bar-${point.date}`} cx={point.x} cy={point.uptimeY} r="3" fill="var(--chart-secondary)" />])}
           </> : <>
             {chartType === "area" && <><path d={area(geometry.points, "rewardY", geometry.zeroY)} fill="var(--chart-line)" opacity="0.14" /><path d={area(geometry.points, "uptimeY", CHART_BOTTOM_Y)} fill="var(--chart-secondary)" opacity="0.14" /></>}
             <path d={rewardPath} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" /><path d={uptimePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" />

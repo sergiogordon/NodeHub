@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeftRight, FileKey2, Gift, LayoutDashboard, LogOut, Menu, Network, RefreshCw, Settings2, ShieldCheck, TrendingUp, X } from "lucide-react";
+import { ArrowLeftRight, ChevronLeft, FileKey2, Gift, LayoutDashboard, LogOut, Menu, Network, RefreshCw, Settings2, ShieldCheck, TrendingUp, X } from "lucide-react";
+import { BrandMark } from "./brand-mark";
 import { Button } from "./ui/button";
 import { ConnectionStatus } from "./account-connection";
 import { ThemeToggle } from "./theme-toggle";
@@ -8,21 +9,21 @@ import type { ConnectionPresentation } from "../lib/connection-state";
 
 const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
-function NavigationLinks({ active, onNavigate }: { active: DashboardPage; onNavigate?: () => void }) {
+function NavigationLinks({ active, onNavigate, collapsed = false }: { active: DashboardPage; onNavigate?: () => void; collapsed?: boolean }) {
   return <nav aria-label="Primary navigation" className="space-y-1">
-    <p className="nav-section-label mb-2">Workspace</p>
+    {!collapsed && <p className="nav-section-label mb-2">Workspace</p>}
     {DASHBOARD_PAGES.map(({ name, href }) => {
       const Icon = icons[name];
-      return <a key={name} href={href} onClick={onNavigate} aria-current={active === name ? "page" : undefined}
+      return <a key={name} href={href} onClick={onNavigate} title={collapsed ? name : undefined} aria-label={name} aria-current={active === name ? "page" : undefined}
         className={"nav-link flex min-h-11 items-center gap-3 px-3 py-2 font-medium " + (active === name ? "nav-link-active" : "")}>
-        <Icon size={16} aria-hidden="true" />{name}
+        <Icon size={20} className="shrink-0" aria-hidden="true" />{!collapsed && name}
       </a>;
     })}
   </nav>;
 }
 
 function Brand() {
-  return <div className="brand-lockup flex items-center gap-3"><span className="brand-mark"><Network size={16} strokeWidth={2.2} aria-hidden="true" /></span><div><p className="brand-name">NodeHub</p><p className="brand-subtitle mt-1">Operator console</p></div></div>;
+  return <div className="brand-lockup flex items-center gap-3"><span className="brand-mark"><BrandMark /></span><div><p className="brand-name">NodeHub</p><p className="brand-subtitle mt-1">Operator console</p></div></div>;
 }
 
 type ShellProps = {
@@ -39,6 +40,7 @@ type ShellProps = {
 
 export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onRefresh, children }: ShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState("");
   const refreshPending = useRef(false);
@@ -82,9 +84,10 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
   return <div className="app-shell min-h-screen bg-[var(--app-bg)] text-[var(--text)]">
     <a href="#main-content" className="skip-link" onClick={event => { event.preventDefault(); heading.current?.focus(); }}>Skip to content</a>
     <div className="shell-layout flex min-h-screen">
-      <aside className="nav-rail sticky top-0 hidden h-dvh shrink-0 flex-col overflow-y-auto border-r px-3 py-5 lg:flex">
-        <Brand /><div className="mt-8"><NavigationLinks active={active} /></div>
-        <div className="mt-auto space-y-4 px-2 pt-8">
+      <aside className={"nav-rail sticky top-0 hidden h-dvh shrink-0 flex-col overflow-y-auto border-r lg:flex" + (collapsed ? " is-collapsed" : "")}>
+        <div className="sidebar-brand-row">{!collapsed && <Brand />}<Button variant="ghost" size="icon" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><ChevronLeft size={18} className={collapsed ? "rotate-180" : ""} aria-hidden="true" /></Button></div>
+        <div className="sidebar-links"><NavigationLinks active={active} collapsed={collapsed} /></div>
+        <div className={"sidebar-account mt-auto space-y-4 px-5 py-5" + (collapsed ? " sr-only" : "")}>
           <ConnectionStatus state={connection} className="text-xs text-[var(--text-muted)]" />
           <p className="text-xs leading-5 text-[var(--text-subtle)]">Your network, in one place.</p>
         </div>

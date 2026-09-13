@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { AccountStatus, WalletSettings } from "../lib/bff-client";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { Switch } from "./ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 
 type SettingsDraft = {
@@ -75,7 +76,7 @@ export function SettingsWorkspace({ data, missing }: { data: AccountStatus; miss
               <label className="settings-range-row"><span><strong>Default share</strong><small>Reward share on new leases</small></span><output>{draft.share.toFixed(0)}%</output><input aria-label="Draft default share percentage" type="range" min="0" max="100" step="1" value={draft.share} onChange={event => { setDraft({ ...draft, share: Number(event.target.value) }); setReviewOpen(false); }} /></label>
               <label className="settings-range-row"><span><strong>Lease duration</strong><small>Default length for new leases</small></span><output>{draft.duration.toFixed(0)} months</output><input aria-label="Draft lease duration in months" type="range" min="1" max="12" step="1" value={draft.duration} onChange={event => { setDraft({ ...draft, duration: Number(event.target.value) }); setReviewOpen(false); }} /></label>
               <label className="settings-range-row"><span><strong>Minimum uptime</strong><small>Required uptime on new leases</small></span><output>{draft.minUptime.toFixed(0)}%</output><input aria-label="Draft minimum uptime percentage" type="range" min="0" max="100" step="1" value={draft.minUptime} onChange={event => { setDraft({ ...draft, minUptime: Number(event.target.value) }); setReviewOpen(false); }} /></label>
-              <label className="settings-toggle-row"><span><strong>Marketplace visibility</strong><small>Make licenses discoverable to operators</small></span><input aria-label="Draft marketplace visibility" type="checkbox" checked={draft.marketplace} onChange={event => { setDraft({ ...draft, marketplace: event.target.checked }); setReviewOpen(false); }} /></label>
+              <label className="settings-toggle-row"><span><strong>Marketplace visibility</strong><small>Make licenses discoverable to operators</small></span><Switch aria-label="Draft marketplace visibility" checked={draft.marketplace} onChange={event => { setDraft({ ...draft, marketplace: event.target.checked }); setReviewOpen(false); }} /></label>
             </fieldset>
             <div className="mt-4 flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={!dirty} onClick={() => setReviewOpen(true)}>Review proposed changes</Button><Button variant="ghost" size="sm" disabled={!dirty} onClick={resetDraft}><RotateCcw size={14} aria-hidden="true" />Reset</Button></div>
           </div> : <div className="state-callout p-4 text-sm"><strong>Draft controls are unavailable.</strong><p className="mt-1 text-[var(--text-muted)]">The provider returned only part of the preference object, so NodeHub is keeping this workspace read-only.</p></div>}
