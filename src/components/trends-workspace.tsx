@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Trend } from "./earnings-trend";
 import { NetworkAnalytics } from "./network-analytics";
 import { LicenseHistory, type HistoryContext } from "./license-history";
+import { EarningLicenses } from "./earning-licenses";
 import type { DashboardSummary, StatisticsOverview } from "../lib/bff-client";
 import { formatRewardsUsd as formatRewards } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
@@ -62,6 +63,7 @@ export function Trends({ summary, summaryMissing, statistics, historyContext }: 
       <TrendStat label="Average uptime" value={formatUptime(fleet?.avgUptime)} detail="Current fleet snapshot" icon={Gauge} />
     </section>
     <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} />
+    <EarningLicenses {...historyContext} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]"><UptimeSummary fleet={fleet} /><NetworkAnalytics data={statistics} /></div>
     <LicenseTrendPicker performance={statistics.licensePerformance} historyContext={historyContext} />
   </div>;

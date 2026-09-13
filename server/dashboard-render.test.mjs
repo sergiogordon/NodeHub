@@ -179,7 +179,8 @@ test("license workspace reports lease details and never turns missing booleans i
 });
 
 test("Rewards includes real earning-license counts and a truthful combined comparison", () => {
-  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\", \"Trends\"\]\.includes\(active\)/);
+  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\"\]\.includes\(active\)/);
+  assert.match(readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8"), /<EarningLicenses/);
   const html = render("EarningLicenses", { identity: "test-account", revision: 0, onUnauthorized() {} });
   assert.match(html, /Earning licenses/);
   assert.match(html, /Past 24 hours/);
@@ -232,6 +233,8 @@ test("Trends provides a native account-wide chart surface and per-license histor
   assert.match(html, /Select a license for trend history/);
   assert.match(html, /Primary node/);
   assert.match(html, /Earnings trend/);
+  assert.match(html, /Earning licenses/);
+  assert.match(html, /Earning-license chart type/);
   assert.doesNotMatch(html, /manage\.unetwork\.io|NaN|undefined/);
 });
 
