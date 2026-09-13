@@ -1,0 +1,42 @@
+{
+  "name": "unetwork-uno-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:bff": "node server/index.mjs",
+    "dev:bff:live": "BFF_MODE=live node server/index.mjs",
+    "dev:bff:local-auth": "BFF_LOCAL_AUTH=1 node server/index.mjs",
+    "dev:bff:fixture": "BFF_MODE=fixture node server/index.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test:bff": "node --test server/*.test.mjs",
+    "test": "npm run test:bff",
+    "security:scan": "node server/secret-scan.mjs",
+    "audit:contracts": "node server/contract-audit.mjs",
+    "audit:bundle": "node server/bundle-audit.mjs",
+    "canary:public": "node server/public-canary.mjs",
+    "audit:client": "node server/client-artifact-audit.mjs",
+    "verify": "npm run build && npm test && npm run audit:contracts && npm run security:scan && npm run audit:client && npm run audit:bundle && npm run canary:public"
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "^1.2.3",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^2.6.0",
+    "viem": "^2.56.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.13",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.1.13",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

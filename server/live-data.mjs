@@ -1,0 +1,183 @@
+import { AUTHENTICATED_READ_CONTRACTS } from "./read-contracts.mjs";
+import { APP_READ_ROUTES, getObservedRoute } from "./route-registry.mjs";
+import { assertBridgeConfig, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingSummary, normalizeWalletSettings, normalizeRewardsWithdrawals, assertAppEnvelope } from "./schemas.mjs";
+import { ProviderError } from "./provider-http.mjs";
+import { parseReadQuery, pageMetadata } from "./read-query.mjs";
+import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistory } from "./license-history.mjs";
+import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses.mjs";
+
+// Opt-in live mode uses only observed, schema-validated account reads. The
+// research inventory's unverified mutations never become a generic proxy.
+export const SESSION_READ_IDS = Object.freeze([
+  "rewards.balance", "rewards.allocations", "rewards.allocations-summary", "rewards.withdrawals", "rewards.daily-statistics",
+  "licenses.groups", "licenses.list", "licenses.ids", "licenses.activation-credits", "licenses.uno-summary",
+  "statistics.incentives-by-hour", "statistics.withdrawals-summary", "statistics.fleet-summary", "statistics.license-performance", "statistics.license-daily",
+  "kyc.status", "wallet.settings", "messaging.conversations", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
+]);
+
+const micros = value => value === undefined || value === null ? null : String(value);
+const payouts = data => data == null ? null : normalizeRewardsWithdrawals(data).map(r => ({ date: r.createdAt, amountMicros: micros(r.amountMicros), source: "Rewards withdrawal", status: r.completedAt ? "Completed" : r.failedAt ? "Failed" : "Pending" }));
+// Opt-in local diagnostics report field TYPES only, never account values,
+// wallet/license identifiers, response bodies, signatures, or credentials.
+function reportShape(id, data) {
+  if (process.env.NODEHUB_SCHEMA_DIAGNOSTICS !== "1") return;
+  const fields = {};
+  for (const row of (Array.isArray(data) ? data : [data]).slice(0, 10000)) {
+    if (!row || typeof row !== "object") continue;
+    for (const [key, value] of Object.entries(row)) {
+      if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key)) continue;
+      const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+      (fields[key] ??= new Set()).add(type);
+    }
+  }
+  console.warn(JSON.stringify({ event: "upstream-field-types", source: id, fields: Object.fromEntries(Object.entries(fields).map(([key, types]) => [key, [...types]])) }));
+}
+function dailyTotals(rows) {
+  if (rows == null) return null;
+  const totals = new Map();
+  for (const row of rows) totals.set(row.date, (totals.get(row.date) ?? 0n) + BigInt(row.sumMicros));
+  return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, amount]) => ({ date, amountMicros: String(amount) }));
+}
+
+export function createLiveData({ request, sessions }) {
+  const fleetCounts = new Map();
+  async function readSource(id, session, pagination, history) {
+    if (id === "bridge.config") {
+      const data = await request("/bridge/config", { bridge: true });
+      assertBridgeConfig(data);
+      return data;
+    }
+    if (!SESSION_READ_IDS.includes(id)) throw new ProviderError("LIVE_READ_NOT_ALLOWLISTED", 400);
+    const contract = AUTHENTICATED_READ_CONTRACTS[id];
+    const route = getObservedRoute(id);
+    const path = route.path.replace("{walletAddress}", encodeURIComponent(session.walletAddress));
+    const selectedPage = pagination?.source === id ? { skip: pagination.offset, take: pagination.pageSize } : {};
+    if (id === "statistics.license-daily" && !history) throw new ProviderError("LICENSE_SELECTOR_REQUIRED", 400);
+    const built = contract.buildRequest?.({ owner: session.walletAddress, ...selectedPage, ...(history ? { licenseId: history.licenseId } : {}), query: history ?? { endDate: new Date().toISOString().slice(0, 10) } });
+    let data = await request(path, {
+      method: contract.method, bridge: route.origin === "bridge",
+      accessToken: route.origin === "api" ? session.accessToken : undefined,
+      body: built?.body === undefined ? undefined : JSON.parse(built.body),
+    });
+    // The live zero-license RPC returns JSON null (an empty SQL aggregate).
+    // Only this captured source normalizes null to an empty membership list.
+    if (id === "licenses.ids" && data === null) data = [];
+    // PostgREST returns arrays; the official client applies maybeSingle here.
+    if (id === "kyc.status" && Array.isArray(data)) {
+      if (data.length > 1) throw new ProviderError("PROVIDER_SCHEMA_INVALID");
+      data = data[0] ?? null;
+    }
+    try { contract.validate(data); } catch { reportShape(id, data); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
+    if (pagination?.source === id && data.length > pagination.pageSize) throw new ProviderError("PROVIDER_PAGE_SIZE_INVALID");
+    // Defense in depth for payloads with explicit owner columns.
+    if (id.startsWith("rewards.") && Array.isArray(data) && data.some(row => row.userId && row.userId !== session.subjectId)) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    if (id === "wallet.settings" && data.some(row => row.walletAddress && row.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    if (id === "licenses.list" && data.some(row => row.ownerWalletAddress && row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    return data;
+  }
+
+  async function load(pathname, context, params) {
+    const session = await sessions.requireSession(context);
+    if (pathname === EARNING_LICENSES_ROUTE) {
+      if (params && [...params.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+      const key = session.subjectId + ":" + session.walletAddress;
+      let cached = fleetCounts.get(key);
+      if (!cached || cached.expires < Date.now()) {
+        if (fleetCounts.size >= 32) fleetCounts.delete(fleetCounts.keys().next().value);
+        const pending = countEarningLicenses({
+          readMembership: () => readSource("licenses.ids", session),
+          readPage: (offset, pageSize) => readSource("statistics.license-performance", session, { source: "statistics.license-performance", offset, pageSize }),
+        });
+        cached = { pending, expires: Date.now() + 120000 };
+        fleetCounts.set(key, cached);
+        pending.catch(() => { if (fleetCounts.get(key) === cached) fleetCounts.delete(key); });
+      }
+      const data = await cached.pending;
+      // A long scan must not revive a session that ended while it ran.
+      await sessions.requireSession(context);
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] });
+    }
+    if (pathname === LICENSE_HISTORY_ROUTE) {
+      const range = parseLicenseHistoryQuery(params);
+      // Membership is fetched afresh with this session's token before the
+      // selected-license RPC is ever called. No client owner or cached list
+      // is trusted as authorization, and a failed list cannot authorize.
+      const licenses = await readSource("licenses.ids", session);
+      if (!licenses.some(row => row.id === range.licenseId)) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+      const rows = await readSource("statistics.license-daily", session, undefined, range);
+      return assertAppEnvelope(pathname, {
+        version: 1, route: pathname, state: "ok",
+        data: { source: "upstream", licenseId: range.licenseId, startDate: range.startDate, endDate: range.endDate, days: range.days, daily: normalizeLicenseHistory(rows, range), fetchedAt: new Date().toISOString() },
+        sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-daily", state: "ok" }],
+      });
+    }
+    const pagination = parseReadQuery(pathname, params);
+    const definition = APP_READ_ROUTES[pathname];
+    if (!definition) throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
+    const entries = await Promise.all(definition.sources.map(async id => {
+      try { return { id, state: "ok", data: await readSource(id, session, pagination) }; }
+      catch (error) {
+        if (process.env.NODEHUB_SCHEMA_DIAGNOSTICS === "1") console.warn(JSON.stringify({ event: "upstream-read-error", source: id, code: /^[A-Z0-9_]{1,80}$/.test(error.code ?? "") ? error.code : "PROVIDER_READ_FAILED" }));
+        if (error.status === 401) throw error;
+        return { id, state: "error", code: error.code ?? "PROVIDER_READ_FAILED" };
+      }
+    }));
+    const sources = entries.map(({ id, state, code }) => ({ id, state, ...(code ? { code } : {}) }));
+    const dataById = Object.fromEntries(entries.filter(e => e.state === "ok").map(e => [e.id, e.data]));
+    const d = id => dataById[id];
+    const successes = entries.filter(e => e.state === "ok" && e.id !== "bridge.config").length;
+    if (!successes) return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "unavailable", reason: "account_sources_unavailable", data: null, sources });
+    let data;
+    if (pathname === "/api/dashboard/summary") {
+      const allocations = d("rewards.allocations-summary")?.[0];
+      data = {
+        token: { symbol: null, decimals: 6 },
+        balanceMicros: micros(d("rewards.balance")), pendingMicros: micros(allocations?.pendingAmountMicros), recordedMicros: micros(allocations?.totalAmountMicros),
+        rewardWindows: { todayMicros: micros(allocations?.todayAmountMicros), thisWeekMicros: micros(allocations?.thisWeekAmountMicros), last7DaysMicros: micros(allocations?.last7DaysAmountMicros) },
+        daily: dailyTotals(d("rewards.daily-statistics")) ?? [], withdrawals: payouts(d("rewards.withdrawals")) ?? [],
+        licenseSummary: d("licenses.uno-summary")?.[0] ?? null,
+        bridge: { configuredChainCount: d("bridge.config")?.chains.length ?? null, transitAssetCount: d("bridge.transit-assets")?.length ?? null, requestCount: d("bridge.requests")?.length ?? null },
+      };
+    } else if (pathname === "/api/licenses") {
+      const identities = new Map((d("licenses.ids") ?? []).map(row => [row.id, row]));
+      data = {
+        summary: d("licenses.uno-summary")?.[0] ?? null,
+        groups: (d("licenses.groups") ?? []).map(({ id, name, licenseCount }) => ({ id, name, licenseCount })),
+        licenses: (d("licenses.list") ?? []).map(row => {
+          const identity = identities.get(row.id);
+          const { id, alias, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason } = row;
+          return { id, alias, isBound: identity?.isBound ?? row.isBound ?? null, isLeased: identity?.isLeased ?? row.isLeased ?? null, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason };
+        }),
+        activationCredits: d("licenses.activation-credits") ?? null,
+      };
+    } else if (pathname === "/api/statistics") {
+      data = {
+        incentivesByHour: d("statistics.incentives-by-hour") ?? [], withdrawalsSummary: d("statistics.withdrawals-summary") ?? [], fleetSummary: d("statistics.fleet-summary") ?? [],
+        licenseDaily: [], daily: dailyTotals(d("rewards.daily-statistics")) ?? [],
+        licensePerformance: (d("statistics.license-performance") ?? []).map(({ licenseId, alias, nodeId, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros }) => ({ licenseId, alias, nodeId, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros })),
+      };
+    } else if (pathname === "/api/account/status") {
+      data = { kyc: d("kyc.status") === undefined ? null : normalizeKycStatus(d("kyc.status")), wallet: d("wallet.settings") === undefined ? null : normalizeWalletSettings(d("wallet.settings")), messaging: d("messaging.conversations") === undefined ? null : normalizeMessagingSummary(d("messaging.conversations")), optedIn: d("messaging.opt-in") ?? null };
+    } else if (pathname === "/api/bridge") {
+      data = { configuredChainCount: d("bridge.config")?.chains.length ?? null, chains: d("bridge.config")?.chains ?? [], transitAssetCount: d("bridge.transit-assets")?.length ?? null, requestCount: d("bridge.requests")?.length ?? null, quote: null, requests: d("bridge.requests") === undefined ? [] : normalizeBridgeRequests(d("bridge.requests")) };
+    } else if (pathname === "/api/rewards/withdrawals") {
+      data = { withdrawals: payouts(d("rewards.withdrawals")) ?? [] };
+    } else if (pathname === "/api/rewards/allocations") {
+      data = { allocations: (d("rewards.allocations") ?? []).map(({ id, type, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, createdAt, amountMicros: micros(amountMicros), completedAt, availableAt })) };
+    } else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
+    return assertAppEnvelope(pathname, { version: 1, route: pathname, state: entries.every(e => e.state === "ok") ? "ok" : "partial", reason: entries.some(e => e.state !== "ok") ? "some_sources_unavailable" : undefined, data: { ...data, ...(pagination ? { pagination: pageMetadata(pagination, d(pagination.source)) } : {}), source: "upstream", fetchedAt: new Date().toISOString() }, sources });
+  }
+  async function readOwnedLicense(session, { licenseId, page }) {
+    const identities = await readSource("licenses.ids", session);
+    if (!identities.some(row => row.id === licenseId)) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+    const pagination = parseReadQuery("/api/licenses", new URLSearchParams({ page: String(page) }));
+    const rows = await readSource("licenses.list", session, pagination);
+    const matches = rows.filter(row => row.id === licenseId);
+    if (matches.length !== 1) throw new ProviderError("LICENSE_PAGE_CHANGED", 409);
+    const row = matches[0];
+    // Read visibility is not write authority: require the explicit owner field.
+    if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
+    return { id: row.id, alias: row.alias ?? "" };
+  }
+  return { load, readOwnedLicense };
+}

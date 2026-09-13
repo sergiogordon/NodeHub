@@ -1,0 +1,105 @@
+import { getInjectedWalletProvider, readWalletConnection, requestWalletSignature, WalletRequestTimeout, type WalletConnectionState } from "./wallet";
+
+export type AccountSession = { authenticated: boolean; source: "unetwork"; walletAddress: string | null; chainId: number | null; expiresAt: string | null };
+export const signedOutSession: AccountSession = { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
+
+export const authMessage = (code: string) => ({
+  UNETWORK_ORIGIN_NOT_ALLOWED: "Unetwork rejected the authentication audience. No account session was created. Please retry or check the integration configuration.",
+  UNETWORK_CAPTCHA_REQUIRED: "Unetwork requires an additional verification step that is not yet connected in NodeHub. Account data cannot load until this step is supported.",
+  LIVE_MODE_REQUIRED: "The account connection service is not running. Start the live backend to sign in.",
+  SIGN_IN_REQUIRED: "Sign in with your wallet to load your account.",
+  SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID: "The sign-in request expired. Please try again.",
+  WALLET_CHANGED: "Your wallet account or network changed during sign-in. Please try again.",
+  UPSTREAM_WALLET_BINDING_UNVERIFIED: "Unetwork returned a session that could not be matched to this wallet.",
+  AUTH_RATE_LIMITED: "Too many sign-in attempts. Wait a minute and try again.",
+  PROVIDER_HTTP_429: "Unetwork is receiving too many requests. Please try again shortly.",
+  PROVIDER_TIMEOUT: "Unetwork took too long to respond. Please try again.",
+  PROVIDER_NETWORK_ERROR: "Unetwork could not be reached. Please try again.",
+  AUTH_REQUEST_TIMEOUT: "NodeHub’s sign-in service took too long to respond. Refresh and try again.",
+  AUTH_INVALID_RESPONSE: "NodeHub received an invalid sign-in response. Refresh and try again.",
+  WALLET_REQUEST_TIMEOUT: "The wallet did not respond. Check the wallet extension and try again.",
+  WALLET_SIGNATURE_REJECTED: "The wallet signature was cancelled. You are still signed out.",
+  SESSION_COOKIE_NOT_ESTABLISHED: "The browser did not retain the sign-in session. Check cookie settings and try again.",
+}[code] ?? "Sign-in could not be completed. Check your wallet and connection, then try again.");
+
+export class SignInError extends Error {
+  constructor(readonly code: string) { super(authMessage(code)); }
+}
+
+const AUTH_REQUEST_TIMEOUT_MS = 15_000;
+
+type AuthResponse = {
+  ok?: boolean;
+  error?: { code?: string };
+  message?: string;
+  upstreamRevoked?: boolean;
+  [key: string]: unknown;
+};
+
+async function requestJson(path: string, init: RequestInit) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, AUTH_REQUEST_TIMEOUT_MS);
+  try {
+    let response: Response;
+    try {
+      response = await fetch(path, { ...init, signal: controller.signal });
+    } catch {
+      throw new SignInError(timedOut ? "AUTH_REQUEST_TIMEOUT" : "PROVIDER_NETWORK_ERROR");
+    }
+    try {
+      return { response, body: await response.json() as unknown };
+    } catch {
+      throw new SignInError(timedOut ? "AUTH_REQUEST_TIMEOUT" : "AUTH_INVALID_RESPONSE");
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function authRequest(path: string, payload: unknown) {
+  const { response, body } = await requestJson(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+  const result = body as AuthResponse;
+  if (!response.ok || result?.ok !== true) throw new SignInError(result?.error?.code ?? "AUTH_FAILED");
+  return result;
+}
+export async function getAccountSession(): Promise<AccountSession> {
+  const { response, body } = await requestJson("/api/session", { credentials: "same-origin", cache: "no-store" });
+  const result = body as { data?: AccountSession };
+  if (!response.ok || result?.data?.source !== "unetwork") return signedOutSession;
+  const session = result.data;
+  if (session.authenticated && (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId))) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
+  return session;
+}
+export async function signIn(wallet: WalletConnectionState): Promise<AccountSession> {
+  const provider = getInjectedWalletProvider();
+  if (!provider || !wallet.address || !wallet.chainId) throw new SignInError("SIGN_IN_REQUIRED");
+  const challenge = await authRequest("/api/auth/challenge", { address: wallet.address, chainId: wallet.chainId });
+  const message = challenge.message;
+  if (typeof message !== "string" || !message.startsWith("unitynodes.io wants you to sign in with your Ethereum account:\n")
+    || !message.includes("\nURI: https://unitynodes.io\n")
+    || !message.includes(`\nSign in to NodeHub at ${window.location.origin} to view my Unetwork account.\n`)
+    || !message.endsWith(`\nResources:\n- ${window.location.origin}/`)
+    || !/\nNonce: [a-f0-9]{32}\n/.test(message)
+    || !message.toLowerCase().includes(`\n${wallet.address.toLowerCase()}\n`)
+    || !message.includes(`\nChain ID: ${wallet.chainId}\n`)) throw new SignInError("AUTH_CHALLENGE_INVALID");
+  const hexMessage = `0x${Array.from(new TextEncoder().encode(message), b => b.toString(16).padStart(2, "0")).join("")}`;
+  let signature: string;
+  try {
+    signature = await requestWalletSignature(provider, hexMessage, wallet.address);
+  } catch (error) {
+    throw new SignInError(error instanceof WalletRequestTimeout ? "WALLET_REQUEST_TIMEOUT" : "WALLET_SIGNATURE_REJECTED");
+  }
+  const latest = await readWalletConnection(provider);
+  if (latest.address?.toLowerCase() !== wallet.address.toLowerCase() || latest.chainId !== wallet.chainId) throw new SignInError("WALLET_CHANGED");
+  await authRequest("/api/auth/verify", { message, signature });
+  const session = await getAccountSession();
+  const current = await readWalletConnection(provider);
+  if (current.address?.toLowerCase() !== wallet.address.toLowerCase() || current.chainId !== wallet.chainId) {
+    await signOut().catch(() => {});
+    throw new SignInError("WALLET_CHANGED");
+  }
+  if (!session.authenticated || session.walletAddress?.toLowerCase() !== wallet.address.toLowerCase()) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
+  return session;
+}
+export async function signOut() { return authRequest("/api/auth/logout", {}); }

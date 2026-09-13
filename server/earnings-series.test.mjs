@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { build } from "esbuild";
+import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+
+const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/earnings-series';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
+const compiled = { exports: {} };
+new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
+const { parseMicros, formatRewards, formatRewardsUsd, formatDate, utcDay, earningsSeries, earningsGeometry, DAY_MS } = compiled.exports;
+const now = new Date("2026-09-12T12:00:00.000Z");
+const row = (date, amountMicros) => ({ date, amountMicros });
+
+test("reward displays round to two decimals without losing source precision", () => {
+  for (const [value, expected] of [["1", "0.00"], ["21000", "0.02"], ["1234567", "1.23"], ["1000000", "1.00"], ["0", "0.00"], ["-1", "0.00"], ["999999", "1.00"], ["5000", "0.01"], ["-5000", "−0.01"], ["9007199254740993123456", "9,007,199,254,740,993.12"]]) assert.equal(formatRewards(value), expected);
+  assert.equal(formatRewards("1234567890", "de-DE"), "1.234,57");
+  assert.equal(parseMicros("1234567"), 1234567n);
+  assert.equal(formatRewardsUsd("22536075"), "$22.54");
+  assert.equal(formatRewardsUsd("-5000"), "−$0.01");
+  assert.equal(formatRewardsUsd(null), "—");
+});
+
+test("one-day chart means the current UTC calendar day, not fabricated hourly points", () => {
+  const result = earningsSeries([row("2026-09-11", "100"), row("2026-09-12", "200"), row("2026-09-13", "300")], "1D", false, now);
+  assert.deepEqual(result.points.map(point => point.date), ["2026-09-12"]);
+  assert.equal(result.points[0].amountMicros, 200n);
+});
+
+test("bar and area geometries retain missing-day gaps and the zero baseline", () => {
+  const geometry = earningsGeometry(earningsSeries([row("2026-09-01", "1000000"), row("2026-09-02", "-1000000"), row("2026-09-04", "0")], "All", false, now).points);
+  assert.equal((geometry.area.match(/Z/g) ?? []).length, 2);
+  assert.equal(geometry.bars.length, 3);
+  assert.equal(geometry.bars[2].height, 0);
+  assert.ok(geometry.bars[0].y < geometry.zeroY);
+  assert.equal(geometry.bars[1].y, geometry.zeroY);
+  for (const bar of geometry.bars) assert.ok(bar.height >= 0 && Number.isFinite(bar.x));
+});
+
+test("invalid or already-imprecise amounts are unavailable, never coerced to zero", () => {
+  for (const value of [null, undefined, "", " ", "1.5", "1e6", "NaN", NaN, Infinity, 1.1, Number.MAX_SAFE_INTEGER + 1, "9".repeat(129)]) {
+    assert.equal(parseMicros(value), null);
+    assert.equal(formatRewards(value), "—");
+  }
+});
+
+test("calendar dates stay on the reported day in negative-offset time zones", () => {
+  for (const timeZone of ["America/Chicago", "Pacific/Honolulu", "Asia/Tokyo"]) {
+    const result = spawnSync(process.execPath, ["-e", bundle.outputFiles[0].text + '; process.stdout.write(module.exports.formatDate("2026-09-12"));'], { encoding: "utf8", env: { ...process.env, TZ: timeZone } });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, "Sep 12, 2026");
+  }
+  for (const value of [null, "bad-date", "2026-02-30", "2026-02-30T12:00:00Z", "2026-13-01"]) assert.equal(formatDate(value), "—");
+  assert.notEqual(utcDay("2024-02-29"), null);
+  assert.equal(utcDay("2025-02-29"), null);
+});
+
+test("chart windows use UTC inclusive boundaries and exclude future or malformed dates", () => {
+  const result = earningsSeries([row("2026-09-05", "1"), row("2026-09-06", "2"), row("2026-09-12", "3"), row("2026-09-13", "4"), row("2026-02-30", "5")], "7D", false, now);
+  assert.deepEqual(result.points.map(point => point.date), ["2026-09-06", "2026-09-12"]);
+  assert.equal(result.invalidRecords, 2);
+});
+
+test("duplicate days and cumulative totals use exact integer arithmetic without mutating input", () => {
+  const input = [row("2026-09-12", "9007199254740991"), row("2026-09-11", "1"), row("2026-09-12", "1")];
+  const before = JSON.stringify(input);
+  const daily = earningsSeries(input, "All", false, now);
+  assert.equal(daily.points[1].amountMicros, 9007199254740992n);
+  const cumulative = earningsSeries(input, "All", true, now);
+  assert.equal(cumulative.points[1].amountMicros, 9007199254740993n);
+  assert.equal(JSON.stringify(input), before);
+});
+
+test("missing amounts create gaps and cannot silently become a cumulative zero", () => {
+  const data = [row("2026-09-10", "1"), row("2026-09-11", null), row("2026-09-12", "2")];
+  const daily = earningsSeries(data, "All", false, now);
+  assert.deepEqual(daily.points.map(point => point.amountMicros), [1n, null, 2n]);
+  const cumulative = earningsSeries(data, "All", true, now);
+  assert.deepEqual(cumulative.points.map(point => point.amountMicros), [1n, null, null]);
+  const duplicate = earningsSeries([row("2026-09-12", null), row("2026-09-12", "1")], "All", false, now);
+  assert.equal(duplicate.points[0].amountMicros, null);
+});
+
+test("chart x positions represent elapsed days, and missing dates break the line", () => {
+  const points = earningsSeries([row("2026-09-01", "1"), row("2026-09-02", "2"), row("2026-09-12", "3")], "All", false, now).points;
+  const geometry = earningsGeometry(points);
+  assert.ok(Math.abs((geometry.plot[1].x - geometry.plot[0].x) / (geometry.plot[2].x - geometry.plot[0].x) - 1 / 11) < 1e-10);
+  assert.equal((geometry.line.match(/M/g) ?? []).length, 2);
+  assert.equal((geometry.line.match(/L/g) ?? []).length, 1);
+});
+
+test("negative, zero, huge and single-day values remain inside the plot", () => {
+  for (const amounts of [["-1000000", "0", "2000000"], ["0"], ["9007199254740993123456"], [null]]) {
+    const data = amounts.map((amount, i) => row("2026-09-" + String(i + 10).padStart(2, "0"), amount));
+    const geometry = earningsGeometry(earningsSeries(data, "All", false, now).points);
+    for (const point of geometry.plot) {
+      assert.ok(Number.isFinite(point.x));
+      if (point.y !== null) assert.ok(point.y >= 30 && point.y <= 180);
+    }
+    assert.doesNotMatch(geometry.line, /NaN|Infinity/);
+    if (amounts.length === 1) assert.equal(geometry.plot[0].x, 410);
+  }
+});
+
+test("long histories preserve every data point with bounded tooltip DOM", () => {
+  const points = Array.from({ length: 5000 }, (_, i) => ({ date: new Date(i * DAY_MS).toISOString().slice(0, 10), timestamp: i * DAY_MS, amountMicros: BigInt(i) }));
+  const geometry = earningsGeometry(points);
+  assert.equal(geometry.plot.length, 5000);
+  assert.equal((geometry.markers.match(/M/g) ?? []).length, 5000);
+  assert.ok(geometry.tooltipPoints.length <= 121);
+});

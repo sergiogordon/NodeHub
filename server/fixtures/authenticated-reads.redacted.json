@@ -1,0 +1,269 @@
+{
+  "rewards": {
+    "balance": 123456789,
+    "allocations": [
+      {
+        "id": "fixture-allocation-1",
+        "type": "node_reward",
+        "description": "Synthetic allocation",
+        "nodeId": "fixture-node-1",
+        "licenseId": "fixture-license-1",
+        "licenseLeaseId": "fixture-lease-1",
+        "taskKey": "fixture-task",
+        "taskMetadata": { "fixture": true },
+        "completedAt": "2026-09-10T12:00:00.000Z",
+        "createdAt": "2026-09-10T12:00:00.000Z",
+        "amountMicros": 123000,
+        "availableAt": null
+      }
+    ],
+    "allocationsSummary": [
+      {
+        "totalAmountMicros": 456000,
+        "last7DaysAmountMicros": 120000,
+        "thisWeekAmountMicros": 85000,
+        "todayAmountMicros": 15000,
+        "pendingAmountMicros": 21000
+      }
+    ],
+    "withdrawals": [
+      {
+        "id": "fixture-withdrawal-1",
+        "externalId": "fixture-external-1",
+        "amountMicros": 250000,
+        "bypassedMinimum": false,
+        "createdAt": "2026-09-01T12:00:00.000Z",
+        "completedAt": "2026-09-02T12:00:00.000Z",
+        "failedAt": null,
+        "request": { "fixture": true },
+        "quote": { "fixture": true },
+        "settlement": { "fixture": true }
+      }
+    ],
+    "dailyStatistics": [
+      {
+        "date": "2026-09-10",
+        "bucket": "all",
+        "sumMicros": 45000,
+        "allocationCount": 3
+      }
+    ]
+  },
+  "licenses": {
+    "groups": [
+      {
+        "id": "fixture-group-1",
+        "name": "Synthetic group",
+        "licenseCount": 1,
+        "licenseIds": ["fixture-license-1"],
+        "licenses": [{ "id": "fixture-license-1", "alias": "Synthetic license" }],
+        "createdAt": "2026-09-01T12:00:00.000Z",
+        "updatedAt": "2026-09-01T12:00:00.000Z"
+      }
+    ],
+    "list": [
+      {
+        "id": "fixture-license-1",
+        "alias": "Synthetic license",
+        "isBound": true,
+        "attested": true,
+        "isLeased": false,
+        "flagged": false,
+        "ownerId": "fixture-owner",
+        "nodeId": "fixture-node-1",
+        "leaseId": "fixture-lease-1",
+        "createdAt": "2026-09-01T12:00:00.000Z",
+        "updatedAt": "2026-09-01T12:00:00.000Z",
+        "totalCount": 1
+      }
+    ],
+    "ids": [
+      {
+        "id": "fixture-license-1",
+        "alias": "Synthetic license",
+        "isBound": true,
+        "attested": true,
+        "isLeased": false,
+        "attestationTier": "fixture"
+      }
+    ],
+    "activationCredits": 4,
+    "activationCreditTransactions": [],
+    "banList": [],
+    "summary": [
+      {
+        "totalLicensesCount": 1,
+        "activeLicensesCount": 1,
+        "leasedLicensesCount": 0,
+        "boundLicensesCount": 1,
+        "recentlyValidLicensesCount": 1
+      }
+    ],
+    "analyticsByLicense": [
+      { "date": "2026-09-10", "uptime": 0.75 }
+    ],
+    "settings": [
+      {
+        "licenseId": "fixture-license-1",
+        "leaseDefaultSharePercentage": 45,
+        "leaseDefaultDurationMonths": 12,
+        "leaseDefaultMinUptimePercentage": 60,
+        "marketplaceOn": false
+      }
+    ],
+    "leaseDetails": {
+      "endAt": "2027-09-01T12:00:00.000Z",
+      "startAt": "2026-09-01T12:00:00.000Z",
+      "leaseCode": "fixture-lease-code",
+      "sharePercentage": 45,
+      "minUptimePercentage": 60
+    },
+    "activeLeasesByUlo": 1
+  },
+  "kyc": {
+    "status": "verified",
+    "gateStatus": "clear",
+    "reviewState": "complete",
+    "verificationType": "synthetic",
+    "isVerified": true,
+    "isBlocked": false,
+    "gateEnabled": true,
+    "gateBlocked": false,
+    "failedAttempts": 0,
+    "updatedAt": "2026-09-10T12:00:00.000Z",
+    "verifiedAt": "2026-09-10T12:00:00.000Z"
+  },
+  "wallet": [
+    {
+      "walletAddress": "REDACTED",
+      "licenseLeaseDefaultSharePercentage": 50,
+      "licenseLeaseDefaultDurationMonths": 12,
+      "licenseLeaseDefaultMinUptimePercentage": 95,
+      "licenseMarketplaceOn": false
+    }
+  ],
+  "messaging": [
+    {
+      "licenseAlias": "Synthetic license",
+      "leaseStartAt": "2026-09-01T12:00:00.000Z",
+      "leaseEndAt": null,
+      "lastMessageAt": "2026-09-10T12:00:00.000Z",
+      "unreadCount": 2,
+      "isArchived": false
+    }
+  ],
+  "messagingOptIn": false,
+  "messagingDetail": {
+    "eligibility": [
+      {
+        "isEligible": true,
+        "reason": "OK",
+        "activeLeaseId": "fixture-lease-1",
+        "conversationId": "fixture-conversation-1",
+        "unoUserId": "fixture-uno-user-1",
+        "uloUserId": "fixture-ulo-user-1",
+        "unoOptedIn": true,
+        "uloOptedIn": true
+      }
+    ],
+    "conversationForLease": {
+      "id": "fixture-conversation-1",
+      "leaseId": "fixture-lease-1",
+      "unoUserId": "fixture-uno-user-1",
+      "uloUserId": "fixture-ulo-user-1",
+      "createdAt": "2026-09-01T12:00:00.000Z",
+      "updatedAt": "2026-09-10T12:00:00.000Z",
+      "unoBlockedAt": null,
+      "uloBlockedAt": null,
+      "unoLastReadAt": "2026-09-09T12:00:00.000Z",
+      "uloLastReadAt": null
+    }
+  },
+  "bridge": {
+    "transitAssets": [
+      { "kind": "node", "id": "fixture-node-1", "licenseCount": 1 }
+    ],
+    "quote": {
+      "dstChainId": 999,
+      "gasUnits": "100000",
+      "gasPriceWei": "1000",
+      "estimatedCostWei": "100000000",
+      "estimatedOwedWei": "50000000",
+      "marginBps": 25,
+      "sampledAt": "2026-09-10T12:00:00.000Z"
+    },
+    "requests": [
+      {
+        "requestId": "fixture-bridge-request-1",
+        "createdAt": "2026-09-10T12:00:00.000Z",
+        "status": "requested",
+        "assetKind": "node",
+        "licenseCount": 1,
+        "srcChainId": 1,
+        "dstChainId": 999,
+        "srcTxHash": "REDACTED",
+        "amountOwedWei": "50000000"
+      }
+    ]
+  },
+  "statistics": {
+    "incentivesByHour": [
+      { "hourUtc": 12, "sumMicros": 45000, "allocationCount": 3 }
+    ],
+    "withdrawalsSummary": [
+      {
+        "totalWithdrawnMicros": 250000,
+        "withdrawalCount": 1,
+        "avgWithdrawalMicros": 250000,
+        "pendingMicros": 0,
+        "pendingCount": 0,
+        "lastWithdrawalAt": "2026-09-02T12:00:00.000Z",
+        "lastWithdrawalMicros": 250000
+      }
+    ],
+    "fleetSummary": [
+      {
+        "availableToLease": 1,
+        "avgUptime": 0.975,
+        "bestUptime": 0.995,
+        "boundLicenses": 1,
+        "flaggedLicenses": 0,
+        "leased24h": 0,
+        "leasedLicenses": 0,
+        "leasedNotBonded": 0,
+        "totalLicenses": 1,
+        "ups7dMicros": 1000,
+        "ups24hMicros": 200,
+        "ups30dMicros": 8000,
+        "worstUptime": 0.955
+      }
+    ],
+    "licenseDaily": [
+      {
+        "date": "2026-09-10",
+        "uptime": 0.75,
+        "sumMicros": 45000,
+        "allocationCount": 3,
+        "buckets": ["Synthetic"]
+      }
+    ],
+    "licenseEvents": [],
+    "licensePerformance": [
+      {
+        "licenseId": "fixture-license-1",
+        "alias": "Synthetic license",
+        "nodeId": "fixture-node-1",
+        "groups": [],
+        "leased": false,
+        "bound": true,
+        "flagged": false,
+        "uptime7d": null,
+        "ups24hMicros": 200,
+        "ups7dMicros": 1000,
+        "ups30dMicros": 8000,
+        "upsAllMicros": 9000,
+        "totalCount": 1
+      }
+    ]
+  }
+}

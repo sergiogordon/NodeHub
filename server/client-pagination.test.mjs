@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, readEnvelope } from "../src/lib/bff-client.ts";
+
+test("browser readers request only the selected page through same-origin BFF routes", async () => {
+  for (const [read, path] of [[getLicensesOverview, "/api/licenses"], [getStatisticsOverview, "/api/statistics"], [getRewardsAllocations, "/api/rewards/allocations"], [getRewardsWithdrawals, "/api/rewards/withdrawals"]]) {
+    let called;
+    const result = await read(2, async (url, options) => {
+      called = { url, options };
+      return Response.json({ version: 1, route: path, state: "ok", data: { source: "upstream", pagination: { page: 2 } }, sources: [{ id: "test-source", state: "ok" }] });
+    });
+    assert.equal(called.url, path + "?page=2");
+    assert.equal(called.options.credentials, "same-origin");
+    assert.equal(called.options.headers.authorization, undefined);
+    assert.equal(result.data.pagination.page, 2);
+  }
+});
+
+test("stalled reads are aborted with a timeout category rather than an endless spinner", async () => {
+  let requestSignal;
+  const stalled = (_url, options) => new Promise((_resolve, reject) => {
+    requestSignal = options.signal;
+    options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+  });
+  await assert.rejects(readEnvelope("/api/licenses", stalled, undefined, 10), { code: "BFF_READ_TIMEOUT", status: 504 });
+  assert.equal(requestSignal.aborted, true);
+});
+
+test("timeout remains distinct from invalid JSON when the response body stalls", async () => {
+  const stalledBody = async (_url, options) => ({ json: () => new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })) });
+  await assert.rejects(readEnvelope("/api/licenses", stalledBody, undefined, 10), { code: "BFF_READ_TIMEOUT", status: 504 });
+});
+
+test("caller cancellation aborts the fetch without turning it into a session error", async () => {
+  const controller = new AbortController();
+  const result = readEnvelope("/api/licenses", async (_url, options) => {
+    assert.equal(options.cache, "no-store");
+    return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true }));
+  }, controller.signal);
+  controller.abort();
+  await assert.rejects(result, { name: "AbortError" });
+  let calls = 0;
+  await assert.rejects(readEnvelope("/api/licenses", () => { calls++; }, controller.signal), { name: "AbortError" });
+  assert.equal(calls, 0);
+});
+
+test("reads reject malformed success envelopes and disallow external destinations", async () => {
+  for (const body of [{ version: 1, route: "/api/licenses", state: "ok", sources: [] }, { version: 1, route: "/api/licenses", state: "partial", data: null, sources: [] }]) {
+    await assert.rejects(readEnvelope("/api/licenses", async () => Response.json(body)), { code: "BFF_ENVELOPE_INVALID" });
+  }
+  await assert.rejects(readEnvelope("https://example.com/api/licenses"), { code: "BFF_PATH_INVALID" });
+  await assert.rejects(readEnvelope("/api/licenses", async () => { throw new TypeError("Network failure"); }), { code: "BFF_NETWORK_ERROR", status: 503 });
+});
+
+test("query support does not accept an envelope for a different account route", async () => {
+  await assert.rejects(getLicensesOverview(2, async () => Response.json({ version: 1, route: "/api/statistics", state: "ok", data: {}, sources: [] })), { code: "BFF_ENVELOPE_INVALID" });
+  await assert.rejects(getRewardsWithdrawals(1, async () => Response.json({ version: 1, error: { code: "SIGN_IN_REQUIRED" } }, { status: 401 })), { code: "SIGN_IN_REQUIRED", status: 401 });
+});

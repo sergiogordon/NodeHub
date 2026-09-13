@@ -1,0 +1,96 @@
+# NodeHub operator dashboard
+
+A local React/shadcn-style dashboard backed by an allowlisted Unetwork adapter.
+It separates wallet connection from a real Unetwork account session. The live
+UI does not use synthetic balances, earnings, licenses, or activity.
+
+## Run locally
+
+Use two terminals:
+
+```bash
+npm install
+npm run dev:bff:live
+```
+
+```bash
+npm run dev
+```
+
+Open **http://localhost:5173/** in Comet with Coinbase Wallet enabled. Select
+**Sign in with wallet**, review the localhost message, and approve the
+authentication signature. No spending or transfer approval is requested.
+
+**Current live result (2026-09-12):** Coinbase signing succeeds, but Unetwork
+rejects the localhost URI. Its administrator must approve the URL in the
+actual auth project's Redirect URLs before a real account session can be
+established. See [live connection status](docs/unetwork-api/live-connection-status.md).
+Changing NodeHub's CORS configuration alone cannot fix the provider restriction.
+
+A connected wallet is not an authenticated Unetwork session. The earlier
+`dev:bff:local-auth` command was only a local signing smoke test; it never
+authenticated to Unetwork and is no longer the product UI's login flow.
+
+## Runtime boundaries
+
+- Default `npm run dev:bff`: disabled account integration.
+- `BFF_MODE=public`: two schema-checked public reference reads only.
+- `npm run dev:bff:live`: real Web3 exchange, server-side session, and 20
+  explicitly allowlisted account reads. Only loopback development origins
+  are permitted; production/external hosting is rejected.
+- `npm run dev:bff:fixture`: synthetic HTTP contract testing only. These
+  responses cannot establish the real session required by the product UI.
+- `npm run dev:bff:local-auth`: legacy isolated local signing harness only.
+
+The browser sends same-origin requests through Vite's `/api` proxy. Provider
+access/refresh tokens remain in backend memory, not browser storage or JSON
+responses. Opaque HttpOnly, SameSite=Strict cookies bind the local session.
+Restarting the backend signs everyone out. The live broker validates the
+signed challenge, upstream user identity, and wallet mapping before account
+reads. Bridge owner parameters are derived from that session; API bearer
+tokens are never forwarded to the separate bridge host.
+
+Overview/Rewards, Nodes, Licenses, Bridge, Security, and Settings have real-read
+views with partial/unavailable states. Inventory, performance, payout history,
+and reward allocations support bounded pagination using captured request shapes.
+Actual later-page behavior still needs live-account acceptance. Failed list
+reads do not present themselves as a successful empty result. Transfers,
+withdrawals, and account changes link to
+the official portal; NodeHub does not submit them.
+
+## Verification
+
+```bash
+npm run build
+npm test
+npm run audit:contracts
+npm run security:scan
+npm run audit:client
+npm run canary:public
+```
+
+`npm run audit:bundle` checks the current portal's public bundle inventory.
+`npm run verify` runs the complete sequence, including that network audit.
+
+Unit/integration tests use synthetic provider responses to test the boundary;
+a green suite does **not** prove live Unetwork authentication, permissions, or
+token lifecycle. The current real Comet result and remaining acceptance checks
+are recorded separately.
+
+## Evidence and requirements
+
+- [Current live connection status](docs/unetwork-api/live-connection-status.md)
+- [API evidence register](docs/unetwork-api/README.md)
+- [Authentication evidence](docs/unetwork-api/auth.md)
+- [Backend requirements](docs/backend-requirements.md)
+
+The general research registry keeps unknown routes and mutations disabled.
+Alias editing now uses a separate, explicit live-mode command adapter in
+`server/license-alias.mjs`: preview, one-use confirmation, fresh explicit owner
+checks, one write attempt and verified readback. It never enables a generic RPC
+proxy. Its automated tests pass; controlled live alias acceptance remains pending.
+Lease termination, extension and modification are not enabled yet.
+`server/live-data.mjs` owns the separate local-session read allowlist;
+`server/wallet-session.mjs` implements the local-integration auth broker.
+`server/auth-contract.mjs` tracks production-readiness evidence, not an
+automatic production enablement switch.

@@ -1,0 +1,168 @@
+/**
+ * Server-only route inventory.
+ *
+ * Every authenticated upstream route is intentionally disabled until a
+ * redacted capture proves its method, payload, response schema, and subject
+ * boundary. The two public reference reads are enabled only because their
+ * live response shapes were captured and schema-checked. Keeping the registry
+ * here makes the safe default executable: an unknown or unverified route
+ * cannot be proxied by accident.
+ */
+
+import { deriveOwnerFromSession } from "./auth-contract.mjs";
+import { SOURCE_ONLY_UPSTREAM_ROUTES } from "./source-routes.mjs";
+
+export const UPSTREAM_ORIGINS = Object.freeze({
+  api: "https://api.unityedge.io",
+  bridge: "https://unityedge.io/api/v1",
+});
+
+export const OBSERVED_UPSTREAM_ROUTES = Object.freeze({
+  "auth.web3": { origin: "api", path: "/auth/v1/token?grant_type=web3", method: "POST", enabled: false, requestShape: "{ chain: 'ethereum', message: 'unitynodes.io SIWE template with wallet, fixed Terms statement, URI https://unitynodes.io, Version 1, connected chain ID, Issued At', signature, gotrue_meta_security?: { captcha_token } }", responseShape: "Auth exchange is expected to return session and user material; live exchange was not invoked" },
+  "auth.refresh": { origin: "api", path: "/auth/v1/token?grant_type=refresh_token", method: "POST", enabled: false, requestShape: "{ refresh_token } (network request observed; token value intentionally redacted)", responseShape: "{ access_token, refresh_token, expires_in, expires_at, token_type: 'bearer', user } (observed expires_in is 3600; token rotation, revocation, and error behavior remain unverified)" },
+  "auth.logout": { origin: "api", path: "/auth/v1/logout?scope={scope}", method: "POST", enabled: false, requestShape: "empty body; source invokes scope global|local|others", responseShape: "No-content logout response; revocation behavior is unverified" },
+  "auth.user": { origin: "api", path: "/auth/v1/user", method: "GET", enabled: false, responseShape: "authenticated identity object; raw identity fields are redacted" },
+  "licenses.groups": { origin: "api", path: "/functions/v1/license_groups_get_all", method: "POST", enabled: false, requestShape: "empty body", responseShape: "Array<{ id, name, licenseCount, licenseIds, licenses, createdAt, updatedAt }> (contains subject-sensitive license data)" },
+  "licenses.list": { origin: "api", path: "/functions/v1/licenses_get_licenses", method: "POST", enabled: false, requestShape: "{ role: 'uno', page: 1, pageSize: 20, enabled: true, skip: 0, take: 20 }", responseShape: "Array<license row> with owner/device/lease identifiers, nested settings, totalCount, and status fields" },
+  "license.analytics-by-license": { origin: "api", path: "/rest/v1/rpc/license_analytics_get_by_license", method: "POST", enabled: false, requestShape: "{ licenseId, startDate, endDate }", responseShape: "Array<{ date, uptime }> (live detail response captured; license subject boundary remains unverified)" },
+  "licenses.settings": { origin: "api", path: "/rest/v1/rpc/licenses_get_license_settings", method: "POST", enabled: false, requestShape: "{ licenseId }", responseShape: "Array<{ licenseId, leaseDefaultSharePercentage, leaseDefaultDurationMonths, leaseDefaultMinUptimePercentage, marketplaceOn }> (live detail response captured; subject boundary remains unverified)" },
+  "lease.id-by-license": { origin: "api", path: "/rest/v1/rpc/get_lease_id_by_license", method: "POST", enabled: false, requestShape: "{ licenseid }", responseShape: "{ endAt, startAt, leaseCode, sharePercentage, minUptimePercentage } (live detail response captured; leaseCode is sensitive)" },
+  "licenses.ids": { origin: "api", path: "/rest/v1/rpc/licenses_get_all_ids", method: "POST", enabled: false, requestShape: "empty body (live bootstrap)", responseShape: "Array<{ id, alias, isBound, attested, isLeased, attestationTier }>" },
+  "licenses.activation-credits": { origin: "api", path: "/rest/v1/rpc/licenses_get_activation_credits_balance", method: "POST", enabled: false, requestShape: "empty body", responseShape: "scalar number" },
+  "licenses.activation-credit-transactions": { origin: "api", path: "/rest/v1/rpc/licenses_get_activation_credit_transactions", method: "POST", enabled: false, requestShape: "{ skip: 0, take: 20 }", responseShape: "Empty array observed for the current authorized account; non-empty transaction row schema is not captured" },
+  "licenses.ban-list": { origin: "api", path: "/rest/v1/rpc/licenses_get_ban_list", method: "POST", enabled: false, requestShape: "{ p_page: 1, p_page_size: 20, p_sort_order: 'desc' }", responseShape: "Empty array observed for the current authorized account; non-empty ban-list row schema is not captured" },
+  "licenses.uno-summary": { origin: "api", path: "/rest/v1/rpc/licenses_get_uno_licenses_summary?limit=1", method: "POST", enabled: false, requestShape: "empty body; query limit=1", responseShape: "Array<{ totalLicensesCount, activeLicensesCount, leasedLicensesCount, boundLicensesCount, recentlyValidLicensesCount }>" },
+  "rewards.balance": { origin: "api", path: "/rest/v1/rpc/rewards_get_balance", method: "POST", enabled: false, requestShape: "empty body", responseShape: "scalar integer micro-unit amount" },
+  "rewards.allocations": { origin: "api", path: "/rest/v1/rpc/rewards_get_allocations", method: "POST", enabled: false, requestShape: "{ skip: 0, take: 20 } (optional source filters also exist)", responseShape: "Array<{ id, userId, type, description?, nodeId, licenseId, licenseLeaseId, taskKey, taskMetadata?, completedAt?, createdAt, amountMicros, availableAt? }>" },
+  "rewards.allocations-summary": { origin: "api", path: "/rest/v1/rpc/rewards_get_allocations_summary?limit=1", method: "POST", enabled: false, requestShape: "empty body; query limit=1", responseShape: "Array<{ totalAmountMicros, last7DaysAmountMicros, thisWeekAmountMicros, todayAmountMicros, pendingAmountMicros }>" },
+  "rewards.withdrawals": { origin: "api", path: "/rest/v1/rpc/rewards_get_withdrawals", method: "POST", enabled: false, requestShape: "{ skip: 0, take: 20 } (optional isCompleted filter exists in source)", responseShape: "Array<{ id, externalId?, userId, amountMicros, bypassedMinimum, createdAt, completedAt?, failedAt?, request, settlement? }> (request contains wallet/quote data)" },
+  "rewards.daily-statistics": { origin: "api", path: "/rest/v1/rpc/statistics_incentives_daily", method: "POST", enabled: false, requestShape: "{ scope: 'all' } (optional source date/node filters exist)", responseShape: "Array<{ date, bucket, sumMicros, allocationCount }>" },
+  "statistics.incentives-by-hour": { origin: "api", path: "/rest/v1/rpc/statistics_incentives_by_hour", method: "POST", enabled: false, requestShape: "{ endDate, scope: 'all' } (source also supports startDate and nodeId)", responseShape: "Array<{ hourUtc, sumMicros, allocationCount }>" },
+  "statistics.withdrawals-summary": { origin: "api", path: "/rest/v1/rpc/statistics_withdrawals_summary?limit=1", method: "POST", enabled: false, requestShape: "empty body; query limit=1", responseShape: "Array<{ totalWithdrawnMicros, withdrawalCount, avgWithdrawalMicros, pendingMicros, pendingCount, lastWithdrawalAt, lastWithdrawalMicros }>" },
+  "statistics.fleet-summary": { origin: "api", path: "/rest/v1/rpc/statistics_fleet_summary?limit=1", method: "POST", enabled: false, requestShape: "empty body; query limit=1", responseShape: "Array<{ availableToLease, avgUptime, bestUptime, boundLicenses, flaggedLicenses, leased24h, leasedLicenses, leasedNotBonded, totalLicenses, ups7dMicros, ups24hMicros, ups30dMicros, worstUptime }>" },
+  "statistics.license-performance": { origin: "api", path: "/rest/v1/rpc/statistics_license_performance", method: "POST", enabled: false, requestShape: "{ sort: 'ups_all', dir: 'desc', ungrouped: false, pageLimit: 25, pageOffset: 0 } (search/groupId optional in source)", responseShape: "Array<{ licenseId, alias, nodeId, groups, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros, totalCount }> (alias may be null)" },
+  "statistics.license-daily": { origin: "api", path: "/rest/v1/rpc/statistics_license_daily", method: "POST", enabled: false, requestShape: "{ licenseId, startDate, endDate } (license-detail request captured; observed detail used startDate 2020-01-01 and endDate 2026-09-12)", responseShape: "Array<{ date, uptime, sumMicros, allocationCount, buckets: string[] }> (daily rows may be sparse; license subject authorization and range semantics remain unverified)" },
+  "statistics.license-events": { origin: "api", path: "/rest/v1/rpc/statistics_license_events", method: "POST", enabled: false, requestShape: "{ licenseId, day } (license-detail request captured)", responseShape: "Array<unknown>; captured day returned [] with 200, while non-empty event rows and subject authorization remain unknown" },
+  "kyc.status": { origin: "api", path: "/rest/v1/rpc/kyc_get_status", method: "POST", enabled: false, requestShape: "empty body; maybeSingle()", responseShape: "object with status/gate/timestamp fields plus raw PII fields (verifiedAddress, verifiedName, residenceCountry) that must be removed" },
+  "kyc.countries": { origin: "api", path: "/functions/v1/kyc_countries", method: "GET", enabled: true },
+  "kyc.sdk-token": { origin: "api", path: "/functions/v1/kyc_sdk_token", method: "POST", enabled: false, requestShape: "source-observed; body and provider token response not captured", responseShape: "Provider/session token; never expose or persist in the dashboard" },
+  "kyc.start": { origin: "api", path: "/functions/v1/kyc_start", method: "POST", enabled: false, requestShape: "source-observed; provider payload not captured", responseShape: "Mutation response unknown" },
+  "kyc.cancel": { origin: "api", path: "/rest/v1/rpc/kyc_cancel_pending", method: "POST", enabled: false, requestShape: "empty body source-observed", responseShape: "Mutation response unknown" },
+  "wallet.settings": { origin: "api", path: "/rest/v1/rpc/wallet_settings_get", method: "POST", enabled: false, requestShape: "empty body", responseShape: "Array<{ walletAddress, licenseLeaseDefaultSharePercentage, licenseLeaseDefaultDurationMonths, licenseLeaseDefaultMinUptimePercentage, licenseMarketplaceOn }>" },
+  "wallet.settings-save": { origin: "api", path: "/rest/v1/rpc/wallet_settings_save", method: "POST", enabled: false, requestShape: "source-observed; mutation body not captured", responseShape: "Mutation response unknown" },
+  "user.contacts": { origin: "api", path: "/rest/v1/rpc/user_contacts_get", method: "POST", enabled: false, requestShape: "empty body", responseShape: "Array<{ userId, type, value, ... }> (contact values are PII and must not enter the dashboard contract)" },
+  "messaging.conversations": { origin: "api", path: "/rest/v1/rpc/messaging_conversations_list", method: "POST", enabled: false, requestShape: "empty body observed (role filter was not present in the live request)", responseShape: "Array<conversation summary> (wallet/license identifiers and message content are sensitive)" },
+  "messaging.conversation": { origin: "api", path: "/rest/v1/rpc/messaging_conversation_get", method: "POST", enabled: false, requestShape: "{ p_conversation_id, p_cursor_sent_at?, p_cursor_id?, p_take? }", responseShape: "Message content and participant identifiers; not safe for dashboard bootstrap" },
+  "messaging.conversation-for-lease": { origin: "api", path: "/rest/v1/rpc/messaging_conversation_get_for_lease", method: "POST", enabled: false, requestShape: "{ p_lease_id }", responseShape: "{ id, leaseId, unoUserId, uloUserId, createdAt, updatedAt, unoBlockedAt, uloBlockedAt, unoLastReadAt, uloLastReadAt } (live detail response captured; identifiers are subject-sensitive)" },
+  "messaging.total-unread": { origin: "api", path: "/rest/v1/rpc/messaging_total_unread_count", method: "POST", enabled: false, requestShape: "empty body; page currently computes the badge from conversation rows", responseShape: "Scalar unread count; source-observed only" },
+  "messaging.eligibility": { origin: "api", path: "/rest/v1/rpc/messaging_contact_eligibility_get", method: "POST", enabled: false, requestShape: "{ p_license_id, p_role }", responseShape: "Array<{ isEligible, reason, activeLeaseId, conversationId, unoUserId, uloUserId, unoOptedIn, uloOptedIn }> (live detail response captured; identifiers are subject-sensitive)" },
+  "licenses.active-leases-by-ulo": { origin: "api", path: "/rest/v1/rpc/licenses_count_active_leases_by_ulo", method: "POST", enabled: false, requestShape: "{ uloUserId }", responseShape: "Scalar number (live detail response captured; ULO subject boundary remains unverified)" },
+  "messaging.opt-in": { origin: "api", path: "/rest/v1/rpc/messaging_opt_in_get", method: "POST", enabled: false, requestShape: "empty body", responseShape: "boolean" },
+  "rewards.withdrawal-options": { origin: "api", path: "/functions/v1/rewards_withdrawal_options", method: "POST", enabled: false, requestShape: "empty body source-observed", responseShape: "Payout options; response and eligibility semantics unknown" },
+  "rewards.withdrawal-quote": { origin: "api", path: "/functions/v1/rewards_request_withdrawal_quote", method: "POST", enabled: false, requestShape: "source-observed; payout quote body not captured", responseShape: "Payout quote; never treat as an authorization to submit" },
+  "bank.account": { origin: "api", path: "/rest/v1/rpc/bank_account_get", method: "POST", enabled: false, requestShape: "source-observed; empty body likely, not verified", responseShape: "Bank-account PII; must remain outside the dashboard contract" },
+  "bridge.transit-assets": { origin: "api", path: "/rest/v1/rpc/bridge_in_transit_assets", method: "POST", enabled: false, ownerSource: "session", requestShape: "{ p_wallet_address: <session wallet>, p_chain_id: 1 }", responseShape: "Array<transit asset row>; current authorized account returned an empty array" },
+  "bridge.config": { origin: "bridge", path: "/bridge/config", method: "GET", enabled: true },
+  "bridge.quote": { origin: "bridge", path: "/bridge/quote?direction={direction}&licenseCount={licenseCount}", method: "GET", enabled: false, requestShape: "query { direction: 'eth_to_wmc', licenseCount: <derived asset count> }", responseShape: "{ dstChainId, gasUnits, gasPriceWei, estimatedCostWei, estimatedOwedWei, marginBps, sampledAt }" },
+  "bridge.requests": { origin: "bridge", path: "/bridge/requests?owner={walletAddress}", method: "GET", enabled: false, ownerSource: "session", requestShape: "query { owner: walletAddress derived from session }", responseShape: "Array<bridge request>; current authorized account returned an empty array" },
+  ...SOURCE_ONLY_UPSTREAM_ROUTES,
+});
+
+export const VERIFIED_PUBLIC_ROUTE_CONTRACTS = Object.freeze({
+  "kyc.countries": Object.freeze({ method: "GET", readOnly: true }),
+  "bridge.config": Object.freeze({ method: "GET", readOnly: true }),
+});
+
+export const APP_READ_ROUTES = Object.freeze({
+  "/api/licenses/history": Object.freeze({ sources: Object.freeze(["licenses.ids", "statistics.license-daily"]) }),
+  "/api/statistics/earning-licenses": Object.freeze({ sources: Object.freeze(["licenses.ids", "statistics.license-performance"]) }),
+  "/api/session": Object.freeze({ sources: Object.freeze(["auth.user"]) }),
+  "/api/dashboard/summary": Object.freeze({
+    sources: Object.freeze([
+      "rewards.balance",
+      "rewards.allocations-summary",
+      "rewards.daily-statistics",
+      "licenses.uno-summary",
+      "bridge.transit-assets",
+      "bridge.requests",
+      "rewards.withdrawals",
+      "bridge.config",
+    ]),
+  }),
+  "/api/rewards/allocations": Object.freeze({ sources: Object.freeze(["rewards.allocations"]) }),
+  "/api/rewards/withdrawals": Object.freeze({ sources: Object.freeze(["rewards.withdrawals"]) }),
+  "/api/licenses": Object.freeze({
+    sources: Object.freeze([
+      "licenses.groups",
+      "licenses.list",
+      "licenses.ids",
+      "licenses.activation-credits",
+      "licenses.uno-summary",
+    ]),
+  }),
+  "/api/bridge": Object.freeze({
+    sources: Object.freeze(["bridge.config", "bridge.transit-assets", "bridge.requests"]),
+  }),
+  "/api/account/status": Object.freeze({
+    sources: Object.freeze(["kyc.status", "wallet.settings", "messaging.conversations", "messaging.opt-in"]),
+  }),
+  "/api/statistics": Object.freeze({
+    sources: Object.freeze([
+      "statistics.incentives-by-hour",
+      "statistics.withdrawals-summary",
+      "statistics.fleet-summary",
+      "statistics.license-performance",
+      "rewards.daily-statistics",
+    ]),
+  }),
+  "/api/reference/bridge-config": Object.freeze({ sources: Object.freeze(["bridge.config"]) }),
+  "/api/reference/kyc-countries": Object.freeze({ sources: Object.freeze(["kyc.countries"]) }),
+});
+
+export function getObservedRoute(routeId) {
+  return OBSERVED_UPSTREAM_ROUTES[routeId] ?? null;
+}
+
+export function getAppRoute(pathname) {
+  return APP_READ_ROUTES[pathname] ?? null;
+}
+
+export function buildUpstreamUrl(routeId, { owner, session, query = {} } = {}) {
+  const route = getObservedRoute(routeId);
+  if (!route) {
+    throw new Error("UPSTREAM_ROUTE_NOT_ALLOWLISTED");
+  }
+
+  if (route.method === null || route.enabled !== true) {
+    throw new Error("UPSTREAM_ROUTE_NOT_VERIFIED");
+  }
+
+  let resolvedOwner = owner;
+  if (route.ownerSource === "session") {
+    if (owner !== undefined) throw new Error("CLIENT_SUBJECT_SELECTOR_NOT_ALLOWED");
+    resolvedOwner = deriveOwnerFromSession(session);
+  }
+
+  const path = route.path.replace(/\{([A-Za-z0-9_]+)\}/g, (_, key) => {
+    if (key === "walletAddress") {
+      if (!resolvedOwner || !/^0x[a-fA-F0-9]{40}$/.test(resolvedOwner)) {
+        throw new Error("UPSTREAM_OWNER_MUST_BE_DERIVED_FROM_SESSION");
+      }
+      return encodeURIComponent(resolvedOwner);
+    }
+
+    const value = query[key];
+    if (value === undefined || value === null || String(value).length === 0) {
+      throw new Error(`UPSTREAM_QUERY_PARAMETER_REQUIRED_${key.toUpperCase()}`);
+    }
+    return encodeURIComponent(String(value));
+  });
+  const base = `${UPSTREAM_ORIGINS[route.origin].replace(/\/$/, "")}/`;
+  return new URL(path.replace(/^\/+/, ""), base);
+}
+
+export function listVerifiedRoutes() {
+  return Object.entries(OBSERVED_UPSTREAM_ROUTES)
+    .filter(([, route]) => route.enabled === true && route.method !== null)
+    .map(([id]) => id);
+}

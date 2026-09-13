@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { randomBytes } from "node:crypto";
+import { privateKeyToAccount } from "viem/accounts";
+import { assertWalletIdentity, createWalletSessions } from "./wallet-session.mjs";
+import { parseSiweMessage } from "viem/siwe";
+import { createProviderHttp, ProviderError } from "./provider-http.mjs";
+import { createBffServer } from "./bff.mjs";
+import { readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+
+const origin = "http://localhost:5173";
+const account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
+const subject = "test-wallet-subject";
+const identity = () => ({ id: subject, identities: [{ id: `web3:ethereum:${account.address.toLowerCase()}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${account.address.toLowerCase()}` } }] });
+const tokens = () => ({ access_token: "test-upstream-access", refresh_token: "test-upstream-refresh", expires_in: 3600, token_type: "bearer", user: { id: subject } });
+const cookieHeader = result => (result.setCookies ?? [result.setCookie]).map(c => c.split(";")[0]).join("; ");
+async function signedChallenge(broker) {
+  const c = broker.challenge({ origin, address: account.address, chainId: 1 });
+  return { origin, cookieHeader: cookieHeader(c), message: c.message, signature: await account.signMessage({ message: c.message }) };
+}
+
+test("provider-audience SIWE retains the explicit NodeHub origin, nonce and bounded lifetime", () => {
+  const broker = createWalletSessions({ origins: [origin], request: async () => { throw Error("not called"); } });
+  const first = broker.challenge({ origin, address: account.address, chainId: 1 });
+  const second = broker.challenge({ origin, address: account.address, chainId: 1 });
+  const message = parseSiweMessage(first.message);
+  assert.equal(message.domain, "unitynodes.io");
+  assert.equal(message.uri, "https://unitynodes.io");
+  assert.equal(message.statement, `Sign in to NodeHub at ${origin} to view my Unetwork account.`);
+  assert.deepEqual(message.resources, [`${origin}/`]);
+  assert.match(message.nonce, /^[a-f0-9]{32}$/);
+  assert.notEqual(message.nonce, parseSiweMessage(second.message).nonce);
+  assert.equal(+message.expirationTime - +message.issuedAt, 300000);
+  assert.equal(message.chainId, 1);
+  assert.ok(first.message.includes(`\n${account.address.toLowerCase()}\n`));
+});
+
+test("captured provider identity requires matching Web3 id, subject, and owning user", () => {
+  assert.equal(assertWalletIdentity(identity(), account.address, subject), subject);
+  for (const mutate of [
+    i => { i.id = "web3:ethereum:0x0000000000000000000000000000000000000001"; },
+    i => { i.identity_data.sub = i.identity_data.sub.replace("ethereum", "solana"); },
+    i => { i.user_id = "another-user"; },
+    i => { i.provider = "email"; },
+    i => { i.id = `web3:ethereum:${account.address.toUpperCase()}`; },
+    i => { i.identity_data = { address: account.address, chain: "ethereum" }; },
+  ]) {
+    const user = identity(); mutate(user.identities[0]);
+    assert.throws(() => assertWalletIdentity(user, account.address, subject), { code: "UPSTREAM_WALLET_BINDING_UNVERIFIED" });
+  }
+});
+
+test("real auth consumes a browser-bound challenge and rejects replay before another exchange", async () => {
+  let exchanges = 0;
+  const broker = createWalletSessions({ origins: [origin], request: async path => { if (path.includes("grant_type=web3")) { exchanges++; return tokens(); } return identity(); } });
+  const signed = await signedChallenge(broker);
+  await assert.rejects(broker.verify({ ...signed, cookieHeader: "" }), { code: "SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID" });
+  const verified = await broker.verify(signed);
+  assert.equal(verified.authenticated, true);
+  assert.match(verified.setCookies[0], /HttpOnly; SameSite=Strict/);
+  assert.equal(JSON.stringify(verified).includes("test-upstream"), false);
+  assert.equal((await broker.session({ origin, cookieHeader: cookieHeader(verified) })).authenticated, true);
+  await assert.rejects(broker.verify(signed), { code: "SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID" });
+  assert.equal(exchanges, 1);
+});
+
+test("wrong signer, modified message and expired nonce cannot establish upstream authentication", async () => {
+  let time = Date.now(), calls = 0;
+  const broker = createWalletSessions({ origins: [origin], now: () => time, request: async () => { calls++; return tokens(); } });
+  const signed = await signedChallenge(broker);
+  await assert.rejects(broker.verify({ ...signed, message: signed.message.replace("localhost:5173", "elsewhere.example") }), { code: "SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID" });
+  const other = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
+  await assert.rejects(broker.verify({ ...signed, signature: await other.signMessage({ message: signed.message }) }), { code: "WALLET_SIGNATURE_MISMATCH" });
+  const expired = await signedChallenge(broker); time += 300001;
+  await assert.rejects(broker.verify(expired), { code: "SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID" });
+  assert.equal(calls, 0);
+});
+
+test("user-editable metadata cannot substitute for an upstream wallet identity", async () => {
+  let revoked = false;
+  const broker = createWalletSessions({ origins: [origin], request: async path => {
+    if (path.includes("grant_type")) return tokens();
+    if (path.includes("logout")) { revoked = true; return null; }
+    return { id: subject, identities: [], user_metadata: { address: account.address, chain: "ethereum" } };
+  } });
+  await assert.rejects(broker.verify(await signedChallenge(broker)), { code: "UPSTREAM_WALLET_BINDING_UNVERIFIED" });
+  assert.equal(revoked, true);
+});
+
+test("concurrent reads rotate refresh tokens once and reject a changed subject", async () => {
+  let time = Date.now(), refreshes = 0, wrongSubject = false;
+  const broker = createWalletSessions({ origins: [origin], now: () => time, request: async (path, options) => {
+    if (path.includes("refresh_token")) { refreshes++; assert.equal(options.body.refresh_token, refreshes === 1 ? "test-upstream-refresh" : "rotated-refresh"); return { ...tokens(), refresh_token: "rotated-refresh" }; }
+    if (path.includes("grant_type=web3")) return tokens();
+    return wrongSubject ? { ...identity(), id: "another-subject" } : identity();
+  } });
+  const verified = await broker.verify(await signedChallenge(broker));
+  const context = { origin, cookieHeader: cookieHeader(verified) };
+  time += 3550000;
+  await Promise.all([broker.requireSession(context), broker.requireSession(context), broker.requireSession(context)]);
+  assert.equal(refreshes, 1);
+  time += 3550000; wrongSubject = true;
+  await assert.rejects(broker.requireSession(context), { code: "UPSTREAM_SUBJECT_MISMATCH" });
+  assert.equal((await broker.session(context)).authenticated, false);
+});
+
+test("logout revokes the local BFF handle even if the provider is unavailable", async () => {
+  const broker = createWalletSessions({ origins: [origin], request: async path => {
+    if (path.includes("logout")) throw new ProviderError("PROVIDER_TIMEOUT");
+    return path.includes("grant_type") ? tokens() : identity();
+  } });
+  const verified = await broker.verify(await signedChallenge(broker));
+  const context = { origin, cookieHeader: cookieHeader(verified) };
+  const result = await broker.logout(context);
+  assert.equal(result.upstreamRevoked, false);
+  assert.match(result.setCookies[0], /Max-Age=0/);
+  assert.equal((await broker.session(context)).authenticated, false);
+});
+
+test("provider origin denial is surfaced without minting a NodeHub session", async () => {
+  const request = createProviderHttp({ fetchImpl: async () => Response.json({ error: "invalid_grant", error_description: "Signed Ethereum message is using URI which is not allowed on this server, message was signed for another app" }, { status: 400 }) });
+  const broker = createWalletSessions({ origins: [origin], request });
+  const signed = await signedChallenge(broker);
+  await assert.rejects(broker.verify(signed), { code: "UNETWORK_ORIGIN_NOT_ALLOWED", status: 403 });
+  assert.equal((await broker.session({ origin, cookieHeader: signed.cookieHeader })).authenticated, false);
+});
+
+test("provider transport does not follow redirects or forward tokens to the bridge", async () => {
+  const calls = [];
+  const request = createProviderHttp({ fetchImpl: async (url, options) => { calls.push({ url, options }); return Response.json([]); } });
+  await request("/bridge/requests?owner=test", { bridge: true });
+  assert.equal(calls[0].options.redirect, "error");
+  assert.equal(calls[0].options.headers.authorization, undefined);
+  assert.equal(calls[0].options.headers.apikey, undefined);
+  await assert.rejects(request("/bridge/requests", { bridge: true, accessToken: "test" }), { code: "BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN" });
+});
+
+test("live mode is restricted to loopback integration until deployment review", () => {
+  assert.throws(() => createBffServer({ env: { NODE_ENV: "production" }, config: { mode: "live", allowedOrigins: [origin] } }), /LIVE_MODE_LOCAL_ONLY/);
+  assert.throws(() => createBffServer({ env: {}, config: { mode: "live", allowedOrigins: ["https://nodehub.example"] } }), /LIVE_MODE_LOCAL_ONLY/);
+});
+
+test("logout racing token rotation does not resurrect a BFF session", async () => {
+  let time = Date.now(), finishRotation, startRotation;
+  const rotating = new Promise(resolve => { startRotation = resolve; });
+  const deferred = new Promise(resolve => { finishRotation = resolve; });
+  const revoked = [];
+  const broker = createWalletSessions({ origins: [origin], now: () => time, request: async (path, options) => {
+    if (path.includes("refresh_token")) { startRotation(); await deferred; return { ...tokens(), access_token: "rotated-access" }; }
+    if (path.includes("logout")) { revoked.push(options.accessToken); return null; }
+    return path.includes("grant_type=web3") ? tokens() : identity();
+  } });
+  const verified = await broker.verify(await signedChallenge(broker));
+  const context = { origin, cookieHeader: cookieHeader(verified) };
+  time += 3550000;
+  const refresh = assert.rejects(broker.requireSession(context), { code: "SIGN_IN_REQUIRED" });
+  await rotating;
+  const logout = broker.logout(context);
+  finishRotation();
+  await Promise.all([refresh, logout]);
+  assert.ok(revoked.includes("rotated-access"));
+  assert.equal(revoked.includes("test-upstream-access"), false);
+  assert.equal((await broker.session(context)).authenticated, false);
+});
+
+const fixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url)));
+const bridgeConfig = JSON.parse(readFileSync(new URL("./fixtures/bridge-config.redacted.json", import.meta.url)));
+const fixtureMap = {
+  rewards_get_balance: 0, rewards_get_allocations: [], rewards_get_allocations_summary: fixture.rewards.allocationsSummary,
+  rewards_get_withdrawals: [], statistics_incentives_daily: [{ date: "2026-09-12", bucket: "one", sumMicros: 1000000, allocationCount: 1 }, { date: "2026-09-12", bucket: "two", sumMicros: 2000000, allocationCount: 1 }],
+  license_groups_get_all: [], licenses_get_licenses: [], licenses_get_all_ids: fixture.licenses.ids, licenses_get_activation_credits_balance: 0, licenses_get_uno_licenses_summary: fixture.licenses.summary,
+  statistics_incentives_by_hour: [], statistics_withdrawals_summary: fixture.statistics.withdrawalsSummary, statistics_fleet_summary: fixture.statistics.fleetSummary, statistics_license_performance: [],
+  kyc_get_status: [], wallet_settings_get: [{ walletAddress: account.address }], messaging_conversations_list: [], messaging_opt_in_get: false, bridge_in_transit_assets: [],
+};
+
+test("live BFF authenticates, protects all account reads, aggregates real responses, and retains partial results", async t => {
+  // Use the HTTP client to preserve the reverse proxy's Host header. Node's
+  // fetch may replace a caller-supplied Host with the target URL's authority.
+  const fetch = (url, init = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest(url, { method: init.method ?? "GET", headers: init.headers }, res => {
+      const chunks = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("error", reject);
+      res.on("end", () => {
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) for (const item of Array.isArray(value) ? value : [value]) if (item !== undefined) headers.append(key, item);
+        resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, headers }));
+      });
+    });
+    req.on("error", reject); req.end(init.body);
+  });
+  const calls = [];
+  let failBalance = false;
+  const server = createBffServer({ config: { mode: "live", allowedOrigins: [origin] }, upstreamFetch: async (url, options) => {
+    const u = new URL(url); calls.push({ url, options });
+    if (u.searchParams.get("grant_type")) return Response.json(tokens());
+    if (u.pathname.endsWith("/user")) return Response.json(identity());
+    if (u.pathname.endsWith("/config")) return Response.json(bridgeConfig);
+    if (u.pathname.endsWith("/requests")) { assert.equal(u.searchParams.get("owner"), account.address); assert.equal(options.headers.authorization, undefined); return Response.json([]); }
+    const name = u.pathname.split("/").at(-1);
+    assert.equal(options.headers.authorization, "Bearer test-upstream-access");
+    if (name === "statistics_license_daily") {
+      const body = JSON.parse(options.body);
+      assert.equal(body.licenseId, fixture.licenses.ids[0].id);
+      return Response.json([{ date: body.endDate, uptime: 0.9, sumMicros: 12345, allocationCount: 1, buckets: [] }]);
+    }
+    if (name === "rewards_get_balance" && failBalance) return Response.json({ error: "unavailable" }, { status: 503 });
+    assert.ok(Object.hasOwn(fixtureMap, name), name);
+    return Response.json(fixtureMap[name]);
+  } });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { host: "localhost:5173", origin, "content-type": "application/json" };
+  const routes = ["/api/dashboard/summary", "/api/statistics", "/api/licenses", "/api/bridge", "/api/account/status", "/api/rewards/withdrawals", "/api/rewards/allocations", "/api/licenses/history?licenseId=" + fixture.licenses.ids[0].id + "&days=30"];
+  for (const route of routes) assert.equal((await fetch(base + route, { headers })).status, 401);
+  assert.equal(calls.length, 0);
+  const challengeResponse = await fetch(base + "/api/auth/challenge", { method: "POST", headers, body: JSON.stringify({ address: account.address, chainId: 1 }) });
+  const c = await challengeResponse.json();
+  const verifiedResponse = await fetch(base + "/api/auth/verify", { method: "POST", headers: { ...headers, cookie: challengeResponse.headers.get("set-cookie").split(";")[0] }, body: JSON.stringify({ message: c.message, signature: await account.signMessage({ message: c.message }) }) });
+  assert.equal(verifiedResponse.status, 200);
+  const authenticatedHeaders = { ...headers, cookie: verifiedResponse.headers.getSetCookie()[0].split(";")[0] };
+  for (const route of routes) {
+    const response = await fetch(base + route, { headers: authenticatedHeaders });
+    const envelope = await response.json();
+    assert.equal(response.status, 200, route);
+    assert.equal(envelope.state, "ok", route + JSON.stringify(envelope.sources));
+    assert.equal(envelope.data.source, "upstream");
+    assert.equal(JSON.stringify(envelope).includes("test-upstream"), false);
+    if (route.startsWith("/api/licenses/history?")) {
+      assert.equal(envelope.data.licenseId, fixture.licenses.ids[0].id);
+      assert.equal(envelope.data.daily[0].amountMicros, "12345");
+    }
+    if (route === "/api/dashboard/summary") {
+      assert.equal(envelope.data.balanceMicros, "0");
+      assert.deepEqual(envelope.data.daily, [{ date: "2026-09-12", amountMicros: "3000000" }]);
+      const expected = fixture.rewards.allocationsSummary[0];
+      assert.deepEqual(envelope.data.rewardWindows, { todayMicros: String(expected.todayAmountMicros), thisWeekMicros: String(expected.thisWeekAmountMicros), last7DaysMicros: String(expected.last7DaysAmountMicros) });
+    }
+  }
+  failBalance = true;
+  const partial = await (await fetch(base + "/api/dashboard/summary", { headers: authenticatedHeaders })).json();
+  assert.equal(partial.state, "partial"); assert.equal(partial.data.balanceMicros, null); assert.equal(partial.data.daily.length, 1);
+  for (const [route, upstream, expected] of [
+    ["/api/licenses?page=2", "licenses_get_licenses", { role: "uno", page: 2, pageSize: 20, enabled: true, skip: 20, take: 20 }],
+    ["/api/statistics?page=2", "statistics_license_performance", { sort: "ups_all", dir: "desc", ungrouped: false, pageLimit: 25, pageOffset: 25 }],
+    ["/api/rewards/withdrawals?page=2", "rewards_get_withdrawals", { skip: 20, take: 20 }],
+    ["/api/rewards/allocations?page=2", "rewards_get_allocations", { skip: 20, take: 20 }],
+  ]) {
+    const start = calls.length;
+    const response = await fetch(base + route, { headers: authenticatedHeaders });
+    const result = await response.json();
+    assert.equal(response.status, 200, route);
+    assert.equal(result.data.pagination.page, 2);
+    assert.equal(result.data.pagination.returnedCount, 0);
+    const call = calls.slice(start).find(c => new URL(c.url).pathname.endsWith(upstream));
+    assert.deepEqual(JSON.parse(call.options.body), expected);
+  }
+  const before = calls.length;
+  assert.equal((await fetch(base + "/api/licenses?owner=another", { headers: authenticatedHeaders })).status, 400);
+  assert.equal(calls.length, before);
+  for (const query of ["page=2&page=3", "page=-1", "page=2&filter=other", "page=999999"]) assert.equal((await fetch(base + "/api/licenses?" + query, { headers: authenticatedHeaders })).status, 400);
+  assert.equal(calls.length, before);
+  assert.equal((await fetch(base + "/api/auth/challenge", { method: "POST", headers: { ...headers, origin: "https://evil.example" }, body: "{}" })).status, 403);
+  assert.equal((await fetch(base + "/api/dashboard/summary", { headers: { ...authenticatedHeaders, host: "evil.example" } })).status, 403);
+});

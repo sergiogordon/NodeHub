@@ -1,0 +1,123 @@
+/**
+ * Source-only route inventory extracted from the current portal bundle.
+ *
+ * These names are useful for completeness and threat modeling, but they are
+ * not live captures. Every entry is disabled and has no response validator.
+ * They must not be generically proxied. Alias editing has a separate bounded
+ * command adapter in license-alias.mjs with source-verified request semantics,
+ * confirmation and owned readback; its live acceptance is recorded separately.
+ * All other mutations still require request, ownership and effect validation.
+ */
+
+function sourceRoute(origin, path, mutation) {
+  return Object.freeze({
+    origin,
+    path,
+    method: "POST",
+    enabled: false,
+    safety: mutation ? "write-unknown" : "read-observed",
+    requestShape: mutation ? "Source-observed only; mutation body and side effects are not captured" : "Source-observed only; exact request body is not captured",
+    responseShape: mutation ? "Source-observed mutation; response, idempotency, and authorization are unknown" : "Source-observed only; complete response schema and authorization are unknown",
+  });
+}
+
+function rpcRoute(name, mutation = false) {
+  return sourceRoute("api", `/rest/v1/rpc/${name}`, mutation);
+}
+
+function functionRoute(name, mutation = false) {
+  return sourceRoute("api", `/functions/v1/${name}`, mutation);
+}
+
+const rpcReads = [
+  ["cli.task.admin-calls", "cli_task_admin_get_calls"],
+  ["cli.task.admin-calls-summary", "cli_task_admin_get_calls_summary"],
+  ["cli.task.admin-enrollments", "cli_task_admin_get_enrollments"],
+  ["cli.task.device-state", "cli_task_get_device_state"],
+  ["cli.task.user-enrollments", "cli_task_get_user_enrollments"],
+  ["email.canonical-claimed", "email_canonical_claimed_for_self"],
+  ["license.analytics-by-licenses", "license_analytics_get_by_licenses"],
+  ["license.groups-single", "license_get_groups"],
+  ["license.owner-contact", "license_owner_contact_get"],
+  ["licenses.ban-ids", "licenses_get_ban_ids"],
+  ["licenses.ban-licenses", "licenses_get_ban_licenses"],
+  ["licenses.by-ids", "licenses_get_by_ids"],
+  ["licenses.marketplace", "licenses_get_marketplace_licenses"],
+  ["messaging.mass-recipients", "messaging_mass_message_recipients_get"],
+  ["news.feed", "news_get_feed"],
+  ["news.post", "news_get_post"],
+  ["rewards.available-bank-withdrawal", "rewards_compute_available_bank_withdrawal"],
+  ["survey.sessions", "survey_get_sessions"],
+];
+
+const rpcMutations = [
+  ["bank.account-save", "bank_account_save"],
+  ["cli.task.pause", "cli_task_pause"],
+  ["cli.task.resume", "cli_task_resume"],
+  ["cli.task.unenroll", "cli_task_unenroll"],
+  ["lease.extension.approve", "lease_extension_approve"],
+  ["lease.extension.bulk-extend", "lease_extension_bulk_extend"],
+  ["lease.extension.cancel", "lease_extension_cancel"],
+  ["lease.extension.decline", "lease_extension_decline"],
+  ["lease.extension.extend", "lease_extension_extend"],
+  ["lease.extension.request", "lease_extension_request"],
+  ["license.group-members.add-bulk", "license_group_members_add_bulk"],
+  ["license.group-members.toggle", "license_group_members_toggle"],
+  ["license.groups-create", "license_groups_create"],
+  ["license.groups-delete", "license_groups_delete"],
+  ["license.groups-update", "license_groups_update"],
+  ["licenses.activate", "licenses_activate_license"],
+  ["licenses.ban", "licenses_ban_ulo"],
+  ["licenses.bulk-create-leases", "licenses_bulk_create_license_leases"],
+  ["licenses.bulk-end-leases", "licenses_bulk_end_license_leases"],
+  ["licenses.bulk-save-settings", "licenses_bulk_save_license_settings"],
+  ["licenses.create-device-binding", "licenses_create_license_device_binding"],
+  ["licenses.create-lease", "licenses_create_license_lease"],
+  ["licenses.delete-settings", "licenses_delete_license_settings"],
+  ["licenses.end-device-bindings", "licenses_end_license_device_bindings"],
+  ["licenses.end-lease", "licenses_end_license_lease"],
+  ["licenses.save-settings", "licenses_save_license_settings"],
+  ["licenses.bulk-unban", "licenses_bulk_unban_ulo"],
+  ["licenses.unban", "licenses_unban_ulo"],
+  ["licenses.update-alias", "licenses_update_license_alias"],
+  ["messaging.conversation-block", "messaging_conversation_block"],
+  ["messaging.conversation-mark-read", "messaging_conversation_mark_read"],
+  ["messaging.opt-in-set", "messaging_opt_in_set"],
+  ["notifications.push-register", "register_device_push_notification_token"],
+  ["notifications.push-deregister", "deregister_device_push_notification_tokens"],
+  ["sms.task.pause", "sms_task_pause"],
+  ["sms.task.resume", "sms_task_resume"],
+  ["user.contacts-save", "user_contacts_save"],
+];
+
+const functionReads = [
+  ["cli.task.matches", "survey_task_get_matches"],
+  ["email.validate", "email_validate"],
+  ["exports.licenses", "export_licenses"],
+  ["geolocation", "geolocation"],
+  ["license.groups-by-id", "license_groups_get_by_id"],
+  ["license.holder-last-seen", "license_holder_last_seen"],
+];
+
+const functionMutations = [
+  ["cli.task.enroll", "cli_task_enroll"],
+  ["cli.task.verify-call", "cli_task_verify_call"],
+  ["cli.task.verify-phone", "cli_task_verify_phone_number"],
+  ["license.activation-credits-purchase", "license_activation_credits_purchase"],
+  ["licenses.claim-lease", "licenses_claim_lease"],
+  ["licenses.claim-marketplace", "licenses_claim_marketplace"],
+  ["merge-account", "merge_account"],
+  ["messaging.mass-send", "messaging_mass_message_send"],
+  ["messaging.send", "messaging_send_message"],
+  ["sms.task.verify-message", "sms_task_verify_message"],
+  ["support.submit-ticket", "submit_support_ticket"],
+  ["survey.task.start-session", "survey_task_start_session"],
+  ["withdrawal.quote-bank", "withdrawal_quote_bank"],
+];
+
+export const SOURCE_ONLY_UPSTREAM_ROUTES = Object.freeze(Object.fromEntries([
+  ...rpcReads.map(([id, name]) => [id, rpcRoute(name)]),
+  ...rpcMutations.map(([id, name]) => [id, rpcRoute(name, true)]),
+  ...functionReads.map(([id, name]) => [id, functionRoute(name)]),
+  ...functionMutations.map(([id, name]) => [id, functionRoute(name, true)]),
+]));

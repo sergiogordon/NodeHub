@@ -1,0 +1,189 @@
+# Native NodeHub dashboard acceptance
+
+## Current acceptance — 2026-09-13 UTC
+
+Latest addition: native alias editing is implemented with an explicit 24-character
+input, before/after preview, two-minute one-use confirmation, fresh owner-wallet
+checks, changed-record rejection and mandatory readback. A lost response is not
+automatically retried. Nine additional tests cover the command and authenticated
+HTTP flow; full verification now passes with 152 tests. No real alias has been
+changed yet. The user allowed selecting any license for testing; the proposed
+target will be an unnamed license and proposed alias `NodeHub test`, with an
+exact before/after confirmation before the live save. Wallet sign-in is still
+required in Comet. Lease mutations remain unimplemented.
+
+The provider-origin approval blocker is resolved by provider-audience SIWE,
+as documented in [the authentication findings](provider-audience-login.md).
+The historical entries below are development history, not current prerequisites.
+
+Verified in authenticated Comet: real reward balances and payouts, the
+5,005-license inventory, captured device/lease/attestation/uptime fields, an empty
+license-history period, and a populated 30-day daily reward/uptime history.
+Security renders verification status; its message-count source returned partial
+availability during the latest page check and is not claimed as fully working.
+
+Current UI additions:
+
+- Two-decimal reward and uptime displays, retaining exact integer micro-units
+  for calculations. Reward displays are USD gross denomination, not net payouts.
+- Official current ULO handbook page 16 confirms `1 UP = $1.00 USD`:
+  https://storage.googleapis.com/unetwork-io/ULO%20UNETWORK%20USER%20GUIDE%202026.pdf
+  The page was extracted and visually inspected. This is not a market price for
+  UNT/WMTx. The UI links this source and explains fees are excluded.
+- Bar, Line and Area chart options; 1D (today's UTC daily total), 7D and 30D
+  remain available alongside 90D/All. No fabricated hourly samples.
+- License inventory opens a dedicated workspace with Overview, Rewards & uptime,
+  and Identifiers sections. Technical IDs are not the default expanded content.
+- Per-license history includes recorded reward totals, earning days, and mean
+  uptime over returned records. Missing days are explicitly excluded.
+- An on-demand earning-license count endpoint scans every validated performance
+  page, checks exact current account membership before/after, rejects incomplete
+  or duplicate coverage, and exposes unique positive-net-reward counts for the
+  provider's 24-hour, 7-day and 30-day windows. It is bounded to 10,000 licenses,
+  four concurrent reads and 90 seconds, with account-isolated two-minute caching.
+  Populated live acceptance of this new endpoint still remains to be completed.
+
+Build and full `npm run verify` passed with 143 tests, contract/secret/client
+artifact audits, current public-bundle coverage, and both public live canaries.
+Tests use isolated synthetic inputs; the running live UI does not.
+
+The updated backend was then restarted. A fresh, memory-only test wallet passed
+native sign-in, wallet identity binding, all seven aggregate read routes, the
+new earning-count endpoint (verified real zero-license counts), local replay
+rejection, foreign-license rejection, client owner rejection, and logout with
+upstream revocation. No wallet secret, signature, or session credential was saved.
+The user's Comet session must be signed in again after this restart before
+the new populated-fleet scan can be accepted. The user was asked to complete
+the wallet signature; the wallet extension prompt is a user handoff.
+
+Remaining: historical daily unique-earning-license overlay, populated acceptance
+of whole-fleet count scans, lease/alias management with controlled write/readback
+proof, complete page/error recovery QA, and separate external hosting hardening.
+[Mutation request contracts and safety requirements](license-management-contracts.md)
+are now recorded; no real lease was changed as a test.
+
+## Historical implementation notes (superseded where noted above)
+
+> Authentication update, 2026-09-13 UTC: native provider-audience SIWE is now
+> implemented and live-tested with Coinbase in Comet and disposable wallets.
+> The old URI blocker below is superseded by
+> [the current findings](provider-audience-login.md). Populated page acceptance
+> is in progress, not implied by authentication success.
+
+## Product boundary
+
+NodeHub is the destination for account viewing. Unetwork supplies wallet
+authentication and account data; opening its portal is not an acceptable
+substitute for native rewards, licenses, nodes, or trends. No portal redirect
+buttons remain in the app shell, connection card, or account views.
+
+## Implemented and checked in this pass
+
+- Separate Overview and Rewards views. Overview exposes available, pending,
+  total recorded, today, this-week, and last-seven-days rewards, license
+  participation counts, earnings history, recent payouts, and internal links.
+- The live adapter now preserves `todayAmountMicros`, `thisWeekAmountMicros`,
+  and `last7DaysAmountMicros` from the existing allocations-summary response.
+  Absent sources remain null, not zero. Period labels do not infer yesterday
+  or a timezone boundary from the provider's `today` field.
+- License and fleet tables have native expandable details with full license
+  and node IDs, flags, lease status, and 30-day rewards where supplied.
+- Nodes displays fleet average/best/worst uptime and per-license seven-day
+  uptime. The public portal's current `index-BhQmc21Z.js` explicitly multiplies
+  both fleet and per-license uptime fractions by 100. NodeHub rejects values
+  outside 0–1 instead of guessing units. Source inspected at
+  https://manage.unetwork.io/assets/index-BhQmc21Z.js on 2026-09-12.
+- Payout/allocation paging, chart periods, bridge history, verification status,
+  and lease preferences remain inside NodeHub. Transfers, preference edits,
+  and full messaging are not represented by misleading external action buttons.
+- Light/dark theme and saved preference remain available across sections.
+
+Verification: production build succeeds; 121 tests pass, including actual TSX
+rendering, exact reward-window HTTP projection, native links/details, uptime
+units, empty/failed source states, and existing authentication isolation checks.
+Client artifact, contract, and secret scans pass. Render/HTTP tests use isolated
+synthetic inputs; no mock data or fake login was added to the running product.
+The local live-mode backend was restarted to load the new projection.
+
+The running browser confirms the native shell and connection guidance without
+portal links. Comet currently shows the wallet ready and account sign-in still
+required. This is not authenticated acceptance of the populated dashboard.
+
+## Still required for the full goal
+
+1. Accepted NodeHub SIWE exchange and matching provider identity; current
+   evidence remains the provider URI restriction in `live-connection-status.md`.
+2. Real empty and populated account verification of every native page, counts,
+   periods, units, pagination, and failure recovery.
+3. Per-license daily uptime/reward history: now implemented as described below,
+   but live account acceptance and upstream ownership enforcement remain to be
+   verified. Current tests do not establish the provider's RLS behavior.
+4. Historical count of earning licenses alongside daily rewards: no verified
+   projection currently supplies this series. Do not infer it from current
+   license totals or the number of reward allocation rows.
+5. Live replay/expiry, token lifecycle, wallet switching, and subject isolation
+   acceptance remain distinct from passing local tests.
+
+No claim of product completion or external deployment readiness is made.
+
+## Per-license history implementation
+
+`GET /api/licenses/history?licenseId=<selected-id>&days=30` is now wired into
+both license inventory and fleet details. Selecting “View reward & uptime
+history” opens a full-width native panel with a shared 7/30/90/365-day selector,
+uptime chart, daily/cumulative rewards chart, and exact daily records paged at
+25 rows. Period changes cancel stale browser reads; account changes cannot
+restore a prior account's data. Missing dates remain gaps, not zero uptime.
+
+The backend requires a real session, retrieves the session's current
+`licenses_get_all_ids` response, validates membership, and only then invokes
+the captured `statistics_license_daily` RPC with `{ licenseId, startDate,
+endDate }`. An absent license returns 404; failed or malformed membership
+cannot authorize the history call. Client owners, arbitrary dates, duplicate
+query keys, and unbounded ranges are rejected. Dates are derived in UTC and
+responses must fit the requested period, contain at most one row per day, and
+pass the captured schema. Task buckets and incidental fields are not exposed.
+Fixture mode deliberately returns unavailable for this route; it does not
+invent a working authenticated history.
+
+Verification after this addition: build and all 128 tests pass; client artifact,
+contract, and secret scans pass. Tests include the complete local HTTP
+authentication-to-history path with an isolated simulated provider, membership
+removal between requests, foreign selectors, malformed lists, response dates,
+exact micro-units, sparse chart geometry, and rendered history components.
+There are now 21 allowlisted account-read sources. Comet still reports account
+sign-in required. No real populated history has been loaded through NodeHub.
+
+## Live unblock audit — 2026-09-13 01:41 UTC
+
+A new unfunded wallet was generated only in process memory and used through
+NodeHub's actual challenge/signature/verify flow. The message was bound to
+`localhost:5173` and `http://localhost:5173/`. At
+`2026-09-13T01:41:06.147Z`, verification returned HTTP 403
+`UNETWORK_ORIGIN_NOT_ALLOWED`; no session cookie was issued. No wallet key,
+signature, token, or browser session was copied into this document or reused.
+The user's Coinbase wallet and signed-in portal session were untouched.
+
+Fresh DNS still maps `api.unityedge.io` to auth project
+`vtllpagtmncbkywsqccd`. The connected Supabase project listing exposes only
+`mbaysbkvpoazkrfqeyrd` (named `unity`), not that auth project. The similarly
+named but unrelated project was not modified.
+
+Required external change: an administrator of the actual Unetwork auth
+project must approve `http://localhost:5173/` under Authentication → URL
+Configuration → Redirect URLs, preserving existing entries and the Site URL.
+Alternatively, provide an approved NodeHub origin and the corresponding
+integration authority. Approval must be followed by fresh live sign-in and
+full empty/populated-account acceptance; it is not proof those checks pass.
+
+The remaining earning-license count series cannot be treated as verified from
+`statistics_incentives_daily`: its observed allocation count is not a unique
+license count. Correct aggregation requires validated per-license history and
+historical membership semantics or a verified dedicated source. Current
+license inventory alone cannot establish which licenses earned in the past.
+
+The provider URL restriction has persisted across at least three consecutive
+goal turns. Native viewing implementation progressed during those turns;
+completion is now blocked on provider approval and live account evidence,
+not on an unfinished background job. Repeating signatures or manufacturing
+account data is not an acceptance substitute.

@@ -1,0 +1,99 @@
+# License management: discovered requests and remaining acceptance
+
+Observed 2026-09-13 UTC in the official public JavaScript:
+https://manage.unetwork.io/assets/index-BhQmc21Z.js
+
+These are request contracts from the shipped client, not successful mutation
+captures. No real license was renamed, revoked, extended, or modified during
+this investigation. Lease mutations remain disabled. Alias editing now has the
+dedicated confirmation flow described below, with live acceptance still pending.
+
+| Intended action | RPC | Exact body keys |
+| --- | --- | --- |
+| Rename alias | `licenses_update_license_alias` | `alias`, `licenseId` |
+| End lease | `licenses_end_license_lease` | `licenseId` |
+| Extend lease directly | `lease_extension_extend` | `p_licenseId`, `p_durationMonths` |
+| Update future lease defaults / marketplace settings | `licenses_save_license_settings` | `leaseDefaultDurationMonths`, `leaseDefaultMinUptimePercentage`, `leaseDefaultSharePercentage`, `licenseId`, `marketplaceOn` |
+
+The official client treats these operations as successful when no RPC error
+is returned; it then invalidates license queries. A success response alone is
+not proof of the intended resulting state. NodeHub should read back the selected
+license and compare the exact requested change.
+
+## Implemented alias flow
+
+The public alias dialog truncates the input to 24 JavaScript string units and
+trims it on save; an empty string clears it. NodeHub matches that limit/trim
+behavior and additionally rejects control characters.
+
+Three same-origin POST routes exist only in loopback live mode:
+
+- `/api/licenses/alias/preview`: `{ licenseId, page, alias }`. Reads fresh
+  membership and the selected UNO inventory page, requires the explicit owner
+  wallet column to match the session, and returns a two-minute before/after preview.
+- `/api/licenses/alias/confirm`: `{ confirmationId }`. Consumes the random
+  confirmation once, verifies it belongs to this exact server session, rechecks
+  ownership/current alias, and makes one upstream RPC attempt. A readback is
+  required before returning `verified`. An ambiguous result is `unconfirmed`.
+- `/api/licenses/alias/status`: `{ licenseId, page }`. Performs an owned read
+  without another mutation, for resolving an ambiguous save.
+
+The browser never submits an owner, provider token, arbitrary RPC name, or
+replacement payload with its confirmation. Cross-origin requests, non-JSON
+requests, extra fields and query parameters fail closed. Previews and request
+rates are bounded; concurrent edits of one license are serialized locally.
+An expired/replayed confirmation or an intervening alias change cannot write.
+
+There is no observed upstream atomic compare-and-set argument. Rechecking the
+alias before writing detects earlier changes but cannot eliminate a concurrent
+edit made directly in another client between check and write. NodeHub does not
+claim upstream transactional concurrency control or verified upstream RLS from
+local tests. The Supabase security review informed the explicit owner check and
+the rule that an RPC success is insufficient without readback.
+
+Automated coverage includes the full HTTP wallet-login → preview → confirmation
+→ readback path against an isolated simulated provider, changed ownership and
+session, expired/replayed confirmations, no-op success, lost write response,
+missing readback, request injection, rate limiting, and client non-retry behavior.
+These tests do not mutate the user's real licenses. A user-selected alias and
+explicit before/after confirmation are still needed for live acceptance.
+
+## Required implementation boundary
+
+- Derive the wallet and user from the server-held session, never from form data.
+- Fetch fresh ownership and current lease details before displaying a preview
+  and again before submission; inventory visibility alone is not permission to
+  edit a license held under a different role.
+- Use separate, explicitly allowlisted commands, not a generic RPC proxy.
+- Validate field ranges from the current portal controls and actual response
+  contracts. Do not guess duration limits, percentage units, or cancellation rules.
+- Show an explicit before/after confirmation, including the selected alias/ID,
+  current lease end, proposed end, and financial/access consequences.
+- Bind a one-use confirmation to the server session, exact target, operation,
+  payload, and current record version. Reject changed/expired previews.
+- Never automatically retry an ambiguous write. Read back first; extending a
+  lease twice is not equivalent to retrying a read.
+- Redact credentials and private holder details from errors and audit records.
+
+## Semantics still requiring validation
+
+`saveLicenseSettings` changes lease defaults and marketplace settings. It must
+not be labeled as modifying an already-active lease's agreed terms without
+evidence that it does so. Separate extension request/approval/cancel/decline RPCs
+also exist, so the direct-extension path may have role or state restrictions.
+Ending a lease may affect a holder's access and earnings; test it only on an
+explicitly designated license after confirmation of those consequences.
+
+The next controlled mutation should be a user-selected alias change with its
+exact new value, ownership checks, and readback. Lease actions require separate
+selected targets and desired terms. An unfunded wallet with no license inventory
+cannot validate successful license mutation behavior.
+
+## Historical earning-license chart research
+
+The source also exposes `license_analytics_get_by_licenses` with
+`{ p_license_ids: licenseIds, p_since: since }`. Its populated response schema,
+coverage limits, and reward ownership semantics are not captured yet. This is
+a promising batch source, not yet an enabled chart data source. Current
+24-hour/7-day/30-day earning counts use fully covered performance pages;
+they must not be interpolated into a daily historical series.

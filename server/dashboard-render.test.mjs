@@ -1,0 +1,336 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { connectionPresentation } from "../src/lib/connection-state.ts";
+
+// Compile the actual TSX views in memory. Synthetic inputs are confined to
+// this test; no fake session or dataset is added to the running application.
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';";
+const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
+const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
+const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
+const indexSource = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const bundle = await build({
+  stdin: { contents: source + "\nexport { DataTable, Trend, Pagination, Overview, RecordDetails, Rewards, Licenses, Nodes, Bridge, Account, Surface, ConnectAccountCard, startResourceRead, DashboardShell };\nexport { ConnectionStatus } from './components/account-connection';\nexport { BffClientError } from './lib/bff-client';\nexport { ThemeToggle } from './components/theme-toggle';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", external: ["react", "react/jsx-runtime"], logLevel: "silent",
+});
+const compiled = { exports: {} };
+new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
+const views = compiled.exports;
+const render = (view, props) => renderToStaticMarkup(createElement(views[view], props));
+
+test("connected-wallet UI shows two explicit steps and one sign-in action", () => {
+  const state = connectionPresentation({ authenticated: false, walletReady: true, checking: false, busy: false });
+  const header = render("ConnectionStatus", { state });
+  const sidebar = render("ConnectionStatus", { state });
+  assert.equal(header, sidebar);
+  assert.match(header, /Sign-in required/);
+  const card = render("ConnectAccountCard", { state, onSignIn() {} });
+  assert.match(card, /Unetwork sign-in required/);
+  assert.match(card, /Complete · Wallet ready/);
+  assert.match(card, /Required · Account access/);
+  assert.equal((card.match(/<button\b/g) ?? []).length, 1);
+  assert.doesNotMatch(card, /Sign in with wallet|Account not signed in/);
+  assert.equal((shellSource.match(/<ConnectionStatus state=\{connection\}/g) ?? []).length, 2);
+  assert.doesNotMatch(source, /Account not signed in|\? "Wallet connected"/);
+});
+
+test("URL-blocked UI explains the actual restriction without redirecting away from NodeHub", () => {
+  const state = connectionPresentation({ authenticated: false, walletReady: true, checking: false, busy: false, errorCode: "UNETWORK_ORIGIN_NOT_ALLOWED" });
+  const card = render("ConnectAccountCard", { state, onSignIn() {} });
+  assert.match(card, /Unetwork sign-in is blocked/);
+  assert.match(card, /Complete · Wallet ready/);
+  assert.match(card, /Authentication failed · Retry available/);
+  assert.match(card, /Retry sign-in/);
+  assert.match(card, /unitynodes.io/);
+  assert.doesNotMatch(card, /administrator needs to approve/);
+  assert.match(card, /role="alert"/);
+  assert.match(card, /Unetwork rejected the authentication audience/);
+  assert.doesNotMatch(card, /href="https:|Open Unetwork portal/);
+  assert.doesNotMatch(card, /<button[^>]*>Sign in to Unetwork/);
+});
+
+test("a browser without a wallet gets recovery guidance instead of a dead-end sign-in button", () => {
+  const state = connectionPresentation({ authenticated: false, walletReady: false, checking: false, busy: false, walletAvailable: false });
+  assert.equal(state.phase, "unsupported");
+  assert.equal(state.label, "Wallet not detected");
+  const card = render("ConnectAccountCard", { state, onSignIn() {} });
+  assert.match(card, /A browser wallet is needed/);
+  assert.match(card, /where your wallet extension is enabled/);
+  assert.doesNotMatch(card, /<button|Account connection steps|Please try again/);
+  assert.match(card, /Your dashboard stays in NodeHub/);
+  assert.doesNotMatch(card, /href="https:|Open Unetwork portal/);
+});
+
+test("a wallet provider read failure tells the user how to recover", () => {
+  const state = connectionPresentation({ authenticated: false, walletReady: false, checking: false, busy: false, walletError: true });
+  const card = render("ConnectAccountCard", { state, walletMessage: "The wallet did not respond.", onSignIn() {} });
+  assert.match(card, /Wallet connection needs attention/);
+  assert.match(card, /The wallet did not respond/);
+  assert.match(card, /Needs attention · Try again/);
+  assert.match(card, /Try wallet again/);
+  assert.doesNotMatch(card, /Wallet not connected/);
+});
+
+test("dashboard shell uses real section links, a skip link and a closed native mobile dialog", () => {
+  const connection = connectionPresentation({ authenticated: false, walletReady: true, checking: false, busy: false });
+  const html = render("DashboardShell", { active: "Rewards", connection, walletLabel: "Wallet ready", authenticated: false, busy: false, loading: false, onLogout() {}, async onRefresh() {}, children: createElement("p", null, "Account content") });
+  assert.match(html, /Skip to content/);
+  assert.match(html, /id="main-content"/);
+  assert.match(html, /Your earnings, allocations, and payout history/);
+  for (const page of ["overview", "nodes", "rewards", "bridge", "licenses", "security", "settings"]) assert.ok(html.includes('href="#/' + page + '"'));
+  assert.equal((html.match(/aria-current="page"/g) ?? []).length, 2); // desktop and closed mobile copy
+  assert.match(html, /<dialog[^>]*aria-label="Navigation"/);
+  assert.doesNotMatch(html, /<dialog[^>]*\sopen(?:=|\s|>)/);
+  assert.match(html, /aria-haspopup="dialog" aria-expanded="false"/);
+  assert.doesNotMatch(html, /<button[^>]*>Rewards/);
+});
+
+test("theme toggle has an explicit accessible state and a no-flash bootstrap", () => {
+  const toggle = render("ThemeToggle");
+  assert.match(toggle, /data-theme-toggle="true"/);
+  assert.match(toggle, /aria-label="Switch to dark theme"/);
+  assert.match(toggle, /aria-pressed="false"/);
+  assert.match(themeSource, /localStorage\.setItem\(THEME_STORAGE_KEY, theme\)/);
+  assert.match(themeSource, /prefers-color-scheme: dark/);
+  assert.match(bootstrapSource, /localStorage\.getItem\(THEME_STORAGE_KEY\)/);
+  assert.match(bootstrapSource, /document\.documentElement\.dataset\.theme = theme/);
+  assert.match(indexSource, /src="\/src\/theme-bootstrap\.ts"/);
+  assert.doesNotMatch(indexSource, /localStorage\.getItem/);
+});
+
+test("primary button and muted-copy colors meet normal-text contrast on their surfaces", () => {
+  const luminance = hex => hex.match(/[\da-f]{2}/gi).map(x => parseInt(x, 16) / 255).map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
+  const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05);
+  const button = readFileSync(new URL("../src/components/ui/button.tsx", import.meta.url), "utf8");
+  const color = button.match(/default: "bg-\[#([\da-f]+)\] text-white/)?.[1];
+  assert.ok(color && contrast(color, "ffffff") >= 4.5);
+  assert.ok(contrast("475569", "f7f9fb") >= 4.5);
+  assert.doesNotMatch(shellSource, /text-slate-400/);
+  const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  assert.match(css, /prefers-reduced-motion: reduce/);
+  assert.match(css, /:focus-visible/);
+});
+
+test("failed tables and earnings history render unavailable, not empty activity", () => {
+  const table = render("DataTable", { headers: ["Rewards"], rows: [], unavailable: true, empty: "No payouts returned." });
+  assert.match(table, /temporarily unavailable/);
+  assert.doesNotMatch(table, /No payouts returned/);
+  const chart = render("Trend", { daily: [], unavailable: true });
+  assert.match(chart, /Earnings history is temporarily unavailable/);
+  assert.doesNotMatch(chart, /No earnings recorded|<svg/);
+});
+
+test("earnings render rounded dollars, meaningful sub-cent axes and accessible controls", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const chart = render("Trend", { daily: [{ date: today, amountMicros: "1" }] });
+  assert.match(chart, /\$0\.00 rewards<\/title>/);
+  assert.match(chart, />\$0\.01<\/text>/); // the axis spans at least one cent
+  assert.match(chart, /aria-label="Earnings view"/);
+  assert.match(chart, /aria-label="Chart period"/);
+  assert.match(chart, /UTC dates/);
+  assert.match(chart, /View earnings data/);
+  assert.doesNotMatch(chart, /<table/); // collapsed details are lazy, not thousands of hidden rows
+  assert.match(chart, /<h2/); assert.doesNotMatch(chart, /<h3/);
+  const table = render("DataTable", { label: "Payout history", headers: ["Date", "Rewards"], rows: [[today, "0.000001"]] });
+  assert.match(table, /aria-label="Payout history"/);
+  assert.equal((table.match(/scope="col"/g) ?? []).length, 2);
+});
+
+test("license workspace separates concise operational facts from technical IDs and history", () => {
+  const license = { id: "owned-full-license-identifier", alias: "My device", nodeId: "owned-full-node-identifier", isOnline: false, isBound: true, isLeased: false, uptime: 0.975, flagged: false, deviceName: "Phone", activationStartAt: null };
+  const detail = render("LicenseDetail", { license, onBack() {} });
+  for (const text of ["Back to inventory", "My device", "Offline", "97.50%", "Lease &amp; activation", "Device &amp; validation", "Identifiers", "Rewards &amp; uptime"]) assert.ok(detail.includes(text), text);
+  assert.doesNotMatch(detail, /owned-full-node-identifier|<details|Loading license history/);
+  const editable = render("LicenseDetail", { license, onBack() {}, onAliasSaved() {}, historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} } });
+  assert.match(editable, /Edit alias/);
+  assert.doesNotMatch(editable, /Confirm alias change|Alias saved/); // no write or success before user interaction
+  const inventory = render("Licenses", { data: { summary: null, licenses: [license], groups: [] }, missing: [] });
+  assert.match(inventory, /Open license My device/);
+  assert.doesNotMatch(inventory, /<details|Activation start|Node ID/);
+});
+
+test("partial rewards do not fabricate zero values or a successful empty history", () => {
+  const result = render("Rewards", { missing: ["rewards.daily-statistics", "rewards.withdrawals"], data: {
+    balanceMicros: null, pendingMicros: null, recordedMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: null },
+  } });
+  assert.match(result, /Earnings history is temporarily unavailable/);
+  assert.doesNotMatch(result, /No payouts returned|No earnings recorded|>0\.00</);
+});
+
+test("pagination offers previous-page recovery and does not invent a total", () => {
+  const failed = render("Pagination", { label: "Licenses", page: 2, loading: false, onChange() {}, info: { page: 2, pageSize: 20, unavailable: true, returnedCount: null, totalCount: null, nextPage: null } });
+  assert.match(failed, /aria-label="Licenses pagination"/);
+  assert.match(failed, /Page 2/);
+  assert.doesNotMatch(failed, /0 total|0 returned/);
+  const buttons = [...failed.matchAll(/<button([^>]*)>(.*?)<\/button>/g)];
+  assert.equal(buttons[0][2], "Previous"); assert.doesNotMatch(buttons[0][1], /\sdisabled(?:=|\s|$)/);
+  assert.equal(buttons[1][2], "Next"); assert.match(buttons[1][1], /\sdisabled(?:=|\s|$)/);
+  const first = render("Pagination", { label: "Fleet", page: 1, loading: true, onChange() {} });
+  assert.equal((first.match(/disabled=""/g) ?? []).length, 2);
+});
+
+test("every account page renders its populated read projection", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const summary = { balanceMicros: "340000000", pendingMicros: "2500000", recordedMicros: "440000000", daily: [{ date: today, amountMicros: "1000000" }], withdrawals: [{ date: today, amountMicros: "100000000", source: "Rewards withdrawal", status: "Completed" }], licenseSummary: { totalLicensesCount: 3, boundLicensesCount: 2, leasedLicensesCount: 1 }, bridge: { transitAssetCount: 0 } };
+  for (const page of ["Overview", "Rewards"]) {
+    const html = render(page, { data: summary, missing: [] });
+    assert.match(html, /340\.00/, page);
+    assert.match(html, /Daily rewards for 30D/, page);
+    assert.ok(html.includes("<title>" + today + ": $1.00 rewards</title>"), "Chart tooltips must contain accessible text");
+    assert.match(html, /Completed/, page);
+    assert.doesNotMatch(html, /NaN|undefined|Invalid Date|NDX/, page);
+    assert.match(html, /USD reward value/);
+    assert.doesNotMatch(html, /manage\.unetwork\.io/, page);
+    for (const value of ["bar", "line", "area"]) assert.ok(html.includes('value="' + value + '"'));
+    assert.match(html, />1D</);
+  }
+  const nodes = render("Nodes", { missing: [], data: { fleetSummary: [{ boundLicenses: 2, availableToLease: 1, ups7dMicros: 7000000 }], daily: summary.daily, licensePerformance: [{ alias: "Test license", nodeId: "test-node-1", bound: true, ups24hMicros: 1000000, ups7dMicros: 7000000, upsAllMicros: 12000000 }] } });
+  assert.match(nodes, /Fleet performance/); assert.match(nodes, /Test license/); assert.match(nodes, /12\.00/);
+  const licenses = render("Licenses", { missing: [], data: { summary: { totalLicensesCount: 3, activeLicensesCount: 2, boundLicensesCount: 2 }, activationCredits: 4, licenses: [{ id: "test-license", alias: "Test inventory", isBound: true, isLeased: false, attested: true }], groups: [{ name: "Test group", licenseCount: 3 }] } });
+  assert.match(licenses, /Test inventory/); assert.match(licenses, /Test group/);
+  const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
+  assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/);
+  const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };
+  const security = render("Account", { data, settings: false });
+  assert.match(security, /verified/); assert.match(security, /4 conversations/);
+  const settings = render("Account", { data, settings: true });
+  assert.match(settings, /45%/); assert.match(settings, /12 months/); assert.match(settings, /Disabled/);
+});
+
+test("empty account pages do not fabricate activity or balances", () => {
+  const summary = { balanceMicros: null, pendingMicros: null, recordedMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: null } };
+  const pages = [
+    ["Rewards", { data: summary, missing: [] }, /No payouts returned/],
+    ["Nodes", { data: { fleetSummary: [], daily: [], licensePerformance: [] }, missing: [] }, /No fleet performance records returned/],
+    ["Licenses", { data: { summary: null, activationCredits: null, licenses: [], groups: [] }, missing: [] }, /No licenses returned/],
+    ["Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 0, requests: [] } }, /No bridge requests returned/],
+    ["Account", { data: { kyc: null, wallet: null, messaging: null }, settings: false }, /No verification status returned/],
+    ["Account", { data: { wallet: null }, settings: true }, /Lease preferences/],
+  ];
+  for (const [view, props, expected] of pages) {
+    const html = render(view, props);
+    assert.match(html, expected);
+    assert.doesNotMatch(html, /NaN|undefined|Invalid Date|>0\.00</);
+  }
+});
+
+test("overview exposes provider reward windows and native drilldown links", () => {
+  const html = render("Overview", { missing: [], data: {
+    balanceMicros: "1250000", recordedMicros: "20000000", pendingMicros: "2000000",
+    rewardWindows: { todayMicros: "1", thisWeekMicros: "5000000", last7DaysMicros: "7500000" },
+    daily: [], withdrawals: [], bridge: { transitAssetCount: 0 },
+    licenseSummary: { totalLicensesCount: 8, activeLicensesCount: 5, leasedLicensesCount: 4, boundLicensesCount: 3, recentlyValidLicensesCount: 2 },
+  } });
+  assert.match(html, /Today’s rewards/);
+  for (const amount of ["$0.00", "$5.00", "$7.50"]) assert.ok(html.includes(amount));
+  for (const page of ["nodes", "licenses", "rewards", "bridge"]) assert.ok(html.includes('href="#/' + page + '"'));
+  assert.doesNotMatch(html, /manage\.unetwork\.io|Projected|Next 30|licenses earning each day/);
+});
+
+test("native node details retain full identifiers and format uptime fractions", () => {
+  const html = render("Nodes", { missing: [], data: {
+    fleetSummary: [{ avgUptime: 0.975, bestUptime: 1, worstUptime: 0, boundLicenses: 1 }], daily: [],
+    licensePerformance: [{ licenseId: "owned-license-full-identifier", nodeId: "owned-node-full-identifier", alias: "My node", uptime7d: 0.75, bound: true, leased: false, flagged: false, ups30dMicros: 13000000 }],
+  } });
+  for (const text of ["97.50%", "100.00%", "0.00%", "75.00%", "owned-license-full-identifier", "owned-node-full-identifier", "13.00"]) assert.ok(html.includes(text), text);
+  assert.match(html, /<details/);
+  assert.match(html, /<summary[^>]*>My node/);
+  assert.doesNotMatch(html, /href="https:|Full statistics/);
+});
+
+test("native license history renders real projections with common periods and exact amounts", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const data = { source: "upstream", licenseId: "owned-license", days: 7, startDate: today, endDate: today, daily: [{ date: today, uptime: 0.975, amountMicros: "1", allocationCount: 2 }] };
+  const html = render("LicenseHistoryContent", { data });
+  assert.match(html, /Daily license uptime/);
+  assert.match(html, /97\.50%/);
+  assert.match(html, /\$0\.00/);
+  assert.match(html, /Daily rewards for Last 7 days/);
+  assert.match(html, /License daily history/);
+  assert.doesNotMatch(html, /aria-label="Chart period"|href="https:|NaN|undefined/);
+  const empty = render("LicenseHistoryContent", { data: { ...data, daily: [] } });
+  assert.match(empty, /No uptime records returned/);
+  assert.match(empty, /No daily records returned/);
+  assert.doesNotMatch(empty, /<svg|>0\.00</);
+});
+
+test("Security and Settings distinguish failed sources from missing account data", () => {
+  const data = { kyc: null, wallet: null, messaging: null };
+  const security = render("Account", { data, settings: false, missing: ["kyc.status", "messaging.conversations"] });
+  assert.match(security, /Verification status is temporarily unavailable/);
+  assert.match(security, /Message counts are temporarily unavailable/);
+  assert.doesNotMatch(security, /No verification status returned|Last verified|unread|conversations<\//);
+  const settings = render("Account", { data, settings: true, missing: ["wallet.settings"] });
+  assert.match(settings, /temporarily unavailable/);
+  assert.doesNotMatch(settings, /Default share|Disabled/);
+  assert.match(source, /<Account data=\{data\} missing=\{missing\}/);
+});
+
+test("all shared page surfaces distinguish loading, failure and partial success", () => {
+  const base = { identity: "test", data: null, loading: false, error: null, partial: false, missing: [] };
+  const children = () => createElement("p", null, "Loaded account data");
+  assert.match(render("Surface", { value: { ...base, loading: true }, children }), /Loading your account/);
+  const failed = render("Surface", { value: { ...base, error: "Account read failed" }, children });
+  assert.match(failed, /Account read failed/); assert.doesNotMatch(failed, /Loaded account data/);
+  const partial = render("Surface", { value: { ...base, data: {}, partial: true, missing: ["rewards.balance"] }, children });
+  assert.match(partial, /Some records are temporarily unavailable/); assert.match(partial, /Available rewards/); assert.match(partial, /Loaded account data/);
+  assert.doesNotMatch(partial, /rewards\.balance/);
+});
+
+const flushReads = () => new Promise(resolve => setImmediate(resolve));
+test("a current unauthorized account read clears data and invalidates displayed sign-in", async () => {
+  const states = []; let invalidations = 0;
+  views.startResourceRead("account-a", async () => { throw new views.BffClientError("SIGN_IN_REQUIRED", 401); }, s => states.push(s), () => { invalidations++; });
+  await flushReads();
+  assert.equal(states[0].loading, true);
+  assert.equal(states.at(-1).data, null);
+  assert.match(states.at(-1).error, /session has ended/);
+  assert.equal(invalidations, 1);
+  assert.match(source, /setSession\(signedOutSession\);\s+setAuthErrorCode\(null\)/);
+  assert.equal((source.match(/revision, expireSession\)/g) ?? []).length, 5);
+  assert.match(source, /<History[^>]*onUnauthorized=\{expireSession\}/);
+});
+
+test("canceled account reads cannot restore data or invalidate a newer account", async () => {
+  for (const fails of [false, true]) {
+    let resolveRead, rejectRead, invalidations = 0;
+    const result = new Promise((resolve, reject) => { resolveRead = resolve; rejectRead = reject; });
+    const states = [];
+    const cancel = views.startResourceRead("old-account", () => result, s => states.push(s), () => { invalidations++; });
+    cancel();
+    if (fails) rejectRead(new views.BffClientError("SIGN_IN_REQUIRED", 401));
+    else resolveRead({ state: "ok", data: { old: true }, sources: [] });
+    await flushReads();
+    assert.equal(states.length, 1);
+    assert.equal(invalidations, 0);
+  }
+});
+
+test("temporary read failures do not sign out a user; partial responses retain valid data", async () => {
+  let invalidations = 0; const failed = [], partial = [];
+  views.startResourceRead("account", async () => { throw new views.BffClientError("PROVIDER_TIMEOUT", 504); }, s => failed.push(s), () => { invalidations++; });
+  views.startResourceRead("account", async () => ({ state: "partial", data: { balanceMicros: "1000000" }, sources: [{ id: "rewards.balance", state: "ok" }, { id: "rewards.withdrawals", state: "error" }] }), s => partial.push(s));
+  await flushReads();
+  assert.equal(invalidations, 0); assert.equal(failed.at(-1).data, null);
+  assert.equal(partial.at(-1).partial, true);
+  assert.equal(partial.at(-1).data.balanceMicros, "1000000");
+  assert.deepEqual(partial.at(-1).missing, ["rewards.withdrawals"]);
+});
+
+test("page cleanup cancels its request and timeouts present a recoverable error", async () => {
+  let signal; const states = [];
+  const cancel = views.startResourceRead("old-page", received => { signal = received; return new Promise(() => {}); }, () => {});
+  await flushReads();
+  assert.equal(signal.aborted, false);
+  cancel(); assert.equal(signal.aborted, true);
+  views.startResourceRead("current-page", async () => { throw new views.BffClientError("BFF_READ_TIMEOUT", 504); }, state => states.push(state));
+  await flushReads();
+  assert.match(states.at(-1).error, /took too long/);
+  assert.equal(states.at(-1).loading, false);
+});

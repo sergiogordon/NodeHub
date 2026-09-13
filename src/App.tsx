@@ -1,0 +1,249 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { LoaderCircle } from "lucide-react";
+import { Badge } from "./components/ui/badge";
+import { Button } from "./components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
+import { DataTable } from "./components/data-table";
+import { Trend } from "./components/earnings-trend";
+import { formatDate as dateLabel, formatRewardsUsd as reward } from "./lib/reward-format";
+import { RewardValuationNote } from "./components/reward-valuation-note";
+import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type StatisticsOverview, type BridgeOverview, type AccountStatus } from "./lib/bff-client";
+import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection } from "./lib/wallet";
+import { getAccountSession, signIn, signOut, signedOutSession, SignInError, type AccountSession } from "./lib/session";
+import { connectionPresentation } from "./lib/connection-state";
+import { ConnectAccountCard } from "./components/account-connection";
+import { startResourceRead, type Resource } from "./lib/resource-state";
+import { useDashboardPage } from "./lib/navigation";
+import { DashboardShell } from "./components/dashboard-shell";
+import { Overview, SectionLink } from "./components/overview-dashboard";
+import { formatUptime } from "./lib/uptime-format";
+import { LicenseHistory, type HistoryContext } from "./components/license-history";
+import { LicenseDetail } from "./components/license-detail";
+import { EarningLicenses } from "./components/earning-licenses";
+
+const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
+const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
+const sourceLabels: Record<string, string> = {
+  "rewards.balance": "Available rewards",
+  "rewards.allocations-summary": "Pending and recorded rewards",
+  "rewards.daily-statistics": "Earnings trend",
+  "rewards.withdrawals": "Payout history",
+  "rewards.allocations": "Reward allocations",
+  "licenses.groups": "License groups",
+  "licenses.list": "License inventory",
+  "licenses.ids": "License identity data",
+  "licenses.activation-credits": "Activation credits",
+  "licenses.activation-credit-transactions": "Activation credit history",
+  "licenses.ban-list": "License restrictions",
+  "licenses.uno-summary": "License summary",
+  "statistics.incentives-by-hour": "Hourly incentives",
+  "statistics.withdrawals-summary": "Withdrawal summary",
+  "statistics.fleet-summary": "Fleet summary",
+  "statistics.license-performance": "Fleet performance",
+  "statistics.license-daily": "License daily performance",
+  "kyc.status": "Verification status",
+  "wallet.settings": "Lease preferences",
+  "messaging.conversations": "Message counts",
+  "messaging.opt-in": "Messaging preference",
+  "bridge.config": "Bridge networks",
+  "bridge.transit-assets": "Assets in transit",
+  "bridge.requests": "Bridge activity",
+  "bridge.quote": "Bridge estimate",
+};
+const sourceLabel = (id: string) => sourceLabels[id] ?? "Additional account data";
+const loadSummary = (signal?: AbortSignal) => getDashboardSummary(undefined, signal);
+const loadBridge = (signal?: AbortSignal) => getBridgeOverview(undefined, signal);
+const loadAccount = (signal?: AbortSignal) => getAccountStatus(undefined, signal);
+const loadPublicConfig = (signal?: AbortSignal) => getBridgeConfig(undefined, signal);
+function RecordDetails({ label, fields, children }: { label: string; fields: Array<[string, ReactNode]>; children?: ReactNode }) {
+  return <details className="min-w-40 max-w-sm"><summary className="cursor-pointer text-blue-700">{label}</summary><dl className="mt-3 space-y-3 rounded-lg bg-slate-50 p-3">{fields.map(([name, value]) => <div key={name}><dt className="text-xs text-slate-500">{name}</dt><dd className="mt-1 whitespace-normal break-all text-sm">{value ?? "—"}</dd></div>)}</dl>{children && <div className="mt-3">{children}</div>}</details>;
+}
+function useWallet() {
+  const [wallet, setWallet] = useState(initialWalletConnectionState);
+  const refreshWallet = useCallback(async () => {
+    const next = await readWalletConnection();
+    setWallet(next);
+    return next;
+  }, []);
+  useEffect(() => {
+    const provider = getInjectedWalletProvider(); let active = true;
+    const refresh = () => { void readWalletConnection(provider).then(next => { if (active) setWallet(next); }); };
+    refresh(); provider?.on?.("accountsChanged", refresh); provider?.on?.("chainChanged", refresh);
+    return () => { active = false; provider?.removeListener?.("accountsChanged", refresh); provider?.removeListener?.("chainChanged", refresh); };
+  }, []);
+  const connect = async () => { setWallet({ ...initialWalletConnectionState, message: "Waiting for your wallet…" }); const next = await requestWalletConnection(); setWallet(next); return next; };
+  return { wallet, connect, refreshWallet };
+}
+function useResource<T>(enabled: boolean, loader: (signal?: AbortSignal) => Promise<ReadEnvelope<T>>, identity: string, revision: number, onUnauthorized?: () => void) {
+  const empty = { identity, data: null, loading: false, error: null, partial: false, missing: [] };
+  const [result, setResult] = useState<Resource<T>>(empty);
+  useEffect(() => {
+    if (enabled) return startResourceRead(identity, loader, setResult, onUnauthorized);
+    setResult({ identity, data: null, loading: false, error: null, partial: false, missing: [] });
+  }, [enabled, loader, identity, revision, onUnauthorized]);
+  return enabled && result.identity === identity ? result : empty;
+}
+function Stat({ label, value, detail, tone = "" }: { label: string; value: string; detail?: string; tone?: string }) {
+  return <Card className={tone}><CardContent className="p-6"><p className="text-sm font-medium text-slate-600">{label}</p><p className="mt-3 break-all text-3xl font-semibold tracking-tight text-[#17233e] tabular-nums">{value}</p>{detail && <p className="mt-2 text-xs text-slate-500">{detail}</p>}</CardContent></Card>;
+}
+function Surface<T>({ value, children }: { value: Resource<T>; children: (data: T, missing: string[]) => ReactNode }) {
+  if (value.loading) return <Card role="status"><CardContent className="flex items-center gap-3 p-7 text-slate-500"><LoaderCircle className="animate-spin" size={18} aria-hidden="true" />Loading your account…</CardContent></Card>;
+  if (value.error) return <Card role="alert" className="border-amber-200"><CardContent className="p-6 text-sm text-amber-900">{value.error}</CardContent></Card>;
+  if (!value.data) return null;
+  return <>{value.partial && <div role="status" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Some records are temporarily unavailable. Showing the data that loaded successfully.<details className="mt-2 text-xs"><summary>What’s unavailable</summary><ul className="mt-2 list-disc space-y-1 pl-4">{Array.from(new Set(value.missing.map(sourceLabel))).map(label => <li key={label}>{label}</li>)}</ul></details></div>}{children(value.data, value.missing)}</>;
+}
+function Empty({ children }: { children: ReactNode }) { return <p className="py-10 text-center text-sm text-slate-600">{children}</p>; }
+function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] }) {
+  return <><div className="grid gap-4 xl:grid-cols-3"><Stat label="Available rewards" value={reward(data.balanceMicros)} detail="USD reward value" tone="border-emerald-100 bg-emerald-50/50" /><Stat label="Pending rewards" value={reward(data.pendingMicros)} detail="Awaiting allocation completion" tone="border-amber-100 bg-amber-50/60" /><Stat label="Total recorded rewards" value={reward(data.recordedMicros)} detail="USD · before withdrawal fees" tone="border-blue-100 bg-blue-50/60" /></div><RewardValuationNote />
+    <div className="mt-5"><Trend daily={data.daily} unavailable={missing.includes("rewards.daily-statistics")} /></div>
+    <Card className="mt-5"><CardHeader><CardTitle>Recent payouts</CardTitle></CardHeader><CardContent><DataTable label="Recent payouts" unavailable={missing.includes("rewards.withdrawals")} headers={["Date", "Rewards", "Source", "Status"]} rows={data.withdrawals.map(r => [dateLabel(r.date), reward(r.amountMicros), r.source, <Badge variant={r.status === "Completed" ? "success" : "warning"}>{r.status}</Badge>])} empty="No payouts returned." /></CardContent></Card>
+    <SectionLink page="nodes">Explore rewards by license</SectionLink>
+  </>;
+}
+function Licenses({ data, missing, historyContext, pagination }: { data: LicensesOverview; missing: string[]; historyContext?: HistoryContext; pagination?: ReactNode }) {
+  const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
+  const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
+  const inventory = data.licenses?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row);
+  const selected = inventory?.find(row => row.id === selectedLicense);
+  if (selected) return <LicenseDetail key={selected.id} license={selected} onBack={() => setSelectedLicense(null)} historyContext={historyContext} inventoryPage={data.pagination?.page ?? 1} onAliasSaved={alias => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
+  return <><div className="grid gap-4 md:grid-cols-4"><Stat label="Total" value={count(data.summary?.totalLicensesCount)} /><Stat label="Active" value={count(data.summary?.activeLicensesCount)} /><Stat label="Bound" value={count(data.summary?.boundLicensesCount)} /><Stat label="Activation credits" value={count(data.activationCredits)} /></div>
+    <Card className="mt-5"><CardHeader><CardTitle>License inventory</CardTitle><p className="mt-1 text-xs text-slate-600">20 per page · Select a license to open its workspace</p></CardHeader><CardContent>
+      <DataTable label="License inventory" unavailable={missing.includes("licenses.list")} headers={["License", "Bound", "Leased", "Attested"]} rows={(inventory ?? []).map(r => [
+        <button className="min-h-11 text-left text-sm font-medium text-blue-700 hover:underline" onClick={() => setSelectedLicense(r.id)} aria-label={"Open license " + (r.alias || r.id)}>{r.alias || shortAddress(r.id)}</button>,
+        r.isBound == null ? "—" : r.isBound ? "Yes" : "No", r.isLeased == null ? "—" : r.isLeased ? "Yes" : "No", r.attested == null ? "—" : r.attested ? "Yes" : "No",
+      ])} empty="No licenses returned." />
+    </CardContent></Card>{pagination}<Card className="mt-5"><CardHeader><CardTitle>License groups</CardTitle></CardHeader><CardContent><DataTable label="License groups" unavailable={missing.includes("licenses.groups")} headers={["Group", "Licenses"]} rows={data.groups.map((g, i) => [g.name || "Group " + (i + 1), count(g.licenseCount)])} /></CardContent></Card></>;
+}
+function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext }) {
+  const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
+  const fleet = data.fleetSummary[0];
+  return <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Stat label="Bound licenses" value={count(fleet?.boundLicenses)} /><Stat label="Available to lease" value={count(fleet?.availableToLease)} /><Stat label="7-day rewards" value={reward(fleet?.ups7dMicros)} /><Stat label="Flagged licenses" value={count(fleet?.flaggedLicenses)} /></div>
+    <div className="mt-4 grid gap-4 sm:grid-cols-3"><Stat label="Average uptime" value={formatUptime(fleet?.avgUptime)} detail="Unetwork fleet summary" /><Stat label="Best uptime" value={formatUptime(fleet?.bestUptime)} /><Stat label="Worst uptime" value={formatUptime(fleet?.worstUptime)} /></div>
+    <Card className="mt-5"><CardHeader><CardTitle>Fleet performance</CardTitle><p className="mt-1 text-xs text-slate-600">25 per page · Expand a license for node identity and all reward windows</p></CardHeader><CardContent>
+      <DataTable label="Fleet performance" unavailable={missing.includes("statistics.license-performance")} headers={["License / node details", "Bound", "7d uptime", "24h rewards", "7d rewards", "Total rewards"]} rows={data.licensePerformance.map((r, i) => [
+        <RecordDetails label={r.alias || (r.licenseId ? shortAddress(r.licenseId) : "License " + (i + 1))} fields={[["License ID", r.licenseId], ["Node ID", r.nodeId], ["Leased", r.leased == null ? "—" : r.leased ? "Yes" : "No"], ["Flagged", r.flagged == null ? "—" : r.flagged ? "Yes" : "No"], ["30-day rewards", reward(r.ups30dMicros)]]}>{historyContext && r.licenseId && <Button variant="outline" size="sm" onClick={() => setSelectedLicense(r.licenseId!)}>View reward & uptime history</Button>}</RecordDetails>,
+        r.bound == null ? "—" : r.bound ? "Yes" : "No", formatUptime(r.uptime7d), reward(r.ups24hMicros), reward(r.ups7dMicros), reward(r.upsAllMicros),
+      ])} empty="No fleet performance records returned." />
+    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<div className="mt-5"><Trend daily={data.daily ?? []} unavailable={missing.includes("rewards.daily-statistics")} /></div></>;
+}
+function Bridge({ data }: { data: BridgeOverview }) {
+  return <><div className="grid gap-4 md:grid-cols-3"><Stat label="Supported chains" value={count(data.configuredChainCount)} /><Stat label="Assets in transit" value={count(data.transitAssetCount)} /><Stat label="Bridge requests" value={count(data.requestCount)} /></div><Card className="mt-5"><CardHeader><CardTitle>Bridge activity</CardTitle></CardHeader><CardContent><DataTable label="Bridge activity" headers={["Created", "Route", "Licenses", "Status"]} rows={data.requests.map(r => [dateLabel(r.createdAt), r.srcChainId + " → " + r.dstChainId, r.licenseCount, r.status])} empty={data.requestCount == null ? "Bridge history is unavailable." : "No bridge requests returned."} /></CardContent></Card><p className="mt-4 text-sm text-slate-500">Read-only bridge activity. Creating or signing transfers is not supported in NodeHub yet.</p></>;
+}
+function Account({ data, settings, missing = [] }: { data: AccountStatus; settings: boolean; missing?: string[] }) {
+  if (settings) return <Card>
+    <CardHeader><CardTitle>Lease preferences</CardTitle><p className="mt-1 text-xs text-slate-600">Current account preferences · Read-only</p></CardHeader>
+    <CardContent><DataTable label="Lease preferences" unavailable={missing.includes("wallet.settings")} headers={["Preference", "Value"]} rows={[
+      ["Default share", data.wallet?.licenseLeaseDefaultSharePercentage == null ? "—" : data.wallet.licenseLeaseDefaultSharePercentage + "%"],
+      ["Default duration", data.wallet?.licenseLeaseDefaultDurationMonths == null ? "—" : data.wallet.licenseLeaseDefaultDurationMonths + " months"],
+      ["Minimum uptime", data.wallet?.licenseLeaseDefaultMinUptimePercentage == null ? "—" : data.wallet.licenseLeaseDefaultMinUptimePercentage + "%"],
+      ["Marketplace", data.wallet?.licenseMarketplaceOn == null ? "—" : data.wallet.licenseMarketplaceOn ? "Enabled" : "Disabled"],
+    ]} /></CardContent>
+  </Card>;
+  return <div className="grid gap-5 lg:grid-cols-2">
+    <Card><CardHeader><CardTitle>Identity verification</CardTitle></CardHeader><CardContent>
+      {missing.includes("kyc.status") ? <Empty>Verification status is temporarily unavailable.</Empty> : <>
+        <p className="text-xl font-semibold">{data.kyc?.status ?? "No verification status returned"}</p>
+        <p className="mt-2 text-sm text-slate-500">Last verified: {dateLabel(data.kyc?.verifiedAt)}</p>
+      </>}
+    </CardContent></Card>
+    <Card><CardHeader><CardTitle>Messages</CardTitle></CardHeader><CardContent>
+      {missing.includes("messaging.conversations") ? <Empty>Message counts are temporarily unavailable.</Empty> : <>
+        <p className="text-2xl font-semibold">{count(data.messaging?.unreadCount)} <span className="text-sm font-normal text-slate-500">unread</span></p>
+        <p className="mt-2 text-sm text-slate-500">{count(data.messaging?.conversationCount)} conversations</p>
+      </>}
+      <p className="mt-6 text-xs text-slate-600">Message counts only. Conversation content is not connected yet.</p>
+    </CardContent></Card>
+  </div>;
+}
+
+function Pagination({ label, page, info, loading, onChange }: { label: string; page: number; info?: PageInfo; loading: boolean; onChange: (page: number) => void }) {
+  return <nav aria-label={label + " pagination"} className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+    <span aria-live="polite">Page {page}{info?.returnedCount != null ? " · " + info.returnedCount + " returned" : ""}{info?.totalCount != null ? " · " + count(info.totalCount) + " total" : ""}</span>
+    <div className="flex gap-2">
+      <Button variant="outline" size="sm" disabled={loading || page <= 1} onClick={() => onChange(page - 1)}>Previous</Button>
+      <Button variant="outline" size="sm" disabled={loading || !info?.nextPage || info.unavailable} onClick={() => { if (info?.nextPage) onChange(info.nextPage); }}>Next</Button>
+    </div>
+  </nav>;
+}
+
+function History({ identity, revision, onUnauthorized }: { identity: string; revision: number; onUnauthorized: () => void }) {
+  const [kind, setKind] = useState<"payouts" | "allocations">("payouts");
+  const [page, setPage] = useState(1);
+  const loader = useCallback((signal?: AbortSignal) => kind === "payouts" ? getRewardsWithdrawals(page, undefined, signal) : getRewardsAllocations(page, undefined, signal), [kind, page]);
+  const history = useResource<RewardsHistory>(true, loader, identity + ":" + kind + ":" + page, revision, onUnauthorized);
+  return <section className="mt-6" aria-label="Rewards history">
+    <div className="mb-4 flex items-center gap-2">{(["payouts", "allocations"] as const).map(k => <Button key={k} variant={kind === k ? "default" : "outline"} size="sm" aria-pressed={kind === k} onClick={() => { setKind(k); setPage(1); }}>{k === "payouts" ? "Payout history" : "Reward allocations"}</Button>)}</div>
+    <Surface value={history}>{data => <Card><CardHeader><CardTitle>{kind === "payouts" ? "Payout history" : "Reward allocations"}</CardTitle></CardHeader><CardContent>{kind === "payouts"
+      ? <DataTable label="Payout history" headers={["Date", "Rewards", "Status"]} rows={(data.withdrawals ?? []).map(r => [dateLabel(r.date), reward(r.amountMicros), r.status])} empty="No payouts returned on this page." />
+      : <DataTable label="Reward allocations" headers={["Created", "Type", "Rewards", "Available", "Completed"]} rows={(data.allocations ?? []).map(r => [dateLabel(r.createdAt), r.type, reward(r.amountMicros), dateLabel(r.availableAt), dateLabel(r.completedAt)])} empty="No allocations returned on this page." />
+    }</CardContent></Card>}</Surface>
+    <Pagination label="Rewards history" page={page} info={history.data?.pagination} loading={history.loading} onChange={setPage} />
+  </section>;
+}
+
+export function App() {
+  const active = useDashboardPage();
+  const { wallet, connect, refreshWallet } = useWallet();
+  const [session, setSession] = useState<AccountSession>(signedOutSession);
+  const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0);
+  const authenticated = session.authenticated && (!wallet.address || session.walletAddress?.toLowerCase() === wallet.address.toLowerCase()) && (!wallet.chainId || wallet.chainId === session.chainId);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
+  const connection = connectionPresentation({ authenticated, walletReady: wallet.status === "connected", walletAvailable: wallet.status !== "unsupported", walletError: wallet.status === "error", checking: checking || wallet.status === "checking", busy: signing, errorCode: authErrorCode });
+  const identity = session.walletAddress ?? "signed-out";
+  const expireSession = useCallback(() => {
+    setSession(signedOutSession);
+    setAuthErrorCode(null);
+    setAuthError("Your account session has ended. Sign in to Unetwork again to reload your data.");
+  }, []);
+  const [licensePage, setLicensePage] = useState(1), [nodePage, setNodePage] = useState(1);
+  const licenseLoader = useCallback((signal?: AbortSignal) => getLicensesOverview(licensePage, undefined, signal), [licensePage]);
+  const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(nodePage, undefined, signal), [nodePage]);
+  useEffect(() => { setLicensePage(1); setNodePage(1); }, [identity]);
+  const summary = useResource(authenticated && ["Overview", "Rewards"].includes(active), loadSummary, identity, revision, expireSession);
+  const licenses = useResource(authenticated && active === "Licenses", licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession);
+  const nodes = useResource(authenticated && active === "Nodes", nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
+  const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession);
+  const account = useResource(authenticated && ["Security", "Settings"].includes(active), loadAccount, identity, revision, expireSession);
+  const publicConfig = useResource(true, loadPublicConfig, "public", revision);
+  useEffect(() => { let mounted = true; getAccountSession().then(s => { if (mounted) setSession(s); }).catch(error => { if (!mounted) return; setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); }).finally(() => { if (mounted) setChecking(false); }); return () => { mounted = false; }; }, []);
+  useEffect(() => {
+    if (session.authenticated && ((wallet.address && wallet.address.toLowerCase() !== session.walletAddress?.toLowerCase()) || (wallet.chainId && wallet.chainId !== session.chainId))) {
+      setSession(signedOutSession); void signOut().catch(() => {});
+    }
+  }, [wallet.address, wallet.chainId, session.walletAddress, session.chainId, session.authenticated]);
+  const login = async () => {
+    if (signing) return; setSigning(true); setAuthError(null); setAuthErrorCode(null);
+    try {
+      const connected = wallet.status === "connected" ? wallet : await connect();
+      if (connected.status !== "connected") throw new Error(connected.message ?? "Wallet connection was cancelled.");
+      const s = await signIn(connected); setSession(s); setRevision(v => v + 1);
+    } catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "The wallet request was not completed. Please try again."); }
+    finally { setSigning(false); }
+  };
+  const logout = async () => {
+    setSigning(true); setAuthError(null); setAuthErrorCode(null);
+    try { const r = await signOut(); setSession(signedOutSession); if (!r.upstreamRevoked) setAuthError("You are signed out of NodeHub. Unetwork’s session revocation could not be confirmed."); }
+    catch { setAuthError("Sign-out could not be completed. Please try again."); }
+    finally { setSigning(false); }
+  };
+  const refresh = useCallback(async () => {
+    await refreshWallet();
+    try { setSession(await getAccountSession()); setRevision(v => v + 1); }
+    catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
+  }, [refreshWallet]);
+  const loading = summary.loading || licenses.loading || nodes.loading || bridge.loading || account.loading;
+  return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onRefresh={refresh}>
+    {authError && connection.phase !== "blocked" && <div role="alert" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm leading-6 text-amber-950">{authError}</div>}
+    {checking ? <p className="text-sm text-slate-500">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={wallet.message} onSignIn={login} chains={publicConfig.data?.chains} /> : <div key={identity}>
+      {["Overview", "Rewards"].includes(active) ? <>
+        <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} /> : <Rewards data={data} missing={missing} />}</Surface>
+        {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
+      </> : active === "Licenses" ? <Surface value={licenses}>{(data, missing) => <Licenses data={data} missing={missing} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
+      : active === "Nodes" ? <>
+        <Surface value={nodes}>{(data, missing) => <Nodes data={data} missing={missing} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
+        <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
+      </> : active === "Bridge" ? <Surface value={bridge}>{data => <Bridge data={data} />}</Surface> : <Surface value={account}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
+    </div>}
+    {authenticated && ["Overview", "Nodes"].includes(active) && <EarningLicenses key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
+  </DashboardShell>;
+}

@@ -1,0 +1,20 @@
+{
+  "chains": [
+    {
+      "bridgeAddress": "0x<redacted-bridge-address>",
+      "chainId": 0,
+      "claimRequired": false,
+      "licenseAddress": "0x<redacted-license-address>",
+      "name": "REDACTED CHAIN A",
+      "nodeAddress": "0x<redacted-node-address>"
+    },
+    {
+      "bridgeAddress": "0x<redacted-bridge-address>",
+      "chainId": 0,
+      "claimRequired": false,
+      "licenseAddress": "0x<redacted-license-address>",
+      "name": "REDACTED CHAIN B",
+      "nodeAddress": "0x<redacted-node-address>"
+    }
+  ]
+}

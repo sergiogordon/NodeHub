@@ -1,0 +1,165 @@
+import { randomBytes } from "node:crypto";
+import { getAddress, recoverMessageAddress } from "viem";
+import { createSiweMessage } from "viem/siwe";
+import { ProviderError } from "./provider-http.mjs";
+
+const CHALLENGE_TTL = 300000;
+const SESSION_TTL = 8 * 3600000;
+const CAPACITY = 256;
+const handle = () => randomBytes(32).toString("base64url");
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const cookieName = (origin, kind) => `${origin.startsWith("https:") ? "__Host-" : ""}nodehub_${kind}`;
+
+function cookie(origin, kind, value, seconds) {
+  return `${cookieName(origin, kind)}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${seconds}${origin.startsWith("https:") ? "; Secure" : ""}`;
+}
+function readCookie(origin, kind, header = "") {
+  const values = header.split(";").map(p => p.trim()).filter(p => p.startsWith(`${cookieName(origin, kind)}=`));
+  if (values.length > 1) throw new ProviderError("SESSION_COOKIE_AMBIGUOUS", 401);
+  const value = values[0]?.split("=")[1];
+  if (value && !tokenPattern.test(value)) throw new ProviderError("SESSION_COOKIE_INVALID", 401);
+  return value ?? null;
+}
+
+// /user is authenticated by the upstream. Do not authorize using user_metadata.
+export function assertWalletIdentity(user, walletAddress, expectedSubject) {
+  if (!user || typeof user.id !== "string" || !user.id || (expectedSubject && user.id !== expectedSubject)) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+  const walletSubject = `web3:ethereum:${walletAddress.toLowerCase()}`;
+  const identity = user.identities?.find(i => i.provider === "web3"
+    && i.identity_data?.sub === walletSubject && i.id === walletSubject);
+  if (!identity || identity.user_id !== user.id) throw new ProviderError("UPSTREAM_WALLET_BINDING_UNVERIFIED", 401);
+  return user.id;
+}
+
+function validTokens(value, now) {
+  if (!value || typeof value.access_token !== "string" || !value.access_token || typeof value.refresh_token !== "string" || !value.refresh_token || value.token_type?.toLowerCase() !== "bearer" || !Number.isFinite(value.expires_in) || value.expires_in <= 0) throw new ProviderError("UPSTREAM_SESSION_INVALID");
+  return { accessToken: value.access_token, refreshToken: value.refresh_token, accessExpires: now + value.expires_in * 1000 };
+}
+
+export function createWalletSessions({ request, origins, now = Date.now }) {
+  const challenges = new Map();
+  const sessions = new Map();
+  const attempts = new Map();
+  function validateOrigin(origin) {
+    if (!origins.includes(origin)) throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
+    return new URL(origin);
+  }
+  function purge() {
+    for (const [key, c] of challenges) if (c.expires <= now()) challenges.delete(key);
+    for (const [key, s] of sessions) if (s.expires <= now()) sessions.delete(key);
+    for (const [key, a] of attempts) if (a.expires <= now()) attempts.delete(key);
+  }
+  function limit(clientId) {
+    purge();
+    const rate = attempts.get(clientId) ?? { count: 0, expires: now() + 60000 };
+    rate.count += 1;
+    attempts.set(clientId, rate);
+    if (rate.count > 15) throw new ProviderError("AUTH_RATE_LIMITED", 429);
+  }
+  const view = s => ({ authenticated: Boolean(s), source: "unetwork", walletAddress: s?.walletAddress ?? null, chainId: s?.chainId ?? null, expiresAt: s ? new Date(s.expires).toISOString() : null });
+
+  function challenge({ origin, address, chainId, clientId = "loopback", cookieHeader }) {
+    const url = validateOrigin(origin);
+    limit(clientId);
+    let walletAddress;
+    try { walletAddress = getAddress(address); } catch { throw new ProviderError("WALLET_ADDRESS_INVALID", 400); }
+    if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new ProviderError("WALLET_CHAIN_INVALID", 400);
+    const old = readCookie(origin, "challenge", cookieHeader);
+    if (old) challenges.delete(old);
+    if (challenges.size >= CAPACITY) throw new ProviderError("AUTH_CAPACITY", 429);
+    const id = handle();
+    const expires = now() + CHALLENGE_TTL;
+    // Unetwork's authentication audience is fixed; the relying NodeHub origin
+    // remains explicit in the signed statement/resources and cookie-bound state.
+    // GoTrue preserves address casing in its provider subject. Use the same
+    // canonical lowercase address as Unetwork/U-Dash, not an alternate account.
+    const message = createSiweMessage({ domain: "unitynodes.io", uri: "https://unitynodes.io", address: walletAddress, chainId, version: "1", nonce: randomBytes(16).toString("hex"), issuedAt: new Date(now()), notBefore: new Date(now()), expirationTime: new Date(expires), statement: `Sign in to NodeHub at ${url.origin} to view my Unetwork account.`, resources: [`${url.origin}/`] })
+      // viem always formats EIP-55, even when given a lowercase address.
+      .replace(`\n${walletAddress}\n`, `\n${walletAddress.toLowerCase()}\n`);
+    challenges.set(id, { origin, walletAddress, chainId, message, expires });
+    return { message, expiresAt: new Date(expires).toISOString(), setCookie: cookie(origin, "challenge", id, 300) };
+  }
+
+  async function verify({ origin, message, signature, cookieHeader, clientId = "loopback" }) {
+    validateOrigin(origin);
+    limit(clientId);
+    const id = readCookie(origin, "challenge", cookieHeader);
+    const c = challenges.get(id);
+    if (!c || c.expires <= now() || c.origin !== origin || c.message !== message) throw new ProviderError("SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID", 400);
+    challenges.delete(id); // atomically consume before any asynchronous work
+    let recovered;
+    try { recovered = await recoverMessageAddress({ message, signature }); } catch { throw new ProviderError("WALLET_SIGNATURE_INVALID", 400); }
+    if (recovered.toLowerCase() !== c.walletAddress.toLowerCase()) throw new ProviderError("WALLET_SIGNATURE_MISMATCH", 400);
+    if (sessions.size >= CAPACITY) throw new ProviderError("AUTH_CAPACITY", 429);
+    const payload = await request("/auth/v1/token?grant_type=web3", { method: "POST", body: { chain: "ethereum", message, signature } });
+    const tokens = validTokens(payload, now());
+    let subjectId;
+    try {
+      const user = await request("/auth/v1/user", { accessToken: tokens.accessToken });
+      subjectId = assertWalletIdentity(user, c.walletAddress, payload.user?.id);
+    } catch (error) {
+      await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: tokens.accessToken }).catch(() => {});
+      throw error;
+    }
+    const old = readCookie(origin, "session", cookieHeader);
+    if (old) sessions.delete(old);
+    const sessionHandle = handle();
+    const s = { ...tokens, origin, subjectId, walletAddress: c.walletAddress, chainId: c.chainId, expires: now() + SESSION_TTL, refreshing: null };
+    sessions.set(sessionHandle, s);
+    return { ...view(s), setCookies: [cookie(origin, "session", sessionHandle, SESSION_TTL / 1000), cookie(origin, "challenge", "", 0)] };
+  }
+
+  async function requireSession({ origin, cookieHeader }) {
+    validateOrigin(origin);
+    purge();
+    const id = readCookie(origin, "session", cookieHeader);
+    const s = sessions.get(id);
+    if (!s || s.origin !== origin) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    if (s.accessExpires <= now() + 60000) {
+      if (!s.refreshing) s.refreshing = (async () => {
+        let rotated;
+        try {
+          const p = await request("/auth/v1/token?grant_type=refresh_token", { method: "POST", body: { refresh_token: s.refreshToken } });
+          rotated = validTokens(p, now());
+          // Retain the rotated token for revocation even if logout is racing
+          // this refresh or identity verification subsequently fails.
+          Object.assign(s, rotated);
+          const user = await request("/auth/v1/user", { accessToken: rotated.accessToken });
+          assertWalletIdentity(user, s.walletAddress, s.subjectId);
+          if (sessions.get(id) !== s) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+        } catch (error) {
+          sessions.delete(id);
+          if (rotated) await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: rotated.accessToken }).catch(() => {});
+          throw error;
+        }
+        finally { s.refreshing = null; }
+      })();
+      await s.refreshing;
+    }
+    // A logout may have completed while an existing refresh was awaited.
+    if (sessions.get(id) !== s) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    return s;
+  }
+
+  async function session(context) {
+    try { return view(await requireSession(context)); }
+    catch (error) { if (error.status === 401) return view(null); throw error; }
+  }
+
+  async function logout({ origin, cookieHeader }) {
+    validateOrigin(origin);
+    const id = readCookie(origin, "session", cookieHeader);
+    const s = sessions.get(id);
+    sessions.delete(id);
+    let revoked = true;
+    if (s?.origin === origin) {
+      // Wait for an in-flight rotation before revoking the latest token.
+      await s.refreshing?.catch(() => {});
+      try { await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: s.accessToken }); }
+      catch { revoked = false; }
+    }
+    return { ...view(null), upstreamRevoked: revoked, setCookies: [cookie(origin, "session", "", 0), cookie(origin, "challenge", "", 0)] };
+  }
+
+  return Object.freeze({ challenge, verify, requireSession, session, logout });
+}

@@ -1,0 +1,70 @@
+import { parseMicros, utcDay } from "./reward-format";
+
+export type EarningsRange = "1D" | "7D" | "30D" | "90D" | "All";
+export type DailyEarning = { date: string; amountMicros: string | null };
+export type EarningsPoint = { date: string; timestamp: number; amountMicros: bigint | null };
+export const DAY_MS = 86400000;
+
+export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumulative: boolean, now = new Date()) {
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const days = range === "1D" ? 1 : range === "7D" ? 7 : range === "30D" ? 30 : range === "90D" ? 90 : Infinity;
+  const cutoff = today - (days - 1) * DAY_MS;
+  const byDay = new Map<number, EarningsPoint>();
+  let invalidRecords = 0;
+  for (const row of daily) {
+    const timestamp = utcDay(row.date);
+    if (timestamp === null || timestamp > today) { invalidRecords++; continue; }
+    if (timestamp < cutoff) continue;
+    const amount = parseMicros(row.amountMicros);
+    const previous = byDay.get(timestamp);
+    byDay.set(timestamp, { date: row.date, timestamp, amountMicros: previous ? previous.amountMicros === null || amount === null ? null : previous.amountMicros + amount : amount });
+  }
+  const points = [...byDay.values()].sort((a, b) => a.timestamp - b.timestamp);
+  let total = 0n, known = true;
+  for (const point of points) {
+    if (point.amountMicros === null) known = false;
+    else total += point.amountMicros;
+    if (cumulative) point.amountMicros = known ? total : null;
+  }
+  return { points, invalidRecords, missingAmounts: points.filter(point => point.amountMicros === null).length };
+}
+
+// BigInt arithmetic keeps labels/totals exact. Only bounded chart coordinates
+// become floating point. Missing days or values start a new line segment.
+export function earningsGeometry(points: EarningsPoint[]) {
+  let min = 0n, max = 0n;
+  for (const point of points) if (point.amountMicros !== null) {
+    if (point.amountMicros < min) min = point.amountMicros;
+    if (point.amountMicros > max) max = point.amountMicros;
+  }
+  // A sub-cent reward must not fill an entire chart whose axes both say $0.00.
+  if (max > 0n && max < 10000n) max = 10000n;
+  if (min < 0n && min > -10000n) min = -10000n;
+  const span = max - min || 1n;
+  const y = (amount: bigint) => 180 - Number((amount - min) * 150000000n / span) / 1000000;
+  const first = points[0]?.timestamp ?? 0, last = points.at(-1)?.timestamp ?? first;
+  const plot = points.map(point => ({ ...point, x: first === last ? 410 : 85 + (point.timestamp - first) / (last - first) * 650, y: point.amountMicros === null ? null : y(point.amountMicros) }));
+  let previous: typeof plot[number] | undefined;
+  const line: string[] = [];
+  for (const point of plot) {
+    if (point.y === null) { previous = undefined; continue; }
+    const connected = previous && point.timestamp - previous.timestamp === DAY_MS;
+    line.push(`${connected ? "L" : "M"}${point.x},${point.y}`);
+    previous = point;
+  }
+  const valid = plot.filter(point => point.y !== null);
+  // One SVG path marks every observed day, without thousands of DOM nodes.
+  const markers = valid.map(point => `M${point.x},${point.y}h0.01`).join(" ");
+  const segments: typeof plot[] = [];
+  for (const point of plot) {
+    if (point.y === null) continue;
+    const segment = segments.at(-1);
+    if (!segment || point.timestamp - segment.at(-1)!.timestamp !== DAY_MS) segments.push([point]);
+    else segment.push(point);
+  }
+  const area = segments.map(segment => `M${segment[0].x},${y(0n)} ` + segment.map(p => `L${p.x},${p.y}`).join(" ") + ` L${segment.at(-1)!.x},${y(0n)} Z`).join(" ");
+  const barWidth = first === last ? 32 : Math.max(0.5, Math.min(32, 650 * DAY_MS / (last - first) * 0.65));
+  const bars = valid.map(point => ({ date: point.date, x: point.x - barWidth / 2, y: Math.min(point.y!, y(0n)), width: barWidth, height: Math.abs(point.y! - y(0n)) }));
+  const stride = Math.max(1, Math.ceil(valid.length / 120));
+  return { line: line.join(" "), area, bars, markers, plot, tooltipPoints: valid.filter((_, index) => index % stride === 0 || index === valid.length - 1), min, max, zeroY: y(0n) };
+}

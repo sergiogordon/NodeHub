@@ -1,0 +1,528 @@
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
+import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, assertAppEnvelope, healthResponse, availableResponse, unavailableResponse, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingSummary, normalizeRewardsWithdrawals, normalizeWalletSettings } from "./schemas.mjs";
+import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
+import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
+import { createProviderHttp, ProviderError } from "./provider-http.mjs";
+import { createWalletSessions } from "./wallet-session.mjs";
+import { createLiveData } from "./live-data.mjs";
+import { ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
+
+const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173"];
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 10_000;
+const DEFAULT_UPSTREAM_MAX_RESPONSE_BYTES = 1024 * 1024;
+const MAX_UPSTREAM_TIMEOUT_MS = 60_000;
+const MAX_UPSTREAM_RESPONSE_BYTES = 8 * 1024 * 1024;
+const LOCAL_AUTH_ROUTES = Object.freeze({
+  "/api/dev-auth/challenge": Object.freeze({ method: "POST", originRequired: true }),
+  "/api/dev-auth/verify": Object.freeze({ method: "POST", originRequired: true }),
+  "/api/dev-auth/session": Object.freeze({ method: "GET", originRequired: false }),
+  "/api/dev-auth/logout": Object.freeze({ method: "POST", originRequired: true }),
+});
+const LOCAL_AUTH_MAX_BODY_BYTES = 16 * 1024;
+
+// A live route is not enabled by method alone. The adapter also requires a
+// response validator so a provider-side shape change cannot silently become
+// application data.
+const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
+  "kyc.countries": Object.freeze({ ...VERIFIED_PUBLIC_ROUTE_CONTRACTS["kyc.countries"], validate: assertKycCountries }),
+  "bridge.config": Object.freeze({ ...VERIFIED_PUBLIC_ROUTE_CONTRACTS["bridge.config"], validate: assertBridgeConfig }),
+});
+
+const authenticatedFixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url), "utf8"));
+const bridgeFixture = JSON.parse(readFileSync(new URL("./fixtures/bridge-config.redacted.json", import.meta.url), "utf8"));
+const kycCountriesFixture = JSON.parse(readFileSync(new URL("./fixtures/kyc-countries.redacted.json", import.meta.url), "utf8"));
+
+function micros(value) {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function fixtureSourceStatus(pathname) {
+  return APP_READ_ROUTES[pathname].sources.map((id) => ({ id, state: "ok" }));
+}
+
+function fixtureWithdrawals() {
+  return normalizeRewardsWithdrawals(authenticatedFixture.rewards.withdrawals).map((row) => ({
+    date: row.createdAt,
+    amountMicros: micros(row.amountMicros),
+    source: "Rewards withdrawal",
+    status: row.completedAt ? "Completed" : row.failedAt ? "Failed" : "Pending",
+  }));
+}
+
+function fixtureDashboardSummary() {
+  assertObservedRouteShape("rewards.balance", authenticatedFixture.rewards.balance);
+  assertObservedRouteShape("rewards.allocations-summary", authenticatedFixture.rewards.allocationsSummary);
+  assertObservedRouteShape("rewards.daily-statistics", authenticatedFixture.rewards.dailyStatistics);
+  assertObservedRouteShape("licenses.uno-summary", authenticatedFixture.licenses.summary);
+  assertObservedRouteShape("bridge.transit-assets", authenticatedFixture.bridge.transitAssets);
+  assertObservedRouteShape("bridge.requests", authenticatedFixture.bridge.requests);
+  assertBridgeConfig(bridgeFixture);
+
+  const allocationSummary = authenticatedFixture.rewards.allocationsSummary[0] ?? null;
+  const licenseSummary = authenticatedFixture.licenses.summary[0] ?? null;
+  return {
+    source: "synthetic-fixture",
+    token: { symbol: null, decimals: null },
+    balanceMicros: micros(authenticatedFixture.rewards.balance),
+    pendingMicros: micros(allocationSummary?.pendingAmountMicros),
+    recordedMicros: micros(allocationSummary?.totalAmountMicros),
+    daily: authenticatedFixture.rewards.dailyStatistics.map((row) => ({ date: row.date, amountMicros: micros(row.sumMicros) })),
+    withdrawals: fixtureWithdrawals(),
+    licenseSummary,
+    bridge: {
+      configuredChainCount: bridgeFixture.chains.length,
+      transitAssetCount: authenticatedFixture.bridge.transitAssets.length,
+      requestCount: authenticatedFixture.bridge.requests.length,
+    },
+  };
+}
+
+function fixtureData(pathname) {
+  switch (pathname) {
+    case "/api/session":
+      assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "synthetic-fixture", authenticated: false, subject: null }, sources: fixtureSourceStatus(pathname) });
+      return { source: "synthetic-fixture", authenticated: false, subject: null };
+    case "/api/dashboard/summary":
+      return fixtureDashboardSummary();
+    case "/api/rewards/allocations":
+      assertObservedRouteShape("rewards.allocations", authenticatedFixture.rewards.allocations);
+      return {
+        source: "synthetic-fixture",
+        allocations: authenticatedFixture.rewards.allocations.map(({ id, type, description, createdAt, amountMicros, completedAt, availableAt }) => ({
+          id,
+          type,
+          description,
+          createdAt,
+          amountMicros: micros(amountMicros),
+          completedAt: completedAt ?? null,
+          availableAt: availableAt ?? null,
+        })),
+      };
+    case "/api/rewards/withdrawals":
+      assertObservedRouteShape("rewards.withdrawals", authenticatedFixture.rewards.withdrawals);
+      return { source: "synthetic-fixture", withdrawals: fixtureWithdrawals() };
+    case "/api/licenses":
+      assertObservedRouteShape("licenses.groups", authenticatedFixture.licenses.groups);
+      assertObservedRouteShape("licenses.list", authenticatedFixture.licenses.list);
+      assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
+      assertObservedRouteShape("licenses.activation-credits", authenticatedFixture.licenses.activationCredits);
+      assertObservedRouteShape("licenses.activation-credit-transactions", authenticatedFixture.licenses.activationCreditTransactions);
+      assertObservedRouteShape("licenses.ban-list", authenticatedFixture.licenses.banList);
+      assertObservedRouteShape("licenses.uno-summary", authenticatedFixture.licenses.summary);
+      return {
+        source: "synthetic-fixture",
+        summary: authenticatedFixture.licenses.summary[0] ?? null,
+        groups: authenticatedFixture.licenses.groups.map((group) => ({ licenseCount: group.licenseCount })),
+      };
+    case "/api/bridge":
+      assertObservedRouteShape("bridge.transit-assets", authenticatedFixture.bridge.transitAssets);
+      assertObservedRouteShape("bridge.quote", authenticatedFixture.bridge.quote);
+      assertObservedRouteShape("bridge.requests", authenticatedFixture.bridge.requests);
+      assertBridgeConfig(bridgeFixture);
+      return {
+        source: "synthetic-fixture",
+        configuredChainCount: bridgeFixture.chains.length,
+        transitAssetCount: authenticatedFixture.bridge.transitAssets.length,
+        quote: authenticatedFixture.bridge.quote,
+        requests: normalizeBridgeRequests(authenticatedFixture.bridge.requests),
+      };
+    case "/api/account/status":
+      assertObservedRouteShape("kyc.status", authenticatedFixture.kyc);
+      assertObservedRouteShape("wallet.settings", authenticatedFixture.wallet);
+      assertObservedRouteShape("messaging.conversations", authenticatedFixture.messaging);
+      assertObservedRouteShape("messaging.opt-in", authenticatedFixture.messagingOptIn);
+      return {
+        source: "synthetic-fixture",
+        kyc: normalizeKycStatus(authenticatedFixture.kyc),
+        wallet: normalizeWalletSettings(authenticatedFixture.wallet),
+        messaging: normalizeMessagingSummary(authenticatedFixture.messaging),
+        optedIn: authenticatedFixture.messagingOptIn,
+      };
+    case "/api/statistics":
+      assertObservedRouteShape("statistics.incentives-by-hour", authenticatedFixture.statistics.incentivesByHour);
+      assertObservedRouteShape("statistics.withdrawals-summary", authenticatedFixture.statistics.withdrawalsSummary);
+      assertObservedRouteShape("statistics.fleet-summary", authenticatedFixture.statistics.fleetSummary);
+      assertObservedRouteShape("statistics.license-performance", authenticatedFixture.statistics.licensePerformance);
+      assertObservedRouteShape("statistics.license-daily", authenticatedFixture.statistics.licenseDaily);
+      return {
+        source: "synthetic-fixture",
+        incentivesByHour: authenticatedFixture.statistics.incentivesByHour,
+        withdrawalsSummary: authenticatedFixture.statistics.withdrawalsSummary,
+        fleetSummary: authenticatedFixture.statistics.fleetSummary,
+        licenseDaily: authenticatedFixture.statistics.licenseDaily,
+        licensePerformance: authenticatedFixture.statistics.licensePerformance.map(({ leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros }) => ({ leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros })),
+      };
+    default:
+      throw new Error("FIXTURE_ROUTE_NOT_AVAILABLE");
+  }
+}
+
+function fixtureResponse(pathname, res, requestId, allowedOrigin) {
+  const body = assertAppEnvelope(pathname, {
+    version: 1,
+    route: pathname,
+    state: "ok",
+    reason: "synthetic_fixture",
+    data: fixtureData(pathname),
+    sources: fixtureSourceStatus(pathname),
+  });
+  json(res, 200, body, requestId, allowedOrigin);
+}
+
+function json(res, status, body, requestId, allowedOrigin) {
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("cache-control", "no-store");
+  res.setHeader("x-request-id", requestId);
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("x-frame-options", "DENY");
+  res.setHeader("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+  res.setHeader("permissions-policy", "camera=(), geolocation=(), microphone=()");
+  res.setHeader("cross-origin-resource-policy", "same-origin");
+  res.setHeader("referrer-policy", "no-referrer");
+  if (allowedOrigin) {
+    res.setHeader("access-control-allow-origin", allowedOrigin);
+    res.setHeader("vary", "Origin");
+  }
+  res.end(JSON.stringify({ ...body, requestId }));
+}
+
+function errorBody(code, message = code) {
+  return { version: 1, error: { code, message } };
+}
+
+function boundedInteger(value, { fallback, min, max, errorCode }) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) throw new Error(errorCode);
+  return parsed;
+}
+
+export function configFromEnv(env) {
+  const configuredOrigins = String(env.UNETWORK_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  return {
+    mode: ["fixture", "public", "live"].includes(env.BFF_MODE) ? env.BFF_MODE : "disabled",
+    localAuthEnabled: env.NODE_ENV !== "production" && env.BFF_LOCAL_AUTH === "1",
+    allowedOrigins: normalizeAllowedOrigins(configuredOrigins.length > 0 ? configuredOrigins : DEFAULT_ALLOWED_ORIGINS),
+    upstreamTimeoutMs: boundedInteger(env.UNETWORK_UPSTREAM_TIMEOUT_MS, {
+      fallback: DEFAULT_UPSTREAM_TIMEOUT_MS,
+      min: 100,
+      max: MAX_UPSTREAM_TIMEOUT_MS,
+      errorCode: "BFF_UPSTREAM_TIMEOUT_INVALID",
+    }),
+    maxResponseBytes: boundedInteger(env.UNETWORK_UPSTREAM_MAX_RESPONSE_BYTES, {
+      fallback: DEFAULT_UPSTREAM_MAX_RESPONSE_BYTES,
+      min: 1024,
+      max: MAX_UPSTREAM_RESPONSE_BYTES,
+      errorCode: "BFF_UPSTREAM_MAX_RESPONSE_BYTES_INVALID",
+    }),
+  };
+}
+
+function isLoopbackHost(hostname) {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+async function readJsonBody(req, maxBytes) {
+  const declaredLength = Number(req.headers["content-length"] ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new LocalAuthError("LOCAL_AUTH_BODY_TOO_LARGE", 413);
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buffer.byteLength;
+    if (totalBytes > maxBytes) throw new LocalAuthError("LOCAL_AUTH_BODY_TOO_LARGE", 413);
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) throw new LocalAuthError("LOCAL_AUTH_BODY_INVALID");
+
+  let body;
+  try {
+    body = JSON.parse(Buffer.concat(chunks, totalBytes).toString("utf8"));
+  } catch {
+    throw new LocalAuthError("LOCAL_AUTH_JSON_INVALID");
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw new LocalAuthError("LOCAL_AUTH_BODY_INVALID");
+  }
+  return body;
+}
+
+export function normalizeAllowedOrigins(origins) {
+  if (!Array.isArray(origins) || origins.length === 0) {
+    throw new Error("BFF_ORIGIN_ALLOWLIST_INVALID");
+  }
+
+  const normalized = [];
+  for (const origin of origins) {
+    if (typeof origin !== "string" || origin === "*" || origin.trim() !== origin) {
+      throw new Error("BFF_ORIGIN_ALLOWLIST_INVALID");
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      throw new Error("BFF_ORIGIN_ALLOWLIST_INVALID");
+    }
+
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin || parsed.username || parsed.password) {
+      throw new Error("BFF_ORIGIN_ALLOWLIST_INVALID");
+    }
+    if (parsed.protocol === "http:" && !isLoopbackHost(parsed.hostname)) {
+      throw new Error("BFF_ORIGIN_MUST_USE_HTTPS");
+    }
+    if (!normalized.includes(parsed.origin)) normalized.push(parsed.origin);
+  }
+
+  return Object.freeze(normalized);
+}
+
+export function createBffServer({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch } = {}) {
+  const runtimeConfig = Object.freeze({
+    ...config,
+    localAuthEnabled: config.localAuthEnabled === true,
+    allowedOrigins: normalizeAllowedOrigins(config.allowedOrigins),
+    upstreamTimeoutMs: boundedInteger(config.upstreamTimeoutMs, {
+      fallback: DEFAULT_UPSTREAM_TIMEOUT_MS,
+      min: 100,
+      max: MAX_UPSTREAM_TIMEOUT_MS,
+      errorCode: "BFF_UPSTREAM_TIMEOUT_INVALID",
+    }),
+    maxResponseBytes: boundedInteger(config.maxResponseBytes, {
+      fallback: DEFAULT_UPSTREAM_MAX_RESPONSE_BYTES,
+      min: 1024,
+      max: MAX_UPSTREAM_RESPONSE_BYTES,
+      errorCode: "BFF_UPSTREAM_MAX_RESPONSE_BYTES_INVALID",
+    }),
+  });
+  // Live integration is currently approved only for loopback development.
+  // External hosting needs the remaining provider/security acceptance work.
+  if (runtimeConfig.mode === "live" && (env.NODE_ENV === "production" || runtimeConfig.allowedOrigins.some(origin => !isLoopbackHost(new URL(origin).hostname)))) {
+    throw new Error("LIVE_MODE_LOCAL_ONLY");
+  }
+  const publicReadClient = createVerifiedReadClient({
+    fetchImpl: upstreamFetch,
+    routeContracts: VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS,
+    timeoutMs: runtimeConfig.upstreamTimeoutMs,
+    maxResponseBytes: runtimeConfig.maxResponseBytes,
+  });
+  const localAuthBroker = createLocalAuthBroker({ allowedOrigins: runtimeConfig.allowedOrigins });
+  const providerRequest = createProviderHttp({ fetchImpl: upstreamFetch, timeoutMs: runtimeConfig.upstreamTimeoutMs, maxBytes: runtimeConfig.maxResponseBytes });
+  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins });
+  const liveData = createLiveData({ request: providerRequest, sessions: walletSessions });
+  const aliasCommands = createAliasCommands({ request: providerRequest, sessions: walletSessions, readOwnedLicense: liveData.readOwnedLicense });
+
+  return createServer(async (req, res) => {
+    const requestId = randomUUID();
+    const requestOrigin = req.headers.origin;
+    const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
+
+    if (requestOrigin && !allowedOrigin) {
+      json(res, 403, errorBody("CORS_ORIGIN_NOT_ALLOWED"), requestId);
+      return;
+    }
+
+    if (req.method === "OPTIONS") {
+      res.statusCode = 204;
+      res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+      res.setHeader("access-control-allow-headers", "content-type");
+      if (allowedOrigin) {
+        res.setHeader("access-control-allow-origin", allowedOrigin);
+        res.setHeader("access-control-allow-credentials", "true");
+      }
+      res.setHeader("vary", "Origin");
+      res.end();
+      return;
+    }
+
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const hostOrigin = runtimeConfig.allowedOrigins.find(origin => new URL(origin).host === req.headers.host);
+    const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
+
+    if (url.pathname.startsWith("/api/auth/") || (runtimeConfig.mode === "live" && url.pathname === "/api/session")) {
+      if (runtimeConfig.mode !== "live") {
+        json(res, 503, errorBody("LIVE_MODE_REQUIRED"), requestId, allowedOrigin);
+        return;
+      }
+      if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") {
+        json(res, 403, errorBody("AUTH_ORIGIN_INVALID"), requestId, allowedOrigin);
+        return;
+      }
+      try {
+        if (url.pathname === "/api/session") {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          const session = await walletSessions.session(sessionContext);
+          json(res, 200, { version: 1, route: "/api/session", state: "ok", data: session, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
+        } else {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, LOCAL_AUTH_MAX_BODY_BYTES);
+          let result;
+          if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId });
+          else if (url.pathname === "/api/auth/verify") result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
+          else if (url.pathname === "/api/auth/logout") result = await walletSessions.logout(sessionContext);
+          else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
+          const { setCookie, setCookies, ...publicResult } = result;
+          if (setCookies || setCookie) res.setHeader("set-cookie", setCookies ?? setCookie);
+          json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        json(res, error.status ?? 500, errorBody(error.code ?? "AUTHENTICATION_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === "/api/health") {
+      if (req.method !== "GET") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      json(res, 200, healthResponse(runtimeConfig.mode), requestId, allowedOrigin);
+      return;
+    }
+
+    const localAuthRoute = LOCAL_AUTH_ROUTES[url.pathname];
+    if (localAuthRoute) {
+      if (!runtimeConfig.localAuthEnabled) {
+        json(res, 404, errorBody("LOCAL_AUTH_DISABLED"), requestId, allowedOrigin);
+        return;
+      }
+      if (req.method !== localAuthRoute.method) {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      if (localAuthRoute.originRequired && (!requestOrigin || !allowedOrigin)) {
+        json(res, 403, errorBody("LOCAL_AUTH_ORIGIN_REQUIRED"), requestId, allowedOrigin);
+        return;
+      }
+
+      try {
+        if (url.pathname === "/api/dev-auth/challenge") {
+          const body = await readJsonBody(req, LOCAL_AUTH_MAX_BODY_BYTES);
+          const challenge = localAuthBroker.challenge({ origin: requestOrigin, address: body.address, chainId: body.chainId });
+          json(res, 200, { version: 1, ok: true, challenge }, requestId, allowedOrigin);
+        } else if (url.pathname === "/api/dev-auth/verify") {
+          const body = await readJsonBody(req, LOCAL_AUTH_MAX_BODY_BYTES);
+          const verified = await localAuthBroker.verify({ origin: requestOrigin, message: body.message, signature: body.signature });
+          res.setHeader("set-cookie", verified.setCookie);
+          json(res, 200, {
+            version: 1,
+            ok: true,
+            authenticated: verified.authenticated,
+            chainId: verified.chainId,
+            expiresAt: verified.expiresAt,
+            subjectBound: verified.subjectBound,
+          }, requestId, allowedOrigin);
+        } else if (url.pathname === "/api/dev-auth/session") {
+          const session = localAuthBroker.session({ origin: requestOrigin, cookieHeader: req.headers.cookie });
+          json(res, 200, { version: 1, ok: true, ...session }, requestId, allowedOrigin);
+        } else if (url.pathname === "/api/dev-auth/logout") {
+          const loggedOut = localAuthBroker.logout({ origin: requestOrigin, cookieHeader: req.headers.cookie });
+          res.setHeader("set-cookie", loggedOut.clearCookie);
+          json(res, 200, { version: 1, ok: true, loggedOut: loggedOut.loggedOut }, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        const status = error instanceof LocalAuthError ? error.status : 400;
+        const code = error instanceof LocalAuthError ? error.code : "LOCAL_AUTH_FAILED";
+        json(res, status, errorBody(code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (ALIAS_ROUTES.has(url.pathname)) {
+      try {
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("ALIAS_REQUEST_INVALID", 400);
+        const body = await readJsonBody(req, 2048);
+        const result = await aliasCommands.run(url.pathname, sessionContext, body);
+        json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "ALIAS_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    const appRoute = APP_READ_ROUTES[url.pathname];
+    if (!appRoute) {
+      json(res, 404, errorBody("APP_ROUTE_NOT_FOUND"), requestId, allowedOrigin);
+      return;
+    }
+
+    if (req.method !== "GET") {
+      json(res, 405, errorBody("READ_ONLY_ROUTE"), requestId, allowedOrigin);
+      return;
+    }
+
+    // Prevent client-controlled subject selectors from crossing the BFF.
+    if (["owner", "wallet", "walletAddress", "user_id", "userId"].some((key) => url.searchParams.has(key))) {
+      json(res, 400, errorBody("CLIENT_SUBJECT_SELECTOR_NOT_ALLOWED"), requestId, allowedOrigin);
+      return;
+    }
+
+    if (runtimeConfig.mode === "fixture") {
+      try {
+        if (["/api/licenses/history", "/api/statistics/earning-licenses"].includes(url.pathname)) {
+          json(res, 503, unavailableResponse(url.pathname, "real_account_required"), requestId, allowedOrigin);
+        } else if (url.pathname === "/api/reference/bridge-config") {
+          json(res, 200, availableResponse(url.pathname, "bridge.config", bridgeFixture), requestId, allowedOrigin);
+        } else if (url.pathname === "/api/reference/kyc-countries") {
+          json(res, 200, availableResponse(url.pathname, "kyc.countries", kycCountriesFixture), requestId, allowedOrigin);
+        } else {
+          fixtureResponse(url.pathname, res, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        json(res, 500, errorBody(error.message === "FIXTURE_ROUTE_NOT_AVAILABLE" ? "FIXTURE_ROUTE_NOT_AVAILABLE" : "FIXTURE_SCHEMA_INVALID"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (["public", "live"].includes(runtimeConfig.mode) && appRoute.sources.length === 1 && VERIFIED_PUBLIC_ROUTE_CONTRACTS[appRoute.sources[0]]) {
+      try {
+        const sourceId = appRoute.sources[0];
+        const result = await publicReadClient.read({ routeId: sourceId, requestId });
+        json(res, 200, availableResponse(url.pathname, sourceId, result.body), requestId, allowedOrigin);
+      } catch (error) {
+        const status = error instanceof BffError ? error.status : 502;
+        const code = error instanceof BffError ? error.code : "UPSTREAM_READ_FAILED";
+        json(res, status, errorBody(code), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (runtimeConfig.mode === "live") {
+      try {
+        if (!hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
+        const result = await liveData.load(url.pathname, sessionContext, url.searchParams);
+        json(res, result.state === "unavailable" ? 503 : 200, result, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "LIVE_READ_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    // The safe default deliberately does not call account APIs.
+    json(res, 503, unavailableResponse(url.pathname), requestId, allowedOrigin);
+  });
+}
+
+export function startBffServer({ port = Number(process.env.PORT ?? 8787), host = "127.0.0.1", ...options } = {}) {
+  const server = createBffServer(options);
+  return new Promise((resolve) => {
+    server.listen(port, host, () => resolve({ server, port, host }));
+  });
+}

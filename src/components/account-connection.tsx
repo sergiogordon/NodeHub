@@ -1,0 +1,54 @@
+import { Check, ChevronRight, LoaderCircle, WalletCards } from "lucide-react";
+import { Button } from "./ui/button";
+import { Card, CardContent } from "./ui/card";
+import { Badge } from "./ui/badge";
+import type { ConnectionPresentation } from "../lib/connection-state";
+import type { BridgeChain } from "../lib/bff-client";
+
+export function ConnectionStatus({ state, className = "" }: { state: ConnectionPresentation; className?: string }) {
+  return <span className={"inline-flex items-center gap-2 " + className}>
+    <span aria-hidden="true" className={"h-2 w-2 shrink-0 rounded-full " + state.dotClass} />
+    <span>{state.label}</span>
+  </span>;
+}
+
+export function ConnectAccountCard({ state, onSignIn, chains = [], walletMessage }: { state: ConnectionPresentation; onSignIn: () => void; chains?: BridgeChain[]; walletMessage?: string | null }) {
+  const blocked = state.phase === "blocked";
+  const unsupported = state.phase === "unsupported";
+  const walletError = state.phase === "wallet-error";
+  const title = blocked ? "Unetwork sign-in is blocked" : unsupported ? "A browser wallet is needed" : walletError ? "Wallet connection needs attention" : state.walletReady ? "Unetwork sign-in required" : "Connect your wallet";
+  const detail = blocked
+    ? "Unetwork rejected the authentication audience. No account session was created. Retry sign-in; if this persists, the integration configuration needs attention."
+    : unsupported
+      ? "Open this NodeHub address in the browser where your wallet extension is enabled, then reload the page. No compatible wallet was detected in this browser."
+      : walletError
+      ? (walletMessage ?? "The browser wallet did not respond. Check the wallet extension, then try again.")
+      : state.walletReady
+      ? "Your wallet is ready. Authenticate with Unetwork to load your rewards, licenses, and network activity here in NodeHub."
+      : "Connect Coinbase Wallet or another compatible browser wallet, then confirm a sign-in message to access your Unetwork account.";
+  return <Card className={blocked ? "border-amber-200" : "border-blue-100"}><CardContent className="p-7 sm:p-9">
+    <div className="mb-5 inline-flex rounded-2xl bg-blue-50 p-3 text-blue-600"><WalletCards size={25} /></div>
+    <h2 className="text-xl font-semibold">{title}</h2>
+    <p role={blocked ? "alert" : undefined} className="mt-3 max-w-xl text-sm leading-6 text-slate-500">{detail}</p>
+    {!unsupported && <ol aria-label="Account connection steps" className="mt-6 grid gap-3 sm:grid-cols-2">
+      <li className={"flex items-center gap-3 rounded-xl border p-4 " + (state.walletReady ? "border-emerald-100 bg-emerald-50/50" : "border-slate-200")}>
+        <span aria-hidden="true" className={"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs " + (state.walletReady ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500")}>{state.walletReady ? <Check size={15} /> : state.busy ? <LoaderCircle size={15} className="animate-spin" /> : "1"}</span>
+        <div><p className="text-sm font-semibold">Connect wallet</p><p className="mt-1 text-xs text-slate-500">{state.walletReady ? "Complete · Wallet ready" : walletError ? "Needs attention · Try again" : "Not connected yet"}</p></div>
+      </li>
+      <li className={"flex items-center gap-3 rounded-xl border p-4 " + (blocked ? "border-amber-200 bg-amber-50" : "border-blue-100 bg-blue-50/40")}>
+        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs text-blue-700">{state.busy && state.walletReady ? <LoaderCircle size={15} className="animate-spin" /> : "2"}</span>
+        <div><p className="text-sm font-semibold">Sign in to Unetwork</p><p className="mt-1 text-xs text-slate-500">{blocked ? "Authentication failed · Retry available" : state.busy && state.walletReady ? "In progress…" : state.walletReady ? "Required · Account access" : "After wallet connection"}</p></div>
+      </li>
+    </ol>}
+    {!unsupported && <div className="mt-6 flex flex-wrap items-center gap-5">
+      {blocked ? <>
+        <Button variant="ghost" onClick={onSignIn} disabled={state.busy}>Retry sign-in</Button>
+      </> : <>
+        <Button onClick={onSignIn} disabled={state.busy}>{state.busy ? <LoaderCircle size={16} className="animate-spin" /> : null}{state.busy ? "Signing in…" : walletError ? "Try wallet again" : state.walletReady ? "Sign in to Unetwork" : "Connect wallet & sign in"}<ChevronRight size={16} /></Button>
+      </>}
+    </div>}
+    <p className="mt-5 text-sm text-slate-600">Your dashboard stays in NodeHub. Unetwork provides authentication and account data.</p>
+    {!unsupported && <p className="mt-5 text-xs leading-5 text-slate-600">The signature names Unetwork’s authentication domain, unitynodes.io, and identifies this NodeHub address in its statement. Your wallet may flag the different domain; review the message before deciding whether to sign. No transfer or spending approval is requested.</p>}
+    {chains.length > 0 && <div className="mt-7 border-t border-slate-100 pt-5"><p className="text-xs font-medium text-slate-500">Bridge networks available</p><div className="mt-3 flex flex-wrap gap-2">{chains.map(chain => <Badge key={chain.chainId} variant="muted">{chain.name}</Badge>)}</div></div>}
+  </CardContent></Card>;
+}

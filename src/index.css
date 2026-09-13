@@ -1,0 +1,171 @@
+@import "tailwindcss";
+
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #17233e;
+  background: #f7f9fb;
+  --app-bg: #f7f9fb;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
+  --text: #17233e;
+  --text-strong: #0f172a;
+  --text-muted: #475569;
+  --text-subtle: #64748b;
+  --border: #e2e8f0;
+  --border-soft: #f1f5f9;
+  --focus: #1d4ed8;
+  --chart-grid: #cbd5e1;
+  --chart-axis: #94a3b8;
+  --chart-label: #475569;
+  --chart-line: #047857;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --app-bg: #0b1220;
+  --surface: #121c2d;
+  --surface-subtle: #172337;
+  --text: #e5edf8;
+  --text-strong: #f8fafc;
+  --text-muted: #a6b4c8;
+  --text-subtle: #91a0b5;
+  --border: #2a3a52;
+  --border-soft: #223047;
+  --focus: #93c5fd;
+  --chart-grid: #2d405b;
+  --chart-axis: #627590;
+  --chart-label: #b7c4d6;
+  --chart-line: #67d3a4;
+  color: var(--text);
+  background: var(--app-bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: var(--app-bg);
+  color: var(--text);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+button,
+select {
+  font: inherit;
+}
+
+::selection {
+  background: #b9efd9;
+  color: #102b23;
+}
+
+/* The first dashboard pass predates theme tokens and uses Tailwind color
+   utilities directly. Keep those existing component APIs intact while
+   remapping their shared surfaces and text in one place for dark mode. */
+[data-theme="dark"] .bg-white,
+[data-theme="dark"] [class~="bg-white/90"] { background-color: var(--surface); }
+[data-theme="dark"] [class~="bg-[#f7f9fb]"] { background-color: var(--app-bg); }
+[data-theme="dark"] [class~="bg-slate-50"],
+[data-theme="dark"] [class~="bg-slate-50/70"],
+[data-theme="dark"] [class~="bg-slate-100"] { background-color: var(--surface-subtle); }
+[data-theme="dark"] [class~="bg-blue-50"],
+[data-theme="dark"] [class~="bg-blue-50/60"],
+[data-theme="dark"] [class~="bg-blue-50/40"] { background-color: #172b49; }
+[data-theme="dark"] [class~="bg-blue-100"] { background-color: #1e3a61; }
+[data-theme="dark"] [class~="bg-emerald-50"],
+[data-theme="dark"] [class~="bg-emerald-50/50"] { background-color: #12382d; }
+[data-theme="dark"] [class~="bg-emerald-100"] { background-color: #1b5944; }
+[data-theme="dark"] [class~="bg-amber-50"],
+[data-theme="dark"] [class~="bg-amber-50/60"] { background-color: #3b2e16; }
+[data-theme="dark"] [class~="bg-amber-100"] { background-color: #5b451c; }
+
+[data-theme="dark"] [class~="text-[#17233e]"],
+[data-theme="dark"] [class~="text-slate-950"],
+[data-theme="dark"] [class~="text-slate-900"] { color: var(--text-strong); }
+[data-theme="dark"] [class~="text-slate-700"] { color: var(--text); }
+[data-theme="dark"] [class~="text-slate-600"] { color: var(--text-muted); }
+[data-theme="dark"] [class~="text-slate-500"] { color: var(--text-subtle); }
+[data-theme="dark"] [class~="text-blue-700"],
+[data-theme="dark"] [class~="text-blue-600"] { color: #9ec5ff; }
+[data-theme="dark"] [class~="text-emerald-700"] { color: #8ae0b8; }
+[data-theme="dark"] [class~="text-amber-700"],
+[data-theme="dark"] [class~="text-amber-900"],
+[data-theme="dark"] [class~="text-amber-950"] { color: #f4d58d; }
+
+[data-theme="dark"] [class~="border-slate-200"],
+[data-theme="dark"] [class~="border-slate-200/80"] { border-color: var(--border); }
+[data-theme="dark"] [class~="border-slate-100"] { border-color: var(--border-soft); }
+[data-theme="dark"] [class~="border-blue-100"] { border-color: #2d4b73; }
+[data-theme="dark"] [class~="border-amber-100"],
+[data-theme="dark"] [class~="border-amber-200"] { border-color: #846725; }
+[data-theme="dark"] [class~="border-emerald-100"] { border-color: #2a6b51; }
+
+[data-theme="dark"] [class~="hover:bg-slate-50"]:hover,
+[data-theme="dark"] [class~="hover:bg-slate-50/70"]:hover { background-color: #1b2a41; }
+[data-theme="dark"] [class~="hover:bg-slate-100"]:hover { background-color: #22334d; }
+[data-theme="dark"] [class~="hover:text-slate-900"]:hover,
+[data-theme="dark"] [class~="hover:text-slate-950"]:hover { color: var(--text-strong); }
+[data-theme="dark"] [class~="focus-visible:outline-blue-700"]:focus-visible { outline-color: var(--focus); }
+
+[data-theme="dark"] .shadow-\[0_8px_30px_rgba\(15\,23\,42\,0\.04\)\] {
+  box-shadow: 0 12px 34px rgb(0 0 0 / 22%);
+}
+
+select {
+  color-scheme: inherit;
+}
+
+/* Apply a visible focus indicator to links and native controls as well as
+   shared buttons. Programmatically focused headings need no mouse-like ring. */
+:where(a, button, summary, select, input):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.page-heading:focus { outline: none; }
+
+.skip-link {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 60;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  background: #fff;
+  color: #1d4ed8;
+  transform: translateY(-200%);
+}
+.skip-link:focus { transform: translateY(0); }
+
+.mobile-navigation {
+  margin: 0;
+  width: min(88vw, 320px);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: 1.5rem 1rem;
+  border: 0;
+  background: var(--surface);
+  color: var(--text);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-shadow: 16px 0 48px rgb(15 23 42 / 12%);
+}
+.mobile-navigation::backdrop { background: rgb(15 23 42 / 35%); }
+[data-theme="dark"] .mobile-navigation::backdrop { background: rgb(0 0 0 / 58%); }
+body:has(.mobile-navigation[open]) { overflow: hidden; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

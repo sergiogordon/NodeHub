@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { runContractAudit } from "./contract-audit.mjs";
+
+describe("contract registry audit", () => {
+  it("requires a redacted fixture and read-only contract for every enabled route", () => {
+    const result = runContractAudit();
+    assert.equal(result.ok, true, result.errors.join("\n"));
+    assert.deepEqual(result.enabledRoutes, ["kyc.countries", "bridge.config"]);
+    assert.equal(result.enabledFixtureCount, result.enabledRoutes.length);
+    assert.equal(result.authContractVerifiedByDefault, false);
+    assert.ok(result.authContractMissingByDefault.length >= 1);
+    assert.deepEqual(result.sessionWriteCommands, [{ id: "licenses.update-alias", liveAccepted: false }]);
+  });
+});
