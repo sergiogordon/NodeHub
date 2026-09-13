@@ -41,6 +41,13 @@ test("connected-wallet UI shows two explicit steps and one sign-in action", () =
   assert.doesNotMatch(source, /Account not signed in|\? "Wallet connected"/);
 });
 
+test("sign-in progress exposes a cancellation action", () => {
+  const state = connectionPresentation({ authenticated: false, walletReady: true, checking: false, busy: true });
+  const card = render("ConnectAccountCard", { state, onSignIn() {}, onCancel() {} });
+  assert.match(card, /Signing in…/);
+  assert.match(card, /Cancel sign-in/);
+});
+
 test("URL-blocked UI explains the actual restriction without redirecting away from NodeHub", () => {
   const state = connectionPresentation({ authenticated: false, walletReady: true, checking: false, busy: false, errorCode: "UNETWORK_ORIGIN_NOT_ALLOWED" });
   const card = render("ConnectAccountCard", { state, onSignIn() {} });

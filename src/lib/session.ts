@@ -19,6 +19,7 @@ export const authMessage = (code: string) => ({
   AUTH_INVALID_RESPONSE: "NodeHub received an invalid sign-in response. Refresh and try again.",
   WALLET_REQUEST_TIMEOUT: "The wallet request timed out. The signature prompt may still be open in your wallet extension; finish or dismiss it before trying again.",
   WALLET_SIGNATURE_REJECTED: "The wallet signature was cancelled. You are still signed out.",
+  SIGN_IN_CANCELLED: "Sign-in cancelled. You are still signed out.",
   SESSION_COOKIE_NOT_ESTABLISHED: "The browser did not retain the sign-in session. Check cookie settings and try again.",
 }[code] ?? "Sign-in could not be completed. Check your wallet and connection, then try again.");
 
@@ -36,45 +37,67 @@ type AuthResponse = {
   [key: string]: unknown;
 };
 
-async function requestJson(path: string, init: RequestInit) {
+function throwIfCancelled(signal?: AbortSignal) {
+  if (signal?.aborted) throw new SignInError("SIGN_IN_CANCELLED");
+}
+
+function withCancellation<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  throwIfCancelled(signal);
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => reject(new SignInError("SIGN_IN_CANCELLED"));
+    signal.addEventListener("abort", cancel, { once: true });
+    promise.then(value => { signal.removeEventListener("abort", cancel); resolve(value); }, error => { signal.removeEventListener("abort", cancel); reject(error); });
+    // Wallet providers cannot cancel an in-flight request. Keep its eventual
+    // rejection observed after the UI has moved on from the attempt.
+    void promise.catch(() => {});
+  });
+}
+
+async function requestJson(path: string, init: RequestInit, signal?: AbortSignal) {
+  throwIfCancelled(signal);
   const controller = new AbortController();
-  let timedOut = false;
+  let timedOut = false, cancelled = false;
+  const cancel = () => { cancelled = true; controller.abort(); };
+  signal?.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, AUTH_REQUEST_TIMEOUT_MS);
   try {
     let response: Response;
     try {
       response = await fetch(path, { ...init, signal: controller.signal });
     } catch {
-      throw new SignInError(timedOut ? "AUTH_REQUEST_TIMEOUT" : "PROVIDER_NETWORK_ERROR");
+      throw new SignInError(cancelled ? "SIGN_IN_CANCELLED" : timedOut ? "AUTH_REQUEST_TIMEOUT" : "PROVIDER_NETWORK_ERROR");
     }
     try {
       return { response, body: await response.json() as unknown };
     } catch {
-      throw new SignInError(timedOut ? "AUTH_REQUEST_TIMEOUT" : "AUTH_INVALID_RESPONSE");
+      throw new SignInError(cancelled ? "SIGN_IN_CANCELLED" : timedOut ? "AUTH_REQUEST_TIMEOUT" : "AUTH_INVALID_RESPONSE");
     }
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
 }
 
-async function authRequest(path: string, payload: unknown) {
-  const { response, body } = await requestJson(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+async function authRequest(path: string, payload: unknown, signal?: AbortSignal) {
+  const { response, body } = await requestJson(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }, signal);
   const result = body as AuthResponse;
   if (!response.ok || result?.ok !== true) throw new SignInError(result?.error?.code ?? "AUTH_FAILED");
   return result;
 }
-export async function getAccountSession(): Promise<AccountSession> {
-  const { response, body } = await requestJson("/api/session", { credentials: "same-origin", cache: "no-store" });
+export async function getAccountSession(signal?: AbortSignal): Promise<AccountSession> {
+  const { response, body } = await requestJson("/api/session", { credentials: "same-origin", cache: "no-store" }, signal);
   const result = body as { data?: AccountSession };
   if (!response.ok || result?.data?.source !== "unetwork") return signedOutSession;
   const session = result.data;
   if (session.authenticated && (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId))) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   return session;
 }
-export async function signIn(wallet: WalletConnectionState): Promise<AccountSession> {
+export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal): Promise<AccountSession> {
+  throwIfCancelled(signal);
   const provider = getInjectedWalletProvider();
   if (!provider || !wallet.address || !wallet.chainId) throw new SignInError("SIGN_IN_REQUIRED");
-  const challenge = await authRequest("/api/auth/challenge", { address: wallet.address, chainId: wallet.chainId });
+  const challenge = await authRequest("/api/auth/challenge", { address: wallet.address, chainId: wallet.chainId }, signal);
   const message = challenge.message;
   if (typeof message !== "string" || !message.startsWith("unitynodes.io wants you to sign in with your Ethereum account:\n")
     || !message.includes("\nURI: https://unitynodes.io\n")
@@ -86,15 +109,16 @@ export async function signIn(wallet: WalletConnectionState): Promise<AccountSess
   const hexMessage = `0x${Array.from(new TextEncoder().encode(message), b => b.toString(16).padStart(2, "0")).join("")}`;
   let signature: string;
   try {
-    signature = await requestWalletSignature(provider, hexMessage, wallet.address);
+    signature = await withCancellation(requestWalletSignature(provider, hexMessage, wallet.address), signal);
   } catch (error) {
+    if (error instanceof SignInError) throw error;
     throw new SignInError(error instanceof WalletRequestTimeout ? "WALLET_REQUEST_TIMEOUT" : "WALLET_SIGNATURE_REJECTED");
   }
-  const latest = await readWalletConnection(provider);
+  const latest = await withCancellation(readWalletConnection(provider), signal);
   if (latest.address?.toLowerCase() !== wallet.address.toLowerCase() || latest.chainId !== wallet.chainId) throw new SignInError("WALLET_CHANGED");
-  await authRequest("/api/auth/verify", { message, signature });
-  const session = await getAccountSession();
-  const current = await readWalletConnection(provider);
+  await authRequest("/api/auth/verify", { message, signature }, signal);
+  const session = await getAccountSession(signal);
+  const current = await withCancellation(readWalletConnection(provider), signal);
   if (current.address?.toLowerCase() !== wallet.address.toLowerCase() || current.chainId !== wallet.chainId) {
     await signOut().catch(() => {});
     throw new SignInError("WALLET_CHANGED");

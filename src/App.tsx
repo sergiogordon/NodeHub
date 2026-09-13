@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
@@ -221,6 +221,7 @@ export function App() {
   const { wallet, connect, refreshWallet } = useWallet();
   const [session, setSession] = useState<AccountSession>(signedOutSession);
   const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0);
+  const signInController = useRef<AbortController | null>(null), signInAttempt = useRef(0);
   const authenticated = session.authenticated && (!wallet.address || session.walletAddress?.toLowerCase() === wallet.address.toLowerCase()) && (!wallet.chainId || wallet.chainId === session.chainId);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const walletActionError = authErrorCode === "WALLET_REQUEST_TIMEOUT" || authErrorCode === "WALLET_SIGNATURE_REJECTED";
@@ -248,14 +249,25 @@ export function App() {
     }
   }, [wallet.address, wallet.chainId, session.walletAddress, session.chainId, session.authenticated]);
   const login = async () => {
-    if (signing) return; setSigning(true); setAuthError(null); setAuthErrorCode(null);
+    if (signing) return;
+    const attempt = ++signInAttempt.current;
+    const controller = new AbortController(); signInController.current = controller;
+    setSigning(true); setAuthError(null); setAuthErrorCode(null);
     try {
       const connected = wallet.status === "connected" ? wallet : await connect();
       if (connected.status !== "connected") throw new Error(connected.message ?? "Wallet connection was cancelled.");
-      const s = await signIn(connected); setSession(s); setRevision(v => v + 1);
-    } catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "The wallet request was not completed. Please try again."); }
-    finally { setSigning(false); }
+      const s = await signIn(connected, controller.signal);
+      if (controller.signal.aborted || signInAttempt.current !== attempt) return;
+      setSession(s); setRevision(v => v + 1);
+    } catch (error) {
+      if (signInAttempt.current !== attempt) return;
+      if (error instanceof SignInError && error.code === "SIGN_IN_CANCELLED") void signOut().catch(() => {});
+      setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "The wallet request was not completed. Please try again.");
+    } finally {
+      if (signInAttempt.current === attempt) { signInController.current = null; setSigning(false); }
+    }
   };
+  const cancelLogin = () => { if (!signing) return; signInAttempt.current += 1; signInController.current?.abort(); signInController.current = null; setSigning(false); setAuthErrorCode("SIGN_IN_CANCELLED"); setAuthError("Sign-in cancelled. You are still signed out."); void signOut().catch(() => {}); };
   const logout = async () => {
     setSigning(true); setAuthError(null); setAuthErrorCode(null);
     try { const r = await signOut(); setSession(signedOutSession); if (!r.upstreamRevoked) setAuthError("You are signed out of NodeHub. Unetwork’s session revocation could not be confirmed."); }
@@ -270,7 +282,7 @@ export function App() {
   const loading = summary.loading || licenses.loading || nodes.loading || bridge.loading || account.loading;
   return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
-    {checking ? <p className="text-sm text-slate-500">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
+    {checking ? <p className="text-sm text-slate-500">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
