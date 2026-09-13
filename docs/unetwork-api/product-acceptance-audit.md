@@ -160,10 +160,11 @@ fabricated for these checks; authenticated acceptance remains outstanding.
 
 The next pass reproduced a display defect directly from the previous formatter:
 one micro-unit rendered as `0.00`, `21000` micro-units rendered as `0.02`, and
-`1234567` rendered as `1.23`. Reward displays now preserve all six reported
-decimal places when needed (`0.000001`, `0.021`, `1.234567`), with a two-decimal
-minimum. Missing/invalid values remain unavailable, not zero. Unsafe numeric
-inputs are rejected rather than displaying an already-rounded amount.
+`1234567` rendered as `1.23`. Reward displays now round to exactly two decimal
+places for a clean account view (`0.000001` → `0.00`, `0.021` → `0.02`,
+`1.234567` → `1.23`). Missing or invalid values remain unavailable, not zero.
+Unsafe numeric inputs are rejected rather than displaying an already-rounded
+amount; source micro-units remain exact for calculations and chart totals.
 
 Chart calculations now use exact integer sums, chronological UTC windows and
 elapsed-day x positions. Missing dates break the line; missing amounts do not

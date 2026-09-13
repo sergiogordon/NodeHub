@@ -35,6 +35,19 @@ The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
 The historical entries below are development history, not current prerequisites.
 
+## Fresh read-only license-management recheck — 2026-09-13 UTC
+
+The authorized signed-in browser session was rechecked without saving or
+submitting any change. The provider exposed 5,005 licenses in its inventory and
+one attached node containing 205 licenses. A selected active-lease license
+reported per-license rewards and uptime, while its Settings view exposed alias,
+group, UNO/ULO share, duration, minimum-uptime, and marketplace-visibility
+fields. Its Lease view exposed start/end dates, the minimum-uptime requirement,
+the UNO/ULO share, and a permanent **Revoke Lease** action. Its Activity view
+reported no activity. This confirms the read-model field set and the need for
+confirmation plus post-write readback; it does not authorize or prove a live
+mutation contract.
+
 A fresh signed-in Comet inspection of the native portal reported 5,005 licenses
 and one attached node containing 205 licenses. The inventory visibly exposes
 per-license device, uptime, minimum-uptime, online, and warning states. A
