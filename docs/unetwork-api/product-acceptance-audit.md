@@ -1,4 +1,20 @@
-# NodeHub product acceptance audit — 2026-09-12
+# NodeHub product acceptance audit — 2026-09-13
+
+## Current status update — 2026-09-13 UTC
+
+The opening historical verdict below is retained as audit history. The current
+loopback live canary now creates a disposable memory-only wallet and verifies a
+real provider-audience sign-in, exact server-side wallet binding, all seven
+aggregate account-read routes with `state: ok`, local replay rejection, unknown
+license rejection, owner-selector rejection, and logout with upstream revocation.
+It does not use fixture data and does not change licenses or financial state.
+
+The latest automated suite contains 202 passing tests. A populated-account
+visual acceptance record exists in the authentication findings, but the latest
+agent-run browser check could not inspect the Coinbase extension page because
+the browser security policy blocks extension URLs; that pending signature was
+cancelled without signing. Lease/alias/settings writes remain intentionally
+disabled pending provider authorization, side-effect, and readback evidence.
 
 ## Verdict
 

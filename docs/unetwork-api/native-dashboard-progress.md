@@ -25,7 +25,8 @@ backfill is performed. The default is process-local, with an opt-in AES-256-GCM
 single-process file adapter available for restart persistence; multi-instance
 encrypted transactional storage remains required for external production. No
 real alias has been changed yet and lease mutations remain unimplemented. Local
-verification now passes with 200 tests. The current portal bundle's batch
+verification now passes with 202 tests, including window-specific validation for
+the observed 24H/7D/30D earning-license history. The current portal bundle's batch
 `license_analytics_get_by_licenses` request is now recorded exactly, but its
 result remains source-only because the live UI did not invoke it and no
 response/ownership contract is available.
