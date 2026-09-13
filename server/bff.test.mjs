@@ -235,6 +235,15 @@ describe("upstream route safety", () => {
     }
   });
 
+  it("records the discovered batch analytics request without enabling its unknown result", () => {
+    const route = SOURCE_ONLY_UPSTREAM_ROUTES["license.analytics-by-licenses"];
+    assert.match(route.requestShape, /p_license_ids: string\[\]/);
+    assert.match(route.requestShape, /p_since: ISO date/);
+    assert.match(route.responseShape, /Unknown RPC result/);
+    assert.match(route.responseShape, /reward\/uptime semantics remain unknown/);
+    assert.equal(route.enabled, false);
+  });
+
   it("requires an owner derived from the session for owner-scoped routes", () => {
     assert.throws(() => buildUpstreamUrl("bridge.requests"), /UPSTREAM_ROUTE_NOT_VERIFIED/);
   });

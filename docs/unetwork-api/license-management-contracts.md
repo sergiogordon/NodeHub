@@ -176,9 +176,13 @@ cannot validate successful license mutation behavior.
 
 ## Historical earning-license chart research
 
-The source also exposes `license_analytics_get_by_licenses` with
-`{ p_license_ids: licenseIds, p_since: since }`. Its populated response schema,
-coverage limits, and reward ownership semantics are not captured yet. This is
-a promising batch source, not yet an enabled chart data source. Current
-24-hour/7-day/30-day earning counts use fully covered performance pages;
-they must not be interpolated into a daily historical series.
+The current portal bundle also exposes `getAnalyticsByLicenses`, which calls
+`license_analytics_get_by_licenses` with `{ p_license_ids: licenseIds,
+p_since: since }`. The method returns `data ?? []` directly; the bundle has no
+client-side projection, pagination contract, or response validator for it, and
+the captured UI flow does not invoke the method. Its populated response schema,
+coverage limits, subject binding, ordering, and reward ownership semantics are
+therefore still unknown. This is a promising batch source, not an enabled
+chart data source. Current 24-hour/7-day/30-day earning counts use fully
+covered performance pages; they must not be interpolated into a daily
+historical series.

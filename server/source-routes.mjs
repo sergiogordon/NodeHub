@@ -115,9 +115,20 @@ const functionMutations = [
   ["withdrawal.quote-bank", "withdrawal_quote_bank"],
 ];
 
-export const SOURCE_ONLY_UPSTREAM_ROUTES = Object.freeze(Object.fromEntries([
+const sourceOnlyRoutes = Object.fromEntries([
   ...rpcReads.map(([id, name]) => [id, rpcRoute(name)]),
   ...rpcMutations.map(([id, name]) => [id, rpcRoute(name, true)]),
   ...functionReads.map(([id, name]) => [id, functionRoute(name)]),
   ...functionMutations.map(([id, name]) => [id, functionRoute(name, true)]),
-]));
+]);
+
+// The current portal bundle exposes the exact batch-analytics request, but
+// never calls this method from the captured UI flow. Preserve that useful
+// discovery without implying that the result is safe to use for history.
+sourceOnlyRoutes["license.analytics-by-licenses"] = Object.freeze({
+  ...sourceOnlyRoutes["license.analytics-by-licenses"],
+  requestShape: "{ p_license_ids: string[], p_since: ISO date } (source-observed)",
+  responseShape: "Unknown RPC result; the bundle returns data ?? [] without a client-side projection or shape guard. Ownership, ordering, date coverage, and reward/uptime semantics remain unknown",
+});
+
+export const SOURCE_ONLY_UPSTREAM_ROUTES = Object.freeze(sourceOnlyRoutes);
