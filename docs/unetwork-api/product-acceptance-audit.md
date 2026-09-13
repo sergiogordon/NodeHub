@@ -36,6 +36,7 @@ make the running product appear authenticated.
 | --- | --- | --- | --- |
 | Overview | Reward totals, earnings trend, license counts, recent payouts | Sign-in required | Real session; reconcile all totals and units against the owned portal account |
 | Rewards | Summary, daily/cumulative trend, paginated payouts and allocations | Sign-in required | Real amounts, range controls and multi-page history acceptance; native withdrawals are not implemented |
+| Trends | Account reward trend, fleet uptime snapshot, hourly incentives, withdrawal analytics, and per-license history picker | Sign-in required | Live populated read acceptance; fleet-wide daily uptime remains unavailable unless the provider returns it |
 | Nodes | Fleet summary, paginated license performance, daily rewards | Sign-in required | Live populated-fleet validation; node detail/control workflows remain outside the implemented read view |
 | Bridge | Chain count, in-transit count, request history | Sign-in required; public chain reference loads | Owned request/transit validation; native quoting, signing and transfers are not implemented |
 | Licenses | Inventory, groups, summary and activation credits | Sign-in required | Real inventory/count reconciliation and paging; license mutations still open the official portal |

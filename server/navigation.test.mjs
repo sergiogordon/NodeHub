@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DASHBOARD_PAGES, pageFromHash } from "../src/lib/navigation.ts";
 
-test("all seven pages have stable unique navigation URLs", () => {
-  assert.equal(DASHBOARD_PAGES.length, 7);
-  assert.equal(new Set(DASHBOARD_PAGES.map(p => p.href)).size, 7);
+test("all eight pages have stable unique navigation URLs", () => {
+  assert.equal(DASHBOARD_PAGES.length, 8);
+  assert.equal(new Set(DASHBOARD_PAGES.map(p => p.href)).size, 8);
   for (const page of DASHBOARD_PAGES) {
     assert.equal(pageFromHash(page.href), page.name);
     assert.match(page.href, /^#\/[a-z]+$/);

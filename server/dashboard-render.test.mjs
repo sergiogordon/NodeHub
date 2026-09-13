@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -83,7 +83,7 @@ test("dashboard shell uses real section links, a skip link and a closed native m
   assert.match(html, /Skip to content/);
   assert.match(html, /id="main-content"/);
   assert.match(html, /Your earnings, allocations, and payout history/);
-  for (const page of ["overview", "nodes", "rewards", "bridge", "licenses", "security", "settings"]) assert.ok(html.includes('href="#/' + page + '"'));
+  for (const page of ["overview", "nodes", "rewards", "trends", "bridge", "licenses", "security", "settings"]) assert.ok(html.includes('href="#/' + page + '"'));
   assert.equal((html.match(/aria-current="page"/g) ?? []).length, 2); // desktop and closed mobile copy
   assert.match(html, /<dialog[^>]*aria-label="Navigation"/);
   assert.doesNotMatch(html, /<dialog[^>]*\sopen(?:=|\s|>)/);
@@ -175,7 +175,7 @@ test("license workspace reports lease details and never turns missing booleans i
 });
 
 test("Rewards includes real earning-license counts and a truthful combined comparison", () => {
-  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\"\]\.includes\(active\)/);
+  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\", \"Trends\"\]\.includes\(active\)/);
   const html = render("EarningLicenses", { identity: "test-account", revision: 0, onUnauthorized() {} });
   assert.match(html, /Earning licenses/);
   assert.match(html, /Past 24 hours/);
@@ -205,6 +205,30 @@ test("Rewards includes real earning-license counts and a truthful combined compa
   });
   assert.match(huge, /\$9,007,199,254,740,993\.12/);
   assert.doesNotMatch(huge, /NaN|Infinity|9007199254740993000000/);
+});
+
+test("Trends provides a native account-wide chart surface and per-license history picker", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const html = render("Trends", {
+    summary: {
+      rewardWindows: { todayMicros: "1250000", last7DaysMicros: "7000000" },
+      daily: [{ date: today, amountMicros: "1250000" }],
+    },
+    summaryMissing: [],
+    statistics: {
+      fleetSummary: [{ avgUptime: 0.975, bestUptime: 1, worstUptime: 0 }],
+      incentivesByHour: [],
+      withdrawalsSummary: [],
+      licensePerformance: [{ licenseId: "owned-license", alias: "Primary node", uptime7d: 0.975, ups7dMicros: 7000000 }],
+    },
+    historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} },
+  });
+  assert.match(html, /Trend summary/);
+  assert.match(html, /Fleet uptime snapshot/);
+  assert.match(html, /Select a license for trend history/);
+  assert.match(html, /Primary node/);
+  assert.match(html, /Earnings trend/);
+  assert.doesNotMatch(html, /manage\.unetwork\.io|NaN|undefined/);
 });
 
 test("partial rewards do not fabricate zero values or a successful empty history", () => {

@@ -21,6 +21,7 @@ import { LicenseHistory, type HistoryContext } from "./components/license-histor
 import { LicenseDetail } from "./components/license-detail";
 import { EarningLicenses } from "./components/earning-licenses";
 import { NetworkAnalytics } from "./components/network-analytics";
+import { Trends } from "./components/trends-workspace";
 
 const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -224,9 +225,9 @@ export function App() {
   const licenseLoader = useCallback((signal?: AbortSignal) => getLicensesOverview(licensePage, undefined, signal), [licensePage]);
   const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(nodePage, undefined, signal), [nodePage]);
   useEffect(() => { setLicensePage(1); setNodePage(1); }, [identity]);
-  const summary = useResource(authenticated && ["Overview", "Rewards"].includes(active), loadSummary, identity, revision, expireSession);
+  const summary = useResource(authenticated && ["Overview", "Rewards", "Trends"].includes(active), loadSummary, identity, revision, expireSession);
   const licenses = useResource(authenticated && active === "Licenses", licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession);
-  const nodes = useResource(authenticated && active === "Nodes", nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
+  const nodes = useResource(authenticated && ["Nodes", "Trends"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession);
   const account = useResource(authenticated && ["Security", "Settings"].includes(active), loadAccount, identity, revision, expireSession);
   const publicConfig = useResource(true, loadPublicConfig, "public", revision);
@@ -267,8 +268,11 @@ export function App() {
       : active === "Nodes" ? <>
         <Surface value={nodes}>{(data, missing) => <Nodes data={data} missing={missing} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
         <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
+      </> : active === "Trends" ? <>
+        <Surface value={summary}>{(summaryData, summaryMissing) => <Surface value={nodes}>{(statisticsData) => <Trends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
+        <Pagination label="Trend license performance" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
       </> : active === "Bridge" ? <Surface value={bridge}>{data => <Bridge data={data} />}</Surface> : <Surface value={account}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
     </div>}
-    {authenticated && ["Overview", "Rewards", "Nodes"].includes(active) && <EarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} />}
+    {authenticated && ["Overview", "Rewards", "Nodes", "Trends"].includes(active) && <EarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} />}
   </DashboardShell>;
 }

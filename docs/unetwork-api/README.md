@@ -9,7 +9,10 @@ public provider documentation. This is not a generic proxy design.
   disabled. Local live integration uses a separate explicit read allowlist.
 - NodeHub issues its own browser-bound challenge using the documented Web3
   exchange. No upstream nonce endpoint is assumed or invented.
-- Never claim the production SIWE domain while running on localhost.
+- The provider-audience SIWE message may retain the provider's accepted
+  authentication domain while running on localhost, but must also bind the
+  NodeHub origin, server challenge, signer, and returned provider identity;
+  this acceptance does not authorize a generic cross-origin proxy.
 - Transfers, withdrawals, account writes, and external deployment require
   their remaining contracts and acceptance work.
 

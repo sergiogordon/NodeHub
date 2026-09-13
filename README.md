@@ -51,8 +51,8 @@ signed challenge, upstream user identity, and wallet mapping before account
 reads. Bridge owner parameters are derived from that session; API bearer
 tokens are never forwarded to the separate bridge host.
 
-Overview/Rewards, Nodes, Licenses, Bridge, Security, and Settings have real-read
-views with partial/unavailable states. Inventory, performance, payout history,
+Overview/Rewards, Trends, Nodes, Licenses, Bridge, Security, and Settings have
+real-read views with partial/unavailable states. Inventory, performance, payout history,
 and reward allocations support bounded pagination using captured request shapes.
 Per-license history includes rewards, uptime, allocations, and the provider's
 observed task-category mix for each returned UTC day.

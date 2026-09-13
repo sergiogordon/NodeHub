@@ -17,7 +17,7 @@ backfill is performed. The default is process-local, with an opt-in AES-256-GCM
 single-process file adapter available for restart persistence; multi-instance
 encrypted transactional storage remains required for external production. No
 real alias has been changed yet and lease mutations remain unimplemented. Full
-verification now passes with 173 tests.
+verification now passes with 174 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
@@ -72,6 +72,11 @@ Current UI additions:
   earning-license counts in one dual-axis comparison chart. Bar, Line, and Area
   views are available; the chart labels the 24H rolling-count versus UTC-day
   reward boundary and leaves missing reward windows unavailable.
+- Trends is a first-class workspace in the primary navigation. It brings the
+  account reward series, current fleet uptime snapshot, hourly incentives,
+  withdrawal analytics, and a selector for the current performance page's
+  per-license reward/uptime history into one native view. It does not claim a
+  fleet-wide daily uptime series when the provider does not return one.
 - Nodes now surfaces the returned 24-hour, 7-day, and 30-day fleet reward
   totals, an hourly UTC incentive profile, and account withdrawal totals. The
   hourly chart leaves unreturned hours unplotted and all values remain gross USD.

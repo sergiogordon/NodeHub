@@ -4,6 +4,7 @@ export const DASHBOARD_PAGES = [
   { name: "Overview", href: "#/overview", description: "Your rewards and network participation at a glance." },
   { name: "Nodes", href: "#/nodes", description: "License-level fleet performance and earnings." },
   { name: "Rewards", href: "#/rewards", description: "Your earnings, allocations, and payout history." },
+  { name: "Trends", href: "#/trends", description: "Compare rewards, uptime, and earning-license activity." },
   { name: "Bridge", href: "#/bridge", description: "Transfers and assets moving between networks." },
   { name: "Licenses", href: "#/licenses", description: "Your license inventory, groups, and activation credits." },
   { name: "Security", href: "#/security", description: "Verification status and account messages." },
