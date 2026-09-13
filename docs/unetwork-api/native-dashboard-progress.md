@@ -16,12 +16,12 @@ read is also implemented with fresh membership and explicit owner checks, lease-
 redaction, and partial source states. A server-bound, non-mutating lease-action
 preview path now rechecks the selected management record before showing an
 action review. Complete earning-license scans retain one subject-scoped
-observation per UTC day for a truthful 7D rolling trend; no
+observation per UTC day for a truthful selectable 24H/7D/30D rolling trend; no
 backfill is performed. The default is process-local, with an opt-in AES-256-GCM
 single-process file adapter available for restart persistence; multi-instance
 encrypted transactional storage remains required for external production. No
 real alias has been changed yet and lease mutations remain unimplemented. Full
-verification now passes with 188 tests. The current portal bundle's batch
+verification now passes with 196 tests. The current portal bundle's batch
 `license_analytics_get_by_licenses` request is now recorded exactly, but its
 result remains source-only because the live UI did not invoke it and no
 response/ownership contract is available.
@@ -72,9 +72,10 @@ Current UI additions:
   stays empty until a complete account-wide scan is requested and does not
   fabricate historical daily counts. Each complete scan now records one
   subject-scoped process-local observation per UTC day, and the chart exposes
-  those real observations as a 7D rolling count trend plus an audit table. It
-  never backfills between scans; durable encrypted storage is still required
-  before external deployment.
+  those real observations as selectable 24H, 7D, and 30D rolling count trends
+  plus an audit table. The selected window controls the plotted count; the
+  table retains all three counts. It never backfills between scans; durable
+  encrypted storage is still required before external deployment.
 - Rewards now aligns the verified account reward windows with those unique
   earning-license counts in one dual-axis comparison chart. Bar, Line, and Area
   views are available; the chart labels the 24H rolling-count versus UTC-day
@@ -114,7 +115,7 @@ Current UI additions:
   long identifiers stay secondary to concise status badges and operational
   facts.
 
-Build and full `npm run verify` passed with 188 tests, contract/secret/client
+Build and full `npm run verify` passed with 196 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
 Tests use isolated synthetic inputs; the running live UI does not.
 

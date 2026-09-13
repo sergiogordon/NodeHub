@@ -67,6 +67,8 @@ Bar, Line, and Area views and explicitly distinguishes the provider's rolling
 license windows from UTC-day reward values. Completed fleet scans also produce a
 subject-scoped observation history for the 7D earning-license trend; it starts
 empty, records only real scans, and never backfills or interpolates missing days.
+The observed-history view can select the provider's 24H, 7D, or 30D rolling
+count; it is explicitly NodeHub scan history, not a provider-native daily series.
 Trends also offers a separate on-demand whole-fleet performance scan. It checks
 every owned performance page before presenting rankings or a paginated raw-row
 view; incomplete scans remain unavailable rather than being extrapolated from
