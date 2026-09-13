@@ -188,6 +188,9 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(sourceText, /min="0" max="100" step="1"/);
   assert.match(sourceText, /min="1" max="12" step="1"/);
   assert.match(sourceText, /Review settings change/);
+  assert.match(sourceText, /Current and proposed lease settings/);
+  assert.match(sourceText, />Current<\/th>/);
+  assert.match(sourceText, />Proposed<\/th>/);
   assert.match(sourceText, /Review only/);
   assert.match(sourceText, /leaseActionsAvailable = isLeased === true/);
   assert.match(sourceText, /No active lease to end/);

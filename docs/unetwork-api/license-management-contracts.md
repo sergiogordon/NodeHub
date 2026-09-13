@@ -71,6 +71,22 @@ not turn an inactive license into a lease-action target. Generating a lease is
 outside the requested end/extend/revoke flow and remains unimplemented until
 its authorization and side-effect contract is separately verified.
 
+A second read-only selection on the same account showed the complementary live
+case: an active lease ending `Apr 17, 2028`, with a `15% UNO / 85% ULO` split
+and a `15%` minimum uptime requirement. The portal exposed `REVOKE LEASE` for
+that record. NodeHub's management view uses the same current `isLeased` fact to
+make the end/extend review available, but the final write remains disabled
+until authorization, response semantics, and readback are accepted together.
+
+The current public portal bundle was also rechecked read-only on this date. It
+still calls `licenses_end_license_lease` with `{ licenseId }`,
+`lease_extension_extend` and `lease_extension_request` with
+`{ p_licenseId, p_durationMonths }`, `licenses_save_license_settings` with the
+five typed settings fields, and `licenses_update_license_alias` with
+`{ alias, licenseId }`. These are source-observed request shapes, not proof
+that a NodeHub session is authorized to submit them or that every response is
+safe to interpret.
+
 ### Fresh signed-in provider read (redacted)
 
 In the authorized signed-in browser session on 2026-09-13, the provider's
