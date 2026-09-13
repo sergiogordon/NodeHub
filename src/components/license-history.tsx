@@ -6,6 +6,7 @@ import { formatDate, formatRewardsUsd as formatRewards, parseMicros } from "../l
 import { formatUptime } from "../lib/uptime-format";
 import { uptimeGeometry } from "../lib/uptime-series";
 import { Button } from "./ui/button";
+import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { LicensePerformanceChart } from "./license-performance-chart";
@@ -33,11 +34,15 @@ export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
   const total = data.daily.reduce((sum, row) => sum + (parseMicros(row.amountMicros) ?? 0n), 0n);
   const earningDays = data.daily.filter(row => (parseMicros(row.amountMicros) ?? 0n) > 0n).length;
   const avgUptime = data.daily.length ? data.daily.reduce((sum, row) => sum + row.uptime, 0) / data.daily.length : null;
+  const taskDays = new Map<string, number>();
+  for (const row of data.daily) for (const bucket of new Set(row.buckets ?? [])) taskDays.set(bucket, (taskDays.get(bucket) ?? 0) + 1);
+  const taskMix = [...taskDays.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", data.daily.length ? formatRewards(total) : "—"], ["Days with earnings", data.daily.length ? earningDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(avgUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
     <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
     <LicensePerformanceChart data={data} />
-    <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", "Rewards", "Allocations"]} rows={data.daily.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString()])} empty="No daily records returned for this license in this period." />
+    <Card className="table-panel"><CardHeader><CardTitle>Task mix</CardTitle><p className="panel-note">Provider activity categories observed on returned days. A category is counted once per day; this is not a task-volume estimate.</p></CardHeader><CardContent>{taskMix.length ? <div className="flex flex-wrap gap-2">{taskMix.map(([bucket, days]) => <Badge key={bucket} variant="muted">{bucket} · {days.toLocaleString()} {days === 1 ? "day" : "days"}</Badge>)}</div> : <p className="text-sm text-[var(--text-muted)]">No task categories were returned for this period.</p>}</CardContent></Card>
+    <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", "Rewards", "Allocations", "Task buckets"]} rows={data.daily.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString(), row.buckets?.join(", ") || "—"])} empty="No daily records returned for this license in this period." />
     {maxPage > 1 && <nav aria-label="License history pagination" className="flex flex-wrap items-center justify-between gap-3 text-xs"><span>Page {selectedPage} of {maxPage}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={selectedPage <= 1} onClick={() => setPage(selectedPage - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={selectedPage >= maxPage} onClick={() => setPage(selectedPage + 1)}>Next</Button></div></nav>}
   </div>;
 }

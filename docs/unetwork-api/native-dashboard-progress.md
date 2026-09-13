@@ -43,8 +43,9 @@ Current UI additions:
   JavaScript `Number` for display.
 - License inventory opens a dedicated workspace with Overview, Rewards & uptime,
   and Identifiers sections. Technical IDs are not the default expanded content.
-- Per-license history includes recorded reward totals, earning days, and mean
-  uptime over returned records, followed by one reward/uptime correlation chart.
+- Per-license history includes recorded reward totals, earning days, mean uptime,
+  and observed task-category mix over returned records, followed by one
+  reward/uptime correlation chart.
   Bar, Line, and Area views use separate USD and percentage axes; missing days are
   explicitly excluded and the exact daily table remains paginated below it.
 - An on-demand earning-license count endpoint scans every validated performance
@@ -174,7 +175,8 @@ endDate }`. An absent license returns 404; failed or malformed membership
 cannot authorize the history call. Client owners, arbitrary dates, duplicate
 query keys, and unbounded ranges are rejected. Dates are derived in UTC and
 responses must fit the requested period, contain at most one row per day, and
-pass the captured schema. Task buckets and incidental fields are not exposed.
+pass the captured schema. Observed task buckets are normalized into a bounded
+category mix; incidental provider fields are not exposed.
 Fixture mode deliberately returns unavailable for this route; it does not
 invent a working authenticated history.
 

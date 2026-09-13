@@ -47,7 +47,7 @@ export type LicenseHistoryData = {
   startDate: string;
   endDate: string;
   days: number;
-  daily: Array<{ date: string; uptime: number; amountMicros: string; allocationCount: number }>;
+  daily: Array<{ date: string; uptime: number; amountMicros: string; allocationCount: number; buckets: string[] }>;
   fetchedAt: string;
 };
 

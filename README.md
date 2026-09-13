@@ -54,6 +54,8 @@ tokens are never forwarded to the separate bridge host.
 Overview/Rewards, Nodes, Licenses, Bridge, Security, and Settings have real-read
 views with partial/unavailable states. Inventory, performance, payout history,
 and reward allocations support bounded pagination using captured request shapes.
+Per-license history includes rewards, uptime, allocations, and the provider's
+observed task-category mix for each returned UTC day.
 Rewards also has an on-demand, dual-axis window comparison that aligns real USD
 reward values with unique earning-license counts for 24H, 7D, and 30D. It offers
 Bar, Line, and Area views and explicitly distinguishes the provider's rolling

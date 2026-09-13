@@ -308,7 +308,7 @@ test("node analytics exposes returned hourly incentives and withdrawal summaries
 
 test("native license history renders real projections with common periods and exact amounts", () => {
   const today = new Date().toISOString().slice(0, 10);
-  const data = { source: "upstream", licenseId: "owned-license", days: 7, startDate: today, endDate: today, daily: [{ date: today, uptime: 0.975, amountMicros: "1", allocationCount: 2 }] };
+  const data = { source: "upstream", licenseId: "owned-license", days: 7, startDate: today, endDate: today, daily: [{ date: today, uptime: 0.975, amountMicros: "1", allocationCount: 2, buckets: ["Proof of Work", "CLI / Caller-ID", "Proof of Work"] }] };
   const html = render("LicenseHistoryContent", { data });
   assert.match(html, /Daily license uptime/);
   assert.match(html, /Reward &amp; uptime correlation/);
@@ -317,6 +317,9 @@ test("native license history renders real projections with common periods and ex
   assert.match(html, /97\.50%/);
   assert.match(html, /\$0\.00/);
   assert.match(html, /License daily history/);
+  assert.match(html, /Task mix/);
+  assert.match(html, /Proof of Work · 1 day/);
+  assert.match(html, /Task buckets/);
   assert.doesNotMatch(html, /aria-label="Chart period"|href="https:|NaN|undefined/);
   const empty = render("LicenseHistoryContent", { data: { ...data, daily: [] } });
   assert.match(empty, /No reward or uptime records returned/);

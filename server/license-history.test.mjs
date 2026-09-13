@@ -36,9 +36,10 @@ test("license history checks current session membership before its selected RPC"
   } });
   const result = await live.load(LICENSE_HISTORY_ROUTE, {}, params());
   assert.equal(result.state, "ok");
-  assert.deepEqual(result.data.daily, [{ date: range.endDate, uptime: 0.975, amountMicros: "1", allocationCount: 1 }]);
+  assert.deepEqual(result.data.daily, [{ date: range.endDate, uptime: 0.975, amountMicros: "1", allocationCount: 1, buckets: ["private-task-detail"] }]);
   assert.equal(result.data.licenseId, member.id);
-  assert.doesNotMatch(JSON.stringify(result), /private-task-detail|test-token|walletAddress|subjectId/);
+  assert.match(JSON.stringify(result), /private-task-detail/);
+  assert.doesNotMatch(JSON.stringify(result), /test-token|walletAddress|subjectId/);
   assert.equal(calls.length, 2);
   assert.ok(calls[0].path.endsWith("licenses_get_all_ids"));
   members = []; // membership changes are checked again, not cached
@@ -73,6 +74,8 @@ test("license history rejects out-of-window, duplicate, invalid, or excess daily
   assert.deepEqual(normalizeLicenseHistory([], range), []);
   assert.deepEqual(normalizeLicenseHistory([row("2026-09-12"), row("2026-09-06")], range).map(r => r.date), ["2026-09-06", "2026-09-12"]);
   for (const rows of [[row("2026-09-05")], [row("2026-09-13")], [row("2026-09-12"), row("2026-09-12")], [row("2026-02-30")], [row("2026-09-12T00:00:00Z")], Array.from({ length: 8 }, () => row("2026-09-12"))]) assert.throws(() => normalizeLicenseHistory(rows, range), { code: "PROVIDER_HISTORY_INVALID" });
+  assert.throws(() => normalizeLicenseHistory([{ ...row("2026-09-12"), buckets: Array.from({ length: 65 }, (_, i) => `task-${i}`) }], range), { code: "PROVIDER_HISTORY_INVALID" });
+  assert.throws(() => normalizeLicenseHistory([{ ...row("2026-09-12"), buckets: ["x".repeat(161)] }], range), { code: "PROVIDER_HISTORY_INVALID" });
 });
 
 test("history reader uses only the same-origin route and supports cancellation", async () => {

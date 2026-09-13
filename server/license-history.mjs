@@ -22,8 +22,10 @@ export function normalizeLicenseHistory(rows, range) {
     const timestamp = /^\d{4}-\d{2}-\d{2}$/.test(row.date) ? Date.parse(row.date + "T00:00:00.000Z") : NaN;
     if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== row.date || row.date < range.startDate || row.date > range.endDate || seen.has(row.date)) throw new ProviderError("PROVIDER_HISTORY_INVALID", 502);
     seen.add(row.date);
-    // Project only chart fields. Task buckets and any incidental provider
-    // metadata do not need to cross the browser boundary.
-    return { date: row.date, uptime: row.uptime, amountMicros: String(row.sumMicros), allocationCount: row.allocationCount };
+    if (row.buckets.length > 64 || row.buckets.some(bucket => bucket.length > 160)) throw new ProviderError("PROVIDER_HISTORY_INVALID", 502);
+    const buckets = [...new Set(row.buckets)].sort((a, b) => a.localeCompare(b));
+    // Task buckets are descriptive provider categories, not an inferred
+    // per-task count.
+    return { date: row.date, uptime: row.uptime, amountMicros: String(row.sumMicros), allocationCount: row.allocationCount, buckets };
   }).sort((a, b) => a.date.localeCompare(b.date));
 }
