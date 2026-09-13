@@ -59,7 +59,8 @@ tokens are never forwarded to the separate bridge host.
 Overview/Rewards, Trends, Nodes, Licenses, Bridge, Security, and Settings have
 real-read views with partial/unavailable states. Inventory, performance, payout history,
 and reward allocations support bounded pagination using captured request shapes.
-Per-license history includes rewards, uptime, allocations, and the provider's
+Per-license history includes a one-day UTC view plus 7/30/90/365-day rewards,
+uptime, allocations, and the provider's
 observed task-category mix for each returned UTC day.
 Rewards and Trends also expose a daily reward-performance profile: average per
 observed day and earning day, best/lowest day, current and longest earning

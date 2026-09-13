@@ -64,7 +64,8 @@ Current UI additions:
   JavaScript `Number` for display.
 - License inventory opens a dedicated workspace with Overview, Rewards & uptime,
   and Identifiers sections. Technical IDs are not the default expanded content.
-- Per-license history includes recorded reward totals, earning days, mean uptime,
+- Per-license history includes a one-day UTC view plus 7/30/90/365-day periods,
+  recorded reward totals, earning days, mean uptime,
   and observed task-category mix over returned records, followed by exact
   performance analytics (averages, best/lowest days, earning streaks, uptime
   coverage, allocation density, top earning days, average reward per earning

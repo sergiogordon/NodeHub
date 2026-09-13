@@ -18,7 +18,7 @@ const row = date => ({ date, uptime: 0.975, sumMicros: 1, allocationCount: 1, bu
 test("license history allows only bounded ranges and a single safe identifier", () => {
   const now = Date.parse("2026-09-12T23:59:59Z");
   assert.deepEqual(parseLicenseHistoryQuery(params(), now), { licenseId: "owned-license", days: 30, startDate: "2026-08-14", endDate: "2026-09-12" });
-  for (const days of [7, 30, 90, 365]) assert.equal(parseLicenseHistoryQuery(params("id", days), now).days, days);
+  for (const days of [1, 7, 30, 90, 365]) assert.equal(parseLicenseHistoryQuery(params("id", days), now).days, days);
   for (const query of ["", "licenseId=", "licenseId=a&licenseId=b", "licenseId=a&days=7&days=30", "licenseId=a&days=99999", "licenseId=a&days=07", "licenseId=a&days=-1", "licenseId=a&owner=b", "licenseId=a&startDate=1900-01-01", "licenseId=..%2Fother", "licenseId=" + "a".repeat(129)]) assert.throws(() => parseLicenseHistoryQuery(new URLSearchParams(query), now), error => error.status === 400, query);
 });
 

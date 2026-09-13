@@ -468,6 +468,7 @@ test("native license history renders real projections with common periods and ex
   assert.match(html, /Current earning streak/);
   assert.match(html, /Uptime coverage/);
   assert.match(html, /View top earning days/);
+  assert.match(readFileSync(new URL("../src/components/license-history.tsx", import.meta.url), "utf8"), /1 day \(UTC\)/);
   assert.doesNotMatch(html, /aria-label="Chart period"|href="https:|NaN|undefined/);
   const empty = render("LicenseHistoryContent", { data: { ...data, daily: [] } });
   assert.match(empty, /No reward or uptime records returned/);

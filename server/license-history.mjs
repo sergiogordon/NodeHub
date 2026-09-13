@@ -10,7 +10,7 @@ export function parseLicenseHistoryQuery(params = new URLSearchParams(), now = D
   const licenseId = params.get("licenseId");
   if (!licenseId || !/^[A-Za-z0-9_-]{1,128}$/.test(licenseId)) throw new ProviderError("LICENSE_SELECTOR_INVALID", 400);
   const days = params.get("days") ?? "30";
-  if (!["7", "30", "90", "365"].includes(days)) throw new ProviderError("HISTORY_RANGE_INVALID", 400);
+  if (!["1", "7", "30", "90", "365"].includes(days)) throw new ProviderError("HISTORY_RANGE_INVALID", 400);
   const end = Math.floor(now / DAY) * DAY;
   return Object.freeze({ licenseId, days: Number(days), startDate: new Date(end - (Number(days) - 1) * DAY).toISOString().slice(0, 10), endDate: new Date(end).toISOString().slice(0, 10) });
 }
