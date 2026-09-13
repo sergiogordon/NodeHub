@@ -121,7 +121,7 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
   switch (pathname) {
     case "/api/session": {
       const data = demoSessionEnabled
-        ? { source: "unetwork", authenticated: true, demo: true, walletAddress: DEMO_SESSION_WALLET_ADDRESS, chainId: DEMO_SESSION_CHAIN_ID, expiresAt: null }
+        ? { source: "synthetic-fixture", authenticated: true, demo: true, walletAddress: DEMO_SESSION_WALLET_ADDRESS, chainId: DEMO_SESSION_CHAIN_ID, expiresAt: null }
         : { source: "synthetic-fixture", authenticated: false, subject: null };
       assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: fixtureSourceStatus(pathname) });
       return data;
@@ -260,20 +260,24 @@ export function configFromEnv(env) {
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
+  const allowedOrigins = normalizeAllowedOrigins(configuredOrigins.length > 0 ? configuredOrigins : DEFAULT_ALLOWED_ORIGINS);
+  const localEnvironment = env.NODE_ENV === undefined || env.NODE_ENV === "development";
 
   return {
     mode: ["fixture", "public", "live"].includes(env.BFF_MODE) ? env.BFF_MODE : "disabled",
-    // Deliberately opt-in: this switch is only usable with the loopback live
-    // server guard above, and remains off until each provider write contract
-    // has been accepted with controlled evidence.
+    // Deliberately opt-in: this switch is only usable with loopback origins
+    // and the loopback request guard below. It is never a substitute for
+    // provider authentication.
     liveMutationsAccepted: LIVE_MUTATION_CONTRACT_APPROVED && env.UNETWORK_LIVE_MUTATIONS === "1",
     localAuthEnabled: env.NODE_ENV !== "production" && env.BFF_LOCAL_AUTH === "1",
     // Skips wallet sign-in entirely and returns a fixed, obviously-fake
     // authenticated session so the fixture-backed UI can be reviewed without
     // a wallet extension. Only takes effect when combined with BFF_MODE=fixture
     // (enforced again below) and is never available in production.
-    demoSessionEnabled: env.NODE_ENV !== "production" && env.BFF_DEMO_SESSION === "1",
-    allowedOrigins: normalizeAllowedOrigins(configuredOrigins.length > 0 ? configuredOrigins : DEFAULT_ALLOWED_ORIGINS),
+    demoSessionEnabled: localEnvironment
+      && env.BFF_DEMO_SESSION === "1"
+      && allowedOrigins.every(isLoopbackOrigin),
+    allowedOrigins,
     upstreamTimeoutMs: boundedInteger(env.UNETWORK_UPSTREAM_TIMEOUT_MS, {
       fallback: DEFAULT_UPSTREAM_TIMEOUT_MS,
       min: 100,
@@ -290,7 +294,26 @@ export function configFromEnv(env) {
 }
 
 function isLoopbackHost(hostname) {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
+}
+
+function isLoopbackOrigin(origin) {
+  try {
+    const parsed = new URL(origin);
+    return ["http:", "https:"].includes(parsed.protocol) && isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackRequest(req) {
+  const host = req.headers.host;
+  if (typeof host !== "string" || !host) return false;
+  try {
+    return isLoopbackHost(new URL(`http://${host}`).hostname);
+  } catch {
+    return false;
+  }
 }
 
 async function readJsonBody(req, maxBytes) {
@@ -398,6 +421,9 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
   return createServer(async (req, res) => {
     const requestId = randomUUID();
     const requestOrigin = req.headers.origin;
+    const demoSessionForRequest = runtimeConfig.demoSessionEnabled
+      && isLoopbackRequest(req)
+      && (!requestOrigin || isLoopbackOrigin(requestOrigin));
     const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
 
     if (requestOrigin && !allowedOrigin) {
@@ -573,7 +599,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
         } else if (url.pathname === "/api/reference/kyc-countries") {
           json(res, 200, availableResponse(url.pathname, "kyc.countries", kycCountriesFixture), requestId, allowedOrigin);
         } else {
-          fixtureResponse(url.pathname, res, requestId, allowedOrigin, runtimeConfig.demoSessionEnabled);
+          fixtureResponse(url.pathname, res, requestId, allowedOrigin, demoSessionForRequest);
         }
       } catch (error) {
         json(res, 500, errorBody(error.message === "FIXTURE_ROUTE_NOT_AVAILABLE" ? "FIXTURE_ROUTE_NOT_AVAILABLE" : "FIXTURE_SCHEMA_INVALID"), requestId, allowedOrigin);
@@ -611,7 +637,10 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
 }
 
 export function startBffServer({ port = Number(process.env.PORT ?? 8787), host = "127.0.0.1", ...options } = {}) {
-  const server = createBffServer(options);
+  const env = options.env ?? process.env;
+  const configured = options.config ?? configFromEnv(env);
+  const config = { ...configured, demoSessionEnabled: configured.demoSessionEnabled === true && isLoopbackHost(host) };
+  const server = createBffServer({ ...options, config });
   return new Promise((resolve) => {
     server.listen(port, host, () => resolve({ server, port, host }));
   });

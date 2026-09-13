@@ -110,6 +110,15 @@ test("dashboard shell uses real section links, a skip link and a closed native m
   assert.doesNotMatch(html, /<button[^>]*>Rewards/);
 });
 
+test("demo shell labels synthetic data and provides an exit action", () => {
+  const connection = connectionPresentation({ authenticated: true, demo: true, walletReady: false, checking: false, busy: false });
+  const html = render("DashboardShell", { active: "Overview", connection, walletLabel: "Demo wallet · Local chain", authenticated: true, busy: false, loading: false, demoMode: true, lastUpdated: new Date("2026-09-13T12:00:00Z"), onLogout() {}, onConnect() {}, async onRefresh() {}, children: createElement("p", null, "Demo content") });
+  assert.match(html, /Demo data/);
+  assert.match(html, /Demo session/);
+  assert.match(html, /Synthetic fixture data · Local demo/);
+  assert.match(html, /aria-label="Exit demo session"/);
+});
+
 test("theme toggle has an explicit accessible state and a no-flash bootstrap", () => {
   const toggle = render("ThemeToggle");
   assert.match(toggle, /data-theme-toggle="true"/);
@@ -130,10 +139,15 @@ test("primary button and muted-copy colors meet normal-text contrast on their su
   const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
   assert.match(button, /default: "bg-\[var\(--button-bg\)\] text-\[var\(--accent-ink\)\]/);
   const token = (source, name) => source.match(new RegExp(`--${name}: #([\\da-f]+);`))?.[1];
-  const color = token(css, "button-bg");
-  assert.ok(color && contrast(color, token(css, "accent-ink")) >= 4.5);
   const themes = [css.split(':root[data-theme="dark"]')[0], css.split(':root[data-theme="dark"]')[1]];
-  for (const theme of themes) assert.ok(contrast(token(theme, "text-muted"), token(theme, "surface")) >= 4.5);
+  for (const theme of themes) {
+    const buttonColor = token(theme, "button-bg");
+    const buttonInk = token(theme, "accent-ink");
+    const mutedColor = token(theme, "text-muted");
+    const surfaceColor = token(theme, "surface");
+    assert.ok(buttonColor && buttonInk && contrast(buttonColor, buttonInk) >= 4.5);
+    assert.ok(mutedColor && surfaceColor && contrast(mutedColor, surfaceColor) >= 4.5);
+  }
   assert.doesNotMatch(shellSource, /text-slate-400/);
   assert.match(css, /prefers-reduced-motion: reduce/);
   assert.match(css, /:focus-visible/);

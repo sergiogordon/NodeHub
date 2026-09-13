@@ -10,7 +10,7 @@ export type ConnectionPresentation = {
 
 // Presentation only: authentication still comes from the verified BFF session.
 // All status locations use this same result, never independent wallet labels.
-export function connectionPresentation({ authenticated, walletReady, checking, busy, errorCode, walletAvailable = true, walletError = false }: {
+export function connectionPresentation({ authenticated, walletReady, checking, busy, errorCode, walletAvailable = true, walletError = false, demo = false }: {
   authenticated: boolean;
   walletReady: boolean;
   checking: boolean;
@@ -18,6 +18,7 @@ export function connectionPresentation({ authenticated, walletReady, checking, b
   errorCode?: string | null;
   walletAvailable?: boolean;
   walletError?: boolean;
+  demo?: boolean;
 }): ConnectionPresentation {
   const phase: ConnectionPhase = authenticated ? (busy ? "signing-out" : "signed-in")
     : busy ? "signing-in"
@@ -33,7 +34,7 @@ export function connectionPresentation({ authenticated, walletReady, checking, b
     "wallet-error": "Wallet connection issue",
     ready: "Sign-in required",
     "signing-in": "Signing in…",
-    "signed-in": "Signed in to Unetwork",
+    "signed-in": demo ? "Demo session" : "Signed in to Unetwork",
     "signing-out": "Signing out…",
     blocked: "Sign-in blocked",
   }[phase];

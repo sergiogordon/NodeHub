@@ -276,10 +276,10 @@ export function App() {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0), [taskLoading, setTaskLoading] = useState(false);
   const signInController = useRef<AbortController | null>(null), signInAttempt = useRef(0);
-  const authenticated = session.authenticated && (!wallet.address || session.walletAddress?.toLowerCase() === wallet.address.toLowerCase()) && (!wallet.chainId || wallet.chainId === session.chainId);
+  const authenticated = session.authenticated && (session.demo || ((!wallet.address || session.walletAddress?.toLowerCase() === wallet.address.toLowerCase()) && (!wallet.chainId || wallet.chainId === session.chainId)));
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const walletActionError = authErrorCode === "WALLET_REQUEST_TIMEOUT" || authErrorCode === "WALLET_SIGNATURE_REJECTED";
-  const connection = connectionPresentation({ authenticated, walletReady: wallet.status === "connected", walletAvailable: wallet.status !== "unsupported", walletError: wallet.status === "error" || walletActionError, checking: checking || wallet.status === "checking", busy: signing, errorCode: authErrorCode });
+  const connection = connectionPresentation({ authenticated, demo: session.demo === true, walletReady: wallet.status === "connected", walletAvailable: wallet.status !== "unsupported", walletError: wallet.status === "error" || walletActionError, checking: checking || wallet.status === "checking", busy: signing, errorCode: authErrorCode });
   const identity = session.walletAddress ?? "signed-out";
   const expireSession = useCallback(() => {
     setSession(signedOutSession);
@@ -301,10 +301,10 @@ export function App() {
   const publicConfig = useResource(true, loadPublicConfig, "public", revision);
   useEffect(() => { let mounted = true; getAccountSession().then(s => { if (mounted) { setSession(s); setLastUpdated(new Date()); } }).catch(error => { if (!mounted) return; setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); }).finally(() => { if (mounted) setChecking(false); }); return () => { mounted = false; }; }, []);
   useEffect(() => {
-    if (session.authenticated && ((wallet.address && wallet.address.toLowerCase() !== session.walletAddress?.toLowerCase()) || (wallet.chainId && wallet.chainId !== session.chainId))) {
+    if (session.authenticated && !session.demo && ((wallet.address && wallet.address.toLowerCase() !== session.walletAddress?.toLowerCase()) || (wallet.chainId && wallet.chainId !== session.chainId))) {
       setSession(signedOutSession); void signOut().catch(() => {});
     }
-  }, [wallet.address, wallet.chainId, session.walletAddress, session.chainId, session.authenticated]);
+  }, [wallet.address, wallet.chainId, session.walletAddress, session.chainId, session.authenticated, session.demo]);
   const enterDemo = async () => {
     if (signing || checking) return;
     setSigning(true); setAuthError(null); setAuthErrorCode(null);
@@ -343,7 +343,17 @@ export function App() {
   const cancelLogin = () => { if (!signing) return; signInAttempt.current += 1; signInController.current?.abort(); signInController.current = null; cancelConnection(); setSigning(false); setAuthErrorCode("SIGN_IN_CANCELLED"); setAuthError("Sign-in cancelled. You are still signed out."); void signOut().catch(() => {}); };
   const logout = async () => {
     setSigning(true); setAuthError(null); setAuthErrorCode(null);
-    try { const r = await signOut(); setSession(signedOutSession); if (!r.upstreamRevoked) setAuthError("You are signed out of NodeHub. Unetwork’s session revocation could not be confirmed."); }
+    try {
+      if (session.demo) {
+        setSession(signedOutSession);
+        setLastUpdated(new Date());
+        setRevision(v => v + 1);
+        return;
+      }
+      const r = await signOut();
+      setSession(signedOutSession);
+      if (!r.upstreamRevoked) setAuthError("You are signed out of NodeHub. Unetwork’s session revocation could not be confirmed.");
+    }
     catch { setAuthError("Sign-out could not be completed. Please try again."); }
     finally { setSigning(false); }
   };
@@ -353,11 +363,11 @@ export function App() {
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
   const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || nodes.loading || bridge.loading || account.loading || taskLoading;
-  return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : session.demo ? "Demo wallet · Local chain" : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} lastUpdated={lastUpdated} onRefresh={refresh}>
+  return <DashboardShell active={active} connection={connection} walletLabel={session.demo ? "Demo wallet · Local chain" : wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} lastUpdated={lastUpdated} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
     {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
-        <Surface value={summary} onRetry={refresh}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} earningHistory={earningCounts?.history} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
+        <Surface value={summary} onRetry={refresh}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} demo={session.demo === true} earningHistory={earningCounts?.history} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
       </> : active === "Licenses" ? <Surface value={licenses} onRetry={refresh}>{(data, missing) => <Licenses data={data} missing={missing} performance={nodes.data?.licensePerformance} performanceUnavailable={nodes.data == null || nodes.missing.includes("statistics.license-performance")} pendingRewards={pendingLicenseRewards.data} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
       : active === "Nodes" ? <>

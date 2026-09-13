@@ -117,15 +117,15 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
       <div className="min-w-0 flex-1">
         <header className="topbar flex min-h-16 items-center justify-between gap-3 border-b px-5 md:px-8">
           <Button variant="ghost" size="icon" className="shrink-0 lg:hidden" aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu aria-hidden="true" /></Button>
-          <p className="topbar-context topbar-live hidden md:flex">Node operator console</p>
+          <p className="topbar-context hidden md:flex">Node operator console</p>
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
             {demoMode && <span className="status-badge status-badge-demo" title="This dashboard is using synthetic fixture data"><CircleDot size={13} aria-hidden="true" />Demo data</span>}
             <span className="hidden text-xs text-[var(--text-subtle)] xl:inline">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Awaiting update"}</span>
-            <span className="hidden items-center gap-1.5 text-xs text-[var(--text-subtle)] lg:flex"><span className="status-dot status-dot-live bg-emerald-500" aria-hidden="true" />{demoMode ? "Local network" : "Unetwork"}</span>
+            <span className="hidden items-center gap-1.5 text-xs text-[var(--text-subtle)] lg:flex"><span className={"status-dot " + (demoMode || authenticated ? "status-dot-live" : "status-dot-warning")} aria-hidden="true" />{demoMode ? "Local fixture" : authenticated ? "Unetwork" : "Awaiting sign-in"}</span>
             <ThemeToggle /><div className="min-w-0 text-right">
               <ConnectionStatus state={connection} className="text-xs font-semibold" />
               <p className="topbar-wallet mt-1 max-w-64">{walletLabel}</p>
-            </div>{authenticated ? <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label="Sign out of Unetwork"><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">Sign out</span></Button> : <Button size="sm" onClick={onConnect} disabled={busy} aria-label="Connect wallet"><WalletCards size={15} aria-hidden="true" /><span className="hidden sm:inline">Connect wallet</span></Button>}</div>
+            </div>{authenticated ? <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label={demoMode ? "Exit demo session" : "Sign out of Unetwork"}><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">{demoMode ? "Exit demo" : "Sign out"}</span></Button> : <Button size="sm" onClick={onConnect} disabled={busy} aria-label="Connect wallet"><WalletCards size={15} aria-hidden="true" /><span className="hidden sm:inline">Connect wallet</span></Button>}</div>
         </header>
         <main id="main-content" className="main-content mx-auto max-w-[1360px] p-5 md:p-8">
           <div className="page-intro mb-6 flex items-start justify-between gap-4">
@@ -135,7 +135,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
           {children}
-          <footer className="shell-footer mt-10 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
+          <footer className="shell-footer mt-10 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{demoMode ? "Synthetic fixture data · Local demo" : authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
         </main>
       </div>
     </div>

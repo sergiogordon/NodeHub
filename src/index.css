@@ -47,8 +47,8 @@
   --accent-strong: #087f43;
   --accent-soft: #e2f5ea;
   --accent-ink: #ffffff;
-  --button-bg: #0b8f4e;
-  --blue: #0b8f4e;
+  --button-bg: #087f43;
+  --blue: #087f43;
   --blue-soft: #e2f5ea;
   --warning: #9a5b06;
   --warning-soft: #fbf0dc;
@@ -93,6 +93,7 @@
   --accent-strong: #5cec9e;
   --accent-soft: #0c2418;
   --accent-ink: #04140b;
+  --button-bg: #3fe08a;
   --blue: #3fe08a;
   --blue-soft: #0c2418;
   --warning: #f0a53c;
@@ -285,21 +286,6 @@ select { color-scheme: inherit; }
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.topbar-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.topbar-live::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--status-online);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-online) 18%, transparent);
-  animation: pulse-soft 2.6s ease-in-out infinite;
-}
-
 .ui-panel {
   border: 1px solid var(--border);
   border-radius: var(--radius);

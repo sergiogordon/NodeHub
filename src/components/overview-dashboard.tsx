@@ -14,7 +14,7 @@ export function SectionLink({ page, children, className = "" }: { page: "rewards
   return <a href={"#/" + page} className={"section-link " + className}>{children}<ArrowRight size={15} aria-hidden="true" /></a>;
 }
 
-export function Overview({ data, missing, earningHistory = [] }: { data: DashboardSummary; missing: string[]; earningHistory?: EarningLicenseSnapshot[] }) {
+export function Overview({ data, missing, demo = false, earningHistory = [] }: { data: DashboardSummary; missing: string[]; demo?: boolean; earningHistory?: EarningLicenseSnapshot[] }) {
   const licenses = data.licenseSummary;
   const windows = data.rewardWindows;
   const todayMicros = windows?.todayMicros;
@@ -29,9 +29,10 @@ export function Overview({ data, missing, earningHistory = [] }: { data: Dashboa
     { key: "Pending", value: formatRewards(data.pendingMicros) },
     { key: "Transit", value: count(data.bridge.transitAssetCount) },
   ];
+  const fleetState = demo ? "synthetic" : missing.length > 0 ? "partial" : "snapshot";
   return <div className="overview-stack">
     <div className="signal-ticker" role="group" aria-label="Fleet status summary">
-      <span className="signal-ticker-lead">Fleet · live</span>
+      <span className="signal-ticker-lead">Fleet · {fleetState}</span>
       {ticker.map(item => <span key={item.key} className="signal-ticker-item">
         <span className="signal-ticker-key">{item.key}</span>
         <span className={"signal-ticker-val" + (item.positive ? " is-pos" : "")}>{item.value}</span>

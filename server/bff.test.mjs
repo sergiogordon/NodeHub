@@ -202,6 +202,13 @@ describe("BFF origin policy", () => {
       config: { mode: "disabled", allowedOrigins: ["http://localhost:5173"] },
     }), /WALLET_SESSION_STORAGE_CONFIG_INVALID/);
   });
+
+  it("only enables demo sessions for loopback origins outside production", () => {
+    assert.equal(configFromEnv({ NODE_ENV: "development", BFF_MODE: "fixture", BFF_DEMO_SESSION: "1", UNETWORK_ALLOWED_ORIGINS: "http://localhost:5173" }).demoSessionEnabled, true);
+    assert.equal(configFromEnv({ BFF_MODE: "fixture", BFF_DEMO_SESSION: "1", UNETWORK_ALLOWED_ORIGINS: "http://localhost:5173" }).demoSessionEnabled, true);
+    assert.equal(configFromEnv({ NODE_ENV: "staging", BFF_MODE: "fixture", BFF_DEMO_SESSION: "1", UNETWORK_ALLOWED_ORIGINS: "https://preview.example.com" }).demoSessionEnabled, false);
+    assert.equal(configFromEnv({ NODE_ENV: "production", BFF_MODE: "fixture", BFF_DEMO_SESSION: "1", UNETWORK_ALLOWED_ORIGINS: "http://localhost:5173" }).demoSessionEnabled, false);
+  });
 });
 
 describe("application envelope integrity", () => {
@@ -909,5 +916,45 @@ describe("synthetic fixture BFF reads", () => {
         assert.equal(serialized.includes(`\"${field}\"`), false, `${pathname} leaked ${field}`);
       }
     }
+  });
+});
+
+describe("fixture demo session guard", () => {
+  let localServer;
+  let externalServer;
+  let localBaseUrl;
+  let externalBaseUrl;
+
+  before(async () => {
+    localServer = createBffServer({ config: { mode: "fixture", demoSessionEnabled: true, allowedOrigins: ["http://localhost:5173"] }, upstreamFetch: async () => { throw new Error("fixture mode must not call upstream"); } });
+    externalServer = createBffServer({ config: { mode: "fixture", demoSessionEnabled: true, allowedOrigins: ["https://preview.example.com"] }, upstreamFetch: async () => { throw new Error("fixture mode must not call upstream"); } });
+    [localBaseUrl, externalBaseUrl] = await Promise.all([start(localServer), start(externalServer)]);
+  });
+
+  after(async () => {
+    await Promise.all([
+      new Promise((resolve, reject) => localServer.close(error => error ? reject(error) : resolve())),
+      new Promise((resolve, reject) => externalServer.close(error => error ? reject(error) : resolve())),
+    ]);
+  });
+
+  it("returns an explicitly synthetic demo session on loopback", async () => {
+    const response = await fetch(`${localBaseUrl}/api/session`, { headers: { origin: "http://localhost:5173" } });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.reason, "demo_session");
+    assert.equal(body.data.source, "synthetic-fixture");
+    assert.equal(body.data.authenticated, true);
+    assert.equal(body.data.demo, true);
+  });
+
+  it("does not expose a demo session to an external request host", async () => {
+    const response = await fetch(`${externalBaseUrl}/api/session`, { headers: { origin: "https://preview.example.com", host: "preview.example.com" } });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.reason, "synthetic_fixture");
+    assert.equal(body.data.source, "synthetic-fixture");
+    assert.equal(body.data.authenticated, false);
+    assert.equal(body.data.demo, undefined);
   });
 });

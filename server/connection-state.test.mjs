@@ -20,6 +20,7 @@ test("one connection state covers checking, pending, verified and revoked access
   const verified = connectionPresentation({ ...input, authenticated: true });
   assert.equal(verified.label, "Signed in to Unetwork");
   assert.equal(verified.dotClass, "bg-emerald-500");
+  assert.equal(connectionPresentation({ ...input, authenticated: true, demo: true }).label, "Demo session");
   assert.equal(connectionPresentation({ ...input, authenticated: true, busy: true }).label, "Signing out…");
   assert.equal(connectionPresentation({ ...input, authenticated: false, walletReady: true }).label, "Sign-in required");
 });
