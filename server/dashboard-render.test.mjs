@@ -255,6 +255,18 @@ test("partial rewards do not fabricate zero values or a successful empty history
   assert.doesNotMatch(result, /No payouts returned|No earnings recorded|>0\.00</);
 });
 
+test("Rewards surfaces every provider reward window without inventing values", () => {
+  const html = render("Rewards", { missing: [], data: {
+    balanceMicros: "340000000", pendingMicros: "2500000", recordedMicros: "440000000",
+    rewardWindows: { todayMicros: "1000000", thisWeekMicros: "7000000", last7DaysMicros: "9000000" },
+    daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: null },
+  } });
+  for (const label of ["Today (UTC)", "This week (UTC)", "Last 7 days", "Lifetime recorded"]) assert.match(html, new RegExp(label.replace(/[()]/g, "\\$&")));
+  for (const amount of ["$1.00", "$7.00", "$9.00", "$440.00"]) assert.ok(html.includes(amount), amount);
+  assert.match(html, /Lifetime recorded rewards/);
+  assert.doesNotMatch(html, /NaN|undefined|manage\\.unetwork\\.io/);
+});
+
 test("pagination offers previous-page recovery and does not invent a total", () => {
   const failed = render("Pagination", { label: "Licenses", page: 2, loading: false, onChange() {}, info: { page: 2, pageSize: 20, unavailable: true, returnedCount: null, totalCount: null, nextPage: null } });
   assert.match(failed, /aria-label="Licenses pagination"/);
@@ -269,7 +281,7 @@ test("pagination offers previous-page recovery and does not invent a total", () 
 
 test("every account page renders its populated read projection", () => {
   const today = new Date().toISOString().slice(0, 10);
-  const summary = { balanceMicros: "340000000", pendingMicros: "2500000", recordedMicros: "440000000", daily: [{ date: today, amountMicros: "1000000" }], withdrawals: [{ date: today, amountMicros: "100000000", source: "Rewards withdrawal", status: "Completed" }], licenseSummary: { totalLicensesCount: 3, boundLicensesCount: 2, leasedLicensesCount: 1 }, bridge: { transitAssetCount: 0 } };
+  const summary = { balanceMicros: "340000000", pendingMicros: "2500000", recordedMicros: "440000000", rewardWindows: { todayMicros: "1000000", thisWeekMicros: "7000000", last7DaysMicros: "9000000" }, daily: [{ date: today, amountMicros: "1000000" }], withdrawals: [{ date: today, amountMicros: "100000000", source: "Rewards withdrawal", status: "Completed" }], licenseSummary: { totalLicensesCount: 3, boundLicensesCount: 2, leasedLicensesCount: 1 }, bridge: { transitAssetCount: 0 } };
   for (const page of ["Overview", "Rewards"]) {
     const html = render(page, { data: summary, missing: [] });
     assert.match(html, /340\.00/, page);
