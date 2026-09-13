@@ -148,6 +148,18 @@ function fixtureData(pathname) {
         summary: authenticatedFixture.licenses.summary[0] ?? null,
         groups: authenticatedFixture.licenses.groups.map((group) => ({ licenseCount: group.licenseCount })),
       };
+    case "/api/licenses/pending-rewards": {
+      assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
+      assertObservedRouteShape("rewards.allocations", authenticatedFixture.rewards.allocations);
+      const pendingByLicense = {};
+      let allocationCount = 0;
+      for (const row of authenticatedFixture.rewards.allocations) {
+        if (row.completedAt || !row.licenseId) continue;
+        allocationCount += 1;
+        pendingByLicense[row.licenseId] = String((BigInt(pendingByLicense[row.licenseId] ?? "0") + BigInt(row.amountMicros)).toString());
+      }
+      return { source: "synthetic-fixture", coverage: "complete", allocationCount, pendingByLicense };
+    }
     case "/api/bridge":
       assertObservedRouteShape("bridge.transit-assets", authenticatedFixture.bridge.transitAssets);
       assertObservedRouteShape("bridge.quote", authenticatedFixture.bridge.quote);

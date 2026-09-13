@@ -8,17 +8,25 @@ import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses
 import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./earning-license-history.mjs";
 import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
 import { FLEET_PERFORMANCE_ROUTE, scanFleetPerformance } from "./fleet-performance.mjs";
+import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
 export const SESSION_READ_IDS = Object.freeze([
-  "rewards.balance", "rewards.allocations", "rewards.allocations-summary", "rewards.withdrawals", "rewards.daily-statistics",
+  "rewards.balance", "rewards.allocations", "rewards.pending-allocations", "rewards.allocations-summary", "rewards.withdrawals", "rewards.daily-statistics",
   "licenses.groups", "licenses.list", "licenses.ids", "licenses.activation-credits", "licenses.uno-summary",
   "statistics.incentives-by-hour", "statistics.withdrawals-summary", "statistics.fleet-summary", "statistics.license-performance", "statistics.license-daily", "licenses.settings", "lease.id-by-license",
   "kyc.status", "wallet.settings", "messaging.conversations", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
 ]);
 
 const micros = value => value === undefined || value === null ? null : String(value);
+const percentage = value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+function licenseDistribution(row) {
+  const activeLeaseShare = percentage(row.leaseSharePercentage);
+  const defaultShare = percentage(row.settings?.leaseDefaultSharePercentage);
+  const unoPercentage = activeLeaseShare ?? defaultShare;
+  return unoPercentage === null ? null : { unoPercentage, uloPercentage: 100 - unoPercentage, source: activeLeaseShare !== null ? "active-lease" : "license-default" };
+}
 const payouts = data => data == null ? null : normalizeRewardsWithdrawals(data).map(r => ({ date: r.createdAt, amountMicros: micros(r.amountMicros), source: "Rewards withdrawal", status: r.completedAt ? "Completed" : r.failedAt ? "Failed" : "Pending" }));
 // Opt-in local diagnostics report field TYPES only, never account values,
 // wallet/license identifiers, response bodies, signatures, or credentials.
@@ -127,6 +135,16 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] });
     }
+    if (pathname === LICENSE_PENDING_REWARDS_ROUTE) {
+      if (params && [...params.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+      const data = await aggregatePendingRewards({
+        readMembership: () => readSource("licenses.ids", session),
+        readPage: (offset, pageSize) => readSource("rewards.pending-allocations", session, { source: "rewards.pending-allocations", offset, pageSize }),
+      });
+      const currentSession = await sessions.requireSession(context);
+      if (currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase() || currentSession.subjectId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "rewards.pending-allocations", state: "ok" }] });
+    }
     if (pathname === LICENSE_HISTORY_ROUTE) {
       const range = parseLicenseHistoryQuery(params);
       // Membership is fetched afresh with this session's token before the
@@ -205,7 +223,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         licenses: (d("licenses.list") ?? []).map(row => {
           const identity = identities.get(row.id);
           const { id, alias, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason } = row;
-          return { id, alias, isBound: identity?.isBound ?? row.isBound ?? null, isLeased: identity?.isLeased ?? row.isLeased ?? null, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason };
+          return { id, alias, isBound: identity?.isBound ?? row.isBound ?? null, isLeased: identity?.isLeased ?? row.isLeased ?? null, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason, distribution: licenseDistribution(row) };
         }),
         activationCredits: d("licenses.activation-credits") ?? null,
       };

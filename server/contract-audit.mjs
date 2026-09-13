@@ -29,6 +29,7 @@ const AUTHENTICATED_FIXTURE = JSON.parse(readFileSync(fileURLToPath(new URL("./f
 const AUTHENTICATED_FIXTURE_BODIES = Object.freeze({
   "rewards.balance": AUTHENTICATED_FIXTURE.rewards.balance,
   "rewards.allocations": AUTHENTICATED_FIXTURE.rewards.allocations,
+  "rewards.pending-allocations": AUTHENTICATED_FIXTURE.rewards.allocations,
   "rewards.allocations-summary": AUTHENTICATED_FIXTURE.rewards.allocationsSummary,
   "rewards.withdrawals": AUTHENTICATED_FIXTURE.rewards.withdrawals,
   "rewards.daily-statistics": AUTHENTICATED_FIXTURE.rewards.dailyStatistics,

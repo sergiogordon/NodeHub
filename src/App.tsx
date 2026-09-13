@@ -9,7 +9,7 @@ import { Trend } from "./components/earnings-trend";
 import { MetricStrip } from "./components/metric-strip";
 import { formatDate as dateLabel, formatRewardsUsd as reward } from "./lib/reward-format";
 import { RewardValuationNote } from "./components/reward-valuation-note";
-import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type StatisticsOverview, type BridgeOverview, type AccountStatus } from "./lib/bff-client";
+import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus } from "./lib/bff-client";
 import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection, WalletRequestCancelled } from "./lib/wallet";
 import { getAccountSession, signIn, signOut, signedOutSession, SignInError, type AccountSession } from "./lib/session";
 import { connectionPresentation } from "./lib/connection-state";
@@ -53,6 +53,7 @@ const sourceLabels: Record<string, string> = {
   "licenses.activation-credit-transactions": "Activation credit history",
   "licenses.ban-list": "License restrictions",
   "licenses.uno-summary": "License summary",
+  "rewards.pending-allocations": "Per-license pending rewards",
   "statistics.incentives-by-hour": "Hourly incentives",
   "statistics.withdrawals-summary": "Withdrawal summary",
   "statistics.fleet-summary": "Fleet summary",
@@ -143,13 +144,13 @@ function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] 
     <SectionLink page="nodes">Explore rewards by license</SectionLink>
   </>;
 }
-function Licenses({ data, missing, performance, performanceUnavailable, historyContext, pagination }: { data: LicensesOverview; missing: string[]; performance?: StatisticsOverview["licensePerformance"]; performanceUnavailable?: boolean; historyContext?: HistoryContext; pagination?: ReactNode }) {
+function Licenses({ data, missing, performance, performanceUnavailable, pendingRewards, pendingRewardsUnavailable, historyContext, pagination }: { data: LicensesOverview; missing: string[]; performance?: StatisticsOverview["licensePerformance"]; performanceUnavailable?: boolean; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean; historyContext?: HistoryContext; pagination?: ReactNode }) {
   const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
   const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
   const inventory = data.licenses?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row);
   const selected = inventory?.find(row => row.id === selectedLicense);
   if (selected) return <LicenseDetail key={selected.id} license={selected} onBack={() => setSelectedLicense(null)} historyContext={historyContext} inventoryPage={data.pagination?.page ?? 1} onAliasSaved={alias => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
-  return <LicenseInventory data={data} missing={missing} performance={performance} performanceUnavailable={performanceUnavailable} historyContext={historyContext} pagination={pagination} onOpen={setSelectedLicense} onAliasSaved={(licenseId, alias) => setVerifiedAliases(previous => ({ ...previous, [licenseId]: alias }))} />;
+  return <LicenseInventory data={data} missing={missing} performance={performance} performanceUnavailable={performanceUnavailable} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} historyContext={historyContext} pagination={pagination} onOpen={setSelectedLicense} onAliasSaved={(licenseId, alias) => setVerifiedAliases(previous => ({ ...previous, [licenseId]: alias }))} />;
 }
 function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext }) {
   const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
@@ -279,10 +280,12 @@ export function App() {
   }, []);
   const [licensePage, setLicensePage] = useState(1), [nodePage, setNodePage] = useState(1);
   const licenseLoader = useCallback((signal?: AbortSignal) => getLicensesOverview(licensePage, undefined, signal), [licensePage]);
+  const pendingLicenseRewardsLoader = useCallback((signal?: AbortSignal) => getLicensePendingRewards(undefined, signal), []);
   const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(nodePage, undefined, signal), [nodePage]);
   useEffect(() => { setLicensePage(1); setNodePage(1); }, [identity]);
   const summary = useResource(authenticated && ["Overview", "Rewards", "Trends"].includes(active), loadSummary, identity, revision, expireSession);
   const licenses = useResource(authenticated && active === "Licenses", licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession);
+  const pendingLicenseRewards = useResource(authenticated && active === "Licenses", pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession);
   const nodes = useResource(authenticated && ["Nodes", "Trends", "Licenses"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession);
   const account = useResource(authenticated && ["Security", "Settings"].includes(active), loadAccount, identity, revision, expireSession);
@@ -324,14 +327,14 @@ export function App() {
     try { setSession(await getAccountSession()); setRevision(v => v + 1); }
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
-  const loading = summary.loading || licenses.loading || nodes.loading || bridge.loading || account.loading;
+  const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || nodes.loading || bridge.loading || account.loading;
   return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
     {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
-      </> : active === "Licenses" ? <Surface value={licenses}>{(data, missing) => <Licenses data={data} missing={missing} performance={nodes.data?.licensePerformance} performanceUnavailable={nodes.data == null || nodes.missing.includes("statistics.license-performance")} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
+      </> : active === "Licenses" ? <Surface value={licenses}>{(data, missing) => <Licenses data={data} missing={missing} performance={nodes.data?.licensePerformance} performanceUnavailable={nodes.data == null || nodes.missing.includes("statistics.license-performance")} pendingRewards={pendingLicenseRewards.data} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
       : active === "Nodes" ? <>
         <Surface value={nodes}>{(data, missing) => <Nodes data={data} missing={missing} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
         <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />

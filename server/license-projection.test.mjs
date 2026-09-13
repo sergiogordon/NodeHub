@@ -31,6 +31,14 @@ test("inventory joins exact license identity flags and projects operational fiel
   assert.doesNotMatch(JSON.stringify(result), /private-lessee|private-device|ownerWalletAddress|test-token/);
 });
 
+test("inventory projects active lease distribution without exposing upstream settings", async () => {
+  const result = await adapter({ list: [{ ...row, leaseSharePercentage: 45, leaseMinUptimePercentage: 60, settings: { leaseDefaultSharePercentage: 50, leaseDefaultDurationMonths: 12, leaseDefaultMinUptimePercentage: 95, marketplaceOn: false } }] }).load("/api/licenses", {});
+  const license = result.data.licenses[0];
+  assert.deepEqual(license.distribution, { unoPercentage: 45, uloPercentage: 55, source: "active-lease" });
+  assert.equal("settings" in license, false);
+  assert.equal("leaseSharePercentage" in license, false);
+});
+
 test("unavailable or unrelated identity rows never invent bound and leased flags", async () => {
   for (const options of [{ failIds: true }, { ids: [{ ...member, id: "other-license" }] }]) {
     const result = await adapter(options).load("/api/licenses", {});

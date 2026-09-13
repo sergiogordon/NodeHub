@@ -21,6 +21,7 @@ test("pagination reproduces captured upstream bodies without broadening scope", 
   assert.deepEqual(body("licenses.list", { skip: 20, take: 20 }), { role: "uno", page: 2, pageSize: 20, enabled: true, skip: 20, take: 20 });
   assert.deepEqual(body("statistics.license-performance", { skip: 25, take: 25 }), { sort: "ups_all", dir: "desc", ungrouped: false, pageLimit: 25, pageOffset: 25 });
   for (const id of ["rewards.withdrawals", "rewards.allocations"]) assert.deepEqual(body(id, { skip: 40, take: 20 }), { skip: 40, take: 20 });
+  assert.deepEqual(body("rewards.pending-allocations", { skip: 40, take: 20 }), { skip: 40, take: 20, isCompleted: false });
   for (const id of ["licenses.list", "statistics.license-performance", "rewards.withdrawals"]) assert.throws(() => body(id, { skip: -1, take: 20 }), /PAGINATION_INVALID/);
 });
 

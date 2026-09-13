@@ -24,7 +24,7 @@ export function LicenseDetail({ license, onBack, historyContext, inventoryPage =
   return <section aria-label="License detail" className="license-workspace space-y-5">
     <Button variant="ghost" onClick={onBack}><ArrowLeft size={16} />Back to inventory</Button>
     <div className="flex flex-wrap items-start justify-between gap-4">
-      <div><p className="brand-subtitle">License workspace</p><h2 ref={heading} tabIndex={-1} className="mt-2 text-2xl font-semibold tracking-tight text-[var(--text-strong)]">{license.alias || "Unnamed license"}</h2><p className="mt-2 font-mono text-sm text-[var(--text-muted)]">{license.id.slice(0, 10)}…{license.id.slice(-8)} · {license.deviceName || "Device not reported"}</p></div>
+      <div><p className="brand-subtitle">License workspace</p><h2 ref={heading} tabIndex={-1} className="mt-2 text-2xl font-semibold tracking-tight text-[var(--text-strong)]">{license.alias || "Unnamed License"}</h2><p className="mt-2 font-mono text-sm text-[var(--text-muted)]">{license.id.slice(0, 10)}…{license.id.slice(-8)} · {license.deviceName || "Device not reported"}</p></div>
       <div className="flex flex-wrap gap-2"><Badge variant={license.isOnline ? "success" : "muted"}>{license.isOnline == null ? "Status unavailable" : license.isOnline ? "Online" : "Offline"}</Badge>{license.flagged && <Badge variant="warning">Flagged</Badge>}</div>
     </div>
     {historyContext && onAliasSaved && <LicenseAliasEditor licenseId={license.id} currentAlias={license.alias ?? ""} page={inventoryPage} onSaved={onAliasSaved} onUnauthorized={historyContext.onUnauthorized} />}

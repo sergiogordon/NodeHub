@@ -181,7 +181,15 @@ export function assertLicenseList(body) {
     assertString(row.id, "license_id");
     assertOptionalString(row, "alias");
     for (const field of ["isBound", "attested", "isLeased", "flagged", "isOnline", "inTransit"]) assertOptionalBoolean(row, field);
-    for (const field of ["ownerId", "ownerWalletAddress", "nodeId", "leaseId", "createdAt", "updatedAt", "deviceName", "activationStartAt", "activationEndAt", "leaseFrom", "leaseTo", "validationLastSuccessAt", "attestationTier", "flagReason"]) assertOptionalString(row, field);
+    for (const field of ["ownerId", "ownerWalletAddress", "nodeId", "leaseId", "leaseUserId", "createdAt", "updatedAt", "deviceName", "activationStartAt", "activationEndAt", "leaseFrom", "leaseTo", "validationLastSuccessAt", "attestationTier", "flagReason"]) assertOptionalString(row, field);
+    for (const field of ["leaseSharePercentage", "leaseMinUptimePercentage"]) assertOptionalPercentage(row, field);
+    if (row.settings !== undefined && row.settings !== null) {
+      if (!isObject(row.settings)) throw new Error("INVALID_SCHEMA_LICENSE_SETTINGS");
+      assertOptionalPercentage(row.settings, "leaseDefaultSharePercentage");
+      assertOptionalInteger(row.settings, "leaseDefaultDurationMonths");
+      assertOptionalPercentage(row.settings, "leaseDefaultMinUptimePercentage");
+      assertOptionalBoolean(row.settings, "marketplaceOn");
+    }
     assertOptionalInteger(row, "chainId");
     assertOptionalNumber(row, "uptime");
     if (row.uptime != null && (row.uptime < 0 || row.uptime > 1)) throw new Error("INVALID_SCHEMA_LICENSE_UPTIME");

@@ -58,6 +58,11 @@ function pagedRequest({ skip = 0, take = 20 } = {}) {
   return jsonRequest({ skip, take });
 }
 
+function pendingAllocationsRequest({ skip = 0, take = 20 } = {}) {
+  const request = JSON.parse(pagedRequest({ skip, take }).body);
+  return jsonRequest({ ...request, isCompleted: false });
+}
+
 function licenseListRequest({ skip = 0, take = 20 } = {}) {
   pagedRequest({ skip, take });
   if (skip % take !== 0) throw new Error("UPSTREAM_PAGINATION_INVALID");
@@ -138,6 +143,7 @@ function bridgeTransitRequest({ owner } = {}) {
 export const AUTHENTICATED_READ_CONTRACTS = Object.freeze({
   "rewards.balance": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertRewardsBalance }),
   "rewards.allocations": Object.freeze({ method: "POST", readOnly: true, buildRequest: pagedRequest, validate: assertRewardsAllocations }),
+  "rewards.pending-allocations": Object.freeze({ method: "POST", readOnly: true, buildRequest: pendingAllocationsRequest, validate: assertRewardsAllocations }),
   "rewards.allocations-summary": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertRewardsAllocationsSummary }),
   "rewards.withdrawals": Object.freeze({ method: "POST", readOnly: true, buildRequest: pagedRequest, validate: assertRewardsWithdrawals }),
   "rewards.daily-statistics": Object.freeze({ method: "POST", readOnly: true, buildRequest: () => jsonRequest({ scope: "all" }), validate: assertDailyStatistics }),

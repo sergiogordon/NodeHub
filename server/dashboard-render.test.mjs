@@ -303,6 +303,17 @@ test("Rewards includes real earning-license counts and a truthful combined compa
   assert.doesNotMatch(huge, /NaN|Infinity|9007199254740993000000/);
 });
 
+test("earning-license chart exposes date, reward, and earning-license hover labels", () => {
+  const html = render("EarningLicenseChart", {
+    daily: [{ date: "2026-09-12", amountMicros: "1234567" }],
+    rewardWindows: { todayMicros: "1234567", last7DaysMicros: "1234567" },
+    counts: { totalLicenses: 2, last24h: 1, last7Days: 2, last30Days: 2, history: [{ date: "2026-09-12", observedAt: "2026-09-12T12:00:00Z", totalLicenses: 2, last24h: 1, last7Days: 2, last30Days: 2 }] },
+  });
+  assert.match(html, /aria-label="24H · UTC day\. Earned \$1\.23\. 1 earning licenses\."/);
+  assert.match(html, /2026-09-12: \$1\.23 · 2 7D earning licenses/); // native SVG title remains available to assistive/browser tooling
+  assert.match(html, /role="img" aria-label="Sep 12, 2026 \(UTC\)\. Earned \$1\.23\. 2 7D earning licenses\."/);
+});
+
 test("Trends provides a native account-wide chart surface and per-license history picker", () => {
   const today = new Date().toISOString().slice(0, 10);
   const html = render("Trends", {
@@ -523,7 +534,7 @@ test("a current unauthorized account read clears data and invalidates displayed 
   assert.match(states.at(-1).error, /session has ended/);
   assert.equal(invalidations, 1);
   assert.match(source, /setSession\(signedOutSession\);\s+setAuthErrorCode\(null\)/);
-  assert.equal((source.match(/revision, expireSession\)/g) ?? []).length, 5);
+  assert.equal((source.match(/revision, expireSession\)/g) ?? []).length, 6);
   assert.match(source, /<History[^>]*onUnauthorized=\{expireSession\}/);
 });
 

@@ -43,6 +43,14 @@ export type RewardsHistory = {
   allocations?: RewardAllocation[];
 };
 
+export type LicensePendingRewards = {
+  source: "upstream" | "synthetic-fixture";
+  coverage: "complete";
+  allocationCount: number;
+  pendingByLicense: Record<string, string>;
+  fetchedAt?: string;
+};
+
 export type LicenseHistoryData = {
   source: "upstream";
   licenseId: string;
@@ -144,6 +152,7 @@ export type LicensesOverview = {
     id: string; alias?: string | null; isBound?: boolean | null; isLeased?: boolean | null; flagged?: boolean | null; attested?: boolean | null;
     nodeId?: string | null; deviceName?: string | null; isOnline?: boolean | null; uptime?: number | null; chainId?: number | null; inTransit?: boolean | null;
     activationStartAt?: string | null; activationEndAt?: string | null; leaseFrom?: string | null; leaseTo?: string | null; validationLastSuccessAt?: string | null; attestationTier?: string | null; flagReason?: string | null;
+    distribution?: { unoPercentage: number; uloPercentage: number; source: "active-lease" | "license-default" } | null;
   }>;
   activationCredits?: number | null;
 };
@@ -356,6 +365,10 @@ export function getDashboardSummary(fetcher?: typeof fetch, signal?: AbortSignal
 
 export function getLicensesOverview(page = 1, fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<LicensesOverview>(`/api/licenses?page=${page}`, fetcher, signal);
+}
+
+export function getLicensePendingRewards(fetcher?: typeof fetch, signal?: AbortSignal) {
+  return readEnvelope<LicensePendingRewards>("/api/licenses/pending-rewards", fetcher, signal);
 }
 
 export function getBridgeOverview(fetcher?: typeof fetch, signal?: AbortSignal) {
