@@ -70,8 +70,21 @@ export type EarningLicenseCounts = {
   history?: EarningLicenseSnapshot[];
 };
 
+export type FleetPerformanceScan = {
+  source: "upstream";
+  totalLicenses: number;
+  coverage: "complete";
+  startedAt: string;
+  fetchedAt: string;
+  rows: Array<StatisticsOverview["licensePerformance"][number]>;
+};
+
 export function getEarningLicenseCounts(fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<EarningLicenseCounts>("/api/statistics/earning-licenses", fetcher, signal, 110000);
+}
+
+export function getFleetPerformanceScan(fetcher?: typeof fetch, signal?: AbortSignal) {
+  return readEnvelope<FleetPerformanceScan>("/api/statistics/fleet-performance", fetcher, signal, 110000);
 }
 
 export function getLicenseHistory(licenseId: string, days = 30, fetcher?: typeof fetch, signal?: AbortSignal) {

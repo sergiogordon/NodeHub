@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -245,6 +245,15 @@ test("Trends provides a native account-wide chart surface and per-license histor
   const trendsSource = readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8");
   assert.match(trendsSource, /onCountsChange=\{setEarningCounts\}/);
   assert.match(trendsSource, /earningCounts\.last7Days/);
+  assert.match(html, /Whole-fleet analytics/);
+});
+
+test("whole-fleet analytics stays on-demand and exposes complete-scan controls", () => {
+  const html = render("FleetPerformanceScan", { identity: "test-account", revision: 0, onUnauthorized() {} });
+  assert.match(html, /Whole-fleet analytics/);
+  assert.match(html, /Analyze all licenses/);
+  assert.match(html, /NodeHub will not extrapolate from the current page/);
+  assert.doesNotMatch(html, /Scan observed|View all scanned performance rows|NaN|undefined/);
 });
 
 test("partial rewards do not fabricate zero values or a successful empty history", () => {

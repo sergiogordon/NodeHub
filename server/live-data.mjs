@@ -7,6 +7,7 @@ import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistor
 import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses.mjs";
 import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./earning-license-history.mjs";
 import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
+import { FLEET_PERFORMANCE_ROUTE, scanFleetPerformance } from "./fleet-performance.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -43,6 +44,7 @@ function dailyTotals(rows) {
 
 export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore() }) {
   const fleetCounts = new Map();
+  const fleetPerformance = new Map();
   async function readSource(id, session, pagination, history) {
     if (id === "bridge.config") {
       const data = await request("/bridge/config", { bridge: true });
@@ -100,6 +102,25 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       earningLicenseSnapshots.record(currentSession, data);
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { ...data, history: earningLicenseSnapshots.read(currentSession, 30) }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] });
+    }
+    if (pathname === FLEET_PERFORMANCE_ROUTE) {
+      if (params && [...params.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+      const key = earningSnapshotSessionKey(session);
+      let cached = fleetPerformance.get(key);
+      if (!cached || cached.expires < Date.now()) {
+        if (fleetPerformance.size >= 32) fleetPerformance.delete(fleetPerformance.keys().next().value);
+        const pending = scanFleetPerformance({
+          readMembership: () => readSource("licenses.ids", session),
+          readPage: (offset, pageSize) => readSource("statistics.license-performance", session, { source: "statistics.license-performance", offset, pageSize }),
+        });
+        cached = { pending, expires: Date.now() + 120000 };
+        fleetPerformance.set(key, cached);
+        pending.catch(() => { if (fleetPerformance.get(key) === cached) fleetPerformance.delete(key); });
+      }
+      const data = await cached.pending;
+      const currentSession = await sessions.requireSession(context);
+      if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] });
     }
     if (pathname === LICENSE_HISTORY_ROUTE) {
       const range = parseLicenseHistoryQuery(params);

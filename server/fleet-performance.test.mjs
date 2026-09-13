@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { scanFleetPerformance } from "./fleet-performance.mjs";
+
+const rows = Array.from({ length: 205 }, (_, index) => ({
+  licenseId: `license-${index}`,
+  nodeId: `node-${index}`,
+  alias: index % 2 ? `Alias ${index}` : null,
+  leased: index % 3 === 0,
+  bound: true,
+  flagged: false,
+  uptime7d: index % 5 === 0 ? null : 0.9,
+  ups24hMicros: index,
+  ups7dMicros: index * 2,
+  ups30dMicros: index * 3,
+  upsAllMicros: index * 4,
+  totalCount: 205,
+}));
+const membership = rows.map(row => ({ id: row.licenseId }));
+const setup = changes => ({
+  readMembership: async () => membership,
+  readPage: async (offset, take) => rows.slice(offset, offset + take),
+  ...changes,
+});
+
+test("whole-fleet performance scan returns every owned row with safe fields", async () => {
+  const result = await scanFleetPerformance(setup());
+  assert.equal(result.source, "upstream");
+  assert.equal(result.coverage, "complete");
+  assert.equal(result.totalLicenses, 205);
+  assert.equal(result.rows.length, 205);
+  assert.deepEqual(result.rows[0], {
+    licenseId: "license-0", nodeId: "node-0", alias: null, leased: true, bound: true,
+    flagged: false, uptime7d: null, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0,
+  });
+  assert.doesNotMatch(JSON.stringify(result), /totalCount/);
+});
+
+test("whole-fleet performance scan fails closed for incomplete or substituted pages", async () => {
+  for (const mutate of [
+    page => page.slice(1),
+    page => page.map(row => ({ ...row, licenseId: "foreign" })),
+    page => page.map(row => ({ ...row, licenseId: rows[0].licenseId })),
+    page => page.map(row => ({ ...row, totalCount: 206 })),
+    page => page.map(row => ({ ...row, uptime7d: 1.1 })),
+  ]) {
+    await assert.rejects(scanFleetPerformance(setup({ readPage: async (offset, take) => mutate(rows.slice(offset, offset + take)) })), /FLEET_COVERAGE_UNAVAILABLE|PROVIDER_SCHEMA_INVALID/);
+  }
+  let calls = 0;
+  await assert.rejects(scanFleetPerformance(setup({ readMembership: async () => ++calls === 1 ? membership : membership.slice(1) })), /FLEET_COVERAGE_UNAVAILABLE/);
+});
+
+test("empty ownership returns a complete empty scan without a performance read", async () => {
+  const result = await scanFleetPerformance({ readMembership: async () => [], readPage: async () => assert.fail("unexpected performance read") });
+  assert.equal(result.totalLicenses, 0);
+  assert.deepEqual(result.rows, []);
+});
+
+test("whole-fleet performance scan is bounded", async () => {
+  await assert.rejects(scanFleetPerformance({ readMembership: async () => Array.from({ length: 10001 }, (_, index) => ({ id: String(index) })), readPage: async () => [] }), /FLEET_COVERAGE_UNAVAILABLE/);
+  let time = 0;
+  await assert.rejects(scanFleetPerformance(setup({ now: () => (time += 90001) })), /FLEET_SCAN_TIMEOUT/);
+});

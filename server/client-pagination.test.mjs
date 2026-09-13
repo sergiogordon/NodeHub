@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, getEarningLicenseCounts, readEnvelope } from "../src/lib/bff-client.ts";
+import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, getEarningLicenseCounts, getFleetPerformanceScan, readEnvelope } from "../src/lib/bff-client.ts";
 
 test("browser readers request only the selected page through same-origin BFF routes", async () => {
   for (const [read, path] of [[getLicensesOverview, "/api/licenses"], [getStatisticsOverview, "/api/statistics"], [getRewardsAllocations, "/api/rewards/allocations"], [getRewardsWithdrawals, "/api/rewards/withdrawals"]]) {
@@ -61,6 +61,24 @@ test("long-running earning-license scans accept the bounded BFF timeout", async 
     sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }],
   }));
   assert.equal(result.data.last7Days, 0);
+});
+
+test("long-running whole-fleet performance scans use the bounded same-origin route", async () => {
+  let called;
+  const result = await getFleetPerformanceScan(async (url, options) => {
+    called = { url, options };
+    return Response.json({
+      version: 1,
+      route: "/api/statistics/fleet-performance",
+      state: "ok",
+      data: { source: "upstream", totalLicenses: 0, coverage: "complete", startedAt: "2026-09-13T00:00:00.000Z", fetchedAt: "2026-09-13T00:00:01.000Z", rows: [] },
+      sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }],
+    });
+  });
+  assert.equal(called.url, "/api/statistics/fleet-performance");
+  assert.equal(called.options.credentials, "same-origin");
+  assert.equal(called.options.headers.authorization, undefined);
+  assert.equal(result.data.coverage, "complete");
 });
 
 test("query support does not accept an envelope for a different account route", async () => {

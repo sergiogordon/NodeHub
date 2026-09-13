@@ -5,11 +5,12 @@ import { Trend } from "./earnings-trend";
 import { NetworkAnalytics } from "./network-analytics";
 import { LicenseHistory, type HistoryContext } from "./license-history";
 import { EarningLicenses } from "./earning-licenses";
-import { DataTable } from "./data-table";
 import type { DashboardSummary, StatisticsOverview } from "../lib/bff-client";
 import { formatRewardsUsd as formatRewards } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
 import type { EarningLicenseCounts } from "../lib/bff-client";
+import { PerformanceHighlights } from "./performance-highlights";
+import { FleetPerformanceScan } from "./fleet-performance-scan";
 
 const shortId = (value: string) => value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
 
@@ -55,22 +56,6 @@ function LicenseTrendPicker({ performance, historyContext }: { performance: Stat
   </Card>;
 }
 
-function PerformanceHighlights({ performance }: { performance: StatisticsOverview["licensePerformance"] }) {
-  const returned = performance.filter(row => typeof row.licenseId === "string" && Number.isSafeInteger(row.ups7dMicros));
-  const topRewards = returned.slice().sort((a, b) => b.ups7dMicros - a.ups7dMicros || (a.alias ?? "").localeCompare(b.alias ?? "")).slice(0, 5);
-  const lowestUptime = returned.filter(row => typeof row.uptime7d === "number" && Number.isFinite(row.uptime7d)).slice().sort((a, b) => a.uptime7d! - b.uptime7d! || b.ups7dMicros - a.ups7dMicros).slice(0, 5);
-  const name = (row: StatisticsOverview["licensePerformance"][number]) => row.alias || shortId(row.licenseId!);
-  const rewardRows = topRewards.map(row => [<span className="block max-w-52 truncate" title={row.licenseId}>{name(row)}</span>, formatRewards(String(row.ups7dMicros)), formatUptime(row.uptime7d)]);
-  const uptimeRows = lowestUptime.map(row => [<span className="block max-w-52 truncate" title={row.licenseId}>{name(row)}</span>, formatUptime(row.uptime7d), formatRewards(String(row.ups7dMicros))]);
-  return <Card className="table-panel">
-    <CardHeader><CardTitle>Fleet performance highlights</CardTitle><p className="panel-note">Quick comparisons derived from the currently returned performance page. They are not a whole-fleet ranking until every page has loaded.</p></CardHeader>
-    <CardContent>{!returned.length ? <p className="py-8 text-sm text-[var(--text-muted)]">No complete license performance rows are available for comparison.</p> : <div className="grid gap-6 xl:grid-cols-2">
-      <div><h3 className="text-sm font-semibold text-[var(--text-strong)]">Top 7D rewards</h3><DataTable label="Top 7D rewards" headers={["License", "Rewards (USD)", "7D uptime"]} rows={rewardRows} empty="No complete reward rows returned." /></div>
-      <div><h3 className="text-sm font-semibold text-[var(--text-strong)]">Lowest reported uptime</h3><DataTable label="Lowest reported uptime" headers={["License", "7D uptime", "7D rewards (USD)"]} rows={uptimeRows} empty="No uptime values returned." /></div>
-    </div>}<p className="panel-note mt-5 border-t border-[var(--border-soft)] pt-4">Use the fleet pagination below to inspect additional returned pages; missing or invalid values remain excluded rather than treated as zero.</p></CardContent>
-  </Card>;
-}
-
 export function Trends({ summary, summaryMissing, statistics, historyContext }: { summary: DashboardSummary; summaryMissing: string[]; statistics: StatisticsOverview; historyContext: HistoryContext }) {
   const fleet = statistics.fleetSummary[0];
   const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
@@ -87,6 +72,7 @@ export function Trends({ summary, summaryMissing, statistics, historyContext }: 
     <EarningLicenses {...historyContext} onCountsChange={setEarningCounts} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]"><UptimeSummary fleet={fleet} /><NetworkAnalytics data={statistics} /></div>
     <PerformanceHighlights performance={statistics.licensePerformance} />
+    <FleetPerformanceScan {...historyContext} />
     <LicenseTrendPicker performance={statistics.licensePerformance} historyContext={historyContext} />
   </div>;
 }

@@ -6,7 +6,9 @@ Latest additions: each selected license now has a single dual-axis reward and up
 correlation chart with Bar, Line, and Area views, exact USD labels, sparse-day gap
 handling, and a paginated raw-history table; large earnings axes now use exact
 BigInt-based compact USD labels; and the browser permits the bounded long-running
-earning-license scan that the BFF already supports. Native alias editing remains guarded
+earning-license scan that the BFF already supports. Trends also has an on-demand
+whole-fleet performance scan with complete coverage checks and client-side raw-row
+pagination. Native alias editing remains guarded
 by an explicit 24-character input, before/after preview, two-minute one-use
 confirmation, fresh owner-wallet checks, changed-record rejection, and mandatory
 readback. A lost response is not automatically retried. The selected-license lease
@@ -77,6 +79,11 @@ Current UI additions:
   withdrawal analytics, and a selector for the current performance page's
   per-license reward/uptime history into one native view. It does not claim a
   fleet-wide daily uptime series when the provider does not return one.
+- Trends now includes an on-demand whole-fleet performance scan. It reads every
+  owned performance page with the same membership, total-count, duplicate, and
+  session-drift checks as the earning-license scan, returns only sanitized
+  operational fields, and paginates the complete raw result client-side. The
+  existing page-scoped highlights remain clearly labeled until this scan runs.
 - Nodes now surfaces the returned 24-hour, 7-day, and 30-day fleet reward
   totals, an hourly UTC incentive profile, and account withdrawal totals. The
   hourly chart leaves unreturned hours unplotted and all values remain gross USD.
@@ -96,7 +103,7 @@ Current UI additions:
   long identifiers stay secondary to concise status badges and operational
   facts.
 
-Build and full `npm run verify` passed with 168 tests, contract/secret/client
+Build and full `npm run verify` passed with 181 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
 Tests use isolated synthetic inputs; the running live UI does not.
 

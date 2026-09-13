@@ -829,7 +829,7 @@ describe("synthetic fixture BFF reads", () => {
     for (const pathname of Object.keys(APP_READ_ROUTES)) {
       const response = await fetch(`${baseUrl}${pathname}`);
       const body = await response.json();
-      if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses"].includes(pathname)) {
+      if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(pathname)) {
         assert.equal(response.status, 503);
         assert.equal(body.state, "unavailable");
         assert.equal(body.reason, "real_account_required");

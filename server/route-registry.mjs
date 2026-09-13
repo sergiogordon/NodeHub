@@ -77,6 +77,7 @@ export const APP_READ_ROUTES = Object.freeze({
   "/api/licenses/management": Object.freeze({ sources: Object.freeze(["licenses.ids", "licenses.list", "licenses.settings", "lease.id-by-license"]) }),
   "/api/licenses/history": Object.freeze({ sources: Object.freeze(["licenses.ids", "statistics.license-daily"]) }),
   "/api/statistics/earning-licenses": Object.freeze({ sources: Object.freeze(["licenses.ids", "statistics.license-performance"]) }),
+  "/api/statistics/fleet-performance": Object.freeze({ sources: Object.freeze(["licenses.ids", "statistics.license-performance"]) }),
   "/api/session": Object.freeze({ sources: Object.freeze(["auth.user"]) }),
   "/api/dashboard/summary": Object.freeze({
     sources: Object.freeze([

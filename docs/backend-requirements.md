@@ -524,6 +524,7 @@ corresponding upstream fixture has been captured and validated:
 | `GET /api/licenses/history?licenseId=<id>&days=<n>` | License membership + daily history | Recheck membership, return sparse per-license uptime/reward history, and reject foreign selectors. |
 | `GET /api/licenses/management?licenseId=<id>&page=<n>` | License membership + inventory + settings + lease detail | Recheck explicit owner, redact lease codes, and surface optional-source partial state; never mutate. |
 | `GET /api/statistics/earning-licenses` | License membership + paged license performance | Return only complete positive-net-reward counts for 24h/7d/30d; do not treat allocation counts as unique licenses. |
+| `GET /api/statistics/fleet-performance` | License membership + every paged license-performance row | On-demand complete-fleet analytics only; recheck membership before and after, reject duplicates/substitutions/partial pages, and return only the sanitized operational fields needed for rankings and pagination. |
 | `GET /api/bridge` | Bridge config, transit assets, quote, request history | Read-only status; quote parameters and owner are derived from verified session/config state. |
 | `GET /api/account/status` | KYC, wallet, messaging summary, messaging opt-in | Return minimal status flags/counts; exclude KYC documents, identifiers, and message content. |
 
