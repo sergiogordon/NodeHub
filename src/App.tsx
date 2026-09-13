@@ -273,6 +273,7 @@ export function App() {
   const active = useDashboardPage();
   const { wallet, connect, cancelConnection, refreshWallet } = useWallet();
   const [session, setSession] = useState<AccountSession>(signedOutSession);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0), [taskLoading, setTaskLoading] = useState(false);
   const signInController = useRef<AbortController | null>(null), signInAttempt = useRef(0);
   const authenticated = session.authenticated && (!wallet.address || session.walletAddress?.toLowerCase() === wallet.address.toLowerCase()) && (!wallet.chainId || wallet.chainId === session.chainId);
@@ -298,12 +299,28 @@ export function App() {
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession);
   const account = useResource(authenticated && ["Security", "Settings", "Messages"].includes(active), loadAccount, identity, revision, expireSession);
   const publicConfig = useResource(true, loadPublicConfig, "public", revision);
-  useEffect(() => { let mounted = true; getAccountSession().then(s => { if (mounted) setSession(s); }).catch(error => { if (!mounted) return; setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); }).finally(() => { if (mounted) setChecking(false); }); return () => { mounted = false; }; }, []);
+  useEffect(() => { let mounted = true; getAccountSession().then(s => { if (mounted) { setSession(s); setLastUpdated(new Date()); } }).catch(error => { if (!mounted) return; setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); }).finally(() => { if (mounted) setChecking(false); }); return () => { mounted = false; }; }, []);
   useEffect(() => {
     if (session.authenticated && ((wallet.address && wallet.address.toLowerCase() !== session.walletAddress?.toLowerCase()) || (wallet.chainId && wallet.chainId !== session.chainId))) {
       setSession(signedOutSession); void signOut().catch(() => {});
     }
   }, [wallet.address, wallet.chainId, session.walletAddress, session.chainId, session.authenticated]);
+  const enterDemo = async () => {
+    if (signing || checking) return;
+    setSigning(true); setAuthError(null); setAuthErrorCode(null);
+    try {
+      const demoSession = await getAccountSession();
+      if (!demoSession.authenticated || !demoSession.demo) {
+        setAuthError("Demo mode is not enabled on this backend. Start the fixture BFF with BFF_DEMO_SESSION=1, then try again.");
+        return;
+      }
+      setSession(demoSession); setLastUpdated(new Date()); setRevision(v => v + 1);
+    } catch (error) {
+      setAuthError(error instanceof SignInError ? error.message : "Demo mode could not be started. Refresh and try again.");
+    } finally {
+      setSigning(false);
+    }
+  };
   const login = async () => {
     if (signing) return;
     const attempt = ++signInAttempt.current;
@@ -314,7 +331,7 @@ export function App() {
       if (connected.status !== "connected") throw new Error(connected.message ?? "Wallet connection was cancelled.");
       const s = await signIn(connected, controller.signal);
       if (controller.signal.aborted || signInAttempt.current !== attempt) return;
-      setSession(s); setRevision(v => v + 1);
+      setSession(s); setLastUpdated(new Date()); setRevision(v => v + 1);
     } catch (error) {
       if (signInAttempt.current !== attempt) return;
       if (error instanceof SignInError && error.code === "SIGN_IN_CANCELLED") void signOut().catch(() => {});
@@ -332,13 +349,13 @@ export function App() {
   };
   const refresh = useCallback(async () => {
     await refreshWallet();
-    try { setSession(await getAccountSession()); setRevision(v => v + 1); }
+    try { setSession(await getAccountSession()); setLastUpdated(new Date()); setRevision(v => v + 1); }
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
   const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || nodes.loading || bridge.loading || account.loading || taskLoading;
-  return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onRefresh={refresh}>
+  return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : session.demo ? "Demo wallet · Local chain" : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} lastUpdated={lastUpdated} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
-    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
+    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary} onRetry={refresh}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} earningHistory={earningCounts?.history} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}

@@ -9,6 +9,7 @@
     "dev:bff:live": "BFF_MODE=live node server/index.mjs",
     "dev:bff:local-auth": "BFF_LOCAL_AUTH=1 node server/index.mjs",
     "dev:bff:fixture": "BFF_MODE=fixture node server/index.mjs",
+    "dev:bff:demo": "BFF_MODE=fixture BFF_DEMO_SESSION=1 node server/index.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test:bff": "node --test server/*.test.mjs",

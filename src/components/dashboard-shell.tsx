@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowLeftRight, ChevronLeft, FileKey2, Gift, LayoutDashboard, ListChecks, LogOut, Menu, MessageSquare, Network, PackageOpen, RefreshCw, Settings2, ShieldCheck, Ticket, TrendingUp, X } from "lucide-react";
+import { Activity, ArrowLeftRight, ChevronLeft, CircleDot, FileKey2, Gift, LayoutDashboard, ListChecks, LogOut, Menu, MessageSquare, Network, PackageOpen, RefreshCw, Settings2, ShieldCheck, Ticket, TrendingUp, WalletCards, X } from "lucide-react";
 import { BrandMark } from "./brand-mark";
 import { Button } from "./ui/button";
 import { ConnectionStatus } from "./account-connection";
@@ -34,11 +34,14 @@ type ShellProps = {
   busy: boolean;
   loading: boolean;
   onLogout: () => void;
+  onConnect: () => void;
   onRefresh: () => Promise<void>;
+  demoMode: boolean;
+  lastUpdated: Date | null;
   children: ReactNode;
 };
 
-export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onRefresh, children }: ShellProps) {
+export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, lastUpdated, children }: ShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -88,8 +91,11 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
         <div className="sidebar-brand-row">{!collapsed && <Brand />}<Button variant="ghost" size="icon" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><ChevronLeft size={18} className={collapsed ? "rotate-180" : ""} aria-hidden="true" /></Button></div>
         <div className="sidebar-links"><NavigationLinks active={active} collapsed={collapsed} /></div>
         <div className={"sidebar-account mt-auto space-y-4 px-5 py-5" + (collapsed ? " sr-only" : "")}>
-          <ConnectionStatus state={connection} className="text-xs text-[var(--text-muted)]" />
-          <p className="text-xs leading-5 text-[var(--text-subtle)]">Your network, in one place.</p>
+          <div className="session-panel">
+            <p className="session-label">Session</p>
+            <p className="session-wallet">{walletLabel}</p>
+            <ConnectionStatus state={connection} className="mt-3 text-xs font-semibold" />
+          </div>
         </div>
       </aside>
       <dialog ref={dialog} aria-label="Navigation" className="mobile-navigation" onCancel={() => setMobileOpen(false)} onClose={() => setMobileOpen(false)} onKeyDown={event => {
@@ -111,11 +117,15 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
       <div className="min-w-0 flex-1">
         <header className="topbar flex min-h-16 items-center justify-between gap-3 border-b px-5 md:px-8">
           <Button variant="ghost" size="icon" className="shrink-0 lg:hidden" aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu aria-hidden="true" /></Button>
-          <p className="topbar-context hidden md:block">Node operator console</p>
-          <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3"><ThemeToggle /><div className="min-w-0 text-right">
-            <ConnectionStatus state={connection} className="text-xs font-semibold" />
-            <p className="topbar-wallet mt-1 max-w-64">{walletLabel}</p>
-          </div>{authenticated && <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label="Sign out of Unetwork"><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">Sign out</span></Button>}</div>
+          <p className="topbar-context topbar-live hidden md:flex">Node operator console</p>
+          <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
+            {demoMode && <span className="status-badge status-badge-demo" title="This dashboard is using synthetic fixture data"><CircleDot size={13} aria-hidden="true" />Demo data</span>}
+            <span className="hidden text-xs text-[var(--text-subtle)] xl:inline">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Awaiting update"}</span>
+            <span className="hidden items-center gap-1.5 text-xs text-[var(--text-subtle)] lg:flex"><span className="status-dot status-dot-live bg-emerald-500" aria-hidden="true" />{demoMode ? "Local network" : "Unetwork"}</span>
+            <ThemeToggle /><div className="min-w-0 text-right">
+              <ConnectionStatus state={connection} className="text-xs font-semibold" />
+              <p className="topbar-wallet mt-1 max-w-64">{walletLabel}</p>
+            </div>{authenticated ? <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label="Sign out of Unetwork"><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">Sign out</span></Button> : <Button size="sm" onClick={onConnect} disabled={busy} aria-label="Connect wallet"><WalletCards size={15} aria-hidden="true" /><span className="hidden sm:inline">Connect wallet</span></Button>}</div>
         </header>
         <main id="main-content" className="main-content mx-auto max-w-[1360px] p-5 md:p-8">
           <div className="page-intro mb-6 flex items-start justify-between gap-4">

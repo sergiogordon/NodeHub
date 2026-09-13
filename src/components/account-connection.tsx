@@ -14,7 +14,7 @@ export function ConnectionStatus({ state, className = "" }: { state: ConnectionP
   </span>;
 }
 
-export function ConnectAccountCard({ state, onSignIn, onCancel, chains = [], walletMessage }: { state: ConnectionPresentation; onSignIn: () => void; onCancel?: () => void; chains?: BridgeChain[]; walletMessage?: string | null }) {
+export function ConnectAccountCard({ state, onSignIn, onEnterDemo, onCancel, chains = [], walletMessage }: { state: ConnectionPresentation; onSignIn: () => void; onEnterDemo?: () => void; onCancel?: () => void; chains?: BridgeChain[]; walletMessage?: string | null }) {
   const blocked = state.phase === "blocked";
   const unsupported = state.phase === "unsupported";
   const walletError = state.phase === "wallet-error";
@@ -47,6 +47,7 @@ export function ConnectAccountCard({ state, onSignIn, onCancel, chains = [], wal
         <Button variant="ghost" onClick={onSignIn} disabled={state.busy}>Retry sign-in</Button>
       </> : <>
         <Button onClick={onSignIn} disabled={state.busy}>{state.busy ? <LoaderCircle size={16} className="animate-spin" /> : null}{state.busy ? "Signing in…" : walletError ? "Try wallet again" : state.walletReady ? "Sign in to Unetwork" : "Connect wallet & sign in"}<ChevronRight size={16} /></Button>
+        {onEnterDemo && !state.busy && <Button variant="outline" onClick={onEnterDemo}>Enter Demo</Button>}
         {state.busy && onCancel && <Button variant="outline" onClick={onCancel}>Cancel sign-in</Button>}
       </>}
     </div>}

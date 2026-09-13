@@ -111,11 +111,21 @@ function fixtureDashboardSummary() {
   };
 }
 
-function fixtureData(pathname) {
+// A fixed, obviously-fake wallet used only when an operator explicitly opts
+// into BFF_DEMO_SESSION for local visual testing. It is never derived from a
+// real signature and never reachable outside fixture mode.
+const DEMO_SESSION_WALLET_ADDRESS = "0xd3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3";
+const DEMO_SESSION_CHAIN_ID = 31337;
+
+function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
   switch (pathname) {
-    case "/api/session":
-      assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "synthetic-fixture", authenticated: false, subject: null }, sources: fixtureSourceStatus(pathname) });
-      return { source: "synthetic-fixture", authenticated: false, subject: null };
+    case "/api/session": {
+      const data = demoSessionEnabled
+        ? { source: "unetwork", authenticated: true, demo: true, walletAddress: DEMO_SESSION_WALLET_ADDRESS, chainId: DEMO_SESSION_CHAIN_ID, expiresAt: null }
+        : { source: "synthetic-fixture", authenticated: false, subject: null };
+      assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: fixtureSourceStatus(pathname) });
+      return data;
+    }
     case "/api/dashboard/summary":
       return fixtureDashboardSummary();
     case "/api/rewards/allocations":
@@ -204,13 +214,13 @@ function fixtureData(pathname) {
   }
 }
 
-function fixtureResponse(pathname, res, requestId, allowedOrigin) {
+function fixtureResponse(pathname, res, requestId, allowedOrigin, demoSessionEnabled = false) {
   const body = assertAppEnvelope(pathname, {
     version: 1,
     route: pathname,
     state: "ok",
-    reason: "synthetic_fixture",
-    data: fixtureData(pathname),
+    reason: pathname === "/api/session" && demoSessionEnabled ? "demo_session" : "synthetic_fixture",
+    data: fixtureData(pathname, { demoSessionEnabled }),
     sources: fixtureSourceStatus(pathname),
   });
   json(res, 200, body, requestId, allowedOrigin);
@@ -258,6 +268,11 @@ export function configFromEnv(env) {
     // has been accepted with controlled evidence.
     liveMutationsAccepted: LIVE_MUTATION_CONTRACT_APPROVED && env.UNETWORK_LIVE_MUTATIONS === "1",
     localAuthEnabled: env.NODE_ENV !== "production" && env.BFF_LOCAL_AUTH === "1",
+    // Skips wallet sign-in entirely and returns a fixed, obviously-fake
+    // authenticated session so the fixture-backed UI can be reviewed without
+    // a wallet extension. Only takes effect when combined with BFF_MODE=fixture
+    // (enforced again below) and is never available in production.
+    demoSessionEnabled: env.NODE_ENV !== "production" && env.BFF_DEMO_SESSION === "1",
     allowedOrigins: normalizeAllowedOrigins(configuredOrigins.length > 0 ? configuredOrigins : DEFAULT_ALLOWED_ORIGINS),
     upstreamTimeoutMs: boundedInteger(env.UNETWORK_UPSTREAM_TIMEOUT_MS, {
       fallback: DEFAULT_UPSTREAM_TIMEOUT_MS,
@@ -340,6 +355,9 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
   const runtimeConfig = Object.freeze({
     ...config,
     localAuthEnabled: config.localAuthEnabled === true,
+    // Second, independent gate: even a misconfigured config object cannot
+    // enable the demo session outside fixture mode.
+    demoSessionEnabled: config.demoSessionEnabled === true && config.mode === "fixture",
     allowedOrigins: normalizeAllowedOrigins(config.allowedOrigins),
     upstreamTimeoutMs: boundedInteger(config.upstreamTimeoutMs, {
       fallback: DEFAULT_UPSTREAM_TIMEOUT_MS,
@@ -555,7 +573,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
         } else if (url.pathname === "/api/reference/kyc-countries") {
           json(res, 200, availableResponse(url.pathname, "kyc.countries", kycCountriesFixture), requestId, allowedOrigin);
         } else {
-          fixtureResponse(url.pathname, res, requestId, allowedOrigin);
+          fixtureResponse(url.pathname, res, requestId, allowedOrigin, runtimeConfig.demoSessionEnabled);
         }
       } catch (error) {
         json(res, 500, errorBody(error.message === "FIXTURE_ROUTE_NOT_AVAILABLE" ? "FIXTURE_ROUTE_NOT_AVAILABLE" : "FIXTURE_SCHEMA_INVALID"), requestId, allowedOrigin);
