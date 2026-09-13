@@ -196,6 +196,13 @@ test("Rewards includes real earning-license counts and a truthful combined compa
   assert.match(populated, /24H · UTC day/);
   assert.match(populated, /earning licenses/);
   assert.doesNotMatch(populated, /Historical daily license/);
+  const huge = render("EarningLicenseChart", {
+    daily: [{ date: "2026-09-12", amountMicros: "9007199254740993123456" }],
+    rewardWindows: { todayMicros: "9007199254740993123456", last7DaysMicros: "9007199254740993123456" },
+    counts: { last24h: 1, last7Days: 1, last30Days: 1 },
+  });
+  assert.match(huge, /\$9,007,199,254,740,993\.12/);
+  assert.doesNotMatch(huge, /NaN|Infinity|9007199254740993000000/);
 });
 
 test("partial rewards do not fabricate zero values or a successful empty history", () => {

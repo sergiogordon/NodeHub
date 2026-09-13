@@ -19,10 +19,25 @@ function scale(value: number | null, minimum: number, maximum: number) {
   return 180 - ((value - minimum) / span) * 150;
 }
 
-function rewardNumber(value: bigint | null) {
+function rewardBounds(rows: Array<{ rewardsMicros: bigint | null }>) {
+  let min = 0n;
+  let max = 0n;
+  for (const row of rows) {
+    if (row.rewardsMicros === null) continue;
+    if (row.rewardsMicros < min) min = row.rewardsMicros;
+    if (row.rewardsMicros > max) max = row.rewardsMicros;
+  }
+  // Keep a visible one-cent scale for sub-cent rewards without converting
+  // the source integer into an imprecise floating-point value.
+  if (max > 0n && max < 10000n) max = 10000n;
+  if (min < 0n && min > -10000n) min = -10000n;
+  return { min, max };
+}
+
+function rewardY(value: bigint | null, min: bigint, max: bigint) {
   if (value === null) return null;
-  const dollars = Number(value) / 1e6;
-  return Number.isFinite(dollars) ? dollars : null;
+  const span = max - min || 1n;
+  return 180 - Number((value - min) * 150n / span);
 }
 
 export function EarningLicenseChart({
@@ -38,16 +53,14 @@ export function EarningLicenseChart({
 }) {
   const [chartType, setChartType] = useState<ChartType>("bar");
   const rows = buildEarningLicenseWindows({ daily, rewardWindows, counts });
-  const rewardValues = rows.map(row => rewardNumber(row.rewardsMicros)).filter((value): value is number => value !== null);
+  const rewardRange = rewardBounds(rows);
   const licenseValues = rows.map(row => row.licenseCount).filter((value): value is number => value !== null && Number.isFinite(value));
-  const minRewards = Math.min(0, ...rewardValues);
-  const maxRewards = Math.max(0, ...rewardValues);
   const maxLicenses = Math.max(0, ...licenseValues);
-  const rewardBaseline = scale(0, minRewards, maxRewards) ?? 180;
+  const rewardBaseline = rewardY(0n, rewardRange.min, rewardRange.max) ?? 180;
   const plotted = rows.map((row, index) => ({
     row,
     x: 150 + index * 290,
-    rewardY: scale(rewardNumber(row.rewardsMicros), minRewards, maxRewards),
+    rewardY: rewardY(row.rewardsMicros, rewardRange.min, rewardRange.max),
     licenseY: scale(row.licenseCount, 0, maxLicenses),
   }));
   const rewardPoints = plotted.flatMap(point => point.rewardY === null ? [] : [{ x: point.x - 18, y: point.rewardY }]);
@@ -63,8 +76,8 @@ export function EarningLicenseChart({
         <div className="chart-legend mb-3 flex flex-wrap gap-4 text-xs" aria-label="Chart legend"><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-line)]" aria-hidden="true" />Rewards (USD)</span><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-secondary)]" aria-hidden="true" />Earning licenses</span></div>
         <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 860 235" role="img" aria-label={`Rewards and earning licenses by ${chartType} chart for 24H, 7D and 30D`}>
           {[30, 80, 130, 180].map(y => <line key={y} x1="95" x2="805" y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="4 4" />)}
-          <text x="88" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(String(Math.round(maxRewards * 1e6)))}</text>
-          <text x="88" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)">$0.00</text>
+          <text x="88" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(rewardRange.max)}</text>
+          <text x="88" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(rewardRange.min)}</text>
           <text x="812" y="34" fontSize="11" fill="var(--chart-label)">{maxLicenses.toLocaleString()}</text>
           <text x="812" y="184" fontSize="11" fill="var(--chart-label)">0</text>
           {chartType === "bar" ? plotted.map(point => <g key={point.row.key}><rect x={point.x - 30} y={point.rewardY === null ? rewardBaseline : Math.min(point.rewardY, rewardBaseline)} width="24" height={point.rewardY === null ? 0 : Math.abs(rewardBaseline - point.rewardY)} rx="3" fill="var(--chart-line)" opacity="0.82"><title>{`${point.row.label}: ${point.row.rewardsMicros === null ? "Rewards unavailable" : formatRewards(point.row.rewardsMicros)} · ${point.row.licenseCount === null ? "License count unavailable" : `${point.row.licenseCount.toLocaleString()} licenses`}`}</title></rect><rect x={point.x + 6} y={point.licenseY ?? 180} width="24" height={point.licenseY === null ? 0 : 180 - point.licenseY} rx="3" fill="var(--chart-secondary)" opacity="0.82"><title>{`${point.row.label}: ${point.row.licenseCount === null ? "License count unavailable" : `${point.row.licenseCount.toLocaleString()} licenses`} · ${point.row.rewardsMicros === null ? "Rewards unavailable" : formatRewards(point.row.rewardsMicros)}`}</title></rect></g>) : <>
