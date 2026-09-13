@@ -5,13 +5,14 @@ import { ProviderError } from "./provider-http.mjs";
 import { parseReadQuery, pageMetadata } from "./read-query.mjs";
 import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistory } from "./license-history.mjs";
 import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses.mjs";
+import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
 export const SESSION_READ_IDS = Object.freeze([
   "rewards.balance", "rewards.allocations", "rewards.allocations-summary", "rewards.withdrawals", "rewards.daily-statistics",
   "licenses.groups", "licenses.list", "licenses.ids", "licenses.activation-credits", "licenses.uno-summary",
-  "statistics.incentives-by-hour", "statistics.withdrawals-summary", "statistics.fleet-summary", "statistics.license-performance", "statistics.license-daily",
+  "statistics.incentives-by-hour", "statistics.withdrawals-summary", "statistics.fleet-summary", "statistics.license-performance", "statistics.license-daily", "licenses.settings", "lease.id-by-license",
   "kyc.status", "wallet.settings", "messaging.conversations", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
 ]);
 
@@ -110,6 +111,35 @@ export function createLiveData({ request, sessions }) {
         data: { source: "upstream", licenseId: range.licenseId, startDate: range.startDate, endDate: range.endDate, days: range.days, daily: normalizeLicenseHistory(rows, range), fetchedAt: new Date().toISOString() },
         sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-daily", state: "ok" }],
       });
+    }
+    if (pathname === LICENSE_MANAGEMENT_ROUTE) {
+      const selection = parseLicenseManagementQuery(params);
+      const identities = await readSource("licenses.ids", session);
+      if (!identities.some(row => row.id === selection.licenseId)) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+      const pagination = parseReadQuery("/api/licenses", new URLSearchParams({ page: String(selection.page) }));
+      const rows = await readSource("licenses.list", session, pagination);
+      const matches = rows.filter(row => row.id === selection.licenseId);
+      if (matches.length !== 1) throw new ProviderError("LICENSE_PAGE_CHANGED", 409);
+      const row = matches[0];
+      if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) {
+        throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
+      }
+      const readOptional = async (id) => {
+        try { return { state: "ok", data: await readSource(id, session, undefined, { licenseId: selection.licenseId }) }; }
+        catch (error) {
+          if (error.status === 401) throw error;
+          return { state: "error", code: error.code ?? "PROVIDER_READ_FAILED" };
+        }
+      };
+      const [settings, lease] = await Promise.all([readOptional("licenses.settings"), readOptional("lease.id-by-license")]);
+      const sources = [
+        { id: "licenses.ids", state: "ok" },
+        { id: "licenses.list", state: "ok" },
+        { id: "licenses.settings", state: settings.state, ...(settings.code ? { code: settings.code } : {}) },
+        { id: "lease.id-by-license", state: lease.state, ...(lease.code ? { code: lease.code } : {}) },
+      ];
+      const data = normalizeLicenseManagement({ licenseId: selection.licenseId, row, settings: settings.state === "ok" ? settings.data : undefined, lease: lease.state === "ok" ? lease.data : undefined, observedAt: new Date().toISOString() });
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: settings.state === "ok" && lease.state === "ok" ? "ok" : "partial", reason: settings.state === "ok" && lease.state === "ok" ? undefined : "some_sources_unavailable", data, sources });
     }
     const pagination = parseReadQuery(pathname, params);
     const definition = APP_READ_ROUTES[pathname];

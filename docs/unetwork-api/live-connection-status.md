@@ -1,4 +1,4 @@
-# Live connection status — 2026-09-12
+# Live connection status — 2026-09-13 UTC
 
 > Superseded authentication conclusion: the provider-audience login now works
 > from NodeHub without changing Unetwork origin configuration. See
@@ -62,8 +62,8 @@ redirect URLs, including the trailing-slash detail. See [Web3 authentication](ht
 and [redirect URL configuration](https://supabase.com/docs/guides/auth/redirect-urls).
 The version-matched [GoTrue Web3 implementation](https://github.com/supabase/auth/blob/v2.196.0/internal/api/web3.go)
 also supplies the URI validation and identity-field contract used here.
-Provider configuration acceptance still needs a fresh live sign-in afterward;
-it is not a guarantee that no later authorization issue exists.
+The provider-audience path was subsequently accepted with a fresh live sign-in;
+that acceptance is not a guarantee that no later authorization issue exists.
 
 ## Implemented locally
 
@@ -76,7 +76,7 @@ it is not a guarantee that no later authorization issue exists.
   server memory. Refresh is single-flight and rechecks the same wallet/subject.
   Logout removes the BFF handle immediately and attempts provider-local revoke.
 - Fixed provider hosts, strict origin/Host checks, response-size/time bounds,
-  redacted errors, and a separate 20-route account-read allowlist. Client owner
+  redacted errors, and a separate 23-route account-read allowlist. Client owner
   selectors are rejected. Bridge bearer forwarding is forbidden.
 - Overview/Rewards, fleet performance, license inventory, bridge history, and
   account/settings views backed by those reads. Partial failures retain valid
@@ -111,12 +111,12 @@ synthetic inputs only inside tests. They do not create a mock login or feed
 fabricated data to the running product. The full latest suite is 88 tests.
 Populated-account paging and authenticated visual acceptance remain unverified.
 
-Connection-state UI was subsequently verified in Comet: the header and sidebar
+Historical connection-state UI was subsequently verified in Comet: the header and sidebar
 share one status, and the main card separates completed wallet connection from
-required Unetwork sign-in. Only one normal sign-in action is shown. An observed
+required Unetwork sign-in. Only one normal sign-in action is shown. The earlier
 URI rejection has a distinct blocked state with site-approval guidance; a
-connected wallet is never presented as a verified account session. This is a
-presentation fix, not removal of the upstream authentication restriction.
+connected wallet is never presented as a verified account session. The current
+provider-audience path is documented separately above.
 
 ## Acceptance still required
 
@@ -126,15 +126,18 @@ and expanded the suite to 95 tests. It also fixed stale sign-in presentation on
 account-read 401s, account-source failure labels, and chart tooltip rendering.
 Authenticated page acceptance remains blocked; the test suite is not live proof.
 
-1. Approve the local URI and repeat Coinbase login; require a real session
-   exchange, `/user` identity match, and successful session-cookie readback.
+1. Repeat populated-account Coinbase acceptance after each backend restart;
+   require a real session exchange, `/user` identity match, and successful
+   session-cookie readback.
 2. Load each account section against real empty and populated owned accounts;
    verify source schemas, counts, units, pagination, and partial-error behavior.
 3. Test nonce replay/expiry against the upstream, refresh rotation/failure,
    provider logout revocation, and wallet/account switching. Our nonce tests do
    not establish upstream replay resistance. No separate upstream nonce API is
    necessary for the documented exchange; the required control is challenge
-   issuance and replay handling, wherever it is implemented.
+   issuance and replay handling, wherever it is implemented. Live evidence
+   already shows that the provider accepts a still-valid signed message more
+   than once; NodeHub's local one-use challenge is the available replay control.
 4. Confirm CAPTCHA policy, supported wallet types (current local recovery is
    EOA-only), allowed chains, and subject isolation with two controlled wallets.
 5. Before external hosting: approved HTTPS domain, durable encrypted session
@@ -144,6 +147,7 @@ Authenticated page acceptance remains blocked; the test suite is not live proof.
    messaging and realtime require their own verified implementation. Current
    action links open the official portal; they are not native NodeHub writes.
 
-The fully functioning product goal is not complete. The known localhost
-restriction is now verified, and the real integration path is implemented for
-the next authorized test.
+The fully functioning product goal is not complete. The provider-audience
+integration path is implemented and accepted in loopback mode; populated-page
+coverage, historical earning-license series, lease writes, and external
+hosting hardening remain separate acceptance work.

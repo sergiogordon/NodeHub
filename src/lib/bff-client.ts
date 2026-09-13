@@ -50,6 +50,17 @@ export type LicenseHistoryData = {
   fetchedAt: string;
 };
 
+export type LicenseManagementData = {
+  source: "upstream" | "synthetic-fixture";
+  licenseId: string;
+  alias: string | null;
+  isBound: boolean | null;
+  isLeased: boolean | null;
+  lease: { startAt: string | null; endAt: string | null; sharePercentage: number; minUptimePercentage: number } | null;
+  settings: { leaseDefaultSharePercentage: number; leaseDefaultDurationMonths: number; leaseDefaultMinUptimePercentage: number; marketplaceOn: boolean } | null;
+  observedAt: string;
+};
+
 export type EarningLicenseCounts = {
   source: "upstream"; totalLicenses: number; last24h: number; last7Days: number; last30Days: number;
   coverage: "complete"; basis: "positive-net-rewards"; startedAt: string; fetchedAt: string;
@@ -61,6 +72,10 @@ export function getEarningLicenseCounts(fetcher?: typeof fetch, signal?: AbortSi
 
 export function getLicenseHistory(licenseId: string, days = 30, fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<LicenseHistoryData>(`/api/licenses/history?licenseId=${encodeURIComponent(licenseId)}&days=${days}`, fetcher, signal);
+}
+
+export function getLicenseManagement(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return readEnvelope<LicenseManagementData>(`/api/licenses/management?licenseId=${encodeURIComponent(licenseId)}&page=${page}`, fetcher, signal);
 }
 
 export type BridgeChain = {

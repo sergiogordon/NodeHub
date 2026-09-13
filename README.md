@@ -21,11 +21,12 @@ Open **http://localhost:5173/** in Comet with Coinbase Wallet enabled. Select
 **Sign in with wallet**, review the localhost message, and approve the
 authentication signature. No spending or transfer approval is requested.
 
-**Current live result (2026-09-12):** Coinbase signing succeeds, but Unetwork
-rejects the localhost URI. Its administrator must approve the URL in the
-actual auth project's Redirect URLs before a real account session can be
-established. See [live connection status](docs/unetwork-api/live-connection-status.md).
-Changing NodeHub's CORS configuration alone cannot fix the provider restriction.
+**Current live result (2026-09-13 UTC):** provider-audience SIWE is accepted:
+Coinbase can sign from localhost and NodeHub establishes its own server-held
+Unetwork session. The message keeps the provider's accepted `unitynodes.io`
+audience while binding the request to NodeHub's origin and server challenge.
+See [authentication findings](docs/unetwork-api/provider-audience-login.md) for
+the verified replay and lifecycle caveats.
 
 A connected wallet is not an authenticated Unetwork session. The earlier
 `dev:bff:local-auth` command was only a local signing smoke test; it never
@@ -35,7 +36,7 @@ authenticated to Unetwork and is no longer the product UI's login flow.
 
 - Default `npm run dev:bff`: disabled account integration.
 - `BFF_MODE=public`: two schema-checked public reference reads only.
-- `npm run dev:bff:live`: real Web3 exchange, server-side session, and 20
+- `npm run dev:bff:live`: real Web3 exchange, server-side session, and 23
   explicitly allowlisted account reads. Only loopback development origins
   are permitted; production/external hosting is rejected.
 - `npm run dev:bff:fixture`: synthetic HTTP contract testing only. These
@@ -55,8 +56,8 @@ views with partial/unavailable states. Inventory, performance, payout history,
 and reward allocations support bounded pagination using captured request shapes.
 Actual later-page behavior still needs live-account acceptance. Failed list
 reads do not present themselves as a successful empty result. Transfers,
-withdrawals, and account changes link to
-the official portal; NodeHub does not submit them.
+withdrawals, and account changes remain visibly read-only/unavailable in
+NodeHub; no external portal handoff or upstream write is performed.
 
 ## Verification
 
@@ -89,7 +90,10 @@ Alias editing now uses a separate, explicit live-mode command adapter in
 `server/license-alias.mjs`: preview, one-use confirmation, fresh explicit owner
 checks, one write attempt and verified readback. It never enables a generic RPC
 proxy. Its automated tests pass; controlled live alias acceptance remains pending.
-Lease termination, extension and modification are not enabled yet.
+Selected-license lease details now use a separate account-scoped read in
+`server/license-management.mjs`; lease codes are redacted and unavailable
+sources remain partial. Lease termination, extension and modification are not
+enabled yet.
 `server/live-data.mjs` owns the separate local-session read allowlist;
 `server/wallet-session.mjs` implements the local-integration auth broker.
 `server/auth-contract.mjs` tracks production-readiness evidence, not an

@@ -2,15 +2,15 @@
 
 Status: draft, based on a read-only review of the authorized Unetwork portal and
 its browser bundle/network surface plus anonymous public-route probes. Last
-reviewed: 2026-09-12.
+reviewed: 2026-09-13.
 
-Current implementation update: real Web3/session and 20 captured account reads
-are wired in explicit **loopback-only** live mode. Comet/Coinbase signing works,
-but the actual provider rejects the localhost URI. Read
-[live connection status](unetwork-api/live-connection-status.md) for the exact
-blocker and current acceptance status. This is not production readiness or
-live account-data proof. Historical inventory rows below describe evidence
-levels; they do not override the separate local live-read allowlist.
+Current implementation update: provider-audience Web3/session and 23 captured
+account reads are wired in explicit **loopback-only** live mode. Comet/Coinbase
+signing and the server-held session path were accepted by the provider. The
+upstream accepts replay of a still-valid signed message, so NodeHub's local
+one-use challenge remains a required control; this is not production readiness
+or complete populated-account proof. Historical inventory rows below describe
+evidence levels; they do not override the separate local live-read allowlist.
 
 This document separates what is known from what is only proposed. A route name
 is not an API contract: request method, headers, body, response schema, tenant
@@ -44,7 +44,10 @@ fleet performance, rewards payouts, and allocations. `server/read-query.mjs`
 maps these to captured page/offset fields and rejects other client filters.
 The UI distinguishes unavailable histories from successful empty results.
 These paths have contract, HTTP, and render tests; populated-account live paging
-still belongs to acceptance after the provider approves the local sign-in URI.
+still belongs to acceptance. Selected-license lease/settings reads additionally
+recheck current membership and the explicit owner wallet, redact lease codes,
+and return partial state when optional detail sources fail. Lease mutations are
+not enabled.
 
 This is a behavioral, clean-room implementation boundary: use only public
 Unetwork information and observations from the owner's authorized account. Do
@@ -76,9 +79,9 @@ policy to the dashboard.
 ## 4. Observed endpoint inventory
 
 The following routes are known by name. A live signed-in capture now supplies
-request/method/status evidence for the rows marked network-observed below, but
-those routes remain disabled until their redacted fixtures, response validators,
-and subject-isolation tests are complete.
+request/method/status evidence for the rows marked network-observed below. The
+explicit loopback adapter enables only the separately tested read allowlist;
+source-only routes and all mutations remain disabled.
 
 | Area | Upstream route | Evidence | Safety state |
 | --- | --- | --- | --- |
@@ -482,7 +485,7 @@ proxy plan. Unknown route names are not enabled, and no raw message, wallet,
 KYC, account, token, or signature data is stored in the repository.
 
 `npm run audit:contracts` checks the two generally enabled public reads and
-the separate 20-route local-session allowlist for read-only contracts, fixtures,
+the separate 23-route local-session allowlist for read-only contracts, fixtures,
 and no mutation/source-only classification. The research registry never
 becomes a generic proxy. The production auth evidence register remains
 incomplete; live mode is separately restricted to loopback development.
@@ -518,6 +521,9 @@ corresponding upstream fixture has been captured and validated:
 | `GET /api/rewards/allocations` | Rewards allocations | Return typed decimal strings and stable timestamps. |
 | `GET /api/rewards/withdrawals` | Rewards withdrawals | Return history only; no action URL or submit capability. |
 | `GET /api/licenses` | License functions/RPCs | Return only the fields needed by the UI after schema review. |
+| `GET /api/licenses/history?licenseId=<id>&days=<n>` | License membership + daily history | Recheck membership, return sparse per-license uptime/reward history, and reject foreign selectors. |
+| `GET /api/licenses/management?licenseId=<id>&page=<n>` | License membership + inventory + settings + lease detail | Recheck explicit owner, redact lease codes, and surface optional-source partial state; never mutate. |
+| `GET /api/statistics/earning-licenses` | License membership + paged license performance | Return only complete positive-net-reward counts for 24h/7d/30d; do not treat allocation counts as unique licenses. |
 | `GET /api/bridge` | Bridge config, transit assets, quote, request history | Read-only status; quote parameters and owner are derived from verified session/config state. |
 | `GET /api/account/status` | KYC, wallet, messaging summary, messaging opt-in | Return minimal status flags/counts; exclude KYC documents, identifiers, and message content. |
 

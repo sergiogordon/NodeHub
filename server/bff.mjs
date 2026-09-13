@@ -476,7 +476,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
 
     if (runtimeConfig.mode === "fixture") {
       try {
-        if (["/api/licenses/history", "/api/statistics/earning-licenses"].includes(url.pathname)) {
+        if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses"].includes(url.pathname)) {
           json(res, 503, unavailableResponse(url.pathname, "real_account_required"), requestId, allowedOrigin);
         } else if (url.pathname === "/api/reference/bridge-config") {
           json(res, 200, availableResponse(url.pathname, "bridge.config", bridgeFixture), requestId, allowedOrigin);

@@ -5,12 +5,10 @@
 Latest addition: native alias editing is implemented with an explicit 24-character
 input, before/after preview, two-minute one-use confirmation, fresh owner-wallet
 checks, changed-record rejection and mandatory readback. A lost response is not
-automatically retried. Nine additional tests cover the command and authenticated
-HTTP flow; full verification now passes with 152 tests. No real alias has been
-changed yet. The user allowed selecting any license for testing; the proposed
-target will be an unnamed license and proposed alias `NodeHub test`, with an
-exact before/after confirmation before the live save. Wallet sign-in is still
-required in Comet. Lease mutations remain unimplemented.
+automatically retried. The selected-license lease read is also implemented with
+fresh membership and explicit owner checks, lease-code redaction, and partial
+source states. No real alias has been changed yet and lease mutations remain
+unimplemented. Full verification now passes with 156 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
@@ -42,8 +40,11 @@ Current UI additions:
   provider's 24-hour, 7-day and 30-day windows. It is bounded to 10,000 licenses,
   four concurrent reads and 90 seconds, with account-isolated two-minute caching.
   Populated live acceptance of this new endpoint still remains to be completed.
+- A selected-license management read reports current lease dates/share/minimum
+  uptime and future lease defaults when the provider returns them. It never
+  exposes the provider lease code and never writes lease state.
 
-Build and full `npm run verify` passed with 143 tests, contract/secret/client
+Build and full `npm run verify` passed with 157 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
 Tests use isolated synthetic inputs; the running live UI does not.
 
@@ -57,8 +58,9 @@ the new populated-fleet scan can be accepted. The user was asked to complete
 the wallet signature; the wallet extension prompt is a user handoff.
 
 Remaining: historical daily unique-earning-license overlay, populated acceptance
-of whole-fleet count scans, lease/alias management with controlled write/readback
-proof, complete page/error recovery QA, and separate external hosting hardening.
+of whole-fleet count scans, controlled live alias write/readback proof, lease
+mutation contracts and write/readback proof, complete page/error recovery QA,
+and separate external hosting hardening.
 [Mutation request contracts and safety requirements](license-management-contracts.md)
 are now recorded; no real lease was changed as a test.
 
@@ -169,12 +171,9 @@ Fresh DNS still maps `api.unityedge.io` to auth project
 `mbaysbkvpoazkrfqeyrd` (named `unity`), not that auth project. The similarly
 named but unrelated project was not modified.
 
-Required external change: an administrator of the actual Unetwork auth
-project must approve `http://localhost:5173/` under Authentication → URL
-Configuration → Redirect URLs, preserving existing entries and the Site URL.
-Alternatively, provide an approved NodeHub origin and the corresponding
-integration authority. Approval must be followed by fresh live sign-in and
-full empty/populated-account acceptance; it is not proof those checks pass.
+This was the required external change for the literal-localhost SIWE attempt.
+The provider-audience approach superseded it and was accepted in loopback mode;
+fresh populated-account sign-in and page acceptance are still required.
 
 The remaining earning-license count series cannot be treated as verified from
 `statistics_incentives_daily`: its observed allocation count is not a unique
@@ -182,8 +181,7 @@ license count. Correct aggregation requires validated per-license history and
 historical membership semantics or a verified dedicated source. Current
 license inventory alone cannot establish which licenses earned in the past.
 
-The provider URL restriction has persisted across at least three consecutive
-goal turns. Native viewing implementation progressed during those turns;
-completion is now blocked on provider approval and live account evidence,
-not on an unfinished background job. Repeating signatures or manufacturing
-account data is not an acceptance substitute.
+The literal-localhost URL restriction persisted across multiple earlier goal
+turns, but provider-audience SIWE now supplies the working loopback path. Native
+viewing remains bounded by live account evidence; repeating signatures or
+manufacturing account data is not an acceptance substitute.

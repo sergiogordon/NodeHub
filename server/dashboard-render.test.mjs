@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -153,6 +153,22 @@ test("license workspace separates concise operational facts from technical IDs a
   const inventory = render("Licenses", { data: { summary: null, licenses: [license], groups: [] }, missing: [] });
   assert.match(inventory, /Open license My device/);
   assert.doesNotMatch(inventory, /<details|Activation start|Node ID/);
+});
+
+test("license workspace reports lease details and never turns missing booleans into facts", () => {
+  const license = { id: "owned-full-license-identifier", alias: "My device", isOnline: true, isBound: true, isLeased: false };
+  const html = render("LicenseManagement", {
+    licenseId: license.id,
+    page: 1,
+    identity: "test-account",
+    revision: 0,
+    onUnauthorized() {},
+  });
+  assert.match(html, /Loading lease details/);
+  const sourceText = readFileSync(new URL("../src/components/license-management.tsx", import.meta.url), "utf8");
+  assert.match(sourceText, /data\?\.isLeased == null \? "Not reported"/);
+  assert.match(sourceText, /settings\?\.marketplaceOn == null \? "Not reported"/);
+  assert.doesNotMatch(sourceText, /leaseCode/);
 });
 
 test("partial rewards do not fabricate zero values or a successful empty history", () => {

@@ -1,12 +1,16 @@
 # API gap analysis
 
-Updated 2026-09-12 from the redacted portal inventory, signed-in read-only
+Updated 2026-09-13 from the redacted portal inventory, signed-in read-only
 browser inspection, and the executable BFF contract audit. This document is a
 planning artifact, not an instruction source for enabling routes.
 
 ## Current boundary
 
-Only these upstream routes are enabled for live reads:
+The default BFF remains disabled. Opt-in loopback live mode now enables the
+provider-audience SIWE broker and 23 explicitly allowlisted account reads after
+fresh membership, identity, and wallet binding checks. It also exposes a
+selected-license management read that redacts lease codes. The public reference
+reads remain enabled in their own modes:
 
 | Route | Origin | Evidence | Current use |
 | --- | --- | --- | --- |
@@ -15,34 +19,32 @@ Only these upstream routes are enabled for live reads:
 
 The BFF can serve redacted fixture data for the dashboard summary, license
 aggregates, bridge quote/request projections, sanitized account status, and
-statistics. Those application routes remain unavailable in live mode because
-the wallet session broker and authenticated subject binding are not verified.
+statistics. Fixture mode deliberately keeps per-license history, earning-count
+scans, and lease management unavailable because they require real account
+membership and must not invent data.
 
-The front-end now consumes those fixture-backed envelopes as read-only
-surfaces. It does not call the upstream APIs, display wallet addresses or
-message content, or provide a mutation path.
+The front-end consumes same-origin live envelopes when the live mode is running,
+and renders partial/unavailable states when an upstream source is missing. It
+does not display wallet addresses, message content, provider tokens, or lease
+codes, and it provides no generic mutation path.
 
-### Controlled wallet evidence (not enabled in the BFF)
+### Controlled wallet evidence
 
-An isolated disposable wallet completed one live login on 2026-09-12. The
-portal connected the wallet, prompted for World Mobile Chain (`chainId: 869`),
-displayed a SIWE-style message, and redirected to the empty-account setup
-wizard. The authorized test saved the displayed defaults and reached `/home`.
-The live portal then reported zero total network incentives, zero today/last-
-seven-day earnings, and zero total/leased/bound licenses; the Network
-Incentives page reported zero available, pending, and earned values. The
-message used `unitynodes.io` as both domain and URI even though MetaMask
-identified the requesting site as `manage.unetwork.io`; it also had no nonce or
-expiration field. This proves the UI exchange and empty-account dashboard path,
-but it is not sufficient evidence to enable authentication or any
-authenticated BFF route.
+Provider-audience SIWE was accepted by the actual Web3 exchange, including a
+NodeHub-bound origin resource, server challenge, expiry, wallet identity check,
+refresh, local replay rejection, and logout. The provider itself accepts a
+still-valid signed message more than once, so NodeHub treats the signature as a
+short-lived credential and never logs or persists it. Disposable-wallet tests
+also passed empty-account reads and account isolation. A successful login does
+not prove every populated page, provider-wide nonce consumption, or mutation
+authorization.
 
 ## Missing or blocked contracts
 
-### 1. Wallet authentication and session broker — blocking
+### 1. Wallet authentication and session broker — implemented with caveats
 
-Before any authenticated BFF read can be enabled, capture and verify all of
-the following against the actual portal and both upstream origins:
+The implemented broker covers the core exchange and server-held session path.
+The following remain acceptance items before external hosting:
 
 - exact challenge/nonce route and response, if one exists;
 - the wallet-confirmed plaintext SIWE message, including domain, URI, chain,
@@ -56,36 +58,24 @@ the following against the actual portal and both upstream origins:
 - whether the API and bridge origins accept the same session; and
 - the approved opaque server-side session-cookie design.
 
-The first controlled signature now provides a concrete blocker: the live
-message domain/URI does not match the requesting portal host, and no nonce was
-present. Replay, refresh, logout, and subject-isolation behavior remain
-untested.
+The source inventory still identifies provider behavior that cannot be made
+stronger by NodeHub alone: the upstream does not consume its SIWE nonce, and
+EOA/contract-wallet coverage plus provider error policy need further acceptance.
+The exact evidence and limitations are recorded in
+[provider-audience-login.md](unetwork-api/provider-audience-login.md).
 
-The source inventory currently identifies the Web3 exchange, refresh, user, and
-logout paths, but that is not enough evidence to implement them safely. They
-remain disabled in `server/auth-contract.mjs` and `server/route-registry.mjs`.
+### 2. Authenticated read enablement — enabled only in loopback live mode
 
-The latest signed-in Comet trace confirms that `api.unityedge.io` is the live
-auth/RPC host and that `unityedge.io/api/v1` is the separate bridge host. The
-existing session successfully refreshed, resolved `/auth/v1/user`, and
-completed the portal’s account reads; bridge config and owner-scoped request
-history also returned `200`. These are reachability findings only. The browser
-still supplies the bridge owner selector, and the trace intentionally avoided
-logout, fresh signing, replay, and cross-account tests, so the BFF remains
-disabled for authenticated reads.
-
-### 2. Authenticated read enablement — blocked by item 1
-
-These are known enough to keep redacted fixtures and validators, but not to
-proxy live:
+These are enabled only through the explicit local allowlist and still require
+populated-account, pagination, and failure-recovery acceptance:
 
 | Application surface | Known upstream areas | Remaining proof |
 | --- | --- | --- |
-| `/api/dashboard/summary` | reward balance, allocation summary, daily statistics, license summary, transit assets, bridge requests | live session, subject isolation, pagination/range semantics, error behavior |
-| `/api/licenses` | groups, list, IDs, activation-credit balance, license summary | non-empty redacted rows, subject authorization, pagination, safe identifier projection |
-| `/api/bridge` | bridge config, transit assets, quote, request history | authenticated origin/session behavior, quote freshness, owner binding, request semantics |
-| `/api/account/status` | KYC status, wallet preferences, messaging summary, opt-in | privacy projection approval, identity binding, stale/error semantics |
-| `/api/statistics` | hourly incentives, withdrawal summary, fleet summary, license performance, license daily | account/fleet scope, date/timezone semantics, pagination, safe aggregation rules |
+| `/api/dashboard/summary` | reward balance, allocation summary, daily statistics, license summary, transit assets, bridge requests | populated-account period reconciliation and later-page/error behavior |
+| `/api/licenses` | groups, list, IDs, activation-credit balance, license summary | later-page behavior and complete populated-account acceptance |
+| `/api/bridge` | bridge config, transit assets, quote, request history | quote semantics and owner-bound request history acceptance |
+| `/api/account/status` | KYC status, wallet preferences, messaging summary, opt-in | populated response/error behavior and privacy projection acceptance |
+| `/api/statistics` | hourly incentives, withdrawal summary, fleet summary, license performance, license daily | populated period/timezone semantics and pagination/error behavior |
 
 The statistics envelope explicitly declares `statistics.license-daily` because
 that source contributes the daily projection. No source should be omitted from
@@ -124,8 +114,8 @@ approval gate.
 
 ## Recommended evidence order
 
-1. Resolve the canonical authentication host/domain mismatch and capture any
-   challenge/nonce route or confirm that the service intentionally has none.
+1. Re-run the provider-audience authentication canary after backend restarts
+   and capture any changed challenge/nonce behavior without retaining secrets.
 2. With disposable test identities, capture the exchange/refresh/logout
    lifecycle without retaining signatures, token values, wallet addresses, or
    identity payloads; separately prove replay rejection and subject binding.

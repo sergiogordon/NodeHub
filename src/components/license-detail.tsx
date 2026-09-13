@@ -8,6 +8,7 @@ import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { LicenseHistory, type HistoryContext } from "./license-history";
 import { LicenseAliasEditor } from "./license-alias-editor";
+import { LicenseManagement } from "./license-management";
 
 type License = NonNullable<LicensesOverview["licenses"]>[number];
 const status = (value?: boolean | null) => value == null ? "Unavailable" : value ? "Yes" : "No";
@@ -28,10 +29,13 @@ export function LicenseDetail({ license, onBack, historyContext, inventoryPage =
     {historyContext && onAliasSaved && <LicenseAliasEditor licenseId={license.id} currentAlias={license.alias ?? ""} page={inventoryPage} onSaved={onAliasSaved} onUnauthorized={historyContext.onUnauthorized} />}
     <div className="grid gap-3 sm:grid-cols-3">{[["Reported uptime", formatUptime(license.uptime)], ["Bound", status(license.isBound)], ["Leased", status(license.isLeased)]].map(([label, value]) => <Card key={label}><CardContent className="p-5"><p className="text-xs text-slate-500">{label}</p><p className="mt-2 text-2xl font-semibold">{value}</p></CardContent></Card>)}</div>
     <nav aria-label="License detail sections" className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">{(["overview", "history", "identifiers"] as const).map(value => <Button key={value} variant={section === value ? "outline" : "ghost"} aria-pressed={section === value} onClick={() => setSection(value)}>{value === "overview" ? "Overview" : value === "history" ? "Rewards & uptime" : "Identifiers"}</Button>)}</nav>
-    {section === "overview" && <div className="grid gap-5 xl:grid-cols-2">
+    {section === "overview" && <div className="space-y-5">
+      {historyContext && <LicenseManagement licenseId={license.id} page={inventoryPage} {...historyContext} />}
+      <div className="grid gap-5 xl:grid-cols-2">
       <Facts title="Device & validation" rows={[["Device", license.deviceName], ["Last successful validation", formatDate(license.validationLastSuccessAt)], ["Attested", status(license.attested)], ["Attestation tier", license.attestationTier]]} />
       <Facts title="Lease & activation" rows={[["Lease start", formatDate(license.leaseFrom)], ["Lease end", formatDate(license.leaseTo)], ["Activation start", formatDate(license.activationStartAt)], ["Activation end", formatDate(license.activationEndAt)]]} />
       {(license.flagged || license.inTransit) && <Facts title="Attention" rows={[["Flagged", status(license.flagged)], ["Flag reason", license.flagReason], ["In transit", status(license.inTransit)]]} />}
+      </div>
     </div>}
     {section === "history" && (historyContext ? <LicenseHistory key={license.id} licenseId={license.id} initiallyOpened compact {...historyContext} /> : <p className="text-sm text-slate-600">Sign in to load this license’s history.</p>)}
     {section === "identifiers" && <Facts title="Technical identifiers" rows={[["License ID", license.id], ["Node ID", license.nodeId], ["Chain ID", license.chainId]]} />}

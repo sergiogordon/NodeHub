@@ -8,6 +8,25 @@ captures. No real license was renamed, revoked, extended, or modified during
 this investigation. Lease mutations remain disabled. Alias editing now has the
 dedicated confirmation flow described below, with live acceptance still pending.
 
+## Implemented lease detail read
+
+`GET /api/licenses/management?licenseId=<id>&page=<inventory-page>` is a
+separate same-origin, live-mode read for the selected license. Before it asks
+for settings or lease details, the backend fetches fresh
+`licenses_get_all_ids` membership and the selected page of
+`licenses_get_licenses`. The inventory row must contain an explicit owner wallet
+equal to the server-held session wallet; membership or owner failures stop the
+read before any scoped detail request.
+
+The response normalizes the current alias/bound/leased flags, current lease
+dates/share/minimum uptime, and future lease defaults/marketplace visibility.
+`leaseCode` is intentionally removed at the NodeHub boundary. Settings and
+lease-detail reads may independently return an unavailable source, in which
+case the application envelope is `partial` and the UI says which facts were not
+reported. The route cannot accept an owner, provider token, RPC name, or write
+payload, and fixture mode returns `real_account_required` rather than fabricating
+lease state.
+
 | Intended action | RPC | Exact body keys |
 | --- | --- | --- |
 | Rename alias | `licenses_update_license_alias` | `alias`, `licenseId` |

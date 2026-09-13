@@ -13,7 +13,7 @@ public provider documentation. This is not a generic proxy design.
 - Transfers, withdrawals, account writes, and external deployment require
   their remaining contracts and acceptance work.
 
-## Current status — 2026-09-12
+## Current status — 2026-09-13 UTC
 
 | Surface | Evidence / state |
 | --- | --- |
@@ -22,12 +22,14 @@ public provider documentation. This is not a generic proxy design.
 | Bridge API | `https://unityedge.io/api/v1` |
 | Public references | Bridge config and KYC countries schema-checked |
 | Local Coinbase signature | Verified in Comet against the real localhost challenge |
-| Real Web3 exchange | Attempted; provider rejects localhost URI |
-| Account reads | 20 routes wired behind the real session broker in loopback-only mode; not yet live-verified through NodeHub |
-| Session/owner controls | Implemented and tested locally; complete upstream lifecycle/authorization acceptance still pending |
+| Real Web3 exchange | Provider-audience SIWE accepted from NodeHub localhost; upstream nonce replay remains a caveat |
+| Account reads | 23 routes wired behind the real session broker in loopback-only mode; populated page acceptance remains in progress |
+| Session/owner controls | Implemented and tested locally; live refresh/logout/isolation evidence recorded, external lifecycle acceptance still pending |
+| License management read | Selected-license lease/settings read is account-scoped, lease-code redacted, and partial-safe; no lease writes enabled |
 | Mutations / realtime | Not enabled |
 
-Start with [live connection status](live-connection-status.md) for the exact
-blocking configuration and the next acceptance sequence. Historical captures
-remain in [auth.md](auth.md) and [backend requirements](../backend-requirements.md).
+Start with [provider-audience findings](provider-audience-login.md) for the
+current authentication evidence and remaining acceptance sequence. Historical
+captures remain in [auth.md](auth.md), [live connection status](live-connection-status.md),
+and [backend requirements](../backend-requirements.md).
 The raw sign-in trace must not be committed or pasted into this repository.
