@@ -95,8 +95,12 @@ Three same-origin POST routes exist only in loopback live mode:
   wallet column to match the session, and returns a two-minute before/after preview.
 - `/api/licenses/alias/confirm`: `{ confirmationId }`. Consumes the random
   confirmation once, verifies it belongs to this exact server session, rechecks
-  ownership/current alias, and makes one upstream RPC attempt. A readback is
-  required before returning `verified`. An ambiguous result is `unconfirmed`.
+  ownership/current alias, and makes one upstream RPC attempt only after the
+  command contract is explicitly marked live-accepted. The current contract is
+  `liveAccepted: false`, so this route fails closed with
+  `LIVE_MUTATION_NOT_ACCEPTED`; a readback will be required before returning
+  `verified` when live acceptance is eventually granted. An ambiguous result
+  is `unconfirmed`.
 - `/api/licenses/alias/status`: `{ licenseId, page }`. Performs an owned read
   without another mutation, for resolving an ambiguous save.
 

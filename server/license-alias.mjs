@@ -16,7 +16,7 @@ export function normalizeAlias(alias) {
   return alias.trim();
 }
 
-export function createAliasCommands({ sessions, readOwnedLicense, request, now = Date.now }) {
+export function createAliasCommands({ sessions, readOwnedLicense, request, now = Date.now, commandContract = ALIAS_COMMAND_CONTRACT }) {
   const previews = new Map();
   const busy = new Set();
   const limits = new WeakMap();
@@ -52,6 +52,10 @@ export function createAliasCommands({ sessions, readOwnedLicense, request, now =
       return { confirmationId, licenseId: row.id, before: value.before, after: alias, expiresAt: new Date(value.expires).toISOString() };
     }
     if (path !== "/api/licenses/alias/confirm") throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
+    // A source-derived RPC shape is not permission to mutate a real account.
+    // Keep confirmation fail-closed until the command has explicit live
+    // acceptance for authorization, side effects, idempotency, and readback.
+    if (commandContract.liveAccepted !== true) throw new ProviderError("LIVE_MUTATION_NOT_ACCEPTED", 503);
     exact(body, ["confirmationId"]);
     if (typeof body.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.confirmationId)) throw new ProviderError("ALIAS_CONFIRMATION_INVALID", 400);
     const preview = previews.get(body.confirmationId);
@@ -65,7 +69,7 @@ export function createAliasCommands({ sessions, readOwnedLicense, request, now =
       if (preview.expires <= now()) throw new ProviderError("ALIAS_CONFIRMATION_INVALID", 409);
       // Exactly one attempt. An RPC 2xx can still mean no row was updated;
       // only the subsequent owned read establishes the requested result.
-      try { await request(ALIAS_COMMAND_CONTRACT.path, { method: ALIAS_COMMAND_CONTRACT.method, accessToken: session.accessToken, body: { alias: preview.after, licenseId: preview.licenseId } }); }
+      try { await request(commandContract.path, { method: commandContract.method, accessToken: session.accessToken, body: { alias: preview.after, licenseId: preview.licenseId } }); }
       catch { /* Even a lost response may have committed; read back, never retry. */ }
       try {
         const after = await owned(session, context, preview);

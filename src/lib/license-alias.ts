@@ -16,6 +16,7 @@ export function aliasErrorMessage(code: string) {
     ALIAS_CONFIRMATION_INVALID: "This confirmation expired or was already used. Create a fresh preview.",
     ALIAS_CHANGE_IN_PROGRESS: "Another alias change is in progress for this license.",
     ALIAS_RATE_LIMITED: "Too many alias requests. Wait a minute before trying again.",
+    LIVE_MUTATION_NOT_ACCEPTED: "Live alias changes are not enabled until the provider write contract is verified. The current alias was not changed.",
     SIGN_IN_REQUIRED: "Your session ended. Sign in again to continue.",
   };
   return messages[code] ?? "NodeHub could not complete this request. Check the current alias before trying another change.";
