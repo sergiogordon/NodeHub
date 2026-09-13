@@ -7,8 +7,8 @@ import { formatUptime } from "../lib/uptime-format";
 import { uptimeGeometry } from "../lib/uptime-series";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
-import { Trend } from "./earnings-trend";
 import { DataTable } from "./data-table";
+import { LicensePerformanceChart } from "./license-performance-chart";
 
 export type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
 
@@ -36,8 +36,7 @@ export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", data.daily.length ? formatRewards(total) : "—"], ["Days with earnings", data.daily.length ? earningDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(avgUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
     <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
-    <UptimeTrend data={data} />
-    <Trend key={data.startDate + data.endDate} daily={data.daily} boundedPeriod={"Last " + data.days + " days"} />
+    <LicensePerformanceChart data={data} />
     <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", "Rewards", "Allocations"]} rows={data.daily.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString()])} empty="No daily records returned for this license in this period." />
     {maxPage > 1 && <nav aria-label="License history pagination" className="flex flex-wrap items-center justify-between gap-3 text-xs"><span>Page {selectedPage} of {maxPage}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={selectedPage <= 1} onClick={() => setPage(selectedPage - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={selectedPage >= maxPage} onClick={() => setPage(selectedPage + 1)}>Next</Button></div></nav>}
   </div>;

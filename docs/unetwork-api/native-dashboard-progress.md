@@ -2,13 +2,15 @@
 
 ## Current acceptance — 2026-09-13 UTC
 
-Latest addition: native alias editing is implemented with an explicit 24-character
-input, before/after preview, two-minute one-use confirmation, fresh owner-wallet
-checks, changed-record rejection and mandatory readback. A lost response is not
-automatically retried. The selected-license lease read is also implemented with
-fresh membership and explicit owner checks, lease-code redaction, and partial
-source states. No real alias has been changed yet and lease mutations remain
-unimplemented. Full verification now passes with 162 tests.
+Latest addition: each selected license now has a single dual-axis reward and uptime
+correlation chart with Bar, Line, and Area views, exact USD labels, sparse-day gap
+handling, and a paginated raw-history table. Native alias editing remains guarded
+by an explicit 24-character input, before/after preview, two-minute one-use
+confirmation, fresh owner-wallet checks, changed-record rejection, and mandatory
+readback. A lost response is not automatically retried. The selected-license lease
+read is also implemented with fresh membership and explicit owner checks, lease-code
+redaction, and partial source states. No real alias has been changed yet and lease
+mutations remain unimplemented. Full verification now passes with 162 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
@@ -37,7 +39,9 @@ Current UI additions:
 - License inventory opens a dedicated workspace with Overview, Rewards & uptime,
   and Identifiers sections. Technical IDs are not the default expanded content.
 - Per-license history includes recorded reward totals, earning days, and mean
-  uptime over returned records. Missing days are explicitly excluded.
+  uptime over returned records, followed by one reward/uptime correlation chart.
+  Bar, Line, and Area views use separate USD and percentage axes; missing days are
+  explicitly excluded and the exact daily table remains paginated below it.
 - An on-demand earning-license count endpoint scans every validated performance
   page, checks exact current account membership before/after, rejects incomplete
   or duplicate coverage, and exposes unique positive-net-reward counts for the
@@ -153,9 +157,10 @@ No claim of product completion or external deployment readiness is made.
 `GET /api/licenses/history?licenseId=<selected-id>&days=30` is now wired into
 both license inventory and fleet details. Selecting “View reward & uptime
 history” opens a full-width native panel with a shared 7/30/90/365-day selector,
-uptime chart, daily/cumulative rewards chart, and exact daily records paged at
-25 rows. Period changes cancel stale browser reads; account changes cannot
-restore a prior account's data. Missing dates remain gaps, not zero uptime.
+one dual-axis reward/uptime correlation chart with Bar, Line, and Area views, and
+exact daily records paged at 25 rows. Period changes cancel stale browser reads;
+account changes cannot restore a prior account's data. Missing dates remain gaps,
+not zero uptime. The chart no longer duplicates the paginated table.
 
 The backend requires a real session, retrieves the session's current
 `licenses_get_all_ids` response, validates membership, and only then invokes

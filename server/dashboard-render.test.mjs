@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -304,13 +304,15 @@ test("native license history renders real projections with common periods and ex
   const data = { source: "upstream", licenseId: "owned-license", days: 7, startDate: today, endDate: today, daily: [{ date: today, uptime: 0.975, amountMicros: "1", allocationCount: 2 }] };
   const html = render("LicenseHistoryContent", { data });
   assert.match(html, /Daily license uptime/);
+  assert.match(html, /Reward &amp; uptime correlation/);
+  assert.match(html, /License performance chart type/);
+  assert.match(html, /Rewards \(USD\)/);
   assert.match(html, /97\.50%/);
   assert.match(html, /\$0\.00/);
-  assert.match(html, /Daily rewards for Last 7 days/);
   assert.match(html, /License daily history/);
   assert.doesNotMatch(html, /aria-label="Chart period"|href="https:|NaN|undefined/);
   const empty = render("LicenseHistoryContent", { data: { ...data, daily: [] } });
-  assert.match(empty, /No uptime records returned/);
+  assert.match(empty, /No reward or uptime records returned/);
   assert.match(empty, /No daily records returned/);
   assert.doesNotMatch(empty, /<svg|>0\.00</);
 });
