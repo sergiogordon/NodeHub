@@ -274,7 +274,7 @@ test("license workspace reports lease details and never turns missing booleans i
 });
 
 test("Rewards includes real earning-license counts and a truthful combined comparison", () => {
-  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\", \"Insights\"\]\.includes\(active\)/);
+  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\", \"Insights\", \"Network Incentives\"\]\.includes\(active\)/);
   assert.match(readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8"), /<EarningLicenses/);
   const html = render("EarningLicenses", { identity: "test-account", revision: 0, onUnauthorized() {} });
   assert.match(html, /Earning licenses/);
@@ -306,6 +306,7 @@ test("Rewards includes real earning-license counts and a truthful combined compa
   });
   assert.match(huge, /\$9,007,199,254,740,993\.12/);
   assert.doesNotMatch(huge, /NaN|Infinity|9007199254740993000000/);
+  assert.match(source, /initialCounts=\{earningCounts\}/);
 });
 
 test("new operator workspaces reuse verified reads and expose explicit coverage boundaries", () => {
@@ -327,10 +328,14 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   assert.match(tasks, /Task families/); assert.match(tasks, /telemetry/); assert.match(tasks, /Page sample/); assert.match(tasks, /Aggregate task analytics is intentionally gated/);
   const noTask = render("TaskAllocationView", { data: { ...taskData, allocations: [{ ...taskData.allocations[0], taskKey: undefined, description: undefined }] }, page: 1, onPageChange() {}, partial: false });
   assert.match(noTask, /Task-family totals are unavailable/); assert.doesNotMatch(noTask, /whole-account ranking/);
+  const taskSource = readFileSync(new URL("../src/components/tasks-workspace.tsx", import.meta.url), "utf8");
+  assert.match(taskSource, /Retry allocation records/);
+  assert.match(source, /onLoadingChange=\{setTaskLoading\}/);
 
   const dispenser = render("DispenserWorkspace", { data: { source: "upstream", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }], groups: [] }, missing: [] });
   assert.match(dispenser, /Public distribution/); assert.match(dispenser, /No URL generated/); assert.match(dispenser, /Prepare draft/); assert.match(dispenser, /Nothing is published or changed/);
   assert.match(readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8"), /No provider request was sent/);
+  assert.match(readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8"), /aria-describedby=\"messages-content-boundary\"/);
 
   const messages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [] });
   assert.match(messages, /Conversation content is not connected/); assert.match(messages, /Read-only preview/); assert.match(messages, /Message bodies/);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Download, LoaderCircle } from "lucide-react";
+import { Download, LoaderCircle, RefreshCw } from "lucide-react";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
@@ -122,9 +122,9 @@ function useResource<T>(enabled: boolean, loader: (signal?: AbortSignal) => Prom
   }, [enabled, loader, identity, revision, onUnauthorized]);
   return enabled && result.identity === identity ? result : empty;
 }
-function Surface<T>({ value, children }: { value: Resource<T>; children: (data: T, missing: string[]) => ReactNode }) {
+function Surface<T>({ value, children, onRetry }: { value: Resource<T>; children: (data: T, missing: string[]) => ReactNode; onRetry?: () => Promise<void> }) {
   if (value.loading) return <p role="status" className="loading-line flex items-center gap-3 text-sm"><LoaderCircle className="animate-spin" size={16} aria-hidden="true" />Loading your account…</p>;
-  if (value.error) return <Card role="alert" className="state-callout"><CardContent className="p-6 text-sm">{value.error}</CardContent></Card>;
+  if (value.error) return <Card role="alert" className="state-callout"><CardContent className="p-6 text-sm"><p>{value.error}</p>{onRetry && <Button className="mt-4" variant="outline" size="sm" onClick={() => void onRetry()}><RefreshCw size={14} aria-hidden="true" />Retry account read</Button>}</CardContent></Card>;
   if (!value.data) return null;
   return <>{value.partial && <div role="status" className="state-callout mb-5 p-4 text-sm">Some records are temporarily unavailable. Showing the data that loaded successfully.<details className="mt-2 text-xs"><summary>What’s unavailable</summary><ul className="mt-2 list-disc space-y-1 pl-4">{Array.from(new Set(value.missing.map(sourceLabel))).map(label => <li key={label}>{label}</li>)}</ul></details></div>}{children(value.data, value.missing)}</>;
 }
@@ -248,11 +248,12 @@ function Pagination({ label, page, info, loading, onChange }: { label: string; p
 function History({ identity, revision, onUnauthorized }: { identity: string; revision: number; onUnauthorized: () => void }) {
   const [kind, setKind] = useState<"payouts" | "allocations">("payouts");
   const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
   const loader = useCallback((signal?: AbortSignal) => kind === "payouts" ? getRewardsWithdrawals(page, undefined, signal) : getRewardsAllocations(page, undefined, signal), [kind, page]);
-  const history = useResource<RewardsHistory>(true, loader, identity + ":" + kind + ":" + page, revision, onUnauthorized);
+  const history = useResource<RewardsHistory>(true, loader, identity + ":" + kind + ":" + page, revision + retry, onUnauthorized);
   return <section className="mt-6" aria-label="Rewards history">
     <div className="mb-4 flex flex-wrap items-center gap-2">{(["payouts", "allocations"] as const).map(k => <Button key={k} variant={kind === k ? "default" : "outline"} size="sm" aria-pressed={kind === k} onClick={() => { setKind(k); setPage(1); }}>{k === "payouts" ? "Payout history" : "Reward allocations"}</Button>)}</div>
-    <Surface value={history}>{data => {
+    <Surface value={history} onRetry={async () => setRetry(value => value + 1)}>{data => {
       const payouts = data.withdrawals ?? [];
       const allocations = data.allocations ?? [];
       const exportHistory = () => kind === "payouts"
@@ -272,7 +273,7 @@ export function App() {
   const active = useDashboardPage();
   const { wallet, connect, cancelConnection, refreshWallet } = useWallet();
   const [session, setSession] = useState<AccountSession>(signedOutSession);
-  const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0);
+  const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0), [taskLoading, setTaskLoading] = useState(false);
   const signInController = useRef<AbortController | null>(null), signInAttempt = useRef(0);
   const authenticated = session.authenticated && (!wallet.address || session.walletAddress?.toLowerCase() === wallet.address.toLowerCase()) && (!wallet.chainId || wallet.chainId === session.chainId);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
@@ -334,27 +335,27 @@ export function App() {
     try { setSession(await getAccountSession()); setRevision(v => v + 1); }
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
-  const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || nodes.loading || bridge.loading || account.loading;
+  const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || nodes.loading || bridge.loading || account.loading || taskLoading;
   return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
     {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
-        <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} earningHistory={earningCounts?.history} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
+        <Surface value={summary} onRetry={refresh}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} earningHistory={earningCounts?.history} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
-      </> : active === "Licenses" ? <Surface value={licenses}>{(data, missing) => <Licenses data={data} missing={missing} performance={nodes.data?.licensePerformance} performanceUnavailable={nodes.data == null || nodes.missing.includes("statistics.license-performance")} pendingRewards={pendingLicenseRewards.data} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
+      </> : active === "Licenses" ? <Surface value={licenses} onRetry={refresh}>{(data, missing) => <Licenses data={data} missing={missing} performance={nodes.data?.licensePerformance} performanceUnavailable={nodes.data == null || nodes.missing.includes("statistics.license-performance")} pendingRewards={pendingLicenseRewards.data} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
       : active === "Nodes" ? <>
-        <Surface value={nodes}>{(data, missing) => <Nodes data={data} missing={missing} earningHistory={earningCounts?.history} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
+        <Surface value={nodes} onRetry={refresh}>{(data, missing) => <Nodes data={data} missing={missing} earningHistory={earningCounts?.history} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
         <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
       </> : active === "Trends" ? <>
-        <Surface value={summary}>{(summaryData, summaryMissing) => <Surface value={nodes}>{(statisticsData) => <Trends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
+        <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <Surface value={nodes} onRetry={refresh}>{(statisticsData) => <Trends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
         <Pagination label="Trend license performance" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
-      </> : active === "Insights" ? <Surface value={summary}>{(summaryData, summaryMissing) => <InsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
-      : active === "Tasks" ? <TasksWorkspace identity={identity} revision={revision} onUnauthorized={expireSession} />
-      : active === "Dispenser" ? <Surface value={licenses}>{(data, missing) => <DispenserWorkspace data={data} missing={missing} pagination={<Pagination label="Dispenser inventory" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
-      : active === "Messages" ? <Surface value={account}>{(data, missing) => <MessagesWorkspace data={data} missing={missing} />}</Surface>
-      : active === "Network Incentives" ? <Surface value={summary}>{(summaryData, summaryMissing) => <NetworkIncentivesWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
-      : active === "Bridge" ? <Surface value={bridge}>{data => <Bridge data={data} />}</Surface> : <Surface value={account}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
+      </> : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <InsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
+      : active === "Tasks" ? <TasksWorkspace identity={identity} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} />
+      : active === "Dispenser" ? <Surface value={licenses} onRetry={refresh}>{(data, missing) => <DispenserWorkspace data={data} missing={missing} pagination={<Pagination label="Dispenser inventory" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
+      : active === "Messages" ? <Surface value={account} onRetry={refresh}>{(data, missing) => <MessagesWorkspace data={data} missing={missing} />}</Surface>
+      : active === "Network Incentives" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <NetworkIncentivesWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
+      : active === "Bridge" ? <Surface value={bridge} onRetry={refresh}>{data => <Bridge data={data} />}</Surface> : <Surface value={account} onRetry={refresh}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
     </div>}
-    {authenticated && ["Overview", "Rewards", "Nodes", "Insights"].includes(active) && <EarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} onCountsChange={setEarningCounts} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} />}
+    {authenticated && ["Overview", "Rewards", "Nodes", "Insights", "Network Incentives"].includes(active) && <EarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} onCountsChange={setEarningCounts} initialCounts={earningCounts} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} />}
   </DashboardShell>;
 }

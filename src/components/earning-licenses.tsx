@@ -8,7 +8,7 @@ import { EarningLicenseChart } from "./earning-license-chart";
 import type { DailyRewardRecord, RewardWindowSummary } from "../lib/earning-license-series";
 import { formatTimestampUtc } from "../lib/reward-format";
 
-export function EarningLicenses({ identity, revision, onUnauthorized, daily, rewardWindows, dailyUnavailable = false, onCountsChange }: HistoryContext & { daily: DailyRewardRecord[] | null; rewardWindows?: RewardWindowSummary | null; dailyUnavailable?: boolean; onCountsChange?: (counts: EarningLicenseCounts | null) => void }) {
+export function EarningLicenses({ identity, revision, onUnauthorized, daily, rewardWindows, dailyUnavailable = false, onCountsChange, initialCounts = null }: HistoryContext & { daily: DailyRewardRecord[] | null; rewardWindows?: RewardWindowSummary | null; dailyUnavailable?: boolean; onCountsChange?: (counts: EarningLicenseCounts | null) => void; initialCounts?: EarningLicenseCounts | null }) {
   const [request, setRequest] = useState(0);
   const [result, setResult] = useState<Resource<EarningLicenseCounts> | null>(null);
   const key = [identity, revision, request].join(":");
@@ -17,7 +17,7 @@ export function EarningLicenses({ identity, revision, onUnauthorized, daily, rew
     return startResourceRead(key, signal => getEarningLicenseCounts(undefined, signal), setResult, onUnauthorized);
   }, [key, request, onUnauthorized]);
   const current = result?.identity === key ? result : null;
-  const data = current?.data;
+  const data = current?.data ?? initialCounts;
   useEffect(() => { onCountsChange?.(data ?? null); }, [data, onCountsChange]);
   return <><Card className="analytics-panel mt-5"><CardHeader><CardTitle>Earning licenses</CardTitle><p className="panel-note">Unique licenses with positive net rewards in each upstream reporting window.</p></CardHeader><CardContent>
     <div className="grid gap-4 sm:grid-cols-3">{[["Past 24 hours", data?.last24h], ["Past 7 days", data?.last7Days], ["Past 30 days", data?.last30Days]].map(([label, value]) => <div key={label} className="metric-inset rounded-xl border border-[var(--border)] p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{typeof value === "number" ? value.toLocaleString() : "—"}</p></div>)}</div>

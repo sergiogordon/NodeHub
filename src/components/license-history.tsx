@@ -90,18 +90,24 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
   const [days, setDays] = useState(30);
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<Resource<LicenseHistoryData> | null>(null);
+  const [previousData, setPreviousData] = useState<LicenseHistoryData | null>(null);
   const key = [identity, licenseId, days, revision, retry].join(":");
+  const contentKey = [identity, licenseId, days, revision].join(":");
   useEffect(() => {
-    if (!opened) { setResult(null); return; }
-    return startResourceRead(key, signal => getLicenseHistory(licenseId, days, undefined, signal), setResult, onUnauthorized);
+    if (!opened) { setResult(null); setPreviousData(null); return; }
+    return startResourceRead(key, signal => getLicenseHistory(licenseId, days, undefined, signal), value => {
+      setResult(value);
+      if (value.data) setPreviousData(value.data);
+    }, onUnauthorized);
   }, [opened, key, licenseId, days, onUnauthorized]);
   const current = result?.identity === key ? result : null;
+  const previousMatchesSelection = previousData?.licenseId === licenseId && previousData.days === days;
   return <section ref={panel} tabIndex={-1} className="history-panel whitespace-normal rounded-xl border border-[var(--border)] p-4 sm:p-6" aria-label="License reward and uptime history">
     {!compact && <><p className="mb-3 break-all text-sm font-semibold">License {licenseId}</p>
     <Button variant="outline" size="sm" onClick={() => setOpened(value => !value)} aria-expanded={opened}>{opened ? "Hide history" : "View reward & uptime history"}</Button></>}
     {opened && <div className="mt-4 space-y-4">
       <div className="flex flex-wrap items-center gap-3"><label className="chart-control-label"><span>History period</span><select aria-label="License history period" className="ui-select" value={days} onChange={event => setDays(Number(event.target.value))}>{[1, 7, 30, 90, 365].map(value => <option key={value} value={value}>{value === 1 ? "1 day (UTC)" : `Last ${value} days`}</option>)}</select></label><Button variant="ghost" size="sm" disabled={current?.loading} onClick={() => setRetry(value => value + 1)}>Refresh history</Button></div>
-      {!current || current.loading ? <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p> : current.error ? <p role="alert" className="state-callout p-4 text-sm">{current.error}</p> : current.data ? <LicenseHistoryContent key={key} data={current.data} /> : null}
+      {!current || current.loading ? previousMatchesSelection && previousData ? <div aria-busy="true"><LicenseHistoryContent key={contentKey} data={previousData} /><p role="status" className="mt-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p></div> : <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p> : current.error ? <p role="alert" className="state-callout p-4 text-sm">{current.error}</p> : current.data ? <div><LicenseHistoryContent key={contentKey} data={current.data} /></div> : null}
     </div>}
   </section>;
 }

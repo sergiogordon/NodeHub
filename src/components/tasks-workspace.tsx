@@ -61,19 +61,28 @@ function TaskFamilyList({ buckets, selectedKey, onSelect }: { buckets: TaskBucke
   </div>;
 }
 
-function TaskResource({ identity, revision, onUnauthorized, page, onPageChange }: HistoryContext & { page: number; onPageChange: (page: number) => void }) {
+function TaskResource({ identity, revision, onUnauthorized, page, onPageChange, onLoadingChange, onRetry, retry }: HistoryContext & { page: number; onPageChange: (page: number) => void; onLoadingChange?: (loading: boolean) => void; onRetry: () => void; retry: number }) {
   const [result, setResult] = useState<Resource<RewardsHistory> | null>(null);
-  const resourceKey = `${identity}:tasks:${revision}:${page}`;
-  useEffect(() => startResourceRead(resourceKey, signal => getRewardsAllocations(page, undefined, signal), setResult, onUnauthorized), [resourceKey, page, onUnauthorized]);
+  const resourceKey = `${identity}:tasks:${revision}:${page}:${retry}`;
+  useEffect(() => {
+    const stop = startResourceRead(resourceKey, signal => getRewardsAllocations(page, undefined, signal), value => {
+      setResult(value);
+      onLoadingChange?.(value.loading);
+    }, onUnauthorized);
+    return () => {
+      stop();
+      onLoadingChange?.(false);
+    };
+  }, [resourceKey, page, onUnauthorized, onLoadingChange]);
   const current = result?.identity === resourceKey ? result : null;
   if (!current || current.loading) return <Card role="status" className="table-panel"><CardContent className="flex min-h-40 items-center gap-3 text-sm text-[var(--text-muted)]"><RefreshCw size={16} className="animate-spin" aria-hidden="true" />Loading provider allocation records…</CardContent></Card>;
-  if (current.error || !current.data) return <TaskUnavailableState error={current.error} />;
+  if (current.error || !current.data) return <TaskUnavailableState error={current.error} onRetry={onRetry} />;
   return <TaskAllocationView data={current.data} page={page} onPageChange={onPageChange} partial={current.partial} />;
 }
 
-function TaskUnavailableState({ error }: { error: string | null }) {
+function TaskUnavailableState({ error, onRetry }: { error: string | null; onRetry: () => void }) {
   return <div className="space-y-5">
-    <div role="alert" className="state-callout p-4 text-sm leading-6">{error ?? "Task allocation records are unavailable."}</div>
+    <div role="alert" className="state-callout flex flex-wrap items-center justify-between gap-4 p-4 text-sm leading-6"><span>{error ?? "Task allocation records are unavailable."}</span><Button variant="outline" size="sm" onClick={onRetry}><RefreshCw size={14} aria-hidden="true" />Retry allocation records</Button></div>
     <MetricStrip label="Task allocation availability" items={[
       { label: "Allocations loaded", value: "—", details: ["Provider read unavailable"] },
       { label: "Reward value", value: "—", details: ["No safe total returned"] },
@@ -139,7 +148,9 @@ export function TaskAllocationView({ data, page, onPageChange, partial }: { data
   </div>;
 }
 
-export function TasksWorkspace({ identity, revision, onUnauthorized }: HistoryContext) {
+export function TasksWorkspace({ identity, revision, onUnauthorized, onLoadingChange }: HistoryContext & { onLoadingChange?: (loading: boolean) => void }) {
   const [page, setPage] = useState(1);
-  return <TaskResource identity={identity} revision={revision} onUnauthorized={onUnauthorized} page={page} onPageChange={setPage} />;
+  const [retry, setRetry] = useState(0);
+  useEffect(() => { setPage(1); setRetry(0); }, [identity, revision]);
+  return <TaskResource identity={identity} revision={revision} onUnauthorized={onUnauthorized} page={page} onPageChange={setPage} onLoadingChange={onLoadingChange} onRetry={() => setRetry(value => value + 1)} retry={retry} />;
 }
