@@ -8,7 +8,7 @@ checks, changed-record rejection and mandatory readback. A lost response is not
 automatically retried. The selected-license lease read is also implemented with
 fresh membership and explicit owner checks, lease-code redaction, and partial
 source states. No real alias has been changed yet and lease mutations remain
-unimplemented. Full verification now passes with 156 tests.
+unimplemented. Full verification now passes with 158 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
@@ -40,11 +40,14 @@ Current UI additions:
   provider's 24-hour, 7-day and 30-day windows. It is bounded to 10,000 licenses,
   four concurrent reads and 90 seconds, with account-isolated two-minute caching.
   Populated live acceptance of this new endpoint still remains to be completed.
+  The same on-demand card is available on Overview, Rewards, and Nodes; it
+  stays empty until a complete account-wide scan is requested and does not
+  fabricate historical daily counts.
 - A selected-license management read reports current lease dates/share/minimum
   uptime and future lease defaults when the provider returns them. It never
   exposes the provider lease code and never writes lease state.
 
-Build and full `npm run verify` passed with 157 tests, contract/secret/client
+Build and full `npm run verify` passed with 158 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
 Tests use isolated synthetic inputs; the running live UI does not.
 

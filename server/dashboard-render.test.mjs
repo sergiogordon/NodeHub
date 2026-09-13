@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -168,7 +168,18 @@ test("license workspace reports lease details and never turns missing booleans i
   const sourceText = readFileSync(new URL("../src/components/license-management.tsx", import.meta.url), "utf8");
   assert.match(sourceText, /data\?\.isLeased == null \? "Not reported"/);
   assert.match(sourceText, /settings\?\.marketplaceOn == null \? "Not reported"/);
+  assert.match(sourceText, /current\.partial \|\| current\.error/);
   assert.doesNotMatch(sourceText, /leaseCode/);
+});
+
+test("Rewards includes real earning-license counts as an on-demand analytics read", () => {
+  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\"\]\.includes\(active\)/);
+  const html = render("EarningLicenses", { identity: "test-account", revision: 0, onUnauthorized() {} });
+  assert.match(html, /Earning licenses/);
+  assert.match(html, /Past 24 hours/);
+  assert.match(html, /Past 7 days/);
+  assert.match(html, /Counts appear only when complete account coverage is verified/);
+  assert.doesNotMatch(html, /0 licenses|Projected|sample/);
 });
 
 test("partial rewards do not fabricate zero values or a successful empty history", () => {

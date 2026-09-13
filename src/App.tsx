@@ -244,6 +244,6 @@ export function App() {
         <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
       </> : active === "Bridge" ? <Surface value={bridge}>{data => <Bridge data={data} />}</Surface> : <Surface value={account}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
     </div>}
-    {authenticated && ["Overview", "Nodes"].includes(active) && <EarningLicenses key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
+    {authenticated && ["Overview", "Rewards", "Nodes"].includes(active) && <EarningLicenses key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
   </DashboardShell>;
 }

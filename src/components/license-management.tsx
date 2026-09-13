@@ -7,10 +7,6 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import type { HistoryContext } from "./license-history";
 
-function value(value: string | number | boolean | null | undefined) {
-  return value === null || value === undefined ? "Not reported" : String(value);
-}
-
 function Facts({ title, rows }: { title: string; rows: Array<[string, string]> }) {
   return <Card><CardHeader><CardTitle>{title}</CardTitle></CardHeader><CardContent><dl className="grid gap-4 sm:grid-cols-2">{rows.map(([label, content]) => <div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1 text-sm font-medium tabular-nums">{content}</dd></div>)}</dl></CardContent></Card>;
 }
@@ -27,7 +23,7 @@ export function LicenseManagement({ licenseId, page, identity, revision, onUnaut
   const lease = data?.lease;
   const settings = data?.settings;
   return <section aria-label="License lease management" className="space-y-4">
-    {current.error && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Some lease details are unavailable. NodeHub is showing only the records that were returned.</p>}
+    {(current.partial || current.error) && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Some lease details are unavailable. NodeHub is showing only the records that were returned.</p>}
     <div className="grid gap-5 xl:grid-cols-2">
       <Facts title="Current lease" rows={[
         ["Status", data?.isLeased == null ? "Not reported" : data.isLeased ? "Leased" : "Not leased"],
