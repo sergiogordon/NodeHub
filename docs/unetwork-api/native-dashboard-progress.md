@@ -53,6 +53,9 @@ Current UI additions:
 - The selected-license workspace now has a collapsed management-actions panel
   that names end-lease, extension, and future-settings operations while marking
   each as verification-pending; it contains no active mutation control.
+- License inventory now supports compact page-scoped search across returned
+  aliases/IDs/devices/nodes plus bound, leased, and flagged filters. It does
+  not claim fleet-wide search until the upstream query contract is verified.
 
 Build and full `npm run verify` passed with 159 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.

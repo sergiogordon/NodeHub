@@ -236,7 +236,7 @@ test("every account page renders its populated read projection", () => {
   const nodes = render("Nodes", { missing: [], data: { fleetSummary: [{ boundLicenses: 2, availableToLease: 1, ups7dMicros: 7000000 }], daily: summary.daily, licensePerformance: [{ alias: "Test license", nodeId: "test-node-1", bound: true, ups24hMicros: 1000000, ups7dMicros: 7000000, upsAllMicros: 12000000 }] } });
   assert.match(nodes, /Fleet performance/); assert.match(nodes, /Test license/); assert.match(nodes, /12\.00/);
   const licenses = render("Licenses", { missing: [], data: { summary: { totalLicensesCount: 3, activeLicensesCount: 2, boundLicensesCount: 2 }, activationCredits: 4, licenses: [{ id: "test-license", alias: "Test inventory", isBound: true, isLeased: false, attested: true }], groups: [{ name: "Test group", licenseCount: 3 }] } });
-  assert.match(licenses, /Test inventory/); assert.match(licenses, /Test group/);
+  assert.match(licenses, /Test inventory/); assert.match(licenses, /Test group/); assert.match(licenses, /Search licenses on this page/); assert.match(licenses, /Filter licenses by status/);
   const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
   assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/);
   const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };

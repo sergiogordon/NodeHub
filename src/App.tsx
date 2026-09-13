@@ -104,15 +104,24 @@ function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] 
 function Licenses({ data, missing, historyContext, pagination }: { data: LicensesOverview; missing: string[]; historyContext?: HistoryContext; pagination?: ReactNode }) {
   const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
   const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "bound" | "leased" | "flagged">("all");
   const inventory = data.licenses?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row);
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const visibleInventory = (inventory ?? []).filter(row => {
+    const matchesQuery = !normalizedQuery || [row.alias, row.id, row.deviceName, row.nodeId].some(value => value?.toLocaleLowerCase().includes(normalizedQuery));
+    const matchesStatus = statusFilter === "all" || statusFilter === "bound" && row.isBound === true || statusFilter === "leased" && row.isLeased === true || statusFilter === "flagged" && row.flagged === true;
+    return matchesQuery && matchesStatus;
+  });
   const selected = inventory?.find(row => row.id === selectedLicense);
   if (selected) return <LicenseDetail key={selected.id} license={selected} onBack={() => setSelectedLicense(null)} historyContext={historyContext} inventoryPage={data.pagination?.page ?? 1} onAliasSaved={alias => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
   return <><div className="grid gap-4 md:grid-cols-4"><Stat label="Total" value={count(data.summary?.totalLicensesCount)} /><Stat label="Active" value={count(data.summary?.activeLicensesCount)} /><Stat label="Bound" value={count(data.summary?.boundLicensesCount)} /><Stat label="Activation credits" value={count(data.activationCredits)} /></div>
     <Card className="table-panel mt-5"><CardHeader><CardTitle>License inventory</CardTitle><p className="panel-note mt-1">20 per page · Select a license to open its workspace</p></CardHeader><CardContent>
-      <DataTable label="License inventory" unavailable={missing.includes("licenses.list")} headers={["License", "Bound", "Leased", "Attested"]} rows={(inventory ?? []).map(r => [
+      <div className="mb-5 flex flex-wrap items-end gap-3" role="search" aria-label="License inventory filters"><label className="chart-control-label min-w-60 flex-1"><span>Search this page</span><input aria-label="Search licenses on this page" className="ui-select mt-1 min-h-11 w-full px-3" type="search" placeholder="Alias, ID, device, or node" value={query} onChange={event => setQuery(event.target.value)} /></label><label className="chart-control-label"><span>Status</span><select aria-label="Filter licenses by status" className="ui-select mt-1 min-h-11 px-3" value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">All statuses</option><option value="bound">Bound</option><option value="leased">Leased</option><option value="flagged">Flagged</option></select></label><p className="panel-note pb-2">Showing {visibleInventory.length} of {(inventory ?? []).length} returned on this page</p></div>
+      <DataTable label="License inventory" unavailable={missing.includes("licenses.list")} headers={["License", "Bound", "Leased", "Attested"]} rows={visibleInventory.map(r => [
         <button className="min-h-11 text-left text-sm font-medium text-blue-700 hover:underline" onClick={() => setSelectedLicense(r.id)} aria-label={"Open license " + (r.alias || r.id)}>{r.alias || shortAddress(r.id)}</button>,
         r.isBound == null ? "—" : r.isBound ? "Yes" : "No", r.isLeased == null ? "—" : r.isLeased ? "Yes" : "No", r.attested == null ? "—" : r.attested ? "Yes" : "No",
-      ])} empty="No licenses returned." />
+      ])} empty={inventory?.length ? "No licenses match these filters on this page." : "No licenses returned."} />
     </CardContent></Card>{pagination}<Card className="table-panel mt-5"><CardHeader><CardTitle>License groups</CardTitle></CardHeader><CardContent><DataTable label="License groups" unavailable={missing.includes("licenses.groups")} headers={["Group", "Licenses"]} rows={data.groups.map((g, i) => [g.name || "Group " + (i + 1), count(g.licenseCount)])} /></CardContent></Card></>;
 }
 function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext }) {
