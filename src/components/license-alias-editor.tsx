@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AliasError, aliasErrorMessage, previewAlias, confirmAlias, checkAlias, type AliasPreview } from "../lib/license-alias";
 import { Button } from "./ui/button";
+import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 
 export function LicenseAliasEditor({ licenseId, currentAlias, page, onSaved, onUnauthorized }: { licenseId: string; currentAlias: string; page: number; onSaved: (alias: string) => void; onUnauthorized: () => void }) {
@@ -39,9 +40,9 @@ export function LicenseAliasEditor({ licenseId, currentAlias, page, onSaved, onU
       if (error instanceof AliasError && error.status === 401) onUnauthorized();
     } finally { if (!controller.signal.aborted) setBusy(false); if (pending.current === controller) pending.current = null; }
   }
-  if (!opened) return <Button variant="outline" size="sm" onClick={() => { setDraft(currentAlias); setOpened(true); }}>Edit alias</Button>;
-  return <Card><CardHeader><CardTitle>Edit license alias</CardTitle></CardHeader><CardContent className="space-y-4">
-    <p className="panel-note">Updates this license’s alias in Unetwork. Does not change its lease, rewards, or wallet permissions.</p>
+  if (!opened) return <div className="flex flex-wrap items-center gap-2"><Button variant="outline" size="sm" onClick={() => { setDraft(currentAlias); setOpened(true); }}>Edit alias</Button><Badge variant="muted">Review only</Badge></div>;
+  return <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle>Edit license alias</CardTitle><Badge variant="muted">Review only</Badge></div></CardHeader><CardContent className="space-y-4">
+    <p className="panel-note">Review a proposed alias for this license. Live saving is disabled until the provider write contract is verified; no lease, reward, or wallet permission changes are made.</p>
     {preview ? <div className="metric-inset rounded-xl border border-[var(--border)] p-4" role="region" aria-label="Confirm alias change"><p className="panel-note break-all">License {preview.licenseId}</p><dl className="mt-3 grid gap-3 sm:grid-cols-2"><div><dt className="metric-label">Current alias</dt><dd className="mt-1 font-medium">{preview.before || "Unnamed license"}</dd></div><div><dt className="metric-label">New alias</dt><dd className="mt-1 font-medium">{preview.after || "Unnamed license (clear alias)"}</dd></div></dl><p className="panel-note mt-3">Confirmation expires at {new Date(preview.expiresAt).toLocaleTimeString()}.</p><div className="mt-4 flex gap-2"><Button disabled={busy} onClick={() => run("confirm")}>Confirm alias change</Button><Button disabled={busy} variant="ghost" onClick={() => setPreview(null)}>Back to editing</Button></div></div>
       : <><label className="block text-sm font-medium">New alias<input aria-label="New license alias" className="ui-select mt-2 block min-h-11 w-full max-w-md px-3" maxLength={24} value={draft} disabled={busy || uncertain} onChange={event => { setDraft(event.target.value); setMessage(""); }} /></label><p className="panel-note">{draft.length}/24 characters · leave blank to clear the alias</p><div className="flex flex-wrap gap-2">{uncertain ? <Button variant="outline" disabled={busy} onClick={() => run("status")}>Check current alias</Button> : <Button disabled={busy || draft.trim() === currentAlias} onClick={() => run("preview")}>{busy ? "Checking…" : "Review alias change"}</Button>}<Button variant="ghost" disabled={busy || uncertain} onClick={() => { setOpened(false); setPreview(null); setMessage(""); }}>Close</Button></div></>}
     {busy && <p role="status" className="text-sm text-[var(--text-muted)]">Waiting for Unetwork…</p>}

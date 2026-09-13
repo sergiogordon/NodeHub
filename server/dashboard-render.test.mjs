@@ -149,6 +149,7 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.doesNotMatch(detail, /owned-full-node-identifier|<details|Loading license history/);
   const editable = render("LicenseDetail", { license, onBack() {}, onAliasSaved() {}, historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} } });
   assert.match(editable, /Edit alias/);
+  assert.match(editable, /Review only/);
   assert.doesNotMatch(editable, /Confirm alias change|Alias saved/); // no write or success before user interaction
   const inventory = render("Licenses", { data: { summary: null, licenses: [license], groups: [] }, missing: [] });
   assert.match(inventory, /Open license My device/);
