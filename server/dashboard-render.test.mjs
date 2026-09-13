@@ -398,3 +398,9 @@ test("page cleanup cancels its request and timeouts present a recoverable error"
   assert.match(states.at(-1).error, /took too long/);
   assert.equal(states.at(-1).loading, false);
 });
+
+test("large earnings chart axes stay exact while using compact two-decimal USD labels", () => {
+  const chart = render("Trend", { daily: [{ date: "2026-09-12", amountMicros: "9007199254740993123456" }] });
+  assert.match(chart, /\$9\.01Q/);
+  assert.doesNotMatch(chart, /NaN|Infinity|9007199254740993000000/);
+});

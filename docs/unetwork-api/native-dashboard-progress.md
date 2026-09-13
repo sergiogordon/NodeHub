@@ -2,15 +2,17 @@
 
 ## Current acceptance — 2026-09-13 UTC
 
-Latest addition: each selected license now has a single dual-axis reward and uptime
+Latest additions: each selected license now has a single dual-axis reward and uptime
 correlation chart with Bar, Line, and Area views, exact USD labels, sparse-day gap
-handling, and a paginated raw-history table. Native alias editing remains guarded
+handling, and a paginated raw-history table; large earnings axes now use exact
+BigInt-based compact USD labels; and the browser permits the bounded long-running
+earning-license scan that the BFF already supports. Native alias editing remains guarded
 by an explicit 24-character input, before/after preview, two-minute one-use
 confirmation, fresh owner-wallet checks, changed-record rejection, and mandatory
 readback. A lost response is not automatically retried. The selected-license lease
 read is also implemented with fresh membership and explicit owner checks, lease-code
 redaction, and partial source states. No real alias has been changed yet and lease
-mutations remain unimplemented. Full verification now passes with 162 tests.
+mutations remain unimplemented. Full verification now passes with 164 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
@@ -36,6 +38,9 @@ Current UI additions:
   UNT/WMTx. The UI links this source and explains fees are excluded.
 - Bar, Line and Area chart options; 1D (today's UTC daily total), 7D and 30D
   remain available alongside 90D/All. No fabricated hourly samples.
+- Large chart axes use exact BigInt arithmetic and two-decimal USD labels, including
+  compact K/M/B/T/Q suffixes; source micro-units are never converted through
+  JavaScript `Number` for display.
 - License inventory opens a dedicated workspace with Overview, Rewards & uptime,
   and Identifiers sections. Technical IDs are not the default expanded content.
 - Per-license history includes recorded reward totals, earning days, and mean
@@ -68,7 +73,7 @@ Current UI additions:
   aliases/IDs/devices/nodes plus bound, leased, and flagged filters. It does
   not claim fleet-wide search until the upstream query contract is verified.
 
-Build and full `npm run verify` passed with 162 tests, contract/secret/client
+Build and full `npm run verify` passed with 164 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
 Tests use isolated synthetic inputs; the running live UI does not.
 

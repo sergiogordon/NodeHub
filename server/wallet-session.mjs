@@ -68,12 +68,13 @@ export function createWalletSessions({ request, origins, now = Date.now }) {
     if (old) challenges.delete(old);
     if (challenges.size >= CAPACITY) throw new ProviderError("AUTH_CAPACITY", 429);
     const id = handle();
-    const expires = now() + CHALLENGE_TTL;
+    const issuedAt = now();
+    const expires = issuedAt + CHALLENGE_TTL;
     // Unetwork's authentication audience is fixed; the relying NodeHub origin
     // remains explicit in the signed statement/resources and cookie-bound state.
     // GoTrue preserves address casing in its provider subject. Use the same
     // canonical lowercase address as Unetwork/U-Dash, not an alternate account.
-    const message = createSiweMessage({ domain: "unitynodes.io", uri: "https://unitynodes.io", address: walletAddress, chainId, version: "1", nonce: randomBytes(16).toString("hex"), issuedAt: new Date(now()), notBefore: new Date(now()), expirationTime: new Date(expires), statement: `Sign in to NodeHub at ${url.origin} to view my Unetwork account.`, resources: [`${url.origin}/`] })
+    const message = createSiweMessage({ domain: "unitynodes.io", uri: "https://unitynodes.io", address: walletAddress, chainId, version: "1", nonce: randomBytes(16).toString("hex"), issuedAt: new Date(issuedAt), notBefore: new Date(issuedAt), expirationTime: new Date(expires), statement: `Sign in to NodeHub at ${url.origin} to view my Unetwork account.`, resources: [`${url.origin}/`] })
       // viem always formats EIP-55, even when given a lowercase address.
       .replace(`\n${walletAddress}\n`, `\n${walletAddress.toLowerCase()}\n`);
     challenges.set(id, { origin, walletAddress, chainId, message, expires });

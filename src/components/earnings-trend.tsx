@@ -3,10 +3,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
 import { DataTable } from "./data-table";
 import { earningsGeometry, earningsSeries, type DailyEarning, type EarningsRange } from "../lib/earnings-series";
-import { formatDate, formatRewardsUsd as formatRewards } from "../lib/reward-format";
+import { formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards } from "../lib/reward-format";
 
 const PAGE_SIZE = 25;
-const axisLabel = (amount: bigint) => amount > -1000000n && amount < 1000000n ? formatRewards(amount) : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2, minimumFractionDigits: 2 }).format(Number(amount) / 1e6);
+const axisLabel = (amount: bigint) => formatCompactRewardsUsd(amount);
 
 export function Trend({ daily, unavailable = false, boundedPeriod }: { daily: DailyEarning[]; unavailable?: boolean; boundedPeriod?: string }) {
   const [range, setRange] = useState<EarningsRange>(boundedPeriod ? "All" : "30D");

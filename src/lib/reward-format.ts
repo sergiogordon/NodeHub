@@ -5,16 +5,29 @@ export function parseMicros(value: string | number | bigint | null | undefined):
   return BigInt(value);
 }
 
-export function formatRewards(value?: string | number | bigint | null, locale = "en-US"): string {
+function roundedCents(value: string | number | bigint | null | undefined) {
   const micros = parseMicros(value);
-  if (micros === null) return "—";
+  if (micros === null) return null;
+  const absolute = micros < 0n ? -micros : micros;
+  return { micros, cents: (absolute + 5000n) / 10000n };
+}
+
+function decimalSeparator(locale: string) {
+  return new Intl.NumberFormat(locale).formatToParts(1.1).find(part => part.type === "decimal")?.value ?? ".";
+}
+
+function formatHundredths(value: bigint, negative: boolean, locale: string, suffix = "") {
+  const whole = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value / 100n);
+  const fraction = (value % 100n).toString().padStart(2, "0");
+  return (negative && value !== 0n ? "−" : "") + whole + decimalSeparator(locale) + fraction + suffix;
+}
+
+export function formatRewards(value?: string | number | bigint | null, locale = "en-US"): string {
+  const rounded = roundedCents(value);
+  if (rounded === null) return "—";
   // Round the final display, never the source value or intermediate totals.
   // Half cents round away from zero; rounded zero has no negative sign.
-  const cents = ((micros < 0n ? -micros : micros) + 5000n) / 10000n;
-  const whole = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(cents / 100n);
-  const decimal = new Intl.NumberFormat(locale).formatToParts(1.1).find(part => part.type === "decimal")?.value ?? ".";
-  const fraction = (cents % 100n).toString().padStart(2, "0");
-  return (micros < 0n && cents !== 0n ? "−" : "") + whole + decimal + fraction;
+  return formatHundredths(rounded.cents, rounded.micros < 0n, locale);
 }
 
 // Official 2026 ULO handbook, Withdrawal of Incentives: 1 UP = $1 USD.
@@ -23,6 +36,26 @@ export function formatRewards(value?: string | number | bigint | null, locale = 
 export function formatRewardsUsd(value?: string | number | bigint | null): string {
   const amount = formatRewards(value);
   return amount === "—" ? amount : amount.startsWith("−") ? "−$" + amount.slice(1) : "$" + amount;
+}
+
+// Compact chart labels stay exact by scaling rounded cents with BigInt rather
+// than converting the source amount to JavaScript Number. The suffix is a
+// display unit only; the underlying value remains the original micro amount.
+export function formatCompactRewardsUsd(value?: string | number | bigint | null, locale = "en-US"): string {
+  const rounded = roundedCents(value);
+  if (rounded === null) return "—";
+  const units = [
+    { cents: 100000000000000000n, suffix: "Q" },
+    { cents: 100000000000000n, suffix: "T" },
+    { cents: 100000000000n, suffix: "B" },
+    { cents: 100000000n, suffix: "M" },
+    { cents: 100000n, suffix: "K" },
+  ];
+  const unit = units.find(candidate => rounded.cents >= candidate.cents);
+  if (!unit) return formatRewardsUsd(value);
+  const scaledHundredths = (rounded.cents * 100n + unit.cents / 2n) / unit.cents;
+  const amount = formatHundredths(scaledHundredths, false, locale, unit.suffix);
+  return rounded.micros < 0n && scaledHundredths !== 0n ? "−$" + amount : "$" + amount;
 }
 
 // Date-only records are calendar days, not midnight in the user's time zone.
