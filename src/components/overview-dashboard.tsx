@@ -17,7 +17,26 @@ export function SectionLink({ page, children, className = "" }: { page: "rewards
 export function Overview({ data, missing, earningHistory = [] }: { data: DashboardSummary; missing: string[]; earningHistory?: EarningLicenseSnapshot[] }) {
   const licenses = data.licenseSummary;
   const windows = data.rewardWindows;
+  const todayMicros = windows?.todayMicros;
+  const todayPositive = todayMicros != null && Number(todayMicros) > 0;
+  const ticker: Array<{ key: string; value: string; positive?: boolean }> = [
+    { key: "Fleet", value: count(licenses?.totalLicensesCount) },
+    { key: "Bound", value: count(licenses?.boundLicensesCount) },
+    { key: "Leased", value: count(licenses?.leasedLicensesCount) },
+    { key: "Active", value: count(licenses?.activeLicensesCount) },
+    { key: "24h", value: (todayPositive ? "+" : "") + formatRewards(todayMicros), positive: todayPositive },
+    { key: "7d", value: formatRewards(windows?.last7DaysMicros) },
+    { key: "Pending", value: formatRewards(data.pendingMicros) },
+    { key: "Transit", value: count(data.bridge.transitAssetCount) },
+  ];
   return <div className="overview-stack">
+    <div className="signal-ticker" role="group" aria-label="Fleet status summary">
+      <span className="signal-ticker-lead">Fleet · live</span>
+      {ticker.map(item => <span key={item.key} className="signal-ticker-item">
+        <span className="signal-ticker-key">{item.key}</span>
+        <span className={"signal-ticker-val" + (item.positive ? " is-pos" : "")}>{item.value}</span>
+      </span>)}
+    </div>
     <MetricStrip label="Account summary" items={[
       { label: "Available rewards", value: formatRewards(data.balanceMicros), details: ["Recorded " + formatRewards(data.recordedMicros), "Pending " + formatRewards(data.pendingMicros)] },
       { label: "Today’s rewards", value: formatRewards(windows?.todayMicros), details: ["This week " + formatRewards(windows?.thisWeekMicros), "UTC daily total"] },

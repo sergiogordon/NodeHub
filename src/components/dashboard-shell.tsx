@@ -88,8 +88,11 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
         <div className="sidebar-brand-row">{!collapsed && <Brand />}<Button variant="ghost" size="icon" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><ChevronLeft size={18} className={collapsed ? "rotate-180" : ""} aria-hidden="true" /></Button></div>
         <div className="sidebar-links"><NavigationLinks active={active} collapsed={collapsed} /></div>
         <div className={"sidebar-account mt-auto space-y-4 px-5 py-5" + (collapsed ? " sr-only" : "")}>
-          <ConnectionStatus state={connection} className="text-xs text-[var(--text-muted)]" />
-          <p className="text-xs leading-5 text-[var(--text-subtle)]">Your network, in one place.</p>
+          <div className="session-panel">
+            <p className="session-label">Session</p>
+            <p className="session-wallet">{walletLabel}</p>
+            <ConnectionStatus state={connection} className="mt-3 text-xs font-semibold" />
+          </div>
         </div>
       </aside>
       <dialog ref={dialog} aria-label="Navigation" className="mobile-navigation" onCancel={() => setMobileOpen(false)} onClose={() => setMobileOpen(false)} onKeyDown={event => {
@@ -111,7 +114,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
       <div className="min-w-0 flex-1">
         <header className="topbar flex min-h-16 items-center justify-between gap-3 border-b px-5 md:px-8">
           <Button variant="ghost" size="icon" className="shrink-0 lg:hidden" aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu aria-hidden="true" /></Button>
-          <p className="topbar-context hidden md:block">Node operator console</p>
+          <p className="topbar-context topbar-live hidden md:flex">Node operator console</p>
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3"><ThemeToggle /><div className="min-w-0 text-right">
             <ConnectionStatus state={connection} className="text-xs font-semibold" />
             <p className="topbar-wallet mt-1 max-w-64">{walletLabel}</p>
