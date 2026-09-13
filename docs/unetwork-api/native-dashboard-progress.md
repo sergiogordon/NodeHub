@@ -8,7 +8,8 @@ handling, and a paginated raw-history table; large earnings axes now use exact
 BigInt-based compact USD labels; and the browser permits the bounded long-running
 earning-license scan that the BFF already supports. Trends also has an on-demand
 whole-fleet performance scan with complete coverage checks and client-side raw-row
-pagination. Native alias editing remains guarded
+pagination. A completed scan now also reports positive earning-license counts and
+exact summed provider rewards for 24H, 7D, 30D, and lifetime. Native alias editing remains guarded
 by an explicit 24-character input, before/after preview, two-minute one-use
 confirmation, fresh owner-wallet checks, changed-record rejection, and mandatory
 readback. A lost response is not automatically retried. The selected-license lease
@@ -21,7 +22,7 @@ backfill is performed. The default is process-local, with an opt-in AES-256-GCM
 single-process file adapter available for restart persistence; multi-instance
 encrypted transactional storage remains required for external production. No
 real alias has been changed yet and lease mutations remain unimplemented. Local
-verification now passes with 198 tests. The current portal bundle's batch
+verification now passes with 199 tests. The current portal bundle's batch
 `license_analytics_get_by_licenses` request is now recorded exactly, but its
 result remains source-only because the live UI did not invoke it and no
 response/ownership contract is available.

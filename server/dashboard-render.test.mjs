@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -151,6 +151,24 @@ test("earnings render rounded dollars, meaningful sub-cent axes and accessible c
   const table = render("DataTable", { label: "Payout history", headers: ["Date", "Rewards"], rows: [[today, "0.000001"]] });
   assert.match(table, /aria-label="Payout history"/);
   assert.equal((table.match(/scope="col"/g) ?? []).length, 2);
+});
+
+test("complete fleet analytics pairs positive earning counts with exact reward totals", () => {
+  const rows = [
+    { ups24hMicros: 1500000, ups7dMicros: 3000000, ups30dMicros: 5000000, upsAllMicros: 9000000 },
+    { ups24hMicros: 0, ups7dMicros: -1000000, ups30dMicros: 2000000, upsAllMicros: 2000000 },
+    { ups24hMicros: 2500000, ups7dMicros: 4000000, ups30dMicros: 6000000, upsAllMicros: 10000000 },
+  ];
+  const analytics = views.buildFleetAnalytics(rows);
+  assert.deepEqual(analytics.map(({ key, earningLicenses, totalRewardsMicros }) => ({ key, earningLicenses, totalRewardsMicros: totalRewardsMicros?.toString() ?? null })), [
+    { key: "24H", earningLicenses: 2, totalRewardsMicros: "4000000" },
+    { key: "7D", earningLicenses: 2, totalRewardsMicros: "6000000" },
+    { key: "30D", earningLicenses: 3, totalRewardsMicros: "13000000" },
+    { key: "All", earningLicenses: 3, totalRewardsMicros: "21000000" },
+  ]);
+  const incomplete = views.buildFleetAnalytics([{ ...rows[0], ups7dMicros: Number.NaN }]);
+  assert.equal(incomplete[1].earningLicenses, null);
+  assert.equal(incomplete[1].totalRewardsMicros, null);
 });
 
 test("license workspace separates concise operational facts from technical IDs and history", () => {
