@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { getAddress, recoverMessageAddress } from "viem";
 import { createSiweMessage } from "viem/siwe";
 import { ProviderError } from "./provider-http.mjs";
+import { createWalletSessionStore } from "./wallet-session-store.mjs";
 
 const CHALLENGE_TTL = 300000;
 const SESSION_TTL = 8 * 3600000;
@@ -36,18 +37,25 @@ function validTokens(value, now) {
   return { accessToken: value.access_token, refreshToken: value.refresh_token, accessExpires: now + value.expires_in * 1000 };
 }
 
-export function createWalletSessions({ request, origins, now = Date.now }) {
-  const challenges = new Map();
-  const sessions = new Map();
+export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore() }) {
+  if (!store || !(store.challenges instanceof Map) || !(store.sessions instanceof Map) || typeof store.persist !== "function") throw new Error("WALLET_SESSION_STORE_INVALID");
+  const challenges = store.challenges;
+  const sessions = store.sessions;
   const attempts = new Map();
+  const persist = () => {
+    try { store.persist(); }
+    catch { throw new ProviderError("SESSION_STORAGE_UNAVAILABLE", 503); }
+  };
   function validateOrigin(origin) {
     if (!origins.includes(origin)) throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
     return new URL(origin);
   }
   function purge() {
-    for (const [key, c] of challenges) if (c.expires <= now()) challenges.delete(key);
-    for (const [key, s] of sessions) if (s.expires <= now()) sessions.delete(key);
+    let changed = false;
+    for (const [key, c] of challenges) if (c.expires <= now()) { challenges.delete(key); changed = true; }
+    for (const [key, s] of sessions) if (s.expires <= now()) { sessions.delete(key); changed = true; }
     for (const [key, a] of attempts) if (a.expires <= now()) attempts.delete(key);
+    if (changed) persist();
   }
   function limit(clientId) {
     purge();
@@ -65,6 +73,7 @@ export function createWalletSessions({ request, origins, now = Date.now }) {
     try { walletAddress = getAddress(address); } catch { throw new ProviderError("WALLET_ADDRESS_INVALID", 400); }
     if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new ProviderError("WALLET_CHAIN_INVALID", 400);
     const old = readCookie(origin, "challenge", cookieHeader);
+    const oldChallenge = old ? challenges.get(old) : undefined;
     if (old) challenges.delete(old);
     if (challenges.size >= CAPACITY) throw new ProviderError("AUTH_CAPACITY", 429);
     const id = handle();
@@ -78,6 +87,12 @@ export function createWalletSessions({ request, origins, now = Date.now }) {
       // viem always formats EIP-55, even when given a lowercase address.
       .replace(`\n${walletAddress}\n`, `\n${walletAddress.toLowerCase()}\n`);
     challenges.set(id, { origin, walletAddress, chainId, message, expires });
+    try { persist(); }
+    catch (error) {
+      challenges.delete(id);
+      if (oldChallenge) challenges.set(old, oldChallenge);
+      throw error;
+    }
     return { message, expiresAt: new Date(expires).toISOString(), setCookie: cookie(origin, "challenge", id, 300) };
   }
 
@@ -107,6 +122,12 @@ export function createWalletSessions({ request, origins, now = Date.now }) {
     const sessionHandle = handle();
     const s = { ...tokens, origin, subjectId, walletAddress: c.walletAddress, chainId: c.chainId, expires: now() + SESSION_TTL, refreshing: null };
     sessions.set(sessionHandle, s);
+    try { persist(); }
+    catch (error) {
+      sessions.delete(sessionHandle);
+      await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: s.accessToken }).catch(() => {});
+      throw error;
+    }
     return { ...view(s), setCookies: [cookie(origin, "session", sessionHandle, SESSION_TTL / 1000), cookie(origin, "challenge", "", 0)] };
   }
 
@@ -125,6 +146,7 @@ export function createWalletSessions({ request, origins, now = Date.now }) {
           // Retain the rotated token for revocation even if logout is racing
           // this refresh or identity verification subsequently fails.
           Object.assign(s, rotated);
+          persist();
           const user = await request("/auth/v1/user", { accessToken: rotated.accessToken });
           assertWalletIdentity(user, s.walletAddress, s.subjectId);
           if (sessions.get(id) !== s) throw new ProviderError("SIGN_IN_REQUIRED", 401);
@@ -152,6 +174,11 @@ export function createWalletSessions({ request, origins, now = Date.now }) {
     const id = readCookie(origin, "session", cookieHeader);
     const s = sessions.get(id);
     sessions.delete(id);
+    try { persist(); }
+    catch (error) {
+      if (s) sessions.set(id, s);
+      throw error;
+    }
     let revoked = true;
     if (s?.origin === origin) {
       // Wait for an in-flight rotation before revoking the latest token.

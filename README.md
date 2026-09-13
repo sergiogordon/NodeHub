@@ -49,12 +49,15 @@ authenticated to Unetwork and is no longer the product UI's login flow.
 - `npm run dev:bff:local-auth`: legacy isolated local signing harness only.
 
 The browser sends same-origin requests through Vite's `/api` proxy. Provider
-access/refresh tokens remain in backend memory, not browser storage or JSON
+access/refresh tokens remain server-side, not browser storage or JSON
 responses. Opaque HttpOnly, SameSite=Strict cookies bind the local session.
-Restarting the backend signs everyone out. The live broker validates the
-signed challenge, upstream user identity, and wallet mapping before account
-reads. Bridge owner parameters are derived from that session; API bearer
-tokens are never forwarded to the separate bridge host.
+The default store is process-local, so restarting the backend signs everyone
+out. A single-process deployment can opt into the encrypted file adapter with
+`NODEHUB_SESSION_STORE_PATH` and `NODEHUB_SESSION_STORE_KEY`; multi-instance
+hosting still needs an encrypted transactional session service. The live
+broker validates the signed challenge, upstream user identity, and wallet
+mapping before account reads. Bridge owner parameters are derived from that
+session; API bearer tokens are never forwarded to the separate bridge host.
 
 Overview/Rewards, Trends, Nodes, Licenses, Bridge, Security, and Settings have
 real-read views with partial/unavailable states. Inventory, performance, payout history,

@@ -100,4 +100,6 @@ Populated-account rewards, license identity shapes/history, all page navigation,
 and comparison of periods/units are being verified in Comet. A successful login
 and empty-account canary are not proof that every populated view is complete.
 External deployment remains separate; the current backend is loopback-only
-with in-memory sessions.
+with process-local sessions by default. A single-process deployment may opt
+into the encrypted file adapter; multi-instance hosting still requires an
+encrypted transactional session store with atomic refresh and logout.

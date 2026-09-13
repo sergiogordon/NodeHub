@@ -557,7 +557,17 @@ BFF_MODE=disabled
 BFF_LOCAL_AUTH=0
 UNETWORK_UPSTREAM_TIMEOUT_MS=<deployment choice>
 UNETWORK_UPSTREAM_MAX_RESPONSE_BYTES=<deployment choice>
+NODEHUB_SESSION_STORE_PATH=<absolute path for an optional single-process encrypted session file>
+NODEHUB_SESSION_STORE_KEY=<32-byte deployment secret encoded as 64 hex characters>
 ```
+
+The default BFF session store is process-local. For a single-process host,
+the two `NODEHUB_SESSION_STORE_*` settings enable an AES-256-GCM envelope with
+atomic replacement and restrictive file permissions; provider access and
+refresh tokens remain server-side and are never returned to the browser. This
+adapter is intentionally not a multi-instance solution: a horizontally scaled
+deployment needs an encrypted transactional session store with atomic refresh,
+logout, TTL pruning, and subject-bound rows.
 
 For a local wallet-signing smoke test only, run `npm run dev:bff:local-auth`.
 This opt-in mode accepts only the configured loopback development origin,

@@ -187,6 +187,13 @@ describe("BFF origin policy", () => {
     assert.throws(() => configFromEnv({ UNETWORK_ALLOWED_ORIGINS: "http://localhost:5173", UNETWORK_UPSTREAM_MAX_RESPONSE_BYTES: "900" }), /BFF_UPSTREAM_MAX_RESPONSE_BYTES_INVALID/);
     assert.throws(() => createBffServer({ config: { mode: "disabled", allowedOrigins: ["http://localhost:5173"], upstreamTimeoutMs: 60001 } }), /BFF_UPSTREAM_TIMEOUT_INVALID/);
   });
+
+  it("requires both parts of the encrypted session-store configuration", () => {
+    assert.throws(() => createBffServer({
+      env: { NODEHUB_SESSION_STORE_KEY: "a".repeat(64) },
+      config: { mode: "disabled", allowedOrigins: ["http://localhost:5173"] },
+    }), /WALLET_SESSION_STORAGE_CONFIG_INVALID/);
+  });
 });
 
 describe("application envelope integrity", () => {
