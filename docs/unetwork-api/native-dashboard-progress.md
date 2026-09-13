@@ -90,7 +90,7 @@ Current UI additions:
   page, checks exact current account membership before/after, rejects incomplete
   or duplicate coverage, and exposes unique positive-net-reward counts for the
   provider's 24-hour, 7-day and 30-day windows. It is bounded to 10,000 licenses,
-  four concurrent reads and 90 seconds, with account-isolated two-minute caching.
+  four concurrent reads and two minutes, with account-isolated two-minute caching.
   Populated live acceptance of this new endpoint still remains to be completed.
   The same on-demand card is available on Overview, Rewards, and Nodes; it
   stays empty until a complete account-wide scan is requested and does not
@@ -139,20 +139,19 @@ Current UI additions:
   long identifiers stay secondary to concise status badges and operational
   facts.
 
-Build, the 206-test suite, and the contract/secret/client artifact audits pass.
-The public-bundle audit remains externally blocked in this environment because
-the portal asset fetch returned no scannable assets; the public canaries were
-not claimed as part of that incomplete verify run. Tests use isolated synthetic
-inputs; the running live UI does not.
+Build, the 206-test suite, contract/secret/client artifact audits, bundle audit,
+and public canary all pass in the latest verification run. Tests use isolated
+synthetic inputs; the running live UI does not.
 
 The updated backend was then restarted. A fresh, memory-only test wallet passed
 native sign-in, wallet identity binding, all seven aggregate read routes, the
 new earning-count endpoint (verified real zero-license counts), local replay
 rejection, foreign-license rejection, client owner rejection, and logout with
 upstream revocation. No wallet secret, signature, or session credential was saved.
-The user's Comet session must be signed in again after this restart before
-the new populated-fleet scan can be accepted. The user was asked to complete
-the wallet signature; the wallet extension prompt is a user handoff.
+Populated acceptance of the new complete-fleet scan through NodeHub remains
+pending. The preserved local browser handoff currently ends at the Coinbase
+Wallet connection prompt; no signature or account mutation was approved in
+that handoff.
 
 The sign-in card now exposes an abortable `Cancel sign-in` action. Cancellation
 invalidates the in-flight attempt, observes late wallet-provider promises, and
@@ -330,3 +329,20 @@ earning-count and whole-fleet scanners now request that source-observed page
 size, keep four read-only requests in flight, and allow up to two minutes for a
 large account. This removes the previous unverified 100-row assumption while
 preserving complete-coverage and membership recheck requirements.
+
+## Subsequent read-only statistics recheck — 2026-09-13 UTC
+
+The signed-in provider Statistics page was rechecked without selecting Export
+CSV or activating any account-changing control. Its All-window overview now
+reports 5,005 total licenses, 3,685 leased, 1,320 available to lease, 3,358
+bound, 327 leased-not-bonded, and 417 flagged. It displays 4.62 generated in
+the last 24 hours, 75.54 in the last 7 days, and 418.39 in the last 30 days;
+the same view reports 57.70% average uptime, 99.90% best uptime, and 0.00%
+worst uptime. These values are provider read evidence at the time of the
+recheck, not dashboard fixtures.
+
+The visible performance table still shows 25 rows on page 1 of 201 and exposes
+two-decimal UP values plus nullable uptime. This confirms the scanner page-size
+alignment, but it does not by itself prove that NodeHub's full scan completed
+against this populated session. That acceptance still requires a successful
+NodeHub wallet session and a read-only complete-scan result.
