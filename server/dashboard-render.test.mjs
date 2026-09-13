@@ -259,7 +259,7 @@ test("whole-fleet analytics stays on-demand and exposes complete-scan controls",
   assert.match(html, /Whole-fleet analytics/);
   assert.match(html, /Analyze all licenses/);
   assert.match(html, /NodeHub will not extrapolate from the current page/);
-  for (const text of ["Search scanned fleet", "Filter scanned fleet by status", "Sort scanned fleet", "Highest lifetime rewards"]) assert.match(sourceText, new RegExp(text));
+  for (const text of ["Search scanned fleet", "Filter scanned fleet by status", "Sort scanned fleet", "Highest lifetime rewards", "Inspect reward and uptime history", "Selected license analysis"]) assert.match(sourceText, new RegExp(text));
   assert.doesNotMatch(html, /Scan observed|View all scanned performance rows|NaN|undefined/);
 });
 

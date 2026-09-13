@@ -65,7 +65,8 @@ empty, records only real scans, and never backfills or interpolates missing days
 Trends also offers a separate on-demand whole-fleet performance scan. It checks
 every owned performance page before presenting rankings or a paginated raw-row
 view; incomplete scans remain unavailable rather than being extrapolated from
-the current page.
+the current page. Scanned rows open their ownership-checked reward and uptime
+history inline for direct per-license drilldown.
 The default store is process-local. An opt-in AES-256-GCM file adapter is
 available for single-process deployments; multi-instance hosting still requires
 an encrypted transactional database adapter before production use.
