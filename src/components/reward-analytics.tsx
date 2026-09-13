@@ -1,4 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
+import { DataTable } from "./data-table";
 import { formatDate, formatRewardsUsd as formatRewards, utcDay } from "../lib/reward-format";
 import { buildRewardAnalytics, type RewardAnalyticsInput } from "../lib/reward-analytics";
 
@@ -33,6 +34,14 @@ function ActivityCoverage({ days }: { days: ReturnType<typeof buildRewardAnalyti
   </div>;
 }
 
+function WeekdayProfile({ weekdays }: { weekdays: ReturnType<typeof buildRewardAnalytics>["weekdays"] }) {
+  const labels = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  return <div className="mt-5 border-t border-[var(--border-soft)] pt-5">
+    <div><h3 className="text-sm font-semibold text-[var(--text-strong)]">By day of week</h3><p className="panel-note mt-1">Derived from returned UTC-day records. Missing days are omitted; averages use known reward days only.</p></div>
+    <DataTable label="Rewards by day of week" headers={["UTC weekday", "Observed days", "Rewards (USD)", "Average / known day", "Allocations"]} rows={weekdays.map(row => [labels[row.weekday], row.observedDays.toLocaleString(), row.totalRewardsMicros === null ? "—" : formatRewards(row.totalRewardsMicros), row.averagePerKnownDayMicros === null ? "—" : formatRewards(row.averagePerKnownDayMicros), row.totalAllocations === null ? "—" : row.totalAllocations.toLocaleString()])} empty="No weekday observations returned." />
+  </div>;
+}
+
 export function RewardAnalytics({ daily }: { daily: RewardAnalyticsInput[] }) {
   const analytics = buildRewardAnalytics(daily);
   return <Card className="analytics-panel mt-5"><CardHeader><CardTitle>Reward performance profile</CardTitle><p className="panel-note mt-1">Derived from returned UTC-day records. Missing days are not filled with zero activity.</p></CardHeader><CardContent>
@@ -47,6 +56,7 @@ export function RewardAnalytics({ daily }: { daily: RewardAnalyticsInput[] }) {
       </div>
       <dl className="mt-4 grid gap-3 border-t border-[var(--border-soft)] pt-4 text-sm sm:grid-cols-3"><div><dt className="metric-label">Observed range</dt><dd className="mt-1 font-medium text-[var(--text-strong)]">{formatDate(analytics.firstDate)} – {formatDate(analytics.lastDate)}</dd></div><div><dt className="metric-label">Earning days</dt><dd className="mt-1 font-medium text-[var(--text-strong)]">{analytics.earningDays.toLocaleString()} of {analytics.observedDays.toLocaleString()}</dd></div><div><dt className="metric-label">Missing reward days</dt><dd className="mt-1 font-medium text-[var(--text-strong)]">{analytics.missingRewardDays.toLocaleString()} · not treated as zero</dd></div></dl>
       <ActivityCoverage days={analytics.days} />
+      <WeekdayProfile weekdays={analytics.weekdays} />
     </>}
   </CardContent></Card>;
 }

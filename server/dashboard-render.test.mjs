@@ -194,12 +194,17 @@ test("reward performance profile derives truthful daily rollups and preserves ga
   assert.equal(analytics.longestEarningStreak, 2);
   assert.equal(analytics.currentEarningStreak, 1);
   assert.equal(analytics.totalAllocations, 6);
+  assert.equal(analytics.weekdays[4].observedDays, 1); // Thursday, 2026-09-10
+  assert.equal(analytics.weekdays[4].totalRewardsMicros?.toString(), "1000000");
+  assert.equal(analytics.weekdays[5].observedDays, 1); // Friday, 2026-09-11
+  assert.equal(analytics.weekdays[0].observedDays, 1); // Sunday, 2026-09-13
   const html = render("RewardAnalytics", { daily: [{ date: "2026-09-10", amountMicros: "1000000", allocationCount: 2 }, { date: "2026-09-12", amountMicros: "500000", allocationCount: 1 }] });
   assert.match(html, /Reward performance profile/);
   assert.match(html, /Average \/ observed day/);
   assert.match(html, /Allocations loaded/);
   assert.match(html, /Missing reward days/);
   assert.match(html, /Daily activity coverage/);
+  assert.match(html, /By day of week/);
   assert.match(html, /no record returned/);
   const incomplete = views.buildRewardAnalytics([{ date: "2026-09-10", amountMicros: null, allocationCount: null }]);
   assert.equal(incomplete.totalRewardsMicros, null);

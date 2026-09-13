@@ -290,3 +290,36 @@ The literal-localhost URL restriction persisted across multiple earlier goal
 turns, but provider-audience SIWE now supplies the working loopback path. Native
 viewing remains bounded by live account evidence; repeating signatures or
 manufacturing account data is not an acceptance substitute.
+
+## Latest read-only statistics and activity evidence — 2026-09-13 UTC
+
+The signed-in provider portal's Statistics workspace was opened without using
+Export CSV or any account-changing control. It offers 24H, 7D, 30D, 90D, and
+All windows. The current All-window Overview displayed available incentives
+`23.58`, total network incentives `3314.33`, today `1.17`, last 7 days
+`71.33`, last 30 days `414.90`, average per day `11.50`, best day `24.91`
+on July 10, 2026, a 288-day incentive streak, and 76,559 loaded allocations.
+It also exposes a daily generated-incentives series, a cumulative series, and
+daily generated activity with UTC date labels through September 13, 2026.
+
+The Generated Incentives tab additionally exposes top generating hours in UTC,
+a weekday breakdown, and task mix. The currently visible task mix was Proof of
+Work 85.2%, CLI / Caller-ID 12.8%, Scout 1.9%, Other 0.2%, and Runner Calls
+0.0%. NodeHub already consumes the captured daily and hourly read contracts;
+the account-level NodeHub reward profile now also derives a weekday table from
+returned UTC-day rows. It keeps unreported days out of totals and labels
+allocation totals unavailable when any contributing day lacks that field.
+
+The selected license's Activity tab displayed `You don't have any activity
+yet`, while its Overview still exposed incentive and uptime fields. This is
+not evidence that the daily statistics route is empty; it does establish that
+the portal Activity feed itself cannot be used as a guaranteed historical event
+source. NodeHub therefore continues to use the separately captured
+`statistics_license_daily` contract for per-license reward/uptime history and
+keeps sparse or unavailable rows visible as gaps.
+
+The same selected license currently displayed a populated lease read: start
+June 22, 2026, end June 22, 2028, minimum uptime 60%, and UNO/ULO share
+45%/55%. No lease, alias, settings, ban, or export control was activated during
+this check. Live mutations remain disabled pending explicit target/value
+confirmation and accepted provider-side write/readback evidence.

@@ -13,6 +13,16 @@ export type RewardAnalyticsDay = {
   allocationCount: number | null;
 };
 
+export type RewardWeekdayAnalytics = {
+  weekday: number;
+  observedDays: number;
+  knownRewardDays: number;
+  totalRewardsMicros: bigint | null;
+  averagePerKnownDayMicros: bigint | null;
+  totalAllocations: number | null;
+  allocationCoverage: number | null;
+};
+
 export type RewardAnalytics = {
   days: RewardAnalyticsDay[];
   observedDays: number;
@@ -30,6 +40,7 @@ export type RewardAnalytics = {
   longestEarningStreak: number;
   totalAllocations: number | null;
   allocationCoverage: number | null;
+  weekdays: RewardWeekdayAnalytics[];
 };
 
 function averageInteger(values: bigint[]) {
@@ -98,6 +109,20 @@ export function buildRewardAnalytics(input: RewardAnalyticsInput[]): RewardAnaly
     }
   }
   const allocationRows = days.filter(row => row.allocationCount !== null);
+  const weekdays = Array.from({ length: 7 }, (_, weekday): RewardWeekdayAnalytics => {
+    const rows = days.filter(row => new Date(row.day).getUTCDay() === weekday);
+    const knownRows = rows.filter(row => row.amountMicros !== null);
+    const allocationRowsForWeekday = rows.filter(row => row.allocationCount !== null);
+    return {
+      weekday,
+      observedDays: rows.length,
+      knownRewardDays: knownRows.length,
+      totalRewardsMicros: rows.length > 0 && knownRows.length === rows.length ? knownRows.reduce((sum, row) => sum + row.amountMicros!, 0n) : null,
+      averagePerKnownDayMicros: averageInteger(knownRows.map(row => row.amountMicros!)),
+      totalAllocations: rows.length > 0 && allocationRowsForWeekday.length === rows.length ? allocationRowsForWeekday.reduce((sum, row) => sum + row.allocationCount!, 0) : null,
+      allocationCoverage: rows.length ? allocationRowsForWeekday.length / rows.length : null,
+    };
+  });
   return {
     days,
     observedDays: days.length,
@@ -115,5 +140,6 @@ export function buildRewardAnalytics(input: RewardAnalyticsInput[]): RewardAnaly
     longestEarningStreak,
     totalAllocations: allocationRows.length === days.length ? allocationRows.reduce((sum, row) => sum + row.allocationCount!, 0) : null,
     allocationCoverage: days.length ? allocationRows.length / days.length : null,
+    weekdays,
   };
 }
