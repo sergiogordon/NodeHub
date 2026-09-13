@@ -1,4 +1,4 @@
-import { Activity, CalendarDays, Gauge, Trophy, type LucideIcon } from "lucide-react";
+import { MetricStrip } from "./metric-strip";
 import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Trend } from "./earnings-trend";
@@ -14,14 +14,6 @@ import { FleetPerformanceScan } from "./fleet-performance-scan";
 import { RewardAnalytics } from "./reward-analytics";
 
 const shortId = (value: string) => value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
-
-function TrendStat({ label, value, detail, icon: Icon }: { label: string; value: string; detail: string; icon: LucideIcon }) {
-  return <div className="metric-inset rounded-xl border border-[var(--border)] p-4">
-    <div className="flex items-start justify-between gap-3"><p className="metric-label">{label}</p><span className="stat-rail-icon" aria-hidden="true"><Icon size={15} /></span></div>
-    <p className="metric-value mt-3 text-xl tabular-nums">{value}</p>
-    <p className="panel-note mt-2">{detail}</p>
-  </div>;
-}
 
 function UptimeSummary({ fleet }: { fleet: StatisticsOverview["fleetSummary"][number] | undefined }) {
   return <Card className="table-panel">
@@ -64,12 +56,12 @@ export function Trends({ summary, summaryMissing, statistics, historyContext }: 
   const earningCountValue = earningCounts ? earningCounts.last24h.toLocaleString() : "On demand";
   const earningCountDetail = earningCounts ? `Past 24 hours · 7D ${earningCounts.last7Days.toLocaleString()} · 30D ${earningCounts.last30Days.toLocaleString()}` : "Run the complete scan below";
   return <div className="space-y-5">
-    <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Trend summary">
-      <TrendStat label="Today’s rewards" value={formatRewards(summary.rewardWindows?.todayMicros)} detail="Provider UTC-day total" icon={CalendarDays} />
-      <TrendStat label="Last 7 days" value={formatRewards(summary.rewardWindows?.last7DaysMicros)} detail="Account reward window" icon={Activity} />
-      <TrendStat label="Earning-license count" value={earningCountValue} detail={earningCountDetail} icon={Trophy} />
-      <TrendStat label="Average uptime" value={formatUptime(fleet?.avgUptime)} detail="Current fleet snapshot" icon={Gauge} />
-    </section>
+    <MetricStrip label="Trend summary" items={[
+      { label: "Today’s rewards", value: formatRewards(summary.rewardWindows?.todayMicros), details: ["Provider UTC-day total"] },
+      { label: "Last 7 days", value: formatRewards(summary.rewardWindows?.last7DaysMicros), details: ["Account reward window"] },
+      { label: "Earning-license count", value: earningCountValue, details: [earningCountDetail] },
+      { label: "Average uptime", value: formatUptime(fleet?.avgUptime), details: ["Current fleet snapshot"] },
+    ]} />
     <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <RewardAnalytics daily={summary.daily} />
     <EarningLicenses {...historyContext} onCountsChange={setEarningCounts} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />

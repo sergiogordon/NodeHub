@@ -5,6 +5,7 @@ import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
 import { DataTable } from "./components/data-table";
 import { Trend } from "./components/earnings-trend";
+import { MetricStrip } from "./components/metric-strip";
 import { formatDate as dateLabel, formatRewardsUsd as reward } from "./lib/reward-format";
 import { RewardValuationNote } from "./components/reward-valuation-note";
 import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type StatisticsOverview, type BridgeOverview, type AccountStatus } from "./lib/bff-client";
@@ -23,6 +24,8 @@ import { EarningLicenses } from "./components/earning-licenses";
 import { NetworkAnalytics } from "./components/network-analytics";
 import { Trends } from "./components/trends-workspace";
 import { RewardAnalytics } from "./components/reward-analytics";
+import { LicenseInventory } from "./components/license-inventory";
+import { WorkspaceActions } from "./components/workspace-actions";
 
 const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -102,9 +105,6 @@ function useResource<T>(enabled: boolean, loader: (signal?: AbortSignal) => Prom
   }, [enabled, loader, identity, revision, onUnauthorized]);
   return enabled && result.identity === identity ? result : empty;
 }
-function Stat({ label, value, detail, tone = "" }: { label: string; value: string; detail?: string; tone?: string }) {
-  return <Card className={"metric-panel " + tone}><CardContent className="p-6"><p className="metric-label">{label}</p><p className="metric-value mt-3 break-all tabular-nums">{value}</p>{detail && <p className="metric-detail mt-2">{detail}</p>}</CardContent></Card>;
-}
 function Surface<T>({ value, children }: { value: Resource<T>; children: (data: T, missing: string[]) => ReactNode }) {
   if (value.loading) return <p role="status" className="loading-line flex items-center gap-3 text-sm"><LoaderCircle className="animate-spin" size={16} aria-hidden="true" />Loading your account…</p>;
   if (value.error) return <Card role="alert" className="state-callout"><CardContent className="p-6 text-sm">{value.error}</CardContent></Card>;
@@ -119,68 +119,59 @@ function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] 
     ["Last 7 days", data.rewardWindows?.last7DaysMicros],
     ["Lifetime recorded", data.recordedMicros],
   ] as const;
-  return <><div className="grid gap-4 xl:grid-cols-3"><Stat label="Available rewards" value={reward(data.balanceMicros)} detail="USD reward value" tone="border-emerald-100 bg-emerald-50/50" /><Stat label="Pending rewards" value={reward(data.pendingMicros)} detail="Awaiting allocation completion" tone="border-amber-100 bg-amber-50/60" /><Stat label="Lifetime recorded rewards" value={reward(data.recordedMicros)} detail="USD · before withdrawal fees" tone="border-blue-100 bg-blue-50/60" /></div><RewardValuationNote />
+  return <><MetricStrip label="Reward balances" items={[
+    { label: "Available rewards", value: reward(data.balanceMicros), details: ["USD reward value"] },
+    { label: "Pending rewards", value: reward(data.pendingMicros), details: ["Awaiting allocation completion"] },
+    { label: "Lifetime recorded rewards", value: reward(data.recordedMicros), details: ["USD · before withdrawal fees"] },
+  ]} /><RewardValuationNote />
     <RewardAnalytics daily={data.daily} />
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Reward windows</CardTitle><p className="panel-note mt-1">Provider allocation summary · USD before withdrawal fees</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{windows.map(([label, value]) => <div key={label} className="rounded-lg border border-[var(--border-soft)] bg-[var(--surface-inset)] p-4"><dt className="metric-label">{label}</dt><dd className="mt-2 text-xl font-semibold tabular-nums text-[var(--text-strong)]">{reward(value)}</dd></div>)}</dl></CardContent></Card>
     <div className="mt-5"><Trend daily={data.daily} unavailable={missing.includes("rewards.daily-statistics")} /></div>
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Recent payouts</CardTitle></CardHeader><CardContent><DataTable label="Recent payouts" unavailable={missing.includes("rewards.withdrawals")} headers={["Date", "Rewards", "Source", "Status"]} rows={data.withdrawals.map(r => [dateLabel(r.date), reward(r.amountMicros), r.source, <Badge variant={r.status === "Completed" ? "success" : "warning"}>{r.status}</Badge>])} empty="No payouts returned." /></CardContent></Card>
+    <WorkspaceActions title="Reward workspace" description="Move from account totals to the exact license, payout, and trend view you need." actions={[{ label: "Inspect rewards by license", href: "#/nodes", detail: "Compare uptime and reward windows for each returned performance record." }, { label: "Review license inventory", href: "#/licenses", detail: "Search licenses and open review-only management actions." }, { label: "Compare reward trends", href: "#/trends", detail: "Overlay account rewards with per-license performance." }]} />
     <SectionLink page="nodes">Explore rewards by license</SectionLink>
   </>;
 }
-function Licenses({ data, missing, historyContext, pagination }: { data: LicensesOverview; missing: string[]; historyContext?: HistoryContext; pagination?: ReactNode }) {
+function Licenses({ data, missing, performance, performanceUnavailable, historyContext, pagination }: { data: LicensesOverview; missing: string[]; performance?: StatisticsOverview["licensePerformance"]; performanceUnavailable?: boolean; historyContext?: HistoryContext; pagination?: ReactNode }) {
   const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
   const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
-  const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "bound" | "leased" | "flagged">("all");
-  const [sortBy, setSortBy] = useState<"alias" | "uptime" | "leaseEnd">("alias");
   const inventory = data.licenses?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row);
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const filteredInventory = (inventory ?? []).filter(row => {
-    const matchesQuery = !normalizedQuery || [row.alias, row.id, row.deviceName, row.nodeId].some(value => value?.toLocaleLowerCase().includes(normalizedQuery));
-    const matchesStatus = statusFilter === "all" || statusFilter === "bound" && row.isBound === true || statusFilter === "leased" && row.isLeased === true || statusFilter === "flagged" && row.flagged === true;
-    return matchesQuery && matchesStatus;
-  });
-  const visibleInventory = filteredInventory.slice().sort((a, b) => {
-    if (sortBy === "uptime") {
-      const uptimeA = a.uptime == null ? -1 : a.uptime; const uptimeB = b.uptime == null ? -1 : b.uptime;
-      return uptimeB - uptimeA || (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
-    }
-    if (sortBy === "leaseEnd") {
-      const parsedA = a.leaseTo ? Date.parse(a.leaseTo) : Number.POSITIVE_INFINITY; const parsedB = b.leaseTo ? Date.parse(b.leaseTo) : Number.POSITIVE_INFINITY;
-      const endA = Number.isFinite(parsedA) ? parsedA : Number.POSITIVE_INFINITY; const endB = Number.isFinite(parsedB) ? parsedB : Number.POSITIVE_INFINITY;
-      return endA - endB || (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
-    }
-    return (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
-  });
   const selected = inventory?.find(row => row.id === selectedLicense);
   if (selected) return <LicenseDetail key={selected.id} license={selected} onBack={() => setSelectedLicense(null)} historyContext={historyContext} inventoryPage={data.pagination?.page ?? 1} onAliasSaved={alias => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
-  return <><div className="grid gap-4 md:grid-cols-4"><Stat label="Total" value={count(data.summary?.totalLicensesCount)} /><Stat label="Active" value={count(data.summary?.activeLicensesCount)} /><Stat label="Bound" value={count(data.summary?.boundLicensesCount)} /><Stat label="Activation credits" value={count(data.activationCredits)} /></div>
-    <Card className="table-panel mt-5"><CardHeader><CardTitle>License inventory</CardTitle><p className="panel-note mt-1">20 per page · Select a license to open its workspace</p></CardHeader><CardContent>
-      <div className="mb-5 flex flex-wrap items-end gap-3" role="search" aria-label="License inventory filters"><label className="chart-control-label min-w-60 flex-1"><span>Search this page</span><input aria-label="Search licenses on this page" className="ui-select mt-1 min-h-11 w-full px-3" type="search" placeholder="Alias, ID, device, or node" value={query} onChange={event => setQuery(event.target.value)} /></label><label className="chart-control-label"><span>Status</span><select aria-label="Filter licenses by status" className="ui-select mt-1 min-h-11 px-3" value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">All statuses</option><option value="bound">Bound</option><option value="leased">Leased</option><option value="flagged">Flagged</option></select></label><label className="chart-control-label"><span>Sort</span><select aria-label="Sort licenses" className="ui-select mt-1 min-h-11 px-3" value={sortBy} onChange={event => setSortBy(event.target.value as typeof sortBy)}><option value="alias">Alias</option><option value="uptime">Highest uptime</option><option value="leaseEnd">Lease ending soon</option></select></label><p className="panel-note pb-2">Showing {visibleInventory.length} of {(inventory ?? []).length} returned on this page</p></div>
-      <DataTable label="License inventory" unavailable={missing.includes("licenses.list")} headers={["License", "Status", "Uptime", "Lease end"]} rows={visibleInventory.map(r => [
-        <button className="min-h-11 text-left" onClick={() => setSelectedLicense(r.id)} aria-label={"Open license " + (r.alias || r.id)}><span className="block max-w-64 truncate text-sm font-medium text-blue-700 hover:underline">{r.alias || "Unnamed license"}</span><span className="mt-1 block max-w-64 truncate text-xs text-[var(--text-subtle)]">{shortAddress(r.id)}{r.deviceName ? " · " + r.deviceName : ""}</span></button>,
-        <div className="flex max-w-56 flex-wrap gap-1.5">{r.isBound == null ? <Badge variant="muted">Bound unknown</Badge> : <Badge variant={r.isBound ? "success" : "muted"}>{r.isBound ? "Bound" : "Unbound"}</Badge>}{r.isLeased == null ? <Badge variant="muted">Lease unknown</Badge> : <Badge variant={r.isLeased ? "info" : "muted"}>{r.isLeased ? "Leased" : "Not leased"}</Badge>}{r.flagged && <Badge variant="warning">Flagged</Badge>}{r.attested === true && <Badge variant="success">Attested</Badge>}</div>,
-        formatUptime(r.uptime), dateLabel(r.leaseTo),
-      ])} empty={inventory?.length ? "No licenses match these filters on this page." : "No licenses returned."} />
-    </CardContent></Card>{pagination}<Card className="table-panel mt-5"><CardHeader><CardTitle>License groups</CardTitle></CardHeader><CardContent><DataTable label="License groups" unavailable={missing.includes("licenses.groups")} headers={["Group", "Licenses"]} rows={data.groups.map((g, i) => [g.name || "Group " + (i + 1), count(g.licenseCount)])} /></CardContent></Card></>;
+  return <LicenseInventory data={data} missing={missing} performance={performance} performanceUnavailable={performanceUnavailable} historyContext={historyContext} pagination={pagination} onOpen={setSelectedLicense} onAliasSaved={(licenseId, alias) => setVerifiedAliases(previous => ({ ...previous, [licenseId]: alias }))} />;
 }
 function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext }) {
   const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
   const fleet = data.fleetSummary[0];
-  return <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"><Stat label="Bound licenses" value={count(fleet?.boundLicenses)} /><Stat label="Available to lease" value={count(fleet?.availableToLease)} /><Stat label="24-hour rewards" value={reward(fleet?.ups24hMicros)} detail="USD before fees" /><Stat label="7-day rewards" value={reward(fleet?.ups7dMicros)} detail="USD before fees" /><Stat label="30-day rewards" value={reward(fleet?.ups30dMicros)} detail="USD before fees" /><Stat label="Flagged licenses" value={count(fleet?.flaggedLicenses)} /></div>
-    <div className="mt-4 grid gap-4 sm:grid-cols-3"><Stat label="Average uptime" value={formatUptime(fleet?.avgUptime)} detail="Unetwork fleet summary" /><Stat label="Best uptime" value={formatUptime(fleet?.bestUptime)} /><Stat label="Worst uptime" value={formatUptime(fleet?.worstUptime)} /></div>
+  return <div className="space-y-5"><MetricStrip label="Fleet rewards" items={[
+    { label: "Bound licenses", value: count(fleet?.boundLicenses) },
+    { label: "Available to lease", value: count(fleet?.availableToLease) },
+    { label: "24-hour rewards", value: reward(fleet?.ups24hMicros), details: ["USD before fees"] },
+    { label: "7-day rewards", value: reward(fleet?.ups7dMicros), details: ["USD before fees"] },
+    { label: "30-day rewards", value: reward(fleet?.ups30dMicros), details: ["USD before fees"] },
+    { label: "Flagged licenses", value: count(fleet?.flaggedLicenses) },
+  ]} />
+    <MetricStrip label="Fleet uptime" items={[
+      { label: "Average uptime", value: formatUptime(fleet?.avgUptime), details: ["Unetwork fleet summary"] },
+      { label: "Best uptime", value: formatUptime(fleet?.bestUptime) },
+      { label: "Worst uptime", value: formatUptime(fleet?.worstUptime) },
+    ]} />
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Fleet performance</CardTitle><p className="panel-note mt-1">25 per page · Expand a license for node identity and all reward windows</p></CardHeader><CardContent>
       <DataTable label="Fleet performance" unavailable={missing.includes("statistics.license-performance")} headers={["License / node details", "Bound", "7d uptime", "24h rewards", "7d rewards", "Total rewards"]} rows={data.licensePerformance.map((r, i) => [
         <RecordDetails label={r.alias || (r.licenseId ? shortAddress(r.licenseId) : "License " + (i + 1))} fields={[["License ID", r.licenseId], ["Node ID", r.nodeId], ["Leased", r.leased == null ? "—" : r.leased ? "Yes" : "No"], ["Flagged", r.flagged == null ? "—" : r.flagged ? "Yes" : "No"], ["30-day rewards", reward(r.ups30dMicros)]]}>{historyContext && r.licenseId && <Button variant="outline" size="sm" onClick={() => setSelectedLicense(r.licenseId!)}>View reward & uptime history</Button>}</RecordDetails>,
         r.bound == null ? "—" : r.bound ? "Yes" : "No", formatUptime(r.uptime7d), reward(r.ups24hMicros), reward(r.ups7dMicros), reward(r.upsAllMicros),
       ])} empty="No fleet performance records returned." />
-    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<NetworkAnalytics data={data} /><div className="mt-5"><Trend daily={data.daily ?? []} unavailable={missing.includes("rewards.daily-statistics")} /></div></>;
+    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<WorkspaceActions title="Fleet actions" description="Take the next operator action without losing the current performance context." actions={[{ label: "Manage license inventory", href: "#/licenses", detail: "Open bulk selection, row diagnostics, and lease-review actions." }, { label: "Review reward history", href: "#/rewards", detail: "Inspect allocations and payout records for the account." }, { label: "Compare uptime trends", href: "#/trends", detail: "Open combined reward and uptime charts." }]} /><NetworkAnalytics data={data} /><Trend daily={data.daily ?? []} unavailable={missing.includes("rewards.daily-statistics")} /></div>;
 }
 function Bridge({ data }: { data: BridgeOverview }) {
-  return <><div className="grid gap-4 md:grid-cols-3"><Stat label="Supported chains" value={count(data.configuredChainCount)} /><Stat label="Assets in transit" value={count(data.transitAssetCount)} /><Stat label="Bridge requests" value={count(data.requestCount)} /></div><Card className="table-panel mt-5"><CardHeader><CardTitle>Bridge activity</CardTitle></CardHeader><CardContent><DataTable label="Bridge activity" headers={["Created", "Route", "Licenses", "Status"]} rows={data.requests.map(r => [dateLabel(r.createdAt), r.srcChainId + " → " + r.dstChainId, r.licenseCount, r.status])} empty={data.requestCount == null ? "Bridge history is unavailable." : "No bridge requests returned."} /></CardContent></Card><p className="panel-note mt-4">Read-only bridge activity. Creating or signing transfers is not supported in NodeHub yet.</p></>;
+  return <div className="space-y-5"><MetricStrip label="Bridge summary" items={[
+    { label: "Supported chains", value: count(data.configuredChainCount) },
+    { label: "Assets in transit", value: count(data.transitAssetCount) },
+    { label: "Bridge requests", value: count(data.requestCount) },
+  ]} /><Card className="table-panel"><CardHeader><CardTitle>Bridge activity</CardTitle></CardHeader><CardContent><DataTable label="Bridge activity" headers={["Created", "Route", "Licenses", "Status"]} rows={data.requests.map(r => [dateLabel(r.createdAt), r.srcChainId + " → " + r.dstChainId, r.licenseCount, r.status])} empty={data.requestCount == null ? "Bridge history is unavailable." : "No bridge requests returned."} /></CardContent></Card><WorkspaceActions title="Bridge actions" description="Bridge activity is available for monitoring; transaction creation and signing remain outside NodeHub until the upstream contract is verified." actions={[{ label: "Review licenses in transit", href: "#/licenses", detail: "Filter the loaded inventory to licenses marked in transit." }, { label: "Inspect security state", href: "#/security", detail: "Review account verification and session-related information." }, { label: "Create or sign transfer", detail: "Read-only bridge mode is active; no transfer write is available.", disabled: true }]} /><p className="panel-note">Read-only bridge activity. Creating or signing transfers is not supported in NodeHub yet.</p></div>;
 }
 function Account({ data, settings, missing = [] }: { data: AccountStatus; settings: boolean; missing?: string[] }) {
-  if (settings) return <Card>
+  if (settings) return <div className="space-y-5"><Card>
     <CardHeader><CardTitle>Lease preferences</CardTitle><p className="panel-note mt-1">Current account preferences · Read-only</p></CardHeader>
     <CardContent><DataTable label="Lease preferences" unavailable={missing.includes("wallet.settings")} headers={["Preference", "Value"]} rows={[
       ["Default share", decimal(data.wallet?.licenseLeaseDefaultSharePercentage, "%")],
@@ -188,7 +179,7 @@ function Account({ data, settings, missing = [] }: { data: AccountStatus; settin
       ["Minimum uptime", decimal(data.wallet?.licenseLeaseDefaultMinUptimePercentage, "%")],
       ["Marketplace", data.wallet?.licenseMarketplaceOn == null ? "—" : data.wallet.licenseMarketplaceOn ? "Enabled" : "Disabled"],
     ]} /></CardContent>
-  </Card>;
+  </Card><WorkspaceActions title="Settings actions" description="Review the preferences NodeHub can currently read without implying a successful provider write." actions={[{ label: "Open license actions", href: "#/licenses", detail: "Edit settings and lease actions are review-only until write verification is complete." }, { label: "Review security status", href: "#/security", detail: "Inspect account and verification state." }, { label: "Save preference changes", detail: "Provider authorization and post-write readback are not verified.", disabled: true }]} /></div>;
   return <div className="grid gap-5 lg:grid-cols-2">
     <Card><CardHeader><CardTitle>Identity verification</CardTitle></CardHeader><CardContent>
       {missing.includes("kyc.status") ? <Empty>Verification status is temporarily unavailable.</Empty> : <>
@@ -203,6 +194,7 @@ function Account({ data, settings, missing = [] }: { data: AccountStatus; settin
       </>}
       <p className="panel-note mt-6">Message counts only. Conversation content is not connected yet.</p>
     </CardContent></Card>
+    <WorkspaceActions title="Security actions" description="Keep identity, session, and account data in one review loop." actions={[{ label: "Refresh account session", href: "#/overview", detail: "Return to the account summary and reload current data." }, { label: "Review lease preferences", href: "#/settings", detail: "Inspect marketplace and default lease values." }, { label: "Open support messages", detail: "Conversation content is not connected to NodeHub yet.", disabled: true }]} />
   </div>;
 }
 
@@ -253,7 +245,7 @@ export function App() {
   useEffect(() => { setLicensePage(1); setNodePage(1); }, [identity]);
   const summary = useResource(authenticated && ["Overview", "Rewards", "Trends"].includes(active), loadSummary, identity, revision, expireSession);
   const licenses = useResource(authenticated && active === "Licenses", licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession);
-  const nodes = useResource(authenticated && ["Nodes", "Trends"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
+  const nodes = useResource(authenticated && ["Nodes", "Trends", "Licenses"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession);
   const account = useResource(authenticated && ["Security", "Settings"].includes(active), loadAccount, identity, revision, expireSession);
   const publicConfig = useResource(true, loadPublicConfig, "public", revision);
@@ -297,11 +289,11 @@ export function App() {
   const loading = summary.loading || licenses.loading || nodes.loading || bridge.loading || account.loading;
   return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
-    {checking ? <p className="text-sm text-slate-500">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
+    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
-      </> : active === "Licenses" ? <Surface value={licenses}>{(data, missing) => <Licenses data={data} missing={missing} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
+      </> : active === "Licenses" ? <Surface value={licenses}>{(data, missing) => <Licenses data={data} missing={missing} performance={nodes.data?.licensePerformance} performanceUnavailable={nodes.data == null || nodes.missing.includes("statistics.license-performance")} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
       : active === "Nodes" ? <>
         <Surface value={nodes}>{(data, missing) => <Nodes data={data} missing={missing} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
         <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />

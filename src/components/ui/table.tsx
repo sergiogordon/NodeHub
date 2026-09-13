@@ -6,7 +6,7 @@ export function Table({ className, ...props }: HTMLAttributes<HTMLTableElement>)
 }
 
 export function TableHeader({ className, ...props }: HTMLAttributes<HTMLTableSectionElement>) {
-  return <thead className={cn("[&_tr]:border-b", className)} {...props} />;
+  return <thead className={cn("[&_tr]:border-b [&_tr]:border-[var(--border-soft)]", className)} {...props} />;
 }
 
 export function TableBody({ className, ...props }: HTMLAttributes<HTMLTableSectionElement>) {
@@ -18,9 +18,9 @@ export function TableRow({ className, ...props }: HTMLAttributes<HTMLTableRowEle
 }
 
 export function TableHead({ className, ...props }: ThHTMLAttributes<HTMLTableCellElement>) {
-  return <th className={cn("h-10 px-4 text-left align-middle text-xs font-medium text-[var(--text-subtle)]", className)} {...props} />;
+  return <th className={cn("h-9 px-3 text-left align-middle text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-subtle)]", className)} {...props} />;
 }
 
 export function TableCell({ className, ...props }: TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("p-4 align-middle text-[var(--text)]", className)} {...props} />;
+  return <td className={cn("px-3 py-3 align-middle text-[13px] text-[var(--text)]", className)} {...props} />;
 }

@@ -31,7 +31,7 @@ function HourlyIncentives({ rows }: { rows: HourlyRecord[] }) {
           {[...geometry.byHour.entries()].map(([hour, row]) => {
             const y = geometry.scale(row.sumMicros);
             const x = 28 + hour * 31;
-            return <rect key={hour} x={x} y={Math.min(y, geometry.baseline)} width="16" height={Math.abs(geometry.baseline - y)} rx="3" fill="var(--chart-line)" opacity="0.82"><title>{`${String(hour).padStart(2, "0")}:00 UTC · ${formatRewards(row.sumMicros)} · ${row.allocationCount.toLocaleString()} allocations`}</title></rect>;
+            return <rect key={hour} x={x} y={Math.min(y, geometry.baseline)} width="16" height={Math.abs(geometry.baseline - y)} rx="3" fill="var(--chart-bar)"><title>{`${String(hour).padStart(2, "0")}:00 UTC · ${formatRewards(row.sumMicros)} · ${row.allocationCount.toLocaleString()} allocations`}</title></rect>;
           })}
         </svg>
         <details className="mt-3 text-sm text-[var(--text-muted)]">

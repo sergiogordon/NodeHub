@@ -28,17 +28,17 @@ export function ConnectAccountCard({ state, onSignIn, onCancel, chains = [], wal
       : state.walletReady
       ? "Your wallet is ready. Authenticate with Unetwork to load your rewards, licenses, and network activity here in NodeHub."
       : "Connect Coinbase Wallet or another compatible browser wallet, then confirm a sign-in message to access your Unetwork account.";
-  return <Card className={(blocked ? "state-callout " : "") + "auth-card border-blue-100"}><CardContent className="p-7 sm:p-9">
-    <div className="auth-card-mark mb-5"><WalletCards size={23} aria-hidden="true" /></div>
-    <h2 className="text-xl font-semibold text-[var(--text-strong)]">{title}</h2>
+  return <Card className={(blocked ? "state-callout " : "") + "auth-card"}><CardContent className="p-7 sm:p-9">
+    <div className="auth-card-mark mb-5"><WalletCards size={22} aria-hidden="true" /></div>
+    <h2 className="text-2xl font-semibold tracking-tight text-[var(--text-strong)]">{title}</h2>
     <p role={blocked ? "alert" : undefined} className="mt-3 max-w-xl text-sm leading-6 text-[var(--text-muted)]">{detail}</p>
     {!unsupported && <ol aria-label="Account connection steps" className="mt-6 grid gap-3 sm:grid-cols-2">
       <li className={"auth-step flex items-center gap-3 rounded-xl border p-4 " + (state.walletReady ? "auth-step-complete" : "")}>
-        <span aria-hidden="true" className={"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs " + (state.walletReady ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500")}>{state.walletReady ? <Check size={15} /> : state.busy ? <LoaderCircle size={15} className="animate-spin" /> : "1"}</span>
+        <span aria-hidden="true" className={"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs " + (state.walletReady ? "bg-[var(--accent-soft)] text-[var(--accent-strong)]" : "bg-[var(--surface)] text-[var(--text-subtle)]")}>{state.walletReady ? <Check size={15} /> : state.busy ? <LoaderCircle size={15} className="animate-spin" /> : "1"}</span>
         <div><p className="text-sm font-semibold text-[var(--text-strong)]">Connect wallet</p><p className="mt-1 text-xs text-[var(--text-subtle)]">{state.walletReady ? "Complete · Wallet ready" : walletError ? "Needs attention · Try again" : "Not connected yet"}</p></div>
       </li>
       <li className={"auth-step auth-step-pending flex items-center gap-3 rounded-xl border p-4 " + ((blocked || walletError) ? "state-callout" : "")}>
-        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs text-blue-700">{state.busy && state.walletReady ? <LoaderCircle size={15} className="animate-spin" /> : "2"}</span>
+        <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--surface)] text-xs text-[var(--text-muted)]">{state.busy && state.walletReady ? <LoaderCircle size={15} className="animate-spin" /> : "2"}</span>
         <div><p className="text-sm font-semibold text-[var(--text-strong)]">Sign in to Unetwork</p><p className="mt-1 text-xs text-[var(--text-subtle)]">{blocked ? "Authentication failed · Retry available" : walletError ? "Needs attention · Try again" : state.busy && state.walletReady ? "In progress…" : state.walletReady ? "Required · Account access" : "After wallet connection"}</p></div>
       </li>
     </ol>}

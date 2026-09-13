@@ -10,6 +10,7 @@ import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { LicensePerformanceChart } from "./license-performance-chart";
+import { ActivityList } from "./activity-list";
 import { buildLicenseAnalytics, buildLicenseWindowAnalytics, type LicenseAnalytics } from "../lib/license-analytics";
 
 export type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
@@ -23,7 +24,7 @@ export function UptimeTrend({ data }: { data: LicenseHistoryData }) {
       <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" />
       {geometry.points.map(point => <circle key={point.date} cx={point.x} cy={point.y} r="3" fill="var(--chart-line)"><title>{point.date + ": " + formatUptime(point.uptime)}</title></circle>)}
       <text x="85" y="207" fontSize="11" fill="var(--chart-label)">{data.startDate}</text><text x="735" y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{data.endDate}</text>
-    </svg> : <p className="py-8 text-sm text-slate-600">No uptime records returned in this period.</p>}
+    </svg> : <p className="py-8 text-sm text-[var(--text-muted)]">No uptime records returned in this period.</p>}
     <p className="panel-note mt-3">Gaps mean no record was returned—not zero uptime.</p>
   </CardContent></Card>;
 }
@@ -40,6 +41,7 @@ export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", analytics.totalRewardsMicros === null ? "—" : formatRewards(analytics.totalRewardsMicros)], ["Days with earnings", analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(analytics.averageUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
     <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
+    {data.daily.length > 0 && <Card className="table-panel"><CardHeader><CardTitle>Activity</CardTitle><p className="panel-note">Returned UTC days for this license. Days without earnings stay visible as gaps in the record.</p></CardHeader><CardContent><ActivityList days={data.daily} empty="No daily records returned for this license in this period." /></CardContent></Card>}
     <Card className="table-panel" aria-label="License window comparison"><CardHeader><CardTitle>Window comparison</CardTitle><p className="panel-note">Exact reward and uptime summaries from returned daily records. A longer comparison stays unavailable until that period is loaded.</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-3">{windows.map(window => <div key={window.label} className="metric-inset rounded-xl border border-[var(--border)] p-4"><dt className="metric-label">{window.label}</dt><dd className="metric-value mt-2 text-xl">{window.analytics?.totalRewardsMicros === null || !window.analytics ? "—" : formatRewards(window.analytics.totalRewardsMicros)}</dd><dd className="panel-note mt-2">{!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning days · ${formatUptime(window.analytics.averageUptime)} avg uptime`}</dd></div>)}</dl></CardContent></Card>
     <PerformanceAnalytics analytics={analytics} />
     <LicensePerformanceChart data={data} />
