@@ -9,7 +9,7 @@ aggregate account-read routes with `state: ok`, local replay rejection, unknown
 license rejection, owner-selector rejection, and logout with upstream revocation.
 It does not use fixture data and does not change licenses or financial state.
 
-The latest automated suite contains 208 passing tests. A populated-account
+The latest automated suite contains 209 passing tests. A populated-account
 visual acceptance record exists in the authentication findings, but the latest
 agent-run browser check could not inspect the Coinbase extension page because
 the browser security policy blocks extension URLs; that pending signature was

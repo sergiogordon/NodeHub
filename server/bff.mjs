@@ -18,6 +18,10 @@ import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
 // development origins available; external origins still require a configured
 // HTTPS allowlist entry.
 const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
+// Environment configuration is not sufficient authority for a real-account
+// mutation. This remains false until the provider's authorization, side-effect,
+// idempotency, and readback evidence is reviewed in source control.
+const LIVE_MUTATION_CONTRACT_APPROVED = false;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10_000;
 const DEFAULT_UPSTREAM_MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_TIMEOUT_MS = 60_000;
@@ -239,7 +243,7 @@ export function configFromEnv(env) {
     // Deliberately opt-in: this switch is only usable with the loopback live
     // server guard above, and remains off until each provider write contract
     // has been accepted with controlled evidence.
-    liveMutationsAccepted: env.UNETWORK_LIVE_MUTATIONS === "1",
+    liveMutationsAccepted: LIVE_MUTATION_CONTRACT_APPROVED && env.UNETWORK_LIVE_MUTATIONS === "1",
     localAuthEnabled: env.NODE_ENV !== "production" && env.BFF_LOCAL_AUTH === "1",
     allowedOrigins: normalizeAllowedOrigins(configuredOrigins.length > 0 ? configuredOrigins : DEFAULT_ALLOWED_ORIGINS),
     upstreamTimeoutMs: boundedInteger(env.UNETWORK_UPSTREAM_TIMEOUT_MS, {

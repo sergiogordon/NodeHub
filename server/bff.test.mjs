@@ -164,6 +164,10 @@ describe("BFF origin policy", () => {
     assert.deepEqual(configFromEnv({}).allowedOrigins, ["http://localhost:5173", "http://127.0.0.1:5173"]);
   });
 
+  it("keeps real-account mutations disabled even when the environment flag is set", () => {
+    assert.equal(configFromEnv({ UNETWORK_LIVE_MUTATIONS: "1" }).liveMutationsAccepted, false);
+  });
+
   it("normalizes exact origin entries and removes duplicates", () => {
     assert.deepEqual(
       normalizeAllowedOrigins(["http://localhost:5173", "http://localhost:5173"]),

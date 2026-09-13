@@ -185,14 +185,17 @@ and never calls a mutation RPC. The response carries
 implying that the provider has been changed.
 
 `POST /api/licenses/management/confirm` accepts only `{ confirmationId }`.
-When the explicit `UNETWORK_LIVE_MUTATIONS=1` loopback opt-in is present, the
-server consumes the one-use preview, re-reads the exact management record,
-rejects any changed before-state, submits the one typed RPC body, and performs
-one account-scoped readback. The response is `verified` only when the
-requested transition is visible in that readback; otherwise it is
-`unconfirmed`, and the browser is told not to retry automatically. Without the
-opt-in, confirmation fails with `LIVE_MUTATION_NOT_ACCEPTED` before an
-upstream write is attempted.
+The `UNETWORK_LIVE_MUTATIONS=1` value is only a deployment intent flag. It is
+not sufficient to enable the executor: a source-controlled approval constant
+also remains false until provider authorization, side effects, idempotency, and
+readback evidence are accepted. After that approval exists, the server will
+consume the one-use preview, re-read the exact management record, reject any
+changed before-state, submit the one typed RPC body, and perform one
+account-scoped readback. The response is `verified` only when the requested
+transition is visible in that readback; otherwise it is `unconfirmed`, and the
+browser is told not to retry automatically. Until both gates are open,
+confirmation fails with `LIVE_MUTATION_NOT_ACCEPTED` before an upstream write
+is attempted.
 
 The same design is used by the alias confirmation route. The browser requires
 an action-time checkbox before either executor can submit, while the server
