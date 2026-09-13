@@ -14,6 +14,7 @@ export type RewardAnalyticsDay = {
 };
 
 export type RewardAnalytics = {
+  days: RewardAnalyticsDay[];
   observedDays: number;
   knownRewardDays: number;
   earningDays: number;
@@ -98,6 +99,7 @@ export function buildRewardAnalytics(input: RewardAnalyticsInput[]): RewardAnaly
   }
   const allocationRows = days.filter(row => row.allocationCount !== null);
   return {
+    days,
     observedDays: days.length,
     knownRewardDays: known.length,
     earningDays: earning.length,

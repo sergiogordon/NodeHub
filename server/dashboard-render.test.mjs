@@ -179,6 +179,7 @@ test("reward performance profile derives truthful daily rollups and preserves ga
     { date: "2026-09-13", amountMicros: "500000", allocationCount: 1 },
   ]);
   assert.equal(analytics.observedDays, 3);
+  assert.equal(analytics.days.length, 3);
   assert.equal(analytics.earningDays, 3);
   assert.equal(analytics.totalRewardsMicros?.toString(), "4000000");
   assert.equal(analytics.averagePerObservedDayMicros?.toString(), "1333333");
@@ -186,11 +187,13 @@ test("reward performance profile derives truthful daily rollups and preserves ga
   assert.equal(analytics.longestEarningStreak, 2);
   assert.equal(analytics.currentEarningStreak, 1);
   assert.equal(analytics.totalAllocations, 6);
-  const html = render("RewardAnalytics", { daily: [{ date: "2026-09-10", amountMicros: "1000000", allocationCount: 2 }] });
+  const html = render("RewardAnalytics", { daily: [{ date: "2026-09-10", amountMicros: "1000000", allocationCount: 2 }, { date: "2026-09-12", amountMicros: "500000", allocationCount: 1 }] });
   assert.match(html, /Reward performance profile/);
   assert.match(html, /Average \/ observed day/);
   assert.match(html, /Allocations loaded/);
   assert.match(html, /Missing reward days/);
+  assert.match(html, /Daily activity coverage/);
+  assert.match(html, /no record returned/);
   const incomplete = views.buildRewardAnalytics([{ date: "2026-09-10", amountMicros: null, allocationCount: null }]);
   assert.equal(incomplete.totalRewardsMicros, null);
   assert.equal(incomplete.currentEarningStreak, null);

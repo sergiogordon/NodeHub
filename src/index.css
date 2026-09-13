@@ -42,6 +42,17 @@
   background: var(--app-bg);
 }
 
+.activity-cell,
+.activity-legend-cell {
+  display: block;
+  min-height: 1.25rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
+  border-radius: 0.3rem;
+  background: color-mix(in srgb, var(--accent) calc(18% + (var(--activity-strength, 0) * 62%)), var(--surface-inset));
+}
+.activity-cell-unreported { background: var(--surface-inset); border-color: var(--border-soft); }
+.activity-legend-cell { width: 0.8rem; min-height: 0.8rem; }
+
 * {
   box-sizing: border-box;
 }
