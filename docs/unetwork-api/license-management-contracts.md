@@ -61,6 +61,16 @@ now mirrors those bounds in a disabled management preview. The values are
 displayed only when the corresponding upstream settings read succeeds; no
 default is invented when that source is unavailable.
 
+In a fresh read-only pass over the same signed-in account, the provider showed
+5,005 licenses and the selected license's Settings tab reported `No Alias`,
+`Share UNO 45% / ULO 55%`, `Duration 12 months`, `Min. Uptime 60%`, and
+Marketplace Visibility `Hidden`. Its Lease tab reported `No active lease` and
+offered only `Generate a Lease`. NodeHub therefore disables end/extend reviews
+when the current account-scoped read does not report `isLeased: true`; it does
+not turn an inactive license into a lease-action target. Generating a lease is
+outside the requested end/extend/revoke flow and remains unimplemented until
+its authorization and side-effect contract is separately verified.
+
 ### Fresh signed-in provider read (redacted)
 
 In the authorized signed-in browser session on 2026-09-13, the provider's
