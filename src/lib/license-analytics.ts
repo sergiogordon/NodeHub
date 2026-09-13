@@ -14,6 +14,7 @@ export type LicenseAnalytics = {
   uptimeDays: number;
   totalRewardsMicros: bigint | null;
   averageRewardsMicros: bigint | null;
+  averageRewardsPerEarningDayMicros: bigint | null;
   bestDay: LicenseAnalyticsRow | null;
   worstDay: LicenseAnalyticsRow | null;
   averageUptime: number | null;
@@ -57,7 +58,8 @@ export function buildLicenseAnalytics(daily: Array<{ date: string; uptime: numbe
   const rewards = rows.map(row => row.rewardsMicros);
   const uptimeRows = rows.filter(row => row.uptime !== null);
   const totalRewardsMicros = rewards.length ? rewards.reduce((sum, value) => sum + value, 0n) : null;
-  const rewardDays = rows.filter(row => row.rewardsMicros > 0n).length;
+  const earningRewards = rows.filter(row => row.rewardsMicros > 0n).map(row => row.rewardsMicros);
+  const rewardDays = earningRewards.length;
   const bestDay = rows.reduce<LicenseAnalyticsRow | null>((best, row) => best === null || row.rewardsMicros > best.rewardsMicros ? row : best, null);
   const worstDay = rows.reduce<LicenseAnalyticsRow | null>((worst, row) => worst === null || row.rewardsMicros < worst.rewardsMicros ? row : worst, null);
   const totalAllocations = rows.reduce((sum, row) => sum + row.allocationCount, 0);
@@ -82,6 +84,7 @@ export function buildLicenseAnalytics(daily: Array<{ date: string; uptime: numbe
     uptimeDays: uptimeRows.length,
     totalRewardsMicros,
     averageRewardsMicros: averageInteger(rewards),
+    averageRewardsPerEarningDayMicros: averageInteger(earningRewards),
     bestDay,
     worstDay,
     averageUptime: uptimeRows.length ? uptimeRows.reduce((sum, row) => sum + row.uptime!, 0) / uptimeRows.length : null,

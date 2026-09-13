@@ -21,6 +21,7 @@ test("license analytics derives exact reward totals and sparse-day metrics", () 
   assert.equal(result.rewardDays, 3);
   assert.equal(result.totalRewardsMicros, 45000n);
   assert.equal(result.averageRewardsMicros, 11250n);
+  assert.equal(result.averageRewardsPerEarningDayMicros, 15000n);
   assert.equal(result.bestDay.date, "2026-09-02");
   assert.equal(result.worstDay.date, "2026-09-04");
   assert.equal(result.uptimeDays, 3);
@@ -44,6 +45,7 @@ test("license analytics does not treat missing or malformed rows as zero", () =>
   ]);
   assert.equal(result.returnedDays, 2);
   assert.equal(result.totalRewardsMicros, 3000000n);
+  assert.equal(result.averageRewardsPerEarningDayMicros, 1500000n);
   assert.equal(result.uptimeDays, 1);
   assert.equal(result.currentEarningStreak, 1);
   assert.equal(result.longestEarningStreak, 1);

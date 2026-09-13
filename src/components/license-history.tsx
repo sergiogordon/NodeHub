@@ -3,7 +3,7 @@ import { LoaderCircle } from "lucide-react";
 import { getLicenseHistory, type LicenseHistoryData } from "../lib/bff-client";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatDate, formatRewardsUsd as formatRewards } from "../lib/reward-format";
-import { formatUptime } from "../lib/uptime-format";
+import { formatRatioPercent, formatUptime } from "../lib/uptime-format";
 import { uptimeGeometry } from "../lib/uptime-series";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
@@ -57,9 +57,11 @@ function PerformanceAnalytics({ analytics }: { analytics: LicenseAnalytics }) {
       <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
         <div><dt className="metric-label">Recorded rewards</dt><dd className="metric-value mt-2 text-xl">{analytics.totalRewardsMicros === null ? "—" : formatRewards(analytics.totalRewardsMicros)}</dd></div>
         <div><dt className="metric-label">Average / returned day</dt><dd className="metric-value mt-2 text-xl">{analytics.averageRewardsMicros === null ? "—" : formatRewards(analytics.averageRewardsMicros)}</dd></div>
+        <div><dt className="metric-label">Average / earning day</dt><dd className="metric-value mt-2 text-xl">{analytics.averageRewardsPerEarningDayMicros === null ? "—" : formatRewards(analytics.averageRewardsPerEarningDayMicros)}</dd></div>
         <div><dt className="metric-label">Best earning day</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{dayLabel(analytics.bestDay)}<span className="mt-1 block font-normal text-[var(--text-muted)]">{rewardLabel(analytics.bestDay)}</span></dd></div>
         <div><dt className="metric-label">Lowest earning day</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{dayLabel(analytics.worstDay)}<span className="mt-1 block font-normal text-[var(--text-muted)]">{rewardLabel(analytics.worstDay)}</span></dd></div>
         <div><dt className="metric-label">Earning days</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "—"}<span className="ml-1 text-xs font-normal text-[var(--text-muted)]">of {analytics.returnedDays.toLocaleString()} returned</span></dd></div>
+        <div><dt className="metric-label">Earning-day rate</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{formatRatioPercent(analytics.returnedDays ? analytics.rewardDays / analytics.returnedDays : null)}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">Positive reward / returned day</span></dd></div>
         <div><dt className="metric-label">Current earning streak</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? streakLabel(analytics.currentEarningStreak) : "—"}</dd></div>
         <div><dt className="metric-label">Longest earning streak</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? streakLabel(analytics.longestEarningStreak) : "—"}</dd></div>
         <div><dt className="metric-label">Average reported uptime</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{formatUptime(analytics.averageUptime)}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">{analytics.uptimeDays.toLocaleString()} of {analytics.returnedDays.toLocaleString()} days reported</span></dd></div>
