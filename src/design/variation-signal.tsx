@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Activity,
   ArrowLeftRight,
@@ -6,6 +7,7 @@ import {
   Gift,
   LayoutDashboard,
   ListChecks,
+  Menu,
   MessageSquare,
   Network,
   PackageOpen,
@@ -15,6 +17,7 @@ import {
   Terminal,
   Ticket,
   TrendingUp,
+  X,
 } from "lucide-react";
 import {
   WORKSPACES,
@@ -56,8 +59,12 @@ function stageTone(stage: string) {
 }
 
 export function VariationSignal() {
+  const [navOpen, setNavOpen] = useState(false);
+  const closeNav = () => setNavOpen(false);
+
   return (
-    <div className="dz-signal dz-root">
+    <div className="dz-signal dz-root" data-nav-open={navOpen}>
+      <div className="dz-nav-backdrop" onClick={closeNav} aria-hidden />
       <div className="dz-app">
         <aside className="dz-side">
           <div className="dz-brand">
@@ -68,13 +75,22 @@ export function VariationSignal() {
               <p className="dz-brand-name">NODEHUB</p>
               <p className="dz-brand-sub">Signal / Ops</p>
             </div>
+            <button
+              type="button"
+              className="dz-nav-close dz-panel"
+              onClick={closeNav}
+              aria-label="Close navigation"
+              style={{ marginLeft: "auto", width: 34, height: 34, color: "var(--text)", cursor: "pointer" }}
+            >
+              <X size={16} />
+            </button>
           </div>
           <p className="dz-nav-group">Workspace</p>
           <nav className="space-y-0.5">
             {WORKSPACES.map((item, i) => {
               const Icon = navIcons[item.name];
               return (
-                <a key={item.name} className="dz-nav-link" data-active={i === 0} href="#/design/signal">
+                <a key={item.name} className="dz-nav-link" data-active={i === 0} href="#/design/signal" onClick={closeNav}>
                   <Icon size={16} strokeWidth={2} />
                   {item.name}
                 </a>
@@ -99,6 +115,15 @@ export function VariationSignal() {
 
         <div className="dz-main">
           <header className="dz-topbar">
+            <button
+              type="button"
+              className="dz-only-sm dz-panel"
+              onClick={() => setNavOpen(true)}
+              aria-label="Open navigation"
+              style={{ width: 44, height: 44, flexShrink: 0, color: "var(--text)", cursor: "pointer" }}
+            >
+              <Menu size={18} />
+            </button>
             <div>
               <h1 className="dz-mono" style={{ color: "var(--text-strong)", fontSize: "1.1rem", fontWeight: 600, margin: 0 }}>
                 OVERVIEW

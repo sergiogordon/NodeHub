@@ -735,3 +735,88 @@
   height: 100%;
   display: block;
 }
+
+/* ------------------------------------------------------------- */
+/* MOBILE-FIRST: switcher overflow + workspace nav drawer         */
+/* ------------------------------------------------------------- */
+
+/* concept switcher: scroll the tabs instead of overflowing the page */
+@media (max-width: 720px) {
+  .dz-switcher {
+    padding: 0.55rem 0.75rem;
+    gap: 0.5rem;
+    overflow: hidden;
+  }
+  .dz-switcher-brand {
+    display: none;
+  }
+  .dz-tabs {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    justify-content: flex-start;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .dz-tabs::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* hamburger + backdrop are hidden until mobile */
+.dz-only-sm {
+  display: none;
+}
+.dz-nav-backdrop {
+  display: none;
+}
+.dz-nav-close {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .dz-only-sm {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* re-enable the sidebar as an off-canvas drawer */
+  .dz-root .dz-side {
+    display: flex;
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 100dvh;
+    width: min(86vw, 300px);
+    z-index: 70;
+    transform: translateX(-100%);
+    transition: transform 240ms ease;
+    padding-top: 1.25rem;
+    box-shadow: 0 0 48px rgba(0, 0, 0, 0.55);
+  }
+  .dz-root[data-nav-open="true"] .dz-side {
+    transform: translateX(0);
+  }
+  .dz-root[data-nav-open="true"] .dz-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 65;
+    background: rgba(4, 6, 6, 0.62);
+    backdrop-filter: blur(2px);
+  }
+  .dz-nav-close {
+    display: grid;
+    place-items: center;
+  }
+
+  /* comfortable touch targets */
+  .dz-nav-link {
+    min-height: 44px;
+  }
+  .dz-content {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+}
