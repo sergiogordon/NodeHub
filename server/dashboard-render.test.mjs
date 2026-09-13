@@ -268,6 +268,7 @@ test("Rewards includes real earning-license counts and a truthful combined compa
   const comparison = render("EarningLicenseChart", { daily: null });
   assert.match(comparison, /Earnings &amp; earning licenses/);
   assert.match(comparison, /does not draw a guessed license trend/);
+  assert.match(comparison, /Earning-license chart window/);
   assert.match(comparison, /Earning-license chart type/);
   const populated = render("EarningLicenseChart", {
     daily: [{ date: "2026-09-12", amountMicros: "1234567" }],

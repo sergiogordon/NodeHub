@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, utcDay } from "../lib/reward-format";
-import { buildEarningLicenseWindows, buildObservedEarningLicenseHistory, observedHistoryWindow, type DailyRewardRecord, type EarningLicenseHistoryWindow, type EarningLicenseSnapshot, type EarningLicenseWindowCounts, type RewardWindowSummary } from "../lib/earning-license-series";
+import { buildEarningLicenseWindows, buildObservedEarningLicenseHistory, observedHistoryWindow, type DailyRewardRecord, type EarningLicenseHistoryWindow, type EarningLicenseSnapshot, type EarningLicenseWindowCounts, type EarningWindowKey, type RewardWindowSummary } from "../lib/earning-license-series";
 
 type ChartType = "bar" | "line" | "area";
 
@@ -101,12 +101,14 @@ export function EarningLicenseChart({
   dailyUnavailable?: boolean;
 }) {
   const [chartType, setChartType] = useState<ChartType>("bar");
+  const [windowKey, setWindowKey] = useState<EarningWindowKey | "ALL">("ALL");
   const rows = buildEarningLicenseWindows({ daily, rewardWindows, counts });
-  const rewardRange = rewardBounds(rows);
-  const licenseValues = rows.map(row => row.licenseCount).filter((value): value is number => value !== null && Number.isFinite(value));
+  const chartRows = windowKey === "ALL" ? rows : rows.filter(row => row.key === windowKey);
+  const rewardRange = rewardBounds(chartRows);
+  const licenseValues = chartRows.map(row => row.licenseCount).filter((value): value is number => value !== null && Number.isFinite(value));
   const maxLicenses = Math.max(0, ...licenseValues);
   const rewardBaseline = rewardY(0n, rewardRange.min, rewardRange.max) ?? 180;
-  const plotted = rows.map((row, index) => ({
+  const plotted = chartRows.map((row, index) => ({
     row,
     x: 150 + index * 290,
     rewardY: rewardY(row.rewardsMicros, rewardRange.min, rewardRange.max),
@@ -117,13 +119,13 @@ export function EarningLicenseChart({
   const canPlot = rewardPoints.length > 0 || licensePoints.length > 0;
 
   return <Card className="chart-panel mt-5">
-    <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>Earnings &amp; earning licenses</CardTitle><p className="panel-note mt-1">Compare reward value with unique licenses that earned in each provider window.</p></div><label className="chart-control-label">Chart<select aria-label="Earning-license chart type" value={chartType} onChange={event => setChartType(event.target.value as ChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label></div></CardHeader>
+    <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>Earnings &amp; earning licenses</CardTitle><p className="panel-note mt-1">Compare reward value with unique licenses that earned in each provider window.</p></div><div className="chart-controls"><label className="chart-control-label">Window<select aria-label="Earning-license chart window" value={windowKey} onChange={event => setWindowKey(event.target.value as EarningWindowKey | "ALL")} className="ui-select"><option value="ALL">All windows</option><option value="24H">24H</option><option value="7D">7D</option><option value="30D">30D</option></select></label><label className="chart-control-label">Chart<select aria-label="Earning-license chart type" value={chartType} onChange={event => setChartType(event.target.value as ChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label></div></div></CardHeader>
     <CardContent>
       <p className="panel-note mb-4">Rewards are USD from returned account records. License counts are unique licenses with positive net rewards after a complete fleet scan. The 24H count is rolling; the reward value uses Unetwork’s UTC-day field.</p>
       {!counts ? <p role="status" className="empty-state rounded-lg border border-dashed border-[var(--border-strong)] p-5 text-sm">Run the complete earning-license scan above to populate this comparison. Until both sources are available, NodeHub does not draw a guessed license trend.</p> : !canPlot ? <p role="status" className="empty-state rounded-lg border border-dashed border-[var(--border-strong)] p-5 text-sm">The account returned no plottable reward records for these windows. License counts remain available above.</p> : <>
         {dailyUnavailable && <p role="status" className="state-callout mb-3 p-3 text-xs leading-5">Daily reward history is unavailable for some windows. Missing reward values are shown as —; the license counts remain from the completed fleet scan.</p>}
         <div className="chart-legend mb-3 flex flex-wrap gap-4 text-xs" aria-label="Chart legend"><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-line)]" aria-hidden="true" />Rewards (USD)</span><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-secondary)]" aria-hidden="true" />Earning licenses</span></div>
-        <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 860 235" role="img" aria-label={`Rewards and earning licenses by ${chartType} chart for 24H, 7D and 30D`}>
+        <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 860 235" role="img" aria-label={`Rewards and earning licenses by ${chartType} chart for ${windowKey === "ALL" ? "24H, 7D and 30D" : windowKey}`}>
           {[30, 80, 130, 180].map(y => <line key={y} x1="95" x2="805" y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="4 4" />)}
           <text x="88" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(rewardRange.max)}</text>
           <text x="88" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(rewardRange.min)}</text>
