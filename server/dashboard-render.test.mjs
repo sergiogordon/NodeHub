@@ -235,6 +235,9 @@ test("Trends provides a native account-wide chart surface and per-license histor
   assert.match(html, /Earnings trend/);
   assert.match(html, /Earning licenses/);
   assert.match(html, /Earning-license chart type/);
+  assert.match(html, /Fleet performance highlights/);
+  assert.match(html, /Top 7D rewards/);
+  assert.match(html, /Lowest reported uptime/);
   assert.doesNotMatch(html, /manage\.unetwork\.io|NaN|undefined/);
   const trendsSource = readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8");
   assert.match(trendsSource, /onCountsChange=\{setEarningCounts\}/);
