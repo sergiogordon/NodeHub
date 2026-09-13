@@ -6,8 +6,8 @@ export type DailyRewardRecord = { date: string; amountMicros: string | null };
 export type RewardWindowSummary = { todayMicros?: string | null; last7DaysMicros?: string | null };
 export type EarningLicenseWindowCounts = { last24h: number; last7Days: number; last30Days: number; history?: EarningLicenseSnapshot[] };
 export type EarningLicenseSnapshot = { date: string; observedAt: string; totalLicenses: number; last24h: number; last7Days: number; last30Days: number };
-export type EarningLicenseHistoryPoint = { date: string; observedAt: string; rewardsMicros: bigint | null; licenseCount: number };
 export type EarningLicenseHistoryWindow = "24H" | "7D" | "30D";
+export type EarningLicenseHistoryPoint = { date: string; observedAt: string; rewardsMicros: bigint | null; licenseCount: number };
 export type EarningLicenseWindow = {
   key: EarningWindowKey;
   label: string;
@@ -84,7 +84,7 @@ export function buildObservedEarningLicenseHistory({
 }: {
   daily: DailyRewardRecord[] | null;
   history?: EarningLicenseSnapshot[] | null;
-}): EarningLicenseHistoryPoint[] {
+}, window: EarningLicenseHistoryWindow = "7D"): EarningLicenseHistoryPoint[] {
   if (!history?.length) return [];
   const rewards = new Map<string, bigint | null>();
   for (const row of daily ?? []) {
@@ -98,5 +98,10 @@ export function buildObservedEarningLicenseHistory({
     .filter(row => utcDay(row.date) !== null && typeof row.observedAt === "string" && Number.isFinite(Date.parse(row.observedAt)) && Number.isSafeInteger(row.last7Days) && row.last7Days >= 0)
     .slice()
     .sort((a, b) => a.date.localeCompare(b.date))
-    .map(row => ({ date: row.date, observedAt: row.observedAt, rewardsMicros: rewards.get(row.date) ?? null, licenseCount: row.last7Days }));
+    .map(row => ({
+      date: row.date,
+      observedAt: row.observedAt,
+      rewardsMicros: rewards.get(row.date) ?? null,
+      licenseCount: window === "24H" ? row.last24h : window === "30D" ? row.last30Days : row.last7Days,
+    }));
 }

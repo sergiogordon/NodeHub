@@ -48,6 +48,16 @@ test("observed earning-license history pairs only real scan dates with real rewa
   assert.doesNotMatch(history.map(row => row.date).join(","), /2026-09-11/); // no scan, no invented count point
 });
 
+test("observed earning-license history uses the selected rolling window", () => {
+  const input = {
+    daily: null,
+    history: [{ date: "2026-09-12", observedAt: "2026-09-12T12:00:00.000Z", totalLicenses: 10, last24h: 2, last7Days: 4, last30Days: 7 }],
+  };
+  assert.equal(buildObservedEarningLicenseHistory(input, "24H")[0].licenseCount, 2);
+  assert.equal(buildObservedEarningLicenseHistory(input, "7D")[0].licenseCount, 4);
+  assert.equal(buildObservedEarningLicenseHistory(input, "30D")[0].licenseCount, 7);
+});
+
 test("one-day chart means the current UTC calendar day, not fabricated hourly points", () => {
   const result = earningsSeries([row("2026-09-11", "100"), row("2026-09-12", "200"), row("2026-09-13", "300")], "1D", false, now);
   assert.deepEqual(result.points.map(point => point.date), ["2026-09-12"]);
