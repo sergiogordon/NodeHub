@@ -14,7 +14,10 @@ import { ALIAS_COMMAND_CONTRACT, ALIAS_ROUTES, createAliasCommands } from "./lic
 import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
 
-const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173"];
+// Vite may be opened as either loopback hostname. Keep both explicit
+// development origins available; external origins still require a configured
+// HTTPS allowlist entry.
+const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10_000;
 const DEFAULT_UPSTREAM_MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_TIMEOUT_MS = 60_000;

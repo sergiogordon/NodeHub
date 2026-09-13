@@ -31,14 +31,29 @@ export class WalletRequestTimeout extends Error {
   constructor() { super("WALLET_REQUEST_TIMEOUT"); this.name = "WalletRequestTimeout"; }
 }
 
-function timedProviderRequest(provider: Eip1193Provider, args: { method: string; params?: readonly unknown[] }, timeoutMs: number) {
+export class WalletRequestCancelled extends Error {
+  constructor() { super("WALLET_REQUEST_CANCELLED"); this.name = "WalletRequestCancelled"; }
+}
+
+function timedProviderRequest(provider: Eip1193Provider, args: { method: string; params?: readonly unknown[] }, timeoutMs: number, signal?: AbortSignal) {
+  if (signal?.aborted) return Promise.reject(new WalletRequestCancelled());
   const request = Promise.resolve().then(() => provider.request(args));
   // EIP-1193 providers do not expose cancellation. Keep the eventual promise
   // observed so a late rejection cannot become an unhandled browser error.
   void request.catch(() => {});
   return new Promise<unknown>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new WalletRequestTimeout()), timeoutMs);
-    request.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+    let settled = false;
+    const cancel = () => finish(() => reject(new WalletRequestCancelled()));
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      callback();
+    };
+    const timer = setTimeout(() => finish(() => reject(new WalletRequestTimeout())), timeoutMs);
+    signal?.addEventListener("abort", cancel, { once: true });
+    request.then(value => finish(() => resolve(value)), error => finish(() => reject(error)));
   });
 }
 
@@ -58,33 +73,35 @@ function readChainId(value: unknown): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-export async function readWalletConnection(provider = providerFromWindow()): Promise<WalletConnectionState> {
+export async function readWalletConnection(provider = providerFromWindow(), signal?: AbortSignal): Promise<WalletConnectionState> {
   if (!provider) return { ...initialWalletConnectionState, status: "unsupported", message: "No injected wallet provider was detected." };
 
   try {
     const [accounts, chainId] = await Promise.all([
-      timedProviderRequest(provider, { method: "eth_accounts" }, WALLET_READ_TIMEOUT_MS),
-      timedProviderRequest(provider, { method: "eth_chainId" }, WALLET_READ_TIMEOUT_MS),
+      timedProviderRequest(provider, { method: "eth_accounts" }, WALLET_READ_TIMEOUT_MS, signal),
+      timedProviderRequest(provider, { method: "eth_chainId" }, WALLET_READ_TIMEOUT_MS, signal),
     ]);
     const address = readAddress(accounts);
     return {
       status: address ? "connected" : "disconnected",
       address,
       chainId: readChainId(chainId),
-      message: address ? "Browser wallet connected; Unetwork server authentication is separate and remains gated." : "No account is connected to this dashboard origin.",
+      message: address ? "Browser wallet connected; complete the separate Unetwork sign-in step to load account data." : "No account is connected to this dashboard origin.",
     };
   } catch (error) {
+    if (error instanceof WalletRequestCancelled) throw error;
     return { ...initialWalletConnectionState, status: "error", message: error instanceof WalletRequestTimeout ? "The wallet did not respond. Check the extension and try again." : "The browser wallet could not be read." };
   }
 }
 
-export async function requestWalletConnection(provider = providerFromWindow()): Promise<WalletConnectionState> {
+export async function requestWalletConnection(provider = providerFromWindow(), signal?: AbortSignal): Promise<WalletConnectionState> {
   if (!provider) return { ...initialWalletConnectionState, status: "unsupported", message: "No injected wallet provider was detected." };
 
   try {
-    await timedProviderRequest(provider, { method: "eth_requestAccounts" }, WALLET_ACTION_TIMEOUT_MS);
-    return await readWalletConnection(provider);
+    await timedProviderRequest(provider, { method: "eth_requestAccounts" }, WALLET_ACTION_TIMEOUT_MS, signal);
+    return await readWalletConnection(provider, signal);
   } catch (error) {
+    if (error instanceof WalletRequestCancelled) throw error;
     return { ...initialWalletConnectionState, status: "error", message: error instanceof WalletRequestTimeout ? "The wallet did not respond. Check the extension and try again." : "Wallet connection was not completed." };
   }
 }

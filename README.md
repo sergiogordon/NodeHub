@@ -17,7 +17,7 @@ npm run dev:bff:live
 npm run dev
 ```
 
-Open **http://localhost:5173/** in Comet with Coinbase Wallet enabled. Select
+Open **http://localhost:5173/** (or **http://127.0.0.1:5173/**) in Comet with Coinbase Wallet enabled. Select
 **Sign in with wallet**, review the localhost message, and approve the
 authentication signature. No spending or transfer approval is requested.
 

@@ -160,6 +160,10 @@ describe("read-only BFF", () => {
 });
 
 describe("BFF origin policy", () => {
+  it("allows both explicit loopback hostnames by default for local Vite use", () => {
+    assert.deepEqual(configFromEnv({}).allowedOrigins, ["http://localhost:5173", "http://127.0.0.1:5173"]);
+  });
+
   it("normalizes exact origin entries and removes duplicates", () => {
     assert.deepEqual(
       normalizeAllowedOrigins(["http://localhost:5173", "http://localhost:5173"]),

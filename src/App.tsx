@@ -8,7 +8,7 @@ import { Trend } from "./components/earnings-trend";
 import { formatDate as dateLabel, formatRewardsUsd as reward } from "./lib/reward-format";
 import { RewardValuationNote } from "./components/reward-valuation-note";
 import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type StatisticsOverview, type BridgeOverview, type AccountStatus } from "./lib/bff-client";
-import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection } from "./lib/wallet";
+import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection, WalletRequestCancelled } from "./lib/wallet";
 import { getAccountSession, signIn, signOut, signedOutSession, SignInError, type AccountSession } from "./lib/session";
 import { connectionPresentation } from "./lib/connection-state";
 import { ConnectAccountCard } from "./components/account-connection";
@@ -75,8 +75,23 @@ function useWallet() {
     refresh(); provider?.on?.("accountsChanged", refresh); provider?.on?.("chainChanged", refresh);
     return () => { active = false; provider?.removeListener?.("accountsChanged", refresh); provider?.removeListener?.("chainChanged", refresh); };
   }, []);
-  const connect = async () => { setWallet({ ...initialWalletConnectionState, message: "Waiting for your wallet…" }); const next = await requestWalletConnection(); setWallet(next); return next; };
-  return { wallet, connect, refreshWallet };
+  const connect = async (signal?: AbortSignal) => {
+    setWallet({ ...initialWalletConnectionState, message: "Waiting for your wallet…" });
+    try {
+      const next = await requestWalletConnection(undefined, signal);
+      setWallet(next);
+      return next;
+    } catch (error) {
+      if (error instanceof WalletRequestCancelled) {
+        setWallet({ ...initialWalletConnectionState, status: "disconnected", message: "Wallet connection was cancelled." });
+      }
+      throw error;
+    }
+  };
+  const cancelConnection = useCallback(() => {
+    setWallet(current => current.status === "connected" ? current : { ...initialWalletConnectionState, status: "disconnected", message: "Wallet connection was cancelled." });
+  }, []);
+  return { wallet, connect, cancelConnection, refreshWallet };
 }
 function useResource<T>(enabled: boolean, loader: (signal?: AbortSignal) => Promise<ReadEnvelope<T>>, identity: string, revision: number, onUnauthorized?: () => void) {
   const empty = { identity, data: null, loading: false, error: null, partial: false, missing: [] };
@@ -218,7 +233,7 @@ function History({ identity, revision, onUnauthorized }: { identity: string; rev
 
 export function App() {
   const active = useDashboardPage();
-  const { wallet, connect, refreshWallet } = useWallet();
+  const { wallet, connect, cancelConnection, refreshWallet } = useWallet();
   const [session, setSession] = useState<AccountSession>(signedOutSession);
   const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0);
   const signInController = useRef<AbortController | null>(null), signInAttempt = useRef(0);
@@ -254,7 +269,7 @@ export function App() {
     const controller = new AbortController(); signInController.current = controller;
     setSigning(true); setAuthError(null); setAuthErrorCode(null);
     try {
-      const connected = wallet.status === "connected" ? wallet : await connect();
+      const connected = wallet.status === "connected" ? wallet : await connect(controller.signal);
       if (connected.status !== "connected") throw new Error(connected.message ?? "Wallet connection was cancelled.");
       const s = await signIn(connected, controller.signal);
       if (controller.signal.aborted || signInAttempt.current !== attempt) return;
@@ -267,7 +282,7 @@ export function App() {
       if (signInAttempt.current === attempt) { signInController.current = null; setSigning(false); }
     }
   };
-  const cancelLogin = () => { if (!signing) return; signInAttempt.current += 1; signInController.current?.abort(); signInController.current = null; setSigning(false); setAuthErrorCode("SIGN_IN_CANCELLED"); setAuthError("Sign-in cancelled. You are still signed out."); void signOut().catch(() => {}); };
+  const cancelLogin = () => { if (!signing) return; signInAttempt.current += 1; signInController.current?.abort(); signInController.current = null; cancelConnection(); setSigning(false); setAuthErrorCode("SIGN_IN_CANCELLED"); setAuthError("Sign-in cancelled. You are still signed out."); void signOut().catch(() => {}); };
   const logout = async () => {
     setSigning(true); setAuthError(null); setAuthErrorCode(null);
     try { const r = await signOut(); setSession(signedOutSession); if (!r.upstreamRevoked) setAuthError("You are signed out of NodeHub. Unetwork’s session revocation could not be confirmed."); }
