@@ -46,6 +46,7 @@ test("earning-count adapter authenticates, scopes, coalesces and rechecks sessio
   assert.equal(reads, 0);
   const [first, second] = await Promise.all([live.load(route, {}), live.load(route, {})]);
   assert.equal(reads, 2); assert.equal(first.data.last7Days, 0); assert.deepEqual(first, second);
+  assert.equal(first.data.history.length, 1);
   assert.doesNotMatch(JSON.stringify(first), /test-secret|test-wallet|test-user/);
   authenticated = false;
   await assert.rejects(live.load(route, {}), { status: 401 });

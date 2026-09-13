@@ -59,8 +59,10 @@ observed task-category mix for each returned UTC day.
 Rewards also has an on-demand, dual-axis window comparison that aligns real USD
 reward values with unique earning-license counts for 24H, 7D, and 30D. It offers
 Bar, Line, and Area views and explicitly distinguishes the provider's rolling
-license windows from UTC-day reward values; it does not fabricate daily license
-history.
+license windows from UTC-day reward values. Completed fleet scans also produce a
+subject-scoped, process-local observation history for the 7D earning-license
+trend; it starts empty, records only real scans, and never backfills or
+interpolates missing days. Durable history storage is still a deployment task.
 Actual later-page behavior still needs live-account acceptance. Failed list
 reads do not present themselves as a successful empty result. Transfers,
 withdrawals, and account changes remain visibly read-only/unavailable in

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/earnings-series'; export * from './src/lib/earning-license-series';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { parseMicros, formatRewards, formatRewardsUsd, formatDate, utcDay, earningsSeries, earningsGeometry, buildEarningLicenseWindows, DAY_MS } = compiled.exports;
+const { parseMicros, formatRewards, formatRewardsUsd, formatDate, utcDay, earningsSeries, earningsGeometry, buildEarningLicenseWindows, buildObservedEarningLicenseHistory, DAY_MS } = compiled.exports;
 const now = new Date("2026-09-12T12:00:00.000Z");
 const row = (date, amountMicros) => ({ date, amountMicros });
 
@@ -27,6 +27,19 @@ test("combined windows preserve real reward precision and never invent missing l
   assert.deepEqual(rows.map(row => row.licenseCount), [2, 3, 4]);
   assert.equal(buildEarningLicenseWindows({ daily: null, counts: { last24h: 0, last7Days: 0, last30Days: 0 } }, now)[2].rewardsMicros, null);
   assert.equal(buildEarningLicenseWindows({ daily: [{ date: "2026-09-12", amountMicros: null }, { date: "2026-09-12", amountMicros: "100" }], counts: { last24h: 1, last7Days: 1, last30Days: 1 } }, now)[2].rewardsMicros, null);
+});
+
+test("observed earning-license history pairs only real scan dates with real rewards", () => {
+  const history = buildObservedEarningLicenseHistory({
+    daily: [{ date: "2026-09-11", amountMicros: "1000000" }, { date: "2026-09-12", amountMicros: "1000000" }],
+    history: [
+      { date: "2026-09-12", observedAt: "2026-09-12T12:00:00.000Z", totalLicenses: 10, last24h: 2, last7Days: 4, last30Days: 7 },
+      { date: "2026-09-10", observedAt: "2026-09-10T12:00:00.000Z", totalLicenses: 10, last24h: 1, last7Days: 3, last30Days: 5 },
+      { date: "2026-09-13", observedAt: "2026-09-13T12:00:00.000Z", totalLicenses: 10, last24h: 2, last7Days: 4, last30Days: 7 },
+    ],
+  });
+  assert.deepEqual(history.map(row => [row.date, row.licenseCount, row.rewardsMicros]), [["2026-09-10", 3, null], ["2026-09-12", 4, 1000000n], ["2026-09-13", 4, null]]);
+  assert.doesNotMatch(history.map(row => row.date).join(","), /2026-09-11/); // no scan, no invented count point
 });
 
 test("one-day chart means the current UTC calendar day, not fabricated hourly points", () => {

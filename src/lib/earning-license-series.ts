@@ -4,7 +4,9 @@ export const EARNING_WINDOW_KEYS = ["24H", "7D", "30D"] as const;
 export type EarningWindowKey = typeof EARNING_WINDOW_KEYS[number];
 export type DailyRewardRecord = { date: string; amountMicros: string | null };
 export type RewardWindowSummary = { todayMicros?: string | null; last7DaysMicros?: string | null };
-export type EarningLicenseWindowCounts = { last24h: number; last7Days: number; last30Days: number };
+export type EarningLicenseWindowCounts = { last24h: number; last7Days: number; last30Days: number; history?: EarningLicenseSnapshot[] };
+export type EarningLicenseSnapshot = { date: string; observedAt: string; totalLicenses: number; last24h: number; last7Days: number; last30Days: number };
+export type EarningLicenseHistoryPoint = { date: string; observedAt: string; rewardsMicros: bigint | null; licenseCount: number };
 export type EarningLicenseWindow = {
   key: EarningWindowKey;
   label: string;
@@ -58,4 +60,32 @@ export function buildEarningLicenseWindows({
     { key: "7D", label: "7D", rewardsMicros: sourceOrDaily(rewardWindows?.last7DaysMicros, daily, 7, now), licenseCount: counts?.last7Days ?? null },
     { key: "30D", label: "30D", rewardsMicros: sumDailyWindow(daily, 30, now), licenseCount: counts?.last30Days ?? null },
   ];
+}
+
+/**
+ * Pairs the provider's UTC-day rewards with NodeHub's own complete-scan
+ * observations. A missing reward day stays a gap; a scan observation is never
+ * expanded into a made-up daily count between scans.
+ */
+export function buildObservedEarningLicenseHistory({
+  daily,
+  history,
+}: {
+  daily: DailyRewardRecord[] | null;
+  history?: EarningLicenseSnapshot[] | null;
+}): EarningLicenseHistoryPoint[] {
+  if (!history?.length) return [];
+  const rewards = new Map<string, bigint | null>();
+  for (const row of daily ?? []) {
+    const day = utcDay(row.date);
+    if (day === null) continue;
+    const amount = parseMicros(row.amountMicros);
+    const previous = rewards.get(row.date);
+    rewards.set(row.date, amount === null || (rewards.has(row.date) && previous === null) ? null : (previous ?? 0n) + amount);
+  }
+  return history
+    .filter(row => utcDay(row.date) !== null && typeof row.observedAt === "string" && Number.isFinite(Date.parse(row.observedAt)) && Number.isSafeInteger(row.last7Days) && row.last7Days >= 0)
+    .slice()
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map(row => ({ date: row.date, observedAt: row.observedAt, rewardsMicros: rewards.get(row.date) ?? null, licenseCount: row.last7Days }));
 }

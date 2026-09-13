@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
-import { formatRewardsUsd as formatRewards } from "../lib/reward-format";
-import { buildEarningLicenseWindows, type DailyRewardRecord, type EarningLicenseWindowCounts, type RewardWindowSummary } from "../lib/earning-license-series";
+import { DataTable } from "./data-table";
+import { formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards, utcDay } from "../lib/reward-format";
+import { buildEarningLicenseWindows, buildObservedEarningLicenseHistory, type DailyRewardRecord, type EarningLicenseSnapshot, type EarningLicenseWindowCounts, type RewardWindowSummary } from "../lib/earning-license-series";
 
 type ChartType = "bar" | "line" | "area";
 
@@ -38,6 +39,50 @@ function rewardY(value: bigint | null, min: bigint, max: bigint) {
   if (value === null) return null;
   const span = max - min || 1n;
   return 180 - Number((value - min) * 150n / span);
+}
+
+function observedRewardBounds(rows: Array<{ rewardsMicros: bigint | null }>) {
+  let min = 0n;
+  let max = 0n;
+  for (const row of rows) {
+    if (row.rewardsMicros === null) continue;
+    if (row.rewardsMicros < min) min = row.rewardsMicros;
+    if (row.rewardsMicros > max) max = row.rewardsMicros;
+  }
+  if (max > 0n && max < 10000n) max = 10000n;
+  if (min < 0n && min > -10000n) min = -10000n;
+  return { min, max };
+}
+
+function ObservedHistory({ daily, history, chartType }: { daily: DailyRewardRecord[] | null; history?: EarningLicenseSnapshot[] | null; chartType: ChartType }) {
+  const rows = buildObservedEarningLicenseHistory({ daily, history });
+  if (!rows.length) return <p role="status" className="mt-5 rounded-lg border border-dashed border-[var(--border-strong)] p-4 text-sm text-[var(--text-muted)]">No completed NodeHub scan snapshots exist yet. Run a full earning-license scan to start a real history; NodeHub will not backfill or interpolate days.</p>;
+  const rewardRange = observedRewardBounds(rows);
+  const maxLicenses = Math.max(0, ...rows.map(row => row.licenseCount));
+  const timestamps = rows.map(row => utcDay(row.date)!).filter(Number.isFinite);
+  const first = timestamps[0] ?? 0;
+  const last = timestamps.at(-1) ?? first;
+  const xFor = (date: string) => first === last ? 430 : 90 + ((utcDay(date)! - first) / (last - first)) * 690;
+  const plotted = rows.map(row => ({ row, x: xFor(row.date), rewardY: rewardY(row.rewardsMicros, rewardRange.min, rewardRange.max), licenseY: scale(row.licenseCount, 0, maxLicenses) }));
+  const rewardPoints = plotted.flatMap(point => point.rewardY === null ? [] : [{ x: point.x - 7, y: point.rewardY }]);
+  const licensePoints = plotted.map(point => ({ x: point.x + 7, y: point.licenseY ?? 180 }));
+  const rewardBaseline = rewardY(0n, rewardRange.min, rewardRange.max) ?? 180;
+  const labels = rows.length === 1 ? [rows[0].date] : [rows[0].date, rows.at(-1)!.date];
+  return <section aria-label="Observed earning-license history" className="mt-6 border-t border-[var(--border-soft)] pt-5">
+    <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-base font-semibold text-[var(--text-strong)]">Observed earning-license trend</h3><p className="panel-note mt-1">Each point is the latest complete fleet scan observed on that UTC date. The count is the provider’s 7-day rolling earning-license value; rewards use the provider’s UTC-day record.</p></div><div className="chart-legend flex flex-wrap gap-4 text-xs" aria-label="Observed trend legend"><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-line)]" aria-hidden="true" />Rewards (USD)</span><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-secondary)]" aria-hidden="true" />7D earning licenses</span></div></div>
+    <svg className="chart-svg mt-4 h-auto min-h-40 w-full" viewBox="0 0 860 235" role="img" aria-label={`Observed rewards and 7-day earning licenses by ${chartType} chart`}>
+      {[30, 80, 130, 180].map(y => <line key={y} x1="80" x2="790" y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="4 4" />)}
+      <text x="73" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatCompactRewardsUsd(rewardRange.max)}</text><text x="73" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatCompactRewardsUsd(rewardRange.min)}</text>
+      <text x="797" y="34" fontSize="11" fill="var(--chart-label)">{maxLicenses.toLocaleString()}</text><text x="797" y="184" fontSize="11" fill="var(--chart-label)">0</text>
+      {chartType === "bar" ? plotted.map(point => <g key={point.row.date}><rect x={point.x - 16} y={point.rewardY === null ? rewardBaseline : Math.min(point.rewardY, rewardBaseline)} width="12" height={point.rewardY === null ? 0 : Math.abs(rewardBaseline - point.rewardY)} rx="2" fill="var(--chart-line)" opacity="0.82" /><rect x={point.x + 4} y={point.licenseY ?? 180} width="12" height={point.licenseY === null ? 0 : 180 - point.licenseY} rx="2" fill="var(--chart-secondary)" opacity="0.82" /><title>{`${point.row.date}: ${point.row.rewardsMicros === null ? "Rewards unavailable" : formatRewards(point.row.rewardsMicros)} · ${point.row.licenseCount.toLocaleString()} 7D earning licenses`}</title></g>) : <>
+        {chartType === "area" && <><path d={area(rewardPoints, rewardBaseline)} fill="var(--chart-line)" opacity="0.14" /><path d={area(licensePoints, 180)} fill="var(--chart-secondary)" opacity="0.14" /></>}
+        <path d={path(rewardPoints)} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" /><path d={path(licensePoints)} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" />
+        {rewardPoints.map(point => <circle key={`observed-reward-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-line)" />)}{licensePoints.map(point => <circle key={`observed-license-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-secondary)" />)}
+      </>}
+      {labels.map((label, index) => <text key={label} x={index === 0 ? 90 : 780} y="207" textAnchor={index === 0 ? "start" : "end"} fontSize="11" fill="var(--chart-label)">{formatDate(label)}</text>)}
+    </svg>
+    <details className="mt-3 text-sm text-[var(--text-muted)]"><summary className="min-h-11 cursor-pointer py-3">View scan observations</summary><DataTable label="Earning-license scan observations" headers={["Observed (UTC)", "7D earning licenses", "Rewards (USD)", "30D earning licenses"]} rows={rows.map(row => [new Date(row.observedAt).toLocaleString(), row.licenseCount.toLocaleString(), row.rewardsMicros === null ? "—" : formatRewards(row.rewardsMicros), history?.find(snapshot => snapshot.date === row.date)?.last30Days.toLocaleString() ?? "—"])} empty="No scan observations returned." /></details>
+  </section>;
 }
 
 export function EarningLicenseChart({
@@ -90,7 +135,7 @@ export function EarningLicenseChart({
           {plotted.map(point => <text key={`label-${point.row.key}`} x={point.x} y="207" textAnchor="middle" fontSize="11" fill="var(--chart-label)">{point.row.label}</text>)}
         </svg>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">{rows.map(row => <div key={row.key} className="metric-inset rounded-xl border border-[var(--border)] p-4"><p className="metric-label">{row.label}</p><p className="metric-value mt-2 text-lg">{row.rewardsMicros === null ? "—" : formatRewards(row.rewardsMicros)}</p><p className="panel-note mt-1">{row.licenseCount === null ? "License count unavailable" : `${row.licenseCount.toLocaleString()} earning licenses`}</p></div>)}</div>
-        <p className="panel-note mt-4">This comparison is not a historical daily license-count series. NodeHub will not interpolate missing provider history.</p>
+        <ObservedHistory daily={daily} history={counts?.history} chartType={chartType} />
       </>}
     </CardContent>
   </Card>;

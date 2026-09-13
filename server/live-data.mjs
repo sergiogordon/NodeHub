@@ -5,6 +5,7 @@ import { ProviderError } from "./provider-http.mjs";
 import { parseReadQuery, pageMetadata } from "./read-query.mjs";
 import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistory } from "./license-history.mjs";
 import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses.mjs";
+import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./earning-license-history.mjs";
 import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
@@ -40,7 +41,7 @@ function dailyTotals(rows) {
   return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, amount]) => ({ date, amountMicros: String(amount) }));
 }
 
-export function createLiveData({ request, sessions }) {
+export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore() }) {
   const fleetCounts = new Map();
   async function readSource(id, session, pagination, history) {
     if (id === "bridge.config") {
@@ -81,7 +82,7 @@ export function createLiveData({ request, sessions }) {
     const session = await sessions.requireSession(context);
     if (pathname === EARNING_LICENSES_ROUTE) {
       if (params && [...params.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
-      const key = session.subjectId + ":" + session.walletAddress;
+      const key = earningSnapshotSessionKey(session);
       let cached = fleetCounts.get(key);
       if (!cached || cached.expires < Date.now()) {
         if (fleetCounts.size >= 32) fleetCounts.delete(fleetCounts.keys().next().value);
@@ -95,8 +96,10 @@ export function createLiveData({ request, sessions }) {
       }
       const data = await cached.pending;
       // A long scan must not revive a session that ended while it ran.
-      await sessions.requireSession(context);
-      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] });
+      const currentSession = await sessions.requireSession(context);
+      if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      earningLicenseSnapshots.record(currentSession, data);
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { ...data, history: earningLicenseSnapshots.read(currentSession, 30) }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] });
     }
     if (pathname === LICENSE_HISTORY_ROUTE) {
       const range = parseLicenseHistoryQuery(params);

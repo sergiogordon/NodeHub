@@ -1,3 +1,5 @@
+import type { EarningLicenseSnapshot } from "./earning-license-series";
+
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
 const MAX_READ_TIMEOUT_MS = 120000;
@@ -65,6 +67,7 @@ export type LicenseManagementData = {
 export type EarningLicenseCounts = {
   source: "upstream"; totalLicenses: number; last24h: number; last7Days: number; last30Days: number;
   coverage: "complete"; basis: "positive-net-rewards"; startedAt: string; fetchedAt: string;
+  history?: EarningLicenseSnapshot[];
 };
 
 export function getEarningLicenseCounts(fetcher?: typeof fetch, signal?: AbortSignal) {

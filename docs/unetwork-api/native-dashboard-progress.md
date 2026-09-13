@@ -11,8 +11,10 @@ by an explicit 24-character input, before/after preview, two-minute one-use
 confirmation, fresh owner-wallet checks, changed-record rejection, and mandatory
 readback. A lost response is not automatically retried. The selected-license lease
 read is also implemented with fresh membership and explicit owner checks, lease-code
-redaction, and partial source states. No real alias has been changed yet and lease
-mutations remain unimplemented. Full verification now passes with 164 tests.
+redaction, and partial source states. Complete earning-license scans now retain
+one process-local observation per UTC day for a truthful 7D rolling trend; no
+backfill is performed. No real alias has been changed yet and lease mutations
+remain unimplemented. Full verification now passes with 168 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
@@ -56,7 +58,11 @@ Current UI additions:
   Populated live acceptance of this new endpoint still remains to be completed.
   The same on-demand card is available on Overview, Rewards, and Nodes; it
   stays empty until a complete account-wide scan is requested and does not
-  fabricate historical daily counts.
+  fabricate historical daily counts. Each complete scan now records one
+  subject-scoped process-local observation per UTC day, and the chart exposes
+  those real observations as a 7D rolling count trend plus an audit table. It
+  never backfills between scans; durable encrypted storage is still required
+  before external deployment.
 - Rewards now aligns the verified account reward windows with those unique
   earning-license counts in one dual-axis comparison chart. Bar, Line, and Area
   views are available; the chart labels the 24H rolling-count versus UTC-day
@@ -74,7 +80,7 @@ Current UI additions:
   aliases/IDs/devices/nodes plus bound, leased, and flagged filters. It does
   not claim fleet-wide search until the upstream query contract is verified.
 
-Build and full `npm run verify` passed with 164 tests, contract/secret/client
+Build and full `npm run verify` passed with 168 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
 Tests use isolated synthetic inputs; the running live UI does not.
 
@@ -87,8 +93,9 @@ The user's Comet session must be signed in again after this restart before
 the new populated-fleet scan can be accepted. The user was asked to complete
 the wallet signature; the wallet extension prompt is a user handoff.
 
-Remaining: historical daily unique-earning-license overlay, populated acceptance
-of whole-fleet count scans, controlled live alias write/readback proof, lease
+Remaining: provider-native historical daily unique-earning-license semantics
+(the current overlay is explicitly NodeHub-observed scan history), populated
+acceptance of whole-fleet count scans, controlled live alias write/readback proof, lease
 mutation contracts and write/readback proof, complete page/error recovery QA,
 and separate external hosting hardening.
 [Mutation request contracts and safety requirements](license-management-contracts.md)

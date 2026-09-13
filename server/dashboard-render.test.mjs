@@ -189,13 +189,15 @@ test("Rewards includes real earning-license counts and a truthful combined compa
   const populated = render("EarningLicenseChart", {
     daily: [{ date: "2026-09-12", amountMicros: "1234567" }],
     rewardWindows: { todayMicros: "1234567", last7DaysMicros: "1234567" },
-    counts: { last24h: 2, last7Days: 3, last30Days: 4 },
+    counts: { last24h: 2, last7Days: 3, last30Days: 4, history: [{ date: "2026-09-12", observedAt: "2026-09-12T12:00:00.000Z", totalLicenses: 10, last24h: 2, last7Days: 3, last30Days: 4 }] },
   });
   assert.match(populated, /Rewards \(USD\)/);
   assert.match(populated, /Earning licenses/);
   assert.match(populated, /24H · UTC day/);
   assert.match(populated, /earning licenses/);
-  assert.doesNotMatch(populated, /Historical daily license/);
+  assert.match(populated, /Observed earning-license trend/);
+  assert.match(populated, /View scan observations/);
+  assert.match(populated, /3 7D earning licenses/);
   const huge = render("EarningLicenseChart", {
     daily: [{ date: "2026-09-12", amountMicros: "9007199254740993123456" }],
     rewardWindows: { todayMicros: "9007199254740993123456", last7DaysMicros: "9007199254740993123456" },
