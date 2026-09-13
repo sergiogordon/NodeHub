@@ -7,6 +7,7 @@ export type RewardWindowSummary = { todayMicros?: string | null; last7DaysMicros
 export type EarningLicenseWindowCounts = { last24h: number; last7Days: number; last30Days: number; history?: EarningLicenseSnapshot[] };
 export type EarningLicenseSnapshot = { date: string; observedAt: string; totalLicenses: number; last24h: number; last7Days: number; last30Days: number };
 export type EarningLicenseHistoryPoint = { date: string; observedAt: string; rewardsMicros: bigint | null; licenseCount: number };
+export type EarningLicenseHistoryWindow = "24H" | "7D" | "30D";
 export type EarningLicenseWindow = {
   key: EarningWindowKey;
   label: string;
@@ -15,6 +16,16 @@ export type EarningLicenseWindow = {
 };
 
 const DAY_MS = 86400000;
+
+export function observedHistoryWindow(points: EarningLicenseHistoryPoint[], window: EarningLicenseHistoryWindow, anchorDate = points.at(-1)?.date) {
+  const end = anchorDate ? utcDay(anchorDate) : null;
+  const days = window === "24H" ? 1 : window === "7D" ? 7 : 30;
+  if (end === null) return { points: [] as EarningLicenseHistoryPoint[], startDate: null, endDate: null };
+  const start = end - (days - 1) * DAY_MS;
+  const endDate = new Date(end).toISOString().slice(0, 10);
+  const startDate = new Date(start).toISOString().slice(0, 10);
+  return { points: points.filter(point => { const day = utcDay(point.date); return day !== null && day >= start && day <= end; }), startDate, endDate };
+}
 
 function utcToday(now: Date) {
   return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
