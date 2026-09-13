@@ -45,20 +45,20 @@ function HourlyIncentives({ rows }: { rows: HourlyRecord[] }) {
 
 function WithdrawalSummary({ rows }: { rows: StatisticsOverview["withdrawalsSummary"] }) {
   const summary = rows[0];
-  return <Card className="table-panel">
+  return <Card className="table-panel withdrawal-summary">
     <CardHeader><CardTitle>Withdrawal summary</CardTitle><p className="panel-note">Account-level payout totals returned by Unetwork.</p></CardHeader>
-    <CardContent>{!summary ? <p className="py-10 text-center text-sm text-[var(--text-muted)]">Withdrawal summary is unavailable.</p> : <dl className="grid gap-4 sm:grid-cols-2">
-      <div><dt className="metric-label">Total withdrawn</dt><dd className="metric-value mt-2 text-2xl">{formatRewards(summary.totalWithdrawnMicros)}</dd></div>
-      <div><dt className="metric-label">Withdrawals</dt><dd className="metric-value mt-2 text-2xl">{summary.withdrawalCount.toLocaleString()}</dd></div>
-      <div><dt className="metric-label">Average withdrawal</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{formatRewards(summary.avgWithdrawalMicros)}</dd></div>
-      <div><dt className="metric-label">Pending</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{formatRewards(summary.pendingMicros)} <span className="text-xs font-normal text-[var(--text-subtle)]">({summary.pendingCount.toLocaleString()})</span></dd></div>
-      <div className="sm:col-span-2 border-t border-[var(--border-soft)] pt-4"><dt className="metric-label">Last withdrawal</dt><dd className="mt-2 text-sm font-medium tabular-nums text-[var(--text-strong)]">{summary.lastWithdrawalMicros == null ? "—" : formatRewards(summary.lastWithdrawalMicros)} <span className="font-normal text-[var(--text-subtle)]">· {formatDate(summary.lastWithdrawalAt)}</span></dd></div>
+    <CardContent>{!summary ? <p className="py-10 text-center text-sm text-[var(--text-muted)]">Withdrawal summary is unavailable.</p> : <dl className="withdrawal-summary-grid">
+      <div className="withdrawal-summary-total"><dt className="metric-label">Total withdrawn</dt><dd className="metric-value mt-2">{formatRewards(summary.totalWithdrawnMicros)}</dd></div>
+      <div><dt className="metric-label">Withdrawals</dt><dd className="metric-value mt-2">{summary.withdrawalCount.toLocaleString()}</dd></div>
+      <div><dt className="metric-label">Average withdrawal</dt><dd className="withdrawal-secondary-value mt-2">{formatRewards(summary.avgWithdrawalMicros)}</dd></div>
+      <div><dt className="metric-label">Pending</dt><dd className="withdrawal-secondary-value mt-2">{formatRewards(summary.pendingMicros)} <span className="withdrawal-count">({summary.pendingCount.toLocaleString()})</span></dd></div>
+      <div className="withdrawal-summary-last"><dt className="metric-label">Last withdrawal</dt><dd className="mt-2 text-sm font-medium tabular-nums text-[var(--text-strong)]">{summary.lastWithdrawalMicros == null ? "—" : formatRewards(summary.lastWithdrawalMicros)} <span className="font-normal text-[var(--text-subtle)]">· {formatDate(summary.lastWithdrawalAt)}</span></dd></div>
     </dl>}</CardContent>
   </Card>;
 }
 
 export function NetworkAnalytics({ data }: { data: StatisticsOverview }) {
-  return <section aria-label="Network analytics" className="mt-5 grid gap-5 xl:grid-cols-[1.35fr_1fr]">
+  return <section aria-label="Network analytics" className="network-analytics">
     <HourlyIncentives rows={data.incentivesByHour ?? []} />
     <WithdrawalSummary rows={data.withdrawalsSummary ?? []} />
   </section>;

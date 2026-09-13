@@ -65,7 +65,7 @@ export function Trends({ summary, summaryMissing, statistics, historyContext }: 
     <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <RewardAnalytics daily={summary.daily} />
     <EarningLicenses {...historyContext} onCountsChange={setEarningCounts} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />
-    <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]"><UptimeSummary fleet={fleet} /><NetworkAnalytics data={statistics} /></div>
+    <div className="trends-network-row"><UptimeSummary fleet={fleet} /><NetworkAnalytics data={statistics} /></div>
     <PerformanceHighlights performance={statistics.licensePerformance} />
     <FleetPerformanceScan {...historyContext} onData={setFleetScan} />
     <LicenseTrendPicker performance={fleetScan?.rows ?? statistics.licensePerformance} complete={Boolean(fleetScan)} historyContext={historyContext} />

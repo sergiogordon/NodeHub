@@ -498,6 +498,8 @@ test("native license history renders real projections with common periods and ex
   const empty = render("LicenseHistoryContent", { data: { ...data, daily: [] } });
   assert.match(empty, /No reward or uptime records returned/);
   assert.match(empty, /No daily records returned/);
+  assert.match(empty, /history-empty-state/);
+  assert.doesNotMatch(empty, /Performance analytics|Window comparison|Reward &amp; uptime correlation/);
   assert.doesNotMatch(empty, /<svg|>0\.00</);
 });
 
