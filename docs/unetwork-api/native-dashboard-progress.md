@@ -79,6 +79,9 @@ Current UI additions:
 - License inventory now supports compact page-scoped search across returned
   aliases/IDs/devices/nodes plus bound, leased, and flagged filters. It does
   not claim fleet-wide search until the upstream query contract is verified.
+  Results can be sorted by alias, highest reported uptime, or lease end date;
+  long identifiers stay secondary to concise status badges and operational
+  facts.
 
 Build and full `npm run verify` passed with 168 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.

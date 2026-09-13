@@ -107,21 +107,35 @@ function Licenses({ data, missing, historyContext, pagination }: { data: License
   const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "bound" | "leased" | "flagged">("all");
+  const [sortBy, setSortBy] = useState<"alias" | "uptime" | "leaseEnd">("alias");
   const inventory = data.licenses?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row);
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const visibleInventory = (inventory ?? []).filter(row => {
+  const filteredInventory = (inventory ?? []).filter(row => {
     const matchesQuery = !normalizedQuery || [row.alias, row.id, row.deviceName, row.nodeId].some(value => value?.toLocaleLowerCase().includes(normalizedQuery));
     const matchesStatus = statusFilter === "all" || statusFilter === "bound" && row.isBound === true || statusFilter === "leased" && row.isLeased === true || statusFilter === "flagged" && row.flagged === true;
     return matchesQuery && matchesStatus;
+  });
+  const visibleInventory = filteredInventory.slice().sort((a, b) => {
+    if (sortBy === "uptime") {
+      const uptimeA = a.uptime == null ? -1 : a.uptime; const uptimeB = b.uptime == null ? -1 : b.uptime;
+      return uptimeB - uptimeA || (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
+    }
+    if (sortBy === "leaseEnd") {
+      const parsedA = a.leaseTo ? Date.parse(a.leaseTo) : Number.POSITIVE_INFINITY; const parsedB = b.leaseTo ? Date.parse(b.leaseTo) : Number.POSITIVE_INFINITY;
+      const endA = Number.isFinite(parsedA) ? parsedA : Number.POSITIVE_INFINITY; const endB = Number.isFinite(parsedB) ? parsedB : Number.POSITIVE_INFINITY;
+      return endA - endB || (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
+    }
+    return (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
   });
   const selected = inventory?.find(row => row.id === selectedLicense);
   if (selected) return <LicenseDetail key={selected.id} license={selected} onBack={() => setSelectedLicense(null)} historyContext={historyContext} inventoryPage={data.pagination?.page ?? 1} onAliasSaved={alias => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
   return <><div className="grid gap-4 md:grid-cols-4"><Stat label="Total" value={count(data.summary?.totalLicensesCount)} /><Stat label="Active" value={count(data.summary?.activeLicensesCount)} /><Stat label="Bound" value={count(data.summary?.boundLicensesCount)} /><Stat label="Activation credits" value={count(data.activationCredits)} /></div>
     <Card className="table-panel mt-5"><CardHeader><CardTitle>License inventory</CardTitle><p className="panel-note mt-1">20 per page · Select a license to open its workspace</p></CardHeader><CardContent>
-      <div className="mb-5 flex flex-wrap items-end gap-3" role="search" aria-label="License inventory filters"><label className="chart-control-label min-w-60 flex-1"><span>Search this page</span><input aria-label="Search licenses on this page" className="ui-select mt-1 min-h-11 w-full px-3" type="search" placeholder="Alias, ID, device, or node" value={query} onChange={event => setQuery(event.target.value)} /></label><label className="chart-control-label"><span>Status</span><select aria-label="Filter licenses by status" className="ui-select mt-1 min-h-11 px-3" value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">All statuses</option><option value="bound">Bound</option><option value="leased">Leased</option><option value="flagged">Flagged</option></select></label><p className="panel-note pb-2">Showing {visibleInventory.length} of {(inventory ?? []).length} returned on this page</p></div>
-      <DataTable label="License inventory" unavailable={missing.includes("licenses.list")} headers={["License", "Bound", "Leased", "Attested"]} rows={visibleInventory.map(r => [
-        <button className="min-h-11 text-left text-sm font-medium text-blue-700 hover:underline" onClick={() => setSelectedLicense(r.id)} aria-label={"Open license " + (r.alias || r.id)}>{r.alias || shortAddress(r.id)}</button>,
-        r.isBound == null ? "—" : r.isBound ? "Yes" : "No", r.isLeased == null ? "—" : r.isLeased ? "Yes" : "No", r.attested == null ? "—" : r.attested ? "Yes" : "No",
+      <div className="mb-5 flex flex-wrap items-end gap-3" role="search" aria-label="License inventory filters"><label className="chart-control-label min-w-60 flex-1"><span>Search this page</span><input aria-label="Search licenses on this page" className="ui-select mt-1 min-h-11 w-full px-3" type="search" placeholder="Alias, ID, device, or node" value={query} onChange={event => setQuery(event.target.value)} /></label><label className="chart-control-label"><span>Status</span><select aria-label="Filter licenses by status" className="ui-select mt-1 min-h-11 px-3" value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">All statuses</option><option value="bound">Bound</option><option value="leased">Leased</option><option value="flagged">Flagged</option></select></label><label className="chart-control-label"><span>Sort</span><select aria-label="Sort licenses" className="ui-select mt-1 min-h-11 px-3" value={sortBy} onChange={event => setSortBy(event.target.value as typeof sortBy)}><option value="alias">Alias</option><option value="uptime">Highest uptime</option><option value="leaseEnd">Lease ending soon</option></select></label><p className="panel-note pb-2">Showing {visibleInventory.length} of {(inventory ?? []).length} returned on this page</p></div>
+      <DataTable label="License inventory" unavailable={missing.includes("licenses.list")} headers={["License", "Status", "Uptime", "Lease end"]} rows={visibleInventory.map(r => [
+        <button className="min-h-11 text-left" onClick={() => setSelectedLicense(r.id)} aria-label={"Open license " + (r.alias || r.id)}><span className="block max-w-64 truncate text-sm font-medium text-blue-700 hover:underline">{r.alias || "Unnamed license"}</span><span className="mt-1 block max-w-64 truncate text-xs text-[var(--text-subtle)]">{shortAddress(r.id)}{r.deviceName ? " · " + r.deviceName : ""}</span></button>,
+        <div className="flex max-w-56 flex-wrap gap-1.5">{r.isBound == null ? <Badge variant="muted">Bound unknown</Badge> : <Badge variant={r.isBound ? "success" : "muted"}>{r.isBound ? "Bound" : "Unbound"}</Badge>}{r.isLeased == null ? <Badge variant="muted">Lease unknown</Badge> : <Badge variant={r.isLeased ? "info" : "muted"}>{r.isLeased ? "Leased" : "Not leased"}</Badge>}{r.flagged && <Badge variant="warning">Flagged</Badge>}{r.attested === true && <Badge variant="success">Attested</Badge>}</div>,
+        formatUptime(r.uptime), dateLabel(r.leaseTo),
       ])} empty={inventory?.length ? "No licenses match these filters on this page." : "No licenses returned."} />
     </CardContent></Card>{pagination}<Card className="table-panel mt-5"><CardHeader><CardTitle>License groups</CardTitle></CardHeader><CardContent><DataTable label="License groups" unavailable={missing.includes("licenses.groups")} headers={["Group", "Licenses"]} rows={data.groups.map((g, i) => [g.name || "Group " + (i + 1), count(g.licenseCount)])} /></CardContent></Card></>;
 }
