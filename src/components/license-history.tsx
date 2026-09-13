@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { getLicenseHistory, type LicenseHistoryData } from "../lib/bff-client";
 import { startResourceRead, type Resource } from "../lib/resource-state";
-import { formatDate, formatRewardsUsd as formatRewards, parseMicros } from "../lib/reward-format";
+import { formatDate, formatRewardsUsd as formatRewards } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
 import { uptimeGeometry } from "../lib/uptime-series";
 import { Button } from "./ui/button";
@@ -32,15 +32,12 @@ export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
   const [page, setPage] = useState(1);
   const maxPage = Math.max(1, Math.ceil(data.daily.length / 25));
   const selectedPage = Math.min(page, maxPage);
-  const total = data.daily.reduce((sum, row) => sum + (parseMicros(row.amountMicros) ?? 0n), 0n);
-  const earningDays = data.daily.filter(row => (parseMicros(row.amountMicros) ?? 0n) > 0n).length;
-  const avgUptime = data.daily.length ? data.daily.reduce((sum, row) => sum + row.uptime, 0) / data.daily.length : null;
   const taskDays = new Map<string, number>();
   for (const row of data.daily) for (const bucket of new Set(row.buckets ?? [])) taskDays.set(bucket, (taskDays.get(bucket) ?? 0) + 1);
   const taskMix = [...taskDays.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const analytics = buildLicenseAnalytics(data.daily);
   return <div className="space-y-4">
-    <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", data.daily.length ? formatRewards(total) : "—"], ["Days with earnings", data.daily.length ? earningDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(avgUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
+    <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", analytics.totalRewardsMicros === null ? "—" : formatRewards(analytics.totalRewardsMicros)], ["Days with earnings", analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(analytics.averageUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
     <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
     <PerformanceAnalytics analytics={analytics} />
     <LicensePerformanceChart data={data} />

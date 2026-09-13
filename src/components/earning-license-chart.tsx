@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
-import { formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards, utcDay } from "../lib/reward-format";
+import { formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, utcDay } from "../lib/reward-format";
 import { buildEarningLicenseWindows, buildObservedEarningLicenseHistory, observedHistoryWindow, type DailyRewardRecord, type EarningLicenseHistoryWindow, type EarningLicenseSnapshot, type EarningLicenseWindowCounts, type RewardWindowSummary } from "../lib/earning-license-series";
 
 type ChartType = "bar" | "line" | "area";
@@ -84,7 +84,7 @@ function ObservedHistory({ daily, history, chartType }: { daily: DailyRewardReco
       </>}
       {labels.map((label, index) => <text key={label} x={index === 0 ? 90 : 780} y="207" textAnchor={index === 0 ? "start" : "end"} fontSize="11" fill="var(--chart-label)">{formatDate(label)}</text>)}
     </svg>
-    <details className="mt-3 text-sm text-[var(--text-muted)]"><summary className="min-h-11 cursor-pointer py-3">View scan observations</summary><DataTable label="Earning-license scan observations" headers={["Observed (UTC)", "7D earning licenses", "Rewards (USD)", "30D earning licenses"]} rows={rows.map(row => [new Date(row.observedAt).toLocaleString(), row.licenseCount.toLocaleString(), row.rewardsMicros === null ? "—" : formatRewards(row.rewardsMicros), history?.find(snapshot => snapshot.date === row.date)?.last30Days.toLocaleString() ?? "—"])} empty="No scan observations returned." /></details>
+    <details className="mt-3 text-sm text-[var(--text-muted)]"><summary className="min-h-11 cursor-pointer py-3">View scan observations</summary><DataTable label="Earning-license scan observations" headers={["Observed (UTC)", "7D earning licenses", "Rewards (USD)", "30D earning licenses"]} rows={rows.map(row => [formatTimestampUtc(row.observedAt), row.licenseCount.toLocaleString(), row.rewardsMicros === null ? "—" : formatRewards(row.rewardsMicros), history?.find(snapshot => snapshot.date === row.date)?.last30Days.toLocaleString() ?? "—"])} empty="No scan observations returned." /></details>
   </section>;
 }
 

@@ -73,3 +73,19 @@ export function formatDate(value?: string | null, locale = "en-US"): string {
   if (!Number.isFinite(date.valueOf())) return "—";
   return date.toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric", ...(dateOnly ? { timeZone: "UTC" } : {}) });
 }
+
+/**
+ * Formats provider observation times without silently converting UTC evidence
+ * into the browser's local timezone. An invalid or missing timestamp is
+ * unavailable rather than a fabricated date.
+ */
+export function formatTimestampUtc(value?: string | null, locale = "en-US"): string {
+  if (!value) return "—";
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return "—";
+  return new Date(timestamp).toLocaleString(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "UTC",
+  });
+}

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/earnings-series'; export * from './src/lib/earning-license-series';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { parseMicros, formatRewards, formatRewardsUsd, formatDate, utcDay, earningsSeries, earningsGeometry, buildEarningLicenseWindows, buildObservedEarningLicenseHistory, DAY_MS } = compiled.exports;
+const { parseMicros, formatRewards, formatRewardsUsd, formatDate, formatTimestampUtc, utcDay, earningsSeries, earningsGeometry, buildEarningLicenseWindows, buildObservedEarningLicenseHistory, DAY_MS } = compiled.exports;
 const now = new Date("2026-09-12T12:00:00.000Z");
 const row = (date, amountMicros) => ({ date, amountMicros });
 
@@ -18,6 +18,12 @@ test("reward displays round to two decimals without losing source precision", ()
   assert.equal(formatRewardsUsd("22536075"), "$22.54");
   assert.equal(formatRewardsUsd("-5000"), "−$0.01");
   assert.equal(formatRewardsUsd(null), "—");
+});
+
+test("provider timestamps are rendered as explicit UTC evidence", () => {
+  assert.match(formatTimestampUtc("2026-09-13T18:30:00.000Z"), /Sep 13, 2026/);
+  assert.match(formatTimestampUtc("2026-09-13T18:30:00.000Z"), /6:30/);
+  assert.equal(formatTimestampUtc("not-a-timestamp"), "—");
 });
 
 test("combined windows preserve real reward precision and never invent missing license history", () => {
