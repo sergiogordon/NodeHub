@@ -123,7 +123,7 @@ Current UI additions:
   long identifiers stay secondary to concise status badges and operational
   facts.
 
-Build, the 200-test suite, and the contract/secret/client artifact audits pass.
+Build, the 201-test suite, and the contract/secret/client artifact audits pass.
 The public-bundle audit remains externally blocked in this environment because
 the portal asset fetch returned no scannable assets; the public canaries were
 not claimed as part of that incomplete verify run. Tests use isolated synthetic
@@ -137,6 +137,11 @@ upstream revocation. No wallet secret, signature, or session credential was save
 The user's Comet session must be signed in again after this restart before
 the new populated-fleet scan can be accepted. The user was asked to complete
 the wallet signature; the wallet extension prompt is a user handoff.
+
+The sign-in card now exposes an abortable `Cancel sign-in` action. Cancellation
+invalidates the in-flight attempt, observes late wallet-provider promises, and
+returns the shell to a signed-out state; a browser check confirmed the control
+appears during the wallet prompt and no late session is restored.
 
 Remaining: provider-native historical daily unique-earning-license semantics
 (the current overlay is explicitly NodeHub-observed scan history), populated

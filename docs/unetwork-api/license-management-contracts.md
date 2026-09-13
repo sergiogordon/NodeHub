@@ -4,8 +4,10 @@ Observed 2026-09-13 UTC in the official public JavaScript:
 https://manage.unetwork.io/assets/index-BhQmc21Z.js
 
 These are request contracts from the shipped client, not successful mutation
-captures. No real license was renamed, revoked, extended, or modified during
-this investigation. Live mutations remain disabled by default. NodeHub now has
+captures. No alias was renamed, lease was revoked or extended, or license
+settings were saved during this investigation; no persistent lease change was
+observed in the controlled read-only checks. Live mutations remain disabled by
+default. NodeHub now has
 the complete opt-in confirmation/readback executor, but it must not be enabled
 until a designated target and the provider-side authorization/side-effect
 contract have been accepted with controlled evidence.
@@ -77,6 +79,32 @@ and a `15%` minimum uptime requirement. The portal exposed `REVOKE LEASE` for
 that record. NodeHub's management view uses the same current `isLeased` fact to
 make the end/extend review available, but the final write remains disabled
 until authorization, response semantics, and readback are accepted together.
+
+### Focused provider detail read (2026-09-13 UTC)
+
+The authorized provider session was opened to one license detail route without
+editing any field. The native detail surface exposes `Overview`, `Activity`,
+`Lease`, and `Settings` tabs. Overview reports total/today/last-seven-day
+incentives plus today/7-day/30-day uptime; Activity can legitimately be empty;
+Lease reports start/end, minimum uptime, and UNO/ULO share when active; and
+Settings reports alias, group, per-license share, duration, minimum uptime, and
+marketplace visibility.
+
+For a selected license whose Settings tab showed alias `Zina - IPhone`, no
+assigned group, `0% UNO / 100% ULO`, 12 months, 0% minimum uptime, and hidden
+marketplace visibility, the Lease tab reported `No active lease` and exposed a
+`Generate a Lease` control. Activating that control produced a transient
+active-lease-looking view without asking for typed terms in the visible state;
+after a page reload and fresh Lease read, the same license again reported
+`No active lease`. NodeHub therefore treats lease generation as an
+unverified mutation path and does not implement or call it. This observation
+also reinforces that a visible provider button is not sufficient evidence of a
+safe request body, confirmation boundary, or persistent result.
+
+The provider's Settings tab also exposed `RESET TO WALLET SETTINGS` and a
+`BAN ULO` danger-zone action. Neither was activated. They are not aliases for
+NodeHub's requested alias, lease-end, extension, or future-default workflows;
+their authorization and side effects remain outside the verified contract.
 
 The current public portal bundle was also rechecked read-only on this date. It
 still calls `licenses_end_license_lease` with `{ licenseId }`,
