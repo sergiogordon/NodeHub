@@ -104,7 +104,9 @@ proxy. Its automated tests pass; controlled live alias acceptance remains pendin
 Selected-license lease details now use a separate account-scoped read in
 `server/license-management.mjs`; lease codes are redacted and unavailable
 sources remain partial. Lease termination, extension and modification are not
-enabled yet.
+enabled yet. The license workspace provides a review-only local draft for
+those actions so proposed dates and settings can be inspected without sending
+an upstream request.
 `server/live-data.mjs` owns the separate local-session read allowlist;
 `server/wallet-session.mjs` implements the local-integration auth broker.
 `server/auth-contract.mjs` tracks production-readiness evidence, not an

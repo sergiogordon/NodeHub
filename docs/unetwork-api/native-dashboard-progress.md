@@ -84,8 +84,11 @@ Current UI additions:
   uptime and future lease defaults when the provider returns them. It never
   exposes the provider lease code and never writes lease state.
 - The selected-license workspace now has a collapsed management-actions panel
-  that names end-lease, extension, and future-settings operations while marking
-  each as verification-pending; it contains no active mutation control.
+  with local review for end-lease, extension, and future-settings proposals.
+  It shows the selected license, current or tentative dates, and drafted
+  settings without sending a request. The final upstream action remains
+  unavailable until actor authorization, request-state semantics, side effects,
+  and exact readback are verified.
 - License inventory now supports compact page-scoped search across returned
   aliases/IDs/devices/nodes plus bound, leased, and flagged filters. It does
   not claim fleet-wide search until the upstream query contract is verified.
