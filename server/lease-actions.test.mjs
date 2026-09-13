@@ -7,7 +7,11 @@ test("lease mutation inventory is explicit, confirmation-gated, and disabled", (
     "licenses.end-lease",
     "lease.extension.extend",
     "lease.extension.request",
+    "lease.extension.approve",
+    "lease.extension.decline",
+    "lease.extension.cancel",
     "licenses.save-settings",
+    "licenses.delete-settings",
   ]);
   for (const command of LEASE_WRITE_COMMANDS) {
     assert.equal(command.method, "POST");

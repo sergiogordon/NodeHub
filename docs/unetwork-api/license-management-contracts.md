@@ -33,6 +33,16 @@ lease state.
 | End lease | `licenses_end_license_lease` | `licenseId` |
 | Extend lease directly | `lease_extension_extend` | `p_licenseId`, `p_durationMonths` |
 | Update future lease defaults / marketplace settings | `licenses_save_license_settings` | `leaseDefaultDurationMonths`, `leaseDefaultMinUptimePercentage`, `leaseDefaultSharePercentage`, `licenseId`, `marketplaceOn` |
+| Reset selected-license settings | `licenses_delete_license_settings` | `licenseId` |
+
+The shipped client also exposes the extension-request lifecycle:
+`lease_extension_request` and `lease_extension_extend` accept the selected
+license plus a 1–12 month duration, while `lease_extension_approve`,
+`lease_extension_decline`, and `lease_extension_cancel` accept `requestId`.
+NodeHub records all three lifecycle commands explicitly, but keeps them
+disabled because the provider does not reveal actor authorization, request
+state transitions, notifications, or exact post-action lease semantics in
+the public client.
 
 The repository keeps these lease commands in an explicit disabled registry in
 `server/lease-actions.mjs`. The registry records the source-derived body keys
@@ -48,6 +58,24 @@ on 2026-09-13. Its visible controls are `Share % (ULO)` with a `0–100` range,
 now mirrors those bounds in a disabled management preview. The values are
 displayed only when the corresponding upstream settings read succeeds; no
 default is invented when that source is unavailable.
+
+### Fresh signed-in provider read (redacted)
+
+In the authorized signed-in browser session on 2026-09-13, the provider's
+License Management → Nodes view showed one attached node with 205 licenses;
+the Licenses inventory showed 5,005 licenses. A selected license (identifier
+redacted to its ending) reported a lease from 2026-06-22 through 2028-06-22,
+60% minimum uptime, and a 45% UNO / 55% ULO share. Its Overview reported
+26.95% uptime for today, 7.02% for the last 7 days, and 41.98% for the last
+30 days. These values are read-only observations used to validate field
+projection and formatting; they are not repository fixtures or fabricated
+dashboard data.
+
+Opening the provider's **Revoke Lease** control showed a confirmation dialog
+that described the action as permanent, displayed the selected license and
+expiry, and required an explicit irreversible-action checkbox before enabling
+the final button. The checkbox was not selected and the final button was not
+submitted. No lease state changed.
 
 The official client treats these operations as successful when no RPC error
 is returned; it then invalidates license queries. A success response alone is

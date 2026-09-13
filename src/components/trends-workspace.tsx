@@ -8,6 +8,7 @@ import { EarningLicenses } from "./earning-licenses";
 import type { DashboardSummary, StatisticsOverview } from "../lib/bff-client";
 import { formatRewardsUsd as formatRewards } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
+import type { EarningLicenseCounts } from "../lib/bff-client";
 
 const shortId = (value: string) => value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
 
@@ -55,15 +56,18 @@ function LicenseTrendPicker({ performance, historyContext }: { performance: Stat
 
 export function Trends({ summary, summaryMissing, statistics, historyContext }: { summary: DashboardSummary; summaryMissing: string[]; statistics: StatisticsOverview; historyContext: HistoryContext }) {
   const fleet = statistics.fleetSummary[0];
+  const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
+  const earningCountValue = earningCounts ? earningCounts.last24h.toLocaleString() : "On demand";
+  const earningCountDetail = earningCounts ? `Past 24 hours · 7D ${earningCounts.last7Days.toLocaleString()} · 30D ${earningCounts.last30Days.toLocaleString()}` : "Run the complete scan below";
   return <div className="space-y-5">
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Trend summary">
       <TrendStat label="Today’s rewards" value={formatRewards(summary.rewardWindows?.todayMicros)} detail="Provider UTC-day total" icon={CalendarDays} />
       <TrendStat label="Last 7 days" value={formatRewards(summary.rewardWindows?.last7DaysMicros)} detail="Account reward window" icon={Activity} />
-      <TrendStat label="Earning-license count" value="On demand" detail="Run the complete scan below" icon={Trophy} />
+      <TrendStat label="Earning-license count" value={earningCountValue} detail={earningCountDetail} icon={Trophy} />
       <TrendStat label="Average uptime" value={formatUptime(fleet?.avgUptime)} detail="Current fleet snapshot" icon={Gauge} />
     </section>
     <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} />
-    <EarningLicenses {...historyContext} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />
+    <EarningLicenses {...historyContext} onCountsChange={setEarningCounts} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]"><UptimeSummary fleet={fleet} /><NetworkAnalytics data={statistics} /></div>
     <LicenseTrendPicker performance={statistics.licensePerformance} historyContext={historyContext} />
   </div>;

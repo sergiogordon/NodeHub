@@ -42,6 +42,27 @@ export const LEASE_WRITE_COMMANDS = Object.freeze([
     durationMonths: { min: 1, max: 12 },
   }),
   command({
+    id: "lease.extension.approve",
+    path: "/rest/v1/rpc/lease_extension_approve",
+    method: "POST",
+    bodyKeys: ["requestId"],
+    effect: "Approves an extension request; actor role, ownership, and resulting lease term are unverified.",
+  }),
+  command({
+    id: "lease.extension.decline",
+    path: "/rest/v1/rpc/lease_extension_decline",
+    method: "POST",
+    bodyKeys: ["requestId"],
+    effect: "Declines an extension request; actor role and notification semantics are unverified.",
+  }),
+  command({
+    id: "lease.extension.cancel",
+    path: "/rest/v1/rpc/lease_extension_cancel",
+    method: "POST",
+    bodyKeys: ["requestId"],
+    effect: "Cancels an extension request; actor role and request-state rules are unverified.",
+  }),
+  command({
     id: "licenses.save-settings",
     path: "/rest/v1/rpc/licenses_save_license_settings",
     method: "POST",
@@ -53,6 +74,13 @@ export const LEASE_WRITE_COMMANDS = Object.freeze([
       "marketplaceOn",
     ],
     effect: "Changes future lease defaults and marketplace visibility; whether active terms change is unverified.",
+  }),
+  command({
+    id: "licenses.delete-settings",
+    path: "/rest/v1/rpc/licenses_delete_license_settings",
+    method: "POST",
+    bodyKeys: ["licenseId"],
+    effect: "Resets selected-license lease settings to wallet defaults; active-lease impact is unverified.",
   }),
 ]);
 

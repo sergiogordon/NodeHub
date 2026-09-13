@@ -15,7 +15,11 @@ describe("contract registry audit", () => {
       { id: "licenses.end-lease", liveAccepted: false },
       { id: "lease.extension.extend", liveAccepted: false },
       { id: "lease.extension.request", liveAccepted: false },
+      { id: "lease.extension.approve", liveAccepted: false },
+      { id: "lease.extension.decline", liveAccepted: false },
+      { id: "lease.extension.cancel", liveAccepted: false },
       { id: "licenses.save-settings", liveAccepted: false },
+      { id: "licenses.delete-settings", liveAccepted: false },
     ]);
   });
 });
