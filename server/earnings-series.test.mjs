@@ -58,6 +58,16 @@ test("observed earning-license history uses the selected rolling window", () => 
   assert.equal(buildObservedEarningLicenseHistory(input, "30D")[0].licenseCount, 7);
 });
 
+test("observed earning-license history validates the selected window field", () => {
+  const input = {
+    daily: null,
+    history: [{ date: "2026-09-12", observedAt: "2026-09-12T12:00:00.000Z", totalLicenses: 10, last24h: 2, last7Days: "invalid", last30Days: 7 }],
+  };
+  assert.equal(buildObservedEarningLicenseHistory(input, "24H")[0].licenseCount, 2);
+  assert.equal(buildObservedEarningLicenseHistory(input, "30D")[0].licenseCount, 7);
+  assert.deepEqual(buildObservedEarningLicenseHistory(input, "7D"), []);
+});
+
 test("one-day chart means the current UTC calendar day, not fabricated hourly points", () => {
   const result = earningsSeries([row("2026-09-11", "100"), row("2026-09-12", "200"), row("2026-09-13", "300")], "1D", false, now);
   assert.deepEqual(result.points.map(point => point.date), ["2026-09-12"]);

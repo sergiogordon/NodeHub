@@ -95,13 +95,17 @@ export function buildObservedEarningLicenseHistory({
     rewards.set(row.date, amount === null || (rewards.has(row.date) && previous === null) ? null : (previous ?? 0n) + amount);
   }
   return history
-    .filter(row => utcDay(row.date) !== null && typeof row.observedAt === "string" && Number.isFinite(Date.parse(row.observedAt)) && Number.isSafeInteger(row.last7Days) && row.last7Days >= 0)
-    .slice()
-    .sort((a, b) => a.date.localeCompare(b.date))
     .map(row => ({
+      row,
+      licenseCount: window === "24H" ? row.last24h : window === "30D" ? row.last30Days : row.last7Days,
+    }))
+    .filter(({ row, licenseCount }) => utcDay(row.date) !== null && typeof row.observedAt === "string" && Number.isFinite(Date.parse(row.observedAt)) && Number.isSafeInteger(licenseCount) && licenseCount >= 0)
+    .slice()
+    .sort((a, b) => a.row.date.localeCompare(b.row.date))
+    .map(({ row, licenseCount }) => ({
       date: row.date,
       observedAt: row.observedAt,
       rewardsMicros: rewards.get(row.date) ?? null,
-      licenseCount: window === "24H" ? row.last24h : window === "30D" ? row.last30Days : row.last7Days,
+      licenseCount,
     }));
 }
