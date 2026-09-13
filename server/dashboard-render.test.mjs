@@ -255,9 +255,11 @@ test("Trends provides a native account-wide chart surface and per-license histor
 
 test("whole-fleet analytics stays on-demand and exposes complete-scan controls", () => {
   const html = render("FleetPerformanceScan", { identity: "test-account", revision: 0, onUnauthorized() {} });
+  const sourceText = readFileSync(new URL("../src/components/fleet-performance-scan.tsx", import.meta.url), "utf8");
   assert.match(html, /Whole-fleet analytics/);
   assert.match(html, /Analyze all licenses/);
   assert.match(html, /NodeHub will not extrapolate from the current page/);
+  for (const text of ["Search scanned fleet", "Filter scanned fleet by status", "Sort scanned fleet", "Highest lifetime rewards"]) assert.match(sourceText, new RegExp(text));
   assert.doesNotMatch(html, /Scan observed|View all scanned performance rows|NaN|undefined/);
 });
 

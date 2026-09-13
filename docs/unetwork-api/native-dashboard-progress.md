@@ -90,7 +90,9 @@ Current UI additions:
   owned performance page with the same membership, total-count, duplicate, and
   session-drift checks as the earning-license scan, returns only sanitized
   operational fields, and paginates the complete raw result client-side. The
-  existing page-scoped highlights remain clearly labeled until this scan runs.
+  complete result can be searched, filtered by lease/bound/flagged status, and
+  sorted by reward window or uptime. The existing page-scoped highlights remain
+  clearly labeled until this scan runs.
 - Nodes now surfaces the returned 24-hour, 7-day, and 30-day fleet reward
   totals, an hourly UTC incentive profile, and account withdrawal totals. The
   hourly chart leaves unreturned hours unplotted and all values remain gross USD.
