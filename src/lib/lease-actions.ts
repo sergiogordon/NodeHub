@@ -1,6 +1,7 @@
 export type LeaseActionRequest =
   | { action: "end"; licenseId: string; page: number }
   | { action: "extend"; licenseId: string; page: number; durationMonths: number }
+  | { action: "request"; licenseId: string; page: number; durationMonths: number }
   | { action: "settings"; licenseId: string; page: number; leaseDefaultDurationMonths: number; leaseDefaultMinUptimePercentage: number; leaseDefaultSharePercentage: number; marketplaceOn: boolean };
 
 export type LeaseActionPreview = {
@@ -19,6 +20,7 @@ export type LeaseActionPreview = {
   proposed: {
     operation: string;
     additionalDurationMonths?: number;
+    requestedDurationMonths?: number;
     tentativeLeaseEndAt?: string | null;
     leaseDefaultDurationMonths?: number;
     leaseDefaultMinUptimePercentage?: number;

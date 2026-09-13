@@ -52,10 +52,12 @@ function executionHarness({ liveAccepted = true, data = structuredClone(baseData
 test("lease action preview parsing is exact and preserves bounded source controls", () => {
   assert.deepEqual(parseLeaseActionPreview({ action: "end", licenseId: "owned-license", page: 1 }), { action: "end", licenseId: "owned-license", page: 1 });
   assert.deepEqual(parseLeaseActionPreview({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 12 }), { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 12 });
+  assert.deepEqual(parseLeaseActionPreview({ action: "request", licenseId: "owned-license", page: 1, durationMonths: 3 }), { action: "request", licenseId: "owned-license", page: 1, durationMonths: 3 });
   for (const body of [
     { action: "end", licenseId: "owned-license", page: 1, owner: "foreign" },
     { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 0 },
     { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 13 },
+    { action: "request", licenseId: "owned-license", page: 1, durationMonths: 0 },
     { action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 12, leaseDefaultMinUptimePercentage: 60, leaseDefaultSharePercentage: 45, marketplaceOn: true, extra: true },
   ]) assert.throws(() => parseLeaseActionPreview(body), error => error.status === 400);
 });
@@ -83,6 +85,13 @@ test("end and settings previews preserve the distinction between active terms an
   assert.equal(settings.proposed.leaseDefaultDurationMonths, 6);
   assert.equal(settings.before.settings.leaseDefaultDurationMonths, 12);
   assert.equal(settings.proposed.marketplaceOn, false);
+});
+
+test("extension-request previews preserve pending semantics without inventing a lease end", async () => {
+  const request = await harness().run({ action: "request", licenseId: "owned-license", page: 1, durationMonths: 2 });
+  assert.equal(request.proposed.operation, "request-lease-extension");
+  assert.equal(request.proposed.requestedDurationMonths, 2);
+  assert.equal(request.proposed.tentativeLeaseEndAt, undefined);
 });
 
 test("lease previews fail closed when required current facts are unavailable", async () => {

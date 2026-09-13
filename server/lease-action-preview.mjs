@@ -9,6 +9,7 @@ const MAX_PREVIEWS = 256;
 const ACTION_COMMANDS = Object.freeze({
   end: "licenses.end-lease",
   extend: "lease.extension.extend",
+  request: "lease.extension.request",
   settings: "licenses.save-settings",
 });
 
@@ -43,7 +44,7 @@ export function parseLeaseActionPreview(body) {
     exact(body, common); target(body);
     return Object.freeze({ action, licenseId: body.licenseId, page: body.page });
   }
-  if (action === "extend") {
+  if (action === "extend" || action === "request") {
     exact(body, [...common, "durationMonths"]); target(body);
     return Object.freeze({ action, licenseId: body.licenseId, page: body.page, durationMonths: duration(body.durationMonths) });
   }
@@ -98,7 +99,7 @@ function afterSnapshot(data) {
 
 function commandBody(selection) {
   if (selection.action === "end") return { licenseId: selection.licenseId };
-  if (selection.action === "extend") return { p_licenseId: selection.licenseId, p_durationMonths: selection.durationMonths };
+  if (selection.action === "extend" || selection.action === "request") return { p_licenseId: selection.licenseId, p_durationMonths: selection.durationMonths };
   return {
     leaseDefaultDurationMonths: selection.leaseDefaultDurationMonths,
     leaseDefaultMinUptimePercentage: selection.leaseDefaultMinUptimePercentage,
@@ -111,6 +112,10 @@ function commandBody(selection) {
 function readbackVerified(selection, before, after) {
   if (!after) return false;
   if (selection.action === "end") return after.isLeased === false;
+  // The current management read has no request-id or pending-request state,
+  // so an extension request cannot be reported as committed from lease facts
+  // alone. Keep this path review-only until that read contract is captured.
+  if (selection.action === "request") return false;
   if (selection.action === "extend") {
     const previousEnd = before.leaseEndAt ? Date.parse(before.leaseEndAt) : NaN;
     const nextEnd = after.leaseEndAt ? Date.parse(after.leaseEndAt) : NaN;
@@ -128,9 +133,11 @@ function proposedSnapshot(selection, before) {
     if (before.isLeased !== true || !before.leaseEndAt) throw new ProviderError("LEASE_NOT_ACTIVE_OR_UNREPORTED", 409);
     return { operation: "end-lease" };
   }
-  if (selection.action === "extend") {
+  if (selection.action === "extend" || selection.action === "request") {
     if (before.isLeased !== true || !before.leaseEndAt) throw new ProviderError("LEASE_NOT_ACTIVE_OR_UNREPORTED", 409);
-    return { operation: "extend-lease", additionalDurationMonths: selection.durationMonths, tentativeLeaseEndAt: addMonths(before.leaseEndAt, selection.durationMonths) };
+    return selection.action === "request"
+      ? { operation: "request-lease-extension", requestedDurationMonths: selection.durationMonths }
+      : { operation: "extend-lease", additionalDurationMonths: selection.durationMonths, tentativeLeaseEndAt: addMonths(before.leaseEndAt, selection.durationMonths) };
   }
   if (!before.settings) throw new ProviderError("LEASE_SETTINGS_UNAVAILABLE", 503);
   return {

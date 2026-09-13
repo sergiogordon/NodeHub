@@ -146,7 +146,7 @@ An expired/replayed confirmation or an intervening alias change cannot write.
 ## Server-bound lease-action previews and opt-in execution
 
 `POST /api/licenses/management/preview` accepts only the typed `end`, `extend`,
-and `settings` preview shapes. The BFF re-reads the selected management record
+`request`, and `settings` preview shapes. The BFF re-reads the selected management record
 through the same fresh membership and explicit owner checks used by the detail
 page, rejects partial or mismatched records, and returns a two-minute opaque
 preview ID bound to the server session and exact target. It returns only
@@ -175,7 +175,12 @@ The `settings` preview is labeled as future lease defaults and marketplace
 visibility. It does not claim to change the terms of an already-active lease.
 The `extend` preview calculates a tentative date only from the provider-returned
 lease end and the observed 1–12 month control range; it is not evidence that the
-provider will accept that path.
+provider will accept that path. The `request` preview shows the same source-
+observed request body and duration bounds but deliberately reports only a pending
+provider-request state; the current management read has no request ID or pending
+request field, so NodeHub cannot verify that lifecycle from lease facts alone.
+The UI exposes both paths for inspection while both remain disabled for live
+submission.
 
 There is no observed upstream atomic compare-and-set argument. Rechecking the
 alias before writing detects earlier changes but cannot eliminate a concurrent

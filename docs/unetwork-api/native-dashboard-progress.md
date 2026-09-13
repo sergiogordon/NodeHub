@@ -20,8 +20,8 @@ observation per UTC day for a truthful selectable 24H/7D/30D rolling trend; no
 backfill is performed. The default is process-local, with an opt-in AES-256-GCM
 single-process file adapter available for restart persistence; multi-instance
 encrypted transactional storage remains required for external production. No
-real alias has been changed yet and lease mutations remain unimplemented. Full
-verification now passes with 197 tests. The current portal bundle's batch
+real alias has been changed yet and lease mutations remain unimplemented. Local
+verification now passes with 198 tests. The current portal bundle's batch
 `license_analytics_get_by_licenses` request is now recorded exactly, but its
 result remains source-only because the live UI did not invoke it and no
 response/ownership contract is available.
@@ -115,9 +115,11 @@ Current UI additions:
   long identifiers stay secondary to concise status badges and operational
   facts.
 
-Build and full `npm run verify` passed with 197 tests, contract/secret/client
-artifact audits, current public-bundle coverage, and both public live canaries.
-Tests use isolated synthetic inputs; the running live UI does not.
+Build, the 198-test suite, and the contract/secret/client artifact audits pass.
+The public-bundle audit remains externally blocked in this environment because
+the portal asset fetch returned no scannable assets; the public canaries were
+not claimed as part of that incomplete verify run. Tests use isolated synthetic
+inputs; the running live UI does not.
 
 The updated backend was then restarted. A fresh, memory-only test wallet passed
 native sign-in, wallet identity binding, all seven aggregate read routes, the
