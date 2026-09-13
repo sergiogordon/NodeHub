@@ -3,6 +3,7 @@ import { ProviderError } from "./provider-http.mjs";
 import { getLeaseWriteCommand } from "./lease-actions.mjs";
 
 export const LEASE_ACTION_PREVIEW_ROUTE = "/api/licenses/management/preview";
+export const LEASE_ACTION_CONFIRM_ROUTE = "/api/licenses/management/confirm";
 const TTL_MS = 120000;
 const MAX_PREVIEWS = 256;
 const ACTION_COMMANDS = Object.freeze({
@@ -87,6 +88,41 @@ function beforeSnapshot(data) {
   };
 }
 
+function sameSnapshot(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function afterSnapshot(data) {
+  return beforeSnapshot(data);
+}
+
+function commandBody(selection) {
+  if (selection.action === "end") return { licenseId: selection.licenseId };
+  if (selection.action === "extend") return { p_licenseId: selection.licenseId, p_durationMonths: selection.durationMonths };
+  return {
+    leaseDefaultDurationMonths: selection.leaseDefaultDurationMonths,
+    leaseDefaultMinUptimePercentage: selection.leaseDefaultMinUptimePercentage,
+    leaseDefaultSharePercentage: selection.leaseDefaultSharePercentage,
+    licenseId: selection.licenseId,
+    marketplaceOn: selection.marketplaceOn,
+  };
+}
+
+function readbackVerified(selection, before, after) {
+  if (!after) return false;
+  if (selection.action === "end") return after.isLeased === false;
+  if (selection.action === "extend") {
+    const previousEnd = before.leaseEndAt ? Date.parse(before.leaseEndAt) : NaN;
+    const nextEnd = after.leaseEndAt ? Date.parse(after.leaseEndAt) : NaN;
+    return after.isLeased === true && Number.isFinite(previousEnd) && Number.isFinite(nextEnd) && nextEnd > previousEnd;
+  }
+  return after.settings !== null
+    && after.settings.leaseDefaultDurationMonths === selection.leaseDefaultDurationMonths
+    && after.settings.leaseDefaultMinUptimePercentage === selection.leaseDefaultMinUptimePercentage
+    && after.settings.leaseDefaultSharePercentage === selection.leaseDefaultSharePercentage
+    && after.settings.marketplaceOn === selection.marketplaceOn;
+}
+
 function proposedSnapshot(selection, before) {
   if (selection.action === "end") {
     if (before.isLeased !== true || !before.leaseEndAt) throw new ProviderError("LEASE_NOT_ACTIVE_OR_UNREPORTED", 409);
@@ -106,8 +142,9 @@ function proposedSnapshot(selection, before) {
   };
 }
 
-export function createLeaseActionPreviews({ sessions, readManagement, now = Date.now }) {
+export function createLeaseActionPreviews({ sessions, readManagement, request, liveAccepted = false, now = Date.now }) {
   const previews = new Map();
+  const busy = new Set();
   function cleanup() {
     for (const [id, value] of previews) if (value.expires <= now()) previews.delete(id);
   }
@@ -139,8 +176,50 @@ export function createLeaseActionPreviews({ sessions, readManagement, now = Date
         expiresAt: new Date(expires).toISOString(),
         confirmationRequired: command.confirmationRequired,
         readbackRequired: command.readbackRequired,
-        liveAccepted: command.liveAccepted,
+        liveAccepted: liveAccepted === true,
       };
+    },
+    async confirm(context, body) {
+      cleanup();
+      const session = await sessions.requireSession(context);
+      exact(body, ["confirmationId"]);
+      if (typeof body.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(body.confirmationId)) throw new ProviderError("LEASE_ACTION_CONFIRMATION_INVALID", 400);
+      const preview = previews.get(body.confirmationId);
+      if (!preview || preview.session !== session || preview.expires <= now()) throw new ProviderError("LEASE_ACTION_CONFIRMATION_INVALID", 409);
+      previews.delete(body.confirmationId);
+      const command = getLeaseWriteCommand(ACTION_COMMANDS[preview.selection.action]);
+      if (!command || liveAccepted !== true) throw new ProviderError("LIVE_MUTATION_NOT_ACCEPTED", 503);
+      if (busy.has(preview.selection.licenseId)) throw new ProviderError("LEASE_ACTION_IN_PROGRESS", 409);
+      busy.add(preview.selection.licenseId);
+      try {
+        const current = await readManagement(context, preview.selection);
+        if (!current || current.state !== "ok" || !current.data || current.data.licenseId !== preview.selection.licenseId) throw new ProviderError("LEASE_ACTION_DATA_UNAVAILABLE", 503);
+        const currentBefore = beforeSnapshot(current.data);
+        if (!sameSnapshot(currentBefore, preview.before)) throw new ProviderError("LEASE_ACTION_CHANGED_SINCE_PREVIEW", 409);
+        if (await sessions.requireSession(context) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+
+        // One upstream attempt only. A lost response may have committed, so
+        // the follow-up read is the sole source of truth.
+        try {
+          await request(command.path, { method: command.method, accessToken: session.accessToken, body: commandBody(preview.selection) });
+        } catch {
+          // Continue to read back without retrying. The result is verified only
+          // when the account-scoped state proves the requested transition.
+        }
+        let after = null;
+        try {
+          const reread = await readManagement(context, preview.selection);
+          if (reread?.state === "ok" && reread.data?.licenseId === preview.selection.licenseId) after = afterSnapshot(reread.data);
+        } catch {
+          // No false success when the readback is unavailable.
+        }
+        if (readbackVerified(preview.selection, preview.before, after)) {
+          return { state: "verified", action: preview.selection.action, licenseId: preview.selection.licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString() };
+        }
+        return { state: "unconfirmed", action: preview.selection.action, licenseId: preview.selection.licenseId, before: preview.before, after, checkedAt: new Date(now()).toISOString() };
+      } finally {
+        busy.delete(preview.selection.licenseId);
+      }
     },
   };
 }

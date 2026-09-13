@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { getLicenseManagement, type LicenseManagementData } from "../lib/bff-client";
-import { LeaseActionError, leaseActionErrorMessage, previewLeaseAction, type LeaseActionPreview } from "../lib/lease-actions";
+import { LeaseActionError, confirmLeaseAction, leaseActionErrorMessage, previewLeaseAction, type LeaseActionPreview } from "../lib/lease-actions";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatDate } from "../lib/reward-format";
 import { Button } from "./ui/button";
@@ -16,7 +16,7 @@ function Facts({ title, rows }: { title: string; rows: Array<[string, string]> }
 const extensionDurations = Array.from({ length: 12 }, (_, index) => index + 1);
 type ReviewAction = "end" | "extend" | "settings";
 
-function ActionPreview({ review, preview }: { review: ReviewAction; preview: LeaseActionPreview }) {
+function ActionPreview({ review, preview, busy, confirmed, onConfirmed, onConfirm }: { review: ReviewAction; preview: LeaseActionPreview; busy: boolean; confirmed: boolean; onConfirmed: (value: boolean) => void; onConfirm: () => void }) {
   let rows: Array<[string, string]> = [["License", preview.licenseId]];
   if (review === "end") {
     rows = rows.concat([
@@ -39,18 +39,19 @@ function ActionPreview({ review, preview }: { review: ReviewAction; preview: Lea
   }
   return <>
     <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">{rows.map(([label, value]) => <div key={label}><dt className="metric-label">{label}</dt><dd className="mt-1 break-words text-sm font-medium">{value}</dd></div>)}</dl>
-    <p className="mt-4 rounded-lg border border-[var(--border)] p-3 text-xs leading-5 text-[var(--text-muted)]">Final action unavailable: provider authorization, request-state rules, side effects, and exact post-action readback are not verified. NodeHub will not submit this change or choose between the provider’s direct-extension and request-extension paths.</p>
-    <Button className="mt-4" variant="outline" size="sm" disabled>Final action unavailable</Button>
+    {preview.liveAccepted ? <><label className="mt-4 flex items-start gap-2 text-sm"><input aria-label={`Confirm ${review} lease action`} type="checkbox" checked={confirmed} onChange={event => onConfirmed(event.target.checked)} /><span>I confirm these exact terms. NodeHub will make one upstream request and use a fresh account read to verify the result.</span></label><Button className="mt-4" size="sm" disabled={busy || !confirmed} onClick={onConfirm}>{busy ? "Submitting and verifying…" : "Confirm and submit"}</Button></> : <><p className="mt-4 rounded-lg border border-[var(--border)] p-3 text-xs leading-5 text-[var(--text-muted)]">No request was sent. Final action unavailable: provider authorization, request-state rules, side effects, and exact post-action readback are not verified. NodeHub will not submit this change or choose between the provider’s direct-extension and request-extension paths.</p><Button className="mt-4" variant="outline" size="sm" disabled>Final action unavailable</Button></>}
   </>;
 }
 
-function ManagementActions({ licenseId, page, isLeased, lease, settings, onUnauthorized }: { licenseId: string; page: number; isLeased: boolean | null | undefined; lease: LicenseManagementData["lease"]; settings: LicenseManagementData["settings"]; onUnauthorized: () => void }) {
+function ManagementActions({ licenseId, page, isLeased, lease, settings, onUnauthorized, onChanged }: { licenseId: string; page: number; isLeased: boolean | null | undefined; lease: LicenseManagementData["lease"]; settings: LicenseManagementData["settings"]; onUnauthorized: () => void; onChanged: () => void }) {
   const [review, setReview] = useState<ReviewAction | null>(null);
   const [duration, setDuration] = useState(1);
   const [draftSettings, setDraftSettings] = useState(settings);
   const [preview, setPreview] = useState<LeaseActionPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [notice, setNotice] = useState("");
   useEffect(() => { setDraftSettings(settings); }, [settings]);
   const leaseState = isLeased === true ? "This license is currently leased." : isLeased === false ? "This license is not currently leased." : "The current lease state was not reported.";
 
@@ -61,11 +62,29 @@ function ManagementActions({ licenseId, page, isLeased, lease, settings, onUnaut
       : action === "extend"
         ? { action: "extend" as const, licenseId, page, durationMonths: duration }
         : { action: "settings" as const, licenseId, page, leaseDefaultDurationMonths: draftSettings!.leaseDefaultDurationMonths, leaseDefaultMinUptimePercentage: draftSettings!.leaseDefaultMinUptimePercentage, leaseDefaultSharePercentage: draftSettings!.leaseDefaultSharePercentage, marketplaceOn: draftSettings!.marketplaceOn };
-    setReview(action); setPreview(null); setError(""); setBusy(true);
+    setReview(action); setPreview(null); setConfirmed(false); setError(""); setNotice(""); setBusy(true);
     try { setPreview(await previewLeaseAction(request)); }
     catch (caught) {
       if (caught instanceof LeaseActionError && caught.status === 401) onUnauthorized();
       setError(leaseActionErrorMessage(caught instanceof LeaseActionError ? caught.code : "LEASE_ACTION_PREVIEW_FAILED"));
+    } finally { setBusy(false); }
+  }
+
+  async function confirm() {
+    if (!preview || !confirmed || busy) return;
+    setBusy(true); setError("");
+    try {
+      const result = await confirmLeaseAction(preview.confirmationId, preview.action, licenseId);
+      if (result.state === "verified") {
+        setReview(null); setPreview(null); setConfirmed(false); setNotice("Lease action completed and the new account state was verified with Unetwork."); onChanged();
+      } else {
+        setConfirmed(false);
+        setError("The upstream response could not be confirmed by the follow-up read. Do not retry automatically; refresh the license and verify its current state first.");
+      }
+    } catch (caught) {
+      if (caught instanceof LeaseActionError && caught.status === 401) onUnauthorized();
+      setError(leaseActionErrorMessage(caught instanceof LeaseActionError ? caught.code : "LEASE_ACTION_CONFIRM_FAILED"));
+      setConfirmed(false);
     } finally { setBusy(false); }
   }
 
@@ -76,8 +95,9 @@ function ManagementActions({ licenseId, page, isLeased, lease, settings, onUnaut
       <div className="rounded-lg border border-[var(--border)] p-4"><div className="flex items-start justify-between gap-2"><p className="text-sm font-medium text-[var(--text-strong)]">Extend lease</p><Badge variant="muted">Review only</Badge></div><p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">The provider editor exposes a 1–12 month duration range. Direct extension versus request semantics are not verified.</p><label className="chart-control-label mt-4 flex w-full justify-between"><span>Additional months</span><select aria-label="Lease extension duration" className="ui-select" value={duration} onChange={event => setDuration(Number(event.target.value))}>{extensionDurations.map(months => <option key={months} value={months}>{months} month{months === 1 ? "" : "s"}</option>)}</select></label><Button className="mt-3 w-full" variant="outline" size="sm" disabled={busy} onClick={() => void requestPreview("extend")} aria-label="Review extending this lease">Review extension action</Button></div>
       <div className="rounded-lg border border-[var(--border)] p-4"><div className="flex items-start justify-between gap-2"><p className="text-sm font-medium text-[var(--text-strong)]">Modify lease settings</p><Badge variant="muted">Review only</Badge></div><p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">Draft future duration, share, minimum uptime, and marketplace visibility. NodeHub will recheck current settings before showing the review; nothing is saved.</p>{draftSettings ? <fieldset className="mt-4 space-y-3"><label className="block text-xs text-[var(--text-muted)]">Share % (ULO)<input aria-label="Lease default share percentage" className="mt-1 w-full accent-[var(--accent)]" type="range" min="0" max="100" step="1" value={draftSettings.leaseDefaultSharePercentage} onChange={event => setDraftSettings({ ...draftSettings, leaseDefaultSharePercentage: Number(event.target.value) })} /><span className="mt-1 block text-right tabular-nums">{draftSettings.leaseDefaultSharePercentage.toFixed(2)}%</span></label><label className="block text-xs text-[var(--text-muted)]">Duration<input aria-label="Lease default duration" className="mt-1 w-full accent-[var(--accent)]" type="range" min="1" max="12" step="1" value={draftSettings.leaseDefaultDurationMonths} onChange={event => setDraftSettings({ ...draftSettings, leaseDefaultDurationMonths: Number(event.target.value) })} /><span className="mt-1 block text-right tabular-nums">{draftSettings.leaseDefaultDurationMonths.toFixed(2)} months</span></label><label className="block text-xs text-[var(--text-muted)]">Minimum uptime<input aria-label="Lease default minimum uptime" className="mt-1 w-full accent-[var(--accent)]" type="range" min="0" max="100" step="1" value={draftSettings.leaseDefaultMinUptimePercentage} onChange={event => setDraftSettings({ ...draftSettings, leaseDefaultMinUptimePercentage: Number(event.target.value) })} /><span className="mt-1 block text-right tabular-nums">{draftSettings.leaseDefaultMinUptimePercentage.toFixed(2)}%</span></label><label className="flex items-center gap-2 text-xs text-[var(--text-muted)]"><input aria-label="Marketplace visibility" type="checkbox" checked={draftSettings.marketplaceOn} onChange={event => setDraftSettings({ ...draftSettings, marketplaceOn: event.target.checked })} />Marketplace visibility</label></fieldset> : <p className="mt-4 text-xs text-[var(--text-subtle)]">Settings controls are unavailable because the provider did not return them.</p>}<Button className="mt-4 w-full" variant="outline" size="sm" disabled={!draftSettings || busy} onClick={() => void requestPreview("settings")} aria-label="Review lease settings change">Review settings change</Button></div>
     </div>
-    {review && <div role="region" aria-label="Lease action preview" className="border-t border-[var(--border)] p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-semibold text-[var(--text-strong)]">{review === "end" ? "End-lease review" : review === "extend" ? "Extension review" : "Lease-settings review"}</h3><p className="panel-note mt-1">No request was sent. NodeHub rechecked the current account-scoped record for this preview.</p></div><Button variant="ghost" size="sm" onClick={() => { setReview(null); setPreview(null); setError(""); }}>Close review</Button></div>{busy && <p role="status" className="mt-4 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Rechecking current license facts…</p>}{error && <p role="alert" className="state-callout mt-4 p-3 text-sm">{error}</p>}{preview && <ActionPreview review={review} preview={preview} />}</div>}
-    <p className="px-5 pb-5 text-xs leading-5 text-[var(--text-subtle)]">NodeHub binds this preview to your server session and selected license. It will add confirmation and exact post-action readback before any provider mutation is enabled.</p>
+    {review && <div role="region" aria-label="Lease action preview" className="border-t border-[var(--border)] p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-semibold text-[var(--text-strong)]">{review === "end" ? "End-lease review" : review === "extend" ? "Extension review" : "Lease-settings review"}</h3><p className="panel-note mt-1">NodeHub rechecked the current account-scoped record for this preview.</p></div><Button variant="ghost" size="sm" onClick={() => { setReview(null); setPreview(null); setConfirmed(false); setError(""); }}>Close review</Button></div>{busy && <p role="status" className="mt-4 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />{preview ? "Waiting for the upstream result…" : "Rechecking current license facts…"}</p>}{error && <p role="alert" className="state-callout mt-4 p-3 text-sm">{error}</p>}{preview && <ActionPreview review={review} preview={preview} busy={busy} confirmed={confirmed} onConfirmed={setConfirmed} onConfirm={() => void confirm()} />}</div>}
+    <p className="px-5 pb-5 text-xs leading-5 text-[var(--text-subtle)]">NodeHub binds every preview to your server session and selected license. A provider write is attempted only behind the explicit live-acceptance gate and is never reported as successful without a fresh readback.</p>
+    {notice && <p role="status" className="px-5 pb-5 text-sm text-[var(--text-muted)]">{notice}</p>}
   </details>;
 }
 
@@ -98,6 +118,6 @@ export function LicenseManagement({ licenseId, page, identity, revision, onUnaut
       <Facts title="Current lease" rows={[["Status", data?.isLeased == null ? "Not reported" : data.isLeased ? "Leased" : "Not leased"], ["Lease start", formatDate(lease?.startAt)], ["Lease end", formatDate(lease?.endAt)], ["Reward share", lease ? `${lease.sharePercentage.toFixed(2)}%` : "Not reported"], ["Minimum uptime", lease ? `${lease.minUptimePercentage.toFixed(2)}%` : "Not reported"]]} />
       <Facts title="Future lease defaults" rows={[["Marketplace", settings?.marketplaceOn == null ? "Not reported" : settings.marketplaceOn ? "Visible" : "Hidden"], ["Default duration", settings ? `${settings.leaseDefaultDurationMonths.toFixed(2)} months` : "Not reported"], ["Default reward share", settings ? `${settings.leaseDefaultSharePercentage.toFixed(2)}%` : "Not reported"], ["Default minimum uptime", settings ? `${settings.leaseDefaultMinUptimePercentage.toFixed(2)}%` : "Not reported"], ["Observed", data ? new Date(data.observedAt).toLocaleString() : "Not reported"]]} />
     </div>
-    <ManagementActions licenseId={licenseId} page={page} isLeased={data?.isLeased} lease={lease ?? null} settings={settings ?? null} onUnauthorized={onUnauthorized} />
+    <ManagementActions licenseId={licenseId} page={page} isLeased={data?.isLeased} lease={lease ?? null} settings={settings ?? null} onUnauthorized={onUnauthorized} onChanged={() => setRetry(number => number + 1)} />
   </section>;
 }

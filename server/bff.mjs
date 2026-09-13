@@ -9,8 +9,8 @@ import { createProviderHttp, ProviderError } from "./provider-http.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
-import { ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
-import { LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
+import { ALIAS_COMMAND_CONTRACT, ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
+import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
 
 const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173"];
@@ -222,6 +222,10 @@ export function configFromEnv(env) {
 
   return {
     mode: ["fixture", "public", "live"].includes(env.BFF_MODE) ? env.BFF_MODE : "disabled",
+    // Deliberately opt-in: this switch is only usable with the loopback live
+    // server guard above, and remains off until each provider write contract
+    // has been accepted with controlled evidence.
+    liveMutationsAccepted: env.UNETWORK_LIVE_MUTATIONS === "1",
     localAuthEnabled: env.NODE_ENV !== "production" && env.BFF_LOCAL_AUTH === "1",
     allowedOrigins: normalizeAllowedOrigins(configuredOrigins.length > 0 ? configuredOrigins : DEFAULT_ALLOWED_ORIGINS),
     upstreamTimeoutMs: boundedInteger(env.UNETWORK_UPSTREAM_TIMEOUT_MS, {
@@ -334,9 +338,11 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
   const providerRequest = createProviderHttp({ fetchImpl: upstreamFetch, timeoutMs: runtimeConfig.upstreamTimeoutMs, maxBytes: runtimeConfig.maxResponseBytes });
   const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins });
   const liveData = createLiveData({ request: providerRequest, sessions: walletSessions, earningLicenseSnapshots: earningLicenseSnapshotStoreFromEnv(env) });
-  const aliasCommands = createAliasCommands({ request: providerRequest, sessions: walletSessions, readOwnedLicense: liveData.readOwnedLicense });
+  const aliasCommands = createAliasCommands({ request: providerRequest, sessions: walletSessions, readOwnedLicense: liveData.readOwnedLicense, commandContract: { ...ALIAS_COMMAND_CONTRACT, liveAccepted: runtimeConfig.liveMutationsAccepted } });
   const leaseActionPreviews = createLeaseActionPreviews({
     sessions: walletSessions,
+    request: providerRequest,
+    liveAccepted: runtimeConfig.liveMutationsAccepted,
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
 
@@ -474,7 +480,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
       return;
     }
 
-    if (url.pathname === LEASE_ACTION_PREVIEW_ROUTE) {
+    if (url.pathname === LEASE_ACTION_PREVIEW_ROUTE || url.pathname === LEASE_ACTION_CONFIRM_ROUTE) {
       try {
         if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
         if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -482,7 +488,9 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
         if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
         if ([...url.searchParams.keys()].length) throw new ProviderError("LEASE_ACTION_REQUEST_INVALID", 400);
         const body = await readJsonBody(req, 4096);
-        const result = await leaseActionPreviews.run(sessionContext, body);
+        const result = url.pathname === LEASE_ACTION_PREVIEW_ROUTE
+          ? await leaseActionPreviews.run(sessionContext, body)
+          : await leaseActionPreviews.confirm(sessionContext, body);
         json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "LEASE_ACTION_PREVIEW_FAILED"), requestId, allowedOrigin);

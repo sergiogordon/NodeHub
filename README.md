@@ -39,6 +39,11 @@ authenticated to Unetwork and is no longer the product UI's login flow.
 - `npm run dev:bff:live`: real Web3 exchange, server-side session, and 23
   explicitly allowlisted account reads. Only loopback development origins
   are permitted; production/external hosting is rejected.
+- `UNETWORK_LIVE_MUTATIONS=1` is an additional explicit opt-in for the typed
+  alias/lease executor. It remains off by default and must not be enabled
+  until a designated provider mutation contract has been accepted; each action
+  requires a fresh preview, action-time confirmation, one request, and verified
+  account readback.
 - `npm run dev:bff:fixture`: synthetic HTTP contract testing only. These
   responses cannot establish the real session required by the product UI.
 - `npm run dev:bff:local-auth`: legacy isolated local signing harness only.

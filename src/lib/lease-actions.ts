@@ -28,7 +28,16 @@ export type LeaseActionPreview = {
   expiresAt: string;
   confirmationRequired: true;
   readbackRequired: true;
-  liveAccepted: false;
+  liveAccepted: boolean;
+};
+
+export type LeaseActionResult = {
+  state: "verified" | "unconfirmed";
+  action: LeaseActionRequest["action"];
+  licenseId: string;
+  before: LeaseActionPreview["before"];
+  after: LeaseActionPreview["before"] | null;
+  checkedAt: string;
 };
 
 export class LeaseActionError extends Error {
@@ -43,6 +52,9 @@ export function leaseActionErrorMessage(code: string) {
     LEASE_NOT_ACTIVE_OR_UNREPORTED: "This license is not currently reported as actively leased, so an extension or end-lease preview is unavailable.",
     LEASE_SETTINGS_UNAVAILABLE: "Current lease settings were not returned, so NodeHub cannot prepare a settings preview.",
     LIVE_MUTATION_NOT_ACCEPTED: "Live lease changes are not enabled until the provider write contract is verified. No change was sent.",
+    LEASE_ACTION_CHANGED_SINCE_PREVIEW: "The license changed after the review was prepared. No action was sent; create a fresh review.",
+    LEASE_ACTION_CONFIRMATION_INVALID: "This review expired or was already used. Create a fresh review.",
+    LEASE_ACTION_IN_PROGRESS: "Another change is already being checked for this license.",
     SIGN_IN_REQUIRED: "Your session ended. Sign in again to continue.",
   };
   return messages[code] ?? "NodeHub could not prepare this license action. Check the current license state and try again.";
@@ -62,11 +74,31 @@ export async function previewLeaseAction(body: LeaseActionRequest, signal?: Abor
     let result: any;
     try { result = await response.json(); } catch { throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", response.status || 502); }
     if (!response.ok || result?.version !== 1 || result?.ok !== true) throw new LeaseActionError(result?.error?.code ?? "LEASE_ACTION_PREVIEW_FAILED", response.status || 502);
-    if (result.state !== "preview" || !validId(result.licenseId) || result.licenseId !== body.licenseId || typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || !validTime(result.expiresAt) || result.confirmationRequired !== true || result.readbackRequired !== true || result.liveAccepted !== false || !result.before || !result.proposed) throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", 502);
+    if (result.state !== "preview" || !validId(result.licenseId) || result.licenseId !== body.licenseId || typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || !validTime(result.expiresAt) || result.confirmationRequired !== true || result.readbackRequired !== true || typeof result.liveAccepted !== "boolean" || !result.before || !result.proposed) throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", 502);
     return result as LeaseActionPreview;
   } catch (error) {
     if (signal?.aborted) throw error;
     if (error instanceof LeaseActionError) throw error;
     throw new LeaseActionError("LEASE_ACTION_PREVIEW_FAILED", 503);
+  } finally { clearTimeout(timer); signal?.removeEventListener("abort", cancel); }
+}
+
+export async function confirmLeaseAction(confirmationId: string, action: LeaseActionRequest["action"], licenseId: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<LeaseActionResult> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 45000);
+  try {
+    controller.signal.throwIfAborted();
+    const response = await fetcher("/api/licenses/management/confirm", { method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal, headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ confirmationId }) });
+    let result: any;
+    try { result = await response.json(); } catch { throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", response.status || 502); }
+    if (!response.ok || result?.version !== 1 || result?.ok !== true) throw new LeaseActionError(result?.error?.code ?? "LEASE_ACTION_CONFIRM_FAILED", response.status || 502);
+    if ((result.state !== "verified" && result.state !== "unconfirmed") || result.action !== action || !validId(result.licenseId) || result.licenseId !== licenseId || !result.before || (result.after !== null && !result.after) || !validTime(result.checkedAt)) throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", 502);
+    return result as LeaseActionResult;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (error instanceof LeaseActionError) throw error;
+    throw new LeaseActionError("LEASE_ACTION_CONFIRM_FAILED", 503);
   } finally { clearTimeout(timer); signal?.removeEventListener("abort", cancel); }
 }

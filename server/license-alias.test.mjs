@@ -105,7 +105,7 @@ test("browser alias client only posts same-origin commands and never retries con
   const calls = [];
   const fetcher = async (path, init) => {
     calls.push({ path, init });
-    const data = path.endsWith("preview") ? { confirmationId: "a".repeat(43), licenseId: "id", before: "Before", after: "Alias", expiresAt: new Date().toISOString() } : { state: path.endsWith("status") ? "current" : "verified", licenseId: "id", alias: "Alias", checkedAt: new Date().toISOString() };
+    const data = path.endsWith("preview") ? { confirmationId: "a".repeat(43), licenseId: "id", before: "Before", after: "Alias", expiresAt: new Date().toISOString(), liveAccepted: true } : { state: path.endsWith("status") ? "current" : "verified", licenseId: "id", alias: "Alias", checkedAt: new Date().toISOString() };
     return Response.json({ version: 1, ok: true, ...data });
   };
   await previewAlias("id", 2, "Alias", undefined, fetcher);

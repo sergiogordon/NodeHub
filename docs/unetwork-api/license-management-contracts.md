@@ -5,8 +5,10 @@ https://manage.unetwork.io/assets/index-BhQmc21Z.js
 
 These are request contracts from the shipped client, not successful mutation
 captures. No real license was renamed, revoked, extended, or modified during
-this investigation. Lease mutations remain disabled. Alias editing now has the
-dedicated confirmation flow described below, with live acceptance still pending.
+this investigation. Live mutations remain disabled by default. NodeHub now has
+the complete opt-in confirmation/readback executor, but it must not be enabled
+until a designated target and the provider-side authorization/side-effect
+contract have been accepted with controlled evidence.
 
 ## Implemented lease detail read
 
@@ -78,9 +80,13 @@ the final button. The checkbox was not selected and the final button was not
 submitted. No lease state changed.
 
 The official client treats these operations as successful when no RPC error
-is returned; it then invalidates license queries. A success response alone is
-not proof of the intended resulting state. NodeHub should read back the selected
-license and compare the exact requested change.
+is returned; it then invalidates license queries. The mutation methods return
+no authoritative changed-license record. A success response alone is
+therefore not proof of the intended resulting state. NodeHub's executor makes
+one attempt and reads the selected license again: an end is verified only when
+the lease is no longer reported, an extension only when the reported end
+advances, and settings only when every requested setting reads back exactly. A
+lost response is never retried.
 
 ## Implemented alias flow
 
@@ -92,7 +98,8 @@ Three same-origin POST routes exist only in loopback live mode:
 
 - `/api/licenses/alias/preview`: `{ licenseId, page, alias }`. Reads fresh
   membership and the selected UNO inventory page, requires the explicit owner
-  wallet column to match the session, and returns a two-minute before/after preview.
+  wallet column to match the session, and returns a two-minute before/after
+  preview plus the current live-acceptance flag.
 - `/api/licenses/alias/confirm`: `{ confirmationId }`. Consumes the random
   confirmation once, verifies it belongs to this exact server session, rechecks
   ownership/current alias, and makes one upstream RPC attempt only after the
@@ -110,7 +117,7 @@ requests, extra fields and query parameters fail closed. Previews and request
 rates are bounded; concurrent edits of one license are serialized locally.
 An expired/replayed confirmation or an intervening alias change cannot write.
 
-## Server-bound lease-action previews
+## Server-bound lease-action previews and opt-in execution
 
 `POST /api/licenses/management/preview` accepts only the typed `end`, `extend`,
 and `settings` preview shapes. The BFF re-reads the selected management record
@@ -119,9 +126,24 @@ page, rejects partial or mismatched records, and returns a two-minute opaque
 preview ID bound to the server session and exact target. It returns only
 redacted before/proposed facts; it never returns a provider token or lease code
 and never calls a mutation RPC. The response carries
-`confirmationRequired: true`, `readbackRequired: true`, and
-`liveAccepted: false` so the UI can render a review without implying that the
-provider has been changed.
+`confirmationRequired: true`, `readbackRequired: true`, and an explicit
+`liveAccepted` flag. The default is `false`, so the UI renders a review without
+implying that the provider has been changed.
+
+`POST /api/licenses/management/confirm` accepts only `{ confirmationId }`.
+When the explicit `UNETWORK_LIVE_MUTATIONS=1` loopback opt-in is present, the
+server consumes the one-use preview, re-reads the exact management record,
+rejects any changed before-state, submits the one typed RPC body, and performs
+one account-scoped readback. The response is `verified` only when the
+requested transition is visible in that readback; otherwise it is
+`unconfirmed`, and the browser is told not to retry automatically. Without the
+opt-in, confirmation fails with `LIVE_MUTATION_NOT_ACCEPTED` before an
+upstream write is attempted.
+
+The same design is used by the alias confirmation route. The browser requires
+an action-time checkbox before either executor can submit, while the server
+still treats the session, target, preview expiry, and fresh ownership read as
+authoritative.
 
 The `settings` preview is labeled as future lease defaults and marketplace
 visibility. It does not claim to change the terms of an already-active lease.

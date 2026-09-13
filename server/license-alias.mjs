@@ -49,7 +49,7 @@ export function createAliasCommands({ sessions, readOwnedLicense, request, now =
       const confirmationId = randomBytes(32).toString("base64url");
       const value = { session, licenseId: row.id, page: body.page, before: row.alias ?? "", after: alias, expires: now() + TTL };
       previews.set(confirmationId, value);
-      return { confirmationId, licenseId: row.id, before: value.before, after: alias, expiresAt: new Date(value.expires).toISOString() };
+      return { confirmationId, licenseId: row.id, before: value.before, after: alias, expiresAt: new Date(value.expires).toISOString(), liveAccepted: commandContract.liveAccepted === true };
     }
     if (path !== "/api/licenses/alias/confirm") throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
     // A source-derived RPC shape is not permission to mutate a real account.

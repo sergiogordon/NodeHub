@@ -24,6 +24,31 @@ function harness(data = baseData) {
   return { state, run: body => commands.run({}, body) };
 }
 
+function executionHarness({ liveAccepted = true, data = structuredClone(baseData), writeMode = "ok" } = {}) {
+  const state = { session, data, now: 0, reads: 0, writes: 0, bodies: [] };
+  const commands = createLeaseActionPreviews({
+    now: () => state.now,
+    liveAccepted,
+    sessions: { requireSession: async () => state.session },
+    readManagement: async () => { state.reads++; return { state: "ok", data: state.data }; },
+    request: async (path, options) => {
+      state.writes++;
+      state.bodies.push({ path, options });
+      if (writeMode === "no-change") return null;
+      if (writeMode === "lost-response") {
+        if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: "2028-09-09T00:00:00.000Z" } };
+        else state.data = { ...state.data, isLeased: false };
+        throw new Error("response lost after commit");
+      }
+      if (options.body.licenseId && Object.hasOwn(options.body, "marketplaceOn")) state.data = { ...state.data, settings: { ...state.data.settings, leaseDefaultDurationMonths: options.body.leaseDefaultDurationMonths, leaseDefaultMinUptimePercentage: options.body.leaseDefaultMinUptimePercentage, leaseDefaultSharePercentage: options.body.leaseDefaultSharePercentage, marketplaceOn: options.body.marketplaceOn } };
+      else if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: "2028-09-09T00:00:00.000Z" } };
+      else state.data = { ...state.data, isLeased: false };
+      return null;
+    },
+  });
+  return { state, run: body => commands.run({}, body), confirm: body => commands.confirm({}, body) };
+}
+
 test("lease action preview parsing is exact and preserves bounded source controls", () => {
   assert.deepEqual(parseLeaseActionPreview({ action: "end", licenseId: "owned-license", page: 1 }), { action: "end", licenseId: "owned-license", page: 1 });
   assert.deepEqual(parseLeaseActionPreview({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 12 }), { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 12 });
@@ -64,4 +89,43 @@ test("lease previews fail closed when required current facts are unavailable", a
   await assert.rejects(harness({ ...baseData, isLeased: false }).run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 }), { code: "LEASE_NOT_ACTIVE_OR_UNREPORTED" });
   await assert.rejects(harness({ ...baseData, settings: null }).run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false }), { code: "LEASE_SETTINGS_UNAVAILABLE" });
   await assert.rejects(harness({ ...baseData }).run({ action: "end", licenseId: "other-license", page: 1 }), { code: "LEASE_ACTION_DATA_UNAVAILABLE" });
+});
+
+test("accepted lease actions use exact source bodies once and verify a fresh readback", async () => {
+  const h = executionHarness();
+  const preview = await h.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 });
+  assert.equal(preview.liveAccepted, true);
+  const result = await h.confirm({ confirmationId: preview.confirmationId });
+  assert.equal(result.state, "verified");
+  assert.equal(h.state.writes, 1);
+  assert.equal(h.state.reads, 3);
+  assert.equal(h.state.bodies[0].path, "/rest/v1/rpc/lease_extension_extend");
+  assert.deepEqual(h.state.bodies[0].options.body, { p_licenseId: "owned-license", p_durationMonths: 2 });
+  assert.equal(h.state.bodies[0].options.accessToken, "secret-token");
+  await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LEASE_ACTION_CONFIRMATION_INVALID" });
+  assert.equal(h.state.writes, 1);
+});
+
+test("lease confirmation never retries an ambiguous write and accepts only verified readback", async () => {
+  const h = executionHarness({ writeMode: "lost-response" });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  const result = await h.confirm({ confirmationId: preview.confirmationId });
+  assert.equal(result.state, "verified");
+  assert.equal(h.state.writes, 1);
+  const noChange = executionHarness({ writeMode: "no-change" });
+  const second = await noChange.run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false });
+  assert.equal((await noChange.confirm({ confirmationId: second.confirmationId })).state, "unconfirmed");
+  assert.equal(noChange.state.writes, 1);
+});
+
+test("changed lease facts and the disabled gate stop before any mutation", async () => {
+  const h = executionHarness({ liveAccepted: false });
+  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
+  assert.equal(h.state.writes, 0);
+  const changed = executionHarness();
+  const next = await changed.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 });
+  changed.state.data = { ...changed.state.data, lease: { ...changed.state.data.lease, endAt: "2030-01-01T00:00:00.000Z" } };
+  await assert.rejects(changed.confirm({ confirmationId: next.confirmationId }), { code: "LEASE_ACTION_CHANGED_SINCE_PREVIEW" });
+  assert.equal(changed.state.writes, 0);
 });

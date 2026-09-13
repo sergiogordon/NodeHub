@@ -1,4 +1,4 @@
-export type AliasPreview = { confirmationId: string; licenseId: string; before: string; after: string; expiresAt: string };
+export type AliasPreview = { confirmationId: string; licenseId: string; before: string; after: string; expiresAt: string; liveAccepted: boolean };
 export type AliasResult = { state: "verified" | "unconfirmed" | "current"; licenseId: string; alias?: string; checkedAt?: string };
 export class AliasError extends Error {
   code: string;
@@ -37,7 +37,7 @@ async function command<T>(action: "preview" | "confirm" | "status", body: object
     const selected = body as { licenseId?: string; alias?: string };
     if (!validId || (selected.licenseId && result.licenseId !== selected.licenseId)) throw new AliasError("ALIAS_RESULT_UNKNOWN", 502);
     if (action === "preview") {
-      if (typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || typeof result.before !== "string" || result.after !== selected.alias?.trim() || !validTime(result.expiresAt)) throw new AliasError("ALIAS_RESULT_UNKNOWN", 502);
+      if (typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || typeof result.before !== "string" || result.after !== selected.alias?.trim() || !validTime(result.expiresAt) || typeof result.liveAccepted !== "boolean") throw new AliasError("ALIAS_RESULT_UNKNOWN", 502);
     } else if (result.state !== "unconfirmed" && ((action === "status" ? result.state !== "current" : result.state !== "verified") || typeof result.alias !== "string" || !validTime(result.checkedAt))) throw new AliasError("ALIAS_RESULT_UNKNOWN", 502);
     return result as T;
   } catch (error) {
