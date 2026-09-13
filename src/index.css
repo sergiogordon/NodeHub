@@ -431,3 +431,4 @@ body:has(.mobile-navigation[open]) { overflow: hidden; }
 .record-details-list { border: 1px solid var(--border); background: var(--surface-inset); }
 .history-panel { background: color-mix(in srgb, var(--surface) 72%, var(--surface-inset)); }
 .detail-tabs { background: transparent; }
+.loading-line { min-height: 32px; color: var(--text-muted); }

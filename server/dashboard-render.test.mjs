@@ -241,7 +241,7 @@ test("every account page renders its populated read projection", () => {
   const security = render("Account", { data, settings: false });
   assert.match(security, /verified/); assert.match(security, /4 conversations/);
   const settings = render("Account", { data, settings: true });
-  assert.match(settings, /45%/); assert.match(settings, /12 months/); assert.match(settings, /Disabled/);
+  assert.match(settings, /45\.00%/); assert.match(settings, /12\.00 months/); assert.match(settings, /60\.00%/); assert.match(settings, /Disabled/);
 });
 
 test("empty account pages do not fabricate activity or balances", () => {

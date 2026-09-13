@@ -23,6 +23,7 @@ import { EarningLicenses } from "./components/earning-licenses";
 
 const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
+const decimal = (value: number | null | undefined, suffix = "") => typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) + suffix : "—";
 const sourceLabels: Record<string, string> = {
   "rewards.balance": "Available rewards",
   "rewards.allocations-summary": "Pending and recorded rewards",
@@ -87,7 +88,7 @@ function Stat({ label, value, detail, tone = "" }: { label: string; value: strin
   return <Card className={"metric-panel " + tone}><CardContent className="p-6"><p className="metric-label">{label}</p><p className="metric-value mt-3 break-all tabular-nums">{value}</p>{detail && <p className="metric-detail mt-2">{detail}</p>}</CardContent></Card>;
 }
 function Surface<T>({ value, children }: { value: Resource<T>; children: (data: T, missing: string[]) => ReactNode }) {
-  if (value.loading) return <Card role="status"><CardContent className="flex items-center gap-3 p-7 text-[var(--text-muted)]"><LoaderCircle className="animate-spin" size={18} aria-hidden="true" />Loading your account…</CardContent></Card>;
+  if (value.loading) return <p role="status" className="loading-line flex items-center gap-3 text-sm"><LoaderCircle className="animate-spin" size={16} aria-hidden="true" />Loading your account…</p>;
   if (value.error) return <Card role="alert" className="state-callout"><CardContent className="p-6 text-sm">{value.error}</CardContent></Card>;
   if (!value.data) return null;
   return <>{value.partial && <div role="status" className="state-callout mb-5 p-4 text-sm">Some records are temporarily unavailable. Showing the data that loaded successfully.<details className="mt-2 text-xs"><summary>What’s unavailable</summary><ul className="mt-2 list-disc space-y-1 pl-4">{Array.from(new Set(value.missing.map(sourceLabel))).map(label => <li key={label}>{label}</li>)}</ul></details></div>}{children(value.data, value.missing)}</>;
@@ -133,9 +134,9 @@ function Account({ data, settings, missing = [] }: { data: AccountStatus; settin
   if (settings) return <Card>
     <CardHeader><CardTitle>Lease preferences</CardTitle><p className="panel-note mt-1">Current account preferences · Read-only</p></CardHeader>
     <CardContent><DataTable label="Lease preferences" unavailable={missing.includes("wallet.settings")} headers={["Preference", "Value"]} rows={[
-      ["Default share", data.wallet?.licenseLeaseDefaultSharePercentage == null ? "—" : data.wallet.licenseLeaseDefaultSharePercentage + "%"],
-      ["Default duration", data.wallet?.licenseLeaseDefaultDurationMonths == null ? "—" : data.wallet.licenseLeaseDefaultDurationMonths + " months"],
-      ["Minimum uptime", data.wallet?.licenseLeaseDefaultMinUptimePercentage == null ? "—" : data.wallet.licenseLeaseDefaultMinUptimePercentage + "%"],
+      ["Default share", decimal(data.wallet?.licenseLeaseDefaultSharePercentage, "%")],
+      ["Default duration", decimal(data.wallet?.licenseLeaseDefaultDurationMonths, " months")],
+      ["Minimum uptime", decimal(data.wallet?.licenseLeaseDefaultMinUptimePercentage, "%")],
       ["Marketplace", data.wallet?.licenseMarketplaceOn == null ? "—" : data.wallet.licenseMarketplaceOn ? "Enabled" : "Disabled"],
     ]} /></CardContent>
   </Card>;
