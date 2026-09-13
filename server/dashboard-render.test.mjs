@@ -178,6 +178,7 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(sourceText, /Review settings change/);
   assert.match(sourceText, /Review only/);
   assert.match(sourceText, /No request was sent/);
+  assert.match(sourceText, /Live save unavailable/);
   assert.match(sourceText, /Final action unavailable/);
   assert.doesNotMatch(sourceText, /leaseCode/);
 });
