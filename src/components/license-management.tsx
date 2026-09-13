@@ -4,11 +4,25 @@ import { getLicenseManagement, type LicenseManagementData } from "../lib/bff-cli
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatDate } from "../lib/reward-format";
 import { Button } from "./ui/button";
+import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import type { HistoryContext } from "./license-history";
 
 function Facts({ title, rows }: { title: string; rows: Array<[string, string]> }) {
   return <Card><CardHeader><CardTitle>{title}</CardTitle></CardHeader><CardContent><dl className="grid gap-4 sm:grid-cols-2">{rows.map(([label, content]) => <div key={label}><dt className="text-xs text-[var(--text-subtle)]">{label}</dt><dd className="mt-1 text-sm font-medium tabular-nums text-[var(--text-strong)]">{content}</dd></div>)}</dl></CardContent></Card>;
+}
+
+function ManagementActions({ isLeased }: { isLeased: boolean | null | undefined }) {
+  const leaseState = isLeased === true ? "This license is currently leased." : isLeased === false ? "This license is not currently leased." : "The current lease state was not reported.";
+  return <details className="rounded-xl border border-[var(--border)] bg-[var(--surface-inset)]">
+    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-5 text-sm font-medium text-[var(--text-strong)]"><span>Management actions</span><Badge variant="muted">Verification pending</Badge></summary>
+    <div className="grid gap-3 border-t border-[var(--border)] p-5 md:grid-cols-3">
+      <div className="rounded-lg border border-[var(--border)] p-4"><p className="text-sm font-medium text-[var(--text-strong)]">End lease</p><p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">{leaseState} Ending a lease may affect holder access and earnings.</p></div>
+      <div className="rounded-lg border border-[var(--border)] p-4"><p className="text-sm font-medium text-[var(--text-strong)]">Extend lease</p><p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">The portal exposes 1–12 month extension controls; role and request rules are not verified.</p></div>
+      <div className="rounded-lg border border-[var(--border)] p-4"><p className="text-sm font-medium text-[var(--text-strong)]">Modify lease settings</p><p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">Future duration, share, minimum uptime, and marketplace visibility; active-term effects are not verified.</p></div>
+    </div>
+    <p className="px-5 pb-5 text-xs leading-5 text-[var(--text-subtle)]">NodeHub will add confirmation, fresh ownership checks, one-use action binding, and exact readback before any of these controls can submit a change.</p>
+  </details>;
 }
 
 export function LicenseManagement({ licenseId, page, identity, revision, onUnauthorized }: HistoryContext & { licenseId: string; page: number }) {
@@ -40,6 +54,6 @@ export function LicenseManagement({ licenseId, page, identity, revision, onUnaut
         ["Observed", data ? new Date(data.observedAt).toLocaleString() : "Not reported"],
       ]} />
     </div>
-    <Card><CardContent className="p-5"><p className="text-sm font-medium text-[var(--text-strong)]">Lease changes</p><p className="mt-2 text-sm leading-6 text-[var(--text-muted)]">Ending, extending, or changing lease terms is not enabled until the upstream write contracts, role rules, and post-write readback are verified. Viewing these records does not change the license.</p></CardContent></Card>
+    <ManagementActions isLeased={data?.isLeased} />
   </section>;
 }

@@ -169,6 +169,8 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(sourceText, /data\?\.isLeased == null \? "Not reported"/);
   assert.match(sourceText, /settings\?\.marketplaceOn == null \? "Not reported"/);
   assert.match(sourceText, /current\.partial \|\| current\.error/);
+  assert.match(sourceText, /ManagementActions/);
+  assert.match(sourceText, /Verification pending/);
   assert.doesNotMatch(sourceText, /leaseCode/);
 });
 

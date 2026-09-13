@@ -50,6 +50,9 @@ Current UI additions:
 - A selected-license management read reports current lease dates/share/minimum
   uptime and future lease defaults when the provider returns them. It never
   exposes the provider lease code and never writes lease state.
+- The selected-license workspace now has a collapsed management-actions panel
+  that names end-lease, extension, and future-settings operations while marking
+  each as verification-pending; it contains no active mutation control.
 
 Build and full `npm run verify` passed with 159 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
