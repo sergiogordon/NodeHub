@@ -59,7 +59,7 @@ function ObservedHistory({ daily, history, chartType }: { daily: DailyRewardReco
   const maxLicenses = Math.max(0, ...rows.map(row => row.licenseCount));
   const first = utcDay(windowed.startDate!)!;
   const last = utcDay(windowed.endDate!)!;
-  const xFor = (date: string) => first === last ? 430 : 90 + ((utcDay(date)! - first) / (last - first)) * 690;
+  const xFor = (date: string) => first === last ? 430 : 110 + ((utcDay(date)! - first) / (last - first)) * 650;
   const plotted = rows.map(row => ({ row, x: xFor(row.date), rewardY: rewardY(row.rewardsMicros, rewardRange.min, rewardRange.max), licenseY: scale(row.licenseCount, 0, maxLicenses) }));
   const rewardPoints = plotted.map(point => point.rewardY === null ? null : { x: point.x - 7, y: point.rewardY });
   const licensePoints = plotted.map(point => point.licenseY === null ? null : { x: point.x + 7, y: point.licenseY });

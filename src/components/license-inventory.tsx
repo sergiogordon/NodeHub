@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, Check, ChevronDown, Download, Filter, MoreHorizontal, SlidersHorizontal, X } from "lucide-react";
+import { ArrowRight, Check, Download, Filter, MoreHorizontal, SlidersHorizontal, X } from "lucide-react";
 import type { LicensesOverview, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
@@ -83,7 +83,7 @@ function LicenseRow({ license, performance, selected, rewardWindow, onToggle, on
   return <div className={`license-grid license-row${selected ? " is-selected" : ""}`} role="row">
     <div className="license-cell license-select-cell"><input type="checkbox" checked={selected} onChange={onToggle} aria-label={`Select ${license.alias || license.id}`} /></div>
     <div className="license-cell license-identity-cell">
-      <button type="button" className="license-identity-button" onClick={onOpen} aria-label={`Open license ${license.alias || license.id}`}><span className="license-name">{license.alias || "Unnamed license"}</span><span className="license-subline">{shortAddress(license.id)}{license.deviceName ? ` · ${license.deviceName}` : ""}</span></button>
+      <button type="button" className="license-identity-button min-h-11" onClick={onOpen} aria-label={"Open license " + (license.alias || license.id)}><span className="license-name">{license.alias || "Unnamed license"}</span><span className="license-subline">{shortAddress(license.id)}{license.deviceName ? ` · ${license.deviceName}` : ""}</span></button>
     </div>
     <div className="license-cell"><Badge variant={statusTone(stage)}>{stage}</Badge>{license.flagReason && <span className="license-cell-note">{license.flagReason}</span>}</div>
     <div className="license-cell license-number-cell"><span className={uptime == null ? "license-unavailable" : "license-number"}>{formatUptime(uptime)}</span><span className="license-cell-note">7D observed</span></div>

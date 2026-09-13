@@ -5,6 +5,7 @@ import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatDate, formatRewardsUsd as formatRewards } from "../lib/reward-format";
 import { formatRatioPercent, formatUptime } from "../lib/uptime-format";
 import { uptimeGeometry } from "../lib/uptime-series";
+import { CHART_END_X, CHART_START_X } from "../lib/chart-layout";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -20,10 +21,10 @@ export function UptimeTrend({ data }: { data: LicenseHistoryData }) {
   return <Card className="chart-panel"><CardHeader><CardTitle>Uptime trend</CardTitle></CardHeader><CardContent>
     <p className="panel-note mb-3">Daily uptime · UTC dates · {formatDate(data.startDate)} – {formatDate(data.endDate)}</p>
     {geometry.points.length ? <svg viewBox="0 0 770 215" className="chart-svg h-auto min-h-40 w-full" role="img" aria-label="Daily license uptime">
-      {[0, 50, 100].map(percent => <g key={percent}><line x1="85" x2="735" y1={180 - percent * 1.5} y2={180 - percent * 1.5} stroke="var(--chart-grid)" strokeDasharray="4 4" /><text x="75" y={184 - percent * 1.5} textAnchor="end" fontSize="11" fill="var(--chart-label)">{percent}%</text></g>)}
+      {[0, 50, 100].map(percent => <g key={percent}><line x1={CHART_START_X} x2={CHART_END_X} y1={180 - percent * 1.5} y2={180 - percent * 1.5} stroke="var(--chart-grid)" strokeDasharray="4 4" /><text x="75" y={184 - percent * 1.5} textAnchor="end" fontSize="11" fill="var(--chart-label)">{percent}%</text></g>)}
       <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" />
       {geometry.points.map(point => <circle key={point.date} cx={point.x} cy={point.y} r="3" fill="var(--chart-line)"><title>{point.date + ": " + formatUptime(point.uptime)}</title></circle>)}
-      <text x="85" y="207" fontSize="11" fill="var(--chart-label)">{data.startDate}</text><text x="735" y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{data.endDate}</text>
+      <text x={CHART_START_X} y="207" fontSize="11" fill="var(--chart-label)">{data.startDate}</text><text x={CHART_END_X} y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{data.endDate}</text>
     </svg> : <p className="py-8 text-sm text-[var(--text-muted)]">No uptime records returned in this period.</p>}
     <p className="panel-note mt-3">Gaps mean no record was returned—not zero uptime.</p>
   </CardContent></Card>;

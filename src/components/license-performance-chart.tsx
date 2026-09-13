@@ -2,6 +2,7 @@ import { useState } from "react";
 import { formatRewardsUsd as formatRewards, parseMicros, utcDay } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
 import type { LicenseHistoryData } from "../lib/bff-client";
+import { CHART_CENTER_X, CHART_END_X, CHART_SPAN_X, CHART_START_X } from "../lib/chart-layout";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 
 type ChartType = "bar" | "line" | "area";
@@ -16,8 +17,6 @@ type Point = {
   uptimeY: number | null;
 };
 
-const CHART_START_X = 85;
-const CHART_END_X = 735;
 const CHART_BOTTOM_Y = 180;
 
 function path(points: Point[], field: "rewardY" | "uptimeY") {
@@ -89,7 +88,7 @@ function buildPoints(data: LicenseHistoryData) {
     zeroY: rewardY(0n, bounds.min, bounds.max),
     points: raw.map(row => ({
       ...row,
-      x: start === end ? 410 : CHART_START_X + (row.day - start) / (end - start) * (CHART_END_X - CHART_START_X),
+      x: start === end ? CHART_CENTER_X : CHART_START_X + (row.day - start) / (end - start) * CHART_SPAN_X,
       rewardY: row.reward === null ? null : rewardY(row.reward, bounds.min, bounds.max),
       uptimeY: row.uptime === null ? null : CHART_BOTTOM_Y - row.uptime * 150,
     })),
@@ -100,7 +99,7 @@ export function LicensePerformanceChart({ data }: { data: LicenseHistoryData }) 
   const [chartType, setChartType] = useState<ChartType>("bar");
   const geometry = buildPoints(data);
   const plotted = geometry.points.some(point => point.rewardY !== null || point.uptimeY !== null);
-  const barWidth = geometry.points.length <= 1 ? 28 : Math.max(1, Math.min(18, 620 / geometry.points.length * 0.62));
+  const barWidth = geometry.points.length <= 1 ? 24 : Math.max(1, Math.min(18, CHART_SPAN_X / geometry.points.length * 0.55));
   const rewardPath = path(geometry.points, "rewardY");
   const uptimePath = path(geometry.points, "uptimeY");
 
@@ -111,8 +110,8 @@ export function LicensePerformanceChart({ data }: { data: LicenseHistoryData }) 
       {!plotted ? <p className="py-8 text-sm text-[var(--text-muted)]">No reward or uptime records returned for this period.</p> : <>
         <div className="chart-legend mb-3 flex flex-wrap gap-4 text-xs" aria-label="License performance chart legend"><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-line)]" aria-hidden="true" />Rewards (USD)</span><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-secondary)]" aria-hidden="true" />Uptime</span></div>
         <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 770 225" role="img" aria-label={`Daily license uptime and rewards ${chartType} chart for the last ${data.days} days`}>
-          {[30, 80, 130, 180].map(y => <line key={y} x1="85" x2="735" y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="4 4" />)}
-          <line x1="85" x2="735" y1={geometry.zeroY} y2={geometry.zeroY} stroke="var(--chart-axis)" />
+          {[30, 80, 130, 180].map(y => <line key={y} x1={CHART_START_X} x2={CHART_END_X} y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="4 4" />)}
+          <line x1={CHART_START_X} x2={CHART_END_X} y1={geometry.zeroY} y2={geometry.zeroY} stroke="var(--chart-axis)" />
           <text x="75" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(geometry.max)}</text><text x="75" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(geometry.min)}</text>
           <text x="745" y="34" fontSize="11" fill="var(--chart-label)">100%</text><text x="745" y="184" fontSize="11" fill="var(--chart-label)">0%</text>
           {chartType === "bar" ? <>
@@ -125,7 +124,7 @@ export function LicensePerformanceChart({ data }: { data: LicenseHistoryData }) 
             {geometry.points.flatMap(point => point.rewardY === null ? [] : [<circle key={`reward-${point.date}`} cx={point.x} cy={point.rewardY} r="3.5" fill="var(--chart-line)"><title>{`${point.date} · ${formatRewards(point.reward!)} · ${point.allocationCount.toLocaleString()} allocations`}</title></circle>])}
             {geometry.points.flatMap(point => point.uptimeY === null ? [] : [<circle key={`uptime-${point.date}`} cx={point.x} cy={point.uptimeY} r="3.5" fill="var(--chart-secondary)"><title>{`${point.date} · ${formatUptime(point.uptime!)}`}</title></circle>])}
           </>}
-          {geometry.points.length === 1 ? <text x="410" y="207" textAnchor="middle" fontSize="11" fill="var(--chart-label)">{geometry.points[0].date}</text> : <><text x="85" y="207" fontSize="11" fill="var(--chart-label)">{data.startDate}</text><text x="735" y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{data.endDate}</text></>}
+          {geometry.points.length === 1 ? <text x={CHART_CENTER_X} y="207" textAnchor="middle" fontSize="11" fill="var(--chart-label)">{geometry.points[0].date}</text> : <><text x={CHART_START_X} y="207" fontSize="11" fill="var(--chart-label)">{data.startDate}</text><text x={CHART_END_X} y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{data.endDate}</text></>}
         </svg>
       </>}
     </CardContent>

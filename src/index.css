@@ -689,6 +689,34 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .workspace-action strong { color: var(--text-strong); font-size: 12px; }
 .workspace-action span span { margin-top: 4px; color: var(--text-subtle); font-size: 11px; line-height: 1.35; white-space: normal; }
 .workspace-action-arrow { margin-left: auto; flex: 0 0 auto; color: var(--text-subtle); }
+.settings-workspace { overflow: hidden; }
+.settings-workspace-header { flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.settings-workspace-grid { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr); gap: 12px; }
+.settings-current-panel, .settings-editor-panel { min-width: 0; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-inset); padding: 15px; }
+.settings-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.settings-facts > div { min-width: 0; border: 1px solid var(--border-soft); border-radius: 8px; padding: 11px; }
+.settings-facts dt { color: var(--text-subtle); font-size: 11px; }
+.settings-facts dd { margin-top: 5px; color: var(--text-strong); font-family: var(--font-mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.settings-preference-form { display: grid; gap: 14px; }
+.settings-range-row { display: grid; grid-template-columns: minmax(120px, 1fr) auto; gap: 5px 12px; align-items: center; }
+.settings-range-row > span, .settings-toggle-row > span { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.settings-range-row strong, .settings-toggle-row strong { color: var(--text-strong); font-size: 12px; font-weight: 600; }
+.settings-range-row small, .settings-toggle-row small { color: var(--text-subtle); font-size: 10px; line-height: 1.35; }
+.settings-range-row output { color: var(--accent-strong); font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.settings-range-row input { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.settings-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--border-soft); padding-top: 13px; }
+.settings-toggle-row input { width: 18px; height: 18px; accent-color: var(--accent); }
+.settings-review { display: grid; gap: 13px; margin-top: 14px; border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--warning-soft) 45%, var(--surface-inset)); padding: 15px; }
+.settings-review-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.settings-review-cell { min-width: 0; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-inset); padding: 10px; }
+.settings-review-cell span { display: block; color: var(--text-subtle); font-size: 10px; }
+.settings-review-cell strong { display: block; margin-top: 6px; color: var(--text-strong); font-family: var(--font-mono); font-size: 11px; font-weight: 500; line-height: 1.5; }
+.settings-review-cell i { color: var(--accent-strong); font-style: normal; }
+.settings-guardrail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.settings-guardrail-grid > div { min-width: 0; border: 1px solid var(--border-soft); border-radius: 9px; background: var(--surface-inset); padding: 12px; }
+.settings-guardrail-grid strong, .settings-guardrail-grid span { display: block; }
+.settings-guardrail-grid strong { color: var(--text-strong); font-size: 12px; }
+.settings-guardrail-grid span { margin-top: 5px; color: var(--text-subtle); font-size: 11px; line-height: 1.45; }
 
 @media (max-width: 767px) {
   .license-ops-header { flex-direction: column; }
@@ -701,4 +729,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .diagnostic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .action-dialog-backdrop { align-items: flex-end; padding: 0; }
   .action-dialog { max-height: 94dvh; border-bottom: 0; border-radius: 14px 14px 0 0; }
+  .settings-workspace-header { flex-direction: column; }
+  .settings-workspace-grid, .settings-guardrail-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-review-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
