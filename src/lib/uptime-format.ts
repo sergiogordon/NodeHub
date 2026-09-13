@@ -9,3 +9,11 @@ export function formatRatioPercent(value: number | null | undefined): string {
 export function formatUptime(value: number | null | undefined): string {
   return formatRatioPercent(value);
 }
+
+export function formatUptimeCompliance(reported: number | null | undefined, requiredPercentage: number | null | undefined): string {
+  if (typeof reported !== "number" || !Number.isFinite(reported) || reported < 0 || reported > 1) return "Not reported";
+  if (typeof requiredPercentage !== "number" || !Number.isFinite(requiredPercentage) || requiredPercentage < 0 || requiredPercentage > 100) return "Requirement not reported";
+  return reported * 100 >= requiredPercentage
+    ? `Meets ${requiredPercentage.toFixed(2)}% minimum`
+    : `Below ${requiredPercentage.toFixed(2)}% minimum`;
+}

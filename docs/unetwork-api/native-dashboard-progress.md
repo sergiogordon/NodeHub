@@ -72,6 +72,9 @@ Current UI additions:
   day, and earning-day rate). It also shows a compact 1D/7D/30D comparison
   derived only from the loaded daily rows; an unloaded period remains
   unavailable. One reward/uptime correlation chart is available per license.
+  The lease workspace also reports whether the current uptime observation meets
+  the active lease's returned minimum requirement; missing observations remain
+  explicitly unreported.
   Bar, Line, and Area views use separate USD and percentage axes; missing days are
   explicitly excluded and the exact daily table remains paginated below it.
 - An on-demand earning-license count endpoint scans every validated performance

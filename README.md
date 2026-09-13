@@ -64,6 +64,8 @@ uptime, allocations, and the provider's
 observed task-category mix for each returned UTC day. Each loaded license
 history also shows a compact 1D/7D/30D comparison; periods not loaded remain
 unavailable rather than being inferred.
+Active lease details also compare the current reported uptime with the
+provider-returned minimum uptime requirement, when both values are available.
 Rewards and Trends also expose a daily reward-performance profile: average per
 observed day and earning day, best/lowest day, current and longest earning
 streaks, observed range, earning-day coverage, and allocation volume when the
