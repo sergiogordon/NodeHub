@@ -56,7 +56,7 @@ const loadBridge = (signal?: AbortSignal) => getBridgeOverview(undefined, signal
 const loadAccount = (signal?: AbortSignal) => getAccountStatus(undefined, signal);
 const loadPublicConfig = (signal?: AbortSignal) => getBridgeConfig(undefined, signal);
 function RecordDetails({ label, fields, children }: { label: string; fields: Array<[string, ReactNode]>; children?: ReactNode }) {
-  return <details className="min-w-40 max-w-sm"><summary className="cursor-pointer text-blue-700">{label}</summary><dl className="mt-3 space-y-3 rounded-lg bg-slate-50 p-3">{fields.map(([name, value]) => <div key={name}><dt className="text-xs text-slate-500">{name}</dt><dd className="mt-1 whitespace-normal break-all text-sm">{value ?? "—"}</dd></div>)}</dl>{children && <div className="mt-3">{children}</div>}</details>;
+  return <details className="record-details min-w-40 max-w-sm"><summary className="cursor-pointer font-semibold text-[var(--blue)]">{label}</summary><dl className="record-details-list mt-3 space-y-3 rounded-lg p-3">{fields.map(([name, value]) => <div key={name}><dt className="text-xs text-[var(--text-subtle)]">{name}</dt><dd className="mt-1 whitespace-normal break-all text-sm">{value ?? "—"}</dd></div>)}</dl>{children && <div className="mt-3">{children}</div>}</details>;
 }
 function useWallet() {
   const [wallet, setWallet] = useState(initialWalletConnectionState);
@@ -84,19 +84,19 @@ function useResource<T>(enabled: boolean, loader: (signal?: AbortSignal) => Prom
   return enabled && result.identity === identity ? result : empty;
 }
 function Stat({ label, value, detail, tone = "" }: { label: string; value: string; detail?: string; tone?: string }) {
-  return <Card className={tone}><CardContent className="p-6"><p className="text-sm font-medium text-slate-600">{label}</p><p className="mt-3 break-all text-3xl font-semibold tracking-tight text-[#17233e] tabular-nums">{value}</p>{detail && <p className="mt-2 text-xs text-slate-500">{detail}</p>}</CardContent></Card>;
+  return <Card className={"metric-panel " + tone}><CardContent className="p-6"><p className="metric-label">{label}</p><p className="metric-value mt-3 break-all tabular-nums">{value}</p>{detail && <p className="metric-detail mt-2">{detail}</p>}</CardContent></Card>;
 }
 function Surface<T>({ value, children }: { value: Resource<T>; children: (data: T, missing: string[]) => ReactNode }) {
-  if (value.loading) return <Card role="status"><CardContent className="flex items-center gap-3 p-7 text-slate-500"><LoaderCircle className="animate-spin" size={18} aria-hidden="true" />Loading your account…</CardContent></Card>;
-  if (value.error) return <Card role="alert" className="border-amber-200"><CardContent className="p-6 text-sm text-amber-900">{value.error}</CardContent></Card>;
+  if (value.loading) return <Card role="status"><CardContent className="flex items-center gap-3 p-7 text-[var(--text-muted)]"><LoaderCircle className="animate-spin" size={18} aria-hidden="true" />Loading your account…</CardContent></Card>;
+  if (value.error) return <Card role="alert" className="state-callout"><CardContent className="p-6 text-sm">{value.error}</CardContent></Card>;
   if (!value.data) return null;
-  return <>{value.partial && <div role="status" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Some records are temporarily unavailable. Showing the data that loaded successfully.<details className="mt-2 text-xs"><summary>What’s unavailable</summary><ul className="mt-2 list-disc space-y-1 pl-4">{Array.from(new Set(value.missing.map(sourceLabel))).map(label => <li key={label}>{label}</li>)}</ul></details></div>}{children(value.data, value.missing)}</>;
+  return <>{value.partial && <div role="status" className="state-callout mb-5 p-4 text-sm">Some records are temporarily unavailable. Showing the data that loaded successfully.<details className="mt-2 text-xs"><summary>What’s unavailable</summary><ul className="mt-2 list-disc space-y-1 pl-4">{Array.from(new Set(value.missing.map(sourceLabel))).map(label => <li key={label}>{label}</li>)}</ul></details></div>}{children(value.data, value.missing)}</>;
 }
-function Empty({ children }: { children: ReactNode }) { return <p className="py-10 text-center text-sm text-slate-600">{children}</p>; }
+function Empty({ children }: { children: ReactNode }) { return <p className="py-10 text-center text-sm text-[var(--text-muted)]">{children}</p>; }
 function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] }) {
   return <><div className="grid gap-4 xl:grid-cols-3"><Stat label="Available rewards" value={reward(data.balanceMicros)} detail="USD reward value" tone="border-emerald-100 bg-emerald-50/50" /><Stat label="Pending rewards" value={reward(data.pendingMicros)} detail="Awaiting allocation completion" tone="border-amber-100 bg-amber-50/60" /><Stat label="Total recorded rewards" value={reward(data.recordedMicros)} detail="USD · before withdrawal fees" tone="border-blue-100 bg-blue-50/60" /></div><RewardValuationNote />
     <div className="mt-5"><Trend daily={data.daily} unavailable={missing.includes("rewards.daily-statistics")} /></div>
-    <Card className="mt-5"><CardHeader><CardTitle>Recent payouts</CardTitle></CardHeader><CardContent><DataTable label="Recent payouts" unavailable={missing.includes("rewards.withdrawals")} headers={["Date", "Rewards", "Source", "Status"]} rows={data.withdrawals.map(r => [dateLabel(r.date), reward(r.amountMicros), r.source, <Badge variant={r.status === "Completed" ? "success" : "warning"}>{r.status}</Badge>])} empty="No payouts returned." /></CardContent></Card>
+    <Card className="table-panel mt-5"><CardHeader><CardTitle>Recent payouts</CardTitle></CardHeader><CardContent><DataTable label="Recent payouts" unavailable={missing.includes("rewards.withdrawals")} headers={["Date", "Rewards", "Source", "Status"]} rows={data.withdrawals.map(r => [dateLabel(r.date), reward(r.amountMicros), r.source, <Badge variant={r.status === "Completed" ? "success" : "warning"}>{r.status}</Badge>])} empty="No payouts returned." /></CardContent></Card>
     <SectionLink page="nodes">Explore rewards by license</SectionLink>
   </>;
 }
@@ -107,19 +107,19 @@ function Licenses({ data, missing, historyContext, pagination }: { data: License
   const selected = inventory?.find(row => row.id === selectedLicense);
   if (selected) return <LicenseDetail key={selected.id} license={selected} onBack={() => setSelectedLicense(null)} historyContext={historyContext} inventoryPage={data.pagination?.page ?? 1} onAliasSaved={alias => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
   return <><div className="grid gap-4 md:grid-cols-4"><Stat label="Total" value={count(data.summary?.totalLicensesCount)} /><Stat label="Active" value={count(data.summary?.activeLicensesCount)} /><Stat label="Bound" value={count(data.summary?.boundLicensesCount)} /><Stat label="Activation credits" value={count(data.activationCredits)} /></div>
-    <Card className="mt-5"><CardHeader><CardTitle>License inventory</CardTitle><p className="mt-1 text-xs text-slate-600">20 per page · Select a license to open its workspace</p></CardHeader><CardContent>
+    <Card className="table-panel mt-5"><CardHeader><CardTitle>License inventory</CardTitle><p className="panel-note mt-1">20 per page · Select a license to open its workspace</p></CardHeader><CardContent>
       <DataTable label="License inventory" unavailable={missing.includes("licenses.list")} headers={["License", "Bound", "Leased", "Attested"]} rows={(inventory ?? []).map(r => [
         <button className="min-h-11 text-left text-sm font-medium text-blue-700 hover:underline" onClick={() => setSelectedLicense(r.id)} aria-label={"Open license " + (r.alias || r.id)}>{r.alias || shortAddress(r.id)}</button>,
         r.isBound == null ? "—" : r.isBound ? "Yes" : "No", r.isLeased == null ? "—" : r.isLeased ? "Yes" : "No", r.attested == null ? "—" : r.attested ? "Yes" : "No",
       ])} empty="No licenses returned." />
-    </CardContent></Card>{pagination}<Card className="mt-5"><CardHeader><CardTitle>License groups</CardTitle></CardHeader><CardContent><DataTable label="License groups" unavailable={missing.includes("licenses.groups")} headers={["Group", "Licenses"]} rows={data.groups.map((g, i) => [g.name || "Group " + (i + 1), count(g.licenseCount)])} /></CardContent></Card></>;
+    </CardContent></Card>{pagination}<Card className="table-panel mt-5"><CardHeader><CardTitle>License groups</CardTitle></CardHeader><CardContent><DataTable label="License groups" unavailable={missing.includes("licenses.groups")} headers={["Group", "Licenses"]} rows={data.groups.map((g, i) => [g.name || "Group " + (i + 1), count(g.licenseCount)])} /></CardContent></Card></>;
 }
 function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext }) {
   const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
   const fleet = data.fleetSummary[0];
   return <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Stat label="Bound licenses" value={count(fleet?.boundLicenses)} /><Stat label="Available to lease" value={count(fleet?.availableToLease)} /><Stat label="7-day rewards" value={reward(fleet?.ups7dMicros)} /><Stat label="Flagged licenses" value={count(fleet?.flaggedLicenses)} /></div>
     <div className="mt-4 grid gap-4 sm:grid-cols-3"><Stat label="Average uptime" value={formatUptime(fleet?.avgUptime)} detail="Unetwork fleet summary" /><Stat label="Best uptime" value={formatUptime(fleet?.bestUptime)} /><Stat label="Worst uptime" value={formatUptime(fleet?.worstUptime)} /></div>
-    <Card className="mt-5"><CardHeader><CardTitle>Fleet performance</CardTitle><p className="mt-1 text-xs text-slate-600">25 per page · Expand a license for node identity and all reward windows</p></CardHeader><CardContent>
+    <Card className="table-panel mt-5"><CardHeader><CardTitle>Fleet performance</CardTitle><p className="panel-note mt-1">25 per page · Expand a license for node identity and all reward windows</p></CardHeader><CardContent>
       <DataTable label="Fleet performance" unavailable={missing.includes("statistics.license-performance")} headers={["License / node details", "Bound", "7d uptime", "24h rewards", "7d rewards", "Total rewards"]} rows={data.licensePerformance.map((r, i) => [
         <RecordDetails label={r.alias || (r.licenseId ? shortAddress(r.licenseId) : "License " + (i + 1))} fields={[["License ID", r.licenseId], ["Node ID", r.nodeId], ["Leased", r.leased == null ? "—" : r.leased ? "Yes" : "No"], ["Flagged", r.flagged == null ? "—" : r.flagged ? "Yes" : "No"], ["30-day rewards", reward(r.ups30dMicros)]]}>{historyContext && r.licenseId && <Button variant="outline" size="sm" onClick={() => setSelectedLicense(r.licenseId!)}>View reward & uptime history</Button>}</RecordDetails>,
         r.bound == null ? "—" : r.bound ? "Yes" : "No", formatUptime(r.uptime7d), reward(r.ups24hMicros), reward(r.ups7dMicros), reward(r.upsAllMicros),
@@ -127,11 +127,11 @@ function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; mi
     </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<div className="mt-5"><Trend daily={data.daily ?? []} unavailable={missing.includes("rewards.daily-statistics")} /></div></>;
 }
 function Bridge({ data }: { data: BridgeOverview }) {
-  return <><div className="grid gap-4 md:grid-cols-3"><Stat label="Supported chains" value={count(data.configuredChainCount)} /><Stat label="Assets in transit" value={count(data.transitAssetCount)} /><Stat label="Bridge requests" value={count(data.requestCount)} /></div><Card className="mt-5"><CardHeader><CardTitle>Bridge activity</CardTitle></CardHeader><CardContent><DataTable label="Bridge activity" headers={["Created", "Route", "Licenses", "Status"]} rows={data.requests.map(r => [dateLabel(r.createdAt), r.srcChainId + " → " + r.dstChainId, r.licenseCount, r.status])} empty={data.requestCount == null ? "Bridge history is unavailable." : "No bridge requests returned."} /></CardContent></Card><p className="mt-4 text-sm text-slate-500">Read-only bridge activity. Creating or signing transfers is not supported in NodeHub yet.</p></>;
+  return <><div className="grid gap-4 md:grid-cols-3"><Stat label="Supported chains" value={count(data.configuredChainCount)} /><Stat label="Assets in transit" value={count(data.transitAssetCount)} /><Stat label="Bridge requests" value={count(data.requestCount)} /></div><Card className="table-panel mt-5"><CardHeader><CardTitle>Bridge activity</CardTitle></CardHeader><CardContent><DataTable label="Bridge activity" headers={["Created", "Route", "Licenses", "Status"]} rows={data.requests.map(r => [dateLabel(r.createdAt), r.srcChainId + " → " + r.dstChainId, r.licenseCount, r.status])} empty={data.requestCount == null ? "Bridge history is unavailable." : "No bridge requests returned."} /></CardContent></Card><p className="panel-note mt-4">Read-only bridge activity. Creating or signing transfers is not supported in NodeHub yet.</p></>;
 }
 function Account({ data, settings, missing = [] }: { data: AccountStatus; settings: boolean; missing?: string[] }) {
   if (settings) return <Card>
-    <CardHeader><CardTitle>Lease preferences</CardTitle><p className="mt-1 text-xs text-slate-600">Current account preferences · Read-only</p></CardHeader>
+    <CardHeader><CardTitle>Lease preferences</CardTitle><p className="panel-note mt-1">Current account preferences · Read-only</p></CardHeader>
     <CardContent><DataTable label="Lease preferences" unavailable={missing.includes("wallet.settings")} headers={["Preference", "Value"]} rows={[
       ["Default share", data.wallet?.licenseLeaseDefaultSharePercentage == null ? "—" : data.wallet.licenseLeaseDefaultSharePercentage + "%"],
       ["Default duration", data.wallet?.licenseLeaseDefaultDurationMonths == null ? "—" : data.wallet.licenseLeaseDefaultDurationMonths + " months"],
@@ -142,22 +142,22 @@ function Account({ data, settings, missing = [] }: { data: AccountStatus; settin
   return <div className="grid gap-5 lg:grid-cols-2">
     <Card><CardHeader><CardTitle>Identity verification</CardTitle></CardHeader><CardContent>
       {missing.includes("kyc.status") ? <Empty>Verification status is temporarily unavailable.</Empty> : <>
-        <p className="text-xl font-semibold">{data.kyc?.status ?? "No verification status returned"}</p>
-        <p className="mt-2 text-sm text-slate-500">Last verified: {dateLabel(data.kyc?.verifiedAt)}</p>
+        <p className="text-xl font-semibold text-[var(--text-strong)]">{data.kyc?.status ?? "No verification status returned"}</p>
+        <p className="mt-2 text-sm text-[var(--text-muted)]">Last verified: {dateLabel(data.kyc?.verifiedAt)}</p>
       </>}
     </CardContent></Card>
     <Card><CardHeader><CardTitle>Messages</CardTitle></CardHeader><CardContent>
       {missing.includes("messaging.conversations") ? <Empty>Message counts are temporarily unavailable.</Empty> : <>
-        <p className="text-2xl font-semibold">{count(data.messaging?.unreadCount)} <span className="text-sm font-normal text-slate-500">unread</span></p>
-        <p className="mt-2 text-sm text-slate-500">{count(data.messaging?.conversationCount)} conversations</p>
+        <p className="text-2xl font-semibold text-[var(--text-strong)]">{count(data.messaging?.unreadCount)} <span className="text-sm font-normal text-[var(--text-subtle)]">unread</span></p>
+        <p className="mt-2 text-sm text-[var(--text-muted)]">{count(data.messaging?.conversationCount)} conversations</p>
       </>}
-      <p className="mt-6 text-xs text-slate-600">Message counts only. Conversation content is not connected yet.</p>
+      <p className="panel-note mt-6">Message counts only. Conversation content is not connected yet.</p>
     </CardContent></Card>
   </div>;
 }
 
 function Pagination({ label, page, info, loading, onChange }: { label: string; page: number; info?: PageInfo; loading: boolean; onChange: (page: number) => void }) {
-  return <nav aria-label={label + " pagination"} className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+  return <nav aria-label={label + " pagination"} className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-subtle)]">
     <span aria-live="polite">Page {page}{info?.returnedCount != null ? " · " + info.returnedCount + " returned" : ""}{info?.totalCount != null ? " · " + count(info.totalCount) + " total" : ""}</span>
     <div className="flex gap-2">
       <Button variant="outline" size="sm" disabled={loading || page <= 1} onClick={() => onChange(page - 1)}>Previous</Button>
@@ -172,8 +172,8 @@ function History({ identity, revision, onUnauthorized }: { identity: string; rev
   const loader = useCallback((signal?: AbortSignal) => kind === "payouts" ? getRewardsWithdrawals(page, undefined, signal) : getRewardsAllocations(page, undefined, signal), [kind, page]);
   const history = useResource<RewardsHistory>(true, loader, identity + ":" + kind + ":" + page, revision, onUnauthorized);
   return <section className="mt-6" aria-label="Rewards history">
-    <div className="mb-4 flex items-center gap-2">{(["payouts", "allocations"] as const).map(k => <Button key={k} variant={kind === k ? "default" : "outline"} size="sm" aria-pressed={kind === k} onClick={() => { setKind(k); setPage(1); }}>{k === "payouts" ? "Payout history" : "Reward allocations"}</Button>)}</div>
-    <Surface value={history}>{data => <Card><CardHeader><CardTitle>{kind === "payouts" ? "Payout history" : "Reward allocations"}</CardTitle></CardHeader><CardContent>{kind === "payouts"
+    <div className="mb-4 flex flex-wrap items-center gap-2">{(["payouts", "allocations"] as const).map(k => <Button key={k} variant={kind === k ? "default" : "outline"} size="sm" aria-pressed={kind === k} onClick={() => { setKind(k); setPage(1); }}>{k === "payouts" ? "Payout history" : "Reward allocations"}</Button>)}</div>
+    <Surface value={history}>{data => <Card className="table-panel"><CardHeader><CardTitle>{kind === "payouts" ? "Payout history" : "Reward allocations"}</CardTitle></CardHeader><CardContent>{kind === "payouts"
       ? <DataTable label="Payout history" headers={["Date", "Rewards", "Status"]} rows={(data.withdrawals ?? []).map(r => [dateLabel(r.date), reward(r.amountMicros), r.status])} empty="No payouts returned on this page." />
       : <DataTable label="Reward allocations" headers={["Created", "Type", "Rewards", "Available", "Completed"]} rows={(data.allocations ?? []).map(r => [dateLabel(r.createdAt), r.type, reward(r.amountMicros), dateLabel(r.availableAt), dateLabel(r.completedAt)])} empty="No allocations returned on this page." />
     }</CardContent></Card>}</Surface>
@@ -233,7 +233,7 @@ export function App() {
   }, [refreshWallet]);
   const loading = summary.loading || licenses.loading || nodes.loading || bridge.loading || account.loading;
   return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onRefresh={refresh}>
-    {authError && connection.phase !== "blocked" && <div role="alert" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm leading-6 text-amber-950">{authError}</div>}
+    {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
     {checking ? <p className="text-sm text-slate-500">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={wallet.message} onSignIn={login} chains={publicConfig.data?.chains} /> : <div key={identity}>
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} /> : <Rewards data={data} missing={missing} />}</Surface>
@@ -244,6 +244,6 @@ export function App() {
         <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
       </> : active === "Bridge" ? <Surface value={bridge}>{data => <Bridge data={data} />}</Surface> : <Surface value={account}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
     </div>}
-    {authenticated && ["Overview", "Rewards", "Nodes"].includes(active) && <EarningLicenses key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
+    {authenticated && ["Overview", "Rewards", "Nodes"].includes(active) && <EarningLicenses key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} />}
   </DashboardShell>;
 }

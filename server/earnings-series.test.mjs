@@ -4,10 +4,10 @@ import { build } from "esbuild";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 
-const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/earnings-series';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
+const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/earnings-series'; export * from './src/lib/earning-license-series';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { parseMicros, formatRewards, formatRewardsUsd, formatDate, utcDay, earningsSeries, earningsGeometry, DAY_MS } = compiled.exports;
+const { parseMicros, formatRewards, formatRewardsUsd, formatDate, utcDay, earningsSeries, earningsGeometry, buildEarningLicenseWindows, DAY_MS } = compiled.exports;
 const now = new Date("2026-09-12T12:00:00.000Z");
 const row = (date, amountMicros) => ({ date, amountMicros });
 
@@ -18,6 +18,15 @@ test("reward displays round to two decimals without losing source precision", ()
   assert.equal(formatRewardsUsd("22536075"), "$22.54");
   assert.equal(formatRewardsUsd("-5000"), "−$0.01");
   assert.equal(formatRewardsUsd(null), "—");
+});
+
+test("combined windows preserve real reward precision and never invent missing license history", () => {
+  const rows = buildEarningLicenseWindows({ daily: [{ date: "2026-09-12", amountMicros: "1234567" }, { date: "2026-09-11", amountMicros: "2000000" }], rewardWindows: { todayMicros: "1234567", last7DaysMicros: "3234567" }, counts: { last24h: 2, last7Days: 3, last30Days: 4 } }, now);
+  assert.deepEqual(rows.map(row => row.key), ["24H", "7D", "30D"]);
+  assert.deepEqual(rows.map(row => row.rewardsMicros), [1234567n, 3234567n, 3234567n]);
+  assert.deepEqual(rows.map(row => row.licenseCount), [2, 3, 4]);
+  assert.equal(buildEarningLicenseWindows({ daily: null, counts: { last24h: 0, last7Days: 0, last30Days: 0 } }, now)[2].rewardsMicros, null);
+  assert.equal(buildEarningLicenseWindows({ daily: [{ date: "2026-09-12", amountMicros: null }, { date: "2026-09-12", amountMicros: "100" }], counts: { last24h: 1, last7Days: 1, last30Days: 1 } }, now)[2].rewardsMicros, null);
 });
 
 test("one-day chart means the current UTC calendar day, not fabricated hourly points", () => {

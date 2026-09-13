@@ -14,15 +14,15 @@ export type HistoryContext = { identity: string; revision: number; onUnauthorize
 
 export function UptimeTrend({ data }: { data: LicenseHistoryData }) {
   const geometry = uptimeGeometry(data.daily, data.startDate, data.endDate);
-  return <Card><CardHeader><CardTitle>Uptime trend</CardTitle></CardHeader><CardContent>
-    <p className="mb-3 text-xs text-slate-600">Daily uptime · UTC dates · {formatDate(data.startDate)} – {formatDate(data.endDate)}</p>
-    {geometry.points.length ? <svg viewBox="0 0 770 215" className="h-auto min-h-40 w-full" role="img" aria-label="Daily license uptime">
+  return <Card className="chart-panel"><CardHeader><CardTitle>Uptime trend</CardTitle></CardHeader><CardContent>
+    <p className="panel-note mb-3">Daily uptime · UTC dates · {formatDate(data.startDate)} – {formatDate(data.endDate)}</p>
+    {geometry.points.length ? <svg viewBox="0 0 770 215" className="chart-svg h-auto min-h-40 w-full" role="img" aria-label="Daily license uptime">
       {[0, 50, 100].map(percent => <g key={percent}><line x1="85" x2="735" y1={180 - percent * 1.5} y2={180 - percent * 1.5} stroke="var(--chart-grid)" strokeDasharray="4 4" /><text x="75" y={184 - percent * 1.5} textAnchor="end" fontSize="11" fill="var(--chart-label)">{percent}%</text></g>)}
       <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" />
       {geometry.points.map(point => <circle key={point.date} cx={point.x} cy={point.y} r="3" fill="var(--chart-line)"><title>{point.date + ": " + formatUptime(point.uptime)}</title></circle>)}
       <text x="85" y="207" fontSize="11" fill="var(--chart-label)">{data.startDate}</text><text x="735" y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{data.endDate}</text>
     </svg> : <p className="py-8 text-sm text-slate-600">No uptime records returned in this period.</p>}
-    <p className="mt-3 text-xs text-slate-600">Gaps mean no record was returned—not zero uptime.</p>
+    <p className="panel-note mt-3">Gaps mean no record was returned—not zero uptime.</p>
   </CardContent></Card>;
 }
 
@@ -34,8 +34,8 @@ export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
   const earningDays = data.daily.filter(row => (parseMicros(row.amountMicros) ?? 0n) > 0n).length;
   const avgUptime = data.daily.length ? data.daily.reduce((sum, row) => sum + row.uptime, 0) / data.daily.length : null;
   return <div className="space-y-4">
-    <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", data.daily.length ? formatRewards(total) : "—"], ["Days with earnings", data.daily.length ? earningDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(avgUptime)]].map(([label, value]) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-slate-500">{label}</p><p className="mt-2 text-2xl font-semibold">{value}</p></CardContent></Card>)}</div>
-    <p className="text-xs text-slate-600">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
+    <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", data.daily.length ? formatRewards(total) : "—"], ["Days with earnings", data.daily.length ? earningDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(avgUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
+    <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
     <UptimeTrend data={data} />
     <Trend key={data.startDate + data.endDate} daily={data.daily} boundedPeriod={"Last " + data.days + " days"} />
     <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", "Rewards", "Allocations"]} rows={data.daily.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString()])} empty="No daily records returned for this license in this period." />
@@ -58,12 +58,12 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
     return startResourceRead(key, signal => getLicenseHistory(licenseId, days, undefined, signal), setResult, onUnauthorized);
   }, [opened, key, licenseId, days, onUnauthorized]);
   const current = result?.identity === key ? result : null;
-  return <section ref={panel} tabIndex={-1} className="whitespace-normal rounded-xl border border-slate-200 p-4 sm:p-6" aria-label="License reward and uptime history">
+  return <section ref={panel} tabIndex={-1} className="history-panel whitespace-normal rounded-xl border border-[var(--border)] p-4 sm:p-6" aria-label="License reward and uptime history">
     {!compact && <><p className="mb-3 break-all text-sm font-semibold">License {licenseId}</p>
     <Button variant="outline" size="sm" onClick={() => setOpened(value => !value)} aria-expanded={opened}>{opened ? "Hide history" : "View reward & uptime history"}</Button></>}
     {opened && <div className="mt-4 space-y-4">
-      <div className="flex flex-wrap items-center gap-3"><label className="text-xs text-slate-600">History period <select aria-label="License history period" className="ml-2 min-h-11 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700" value={days} onChange={event => setDays(Number(event.target.value))}>{[7, 30, 90, 365].map(value => <option key={value} value={value}>Last {value} days</option>)}</select></label><Button variant="ghost" size="sm" disabled={current?.loading} onClick={() => setRetry(value => value + 1)}>Refresh history</Button></div>
-      {!current || current.loading ? <p role="status" className="flex items-center gap-2 py-4 text-sm text-slate-600"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p> : current.error ? <p role="alert" className="rounded-lg bg-amber-50 p-4 text-sm text-amber-900">{current.error}</p> : current.data ? <LicenseHistoryContent key={key} data={current.data} /> : null}
+      <div className="flex flex-wrap items-center gap-3"><label className="chart-control-label"><span>History period</span><select aria-label="License history period" className="ui-select" value={days} onChange={event => setDays(Number(event.target.value))}>{[7, 30, 90, 365].map(value => <option key={value} value={value}>Last {value} days</option>)}</select></label><Button variant="ghost" size="sm" disabled={current?.loading} onClick={() => setRetry(value => value + 1)}>Refresh history</Button></div>
+      {!current || current.loading ? <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p> : current.error ? <p role="alert" className="state-callout p-4 text-sm">{current.error}</p> : current.data ? <LicenseHistoryContent key={key} data={current.data} /> : null}
     </div>}
   </section>;
 }

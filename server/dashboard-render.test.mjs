@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -172,7 +172,7 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.doesNotMatch(sourceText, /leaseCode/);
 });
 
-test("Rewards includes real earning-license counts as an on-demand analytics read", () => {
+test("Rewards includes real earning-license counts and a truthful combined comparison", () => {
   assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\"\]\.includes\(active\)/);
   const html = render("EarningLicenses", { identity: "test-account", revision: 0, onUnauthorized() {} });
   assert.match(html, /Earning licenses/);
@@ -180,6 +180,20 @@ test("Rewards includes real earning-license counts as an on-demand analytics rea
   assert.match(html, /Past 7 days/);
   assert.match(html, /Counts appear only when complete account coverage is verified/);
   assert.doesNotMatch(html, /0 licenses|Projected|sample/);
+  const comparison = render("EarningLicenseChart", { daily: null });
+  assert.match(comparison, /Earnings &amp; earning licenses/);
+  assert.match(comparison, /does not draw a guessed license trend/);
+  assert.match(comparison, /Earning-license chart type/);
+  const populated = render("EarningLicenseChart", {
+    daily: [{ date: "2026-09-12", amountMicros: "1234567" }],
+    rewardWindows: { todayMicros: "1234567", last7DaysMicros: "1234567" },
+    counts: { last24h: 2, last7Days: 3, last30Days: 4 },
+  });
+  assert.match(populated, /Rewards \(USD\)/);
+  assert.match(populated, /Earning licenses/);
+  assert.match(populated, /24H · UTC day/);
+  assert.match(populated, /earning licenses/);
+  assert.doesNotMatch(populated, /Historical daily license/);
 });
 
 test("partial rewards do not fabricate zero values or a successful empty history", () => {

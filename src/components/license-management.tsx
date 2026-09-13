@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import type { HistoryContext } from "./license-history";
 
 function Facts({ title, rows }: { title: string; rows: Array<[string, string]> }) {
-  return <Card><CardHeader><CardTitle>{title}</CardTitle></CardHeader><CardContent><dl className="grid gap-4 sm:grid-cols-2">{rows.map(([label, content]) => <div key={label}><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1 text-sm font-medium tabular-nums">{content}</dd></div>)}</dl></CardContent></Card>;
+  return <Card><CardHeader><CardTitle>{title}</CardTitle></CardHeader><CardContent><dl className="grid gap-4 sm:grid-cols-2">{rows.map(([label, content]) => <div key={label}><dt className="text-xs text-[var(--text-subtle)]">{label}</dt><dd className="mt-1 text-sm font-medium tabular-nums text-[var(--text-strong)]">{content}</dd></div>)}</dl></CardContent></Card>;
 }
 
 export function LicenseManagement({ licenseId, page, identity, revision, onUnauthorized }: HistoryContext & { licenseId: string; page: number }) {
@@ -18,12 +18,12 @@ export function LicenseManagement({ licenseId, page, identity, revision, onUnaut
   useEffect(() => startResourceRead(key, signal => getLicenseManagement(licenseId, page, undefined, signal), setResult, onUnauthorized), [key, licenseId, page, onUnauthorized]);
   const current = result?.identity === key ? result : null;
   const data = current?.data;
-  if (!current || current.loading) return <Card><CardContent className="flex items-center gap-2 p-5 text-sm text-slate-600"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading lease details…</CardContent></Card>;
-  if (current.error && !data) return <Card><CardHeader><CardTitle>Lease details</CardTitle></CardHeader><CardContent><p role="alert" className="text-sm text-amber-900">{current.error}</p><Button className="mt-4" variant="outline" size="sm" onClick={() => setRetry(number => number + 1)}>Retry lease details</Button></CardContent></Card>;
+  if (!current || current.loading) return <Card><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading lease details…</CardContent></Card>;
+  if (current.error && !data) return <Card className="state-callout"><CardHeader><CardTitle>Lease details</CardTitle></CardHeader><CardContent><p role="alert" className="text-sm">{current.error}</p><Button className="mt-4" variant="outline" size="sm" onClick={() => setRetry(number => number + 1)}>Retry lease details</Button></CardContent></Card>;
   const lease = data?.lease;
   const settings = data?.settings;
   return <section aria-label="License lease management" className="space-y-4">
-    {(current.partial || current.error) && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Some lease details are unavailable. NodeHub is showing only the records that were returned.</p>}
+    {(current.partial || current.error) && <p role="status" className="state-callout p-3 text-sm">Some lease details are unavailable. NodeHub is showing only the records that were returned.</p>}
     <div className="grid gap-5 xl:grid-cols-2">
       <Facts title="Current lease" rows={[
         ["Status", data?.isLeased == null ? "Not reported" : data.isLeased ? "Leased" : "Not leased"],
@@ -40,6 +40,6 @@ export function LicenseManagement({ licenseId, page, identity, revision, onUnaut
         ["Observed", data ? new Date(data.observedAt).toLocaleString() : "Not reported"],
       ]} />
     </div>
-    <Card><CardContent className="p-5"><p className="text-sm font-medium">Lease changes</p><p className="mt-2 text-sm leading-6 text-slate-600">Ending, extending, or changing lease terms is not enabled until the upstream write contracts, role rules, and post-write readback are verified. Viewing these records does not change the license.</p></CardContent></Card>
+    <Card><CardContent className="p-5"><p className="text-sm font-medium text-[var(--text-strong)]">Lease changes</p><p className="mt-2 text-sm leading-6 text-[var(--text-muted)]">Ending, extending, or changing lease terms is not enabled until the upstream write contracts, role rules, and post-write readback are verified. Viewing these records does not change the license.</p></CardContent></Card>
   </section>;
 }

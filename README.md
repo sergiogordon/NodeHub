@@ -54,6 +54,11 @@ tokens are never forwarded to the separate bridge host.
 Overview/Rewards, Nodes, Licenses, Bridge, Security, and Settings have real-read
 views with partial/unavailable states. Inventory, performance, payout history,
 and reward allocations support bounded pagination using captured request shapes.
+Rewards also has an on-demand, dual-axis window comparison that aligns real USD
+reward values with unique earning-license counts for 24H, 7D, and 30D. It offers
+Bar, Line, and Area views and explicitly distinguishes the provider's rolling
+license windows from UTC-day reward values; it does not fabricate daily license
+history.
 Actual later-page behavior still needs live-account acceptance. Failed list
 reads do not present themselves as a successful empty result. Transfers,
 withdrawals, and account changes remain visibly read-only/unavailable in

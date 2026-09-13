@@ -10,10 +10,11 @@ const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Bridge
 
 function NavigationLinks({ active, onNavigate }: { active: DashboardPage; onNavigate?: () => void }) {
   return <nav aria-label="Primary navigation" className="space-y-1">
+    <p className="nav-section-label mb-2">Workspace</p>
     {DASHBOARD_PAGES.map(({ name, href }) => {
       const Icon = icons[name];
       return <a key={name} href={href} onClick={onNavigate} aria-current={active === name ? "page" : undefined}
-        className={"flex min-h-11 items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium " + (active === name ? "bg-blue-50 text-blue-700" : "text-slate-600 hover:bg-slate-50 hover:text-slate-900")}>
+        className={"nav-link flex min-h-11 items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium " + (active === name ? "nav-link-active" : "")}>
         <Icon size={18} aria-hidden="true" />{name}
       </a>;
     })}
@@ -21,7 +22,7 @@ function NavigationLinks({ active, onNavigate }: { active: DashboardPage; onNavi
 }
 
 function Brand() {
-  return <div className="flex items-center gap-3 px-3"><span className="rounded-xl bg-blue-100 p-2 text-blue-700"><Network size={23} aria-hidden="true" /></span><div><p className="text-lg font-bold">NodeHub</p><p className="text-xs text-slate-600">Node operator console</p></div></div>;
+  return <div className="brand-lockup flex items-center gap-3"><span className="brand-mark"><Network size={19} strokeWidth={2.4} aria-hidden="true" /></span><div><p className="brand-name">NodeHub</p><p className="brand-subtitle mt-1">Operator console</p></div></div>;
 }
 
 type ShellProps = {
@@ -78,14 +79,14 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
     finally { refreshPending.current = false; setRefreshing(false); }
   };
 
-  return <div className="min-h-screen bg-[var(--app-bg)] text-[var(--text)]">
+  return <div className="app-shell min-h-screen bg-[var(--app-bg)] text-[var(--text)]">
     <a href="#main-content" className="skip-link" onClick={event => { event.preventDefault(); heading.current?.focus(); }}>Skip to content</a>
-    <div className="flex min-h-screen">
-      <aside className="sticky top-0 hidden h-dvh w-[230px] shrink-0 flex-col overflow-y-auto border-r border-[var(--border)] bg-[var(--surface)] px-4 py-6 lg:flex">
+    <div className="shell-layout flex min-h-screen">
+      <aside className="nav-rail sticky top-0 hidden h-dvh shrink-0 flex-col overflow-y-auto border-r px-4 py-6 lg:flex">
         <Brand /><div className="mt-9"><NavigationLinks active={active} /></div>
         <div className="mt-auto space-y-4 px-3 pt-8">
-          <ConnectionStatus state={connection} className="text-xs text-slate-600" />
-          <p className="text-xs leading-5 text-slate-600">Your network, in one place.</p>
+          <ConnectionStatus state={connection} className="text-xs text-[var(--text-muted)]" />
+          <p className="text-xs leading-5 text-[var(--text-subtle)]">Your network, in one place.</p>
         </div>
       </aside>
       <dialog ref={dialog} aria-label="Navigation" className="mobile-navigation" onCancel={() => setMobileOpen(false)} onClose={() => setMobileOpen(false)} onKeyDown={event => {
@@ -105,23 +106,23 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
         }} /></div>
       </dialog>
       <div className="min-w-0 flex-1">
-        <header className="flex min-h-20 items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-5 md:px-8">
+        <header className="topbar flex min-h-20 items-center justify-between gap-3 border-b px-5 md:px-8">
           <Button variant="ghost" size="icon" className="shrink-0 lg:hidden" aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu aria-hidden="true" /></Button>
-          <p className="hidden text-xs font-medium uppercase tracking-widest text-slate-600 md:block">Node operator console</p>
+          <p className="topbar-context hidden md:block">Node operator console</p>
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3"><ThemeToggle /><div className="min-w-0 text-right">
             <ConnectionStatus state={connection} className="text-xs font-semibold" />
-            <p className="mt-1 max-w-64 text-xs text-slate-600">{walletLabel}</p>
+            <p className="topbar-wallet mt-1 max-w-64">{walletLabel}</p>
           </div>{authenticated && <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label="Sign out of Unetwork"><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">Sign out</span></Button>}</div>
         </header>
-        <main id="main-content" className="mx-auto max-w-[1440px] p-5 md:p-8 lg:p-10">
-          <div className="mb-7 flex items-start justify-between gap-4">
-            <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className="page-heading text-3xl font-semibold tracking-tight">{active}</h1><p className="mt-2 text-sm leading-6 text-slate-600">{page.description}</p></div>
-            <div className="shrink-0 text-right"><Button variant="outline" size="sm" onClick={refresh} disabled={loading || busy || refreshing} aria-label={authenticated ? "Refresh account" : "Check connection"}>
+        <main id="main-content" className="main-content mx-auto max-w-[1440px] p-5 md:p-8 lg:p-10">
+          <div className="page-intro mb-7 flex items-start justify-between gap-4">
+            <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className="page-heading text-3xl font-semibold tracking-tight">{active}</h1><p className="page-description mt-2">{page.description}</p></div>
+            <div className="page-actions shrink-0 text-right"><Button variant="outline" size="sm" onClick={refresh} disabled={loading || busy || refreshing} aria-label={authenticated ? "Refresh account" : "Check connection"}>
               <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className="hidden sm:inline">{authenticated ? "Refresh" : "Check connection"}</span>
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
           {children}
-          <footer className="mt-8 flex flex-wrap justify-between gap-3 text-xs text-slate-600"><span>{authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
+          <footer className="shell-footer mt-8 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
         </main>
       </div>
     </div>

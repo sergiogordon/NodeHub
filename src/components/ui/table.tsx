@@ -2,7 +2,7 @@ import type { HTMLAttributes, ThHTMLAttributes, TdHTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
 export function Table({ className, ...props }: HTMLAttributes<HTMLTableElement>) {
-  return <table className={cn("w-full caption-bottom text-sm", className)} {...props} />;
+  return <table className={cn("ui-table w-full caption-bottom text-sm", className)} {...props} />;
 }
 
 export function TableHeader({ className, ...props }: HTMLAttributes<HTMLTableSectionElement>) {
@@ -14,13 +14,13 @@ export function TableBody({ className, ...props }: HTMLAttributes<HTMLTableSecti
 }
 
 export function TableRow({ className, ...props }: HTMLAttributes<HTMLTableRowElement>) {
-  return <tr className={cn("border-b border-slate-100 transition-colors hover:bg-slate-50/70", className)} {...props} />;
+  return <tr className={cn("border-b border-[var(--border-soft)] transition-colors hover:bg-[var(--surface-hover)]", className)} {...props} />;
 }
 
 export function TableHead({ className, ...props }: ThHTMLAttributes<HTMLTableCellElement>) {
-  return <th className={cn("h-10 px-4 text-left align-middle text-xs font-medium text-slate-500", className)} {...props} />;
+  return <th className={cn("h-10 px-4 text-left align-middle text-xs font-medium text-[var(--text-subtle)]", className)} {...props} />;
 }
 
 export function TableCell({ className, ...props }: TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("p-4 align-middle text-slate-700", className)} {...props} />;
+  return <td className={cn("p-4 align-middle text-[var(--text)]", className)} {...props} />;
 }

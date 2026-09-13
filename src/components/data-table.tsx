@@ -14,10 +14,10 @@ export function DataTable({ headers, rows, label = "Records", empty = "No record
     if (element.firstElementChild) observer.observe(element.firstElementChild);
     return () => observer.disconnect();
   }, [rows, headers, unavailable]);
-  if (unavailable || !rows.length) return <p className="py-10 text-center text-sm text-slate-600">{unavailable ? "These records are temporarily unavailable. Refresh to try again." : empty}</p>;
+  if (unavailable || !rows.length) return <p className="py-10 text-center text-sm text-[var(--text-muted)]">{unavailable ? "These records are temporarily unavailable. Refresh to try again." : empty}</p>;
   return <>
-    {overflow && <p className="mb-2 text-xs text-slate-600">Scroll horizontally to see all columns.</p>}
-    <div ref={viewport} tabIndex={overflow ? 0 : undefined} role={overflow ? "region" : undefined} aria-label={overflow ? label + " — horizontally scrollable" : undefined} className="overflow-x-auto rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700">
+    {overflow && <p className="mb-2 text-xs text-[var(--text-muted)]">Scroll horizontally to see all columns.</p>}
+    <div ref={viewport} tabIndex={overflow ? 0 : undefined} role={overflow ? "region" : undefined} aria-label={overflow ? label + " — horizontally scrollable" : undefined} className="table-scroll data-table overflow-x-auto">
       <Table aria-label={label}><TableHeader><TableRow>{headers.map(header => <TableHead key={header} scope="col">{header}</TableHead>)}</TableRow></TableHeader>
         <TableBody>{rows.map((row, i) => <TableRow key={i}>{row.map((cell, j) => <TableCell key={j} className="tabular-nums">{cell}</TableCell>)}</TableRow>)}</TableBody>
       </Table>
