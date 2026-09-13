@@ -539,6 +539,30 @@ describe("authentication contract gate and subject boundary", () => {
     assert.equal(listVerifiedRoutes().includes("auth.web3"), false);
   });
 
+  it("keeps the observed provider-audience gaps explicit", () => {
+    const status = authContractStatus({
+      challenge_issuance_verified: true,
+      web3_exchange_capture: true,
+      domain_uri_binding_verified: true,
+      chain_policy_verified: true,
+      access_token_scheme_verified: true,
+      token_expiry_verified: true,
+      refresh_rotation_verified: true,
+      logout_revocation_verified: true,
+      session_subject_binding_verified: true,
+      bridge_access_policy_verified: true,
+    });
+
+    assert.equal(status.verified, false);
+    assert.deepEqual(status.missing, [
+      "siwe_nonce_and_replay_verified",
+      "signature_wallet_types_verified",
+      "captcha_policy_verified",
+      "auth_transport_policy_verified",
+      "session_cookie_design_approved",
+    ]);
+  });
+
   it("derives a normalized owner only from a valid internal session subject", () => {
     const session = { subjectId: "subject-a", walletAddress: `0x${"A".repeat(40)}` };
     assert.deepEqual(assertSessionSubject(session), {

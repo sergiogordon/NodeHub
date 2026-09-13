@@ -6,7 +6,7 @@ import {
   VERIFIED_PUBLIC_ROUTE_CONTRACTS,
   listVerifiedRoutes,
 } from "./route-registry.mjs";
-import { authContractStatus } from "./auth-contract.mjs";
+import { authContractStatus, OBSERVED_AUTH_EVIDENCE } from "./auth-contract.mjs";
 import { AUTHENTICATED_READ_CONTRACTS } from "./read-contracts.mjs";
 import { assertBridgeConfig, assertKycCountries } from "./schemas.mjs";
 import { SOURCE_ONLY_UPSTREAM_ROUTES } from "./source-routes.mjs";
@@ -153,7 +153,7 @@ export function runContractAudit() {
     if (OBSERVED_UPSTREAM_ROUTES[routeId]?.enabled === true) addError(errors, "AUTH_ROUTE_ENABLED_BEFORE_GATE", routeId);
   }
 
-  const authStatus = authContractStatus({});
+  const authStatus = authContractStatus(OBSERVED_AUTH_EVIDENCE);
   const aliasSource = SOURCE_ONLY_UPSTREAM_ROUTES[ALIAS_COMMAND_CONTRACT.id];
   if (aliasSource?.path !== ALIAS_COMMAND_CONTRACT.path || aliasSource?.method !== ALIAS_COMMAND_CONTRACT.method || !ALIAS_COMMAND_CONTRACT.confirmationRequired || !ALIAS_COMMAND_CONTRACT.readbackRequired) addError(errors, "ALIAS_COMMAND_CONTRACT_INVALID");
   for (const command of LEASE_WRITE_COMMANDS) {

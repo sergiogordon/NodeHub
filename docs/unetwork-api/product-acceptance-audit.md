@@ -9,12 +9,20 @@ aggregate account-read routes with `state: ok`, local replay rejection, unknown
 license rejection, owner-selector rejection, and logout with upstream revocation.
 It does not use fixture data and does not change licenses or financial state.
 
-The latest automated suite contains 209 passing tests. A populated-account
+The latest automated suite contains 210 passing tests. A populated-account
 visual acceptance record exists in the authentication findings, but the latest
 agent-run browser check could not inspect the Coinbase extension page because
 the browser security policy blocks extension URLs; that pending signature was
 cancelled without signing. Lease/alias/settings writes remain intentionally
 disabled pending provider authorization, side-effect, and readback evidence.
+
+The contract audit now records the evidence that the controlled live canary
+actually established instead of treating the entire authentication surface as
+unknown. The production auth contract remains unverified, with these five gaps
+still explicit: provider-wide SIWE nonce/replay consumption, supported wallet
+type policy, CAPTCHA policy, production auth transport policy, and final
+session-cookie design approval. This register does not enable upstream routes
+or license mutations.
 
 The current local visual QA pass rechecked the signed-out Overview in light and
 dark themes plus a mobile-width viewport. The wallet/sign-in state remained

@@ -22,6 +22,28 @@ export const AUTH_CONTRACT_REQUIREMENTS = Object.freeze([
   "session_cookie_design_approved",
 ]);
 
+// Evidence observed in the controlled provider-audience live canary and the
+// authenticated read acceptance run. This is an audit register only: it does
+// not enable upstream routes, approve production hosting, or authorize writes.
+// The remaining gaps deliberately keep the production auth contract closed.
+export const OBSERVED_AUTH_EVIDENCE = Object.freeze({
+  challenge_issuance_verified: true,
+  web3_exchange_capture: true,
+  siwe_nonce_and_replay_verified: false,
+  domain_uri_binding_verified: true,
+  chain_policy_verified: true,
+  signature_wallet_types_verified: false,
+  captcha_policy_verified: false,
+  access_token_scheme_verified: true,
+  token_expiry_verified: true,
+  refresh_rotation_verified: true,
+  logout_revocation_verified: true,
+  session_subject_binding_verified: true,
+  bridge_access_policy_verified: true,
+  auth_transport_policy_verified: false,
+  session_cookie_design_approved: false,
+});
+
 const EVM_WALLET_ADDRESS = /^0x[a-fA-F0-9]{40}$/;
 
 export class AuthContractError extends Error {
