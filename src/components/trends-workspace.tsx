@@ -11,6 +11,7 @@ import { formatUptime } from "../lib/uptime-format";
 import type { EarningLicenseCounts, FleetPerformanceScan as FleetPerformanceScanResult } from "../lib/bff-client";
 import { PerformanceHighlights } from "./performance-highlights";
 import { FleetPerformanceScan } from "./fleet-performance-scan";
+import { RewardAnalytics } from "./reward-analytics";
 
 const shortId = (value: string) => value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
 
@@ -70,6 +71,7 @@ export function Trends({ summary, summaryMissing, statistics, historyContext }: 
       <TrendStat label="Average uptime" value={formatUptime(fleet?.avgUptime)} detail="Current fleet snapshot" icon={Gauge} />
     </section>
     <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} />
+    <RewardAnalytics daily={summary.daily} />
     <EarningLicenses {...historyContext} onCountsChange={setEarningCounts} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]"><UptimeSummary fleet={fleet} /><NetworkAnalytics data={statistics} /></div>
     <PerformanceHighlights performance={statistics.licensePerformance} />

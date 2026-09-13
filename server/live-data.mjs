@@ -38,8 +38,13 @@ function reportShape(id, data) {
 function dailyTotals(rows) {
   if (rows == null) return null;
   const totals = new Map();
-  for (const row of rows) totals.set(row.date, (totals.get(row.date) ?? 0n) + BigInt(row.sumMicros));
-  return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, amount]) => ({ date, amountMicros: String(amount) }));
+  for (const row of rows) {
+    const previous = totals.get(row.date) ?? { amount: 0n, allocations: 0 };
+    previous.amount += BigInt(row.sumMicros);
+    previous.allocations += row.allocationCount;
+    totals.set(row.date, previous);
+  }
+  return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, value]) => ({ date, amountMicros: String(value.amount), allocationCount: value.allocations }));
 }
 
 export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore() }) {

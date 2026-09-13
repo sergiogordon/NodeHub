@@ -223,7 +223,7 @@ export type StatisticsOverview = {
     worstUptime: number;
   }>;
   licenseDaily: Array<{ date: string; uptime: number; sumMicros: number; allocationCount: number; buckets: string[] }>;
-  daily?: Array<{ date: string; amountMicros: string }>;
+  daily?: Array<{ date: string; amountMicros: string; allocationCount?: number | null }>;
   licensePerformance: Array<{
     licenseId?: string;
     nodeId?: string;
@@ -253,7 +253,7 @@ export type DashboardSummary = {
   pendingMicros: string | null;
   recordedMicros: string | null;
   rewardWindows?: { todayMicros: string | null; thisWeekMicros: string | null; last7DaysMicros: string | null };
-  daily: Array<{ date: string; amountMicros: string | null }>;
+  daily: Array<{ date: string; amountMicros: string | null; allocationCount?: number | null }>;
   withdrawals: DashboardWithdrawal[];
   licenseSummary: {
     totalLicensesCount: number;

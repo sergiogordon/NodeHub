@@ -82,7 +82,7 @@ function fixtureDashboardSummary() {
     balanceMicros: micros(authenticatedFixture.rewards.balance),
     pendingMicros: micros(allocationSummary?.pendingAmountMicros),
     recordedMicros: micros(allocationSummary?.totalAmountMicros),
-    daily: authenticatedFixture.rewards.dailyStatistics.map((row) => ({ date: row.date, amountMicros: micros(row.sumMicros) })),
+    daily: authenticatedFixture.rewards.dailyStatistics.map((row) => ({ date: row.date, amountMicros: micros(row.sumMicros), allocationCount: row.allocationCount })),
     withdrawals: fixtureWithdrawals(),
     licenseSummary,
     bridge: {

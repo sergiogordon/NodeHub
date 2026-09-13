@@ -22,6 +22,7 @@ import { LicenseDetail } from "./components/license-detail";
 import { EarningLicenses } from "./components/earning-licenses";
 import { NetworkAnalytics } from "./components/network-analytics";
 import { Trends } from "./components/trends-workspace";
+import { RewardAnalytics } from "./components/reward-analytics";
 
 const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -104,6 +105,7 @@ function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] 
     ["Lifetime recorded", data.recordedMicros],
   ] as const;
   return <><div className="grid gap-4 xl:grid-cols-3"><Stat label="Available rewards" value={reward(data.balanceMicros)} detail="USD reward value" tone="border-emerald-100 bg-emerald-50/50" /><Stat label="Pending rewards" value={reward(data.pendingMicros)} detail="Awaiting allocation completion" tone="border-amber-100 bg-amber-50/60" /><Stat label="Lifetime recorded rewards" value={reward(data.recordedMicros)} detail="USD · before withdrawal fees" tone="border-blue-100 bg-blue-50/60" /></div><RewardValuationNote />
+    <RewardAnalytics daily={data.daily} />
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Reward windows</CardTitle><p className="panel-note mt-1">Provider allocation summary · USD before withdrawal fees</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{windows.map(([label, value]) => <div key={label} className="rounded-lg border border-[var(--border-soft)] bg-[var(--surface-inset)] p-4"><dt className="metric-label">{label}</dt><dd className="mt-2 text-xl font-semibold tabular-nums text-[var(--text-strong)]">{reward(value)}</dd></div>)}</dl></CardContent></Card>
     <div className="mt-5"><Trend daily={data.daily} unavailable={missing.includes("rewards.daily-statistics")} /></div>
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Recent payouts</CardTitle></CardHeader><CardContent><DataTable label="Recent payouts" unavailable={missing.includes("rewards.withdrawals")} headers={["Date", "Rewards", "Source", "Status"]} rows={data.withdrawals.map(r => [dateLabel(r.date), reward(r.amountMicros), r.source, <Badge variant={r.status === "Completed" ? "success" : "warning"}>{r.status}</Badge>])} empty="No payouts returned." /></CardContent></Card>

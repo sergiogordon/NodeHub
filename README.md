@@ -61,6 +61,11 @@ real-read views with partial/unavailable states. Inventory, performance, payout 
 and reward allocations support bounded pagination using captured request shapes.
 Per-license history includes rewards, uptime, allocations, and the provider's
 observed task-category mix for each returned UTC day.
+Rewards and Trends also expose a daily reward-performance profile: average per
+observed day and earning day, best/lowest day, current and longest earning
+streaks, observed range, earning-day coverage, and allocation volume when the
+provider returns allocation counts. Sparse or incomplete records stay visible
+as unavailable; no missing day is silently converted to zero.
 Rewards also has an on-demand, dual-axis window comparison that aligns real USD
 reward values with unique earning-license counts for 24H, 7D, and 30D. It offers
 Bar, Line, and Area views and explicitly distinguishes the provider's rolling

@@ -11,12 +11,13 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
 const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';";
+const sourceWithRewardAnalytics = source + "\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { buildRewardAnalytics } from './lib/reward-analytics';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const bundle = await build({
-  stdin: { contents: source + "\nexport { DataTable, Trend, Pagination, Overview, RecordDetails, Rewards, Licenses, Nodes, Bridge, Account, Surface, ConnectAccountCard, startResourceRead, DashboardShell };\nexport { ConnectionStatus } from './components/account-connection';\nexport { BffClientError } from './lib/bff-client';\nexport { ThemeToggle } from './components/theme-toggle';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  stdin: { contents: sourceWithRewardAnalytics + "\nexport { DataTable, Trend, Pagination, Overview, RecordDetails, Rewards, Licenses, Nodes, Bridge, Account, Surface, ConnectAccountCard, startResourceRead, DashboardShell };\nexport { ConnectionStatus } from './components/account-connection';\nexport { BffClientError } from './lib/bff-client';\nexport { ThemeToggle } from './components/theme-toggle';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
   platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", external: ["react", "react/jsx-runtime"], logLevel: "silent",
 });
 const compiled = { exports: {} };
@@ -169,6 +170,31 @@ test("complete fleet analytics pairs positive earning counts with exact reward t
   const incomplete = views.buildFleetAnalytics([{ ...rows[0], ups7dMicros: Number.NaN }]);
   assert.equal(incomplete[1].earningLicenses, null);
   assert.equal(incomplete[1].totalRewardsMicros, null);
+});
+
+test("reward performance profile derives truthful daily rollups and preserves gaps", () => {
+  const analytics = views.buildRewardAnalytics([
+    { date: "2026-09-10", amountMicros: "1000000", allocationCount: 2 },
+    { date: "2026-09-11", amountMicros: "2500000", allocationCount: 3 },
+    { date: "2026-09-13", amountMicros: "500000", allocationCount: 1 },
+  ]);
+  assert.equal(analytics.observedDays, 3);
+  assert.equal(analytics.earningDays, 3);
+  assert.equal(analytics.totalRewardsMicros?.toString(), "4000000");
+  assert.equal(analytics.averagePerObservedDayMicros?.toString(), "1333333");
+  assert.equal(analytics.bestDay?.date, "2026-09-11");
+  assert.equal(analytics.longestEarningStreak, 2);
+  assert.equal(analytics.currentEarningStreak, 1);
+  assert.equal(analytics.totalAllocations, 6);
+  const html = render("RewardAnalytics", { daily: [{ date: "2026-09-10", amountMicros: "1000000", allocationCount: 2 }] });
+  assert.match(html, /Reward performance profile/);
+  assert.match(html, /Average \/ observed day/);
+  assert.match(html, /Allocations loaded/);
+  assert.match(html, /Missing reward days/);
+  const incomplete = views.buildRewardAnalytics([{ date: "2026-09-10", amountMicros: null, allocationCount: null }]);
+  assert.equal(incomplete.totalRewardsMicros, null);
+  assert.equal(incomplete.currentEarningStreak, null);
+  assert.equal(incomplete.totalAllocations, null);
 });
 
 test("license workspace separates concise operational facts from technical IDs and history", () => {

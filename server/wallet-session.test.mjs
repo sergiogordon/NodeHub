@@ -234,7 +234,7 @@ test("live BFF authenticates, protects all account reads, aggregates real respon
     }
     if (route === "/api/dashboard/summary") {
       assert.equal(envelope.data.balanceMicros, "0");
-      assert.deepEqual(envelope.data.daily, [{ date: "2026-09-12", amountMicros: "3000000" }]);
+      assert.deepEqual(envelope.data.daily, [{ date: "2026-09-12", amountMicros: "3000000", allocationCount: 2 }]);
       const expected = fixture.rewards.allocationsSummary[0];
       assert.deepEqual(envelope.data.rewardWindows, { todayMicros: String(expected.todayAmountMicros), thisWeekMicros: String(expected.thisWeekAmountMicros), last7DaysMicros: String(expected.last7DaysAmountMicros) });
     }
