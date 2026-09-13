@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, readEnvelope } from "../src/lib/bff-client.ts";
+import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, getEarningLicenseCounts, readEnvelope } from "../src/lib/bff-client.ts";
 
 test("browser readers request only the selected page through same-origin BFF routes", async () => {
   for (const [read, path] of [[getLicensesOverview, "/api/licenses"], [getStatisticsOverview, "/api/statistics"], [getRewardsAllocations, "/api/rewards/allocations"], [getRewardsWithdrawals, "/api/rewards/withdrawals"]]) {
@@ -50,6 +50,17 @@ test("reads reject malformed success envelopes and disallow external destination
   }
   await assert.rejects(readEnvelope("https://example.com/api/licenses"), { code: "BFF_PATH_INVALID" });
   await assert.rejects(readEnvelope("/api/licenses", async () => { throw new TypeError("Network failure"); }), { code: "BFF_NETWORK_ERROR", status: 503 });
+});
+
+test("long-running earning-license scans accept the bounded BFF timeout", async () => {
+  const result = await getEarningLicenseCounts(async () => Response.json({
+    version: 1,
+    route: "/api/statistics/earning-licenses",
+    state: "ok",
+    data: { source: "upstream", totalLicenses: 0, last24h: 0, last7Days: 0, last30Days: 0, coverage: "complete", basis: "positive-net-rewards", startedAt: "2026-09-13T00:00:00.000Z", fetchedAt: "2026-09-13T00:00:01.000Z" },
+    sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }],
+  }));
+  assert.equal(result.data.last7Days, 0);
 });
 
 test("query support does not accept an envelope for a different account route", async () => {

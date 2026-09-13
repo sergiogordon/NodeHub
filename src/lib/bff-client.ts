@@ -1,5 +1,6 @@
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
+const MAX_READ_TIMEOUT_MS = 120000;
 
 export type SourceStatus = {
   id: string;
@@ -268,7 +269,7 @@ export class BffClientError extends Error {
 
 export async function readEnvelope<T>(path: string, fetcher: typeof fetch = fetch, signal?: AbortSignal, timeoutMs = 15000): Promise<ReadEnvelope<T>> {
   if (!path.startsWith("/api/") || path.includes("\\")) throw new BffClientError("BFF_PATH_INVALID", 400);
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw new BffClientError("BFF_TIMEOUT_INVALID", 400);
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_READ_TIMEOUT_MS) throw new BffClientError("BFF_TIMEOUT_INVALID", 400);
   const controller = new AbortController();
   let timedOut = false;
   const cancel = () => controller.abort();
