@@ -4,6 +4,7 @@ import { getLicenseManagement, type LicenseManagementData } from "../lib/bff-cli
 import { LeaseActionError, confirmLeaseAction, leaseActionErrorMessage, previewLeaseAction, type LeaseActionPreview } from "../lib/lease-actions";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatDate } from "../lib/reward-format";
+import { formatLeaseRemaining } from "../lib/lease-display";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -112,7 +113,7 @@ export function LicenseManagement({ licenseId, page, identity, revision, onUnaut
   return <section aria-label="License lease management" className="space-y-4">
     {(current.partial || current.error) && <p role="status" className="state-callout p-3 text-sm">Some lease details are unavailable. NodeHub is showing only the records that were returned.</p>}
     <div className="grid gap-5 xl:grid-cols-2">
-      <Facts title="Current lease" rows={[["Status", data?.isLeased == null ? "Not reported" : data.isLeased ? "Leased" : "Not leased"], ["Lease start", formatDate(lease?.startAt)], ["Lease end", formatDate(lease?.endAt)], ["Reward share", lease ? `${lease.sharePercentage.toFixed(2)}%` : "Not reported"], ["Minimum uptime", lease ? `${lease.minUptimePercentage.toFixed(2)}%` : "Not reported"]]} />
+      <Facts title="Current lease" rows={[["Status", data?.isLeased == null ? "Not reported" : data.isLeased ? "Leased" : "Not leased"], ["Lease start", formatDate(lease?.startAt)], ["Lease end", formatDate(lease?.endAt)], ["Time remaining", lease ? formatLeaseRemaining(lease.endAt) : "Not reported"], ["Reward share", lease ? `${lease.sharePercentage.toFixed(2)}%` : "Not reported"], ["Minimum uptime", lease ? `${lease.minUptimePercentage.toFixed(2)}%` : "Not reported"]]} />
       <Facts title="Future lease defaults" rows={[["Marketplace", settings?.marketplaceOn == null ? "Not reported" : settings.marketplaceOn ? "Visible" : "Hidden"], ["Default duration", settings ? `${settings.leaseDefaultDurationMonths.toFixed(2)} months` : "Not reported"], ["Default reward share", settings ? `${settings.leaseDefaultSharePercentage.toFixed(2)}%` : "Not reported"], ["Default minimum uptime", settings ? `${settings.leaseDefaultMinUptimePercentage.toFixed(2)}%` : "Not reported"], ["Observed", data ? new Date(data.observedAt).toLocaleString() : "Not reported"]]} />
     </div>
     <ManagementActions licenseId={licenseId} page={page} isLeased={data?.isLeased} lease={lease ?? null} settings={settings ?? null} onUnauthorized={onUnauthorized} onChanged={() => setRetry(number => number + 1)} />
