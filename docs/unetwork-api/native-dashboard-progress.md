@@ -21,7 +21,7 @@ backfill is performed. The default is process-local, with an opt-in AES-256-GCM
 single-process file adapter available for restart persistence; multi-instance
 encrypted transactional storage remains required for external production. No
 real alias has been changed yet and lease mutations remain unimplemented. Full
-verification now passes with 196 tests. The current portal bundle's batch
+verification now passes with 197 tests. The current portal bundle's batch
 `license_analytics_get_by_licenses` request is now recorded exactly, but its
 result remains source-only because the live UI did not invoke it and no
 response/ownership contract is available.
@@ -58,8 +58,8 @@ Current UI additions:
 - Per-license history includes recorded reward totals, earning days, mean uptime,
   and observed task-category mix over returned records, followed by exact
   performance analytics (averages, best/lowest days, earning streaks, uptime
-  coverage, allocation density, and top earning days) and one reward/uptime
-  correlation chart.
+  coverage, allocation density, top earning days, average reward per earning
+  day, and earning-day rate) and one reward/uptime correlation chart.
   Bar, Line, and Area views use separate USD and percentage axes; missing days are
   explicitly excluded and the exact daily table remains paginated below it.
 - An on-demand earning-license count endpoint scans every validated performance
@@ -115,7 +115,7 @@ Current UI additions:
   long identifiers stay secondary to concise status badges and operational
   facts.
 
-Build and full `npm run verify` passed with 196 tests, contract/secret/client
+Build and full `npm run verify` passed with 197 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
 Tests use isolated synthetic inputs; the running live UI does not.
 
