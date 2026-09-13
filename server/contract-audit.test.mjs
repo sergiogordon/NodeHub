@@ -10,6 +10,12 @@ describe("contract registry audit", () => {
     assert.equal(result.enabledFixtureCount, result.enabledRoutes.length);
     assert.equal(result.authContractVerifiedByDefault, false);
     assert.ok(result.authContractMissingByDefault.length >= 1);
-    assert.deepEqual(result.sessionWriteCommands, [{ id: "licenses.update-alias", liveAccepted: false }]);
+    assert.deepEqual(result.sessionWriteCommands, [
+      { id: "licenses.update-alias", liveAccepted: false },
+      { id: "licenses.end-lease", liveAccepted: false },
+      { id: "lease.extension.extend", liveAccepted: false },
+      { id: "lease.extension.request", liveAccepted: false },
+      { id: "licenses.save-settings", liveAccepted: false },
+    ]);
   });
 });

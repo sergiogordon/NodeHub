@@ -12,6 +12,7 @@ import { assertBridgeConfig, assertKycCountries } from "./schemas.mjs";
 import { SOURCE_ONLY_UPSTREAM_ROUTES } from "./source-routes.mjs";
 import { SESSION_READ_IDS } from "./live-data.mjs";
 import { ALIAS_COMMAND_CONTRACT } from "./license-alias.mjs";
+import { LEASE_WRITE_COMMANDS } from "./lease-actions.mjs";
 
 const ENABLED_FIXTURES = Object.freeze({
   "bridge.config": Object.freeze({
@@ -155,6 +156,11 @@ export function runContractAudit() {
   const authStatus = authContractStatus({});
   const aliasSource = SOURCE_ONLY_UPSTREAM_ROUTES[ALIAS_COMMAND_CONTRACT.id];
   if (aliasSource?.path !== ALIAS_COMMAND_CONTRACT.path || aliasSource?.method !== ALIAS_COMMAND_CONTRACT.method || !ALIAS_COMMAND_CONTRACT.confirmationRequired || !ALIAS_COMMAND_CONTRACT.readbackRequired) addError(errors, "ALIAS_COMMAND_CONTRACT_INVALID");
+  for (const command of LEASE_WRITE_COMMANDS) {
+    const source = SOURCE_ONLY_UPSTREAM_ROUTES[command.id];
+    if (source?.path !== command.path || source?.method !== command.method || source?.safety !== "write-unknown") addError(errors, "LEASE_COMMAND_CONTRACT_INVALID", command.id);
+    if (!command.confirmationRequired || !command.readbackRequired || command.liveAccepted !== false) addError(errors, "LEASE_COMMAND_GATE_INVALID", command.id);
+  }
   for (const id of SESSION_READ_IDS) {
     const contract = AUTHENTICATED_READ_CONTRACTS[id];
     if (!contract || contract.readOnly !== true || !Object.hasOwn(AUTHENTICATED_FIXTURE_BODIES, id)) addError(errors, "SESSION_READ_CONTRACT_MISSING", id);
@@ -166,7 +172,10 @@ export function runContractAudit() {
     enabledRoutes: Object.freeze(enabledRoutes),
     enabledFixtureCount: enabledRoutes.filter((routeId) => ENABLED_FIXTURES[routeId]).length,
     sessionReadCount: SESSION_READ_IDS.length,
-    sessionWriteCommands: Object.freeze([{ id: ALIAS_COMMAND_CONTRACT.id, liveAccepted: ALIAS_COMMAND_CONTRACT.liveAccepted }]),
+    sessionWriteCommands: Object.freeze([
+      { id: ALIAS_COMMAND_CONTRACT.id, liveAccepted: ALIAS_COMMAND_CONTRACT.liveAccepted },
+      ...LEASE_WRITE_COMMANDS.map(command => ({ id: command.id, liveAccepted: command.liveAccepted })),
+    ]),
     sourceOnlyRouteCount: sourceOnlyIds.size,
     authenticatedContractCount: Object.keys(OBSERVED_UPSTREAM_ROUTES).filter((routeId) => !enabledRoutes.includes(routeId)).length,
     authenticatedFixtureContractCount: Object.keys(AUTHENTICATED_READ_CONTRACTS).length,

@@ -8,7 +8,7 @@ checks, changed-record rejection and mandatory readback. A lost response is not
 automatically retried. The selected-license lease read is also implemented with
 fresh membership and explicit owner checks, lease-code redaction, and partial
 source states. No real alias has been changed yet and lease mutations remain
-unimplemented. Full verification now passes with 159 tests.
+unimplemented. Full verification now passes with 161 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).

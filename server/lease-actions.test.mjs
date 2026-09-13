@@ -1,0 +1,29 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { getLeaseWriteCommand, LEASE_WRITE_COMMANDS } from "./lease-actions.mjs";
+
+test("lease mutation inventory is explicit, confirmation-gated, and disabled", () => {
+  assert.deepEqual(LEASE_WRITE_COMMANDS.map(command => command.id), [
+    "licenses.end-lease",
+    "lease.extension.extend",
+    "lease.extension.request",
+    "licenses.save-settings",
+  ]);
+  for (const command of LEASE_WRITE_COMMANDS) {
+    assert.equal(command.method, "POST");
+    assert.equal(command.confirmationRequired, true);
+    assert.equal(command.readbackRequired, true);
+    assert.equal(command.liveAccepted, false);
+    assert.ok(command.path.startsWith("/rest/v1/rpc/"));
+    assert.ok(command.bodyKeys.length > 0);
+    assert.match(command.effect, /unverified/);
+    assert.equal(getLeaseWriteCommand(command.id), command);
+  }
+  assert.equal(getLeaseWriteCommand("unknown-command"), null);
+});
+
+test("extension duration bounds are source-derived but not an enablement claim", () => {
+  for (const id of ["lease.extension.extend", "lease.extension.request"]) {
+    assert.deepEqual(getLeaseWriteCommand(id).durationMonths, { min: 1, max: 12 });
+  }
+});

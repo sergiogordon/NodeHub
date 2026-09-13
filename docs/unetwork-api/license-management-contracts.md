@@ -34,6 +34,13 @@ lease state.
 | Extend lease directly | `lease_extension_extend` | `p_licenseId`, `p_durationMonths` |
 | Update future lease defaults / marketplace settings | `licenses_save_license_settings` | `leaseDefaultDurationMonths`, `leaseDefaultMinUptimePercentage`, `leaseDefaultSharePercentage`, `licenseId`, `marketplaceOn` |
 
+The repository keeps these lease commands in an explicit disabled registry in
+`server/lease-actions.mjs`. The registry records the source-derived body keys
+and the portal's 1–12 month extension control bounds, but it is not a live
+adapter: every command remains `liveAccepted: false` until role authorization,
+side effects, idempotency, error behavior, and exact post-write readback are
+validated against a designated account and target.
+
 The official client treats these operations as successful when no RPC error
 is returned; it then invalidates license queries. A success response alone is
 not proof of the intended resulting state. NodeHub should read back the selected

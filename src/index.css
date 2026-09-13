@@ -432,3 +432,4 @@ body:has(.mobile-navigation[open]) { overflow: hidden; }
 .history-panel { background: color-mix(in srgb, var(--surface) 72%, var(--surface-inset)); }
 .detail-tabs { background: transparent; }
 .loading-line { min-height: 32px; color: var(--text-muted); }
+main:has([aria-label="Account summary"]) .loading-line { display: none; }
