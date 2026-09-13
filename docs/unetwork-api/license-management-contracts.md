@@ -41,6 +41,14 @@ adapter: every command remains `liveAccepted: false` until role authorization,
 side effects, idempotency, error behavior, and exact post-write readback are
 validated against a designated account and target.
 
+The provider's selected-license settings editor was opened read-only in Comet
+on 2026-09-13. Its visible controls are `Share % (ULO)` with a `0–100` range,
+`Duration of Lease (Months)` with a `1–12` range, `Uptime Requirement
+(Minimum)` with a `0–100` range, and a Marketplace Visibility switch. NodeHub
+now mirrors those bounds in a disabled management preview. The values are
+displayed only when the corresponding upstream settings read succeeds; no
+default is invented when that source is unavailable.
+
 The official client treats these operations as successful when no RPC error
 is returned; it then invalidates license queries. A success response alone is
 not proof of the intended resulting state. NodeHub should read back the selected
