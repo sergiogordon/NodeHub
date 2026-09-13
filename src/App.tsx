@@ -221,7 +221,8 @@ export function App() {
   const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0);
   const authenticated = session.authenticated && (!wallet.address || session.walletAddress?.toLowerCase() === wallet.address.toLowerCase()) && (!wallet.chainId || wallet.chainId === session.chainId);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
-  const connection = connectionPresentation({ authenticated, walletReady: wallet.status === "connected", walletAvailable: wallet.status !== "unsupported", walletError: wallet.status === "error", checking: checking || wallet.status === "checking", busy: signing, errorCode: authErrorCode });
+  const walletActionError = authErrorCode === "WALLET_REQUEST_TIMEOUT" || authErrorCode === "WALLET_SIGNATURE_REJECTED";
+  const connection = connectionPresentation({ authenticated, walletReady: wallet.status === "connected", walletAvailable: wallet.status !== "unsupported", walletError: wallet.status === "error" || walletActionError, checking: checking || wallet.status === "checking", busy: signing, errorCode: authErrorCode });
   const identity = session.walletAddress ?? "signed-out";
   const expireSession = useCallback(() => {
     setSession(signedOutSession);
@@ -267,7 +268,7 @@ export function App() {
   const loading = summary.loading || licenses.loading || nodes.loading || bridge.loading || account.loading;
   return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
-    {checking ? <p className="text-sm text-slate-500">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={wallet.message} onSignIn={login} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
+    {checking ? <p className="text-sm text-slate-500">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}

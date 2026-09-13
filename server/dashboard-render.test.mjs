@@ -77,6 +77,17 @@ test("a wallet provider read failure tells the user how to recover", () => {
   assert.doesNotMatch(card, /Wallet not connected/);
 });
 
+test("a wallet signature timeout shares the wallet-attention state", () => {
+  const state = connectionPresentation({ authenticated: false, walletReady: true, checking: false, busy: false, errorCode: "WALLET_REQUEST_TIMEOUT", walletError: true });
+  assert.equal(state.phase, "wallet-error");
+  assert.equal(state.label, "Wallet connection issue");
+  const card = render("ConnectAccountCard", { state, walletMessage: "The wallet request timed out. The signature prompt may still be open in your wallet extension; finish or dismiss it before trying again.", onSignIn() {} });
+  assert.match(card, /Wallet connection needs attention/);
+  assert.match(card, /signature prompt may still be open/);
+  assert.match(card, /Try wallet again/);
+  assert.match(card, /Needs attention · Try again/);
+});
+
 test("dashboard shell uses real section links, a skip link and a closed native mobile dialog", () => {
   const connection = connectionPresentation({ authenticated: false, walletReady: true, checking: false, busy: false });
   const html = render("DashboardShell", { active: "Rewards", connection, walletLabel: "Wallet ready", authenticated: false, busy: false, loading: false, onLogout() {}, async onRefresh() {}, children: createElement("p", null, "Account content") });

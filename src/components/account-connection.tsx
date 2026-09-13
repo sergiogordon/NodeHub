@@ -37,9 +37,9 @@ export function ConnectAccountCard({ state, onSignIn, chains = [], walletMessage
         <span aria-hidden="true" className={"flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs " + (state.walletReady ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500")}>{state.walletReady ? <Check size={15} /> : state.busy ? <LoaderCircle size={15} className="animate-spin" /> : "1"}</span>
         <div><p className="text-sm font-semibold text-[var(--text-strong)]">Connect wallet</p><p className="mt-1 text-xs text-[var(--text-subtle)]">{state.walletReady ? "Complete · Wallet ready" : walletError ? "Needs attention · Try again" : "Not connected yet"}</p></div>
       </li>
-      <li className={"auth-step auth-step-pending flex items-center gap-3 rounded-xl border p-4 " + (blocked ? "state-callout" : "")}>
+      <li className={"auth-step auth-step-pending flex items-center gap-3 rounded-xl border p-4 " + ((blocked || walletError) ? "state-callout" : "")}>
         <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs text-blue-700">{state.busy && state.walletReady ? <LoaderCircle size={15} className="animate-spin" /> : "2"}</span>
-        <div><p className="text-sm font-semibold text-[var(--text-strong)]">Sign in to Unetwork</p><p className="mt-1 text-xs text-[var(--text-subtle)]">{blocked ? "Authentication failed · Retry available" : state.busy && state.walletReady ? "In progress…" : state.walletReady ? "Required · Account access" : "After wallet connection"}</p></div>
+        <div><p className="text-sm font-semibold text-[var(--text-strong)]">Sign in to Unetwork</p><p className="mt-1 text-xs text-[var(--text-subtle)]">{blocked ? "Authentication failed · Retry available" : walletError ? "Needs attention · Try again" : state.busy && state.walletReady ? "In progress…" : state.walletReady ? "Required · Account access" : "After wallet connection"}</p></div>
       </li>
     </ol>}
     {!unsupported && <div className="mt-6 flex flex-wrap items-center gap-5">

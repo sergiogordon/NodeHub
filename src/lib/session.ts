@@ -17,7 +17,7 @@ export const authMessage = (code: string) => ({
   PROVIDER_NETWORK_ERROR: "Unetwork could not be reached. Please try again.",
   AUTH_REQUEST_TIMEOUT: "NodeHub’s sign-in service took too long to respond. Refresh and try again.",
   AUTH_INVALID_RESPONSE: "NodeHub received an invalid sign-in response. Refresh and try again.",
-  WALLET_REQUEST_TIMEOUT: "The wallet did not respond. Check the wallet extension and try again.",
+  WALLET_REQUEST_TIMEOUT: "The wallet request timed out. The signature prompt may still be open in your wallet extension; finish or dismiss it before trying again.",
   WALLET_SIGNATURE_REJECTED: "The wallet signature was cancelled. You are still signed out.",
   SESSION_COOKIE_NOT_ESTABLISHED: "The browser did not retain the sign-in session. Check cookie settings and try again.",
 }[code] ?? "Sign-in could not be completed. Check your wallet and connection, then try again.");
