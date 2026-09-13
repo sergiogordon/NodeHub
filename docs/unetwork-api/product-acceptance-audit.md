@@ -9,12 +9,18 @@ aggregate account-read routes with `state: ok`, local replay rejection, unknown
 license rejection, owner-selector rejection, and logout with upstream revocation.
 It does not use fixture data and does not change licenses or financial state.
 
-The latest automated suite contains 202 passing tests. A populated-account
+The latest automated suite contains 206 passing tests. A populated-account
 visual acceptance record exists in the authentication findings, but the latest
 agent-run browser check could not inspect the Coinbase extension page because
 the browser security policy blocks extension URLs; that pending signature was
 cancelled without signing. Lease/alias/settings writes remain intentionally
 disabled pending provider authorization, side-effect, and readback evidence.
+
+The current local visual QA pass rechecked the signed-out Overview in light and
+dark themes plus a mobile-width viewport. The wallet/sign-in state remained
+consistent across the top bar, rail, and connection card; the mobile navigation
+collapsed into its modal menu; and the measured document had no horizontal
+overflow. This does not substitute for populated authenticated acceptance.
 
 ## Verdict
 
