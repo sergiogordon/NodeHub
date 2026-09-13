@@ -8,6 +8,7 @@ import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
 import { createProviderHttp, ProviderError } from "./provider-http.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createLiveData } from "./live-data.mjs";
+import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
 import { ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
 
 const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173"];
@@ -34,6 +35,16 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
 const authenticatedFixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url), "utf8"));
 const bridgeFixture = JSON.parse(readFileSync(new URL("./fixtures/bridge-config.redacted.json", import.meta.url), "utf8"));
 const kycCountriesFixture = JSON.parse(readFileSync(new URL("./fixtures/kyc-countries.redacted.json", import.meta.url), "utf8"));
+
+function earningLicenseSnapshotStoreFromEnv(env) {
+  const filePath = env.NODEHUB_EARNING_HISTORY_PATH;
+  const encodedKey = env.NODEHUB_EARNING_HISTORY_KEY;
+  if (filePath === undefined && encodedKey === undefined) return createEarningLicenseSnapshotStore();
+  if (typeof filePath !== "string" || typeof encodedKey !== "string" || !/^[a-f0-9]{64}$/i.test(encodedKey)) {
+    throw new Error("EARNING_SNAPSHOT_STORAGE_CONFIG_INVALID");
+  }
+  return createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
+}
 
 function micros(value) {
   return value === null || value === undefined ? null : String(value);
@@ -320,7 +331,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
   const localAuthBroker = createLocalAuthBroker({ allowedOrigins: runtimeConfig.allowedOrigins });
   const providerRequest = createProviderHttp({ fetchImpl: upstreamFetch, timeoutMs: runtimeConfig.upstreamTimeoutMs, maxBytes: runtimeConfig.maxResponseBytes });
   const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins });
-  const liveData = createLiveData({ request: providerRequest, sessions: walletSessions });
+  const liveData = createLiveData({ request: providerRequest, sessions: walletSessions, earningLicenseSnapshots: earningLicenseSnapshotStoreFromEnv(env) });
   const aliasCommands = createAliasCommands({ request: providerRequest, sessions: walletSessions, readOwnedLicense: liveData.readOwnedLicense });
 
   return createServer(async (req, res) => {

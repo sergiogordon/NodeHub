@@ -12,9 +12,12 @@ confirmation, fresh owner-wallet checks, changed-record rejection, and mandatory
 readback. A lost response is not automatically retried. The selected-license lease
 read is also implemented with fresh membership and explicit owner checks, lease-code
 redaction, and partial source states. Complete earning-license scans now retain
-one process-local observation per UTC day for a truthful 7D rolling trend; no
-backfill is performed. No real alias has been changed yet and lease mutations
-remain unimplemented. Full verification now passes with 168 tests.
+one subject-scoped observation per UTC day for a truthful 7D rolling trend; no
+backfill is performed. The default is process-local, with an opt-in AES-256-GCM
+single-process file adapter available for restart persistence; multi-instance
+encrypted transactional storage remains required for external production. No
+real alias has been changed yet and lease mutations remain unimplemented. Full
+verification now passes with 171 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
@@ -46,8 +49,10 @@ Current UI additions:
 - License inventory opens a dedicated workspace with Overview, Rewards & uptime,
   and Identifiers sections. Technical IDs are not the default expanded content.
 - Per-license history includes recorded reward totals, earning days, mean uptime,
-  and observed task-category mix over returned records, followed by one
-  reward/uptime correlation chart.
+  and observed task-category mix over returned records, followed by exact
+  performance analytics (averages, best/lowest days, earning streaks, uptime
+  coverage, allocation density, and top earning days) and one reward/uptime
+  correlation chart.
   Bar, Line, and Area views use separate USD and percentage axes; missing days are
   explicitly excluded and the exact daily table remains paginated below it.
 - An on-demand earning-license count endpoint scans every validated performance

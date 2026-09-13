@@ -10,6 +10,7 @@ import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { LicensePerformanceChart } from "./license-performance-chart";
+import { buildLicenseAnalytics, type LicenseAnalytics } from "../lib/license-analytics";
 
 export type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
 
@@ -37,14 +38,41 @@ export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
   const taskDays = new Map<string, number>();
   for (const row of data.daily) for (const bucket of new Set(row.buckets ?? [])) taskDays.set(bucket, (taskDays.get(bucket) ?? 0) + 1);
   const taskMix = [...taskDays.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const analytics = buildLicenseAnalytics(data.daily);
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", data.daily.length ? formatRewards(total) : "—"], ["Days with earnings", data.daily.length ? earningDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(avgUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
     <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
+    <PerformanceAnalytics analytics={analytics} />
     <LicensePerformanceChart data={data} />
     <Card className="table-panel"><CardHeader><CardTitle>Task mix</CardTitle><p className="panel-note">Provider activity categories observed on returned days. A category is counted once per day; this is not a task-volume estimate.</p></CardHeader><CardContent>{taskMix.length ? <div className="flex flex-wrap gap-2">{taskMix.map(([bucket, days]) => <Badge key={bucket} variant="muted">{bucket} · {days.toLocaleString()} {days === 1 ? "day" : "days"}</Badge>)}</div> : <p className="text-sm text-[var(--text-muted)]">No task categories were returned for this period.</p>}</CardContent></Card>
     <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", "Rewards", "Allocations", "Task buckets"]} rows={data.daily.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString(), row.buckets?.join(", ") || "—"])} empty="No daily records returned for this license in this period." />
     {maxPage > 1 && <nav aria-label="License history pagination" className="flex flex-wrap items-center justify-between gap-3 text-xs"><span>Page {selectedPage} of {maxPage}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={selectedPage <= 1} onClick={() => setPage(selectedPage - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={selectedPage >= maxPage} onClick={() => setPage(selectedPage + 1)}>Next</Button></div></nav>}
   </div>;
+}
+
+function PerformanceAnalytics({ analytics }: { analytics: LicenseAnalytics }) {
+  const dayLabel = (row: LicenseAnalytics["bestDay"]) => row ? formatDate(row.date) : "—";
+  const rewardLabel = (row: LicenseAnalytics["bestDay"]) => row ? formatRewards(row.rewardsMicros) : "—";
+  const streakLabel = (value: number) => value.toLocaleString() + (value === 1 ? " day" : " days");
+  return <Card className="table-panel" aria-label="License performance analytics">
+    <CardHeader><CardTitle>Performance analytics</CardTitle><p className="panel-note">Derived from the returned daily records for this license. These summaries do not fill gaps or estimate unreturned days.</p></CardHeader>
+    <CardContent>
+      <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
+        <div><dt className="metric-label">Recorded rewards</dt><dd className="metric-value mt-2 text-xl">{analytics.totalRewardsMicros === null ? "—" : formatRewards(analytics.totalRewardsMicros)}</dd></div>
+        <div><dt className="metric-label">Average / returned day</dt><dd className="metric-value mt-2 text-xl">{analytics.averageRewardsMicros === null ? "—" : formatRewards(analytics.averageRewardsMicros)}</dd></div>
+        <div><dt className="metric-label">Best earning day</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{dayLabel(analytics.bestDay)}<span className="mt-1 block font-normal text-[var(--text-muted)]">{rewardLabel(analytics.bestDay)}</span></dd></div>
+        <div><dt className="metric-label">Lowest earning day</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{dayLabel(analytics.worstDay)}<span className="mt-1 block font-normal text-[var(--text-muted)]">{rewardLabel(analytics.worstDay)}</span></dd></div>
+        <div><dt className="metric-label">Earning days</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "—"}<span className="ml-1 text-xs font-normal text-[var(--text-muted)]">of {analytics.returnedDays.toLocaleString()} returned</span></dd></div>
+        <div><dt className="metric-label">Current earning streak</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? streakLabel(analytics.currentEarningStreak) : "—"}</dd></div>
+        <div><dt className="metric-label">Longest earning streak</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? streakLabel(analytics.longestEarningStreak) : "—"}</dd></div>
+        <div><dt className="metric-label">Average reported uptime</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{formatUptime(analytics.averageUptime)}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">{analytics.uptimeDays.toLocaleString()} of {analytics.returnedDays.toLocaleString()} days reported</span></dd></div>
+        <div><dt className="metric-label">Best / lowest uptime</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{formatUptime(analytics.bestUptime)}<span className="mx-1 font-normal text-[var(--text-muted)]">/</span>{formatUptime(analytics.worstUptime)}</dd></div>
+        <div><dt className="metric-label">Total allocations</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.returnedDays ? analytics.totalAllocations.toLocaleString() : "—"}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">{analytics.averageAllocations === null ? "—" : analytics.averageAllocations.toFixed(2)} average / returned day</span></dd></div>
+        <div><dt className="metric-label">Uptime coverage</dt><dd className="mt-2 text-lg font-semibold tabular-nums text-[var(--text-strong)]">{analytics.uptimeCoverage === null ? "—" : (analytics.uptimeCoverage * 100).toFixed(2) + "%"}<span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">Missing days remain unreported</span></dd></div>
+      </dl>
+      {analytics.topDays.length > 0 && <details className="mt-6 border-t border-[var(--border-soft)] pt-4 text-sm"><summary className="min-h-11 cursor-pointer py-3 font-medium text-[var(--text-strong)]">View top earning days</summary><DataTable label="Top earning days" headers={["Date (UTC)", "Rewards (USD)", "Uptime", "Allocations"]} rows={analytics.topDays.map(row => [formatDate(row.date), formatRewards(row.rewardsMicros), formatUptime(row.uptime), row.allocationCount.toLocaleString()])} /></details>}
+    </CardContent>
+  </Card>;
 }
 
 export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, initiallyOpened = false, compact = false }: HistoryContext & { licenseId: string; initiallyOpened?: boolean; compact?: boolean }) {

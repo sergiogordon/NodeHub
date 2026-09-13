@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
 
 const session = { subjectId: "provider-user", walletAddress: "0xABCDEF" };
 const otherSession = { subjectId: "other-user", walletAddress: "0xABCDEF" };
@@ -49,4 +52,30 @@ test("incomplete or invalid scans never enter the history", () => {
   ]) assert.throws(() => store.record(session, value));
   assert.throws(() => store.read(session, 0), /EARNING_SNAPSHOT_RANGE_INVALID/);
   assert.throws(() => store.read(session, 366), /EARNING_SNAPSHOT_RANGE_INVALID/);
+});
+
+test("encrypted file history survives reopening without plaintext account data", () => {
+  const directory = mkdtempSync(join(tmpdir(), "nodehub-earning-history-"));
+  const filePath = join(directory, "snapshots.enc");
+  const encryptionKey = Buffer.alloc(32, 7);
+  const now = () => Date.parse("2026-09-13T12:00:00.000Z");
+  try {
+    const store = createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey, now });
+    store.record(session, result("2026-09-13T11:00:00.000Z"));
+    const onDisk = readFileSync(filePath, "utf8");
+    assert.match(onDisk, /\"version\":1/);
+    assert.doesNotMatch(onDisk, /provider-user|abcdef|2026-09-13T11:00:00\.000Z/);
+    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+    const reopened = createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey, now });
+    assert.deepEqual(reopened.read(session), [{ date: "2026-09-13", observedAt: "2026-09-13T11:00:00.000Z", totalLicenses: 10, last24h: 2, last7Days: 4, last30Days: 7 }]);
+    assert.deepEqual(reopened.read(otherSession), []);
+    assert.throws(() => createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey: Buffer.alloc(32, 8), now }), /EARNING_SNAPSHOT_STORAGE_INVALID/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("encrypted file history rejects incomplete storage configuration", () => {
+  assert.throws(() => createEncryptedFileEarningLicenseSnapshotStore({ filePath: "/tmp/history.enc", encryptionKey: Buffer.alloc(31) }), /EARNING_SNAPSHOT_STORAGE_KEY_INVALID/);
+  assert.throws(() => createEncryptedFileEarningLicenseSnapshotStore({ filePath: "relative/history.enc", encryptionKey: Buffer.alloc(32) }), /EARNING_SNAPSHOT_STORAGE_PATH_INVALID/);
 });

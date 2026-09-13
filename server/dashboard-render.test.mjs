@@ -322,6 +322,10 @@ test("native license history renders real projections with common periods and ex
   assert.match(html, /Task mix/);
   assert.match(html, /Proof of Work · 1 day/);
   assert.match(html, /Task buckets/);
+  assert.match(html, /Performance analytics/);
+  assert.match(html, /Current earning streak/);
+  assert.match(html, /Uptime coverage/);
+  assert.match(html, /View top earning days/);
   assert.doesNotMatch(html, /aria-label="Chart period"|href="https:|NaN|undefined/);
   const empty = render("LicenseHistoryContent", { data: { ...data, daily: [] } });
   assert.match(empty, /No reward or uptime records returned/);
