@@ -59,5 +59,5 @@ test("empty ownership returns a complete empty scan without a performance read",
 test("whole-fleet performance scan is bounded", async () => {
   await assert.rejects(scanFleetPerformance({ readMembership: async () => Array.from({ length: 10001 }, (_, index) => ({ id: String(index) })), readPage: async () => [] }), /FLEET_COVERAGE_UNAVAILABLE/);
   let time = 0;
-  await assert.rejects(scanFleetPerformance(setup({ now: () => (time += 90001) })), /FLEET_SCAN_TIMEOUT/);
+  await assert.rejects(scanFleetPerformance(setup({ now: () => (time += 120001) })), /FLEET_SCAN_TIMEOUT/);
 });

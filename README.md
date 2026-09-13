@@ -92,6 +92,8 @@ the current page. The completed scan also exposes a four-window earnings
 profile: positive earning-license counts and exact summed provider rewards for
 24H, 7D, 30D, and lifetime. Scanned rows open their ownership-checked reward
 and uptime history inline for direct per-license drilldown.
+The scan follows the provider-observed 25-row performance page size and allows
+up to two minutes for large fleets while keeping bounded read concurrency.
 The default store is process-local. An opt-in AES-256-GCM file adapter is
 available for single-process deployments; multi-instance hosting still requires
 an encrypted transactional database adapter before production use.

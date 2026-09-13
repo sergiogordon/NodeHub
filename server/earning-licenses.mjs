@@ -1,8 +1,12 @@
 import { ProviderError } from "./provider-http.mjs";
 
 export const EARNING_LICENSES_ROUTE = "/api/statistics/earning-licenses";
-const PAGE_SIZE = 100;
+// The provider's native Statistics > Licenses table requests 25 rows per
+// page. Keep complete scans on that observed contract instead of assuming a
+// larger page limit that the provider may reject.
+const PAGE_SIZE = 25;
 const MAX_LICENSES = 10000;
+const MAX_DURATION_MS = 120000;
 
 // No page-local extrapolation: return counts only after every owned license
 // has one validated performance row and membership remains unchanged.
@@ -14,7 +18,7 @@ export async function countEarningLicenses({ readMembership, readPage, now = Dat
   const seen = new Set();
   let last24h = 0, last7Days = 0, last30Days = 0;
   const consume = (rows, offset) => {
-    if (now() - started > 90000) throw new ProviderError("FLEET_SCAN_TIMEOUT", 504);
+    if (now() - started > MAX_DURATION_MS) throw new ProviderError("FLEET_SCAN_TIMEOUT", 504);
     if (rows.length !== Math.min(PAGE_SIZE, owned.size - offset)) throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502);
     for (const row of rows) {
       if (!owned.has(row.licenseId) || seen.has(row.licenseId) || row.totalCount !== owned.size) throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502);

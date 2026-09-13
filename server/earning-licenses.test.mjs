@@ -26,7 +26,7 @@ test("scan limits, timeouts and upstream errors fail closed", async () => {
   await assert.rejects(countEarningLicenses(setup({ readMembership: async () => Array.from({ length: 10001 }, (_, i) => ({ id: String(i) })) })), /FLEET_COVERAGE_UNAVAILABLE/);
   await assert.rejects(countEarningLicenses(setup({ readPage: async () => { throw new Error("offline"); } })), /offline/);
   let time = 0;
-  await assert.rejects(countEarningLicenses(setup({ now: () => (time += 90001) })), /FLEET_SCAN_TIMEOUT/);
+  await assert.rejects(countEarningLicenses(setup({ now: () => (time += 120001) })), /FLEET_SCAN_TIMEOUT/);
 });
 
 test("earning-count adapter authenticates, scopes, coalesces and rechecks sessions", async () => {

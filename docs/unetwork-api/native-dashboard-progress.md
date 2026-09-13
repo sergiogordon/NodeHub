@@ -323,3 +323,10 @@ June 22, 2026, end June 22, 2028, minimum uptime 60%, and UNO/ULO share
 45%/55%. No lease, alias, settings, ban, or export control was activated during
 this check. Live mutations remain disabled pending explicit target/value
 confirmation and accepted provider-side write/readback evidence.
+
+The native License performance table reports 5,005 licenses over 201 pages,
+which establishes the observed performance page size as 25. NodeHub's complete
+earning-count and whole-fleet scanners now request that source-observed page
+size, keep four read-only requests in flight, and allow up to two minutes for a
+large account. This removes the previous unverified 100-row assumption while
+preserving complete-coverage and membership recheck requirements.

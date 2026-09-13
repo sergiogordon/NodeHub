@@ -1,9 +1,12 @@
 import { ProviderError } from "./provider-http.mjs";
 
 export const FLEET_PERFORMANCE_ROUTE = "/api/statistics/fleet-performance";
-const PAGE_SIZE = 100;
+// The provider's native Statistics > Licenses table requests 25 rows per
+// page. Keep complete scans on that observed contract instead of assuming a
+// larger page limit that the provider may reject.
+const PAGE_SIZE = 25;
 const MAX_LICENSES = 10000;
-const MAX_DURATION_MS = 90000;
+const MAX_DURATION_MS = 120000;
 
 function fail(code) {
   throw new ProviderError(code, 502);
