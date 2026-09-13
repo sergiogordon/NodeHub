@@ -4,10 +4,10 @@ import { build } from "esbuild";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 
-const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/earnings-series'; export * from './src/lib/earning-license-series';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
+const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/earnings-series'; export * from './src/lib/earning-license-series'; export * from './src/lib/chart-paths';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { parseMicros, formatRewards, formatRewardsUsd, formatDate, formatTimestampUtc, utcDay, earningsSeries, earningsGeometry, buildEarningLicenseWindows, buildObservedEarningLicenseHistory, DAY_MS } = compiled.exports;
+const { parseMicros, formatRewards, formatRewardsUsd, formatDate, formatTimestampUtc, utcDay, earningsSeries, earningsGeometry, buildEarningLicenseWindows, buildObservedEarningLicenseHistory, linePath, areaPath, DAY_MS } = compiled.exports;
 const now = new Date("2026-09-12T12:00:00.000Z");
 const row = (date, amountMicros) => ({ date, amountMicros });
 
@@ -82,6 +82,16 @@ test("bar and area geometries retain missing-day gaps and the zero baseline", ()
   assert.ok(geometry.bars[0].y < geometry.zeroY);
   assert.equal(geometry.bars[1].y, geometry.zeroY);
   for (const bar of geometry.bars) assert.ok(bar.height >= 0 && Number.isFinite(bar.x));
+});
+
+test("combined reward and license paths keep unavailable windows as visible gaps", () => {
+  const points = [{ x: 10, y: 100 }, null, { x: 30, y: 120 }];
+  const line = linePath(points);
+  const area = areaPath(points, 180);
+  assert.equal((line.match(/M/g) ?? []).length, 2);
+  assert.doesNotMatch(line, /L30,120/);
+  assert.equal((area.match(/Z/g) ?? []).length, 2);
+  assert.equal((area.match(/M/g) ?? []).length, 4);
 });
 
 test("invalid or already-imprecise amounts are unavailable, never coerced to zero", () => {
