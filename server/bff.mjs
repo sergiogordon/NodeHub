@@ -122,10 +122,11 @@ function fixtureData(pathname) {
       assertObservedRouteShape("rewards.allocations", authenticatedFixture.rewards.allocations);
       return {
         source: "synthetic-fixture",
-        allocations: authenticatedFixture.rewards.allocations.map(({ id, type, description, createdAt, amountMicros, completedAt, availableAt }) => ({
+        allocations: authenticatedFixture.rewards.allocations.map(({ id, type, description, taskKey, createdAt, amountMicros, completedAt, availableAt }) => ({
           id,
           type,
           description,
+          taskKey,
           createdAt,
           amountMicros: micros(amountMicros),
           completedAt: completedAt ?? null,

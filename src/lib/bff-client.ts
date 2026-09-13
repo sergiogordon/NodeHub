@@ -33,6 +33,7 @@ export type PageInfo = {
 
 export type RewardAllocation = {
   id: string; type: string; createdAt: string; amountMicros: string | null;
+  description?: string | null; taskKey?: string | null;
   completedAt?: string | null; availableAt?: string | null;
 };
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeftRight, ChevronLeft, FileKey2, Gift, LayoutDashboard, LogOut, Menu, Network, RefreshCw, Settings2, ShieldCheck, TrendingUp, X } from "lucide-react";
+import { Activity, ArrowLeftRight, ChevronLeft, FileKey2, Gift, LayoutDashboard, ListChecks, LogOut, Menu, MessageSquare, Network, PackageOpen, RefreshCw, Settings2, ShieldCheck, Ticket, TrendingUp, X } from "lucide-react";
 import { BrandMark } from "./brand-mark";
 import { Button } from "./ui/button";
 import { ConnectionStatus } from "./account-connection";
@@ -7,7 +7,7 @@ import { ThemeToggle } from "./theme-toggle";
 import { DASHBOARD_PAGES, type DashboardPage } from "../lib/navigation";
 import type { ConnectionPresentation } from "../lib/connection-state";
 
-const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
+const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, Dispenser: PackageOpen, Messages: MessageSquare, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
 function NavigationLinks({ active, onNavigate, collapsed = false }: { active: DashboardPage; onNavigate?: () => void; collapsed?: boolean }) {
   return <nav aria-label="Primary navigation" className="space-y-1">

@@ -9,7 +9,7 @@ import { Trend } from "./components/earnings-trend";
 import { MetricStrip } from "./components/metric-strip";
 import { formatDate as dateLabel, formatRewardsUsd as reward } from "./lib/reward-format";
 import { RewardValuationNote } from "./components/reward-valuation-note";
-import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus } from "./lib/bff-client";
+import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts } from "./lib/bff-client";
 import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection, WalletRequestCancelled } from "./lib/wallet";
 import { getAccountSession, signIn, signOut, signedOutSession, SignInError, type AccountSession } from "./lib/session";
 import { connectionPresentation } from "./lib/connection-state";
@@ -28,6 +28,12 @@ import { RewardAnalytics } from "./components/reward-analytics";
 import { LicenseInventory } from "./components/license-inventory";
 import { WorkspaceActions } from "./components/workspace-actions";
 import { SettingsWorkspace } from "./components/settings-workspace";
+import type { EarningLicenseSnapshot } from "./lib/earning-license-series";
+import { InsightsWorkspace } from "./components/insights-workspace";
+import { TasksWorkspace } from "./components/tasks-workspace";
+import { DispenserWorkspace } from "./components/dispenser-workspace";
+import { MessagesWorkspace } from "./components/messages-workspace";
+import { NetworkIncentivesWorkspace } from "./components/network-incentives-workspace";
 
 const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -123,7 +129,7 @@ function Surface<T>({ value, children }: { value: Resource<T>; children: (data: 
   return <>{value.partial && <div role="status" className="state-callout mb-5 p-4 text-sm">Some records are temporarily unavailable. Showing the data that loaded successfully.<details className="mt-2 text-xs"><summary>What’s unavailable</summary><ul className="mt-2 list-disc space-y-1 pl-4">{Array.from(new Set(value.missing.map(sourceLabel))).map(label => <li key={label}>{label}</li>)}</ul></details></div>}{children(value.data, value.missing)}</>;
 }
 function Empty({ children }: { children: ReactNode }) { return <p className="py-10 text-center text-sm text-[var(--text-muted)]">{children}</p>; }
-function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] }) {
+function Rewards({ data, missing, earningHistory = [] }: { data: DashboardSummary; missing: string[]; earningHistory?: EarningLicenseSnapshot[] }) {
   const windows = [
     ["Today (UTC)", data.rewardWindows?.todayMicros],
     ["This week (UTC)", data.rewardWindows?.thisWeekMicros],
@@ -138,7 +144,7 @@ function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] 
   ]} /><RewardValuationNote />
     <RewardAnalytics daily={data.daily} />
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Reward windows</CardTitle><p className="panel-note mt-1">Provider allocation summary · USD before withdrawal fees</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{windows.map(([label, value]) => <div key={label} className="rounded-lg border border-[var(--border-soft)] bg-[var(--surface-inset)] p-4"><dt className="metric-label">{label}</dt><dd className="mt-2 text-xl font-semibold tabular-nums text-[var(--text-strong)]">{reward(value)}</dd></div>)}</dl></CardContent></Card>
-    <div className="mt-5"><Trend daily={data.daily} unavailable={missing.includes("rewards.daily-statistics")} /></div>
+    <div className="mt-5"><Trend daily={data.daily} earningHistory={earningHistory} unavailable={missing.includes("rewards.daily-statistics")} /></div>
     <Card className="table-panel mt-5"><CardHeader className="flex-row items-start justify-between gap-3"><div><CardTitle>Recent payouts</CardTitle><p className="panel-note mt-1">Loaded account payouts · export stays local to the records on this page</p></div><Button variant="outline" size="sm" disabled={missing.includes("rewards.withdrawals") || data.withdrawals.length === 0} onClick={exportPayouts}><Download size={14} aria-hidden="true" />Export CSV</Button></CardHeader><CardContent><DataTable label="Recent payouts" unavailable={missing.includes("rewards.withdrawals")} headers={["Date", "Rewards", "Source", "Status"]} rows={data.withdrawals.map(r => [dateLabel(r.date), reward(r.amountMicros), r.source, <Badge variant={r.status === "Completed" ? "success" : "warning"}>{r.status}</Badge>])} empty="No payouts returned." /></CardContent></Card>
     <WorkspaceActions title="Reward workspace" description="Move from account totals to the exact license, payout, and trend view you need." actions={[{ label: "Inspect rewards by license", href: "#/nodes", detail: "Compare uptime and reward windows for each returned performance record." }, { label: "Review license inventory", href: "#/licenses", detail: "Search licenses and open review-only management actions." }, { label: "Compare reward trends", href: "#/trends", detail: "Overlay account rewards with per-license performance." }]} />
     <SectionLink page="nodes">Explore rewards by license</SectionLink>
@@ -152,7 +158,7 @@ function Licenses({ data, missing, performance, performanceUnavailable, pendingR
   if (selected) return <LicenseDetail key={selected.id} license={selected} onBack={() => setSelectedLicense(null)} historyContext={historyContext} inventoryPage={data.pagination?.page ?? 1} onAliasSaved={alias => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
   return <LicenseInventory data={data} missing={missing} performance={performance} performanceUnavailable={performanceUnavailable} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} historyContext={historyContext} pagination={pagination} onOpen={setSelectedLicense} onAliasSaved={(licenseId, alias) => setVerifiedAliases(previous => ({ ...previous, [licenseId]: alias }))} />;
 }
-function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext }) {
+function Nodes({ data, missing, historyContext, earningHistory = [] }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext; earningHistory?: EarningLicenseSnapshot[] }) {
   const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "bound" | "leased" | "flagged">("all");
@@ -190,7 +196,7 @@ function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; mi
         <RecordDetails label={r.alias || (r.licenseId ? shortAddress(r.licenseId) : "License " + (i + 1))} fields={[["License ID", r.licenseId], ["Node ID", r.nodeId], ["Leased", r.leased == null ? "—" : r.leased ? "Yes" : "No"], ["Flagged", r.flagged == null ? "—" : r.flagged ? "Yes" : "No"], ["30-day rewards", reward(r.ups30dMicros)]]}>{historyContext && r.licenseId && <Button variant="outline" size="sm" onClick={() => setSelectedLicense(r.licenseId!)}>View reward & uptime history</Button>}</RecordDetails>,
         <Badge variant={r.flagged ? "warning" : r.leased || r.bound ? "success" : "muted"}>{stage(r)}</Badge>, formatUptime(r.uptime7d), reward(r.ups24hMicros), reward(r.ups7dMicros), reward(r.upsAllMicros),
       ])} empty={data.licensePerformance.length ? "No returned fleet records match these filters." : "No fleet performance records returned."} />
-    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<WorkspaceActions title="Fleet actions" description="Take the next operator action without losing the current performance context." actions={[{ label: "Manage license inventory", href: "#/licenses", detail: "Open bulk selection, row diagnostics, and lease-review actions." }, { label: "Review reward history", href: "#/rewards", detail: "Inspect allocations and payout records for the account." }, { label: "Compare uptime trends", href: "#/trends", detail: "Open combined reward and uptime charts." }]} /><NetworkAnalytics data={data} /><Trend daily={data.daily ?? []} unavailable={missing.includes("rewards.daily-statistics")} /></div>;
+    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<WorkspaceActions title="Fleet actions" description="Take the next operator action without losing the current performance context." actions={[{ label: "Manage license inventory", href: "#/licenses", detail: "Open bulk selection, row diagnostics, and lease-review actions." }, { label: "Review reward history", href: "#/rewards", detail: "Inspect allocations and payout records for the account." }, { label: "Compare uptime trends", href: "#/trends", detail: "Open combined reward and uptime charts." }]} /><NetworkAnalytics data={data} /><Trend daily={data.daily ?? []} earningHistory={earningHistory} unavailable={missing.includes("rewards.daily-statistics")} /></div>;
 }
 function Bridge({ data }: { data: BridgeOverview }) {
   const [query, setQuery] = useState("");
@@ -279,16 +285,17 @@ export function App() {
     setAuthError("Your account session has ended. Sign in to Unetwork again to reload your data.");
   }, []);
   const [licensePage, setLicensePage] = useState(1), [nodePage, setNodePage] = useState(1);
+  const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
   const licenseLoader = useCallback((signal?: AbortSignal) => getLicensesOverview(licensePage, undefined, signal), [licensePage]);
   const pendingLicenseRewardsLoader = useCallback((signal?: AbortSignal) => getLicensePendingRewards(undefined, signal), []);
   const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(nodePage, undefined, signal), [nodePage]);
-  useEffect(() => { setLicensePage(1); setNodePage(1); }, [identity]);
-  const summary = useResource(authenticated && ["Overview", "Rewards", "Trends"].includes(active), loadSummary, identity, revision, expireSession);
-  const licenses = useResource(authenticated && active === "Licenses", licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession);
+  useEffect(() => { setLicensePage(1); setNodePage(1); setEarningCounts(null); }, [identity]);
+  const summary = useResource(authenticated && ["Overview", "Rewards", "Trends", "Insights", "Network Incentives"].includes(active), loadSummary, identity, revision, expireSession);
+  const licenses = useResource(authenticated && ["Licenses", "Dispenser"].includes(active), licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession);
   const pendingLicenseRewards = useResource(authenticated && active === "Licenses", pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession);
-  const nodes = useResource(authenticated && ["Nodes", "Trends", "Licenses"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
+  const nodes = useResource(authenticated && ["Nodes", "Trends", "Licenses", "Insights", "Network Incentives"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession);
-  const account = useResource(authenticated && ["Security", "Settings"].includes(active), loadAccount, identity, revision, expireSession);
+  const account = useResource(authenticated && ["Security", "Settings", "Messages"].includes(active), loadAccount, identity, revision, expireSession);
   const publicConfig = useResource(true, loadPublicConfig, "public", revision);
   useEffect(() => { let mounted = true; getAccountSession().then(s => { if (mounted) setSession(s); }).catch(error => { if (!mounted) return; setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); }).finally(() => { if (mounted) setChecking(false); }); return () => { mounted = false; }; }, []);
   useEffect(() => {
@@ -332,17 +339,22 @@ export function App() {
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
     {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
-        <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} /> : <Rewards data={data} missing={missing} />}</Surface>
+        <Surface value={summary}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} earningHistory={earningCounts?.history} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
       </> : active === "Licenses" ? <Surface value={licenses}>{(data, missing) => <Licenses data={data} missing={missing} performance={nodes.data?.licensePerformance} performanceUnavailable={nodes.data == null || nodes.missing.includes("statistics.license-performance")} pendingRewards={pendingLicenseRewards.data} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
       : active === "Nodes" ? <>
-        <Surface value={nodes}>{(data, missing) => <Nodes data={data} missing={missing} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
+        <Surface value={nodes}>{(data, missing) => <Nodes data={data} missing={missing} earningHistory={earningCounts?.history} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
         <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
       </> : active === "Trends" ? <>
         <Surface value={summary}>{(summaryData, summaryMissing) => <Surface value={nodes}>{(statisticsData) => <Trends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
         <Pagination label="Trend license performance" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
-      </> : active === "Bridge" ? <Surface value={bridge}>{data => <Bridge data={data} />}</Surface> : <Surface value={account}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
+      </> : active === "Insights" ? <Surface value={summary}>{(summaryData, summaryMissing) => <InsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
+      : active === "Tasks" ? <TasksWorkspace identity={identity} revision={revision} onUnauthorized={expireSession} />
+      : active === "Dispenser" ? <Surface value={licenses}>{(data, missing) => <DispenserWorkspace data={data} missing={missing} pagination={<Pagination label="Dispenser inventory" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
+      : active === "Messages" ? <Surface value={account}>{(data, missing) => <MessagesWorkspace data={data} missing={missing} />}</Surface>
+      : active === "Network Incentives" ? <Surface value={summary}>{(summaryData, summaryMissing) => <NetworkIncentivesWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
+      : active === "Bridge" ? <Surface value={bridge}>{data => <Bridge data={data} />}</Surface> : <Surface value={account}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
     </div>}
-    {authenticated && ["Overview", "Rewards", "Nodes"].includes(active) && <EarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} />}
+    {authenticated && ["Overview", "Rewards", "Nodes", "Insights"].includes(active) && <EarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} onCountsChange={setEarningCounts} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} />}
   </DashboardShell>;
 }

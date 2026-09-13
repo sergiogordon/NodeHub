@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace } from './components/messages-workspace';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
 const sourceWithRewardAnalytics = source + "\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { buildRewardAnalytics } from './lib/reward-analytics';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
@@ -159,6 +159,11 @@ test("earnings render rounded dollars, meaningful sub-cent axes and accessible c
   assert.match(chart, /View earnings data/);
   assert.doesNotMatch(chart, /<table/); // collapsed details are lazy, not thousands of hidden rows
   assert.match(chart, /<h2/); assert.doesNotMatch(chart, /<h3/);
+  const overlay = render("Trend", { daily: [{ date: today, amountMicros: "1000000" }], earningHistory: [{ date: today, observedAt: today + "T12:00:00.000Z", totalLicenses: 3, last24h: 2, last7Days: 2, last30Days: 2 }] });
+  assert.match(overlay, /Earnings &amp; earning licenses/);
+  assert.match(overlay, /Licenses earning/);
+  assert.match(overlay, /Latest licenses earning/);
+  assert.match(overlay, /2 licenses earning/);
   const table = render("DataTable", { label: "Payout history", headers: ["Date", "Rewards"], rows: [[today, "0.000001"]] });
   assert.match(table, /aria-label="Payout history"/);
   assert.equal((table.match(/scope="col"/g) ?? []).length, 2);
@@ -269,7 +274,7 @@ test("license workspace reports lease details and never turns missing booleans i
 });
 
 test("Rewards includes real earning-license counts and a truthful combined comparison", () => {
-  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\"\]\.includes\(active\)/);
+  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\", \"Insights\"\]\.includes\(active\)/);
   assert.match(readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8"), /<EarningLicenses/);
   const html = render("EarningLicenses", { identity: "test-account", revision: 0, onUnauthorized() {} });
   assert.match(html, /Earning licenses/);
@@ -301,6 +306,37 @@ test("Rewards includes real earning-license counts and a truthful combined compa
   });
   assert.match(huge, /\$9,007,199,254,740,993\.12/);
   assert.doesNotMatch(huge, /NaN|Infinity|9007199254740993000000/);
+});
+
+test("new operator workspaces reuse verified reads and expose explicit coverage boundaries", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const summary = {
+    rewardWindows: { todayMicros: "1000000", last7DaysMicros: "7000000" },
+    daily: [{ date: today, amountMicros: "1000000", allocationCount: 2 }],
+  };
+  const statistics = {
+    source: "upstream", fleetSummary: [{ avgUptime: 0.975 }], incentivesByHour: [{ hourUtc: 3, sumMicros: 1250000, allocationCount: 2 }], withdrawalsSummary: [],
+    licensePerformance: [{ licenseId: "owned-license", alias: "Primary node", uptime7d: 0.975, ups7dMicros: 7000000, ups24hMicros: 1000000, ups30dMicros: 12000000, upsAllMicros: 15000000, leased: true, bound: true, flagged: false }],
+  };
+  const insights = render("InsightsWorkspace", { summary, summaryMissing: [], statistics, earningCounts: { totalLicenses: 1, last24h: 1, last7Days: 1, last30Days: 1, fetchedAt: today + "T12:00:00.000Z" }, earningHistory: [] });
+  for (const label of ["Insights summary", "Signal coverage", "Attribution boundary", "OS and device-family mix", "Fleet performance highlights"]) assert.match(insights, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(insights, /279|3691|Android|iOS/);
+
+  const taskData = { source: "upstream", allocations: [{ id: "allocation-1", type: "node_reward", taskKey: "telemetry", description: "Telemetry", createdAt: today, amountMicros: "1200000", completedAt: today + "T12:00:00.000Z", availableAt: null }], pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false } };
+  const tasks = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false });
+  assert.match(tasks, /Task families/); assert.match(tasks, /telemetry/); assert.match(tasks, /Page sample/); assert.match(tasks, /Aggregate task analytics is intentionally gated/);
+  const noTask = render("TaskAllocationView", { data: { ...taskData, allocations: [{ ...taskData.allocations[0], taskKey: undefined, description: undefined }] }, page: 1, onPageChange() {}, partial: false });
+  assert.match(noTask, /Task-family totals are unavailable/); assert.doesNotMatch(noTask, /whole-account ranking/);
+
+  const dispenser = render("DispenserWorkspace", { data: { source: "upstream", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }], groups: [] }, missing: [] });
+  assert.match(dispenser, /Public distribution/); assert.match(dispenser, /No URL generated/); assert.match(dispenser, /Prepare draft/); assert.match(dispenser, /Nothing is published or changed/);
+  assert.match(readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8"), /No provider request was sent/);
+
+  const messages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [] });
+  assert.match(messages, /Conversation content is not connected/); assert.match(messages, /Read-only preview/); assert.match(messages, /Message bodies/);
+
+  const incentives = render("NetworkIncentivesWorkspace", { summary, summaryMissing: [], statistics, statisticsMissing: [], earningCounts: null });
+  assert.match(incentives, /Network incentives summary/); assert.match(incentives, /Hourly incentives/); assert.match(incentives, /Read-only by design/);
 });
 
 test("earning-license chart exposes date, reward, and earning-license hover labels", () => {

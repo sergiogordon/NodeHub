@@ -6,6 +6,7 @@ import { MetricStrip } from "./metric-strip";
 import { formatRewardsUsd as formatRewards, formatDate } from "../lib/reward-format";
 import { RewardValuationNote } from "./reward-valuation-note";
 import type { DashboardSummary } from "../lib/bff-client";
+import type { EarningLicenseSnapshot } from "../lib/earning-license-series";
 import { WorkspaceActions } from "./workspace-actions";
 
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -13,7 +14,7 @@ export function SectionLink({ page, children, className = "" }: { page: "rewards
   return <a href={"#/" + page} className={"section-link " + className}>{children}<ArrowRight size={15} aria-hidden="true" /></a>;
 }
 
-export function Overview({ data, missing }: { data: DashboardSummary; missing: string[] }) {
+export function Overview({ data, missing, earningHistory = [] }: { data: DashboardSummary; missing: string[]; earningHistory?: EarningLicenseSnapshot[] }) {
   const licenses = data.licenseSummary;
   const windows = data.rewardWindows;
   return <div className="overview-stack">
@@ -25,7 +26,7 @@ export function Overview({ data, missing }: { data: DashboardSummary; missing: s
     ]} />
     <RewardValuationNote />
     <div className="overview-grid">
-      <Trend daily={data.daily} unavailable={missing.includes("rewards.daily-statistics")} />
+      <Trend daily={data.daily} earningHistory={earningHistory} unavailable={missing.includes("rewards.daily-statistics")} />
       <Card className="network-panel">
         <CardHeader><CardTitle>Your network</CardTitle><p className="panel-note">Current account reach and transfer state</p></CardHeader>
         <CardContent>

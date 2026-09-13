@@ -62,7 +62,7 @@ export function Trends({ summary, summaryMissing, statistics, historyContext }: 
       { label: "Earning-license count", value: earningCountValue, details: [earningCountDetail] },
       { label: "Average uptime", value: formatUptime(fleet?.avgUptime), details: ["Current fleet snapshot"] },
     ]} />
-    <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} />
+    <Trend daily={summary.daily} earningHistory={earningCounts?.history} unavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <RewardAnalytics daily={summary.daily} />
     <EarningLicenses {...historyContext} onCountsChange={setEarningCounts} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <div className="trends-network-row"><UptimeSummary fleet={fleet} /><NetworkAnalytics data={statistics} /></div>

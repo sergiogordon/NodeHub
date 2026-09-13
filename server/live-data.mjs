@@ -240,7 +240,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     } else if (pathname === "/api/rewards/withdrawals") {
       data = { withdrawals: payouts(d("rewards.withdrawals")) ?? [] };
     } else if (pathname === "/api/rewards/allocations") {
-      data = { allocations: (d("rewards.allocations") ?? []).map(({ id, type, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, createdAt, amountMicros: micros(amountMicros), completedAt, availableAt })) };
+      // Task fields are provider-reported allocation metadata. Keep only the
+      // bounded labels needed for a task view; IDs, wallet subjects, and raw
+      // taskMetadata stay inside the server-side read projection.
+      data = { allocations: (d("rewards.allocations") ?? []).map(({ id, type, description, taskKey, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, description, taskKey, createdAt, amountMicros: micros(amountMicros), completedAt, availableAt })) };
     } else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
     return assertAppEnvelope(pathname, { version: 1, route: pathname, state: entries.every(e => e.state === "ok") ? "ok" : "partial", reason: entries.some(e => e.state !== "ok") ? "some_sources_unavailable" : undefined, data: { ...data, ...(pagination ? { pagination: pageMetadata(pagination, d(pagination.source)) } : {}), source: "upstream", fetchedAt: new Date().toISOString() }, sources });
   }
