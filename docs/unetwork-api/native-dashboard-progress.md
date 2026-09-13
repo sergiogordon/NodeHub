@@ -69,7 +69,9 @@ Current UI additions:
   and observed task-category mix over returned records, followed by exact
   performance analytics (averages, best/lowest days, earning streaks, uptime
   coverage, allocation density, top earning days, average reward per earning
-  day, and earning-day rate) and one reward/uptime correlation chart.
+  day, and earning-day rate). It also shows a compact 1D/7D/30D comparison
+  derived only from the loaded daily rows; an unloaded period remains
+  unavailable. One reward/uptime correlation chart is available per license.
   Bar, Line, and Area views use separate USD and percentage axes; missing days are
   explicitly excluded and the exact daily table remains paginated below it.
 - An on-demand earning-license count endpoint scans every validated performance

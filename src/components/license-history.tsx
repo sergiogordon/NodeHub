@@ -10,7 +10,7 @@ import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { LicensePerformanceChart } from "./license-performance-chart";
-import { buildLicenseAnalytics, type LicenseAnalytics } from "../lib/license-analytics";
+import { buildLicenseAnalytics, buildLicenseWindowAnalytics, type LicenseAnalytics } from "../lib/license-analytics";
 
 export type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
 
@@ -36,9 +36,11 @@ export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
   for (const row of data.daily) for (const bucket of new Set(row.buckets ?? [])) taskDays.set(bucket, (taskDays.get(bucket) ?? 0) + 1);
   const taskMix = [...taskDays.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const analytics = buildLicenseAnalytics(data.daily);
+  const windows = buildLicenseWindowAnalytics(data.daily, data.endDate, data.days);
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", analytics.totalRewardsMicros === null ? "—" : formatRewards(analytics.totalRewardsMicros)], ["Days with earnings", analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(analytics.averageUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
     <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
+    <Card className="table-panel" aria-label="License window comparison"><CardHeader><CardTitle>Window comparison</CardTitle><p className="panel-note">Exact reward and uptime summaries from returned daily records. A longer comparison stays unavailable until that period is loaded.</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-3">{windows.map(window => <div key={window.label} className="metric-inset rounded-xl border border-[var(--border)] p-4"><dt className="metric-label">{window.label}</dt><dd className="metric-value mt-2 text-xl">{window.analytics?.totalRewardsMicros === null || !window.analytics ? "—" : formatRewards(window.analytics.totalRewardsMicros)}</dd><dd className="panel-note mt-2">{!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning days · ${formatUptime(window.analytics.averageUptime)} avg uptime`}</dd></div>)}</dl></CardContent></Card>
     <PerformanceAnalytics analytics={analytics} />
     <LicensePerformanceChart data={data} />
     <Card className="table-panel"><CardHeader><CardTitle>Task mix</CardTitle><p className="panel-note">Provider activity categories observed on returned days. A category is counted once per day; this is not a task-volume estimate.</p></CardHeader><CardContent>{taskMix.length ? <div className="flex flex-wrap gap-2">{taskMix.map(([bucket, days]) => <Badge key={bucket} variant="muted">{bucket} · {days.toLocaleString()} {days === 1 ? "day" : "days"}</Badge>)}</div> : <p className="text-sm text-[var(--text-muted)]">No task categories were returned for this period.</p>}</CardContent></Card>

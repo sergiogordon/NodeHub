@@ -465,6 +465,8 @@ test("native license history renders real projections with common periods and ex
   assert.match(html, /Proof of Work · 1 day/);
   assert.match(html, /Task buckets/);
   assert.match(html, /Performance analytics/);
+  assert.match(html, /Window comparison/);
+  assert.match(html, /Load the 30-day history/);
   assert.match(html, /Current earning streak/);
   assert.match(html, /Uptime coverage/);
   assert.match(html, /View top earning days/);

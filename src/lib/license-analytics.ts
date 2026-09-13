@@ -28,6 +28,12 @@ export type LicenseAnalytics = {
   topDays: LicenseAnalyticsRow[];
 };
 
+export type LicenseAnalyticsWindow = {
+  days: 1 | 7 | 30;
+  label: string;
+  analytics: LicenseAnalytics | null;
+};
+
 function averageInteger(values: bigint[]): bigint | null {
   if (!values.length) return null;
   const total = values.reduce((sum, value) => sum + value, 0n);
@@ -48,7 +54,7 @@ function consecutiveDays(previous: LicenseAnalyticsRow | undefined, current: Lic
   return previous !== undefined && current.day - previous.day === 86400000;
 }
 
-export function buildLicenseAnalytics(daily: Array<{ date: string; uptime: number; amountMicros: string; allocationCount: number }>): LicenseAnalytics {
+export function buildLicenseAnalytics(daily: Array<{ date: string; uptime: number | null; amountMicros: string; allocationCount: number }>): LicenseAnalytics {
   const rows = daily.flatMap(row => {
     const day = utcDay(row.date);
     const rewardsMicros = parseMicros(row.amountMicros);
@@ -97,4 +103,27 @@ export function buildLicenseAnalytics(daily: Array<{ date: string; uptime: numbe
     longestEarningStreak,
     topDays: rows.slice().sort((a, b) => b.rewardsMicros === a.rewardsMicros ? a.day - b.day : b.rewardsMicros > a.rewardsMicros ? 1 : -1).slice(0, 5),
   };
+}
+
+/**
+ * Builds compact 1D/7D/30D comparisons only from the loaded daily rows.
+ * A period longer than the loaded range stays null so the UI cannot turn a
+ * partial history into a complete-looking window.
+ */
+export function buildLicenseWindowAnalytics(
+  daily: Array<{ date: string; uptime: number | null; amountMicros: string; allocationCount: number }>,
+  endDate: string,
+  loadedDays: number,
+): LicenseAnalyticsWindow[] {
+  const end = utcDay(endDate);
+  return ([1, 7, 30] as const).map(days => {
+    const label = days === 1 ? "1D · UTC" : `${days}D`;
+    if (end === null || loadedDays < days) return { days, label, analytics: null };
+    const start = end - (days - 1) * 86400000;
+    const rows = daily.filter(row => {
+      const day = utcDay(row.date);
+      return day !== null && day >= start && day <= end;
+    });
+    return { days, label, analytics: buildLicenseAnalytics(rows) };
+  });
 }
