@@ -13,13 +13,15 @@ by an explicit 24-character input, before/after preview, two-minute one-use
 confirmation, fresh owner-wallet checks, changed-record rejection, and mandatory
 readback. A lost response is not automatically retried. The selected-license lease
 read is also implemented with fresh membership and explicit owner checks, lease-code
-redaction, and partial source states. Complete earning-license scans now retain
-one subject-scoped observation per UTC day for a truthful 7D rolling trend; no
+redaction, and partial source states. A server-bound, non-mutating lease-action
+preview path now rechecks the selected management record before showing an
+action review. Complete earning-license scans retain one subject-scoped
+observation per UTC day for a truthful 7D rolling trend; no
 backfill is performed. The default is process-local, with an opt-in AES-256-GCM
 single-process file adapter available for restart persistence; multi-instance
 encrypted transactional storage remains required for external production. No
 real alias has been changed yet and lease mutations remain unimplemented. Full
-verification now passes with 174 tests.
+verification now passes with 187 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).

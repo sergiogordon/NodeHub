@@ -110,6 +110,25 @@ requests, extra fields and query parameters fail closed. Previews and request
 rates are bounded; concurrent edits of one license are serialized locally.
 An expired/replayed confirmation or an intervening alias change cannot write.
 
+## Server-bound lease-action previews
+
+`POST /api/licenses/management/preview` accepts only the typed `end`, `extend`,
+and `settings` preview shapes. The BFF re-reads the selected management record
+through the same fresh membership and explicit owner checks used by the detail
+page, rejects partial or mismatched records, and returns a two-minute opaque
+preview ID bound to the server session and exact target. It returns only
+redacted before/proposed facts; it never returns a provider token or lease code
+and never calls a mutation RPC. The response carries
+`confirmationRequired: true`, `readbackRequired: true`, and
+`liveAccepted: false` so the UI can render a review without implying that the
+provider has been changed.
+
+The `settings` preview is labeled as future lease defaults and marketplace
+visibility. It does not claim to change the terms of an already-active lease.
+The `extend` preview calculates a tentative date only from the provider-returned
+lease end and the observed 1–12 month control range; it is not evidence that the
+provider will accept that path.
+
 There is no observed upstream atomic compare-and-set argument. Rechecking the
 alias before writing detects earlier changes but cannot eliminate a concurrent
 edit made directly in another client between check and write. NodeHub does not

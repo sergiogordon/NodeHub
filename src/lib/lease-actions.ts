@@ -1,0 +1,72 @@
+export type LeaseActionRequest =
+  | { action: "end"; licenseId: string; page: number }
+  | { action: "extend"; licenseId: string; page: number; durationMonths: number }
+  | { action: "settings"; licenseId: string; page: number; leaseDefaultDurationMonths: number; leaseDefaultMinUptimePercentage: number; leaseDefaultSharePercentage: number; marketplaceOn: boolean };
+
+export type LeaseActionPreview = {
+  state: "preview";
+  confirmationId: string;
+  action: LeaseActionRequest["action"];
+  licenseId: string;
+  before: {
+    isLeased: boolean | null;
+    leaseStartAt: string | null;
+    leaseEndAt: string | null;
+    sharePercentage: number | null;
+    minUptimePercentage: number | null;
+    settings: { leaseDefaultDurationMonths: number; leaseDefaultMinUptimePercentage: number; leaseDefaultSharePercentage: number; marketplaceOn: boolean } | null;
+  };
+  proposed: {
+    operation: string;
+    additionalDurationMonths?: number;
+    tentativeLeaseEndAt?: string | null;
+    leaseDefaultDurationMonths?: number;
+    leaseDefaultMinUptimePercentage?: number;
+    leaseDefaultSharePercentage?: number;
+    marketplaceOn?: boolean;
+  };
+  expiresAt: string;
+  confirmationRequired: true;
+  readbackRequired: true;
+  liveAccepted: false;
+};
+
+export class LeaseActionError extends Error {
+  code: string;
+  status: number;
+  constructor(code: string, status: number) { super(code); this.name = "LeaseActionError"; this.code = code; this.status = status; }
+}
+
+export function leaseActionErrorMessage(code: string) {
+  const messages: Record<string, string> = {
+    LEASE_ACTION_DATA_UNAVAILABLE: "NodeHub could not recheck the current license facts. No action was prepared.",
+    LEASE_NOT_ACTIVE_OR_UNREPORTED: "This license is not currently reported as actively leased, so an extension or end-lease preview is unavailable.",
+    LEASE_SETTINGS_UNAVAILABLE: "Current lease settings were not returned, so NodeHub cannot prepare a settings preview.",
+    LIVE_MUTATION_NOT_ACCEPTED: "Live lease changes are not enabled until the provider write contract is verified. No change was sent.",
+    SIGN_IN_REQUIRED: "Your session ended. Sign in again to continue.",
+  };
+  return messages[code] ?? "NodeHub could not prepare this license action. Check the current license state and try again.";
+}
+
+function validId(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value); }
+function validTime(value: unknown) { return typeof value === "string" && Number.isFinite(Date.parse(value)); }
+
+export async function previewLeaseAction(body: LeaseActionRequest, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<LeaseActionPreview> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 45000);
+  try {
+    controller.signal.throwIfAborted();
+    const response = await fetcher("/api/licenses/management/preview", { method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal, headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(body) });
+    let result: any;
+    try { result = await response.json(); } catch { throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", response.status || 502); }
+    if (!response.ok || result?.version !== 1 || result?.ok !== true) throw new LeaseActionError(result?.error?.code ?? "LEASE_ACTION_PREVIEW_FAILED", response.status || 502);
+    if (result.state !== "preview" || !validId(result.licenseId) || result.licenseId !== body.licenseId || typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || !validTime(result.expiresAt) || result.confirmationRequired !== true || result.readbackRequired !== true || result.liveAccepted !== false || !result.before || !result.proposed) throw new LeaseActionError("LEASE_ACTION_RESULT_INVALID", 502);
+    return result as LeaseActionPreview;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (error instanceof LeaseActionError) throw error;
+    throw new LeaseActionError("LEASE_ACTION_PREVIEW_FAILED", 503);
+  } finally { clearTimeout(timer); signal?.removeEventListener("abort", cancel); }
+}

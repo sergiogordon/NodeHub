@@ -10,6 +10,8 @@ import { createWalletSessions } from "./wallet-session.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
 import { ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
+import { LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
+import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
 
 const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173"];
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10_000;
@@ -333,6 +335,10 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
   const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins });
   const liveData = createLiveData({ request: providerRequest, sessions: walletSessions, earningLicenseSnapshots: earningLicenseSnapshotStoreFromEnv(env) });
   const aliasCommands = createAliasCommands({ request: providerRequest, sessions: walletSessions, readOwnedLicense: liveData.readOwnedLicense });
+  const leaseActionPreviews = createLeaseActionPreviews({
+    sessions: walletSessions,
+    readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
+  });
 
   return createServer(async (req, res) => {
     const requestId = randomUUID();
@@ -464,6 +470,22 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
         json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "ALIAS_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === LEASE_ACTION_PREVIEW_ROUTE) {
+      try {
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LEASE_ACTION_REQUEST_INVALID", 400);
+        const body = await readJsonBody(req, 4096);
+        const result = await leaseActionPreviews.run(sessionContext, body);
+        json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "LEASE_ACTION_PREVIEW_FAILED"), requestId, allowedOrigin);
       }
       return;
     }

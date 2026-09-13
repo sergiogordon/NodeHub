@@ -140,6 +140,17 @@ describe("read-only BFF", () => {
     assert.equal(body.error.code, "READ_ONLY_ROUTE");
   });
 
+  it("keeps server-bound lease previews unavailable outside loopback live mode", async () => {
+    const response = await fetch(`${baseUrl}/api/licenses/management/preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "end", licenseId: "owned-license", page: 1 }),
+    });
+    const body = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(body.error.code, "LIVE_MODE_REQUIRED");
+  });
+
   it("enforces the explicit CORS allowlist", async () => {
     const response = await fetch(`${baseUrl}/api/health`, { headers: { origin: "https://evil.example" } });
     const body = await response.json();
