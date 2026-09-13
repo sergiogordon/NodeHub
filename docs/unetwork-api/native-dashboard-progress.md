@@ -81,9 +81,11 @@ Current UI additions:
   reward boundary and leaves missing reward windows unavailable.
 - Trends is a first-class workspace in the primary navigation. It brings the
   account reward series, current fleet uptime snapshot, hourly incentives,
-  withdrawal analytics, and a selector for the current performance page's
-  per-license reward/uptime history into one native view. It does not claim a
-  fleet-wide daily uptime series when the provider does not return one.
+  withdrawal analytics, and a per-license reward/uptime history selector into
+  one native view. The selector starts with the current performance page and
+  expands to every ownership-checked license after the complete scan finishes.
+  It does not claim a fleet-wide daily uptime series when the provider does not
+  return one.
 - Trends now includes an on-demand whole-fleet performance scan. It reads every
   owned performance page with the same membership, total-count, duplicate, and
   session-drift checks as the earning-license scan, returns only sanitized

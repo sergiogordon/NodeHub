@@ -8,7 +8,7 @@ import { EarningLicenses } from "./earning-licenses";
 import type { DashboardSummary, StatisticsOverview } from "../lib/bff-client";
 import { formatRewardsUsd as formatRewards } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
-import type { EarningLicenseCounts } from "../lib/bff-client";
+import type { EarningLicenseCounts, FleetPerformanceScan as FleetPerformanceScanResult } from "../lib/bff-client";
 import { PerformanceHighlights } from "./performance-highlights";
 import { FleetPerformanceScan } from "./fleet-performance-scan";
 
@@ -36,7 +36,7 @@ function UptimeSummary({ fleet }: { fleet: StatisticsOverview["fleetSummary"][nu
   </Card>;
 }
 
-function LicenseTrendPicker({ performance, historyContext }: { performance: StatisticsOverview["licensePerformance"]; historyContext: HistoryContext }) {
+function LicenseTrendPicker({ performance, historyContext, complete = false }: { performance: StatisticsOverview["licensePerformance"]; historyContext: HistoryContext; complete?: boolean }) {
   const choices = performance.filter(row => typeof row.licenseId === "string");
   const [selectedId, setSelectedId] = useState<string | null>(() => choices[0]?.licenseId ?? null);
   useEffect(() => {
@@ -45,7 +45,7 @@ function LicenseTrendPicker({ performance, historyContext }: { performance: Stat
   }, [performance, selectedId]);
   const selected = choices.find(row => row.licenseId === selectedId);
   return <Card className="table-panel">
-    <CardHeader><CardTitle>License uptime &amp; reward history</CardTitle><p className="panel-note">Choose a license from the current fleet-performance page for a full daily drilldown. Missing days stay unreported.</p></CardHeader>
+    <CardHeader><CardTitle>License uptime &amp; reward history</CardTitle><p className="panel-note">{complete ? "Choose any license from the complete ownership-checked scan for a full daily drilldown." : "Choose a license from the current fleet-performance page for a full daily drilldown. Run the complete scan below to select from the entire returned fleet."} Missing days stay unreported.</p></CardHeader>
     <CardContent>
       {!choices.length ? <p className="py-8 text-sm text-[var(--text-muted)]">No license identifiers were returned on this page, so per-license history cannot be selected.</p> : <>
         <label className="chart-control-label block max-w-xl"><span className="block">License</span><select aria-label="Select a license for trend history" className="ui-select mt-2 min-h-11 w-full" value={selectedId ?? ""} onChange={event => setSelectedId(event.target.value)}>{choices.map(row => <option key={row.licenseId} value={row.licenseId}>{row.alias || shortId(row.licenseId!)}</option>)}</select></label>
@@ -59,6 +59,7 @@ function LicenseTrendPicker({ performance, historyContext }: { performance: Stat
 export function Trends({ summary, summaryMissing, statistics, historyContext }: { summary: DashboardSummary; summaryMissing: string[]; statistics: StatisticsOverview; historyContext: HistoryContext }) {
   const fleet = statistics.fleetSummary[0];
   const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
+  const [fleetScan, setFleetScan] = useState<FleetPerformanceScanResult | null>(null);
   const earningCountValue = earningCounts ? earningCounts.last24h.toLocaleString() : "On demand";
   const earningCountDetail = earningCounts ? `Past 24 hours · 7D ${earningCounts.last7Days.toLocaleString()} · 30D ${earningCounts.last30Days.toLocaleString()}` : "Run the complete scan below";
   return <div className="space-y-5">
@@ -72,7 +73,7 @@ export function Trends({ summary, summaryMissing, statistics, historyContext }: 
     <EarningLicenses {...historyContext} onCountsChange={setEarningCounts} daily={summary.daily} rewardWindows={summary.rewardWindows} dailyUnavailable={summaryMissing.includes("rewards.daily-statistics")} />
     <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]"><UptimeSummary fleet={fleet} /><NetworkAnalytics data={statistics} /></div>
     <PerformanceHighlights performance={statistics.licensePerformance} />
-    <FleetPerformanceScan {...historyContext} />
-    <LicenseTrendPicker performance={statistics.licensePerformance} historyContext={historyContext} />
+    <FleetPerformanceScan {...historyContext} onData={setFleetScan} />
+    <LicenseTrendPicker performance={fleetScan?.rows ?? statistics.licensePerformance} complete={Boolean(fleetScan)} historyContext={historyContext} />
   </div>;
 }

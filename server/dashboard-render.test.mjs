@@ -151,6 +151,7 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.match(editable, /Edit alias/);
   assert.match(editable, /Review only/);
   assert.doesNotMatch(editable, /Confirm alias change|Alias saved/); // no write or success before user interaction
+  assert.match(readFileSync(new URL("../src/components/license-alias-editor.tsx", import.meta.url), "utf8"), /Live save unavailable/);
   const inventory = render("Licenses", { data: { summary: null, licenses: [license], groups: [] }, missing: [] });
   assert.match(inventory, /Open license My device/);
   assert.doesNotMatch(inventory, /<details|Activation start|Node ID/);
@@ -178,7 +179,6 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(sourceText, /Review settings change/);
   assert.match(sourceText, /Review only/);
   assert.match(sourceText, /No request was sent/);
-  assert.match(sourceText, /Live save unavailable/);
   assert.match(sourceText, /Final action unavailable/);
   assert.doesNotMatch(sourceText, /leaseCode/);
 });
@@ -247,6 +247,9 @@ test("Trends provides a native account-wide chart surface and per-license histor
   const trendsSource = readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8");
   assert.match(trendsSource, /onCountsChange=\{setEarningCounts\}/);
   assert.match(trendsSource, /earningCounts\.last7Days/);
+  assert.match(trendsSource, /onData=\{setFleetScan\}/);
+  assert.match(trendsSource, /fleetScan\?\.rows \?\? statistics\.licensePerformance/);
+  assert.match(trendsSource, /complete=\{Boolean\(fleetScan\)\}/);
   assert.match(html, /Whole-fleet analytics/);
 });
 

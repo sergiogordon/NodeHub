@@ -11,7 +11,7 @@ import type { HistoryContext } from "./license-history";
 
 const PAGE_SIZE = 25;
 
-export function FleetPerformanceScan({ identity, revision, onUnauthorized }: HistoryContext) {
+export function FleetPerformanceScan({ identity, revision, onUnauthorized, onData }: HistoryContext & { onData?: (data: FleetPerformanceScanData | null) => void }) {
   const [request, setRequest] = useState(0);
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<Resource<FleetPerformanceScanData> | null>(null);
@@ -24,6 +24,7 @@ export function FleetPerformanceScan({ identity, revision, onUnauthorized }: His
   const current = result?.identity === key ? result : null;
   const data = current?.data;
   const rows = data?.rows ?? [];
+  useEffect(() => { onData?.(data ?? null); }, [data, onData]);
   const visible = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const start = rows.length ? (page - 1) * PAGE_SIZE + 1 : 0;
   const end = Math.min(page * PAGE_SIZE, rows.length);
