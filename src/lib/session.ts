@@ -1,6 +1,6 @@
 import { getInjectedWalletProvider, readWalletConnection, requestWalletSignature, WalletRequestTimeout, type WalletConnectionState } from "./wallet";
 
-export type AccountSession = { authenticated: boolean; source: "unetwork"; walletAddress: string | null; chainId: number | null; expiresAt: string | null };
+export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null };
 export const signedOutSession: AccountSession = { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
 
 export const authMessage = (code: string) => ({

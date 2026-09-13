@@ -121,7 +121,7 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
   switch (pathname) {
     case "/api/session": {
       const data = demoSessionEnabled
-        ? { source: "unetwork", authenticated: true, walletAddress: DEMO_SESSION_WALLET_ADDRESS, chainId: DEMO_SESSION_CHAIN_ID, expiresAt: null }
+        ? { source: "unetwork", authenticated: true, demo: true, walletAddress: DEMO_SESSION_WALLET_ADDRESS, chainId: DEMO_SESSION_CHAIN_ID, expiresAt: null }
         : { source: "synthetic-fixture", authenticated: false, subject: null };
       assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: fixtureSourceStatus(pathname) });
       return data;
