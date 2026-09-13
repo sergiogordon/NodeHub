@@ -188,7 +188,7 @@ export type StatisticsOverview = {
     pendingMicros: number;
     pendingCount: number;
     lastWithdrawalAt: string | null;
-    lastWithdrawalMicros: number;
+    lastWithdrawalMicros: number | null;
   }>;
   fleetSummary: Array<{
     availableToLease: number;

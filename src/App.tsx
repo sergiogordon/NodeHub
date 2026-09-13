@@ -20,6 +20,7 @@ import { formatUptime } from "./lib/uptime-format";
 import { LicenseHistory, type HistoryContext } from "./components/license-history";
 import { LicenseDetail } from "./components/license-detail";
 import { EarningLicenses } from "./components/earning-licenses";
+import { NetworkAnalytics } from "./components/network-analytics";
 
 const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -127,14 +128,14 @@ function Licenses({ data, missing, historyContext, pagination }: { data: License
 function Nodes({ data, missing, historyContext }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext }) {
   const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
   const fleet = data.fleetSummary[0];
-  return <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Stat label="Bound licenses" value={count(fleet?.boundLicenses)} /><Stat label="Available to lease" value={count(fleet?.availableToLease)} /><Stat label="7-day rewards" value={reward(fleet?.ups7dMicros)} /><Stat label="Flagged licenses" value={count(fleet?.flaggedLicenses)} /></div>
+  return <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"><Stat label="Bound licenses" value={count(fleet?.boundLicenses)} /><Stat label="Available to lease" value={count(fleet?.availableToLease)} /><Stat label="24-hour rewards" value={reward(fleet?.ups24hMicros)} detail="USD before fees" /><Stat label="7-day rewards" value={reward(fleet?.ups7dMicros)} detail="USD before fees" /><Stat label="30-day rewards" value={reward(fleet?.ups30dMicros)} detail="USD before fees" /><Stat label="Flagged licenses" value={count(fleet?.flaggedLicenses)} /></div>
     <div className="mt-4 grid gap-4 sm:grid-cols-3"><Stat label="Average uptime" value={formatUptime(fleet?.avgUptime)} detail="Unetwork fleet summary" /><Stat label="Best uptime" value={formatUptime(fleet?.bestUptime)} /><Stat label="Worst uptime" value={formatUptime(fleet?.worstUptime)} /></div>
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Fleet performance</CardTitle><p className="panel-note mt-1">25 per page · Expand a license for node identity and all reward windows</p></CardHeader><CardContent>
       <DataTable label="Fleet performance" unavailable={missing.includes("statistics.license-performance")} headers={["License / node details", "Bound", "7d uptime", "24h rewards", "7d rewards", "Total rewards"]} rows={data.licensePerformance.map((r, i) => [
         <RecordDetails label={r.alias || (r.licenseId ? shortAddress(r.licenseId) : "License " + (i + 1))} fields={[["License ID", r.licenseId], ["Node ID", r.nodeId], ["Leased", r.leased == null ? "—" : r.leased ? "Yes" : "No"], ["Flagged", r.flagged == null ? "—" : r.flagged ? "Yes" : "No"], ["30-day rewards", reward(r.ups30dMicros)]]}>{historyContext && r.licenseId && <Button variant="outline" size="sm" onClick={() => setSelectedLicense(r.licenseId!)}>View reward & uptime history</Button>}</RecordDetails>,
         r.bound == null ? "—" : r.bound ? "Yes" : "No", formatUptime(r.uptime7d), reward(r.ups24hMicros), reward(r.ups7dMicros), reward(r.upsAllMicros),
       ])} empty="No fleet performance records returned." />
-    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<div className="mt-5"><Trend daily={data.daily ?? []} unavailable={missing.includes("rewards.daily-statistics")} /></div></>;
+    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<NetworkAnalytics data={data} /><div className="mt-5"><Trend daily={data.daily ?? []} unavailable={missing.includes("rewards.daily-statistics")} /></div></>;
 }
 function Bridge({ data }: { data: BridgeOverview }) {
   return <><div className="grid gap-4 md:grid-cols-3"><Stat label="Supported chains" value={count(data.configuredChainCount)} /><Stat label="Assets in transit" value={count(data.transitAssetCount)} /><Stat label="Bridge requests" value={count(data.requestCount)} /></div><Card className="table-panel mt-5"><CardHeader><CardTitle>Bridge activity</CardTitle></CardHeader><CardContent><DataTable label="Bridge activity" headers={["Created", "Route", "Licenses", "Status"]} rows={data.requests.map(r => [dateLabel(r.createdAt), r.srcChainId + " → " + r.dstChainId, r.licenseCount, r.status])} empty={data.requestCount == null ? "Bridge history is unavailable." : "No bridge requests returned."} /></CardContent></Card><p className="panel-note mt-4">Read-only bridge activity. Creating or signing transfers is not supported in NodeHub yet.</p></>;

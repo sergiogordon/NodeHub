@@ -287,6 +287,18 @@ test("native node details retain full identifiers and format uptime fractions", 
   assert.doesNotMatch(html, /href="https:|Full statistics/);
 });
 
+test("node analytics exposes returned hourly incentives and withdrawal summaries", () => {
+  const html = render("Nodes", { missing: [], data: {
+    incentivesByHour: [{ hourUtc: 3, sumMicros: 1250000, allocationCount: 2 }],
+    withdrawalsSummary: [{ totalWithdrawnMicros: 4000000, withdrawalCount: 2, avgWithdrawalMicros: 2000000, pendingMicros: 500000, pendingCount: 1, lastWithdrawalAt: "2026-09-12", lastWithdrawalMicros: 2000000 }],
+    fleetSummary: [{ boundLicenses: 1, availableToLease: 2, ups24hMicros: 1000000, ups7dMicros: 7000000, ups30dMicros: 30000000, flaggedLicenses: 0, avgUptime: null, bestUptime: null, worstUptime: null }],
+    daily: [], licensePerformance: [],
+  } });
+  for (const text of ["Hourly incentives", "Withdrawal summary", "24-hour rewards", "30-day rewards", "$1.25", "$4.00"]) assert.ok(html.includes(text), text);
+  assert.match(html, /View hourly incentive data/);
+  assert.doesNotMatch(html, /NaN|undefined|Invalid Date/);
+});
+
 test("native license history renders real projections with common periods and exact amounts", () => {
   const today = new Date().toISOString().slice(0, 10);
   const data = { source: "upstream", licenseId: "owned-license", days: 7, startDate: today, endDate: today, daily: [{ date: today, uptime: 0.975, amountMicros: "1", allocationCount: 2 }] };

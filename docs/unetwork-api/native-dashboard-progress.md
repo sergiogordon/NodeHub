@@ -8,7 +8,7 @@ checks, changed-record rejection and mandatory readback. A lost response is not
 automatically retried. The selected-license lease read is also implemented with
 fresh membership and explicit owner checks, lease-code redaction, and partial
 source states. No real alias has been changed yet and lease mutations remain
-unimplemented. Full verification now passes with 161 tests.
+unimplemented. Full verification now passes with 162 tests.
 
 The provider-origin approval blocker is resolved by provider-audience SIWE,
 as documented in [the authentication findings](provider-audience-login.md).
@@ -19,6 +19,10 @@ Verified in authenticated Comet: real reward balances and payouts, the
 license-history period, and a populated 30-day daily reward/uptime history.
 Security renders verification status; its message-count source returned partial
 availability during the latest page check and is not claimed as fully working.
+A fresh read-only settings inspection also exposed the account's current wallet
+defaults as 50.00% UNO / 50.00% ULO, 12.00 months, 55.00% minimum uptime, and
+marketplace visibility enabled. The edit form exposes the same three bounded
+sliders and a marketplace switch; no settings were saved.
 
 Current UI additions:
 
@@ -47,6 +51,9 @@ Current UI additions:
   earning-license counts in one dual-axis comparison chart. Bar, Line, and Area
   views are available; the chart labels the 24H rolling-count versus UTC-day
   reward boundary and leaves missing reward windows unavailable.
+- Nodes now surfaces the returned 24-hour, 7-day, and 30-day fleet reward
+  totals, an hourly UTC incentive profile, and account withdrawal totals. The
+  hourly chart leaves unreturned hours unplotted and all values remain gross USD.
 - A selected-license management read reports current lease dates/share/minimum
   uptime and future lease defaults when the provider returns them. It never
   exposes the provider lease code and never writes lease state.
@@ -57,7 +64,7 @@ Current UI additions:
   aliases/IDs/devices/nodes plus bound, leased, and flagged filters. It does
   not claim fleet-wide search until the upstream query contract is verified.
 
-Build and full `npm run verify` passed with 159 tests, contract/secret/client
+Build and full `npm run verify` passed with 162 tests, contract/secret/client
 artifact audits, current public-bundle coverage, and both public live canaries.
 Tests use isolated synthetic inputs; the running live UI does not.
 
