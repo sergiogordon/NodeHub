@@ -118,7 +118,7 @@ Current UI additions:
   uptime and future lease defaults when the provider returns them. It never
   exposes the provider lease code and never writes lease state.
 - The selected-license workspace now has a collapsed management-actions panel
-  with local review for end-lease, extension, and future-settings proposals.
+  with local review for revoke-lease, extension, and future-settings proposals.
   It shows the selected license, current or tentative dates, and drafted
   settings without sending a request. The final upstream action remains
   unavailable until actor authorization, request-state semantics, side effects,
