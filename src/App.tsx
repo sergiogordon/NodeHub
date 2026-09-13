@@ -305,6 +305,22 @@ export function App() {
       setSession(signedOutSession); void signOut().catch(() => {});
     }
   }, [wallet.address, wallet.chainId, session.walletAddress, session.chainId, session.authenticated]);
+  const enterDemo = async () => {
+    if (signing || checking) return;
+    setSigning(true); setAuthError(null); setAuthErrorCode(null);
+    try {
+      const demoSession = await getAccountSession();
+      if (!demoSession.authenticated || !demoSession.demo) {
+        setAuthError("Demo mode is not enabled on this backend. Start the fixture BFF with BFF_DEMO_SESSION=1, then try again.");
+        return;
+      }
+      setSession(demoSession); setLastUpdated(new Date()); setRevision(v => v + 1);
+    } catch (error) {
+      setAuthError(error instanceof SignInError ? error.message : "Demo mode could not be started. Refresh and try again.");
+    } finally {
+      setSigning(false);
+    }
+  };
   const login = async () => {
     if (signing) return;
     const attempt = ++signInAttempt.current;
@@ -339,7 +355,7 @@ export function App() {
   const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || nodes.loading || bridge.loading || account.loading || taskLoading;
   return <DashboardShell active={active} connection={connection} walletLabel={wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : session.demo ? "Demo wallet · Local chain" : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} lastUpdated={lastUpdated} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
-    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
+    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary} onRetry={refresh}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} earningHistory={earningCounts?.history} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}

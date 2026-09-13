@@ -88,7 +88,7 @@ async function authRequest(path: string, payload: unknown, signal?: AbortSignal)
 export async function getAccountSession(signal?: AbortSignal): Promise<AccountSession> {
   const { response, body } = await requestJson("/api/session", { credentials: "same-origin", cache: "no-store" }, signal);
   const result = body as { data?: AccountSession };
-  if (!response.ok || result?.data?.source !== "unetwork") return signedOutSession;
+  if (!response.ok || !result?.data || !["unetwork", "synthetic-fixture"].includes(result.data.source)) return signedOutSession;
   const session = result.data;
   if (session.authenticated && (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId))) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   return session;
