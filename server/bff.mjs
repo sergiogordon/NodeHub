@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
-import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, assertAppEnvelope, healthResponse, availableResponse, unavailableResponse, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingSummary, normalizeRewardsWithdrawals, normalizeWalletSettings } from "./schemas.mjs";
+import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, assertAppEnvelope, healthResponse, availableResponse, unavailableResponse, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingConversation, normalizeMessagingSummary, normalizeRewardsWithdrawals, normalizeWalletSettings } from "./schemas.mjs";
 import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
 import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
 import { createProviderHttp, ProviderError } from "./provider-http.mjs";
@@ -10,9 +10,14 @@ import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
+import { createEncryptedFileTenantDirectory, createTenantDirectory } from "./tenant-directory.mjs";
 import { ALIAS_COMMAND_CONTRACT, ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
 import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
+import { MESSAGING_CONFIRM_ROUTE, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE, MESSAGING_ROUTES, createLicenseMessaging, normalizeMessageBody, parseMessagingQuery } from "./license-messaging.mjs";
+import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
+import { assertProductionConfig } from "./production-config.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
 // development origins available; external origins still require a configured
@@ -22,6 +27,10 @@ const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173
 // mutation. This remains false until the provider's authorization, side-effect,
 // idempotency, and readback evidence is reviewed in source control.
 const LIVE_MUTATION_CONTRACT_APPROVED = false;
+// Messaging has an exact source-observed request and a bounded adapter, but
+// remains an explicit loopback-only test opt-in until production hosting and
+// provider idempotency evidence are accepted.
+const LIVE_MESSAGING_COMMAND_IMPLEMENTED = true;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10_000;
 const DEFAULT_UPSTREAM_MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_TIMEOUT_MS = 60_000;
@@ -66,12 +75,122 @@ function walletSessionStoreFromEnv(env) {
   return createEncryptedFileWalletSessionStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
 }
 
+function tenantDirectoryFromEnv(env) {
+  const filePath = env.NODEHUB_TENANT_STORE_PATH;
+  const encodedKey = env.NODEHUB_TENANT_STORE_KEY;
+  if (filePath === undefined && encodedKey === undefined) return createTenantDirectory();
+  if (typeof filePath !== "string" || typeof encodedKey !== "string" || !/^[a-f0-9]{64}$/i.test(encodedKey)) {
+    throw new Error("TENANT_DIRECTORY_STORAGE_CONFIG_INVALID");
+  }
+  return createEncryptedFileTenantDirectory({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
+}
+
 function micros(value) {
   return value === null || value === undefined ? null : String(value);
 }
 
 function fixtureSourceStatus(pathname) {
   return APP_READ_ROUTES[pathname].sources.map((id) => ({ id, state: "ok" }));
+}
+
+const FIXTURE_MESSAGING_LICENSE_ID = "fixture-license-1";
+
+function fixtureMessagingTarget(params) {
+  const selection = params instanceof URLSearchParams
+    ? parseMessagingQuery(params)
+    : parseMessagingQuery(new URLSearchParams({ licenseId: String(params?.licenseId ?? ""), page: String(params?.page ?? "") }));
+  if (selection.page !== 1 || selection.licenseId !== FIXTURE_MESSAGING_LICENSE_ID) throw new ProviderError("MESSAGING_TARGET_INVALID", 404);
+
+  assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
+  assertObservedRouteShape("licenses.list", authenticatedFixture.licenses.list);
+  assertObservedRouteShape("lease.id-by-license", authenticatedFixture.licenses.leaseDetails);
+  assertObservedRouteShape("messaging.eligibility", authenticatedFixture.messagingDetail.eligibility);
+  assertObservedRouteShape("messaging.conversation-for-lease", authenticatedFixture.messagingDetail.conversationForLease);
+  assertObservedRouteShape("messaging.conversation", authenticatedFixture.messagingDetail.conversation);
+
+  const license = authenticatedFixture.licenses.list.find((row) => row.id === selection.licenseId);
+  const lease = authenticatedFixture.licenses.leaseDetails;
+  const eligibility = authenticatedFixture.messagingDetail.eligibility.find((row) => row.activeLeaseId === lease.leaseCode);
+  if (!license || license.isLeased !== true || !eligibility) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
+  if (eligibility.conversationId !== authenticatedFixture.messagingDetail.conversation.conversation.id) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+
+  return {
+    licenseId: license.id,
+    alias: license.alias,
+    leaseId: lease.leaseCode,
+    leaseStartAt: lease.startAt,
+    leaseEndAt: lease.endAt,
+    conversationId: authenticatedFixture.messagingDetail.conversation.conversation.id,
+    conversation: authenticatedFixture.messagingDetail.conversationForLease,
+    eligibility,
+    status: {
+      isBound: license.isBound,
+      isLeased: license.isLeased,
+      flagged: license.flagged,
+      attested: license.attested,
+      isOnline: null,
+      uptime: null,
+      deviceName: null,
+    },
+  };
+}
+
+function fixtureMessagingData(params) {
+  const target = fixtureMessagingTarget(params);
+  const eligibility = target.eligibility;
+  return {
+    version: 1,
+    route: MESSAGING_READ_ROUTE,
+    state: "ok",
+    data: {
+      source: "synthetic-fixture",
+      licenseId: target.licenseId,
+      alias: target.alias,
+      lease: { startAt: target.leaseStartAt, endAt: target.leaseEndAt },
+      eligibility: {
+        isEligible: eligibility.isEligible,
+        reason: eligibility.reason,
+        myOptedIn: eligibility.unoOptedIn,
+        theirOptedIn: eligibility.uloOptedIn,
+      },
+      conversation: normalizeMessagingConversation(authenticatedFixture.messagingDetail.conversation, {
+        licenseId: target.licenseId,
+        leaseId: target.leaseId,
+        subjectId: eligibility.unoUserId,
+      }),
+      fetchedAt: new Date().toISOString(),
+    },
+    sources: [
+      { id: "licenses.ids", state: "ok" },
+      { id: "licenses.list", state: "ok" },
+      { id: "lease.id-by-license", state: "ok" },
+      { id: "messaging.conversation-for-lease", state: "ok" },
+      { id: "messaging.eligibility", state: "ok" },
+      { id: "messaging.conversation", state: "ok" },
+    ],
+  };
+}
+
+function fixtureMessagingPreview(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 3 || typeof body.licenseId !== "string" || !Number.isInteger(body.page) || typeof body.body !== "string") {
+    throw new ProviderError("MESSAGING_REQUEST_INVALID", 400);
+  }
+  const selection = new URLSearchParams({ licenseId: body.licenseId, page: String(body.page) });
+  const data = fixtureMessagingData(selection).data;
+  if (data.eligibility.isEligible !== true) throw new ProviderError("MESSAGING_NOT_ELIGIBLE", 409);
+  const messageBody = normalizeMessageBody(body.body);
+  const expiresAt = Date.now() + 120000;
+  return {
+    state: "preview",
+    confirmationId: randomBytes(32).toString("base64url"),
+    licenseId: data.licenseId,
+    alias: data.alias,
+    messageLength: messageBody.length,
+    expiresAt: new Date(expiresAt).toISOString(),
+    confirmationRequired: true,
+    readbackRequired: true,
+    liveAccepted: false,
+  };
 }
 
 function fixtureWithdrawals() {
@@ -81,6 +200,30 @@ function fixtureWithdrawals() {
     source: "Rewards withdrawal",
     status: row.completedAt ? "Completed" : row.failedAt ? "Failed" : "Pending",
   }));
+}
+
+function fixtureDirectoryLicense(row, identity) {
+  return {
+    id: row.id,
+    alias: row.alias ?? null,
+    isBound: identity?.isBound ?? row.isBound ?? null,
+    isLeased: identity?.isLeased ?? row.isLeased ?? null,
+    flagged: row.flagged ?? null,
+    attested: row.attested ?? null,
+    deviceName: row.deviceName ?? null,
+    isOnline: row.isOnline ?? null,
+    uptime: row.uptime ?? null,
+    chainId: row.chainId ?? null,
+    inTransit: row.inTransit ?? null,
+    activationStartAt: row.activationStartAt ?? null,
+    activationEndAt: row.activationEndAt ?? null,
+    leaseFrom: row.leaseFrom ?? null,
+    leaseTo: row.leaseTo ?? null,
+    validationLastSuccessAt: row.validationLastSuccessAt ?? null,
+    attestationTier: row.attestationTier ?? null,
+    flagReason: row.flagReason ?? null,
+    distribution: null,
+  };
 }
 
 function fixtureDashboardSummary() {
@@ -158,6 +301,10 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
         source: "synthetic-fixture",
         summary: authenticatedFixture.licenses.summary[0] ?? null,
         groups: authenticatedFixture.licenses.groups.map((group) => ({ licenseCount: group.licenseCount })),
+        // Keep one explicitly synthetic row available for local UI review.
+        // Account, node, lease, and provider identifiers remain excluded from
+        // the public fixture projection; the value below is only a test label.
+        licenses: authenticatedFixture.licenses.list.map(({ id, alias, isBound, isLeased, flagged, attested }) => ({ id, alias, isBound, isLeased, flagged, attested, leaseTo: isLeased ? authenticatedFixture.licenses.leaseDetails.endAt : null })),
       };
     case "/api/licenses/pending-rewards": {
       assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
@@ -179,7 +326,9 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
       return {
         source: "synthetic-fixture",
         configuredChainCount: bridgeFixture.chains.length,
+        chains: bridgeFixture.chains,
         transitAssetCount: authenticatedFixture.bridge.transitAssets.length,
+        requestCount: authenticatedFixture.bridge.requests.length,
         quote: authenticatedFixture.bridge.quote,
         requests: normalizeBridgeRequests(authenticatedFixture.bridge.requests),
       };
@@ -269,6 +418,10 @@ export function configFromEnv(env) {
     // and the loopback request guard below. It is never a substitute for
     // provider authentication.
     liveMutationsAccepted: LIVE_MUTATION_CONTRACT_APPROVED && env.UNETWORK_LIVE_MUTATIONS === "1",
+    messagingLiveAccepted: LIVE_MESSAGING_COMMAND_IMPLEMENTED
+      && localEnvironment
+      && env.UNETWORK_LIVE_MESSAGING === "1"
+      && allowedOrigins.every(isLoopbackOrigin),
     localAuthEnabled: env.NODE_ENV !== "production" && env.BFF_LOCAL_AUTH === "1",
     // Skips wallet sign-in entirely and returns a fixed, obviously-fake
     // authenticated session so the fixture-backed UI can be reviewed without
@@ -394,11 +547,12 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
       max: MAX_UPSTREAM_RESPONSE_BYTES,
       errorCode: "BFF_UPSTREAM_MAX_RESPONSE_BYTES_INVALID",
     }),
+    messagingLiveAccepted: config.messagingLiveAccepted === true,
   });
   // Live integration is currently approved only for loopback development.
   // External hosting needs the remaining provider/security acceptance work.
   if (runtimeConfig.mode === "live" && (env.NODE_ENV === "production" || runtimeConfig.allowedOrigins.some(origin => !isLoopbackHost(new URL(origin).hostname)))) {
-    throw new Error("LIVE_MODE_LOCAL_ONLY");
+    assertProductionConfig(env, runtimeConfig);
   }
   const publicReadClient = createVerifiedReadClient({
     fetchImpl: upstreamFetch,
@@ -408,14 +562,61 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
   });
   const localAuthBroker = createLocalAuthBroker({ allowedOrigins: runtimeConfig.allowedOrigins });
   const providerRequest = createProviderHttp({ fetchImpl: upstreamFetch, timeoutMs: runtimeConfig.upstreamTimeoutMs, maxBytes: runtimeConfig.maxResponseBytes });
-  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: walletSessionStoreFromEnv(env) });
-  const liveData = createLiveData({ request: providerRequest, sessions: walletSessions, earningLicenseSnapshots: earningLicenseSnapshotStoreFromEnv(env) });
-  const aliasCommands = createAliasCommands({ request: providerRequest, sessions: walletSessions, readOwnedLicense: liveData.readOwnedLicense, commandContract: { ...ALIAS_COMMAND_CONTRACT, liveAccepted: runtimeConfig.liveMutationsAccepted } });
+  const tenantDirectory = tenantDirectoryFromEnv(env);
+  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: walletSessionStoreFromEnv(env), tenantDirectory });
+  // Keep session inspection/logout usable when billing is inactive, while
+  // enforcing access on every adapter, including messaging and command previews.
+  const accountSessions = Object.freeze({
+    ...walletSessions,
+    async requireSession(context) {
+      const session = await walletSessions.requireSession(context);
+      tenantDirectory.authorize(session, "account.read");
+      return session;
+    },
+  });
+  const liveData = createLiveData({ request: providerRequest, sessions: accountSessions, earningLicenseSnapshots: earningLicenseSnapshotStoreFromEnv(env) });
+  const fixtureSession = Object.freeze({
+    subjectId: "fixture-uno-user-1",
+    walletAddress: DEMO_SESSION_WALLET_ADDRESS,
+    chainId: DEMO_SESSION_CHAIN_ID,
+    accessToken: "fixture-access-token",
+  });
+  const fixtureLicenseDirectory = createLicenseDirectory({
+    readPage: async (_session, { offset, pageSize }) => authenticatedFixture.licenses.list.slice(offset, offset + pageSize).map(row => ({ ...row, totalCount: authenticatedFixture.licenses.list.length })),
+    readMembership: async () => authenticatedFixture.licenses.ids,
+    readGroups: async () => authenticatedFixture.licenses.groups,
+    projectLicense: fixtureDirectoryLicense,
+  });
+  const fixtureMessageAssist = createMessageAssist({
+    sessions: { requireSession: async () => fixtureSession },
+    readOwnedMessagingTarget: async (_session, selection) => fixtureMessagingTarget(selection),
+    readOwnedMessagingPage: async (_session, page) => {
+      if (page !== 1) throw new ProviderError("MESSAGE_ASSIST_PAGE_UNAVAILABLE", 404);
+      return { licenses: authenticatedFixture.licenses.list.map(({ id, alias, isBound, isLeased, flagged }) => ({ id, alias, isBound, isLeased, flagged })) };
+    },
+    readMessagingConversation: async () => authenticatedFixture.messagingDetail.conversation,
+    source: "synthetic-fixture",
+  });
+  const aliasCommands = createAliasCommands({ request: providerRequest, sessions: accountSessions, readOwnedLicense: liveData.readOwnedLicense, invalidateLicenseDirectory: liveData.invalidateLicenseDirectory, commandContract: { ...ALIAS_COMMAND_CONTRACT, liveAccepted: runtimeConfig.liveMutationsAccepted } });
   const leaseActionPreviews = createLeaseActionPreviews({
-    sessions: walletSessions,
+    sessions: accountSessions,
     request: providerRequest,
     liveAccepted: runtimeConfig.liveMutationsAccepted,
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
+  });
+  const licenseMessaging = createLicenseMessaging({
+    sessions: accountSessions,
+    request: providerRequest,
+    liveAccepted: runtimeConfig.messagingLiveAccepted,
+    readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
+    readMessagingConversation: liveData.readMessagingConversation,
+  });
+  const liveMessageAssist = createMessageAssist({
+    sessions: walletSessions,
+    readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
+    readOwnedMessagingPage: liveData.readOwnedMessagingPage,
+    readMessagingConversation: liveData.readMessagingConversation,
+    source: "upstream",
   });
 
   return createServer(async (req, res) => {
@@ -573,6 +774,83 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
       return;
     }
 
+    if (MESSAGE_ASSIST_ROUTES.has(url.pathname)) {
+      try {
+        if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (runtimeConfig.mode === "fixture") {
+          if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+          const result = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
+            ? await fixtureMessageAssist.one(sessionContext, url.searchParams)
+            : await fixtureMessageAssist.batch(sessionContext, url.searchParams);
+          json(res, 200, result, requestId, allowedOrigin);
+      } else {
+          if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+          if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          const session = await walletSessions.requireSession(sessionContext);
+          // Validate the batch window before metering so malformed or
+          // out-of-range limits always fail as the adapter contract requires,
+          // not as a misleading billing decision.
+          const quantity = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
+            ? 1
+            : parseMessageAssistBatchQuery(url.searchParams).limit;
+          const result = await tenantDirectory.runMetered(session, quantity, async () => {
+            const value = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
+              ? await liveMessageAssist.one(sessionContext, url.searchParams)
+              : await liveMessageAssist.batch(sessionContext, url.searchParams);
+            return { value, consumed: url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE ? 1 : value.data?.returnedCount ?? 0 };
+          });
+          json(res, 200, result, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_ASSIST_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (MESSAGING_ROUTES.has(url.pathname)) {
+      if (runtimeConfig.mode === "fixture") {
+        try {
+          if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+          if (url.pathname === MESSAGING_READ_ROUTE) {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            json(res, 200, fixtureMessagingData(url.searchParams), requestId, allowedOrigin);
+          } else {
+            if (url.pathname === MESSAGING_CONFIRM_ROUTE) throw new ProviderError("LIVE_MESSAGING_NOT_ACCEPTED", 503);
+            if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+            if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_REQUEST_INVALID", 400);
+            const body = await readJsonBody(req, 16 * 1024);
+            json(res, 200, { version: 1, ok: true, ...fixtureMessagingPreview(body) }, requestId, allowedOrigin);
+          }
+        } catch (error) {
+          json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_REQUEST_FAILED"), requestId, allowedOrigin);
+        }
+        return;
+      }
+      try {
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (url.pathname === MESSAGING_READ_ROUTE) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          const result = await licenseMessaging.read(sessionContext, url.searchParams);
+          json(res, 200, result, requestId, allowedOrigin);
+        } else {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_REQUEST_INVALID", 400);
+          const body = await readJsonBody(req, 16 * 1024);
+          const result = url.pathname === MESSAGING_PREVIEW_ROUTE
+            ? await licenseMessaging.preview(sessionContext, body)
+            : await licenseMessaging.confirm(sessionContext, body);
+          json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     const appRoute = APP_READ_ROUTES[url.pathname];
     if (!appRoute) {
       json(res, 404, errorBody("APP_ROUTE_NOT_FOUND"), requestId, allowedOrigin);
@@ -594,6 +872,11 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
       try {
         if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(url.pathname)) {
           json(res, 503, unavailableResponse(url.pathname, "real_account_required"), requestId, allowedOrigin);
+        } else if ([LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_DIRECTORY_GROUPS_ROUTE].includes(url.pathname)) {
+          const data = url.pathname === LICENSE_DIRECTORY_SEARCH_ROUTE
+            ? await fixtureLicenseDirectory.search(fixtureSession, url.searchParams)
+            : await fixtureLicenseDirectory.groups(fixtureSession, url.searchParams);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { source: "synthetic-fixture", ...data, fetchedAt: new Date().toISOString() }, sources: fixtureSourceStatus(url.pathname) }, requestId, allowedOrigin);
         } else if (url.pathname === "/api/reference/bridge-config") {
           json(res, 200, availableResponse(url.pathname, "bridge.config", bridgeFixture), requestId, allowedOrigin);
         } else if (url.pathname === "/api/reference/kyc-countries") {
@@ -623,6 +906,8 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
     if (runtimeConfig.mode === "live") {
       try {
         if (!hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        tenantDirectory.authorize(session, "account.read");
         const result = await liveData.load(url.pathname, sessionContext, url.searchParams);
         json(res, result.state === "unavailable" ? 503 : 200, result, requestId, allowedOrigin);
       } catch (error) {

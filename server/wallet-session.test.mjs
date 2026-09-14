@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { request as httpRequest } from "node:http";
 import { createEncryptedFileWalletSessionStore } from "./wallet-session-store.mjs";
+import { createEncryptedFileTenantDirectory } from "./tenant-directory.mjs";
 
 const origin = "http://localhost:5173";
 const account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
@@ -42,22 +43,25 @@ test("provider-audience SIWE retains the explicit NodeHub origin, nonce and boun
 test("optional encrypted session storage survives restart without exposing tokens", async () => {
   const directory = mkdtempSync(join(tmpdir(), "nodehub-wallet-session-"));
   const filePath = join(directory, "sessions.enc");
+  const tenantFilePath = join(directory, "tenants.enc");
   const encryptionKey = Buffer.alloc(32, 7);
+  const tenantEncryptionKey = Buffer.alloc(32, 8);
+  const tenantOptions = { filePath: tenantFilePath, encryptionKey: tenantEncryptionKey };
   const request = async path => path.includes("grant_type") ? tokens() : identity();
   try {
-    const first = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }) });
+    const first = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }), tenantDirectory: createEncryptedFileTenantDirectory(tenantOptions) });
     const signed = await signedChallenge(first);
-    const second = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }) });
+    const second = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }), tenantDirectory: createEncryptedFileTenantDirectory(tenantOptions) });
     const verified = await second.verify(signed);
     const persisted = readFileSync(filePath, "utf8");
     assert.equal(persisted.includes("test-upstream"), false);
     assert.equal(persisted.includes(signed.message), false);
     assert.equal(statSync(filePath).mode & 0o777, 0o600);
 
-    const afterRestart = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }) });
+    const afterRestart = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }), tenantDirectory: createEncryptedFileTenantDirectory(tenantOptions) });
     assert.equal((await afterRestart.session({ origin, cookieHeader: cookieHeader(verified) })).authenticated, true);
     await afterRestart.logout({ origin, cookieHeader: cookieHeader(verified) });
-    const afterLogout = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }) });
+    const afterLogout = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }), tenantDirectory: createEncryptedFileTenantDirectory(tenantOptions) });
     assert.equal((await afterLogout.session({ origin, cookieHeader: cookieHeader(verified) })).authenticated, false);
     assert.throws(() => createEncryptedFileWalletSessionStore({ filePath, encryptionKey: Buffer.alloc(32, 8) }), /WALLET_SESSION_STORAGE_INVALID/);
   } finally {

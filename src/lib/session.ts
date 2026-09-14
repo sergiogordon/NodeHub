@@ -1,6 +1,13 @@
 import { getInjectedWalletProvider, readWalletConnection, requestWalletSignature, WalletRequestTimeout, type WalletConnectionState } from "./wallet";
 
-export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null };
+export type AccountEntitlements = {
+  planId: string | null;
+  planLabel: string | null;
+  capabilities: string[];
+  usage: { period: string; monthlyMessageAssist: number };
+  limits: { monthlyMessageAssist: number | null; maxMembers: number };
+};
+export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements };
 export const signedOutSession: AccountSession = { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
 
 export const authMessage = (code: string) => ({
@@ -88,7 +95,8 @@ async function authRequest(path: string, payload: unknown, signal?: AbortSignal)
 export async function getAccountSession(signal?: AbortSignal): Promise<AccountSession> {
   const { response, body } = await requestJson("/api/session", { credentials: "same-origin", cache: "no-store" }, signal);
   const result = body as { data?: AccountSession };
-  if (!response.ok || !result?.data || !["unetwork", "synthetic-fixture"].includes(result.data.source)) return signedOutSession;
+  if (response.status === 401) return signedOutSession;
+  if (!response.ok || !result?.data || !["unetwork", "synthetic-fixture"].includes(result.data.source)) throw new SignInError("AUTH_INVALID_RESPONSE");
   const session = result.data;
   if (session.demo && session.source !== "synthetic-fixture") throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   if (session.authenticated && (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId))) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");

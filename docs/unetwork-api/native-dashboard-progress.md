@@ -151,12 +151,16 @@ Current UI additions:
   settings without sending a request. The final upstream action remains
   unavailable until actor authorization, request-state semantics, side effects,
   and exact readback are verified.
-- License inventory now supports compact page-scoped search across returned
-  aliases/IDs/devices/nodes plus bound, leased, and flagged filters. It does
-  not claim fleet-wide search until the upstream query contract is verified.
-  Results can be sorted by alias, highest reported uptime, or lease end date;
-  long identifiers stay secondary to concise status badges and operational
-  facts.
+- License inventory now supports account-wide alias and last-four lookup through
+  a server-side index built from the verified, account-scoped provider pages.
+  The browser still renders bounded result pages, while the index reconciles
+  the complete provider total before reporting coverage. Nodes, Dispenser, and
+  Messages use the same directory so a license found outside the current 20-row
+  page remains selectable without exposing provider tokens. Groups use a
+  separate complete-catalog read and do not trigger a license scan. Bound,
+  leased, flagged, device, and node filters remain explicit UI refinements on
+  the returned search page; long identifiers stay secondary to concise status
+  badges and operational facts.
 
 Build, the 210-test suite, contract/secret/client artifact audits, bundle audit,
 and public canary all pass in the latest verification run. Tests use isolated

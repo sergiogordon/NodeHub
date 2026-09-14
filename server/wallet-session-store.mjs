@@ -8,6 +8,8 @@ const MAX_SESSIONS = 256;
 const MAX_CHALLENGES = 256;
 const HANDLE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const WALLET_PATTERN = /^0x[0-9a-fA-F]{40}$/;
+const TENANT_PATTERN = /^acct_[A-Za-z0-9_-]{32,64}$/;
+const ORGANIZATION_PATTERN = /^org_[A-Za-z0-9_-]{32,64}$/;
 
 function assertString(value, code, max = 8192) {
   if (typeof value !== "string" || value.length === 0 || value.length > max || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value)) throw new Error(code);
@@ -54,6 +56,8 @@ function persistedSession(value) {
   assertString(value.refreshToken, "WALLET_SESSION_STORAGE_INVALID", 16 * 1024);
   assertFiniteExpiry(value.accessExpires, "WALLET_SESSION_STORAGE_INVALID");
   assertFiniteExpiry(value.expires, "WALLET_SESSION_STORAGE_INVALID");
+  if (value.tenantId !== undefined && value.tenantId !== null && !TENANT_PATTERN.test(value.tenantId)) throw new Error("WALLET_SESSION_STORAGE_INVALID");
+  if (value.organizationId !== undefined && value.organizationId !== null && !ORGANIZATION_PATTERN.test(value.organizationId)) throw new Error("WALLET_SESSION_STORAGE_INVALID");
   return {
     accessToken: value.accessToken,
     refreshToken: value.refreshToken,
@@ -62,6 +66,8 @@ function persistedSession(value) {
     subjectId: value.subjectId,
     walletAddress: value.walletAddress,
     chainId: value.chainId,
+    tenantId: value.tenantId ?? null,
+    organizationId: value.organizationId ?? null,
     expires: value.expires,
     refreshing: null,
   };
@@ -113,6 +119,8 @@ function persist(filePath, encryptionKey, challenges, sessions) {
       subjectId: value.subjectId,
       walletAddress: value.walletAddress,
       chainId: value.chainId,
+      tenantId: value.tenantId ?? null,
+      organizationId: value.organizationId ?? null,
       expires: value.expires,
     }]),
   };

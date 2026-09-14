@@ -9,6 +9,7 @@ import { DataTable } from "./data-table";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { LicenseHistory, type HistoryContext } from "./license-history";
+import { operatorContextHref } from "../lib/operator-context";
 
 const PAGE_SIZE = 25;
 type ScanStatus = "all" | "bound" | "leased" | "flagged";
@@ -81,13 +82,13 @@ export function FleetPerformanceScan({ identity, revision, onUnauthorized, onDat
             <p className="panel-note pb-2">Showing {visible.length} of {filtered.length} filtered rows · {rows.length.toLocaleString()} scanned</p>
           </div>
           <DataTable label="All scanned license performance" headers={["License", "Node", "7D uptime", "24H rewards", "7D rewards", "Lifetime rewards"]} rows={visible.map(row => [
-            <button className="min-h-11 max-w-52 text-left" aria-label={`Inspect reward and uptime history for ${row.alias || row.licenseId}`} aria-pressed={selectedLicenseId === row.licenseId} onClick={() => setSelectedLicenseId(row.licenseId!)}><span className="block truncate font-medium text-[var(--blue)] hover:underline" title={row.licenseId}>{row.alias || row.licenseId}</span><span className="mt-1 block text-xs text-[var(--text-subtle)]">Inspect reward &amp; uptime</span></button>,
+            <button type="button" className="min-h-11 max-w-52 text-left" aria-label={`Inspect reward and uptime history for ${row.alias || row.licenseId}`} aria-pressed={selectedLicenseId === row.licenseId} onClick={() => setSelectedLicenseId(row.licenseId!)}><span className="block truncate font-medium text-[var(--blue)] hover:underline" title={row.licenseId}>{row.alias || row.licenseId}</span><span className="mt-1 block text-xs text-[var(--text-subtle)]">Inspect reward &amp; uptime</span></button>,
             <span className="block max-w-44 truncate" title={row.nodeId}>{row.nodeId}</span>, formatUptime(row.uptime7d), formatRewards(String(row.ups24hMicros)), formatRewards(String(row.ups7dMicros)), formatRewards(String(row.upsAllMicros)),
           ])} empty="No scanned licenses match these filters." />
           {selectedRow && <section className="mt-5 border-t border-[var(--border-soft)] pt-5" aria-label="Selected scanned license analysis"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-base font-semibold text-[var(--text-strong)]">Selected license analysis</h3><p className="panel-note mt-1">{selectedRow.alias || selectedRow.licenseId} · History is loaded from the ownership-checked account endpoint.</p></div><Button variant="ghost" size="sm" onClick={() => setSelectedLicenseId(null)}>Close analysis</Button></div><div className="mt-4"><LicenseHistory key={selectedRow.licenseId} licenseId={selectedRow.licenseId!} initiallyOpened compact identity={identity} revision={revision} onUnauthorized={onUnauthorized} /></div></section>}
           <nav aria-label="Whole-fleet analytics pagination" className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-subtle)]"><span>{start}–{end} of {filtered.length.toLocaleString()} filtered rows</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(value => value - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={end >= filtered.length} onClick={() => setPage(value => value + 1)}>Next</Button></div></nav>
         </details>
-        <p className="panel-note mt-4">Scan observed {formatTimestampUtc(data.fetchedAt)} UTC. Select a scanned license above to inspect its reward and uptime history, or open Licenses for the concise workspace.</p><a className="section-link mt-2" href="#/licenses">Open license inventory</a>
+        <p className="panel-note mt-4">Scan observed {formatTimestampUtc(data.fetchedAt)} UTC. Select a scanned license above to inspect its reward and uptime history, or open Licenses for the concise workspace.</p><a className="section-link mt-2" href={operatorContextHref("#/licenses")}>Open license inventory</a>
       </>}
     </CardContent>
   </Card>;

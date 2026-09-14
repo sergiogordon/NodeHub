@@ -1,5 +1,9 @@
 # Authentication evidence
 
+> Historical notes below include superseded origin restrictions. For current
+> verified login behavior use [provider-audience login](provider-audience-login.md)
+> and the [hosted release status](../production-release.md).
+
 Status: local real-exchange integration implemented; production acceptance
 incomplete. A fresh Coinbase/Comet test now confirms that Unetwork rejects
 `http://localhost:5173/` at its Web3 exchange. See

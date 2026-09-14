@@ -35,7 +35,15 @@ export function startResourceRead<T>(
     const unauthorized = error instanceof BffClientError && error.status === 401;
     const timedOut = error instanceof BffClientError && error.code === "BFF_READ_TIMEOUT";
     const licenseUnavailable = error instanceof BffClientError && error.code === "LICENSE_NOT_AVAILABLE";
-    publish({ ...empty, error: unauthorized ? "Your account session has ended. Sign in again to continue." : licenseUnavailable ? "This license is not available in your current account. Refresh the license list." : timedOut ? "This request took too long. Refresh to try again." : "We couldn’t load this section. Refresh to try again." });
+    const accountErrors: Record<string, string> = {
+      SUBSCRIPTION_INACTIVE: "Subscription access is unavailable. Check Account & plan in Settings; refreshing or signing in again will not resolve a billing issue.",
+      PLAN_USAGE_LIMIT_REACHED: "Your monthly draft allowance has been reached. Review existing drafts or check your usage in Settings.",
+      MESSAGE_ASSIST_IN_PROGRESS: "Draft preparation is already running for this account. Wait for it to finish before trying again.",
+      PLAN_NOT_CONFIGURED: "Your account plan is unavailable. Contact the NodeHub administrator.",
+      TENANT_DIRECTORY_STORAGE_UNAVAILABLE: "Account storage is temporarily unavailable. Try again after service is restored.",
+    };
+    const accountError = error instanceof BffClientError ? accountErrors[error.code] : undefined;
+    publish({ ...empty, error: accountError ?? (unauthorized ? "Your account session has ended. Sign in again to continue." : licenseUnavailable ? "This license is not available in your current account. Refresh the license list." : timedOut ? "This request took too long. Refresh to try again." : "We couldn’t load this section. Refresh to try again.") });
     if (unauthorized) onUnauthorized?.();
   });
   return () => { active = false; controller.abort(); };

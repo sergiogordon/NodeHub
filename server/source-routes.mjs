@@ -47,6 +47,7 @@ const rpcReads = [
   ["news.feed", "news_get_feed"],
   ["news.post", "news_get_post"],
   ["rewards.available-bank-withdrawal", "rewards_compute_available_bank_withdrawal"],
+  ["settings.communication-preferences", "communication_prefs_get"],
   ["survey.sessions", "survey_get_sessions"],
 ];
 
@@ -55,6 +56,7 @@ const rpcMutations = [
   ["cli.task.pause", "cli_task_pause"],
   ["cli.task.resume", "cli_task_resume"],
   ["cli.task.unenroll", "cli_task_unenroll"],
+  ["settings.communication-preferences-save", "communication_pref_set"],
   ["lease.extension.approve", "lease_extension_approve"],
   ["lease.extension.bulk-extend", "lease_extension_bulk_extend"],
   ["lease.extension.cancel", "lease_extension_cancel"],
@@ -129,6 +131,15 @@ sourceOnlyRoutes["license.analytics-by-licenses"] = Object.freeze({
   ...sourceOnlyRoutes["license.analytics-by-licenses"],
   requestShape: "{ p_license_ids: string[], p_since: ISO date } (source-observed)",
   responseShape: "Unknown RPC result; the bundle returns data ?? [] without a client-side projection or shape guard. Ownership, ordering, date coverage, and reward/uptime semantics remain unknown",
+});
+
+// The current portal bundle gives the single-license messaging write an
+// exact body. Keep the route source-only until an explicit NodeHub command
+// adapter performs ownership checks and verified readback.
+sourceOnlyRoutes["messaging.send"] = Object.freeze({
+  ...sourceOnlyRoutes["messaging.send"],
+  requestShape: "{ leaseId, body } (source-observed; body is trimmed and capped at 5000 characters by the portal)",
+  responseShape: "{ message: { id, conversationId?, body, sentAt, senderUserId, readAt? } } (source-observed; provider error, idempotency, and subject semantics remain unverified)",
 });
 
 export const SOURCE_ONLY_UPSTREAM_ROUTES = Object.freeze(sourceOnlyRoutes);

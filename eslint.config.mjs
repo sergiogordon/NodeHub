@@ -1,0 +1,27 @@
+import js from "@eslint/js";
+import globals from "globals";
+import tseslint from "typescript-eslint";
+
+export default [
+  { ignores: ["dist/**", "node_modules/**"] },
+  {
+    files: ["server/**/*.mjs"],
+    languageOptions: { globals: globals.node },
+    rules: {
+      ...js.configs.recommended.rules,
+      "no-unused-vars": "off",
+      // These expressions reject hostile control characters; redacted errors
+      // intentionally omit upstream causes containing account information.
+      "no-control-regex": "off",
+      "preserve-caught-error": "off",
+    },
+  },
+  { files: ["server/**/*.test.mjs"], rules: { "no-useless-escape": "off" } },
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    languageOptions: { parser: tseslint.parser, globals: globals.browser, parserOptions: { ecmaFeatures: { jsx: true } } },
+    // TypeScript's strict compiler handles names and types. These rules catch
+    // control-flow and syntax mistakes without duplicating compiler diagnostics.
+    rules: { "no-debugger": "error", "no-duplicate-case": "error", "no-unreachable": "error", "no-unsafe-finally": "error", "no-constant-binary-expression": "error" },
+  },
+];

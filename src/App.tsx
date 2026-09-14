@@ -1,15 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Download, LoaderCircle, RefreshCw } from "lucide-react";
+import { createElement, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { ArrowRight, Download, LoaderCircle, RefreshCw } from "lucide-react";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./components/ui/card";
 import { Input } from "./components/ui/input";
 import { DataTable } from "./components/data-table";
-import { Trend } from "./components/earnings-trend";
 import { MetricStrip } from "./components/metric-strip";
 import { formatDate as dateLabel, formatRewardsUsd as reward } from "./lib/reward-format";
 import { RewardValuationNote } from "./components/reward-valuation-note";
-import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts } from "./lib/bff-client";
+import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensesOverview, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts, type LicenseRecord } from "./lib/bff-client";
 import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection, WalletRequestCancelled } from "./lib/wallet";
 import { getAccountSession, signIn, signOut, signedOutSession, SignInError, type AccountSession } from "./lib/session";
 import { connectionPresentation } from "./lib/connection-state";
@@ -17,23 +16,79 @@ import { ConnectAccountCard } from "./components/account-connection";
 import { startResourceRead, type Resource } from "./lib/resource-state";
 import { useDashboardPage } from "./lib/navigation";
 import { DashboardShell } from "./components/dashboard-shell";
-import { Overview, SectionLink } from "./components/overview-dashboard";
+import type { HistoryContext } from "./components/license-history";
 import { formatUptime } from "./lib/uptime-format";
-import { LicenseHistory, type HistoryContext } from "./components/license-history";
-import { LicenseDetail } from "./components/license-detail";
-import { EarningLicenses } from "./components/earning-licenses";
-import { NetworkAnalytics } from "./components/network-analytics";
-import { Trends } from "./components/trends-workspace";
-import { RewardAnalytics } from "./components/reward-analytics";
-import { LicenseInventory } from "./components/license-inventory";
-import { WorkspaceActions } from "./components/workspace-actions";
-import { SettingsWorkspace } from "./components/settings-workspace";
 import type { EarningLicenseSnapshot } from "./lib/earning-license-series";
-import { InsightsWorkspace } from "./components/insights-workspace";
-import { TasksWorkspace } from "./components/tasks-workspace";
-import { DispenserWorkspace } from "./components/dispenser-workspace";
-import { MessagesWorkspace } from "./components/messages-workspace";
-import { NetworkIncentivesWorkspace } from "./components/network-incentives-workspace";
+import { operatorContextHref, useOperatorContext } from "./lib/operator-context";
+import { sourceLabel } from "./lib/source-labels";
+import { useLicenseDirectorySearch } from "./lib/license-directory-search";
+import { LicenseDirectoryPagination } from "./components/license-directory-pagination";
+
+// Keep secondary workspaces out of the initial dashboard chunk. The overview
+// remains fast to render, while each less-frequent workspace is fetched only
+// when the operator opens that route.
+type SyncComponentRegistry = Record<string, ComponentType<any>>;
+
+function syncComponent(name: string) {
+  const registry = (globalThis as typeof globalThis & { __NODEHUB_SYNC_COMPONENTS__?: SyncComponentRegistry }).__NODEHUB_SYNC_COMPONENTS__;
+  return registry?.[name];
+}
+
+function adaptiveLazy(name: string, loader: () => Promise<any>): ComponentType<any> {
+  const Loaded = lazy(loader) as ComponentType<any>;
+  return function AdaptiveComponent(props: any) {
+    const Override = syncComponent(name);
+    return createElement(Override ?? Loaded, props);
+  };
+}
+
+const LazyInsightsWorkspace = adaptiveLazy("InsightsWorkspace", () => import("./components/insights-workspace").then(module => ({ default: module.InsightsWorkspace })));
+const LazyTasksWorkspace = adaptiveLazy("TasksWorkspace", () => import("./components/tasks-workspace").then(module => ({ default: module.TasksWorkspace })));
+const LazyDispenserWorkspace = adaptiveLazy("DispenserWorkspace", () => import("./components/dispenser-workspace").then(module => ({ default: module.DispenserWorkspace })));
+const LazyMessagesWorkspace = adaptiveLazy("MessagesWorkspace", () => import("./components/messages-workspace").then(module => ({ default: module.MessagesWorkspace })));
+const LazyNetworkIncentivesWorkspace = adaptiveLazy("NetworkIncentivesWorkspace", () => import("./components/network-incentives-workspace").then(module => ({ default: module.NetworkIncentivesWorkspace })));
+const LazyTrends = adaptiveLazy("Trends", () => import("./components/trends-workspace").then(module => ({ default: module.Trends })));
+const LazyEarningLicenses = adaptiveLazy("EarningLicenses", () => import("./components/earning-licenses").then(module => ({ default: module.EarningLicenses })));
+const LazyOverview = adaptiveLazy("Overview", () => import("./components/overview-dashboard").then(module => ({ default: module.Overview })));
+const LazyTrend = adaptiveLazy("Trend", () => import("./components/earnings-trend").then(module => ({ default: module.Trend })));
+const LazyRewardAnalytics = adaptiveLazy("RewardAnalytics", () => import("./components/reward-analytics").then(module => ({ default: module.RewardAnalytics })));
+const LazyLicenseHistory = adaptiveLazy("LicenseHistory", () => import("./components/license-history").then(module => ({ default: module.LicenseHistory })));
+const LazyLicenseDetail = adaptiveLazy("LicenseDetail", () => import("./components/license-detail").then(module => ({ default: module.LicenseDetail })));
+const LazyLicenseInventory = adaptiveLazy("LicenseInventory", () => import("./components/license-inventory").then(module => ({ default: module.LicenseInventory })));
+const LazyNetworkAnalytics = adaptiveLazy("NetworkAnalytics", () => import("./components/network-analytics").then(module => ({ default: module.NetworkAnalytics })));
+const LazyWorkspaceActions = adaptiveLazy("WorkspaceActions", () => import("./components/workspace-actions").then(module => ({ default: module.WorkspaceActions })));
+const LazySettingsWorkspace = adaptiveLazy("SettingsWorkspace", () => import("./components/settings-workspace").then(module => ({ default: module.SettingsWorkspace })));
+const LazyAccountPlanSummary = adaptiveLazy("AccountPlanSummary", () => import("./components/account-plan-summary").then(module => ({ default: module.AccountPlanSummary })));
+
+type DeferredEarningLicensesProps = ComponentProps<typeof LazyEarningLicenses> & { sourceReady: boolean };
+function DeferredEarningLicenses(props: DeferredEarningLicensesProps) {
+  const target = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(() => Boolean(props.initialCounts));
+  useEffect(() => {
+    if (props.initialCounts) setReady(true);
+  }, [props.initialCounts]);
+  useEffect(() => {
+    if (ready || !props.sourceReady) return;
+    const node = target.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setReady(true);
+      return;
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setReady(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "240px 0px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [props.sourceReady, ready]);
+  return ready ? <LazyEarningLicenses {...props} /> : <div ref={target} aria-hidden="true" className="h-px" />;
+}
+
+function WorkspaceLoading() {
+  return <p role="status" className="loading-line flex items-center gap-3 text-sm"><LoaderCircle className="animate-spin" size={16} aria-hidden="true" />Loading workspace…</p>;
+}
 
 const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
@@ -46,35 +101,6 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
-const sourceLabels: Record<string, string> = {
-  "rewards.balance": "Available rewards",
-  "rewards.allocations-summary": "Pending and recorded rewards",
-  "rewards.daily-statistics": "Earnings trend",
-  "rewards.withdrawals": "Payout history",
-  "rewards.allocations": "Reward allocations",
-  "licenses.groups": "License groups",
-  "licenses.list": "License inventory",
-  "licenses.ids": "License identity data",
-  "licenses.activation-credits": "Activation credits",
-  "licenses.activation-credit-transactions": "Activation credit history",
-  "licenses.ban-list": "License restrictions",
-  "licenses.uno-summary": "License summary",
-  "rewards.pending-allocations": "Per-license pending rewards",
-  "statistics.incentives-by-hour": "Hourly incentives",
-  "statistics.withdrawals-summary": "Withdrawal summary",
-  "statistics.fleet-summary": "Fleet summary",
-  "statistics.license-performance": "Fleet performance",
-  "statistics.license-daily": "License daily performance",
-  "kyc.status": "Verification status",
-  "wallet.settings": "Lease preferences",
-  "messaging.conversations": "Message counts",
-  "messaging.opt-in": "Messaging preference",
-  "bridge.config": "Bridge networks",
-  "bridge.transit-assets": "Assets in transit",
-  "bridge.requests": "Bridge activity",
-  "bridge.quote": "Bridge estimate",
-};
-const sourceLabel = (id: string) => sourceLabels[id] ?? "Additional account data";
 const loadSummary = (signal?: AbortSignal) => getDashboardSummary(undefined, signal);
 const loadBridge = (signal?: AbortSignal) => getBridgeOverview(undefined, signal);
 const loadAccount = (signal?: AbortSignal) => getAccountStatus(undefined, signal);
@@ -142,31 +168,53 @@ function Rewards({ data, missing, earningHistory = [] }: { data: DashboardSummar
     { label: "Pending rewards", value: reward(data.pendingMicros), details: ["Awaiting allocation completion"] },
     { label: "Lifetime recorded rewards", value: reward(data.recordedMicros), details: ["USD · before withdrawal fees"] },
   ]} /><RewardValuationNote />
-    <RewardAnalytics daily={data.daily} />
+    <LazyRewardAnalytics daily={data.daily} />
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Reward windows</CardTitle><p className="panel-note mt-1">Provider allocation summary · USD before withdrawal fees</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{windows.map(([label, value]) => <div key={label} className="rounded-lg border border-[var(--border-soft)] bg-[var(--surface-inset)] p-4"><dt className="metric-label">{label}</dt><dd className="mt-2 text-xl font-semibold tabular-nums text-[var(--text-strong)]">{reward(value)}</dd></div>)}</dl></CardContent></Card>
-    <div className="mt-5"><Trend daily={data.daily} earningHistory={earningHistory} unavailable={missing.includes("rewards.daily-statistics")} /></div>
+    <div className="mt-5"><LazyTrend daily={data.daily} earningHistory={earningHistory} unavailable={missing.includes("rewards.daily-statistics")} /></div>
     <Card className="table-panel mt-5"><CardHeader className="flex-row items-start justify-between gap-3"><div><CardTitle>Recent payouts</CardTitle><p className="panel-note mt-1">Loaded account payouts · export stays local to the records on this page</p></div><Button variant="outline" size="sm" disabled={missing.includes("rewards.withdrawals") || data.withdrawals.length === 0} onClick={exportPayouts}><Download size={14} aria-hidden="true" />Export CSV</Button></CardHeader><CardContent><DataTable label="Recent payouts" unavailable={missing.includes("rewards.withdrawals")} headers={["Date", "Rewards", "Source", "Status"]} rows={data.withdrawals.map(r => [dateLabel(r.date), reward(r.amountMicros), r.source, <Badge variant={r.status === "Completed" ? "success" : "warning"}>{r.status}</Badge>])} empty="No payouts returned." /></CardContent></Card>
-    <WorkspaceActions title="Reward workspace" description="Move from account totals to the exact license, payout, and trend view you need." actions={[{ label: "Inspect rewards by license", href: "#/nodes", detail: "Compare uptime and reward windows for each returned performance record." }, { label: "Review license inventory", href: "#/licenses", detail: "Search licenses and open review-only management actions." }, { label: "Compare reward trends", href: "#/trends", detail: "Overlay account rewards with per-license performance." }]} />
-    <SectionLink page="nodes">Explore rewards by license</SectionLink>
+    <LazyWorkspaceActions title="Reward workspace" description="Move from account totals to the exact license, payout, and trend view you need." actions={[{ label: "Inspect rewards by license", href: "#/nodes", detail: "Compare uptime and reward windows for each returned performance record." }, { label: "Review license inventory", href: "#/licenses", detail: "Search licenses and open review-only management actions." }, { label: "Compare reward trends", href: "#/trends", detail: "Overlay account rewards with per-license performance." }]} />
+    <a href={operatorContextHref("#/nodes")} className="section-link">Explore rewards by license<ArrowRight size={15} aria-hidden="true" /></a>
   </>;
 }
 function Licenses({ data, missing, performance, performanceUnavailable, pendingRewards, pendingRewardsUnavailable, historyContext, pagination }: { data: LicensesOverview; missing: string[]; performance?: StatisticsOverview["licensePerformance"]; performanceUnavailable?: boolean; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean; historyContext?: HistoryContext; pagination?: ReactNode }) {
-  const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
+  const { context, updateContext } = useOperatorContext();
+  const [selectedLicense, setSelectedLicense] = useState<string | null>(context.licenseId);
+  const [selectedRecord, setSelectedRecord] = useState<LicenseRecord | null>(null);
   const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
   const inventory = data.licenses?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row);
-  const selected = inventory?.find(row => row.id === selectedLicense);
-  if (selected) return <LicenseDetail key={selected.id} license={selected} onBack={() => setSelectedLicense(null)} historyContext={historyContext} inventoryPage={data.pagination?.page ?? 1} onAliasSaved={alias => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
-  return <LicenseInventory data={data} missing={missing} performance={performance} performanceUnavailable={performanceUnavailable} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} historyContext={historyContext} pagination={pagination} onOpen={setSelectedLicense} onAliasSaved={(licenseId, alias) => setVerifiedAliases(previous => ({ ...previous, [licenseId]: alias }))} />;
+  const selected = selectedRecord?.id === selectedLicense ? selectedRecord : inventory?.find(row => row.id === selectedLicense);
+  useEffect(() => {
+    setSelectedLicense(context.licenseId);
+    setSelectedRecord(current => current?.id === context.licenseId ? current : context.licenseId ? inventory?.find(row => row.id === context.licenseId) ?? null : null);
+  }, [context.licenseId, data.licenses, verifiedAliases]);
+  const openLicense = (license: LicenseRecord) => { setSelectedLicense(license.id); setSelectedRecord(license); updateContext({ licenseId: license.id }); };
+  const backToInventory = () => { setSelectedLicense(null); updateContext({ licenseId: null }); };
+  if (selected) return <LazyLicenseDetail key={selected.id} license={selected} onBack={backToInventory} historyContext={historyContext} inventoryPage={selected.sourcePage ?? data.pagination?.page ?? 1} onAliasSaved={(alias: string) => setVerifiedAliases(previous => ({ ...previous, [selected.id]: alias }))} />;
+  return <LazyLicenseInventory data={data} missing={missing} performance={performance} performanceUnavailable={performanceUnavailable} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} historyContext={historyContext} pagination={pagination} onOpen={openLicense} onAliasSaved={(licenseId: string, alias: string) => setVerifiedAliases(previous => ({ ...previous, [licenseId]: alias }))} />;
 }
+type NodeDisplayRow = { licenseId?: string; nodeId?: string | null; alias?: string | null; leased?: boolean | null; bound?: boolean | null; flagged?: boolean | null; uptime7d?: number | null; ups24hMicros?: string | number | null; ups7dMicros?: string | number | null; ups30dMicros?: string | number | null; upsAllMicros?: string | number | null };
 function Nodes({ data, missing, historyContext, earningHistory = [] }: { data: StatisticsOverview; missing: string[]; historyContext?: HistoryContext; earningHistory?: EarningLicenseSnapshot[] }) {
-  const [selectedLicense, setSelectedLicense] = useState<string | null>(null);
+  const { context, updateContext } = useOperatorContext();
+  const [selectedLicense, setSelectedLicense] = useState<string | null>(context.licenseId);
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "bound" | "leased" | "flagged">("all");
+  const [searchPage, setSearchPage] = useState(1);
+  const initialNodeStatus = context.status === "bound" || context.status === "leased" || context.status === "flagged" ? context.status : "all";
+  const [statusFilter, setStatusFilter] = useState<"all" | "bound" | "leased" | "flagged">(initialNodeStatus);
   const [sortBy, setSortBy] = useState<"rewards" | "uptime" | "alias">("rewards");
   const fleet = data.fleetSummary[0];
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const stage = (row: StatisticsOverview["licensePerformance"][number]) => row.flagged ? "Flagged" : row.leased ? "Leased" : row.bound ? "Bound" : "Unassigned";
-  const visibleFleet = useMemo(() => data.licensePerformance.filter(row => {
+  const directorySearch = useLicenseDirectorySearch({ query, page: searchPage, pageSize: 100, identity: historyContext?.identity, revision: historyContext?.revision, enabled: Boolean(historyContext?.identity && normalizedQuery), onUnauthorized: historyContext?.onUnauthorized });
+  const searchActive = normalizedQuery.length > 0;
+  const searchPending = searchActive && (!directorySearch || directorySearch.loading);
+  const searchUnavailable = searchActive && Boolean(directorySearch?.error && !directorySearch.data);
+  const performanceByLicense = useMemo(() => new Map(data.licensePerformance.filter(row => row.licenseId).map(row => [row.licenseId!, row])), [data.licensePerformance]);
+  const searchRows = useMemo<NodeDisplayRow[]>(() => (directorySearch?.data?.licenses ?? []).map(record => {
+    const performance = performanceByLicense.get(record.id);
+    return performance ?? { licenseId: record.id, nodeId: record.nodeId, alias: record.alias, leased: record.isLeased, bound: record.isBound, flagged: record.flagged, uptime7d: record.uptime, ups24hMicros: null, ups7dMicros: null, ups30dMicros: null, upsAllMicros: null };
+  }), [directorySearch?.data?.licenses, performanceByLicense]);
+  const baseFleet: NodeDisplayRow[] = searchActive ? searchRows : data.licensePerformance;
+  const stage = (row: NodeDisplayRow) => row.flagged ? "Flagged" : row.leased ? "Leased" : row.bound ? "Bound" : "Unassigned";
+  const visibleFleet = useMemo(() => baseFleet.filter(row => {
     const values = [row.alias, row.licenseId, row.nodeId].map(value => value?.toLocaleLowerCase() ?? "");
     const matchesQuery = !normalizedQuery || values.some(value => value.includes(normalizedQuery));
     const matchesStatus = statusFilter === "all" || statusFilter === "bound" && row.bound || statusFilter === "leased" && row.leased || statusFilter === "flagged" && row.flagged;
@@ -174,8 +222,14 @@ function Nodes({ data, missing, historyContext, earningHistory = [] }: { data: S
   }).slice().sort((a, b) => {
     if (sortBy === "uptime") return (b.uptime7d ?? -1) - (a.uptime7d ?? -1) || (a.alias ?? "").localeCompare(b.alias ?? "");
     if (sortBy === "alias") return (a.alias ?? a.licenseId ?? "").localeCompare(b.alias ?? b.licenseId ?? "");
-    return b.ups7dMicros - a.ups7dMicros || (a.alias ?? a.licenseId ?? "").localeCompare(b.alias ?? b.licenseId ?? "");
-  }), [data.licensePerformance, normalizedQuery, sortBy, statusFilter]);
+    return Number(b.ups7dMicros ?? -1) - Number(a.ups7dMicros ?? -1) || (a.alias ?? a.licenseId ?? "").localeCompare(b.alias ?? b.licenseId ?? "");
+  }), [baseFleet, normalizedQuery, sortBy, statusFilter]);
+  useEffect(() => {
+    setSelectedLicense(context.licenseId ?? null);
+    if (context.status === "bound" || context.status === "leased" || context.status === "flagged" || context.status === "all") setStatusFilter(context.status);
+  }, [context.licenseId, context.status, data.licensePerformance]);
+  const openLicenseHistory = (licenseId: string) => { setSelectedLicense(licenseId); updateContext({ licenseId }); };
+  const changeNodeStatus = (value: "all" | "bound" | "leased" | "flagged") => { setStatusFilter(value); updateContext({ status: value }); };
   const exportFleet = () => downloadCsv("nodehub-fleet-performance.csv", ["alias", "license_id", "node_id", "stage", "bound", "leased", "flagged", "uptime_7d", "rewards_24h", "rewards_7d", "rewards_all"], visibleFleet.map(row => [row.alias ?? "", row.licenseId ?? "", row.nodeId ?? "", stage(row), row.bound, row.leased, row.flagged, row.uptime7d ?? "", row.ups24hMicros, row.ups7dMicros, row.upsAllMicros]));
   return <div className="space-y-5"><MetricStrip label="Fleet rewards" items={[
     { label: "Bound licenses", value: count(fleet?.boundLicenses) },
@@ -190,13 +244,16 @@ function Nodes({ data, missing, historyContext, earningHistory = [] }: { data: S
       { label: "Best uptime", value: formatUptime(fleet?.bestUptime) },
       { label: "Worst uptime", value: formatUptime(fleet?.worstUptime) },
     ]} />
-    <Card className="table-panel mt-5"><CardHeader className="gap-3"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Fleet performance</CardTitle><p className="panel-note mt-1">Search, sort, export, and expand a returned license without leaving the fleet view.</p></div><Button variant="outline" size="sm" disabled={visibleFleet.length === 0} onClick={exportFleet}><Download size={14} aria-hidden="true" />Export CSV</Button></div><div className="command-bar mb-0"><label className="chart-control-label flex-1"><span>Search fleet records</span><Input aria-label="Search fleet records" type="search" placeholder="Search alias, license, or node" value={query} onChange={event => setQuery(event.target.value)} /></label><label className="chart-control-label"><span>Status</span><select aria-label="Filter fleet by status" className="ui-select" value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}><option value="all">All returned</option><option value="bound">Bound</option><option value="leased">Leased</option><option value="flagged">Flagged</option></select></label><label className="chart-control-label"><span>Sort</span><select aria-label="Sort fleet records" className="ui-select" value={sortBy} onChange={event => setSortBy(event.target.value as typeof sortBy)}><option value="rewards">Highest 7D rewards</option><option value="uptime">Highest uptime</option><option value="alias">Alias</option></select></label></div></CardHeader><CardContent>
-      <p className="mb-3 text-xs text-[var(--text-muted)]">{visibleFleet.length} of {data.licensePerformance.length} performance records returned on this page.</p>
+    <Card className="table-panel mt-5"><CardHeader className="gap-3"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Fleet performance</CardTitle><p className="panel-note mt-1">Search, sort, export, and expand a returned license without leaving the fleet view.</p></div><Button variant="outline" size="sm" disabled={visibleFleet.length === 0} onClick={exportFleet}><Download size={14} aria-hidden="true" />Export CSV</Button></div><div className="command-bar mb-0"><label className="chart-control-label flex-1"><span>Search all fleet licenses</span><Input aria-label="Search all fleet licenses" name="fleet-search" autoComplete="off" type="search" placeholder="Alias, license ID, or last 4" value={query} onChange={event => { setQuery(event.target.value); setSearchPage(1); }} /></label><label className="chart-control-label"><span>Status</span><select aria-label="Filter fleet by status" className="ui-select" value={statusFilter} onChange={event => changeNodeStatus(event.target.value as typeof statusFilter)}><option value="all">All returned</option><option value="bound">Bound</option><option value="leased">Leased</option><option value="flagged">Flagged</option></select></label><label className="chart-control-label"><span>Sort</span><select aria-label="Sort fleet records" className="ui-select" value={sortBy} onChange={event => setSortBy(event.target.value as typeof sortBy)}><option value="rewards">Highest 7D rewards</option><option value="uptime">Highest uptime</option><option value="alias">Alias</option></select></label></div></CardHeader><CardContent>
+      {searchPending && <p role="status" className="loading-line mb-3">Searching the complete provider-reported inventory…</p>}
+      {searchUnavailable && <p role="alert" className="state-callout mb-3 p-3 text-sm">The complete inventory search is unavailable right now. Clear the query to browse the loaded performance page.</p>}
+      <p className="mb-3 text-xs text-[var(--text-muted)]">{searchActive ? `${visibleFleet.length.toLocaleString()} of ${directorySearch?.data?.pagination.totalCount?.toLocaleString() ?? "—"} indexed license matches` : `${visibleFleet.length} of ${data.licensePerformance.length} performance records returned on this page.`}</p>
       <DataTable label="Fleet performance" unavailable={missing.includes("statistics.license-performance")} headers={["License / node details", "Stage", "7d uptime", "24h rewards", "7d rewards", "Total rewards"]} rows={visibleFleet.map((r, i) => [
-        <RecordDetails label={r.alias || (r.licenseId ? shortAddress(r.licenseId) : "License " + (i + 1))} fields={[["License ID", r.licenseId], ["Node ID", r.nodeId], ["Leased", r.leased == null ? "—" : r.leased ? "Yes" : "No"], ["Flagged", r.flagged == null ? "—" : r.flagged ? "Yes" : "No"], ["30-day rewards", reward(r.ups30dMicros)]]}>{historyContext && r.licenseId && <Button variant="outline" size="sm" onClick={() => setSelectedLicense(r.licenseId!)}>View reward & uptime history</Button>}</RecordDetails>,
+        <RecordDetails label={r.alias || (r.licenseId ? shortAddress(r.licenseId) : "License " + (i + 1))} fields={[["License ID", r.licenseId], ["Node ID", r.nodeId], ["Leased", r.leased == null ? "—" : r.leased ? "Yes" : "No"], ["Flagged", r.flagged == null ? "—" : r.flagged ? "Yes" : "No"], ["30-day rewards", reward(r.ups30dMicros)]]}>{historyContext && r.licenseId && <Button variant="outline" size="sm" onClick={() => openLicenseHistory(r.licenseId!)}>View reward & uptime history</Button>}</RecordDetails>,
         <Badge variant={r.flagged ? "warning" : r.leased || r.bound ? "success" : "muted"}>{stage(r)}</Badge>, formatUptime(r.uptime7d), reward(r.ups24hMicros), reward(r.ups7dMicros), reward(r.upsAllMicros),
-      ])} empty={data.licensePerformance.length ? "No returned fleet records match these filters." : "No fleet performance records returned."} />
-    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<WorkspaceActions title="Fleet actions" description="Take the next operator action without losing the current performance context." actions={[{ label: "Manage license inventory", href: "#/licenses", detail: "Open bulk selection, row diagnostics, and lease-review actions." }, { label: "Review reward history", href: "#/rewards", detail: "Inspect allocations and payout records for the account." }, { label: "Compare uptime trends", href: "#/trends", detail: "Open combined reward and uptime charts." }]} /><NetworkAnalytics data={data} /><Trend daily={data.daily ?? []} earningHistory={earningHistory} unavailable={missing.includes("rewards.daily-statistics")} /></div>;
+      ])} empty={searchPending ? "Searching the complete license index…" : searchUnavailable ? "Search is unavailable. Clear the query to browse the loaded performance page." : searchActive ? "No indexed licenses match these filters." : data.licensePerformance.length ? "No returned fleet records match these filters." : "No fleet performance records returned."} />
+      {searchActive && <LicenseDirectoryPagination label="Fleet license search" info={directorySearch?.data?.pagination} loading={Boolean(directorySearch?.loading)} onChange={setSearchPage} />}
+    </CardContent></Card>{selectedLicense && historyContext && <div className="mt-5"><LazyLicenseHistory key={selectedLicense} licenseId={selectedLicense} initiallyOpened {...historyContext} /></div>}<LazyWorkspaceActions title="Fleet actions" description="Take the next operator action without losing the current performance context." actions={[{ label: "Manage license inventory", href: "#/licenses", detail: "Open bulk selection, row diagnostics, and lease-review actions." }, { label: "Review reward history", href: "#/rewards", detail: "Inspect allocations and payout records for the account." }, { label: "Compare uptime trends", href: "#/trends", detail: "Open combined reward and uptime charts." }]} /><LazyNetworkAnalytics data={data} /><LazyTrend daily={data.daily ?? []} earningHistory={earningHistory} unavailable={missing.includes("rewards.daily-statistics")} /></div>;
 }
 function Bridge({ data }: { data: BridgeOverview }) {
   const [query, setQuery] = useState("");
@@ -212,11 +269,11 @@ function Bridge({ data }: { data: BridgeOverview }) {
     { label: "Supported chains", value: count(data.configuredChainCount) },
     { label: "Assets in transit", value: count(data.transitAssetCount) },
     { label: "Bridge requests", value: count(data.requestCount) },
-  ]} /><Card className="table-panel"><CardHeader className="gap-3"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Bridge activity</CardTitle><p className="panel-note mt-1">Inspect returned requests and export the loaded read-only activity.</p></div><Button variant="outline" size="sm" disabled={visibleRequests.length === 0} onClick={exportRequests}><Download size={14} aria-hidden="true" />Export CSV</Button></div><div className="command-bar mb-0"><label className="chart-control-label flex-1"><span>Search requests</span><Input aria-label="Search bridge requests" type="search" placeholder="Search request, asset, or chain" value={query} onChange={event => setQuery(event.target.value)} /></label><label className="chart-control-label"><span>Status</span><select aria-label="Filter bridge requests by status" className="ui-select" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="all">All returned</option>{statuses.map(status => <option key={status} value={status}>{status}</option>)}</select></label></div></CardHeader><CardContent><p className="mb-3 text-xs text-[var(--text-muted)]">{visibleRequests.length} of {data.requests.length} requests returned on this page.</p><DataTable label="Bridge activity" unavailable={data.requestCount == null} headers={["Created / request", "Route", "Asset", "Licenses", "Status"]} rows={visibleRequests.map(request => [<RecordDetails label={dateLabel(request.createdAt)} fields={[["Request ID", request.requestId], ["Created (UTC)", request.createdAt], ["Asset kind", request.assetKind], ["Amount owed", request.amountOwedWei ? request.amountOwedWei + " wei" : "Not reported"]]} />, request.srcChainId + " → " + request.dstChainId, request.assetKind ?? "Not reported", request.licenseCount, <Badge variant={String(request.status ?? "").toLocaleLowerCase().includes("complete") ? "success" : "info"}>{request.status ?? "Not reported"}</Badge>])} empty={data.requestCount == null ? "Bridge history is unavailable." : data.requests.length ? "No returned bridge requests match these filters." : "No bridge requests returned."} /></CardContent></Card>
-    <Card className="table-panel"><CardHeader><CardTitle>Bridge networks</CardTitle><p className="panel-note mt-1">Provider-reported configuration for supported routes. No transfer is initiated from this view.</p></CardHeader><CardContent><div className="group-summary-grid">{data.chains?.length ? data.chains.map(chain => <div className="group-summary-card" key={chain.chainId}><span className="license-chip-dot" aria-hidden="true" /><span className="min-w-0"><strong>{chain.name || `Chain ${chain.chainId}`}</strong><span>Chain {chain.chainId} · {chain.claimRequired ? "Claim required" : "No claim reported"}</span><span className="break-all font-mono">Bridge {chain.bridgeAddress}</span></span></div>) : <p className="panel-note">Bridge network configuration is unavailable.</p>}</div>{data.quote && <div className="metric-inset mt-4 rounded-lg border border-[var(--border-soft)] p-4"><p className="metric-label">Latest bridge estimate</p><div className="mt-3 grid gap-3 sm:grid-cols-3"><div><span className="panel-note">Destination chain</span><strong className="mt-1 block text-sm">{data.quote.dstChainId}</strong></div><div><span className="panel-note">Estimated owed</span><strong className="mt-1 block text-sm font-mono">{data.quote.estimatedOwedWei} wei</strong></div><div><span className="panel-note">Sampled</span><strong className="mt-1 block text-sm">{dateLabel(data.quote.sampledAt)}</strong></div></div></div>}</CardContent></Card><WorkspaceActions title="Bridge actions" description="Bridge activity is available for monitoring; transaction creation and signing remain outside NodeHub until the upstream contract is verified." actions={[{ label: "Review licenses in transit", href: "#/licenses", detail: "Open inventory and choose the In transit filter." }, { label: "Inspect security state", href: "#/security", detail: "Review account verification and session-related information." }, { label: "Create or sign transfer", detail: "Read-only bridge mode is active; no transfer write is available.", disabled: true }]} /><p className="panel-note">Read-only bridge activity. Creating or signing transfers is not supported in NodeHub yet.</p></div>;
+  ]} /><Card className="table-panel"><CardHeader className="gap-3"><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Bridge activity</CardTitle><p className="panel-note mt-1">Inspect returned requests and export the loaded read-only activity.</p></div><Button variant="outline" size="sm" disabled={visibleRequests.length === 0} onClick={exportRequests}><Download size={14} aria-hidden="true" />Export CSV</Button></div><div className="command-bar mb-0"><label className="chart-control-label flex-1"><span>Search requests</span><Input aria-label="Search bridge requests" name="bridge-search" autoComplete="off" type="search" placeholder="Search request, asset, or chain" value={query} onChange={event => setQuery(event.target.value)} /></label><label className="chart-control-label"><span>Status</span><select aria-label="Filter bridge requests by status" className="ui-select" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="all">All returned</option>{statuses.map(status => <option key={status} value={status}>{status}</option>)}</select></label></div></CardHeader><CardContent><p className="mb-3 text-xs text-[var(--text-muted)]">{visibleRequests.length} of {data.requests.length} requests returned on this page.</p><DataTable label="Bridge activity" unavailable={data.requestCount == null} headers={["Created / request", "Route", "Asset", "Licenses", "Status"]} rows={visibleRequests.map(request => [<RecordDetails label={dateLabel(request.createdAt)} fields={[["Request ID", request.requestId], ["Created (UTC)", request.createdAt], ["Asset kind", request.assetKind], ["Amount owed", request.amountOwedWei ? request.amountOwedWei + " wei" : "Not reported"]]} />, request.srcChainId + " → " + request.dstChainId, request.assetKind ?? "Not reported", request.licenseCount, <Badge variant={String(request.status ?? "").toLocaleLowerCase().includes("complete") ? "success" : "info"}>{request.status ?? "Not reported"}</Badge>])} empty={data.requestCount == null ? "Bridge history is unavailable." : data.requests.length ? "No returned bridge requests match these filters." : "No bridge requests returned."} /></CardContent></Card>
+    <Card className="table-panel"><CardHeader><CardTitle>Bridge networks</CardTitle><p className="panel-note mt-1">Provider-reported configuration for supported routes. No transfer is initiated from this view.</p></CardHeader><CardContent><div className="group-summary-grid">{data.chains?.length ? data.chains.map(chain => <div className="group-summary-card" key={String(chain.chainId) + chain.name}><span className="license-chip-dot" aria-hidden="true" /><span className="min-w-0"><strong>{chain.name || `Chain ${chain.chainId}`}</strong><span>Chain {chain.chainId} · {chain.claimRequired ? "Claim required" : "No claim reported"}</span><span className="break-all font-mono">Bridge {chain.bridgeAddress}</span></span></div>) : <p className="panel-note">Bridge network configuration is unavailable.</p>}</div>{data.quote && <div className="metric-inset mt-4 rounded-lg border border-[var(--border-soft)] p-4"><p className="metric-label">Latest bridge estimate</p><div className="mt-3 grid gap-3 sm:grid-cols-3"><div><span className="panel-note">Destination chain</span><strong className="mt-1 block text-sm">{data.quote.dstChainId}</strong></div><div><span className="panel-note">Estimated owed</span><strong className="mt-1 block text-sm font-mono">{data.quote.estimatedOwedWei} wei</strong></div><div><span className="panel-note">Sampled</span><strong className="mt-1 block text-sm">{dateLabel(data.quote.sampledAt)}</strong></div></div></div>}</CardContent></Card><LazyWorkspaceActions title="Bridge actions" description="Bridge activity is available for monitoring; transaction creation and signing remain outside NodeHub until the upstream contract is verified." actions={[{ label: "Review licenses in transit", href: "#/licenses", detail: "Open inventory and choose the In transit filter." }, { label: "Inspect security state", href: "#/security", detail: "Review account verification and session-related information." }, { label: "Create or sign transfer", detail: "Read-only bridge mode is active; no transfer write is available.", disabled: true }]} /><p className="panel-note">Read-only bridge activity. Creating or signing transfers is not supported in NodeHub yet.</p></div>;
 }
 function Account({ data, settings, missing = [] }: { data: AccountStatus; settings: boolean; missing?: string[] }) {
-  if (settings) return <div className="space-y-5"><SettingsWorkspace data={data} missing={missing} /><WorkspaceActions title="Settings actions" description="Keep settings review, license actions, and account security in the same operating loop." actions={[{ label: "Open license actions", href: "#/licenses", detail: "Review per-license settings, aliases, lease state, and inventory actions." }, { label: "Review security status", href: "#/security", detail: "Inspect account verification and session-related information." }, { label: "Save preference changes", detail: "Provider authorization and post-write readback are not verified.", disabled: true }]} /></div>;
+  if (settings) return <div className="space-y-5"><LazySettingsWorkspace data={data} missing={missing} /><LazyWorkspaceActions title="Settings actions" description="Keep settings review, license actions, and account security in the same operating loop." actions={[{ label: "Open license actions", href: "#/licenses", detail: "Review per-license settings, aliases, lease state, and inventory actions." }, { label: "Review security status", href: "#/security", detail: "Inspect account verification and session-related information." }, { label: "Save preference changes", detail: "Provider authorization and post-write readback are not verified.", disabled: true }]} /></div>;
   return <div className="grid gap-5 lg:grid-cols-2">
     <Card><CardHeader><CardTitle>Identity verification</CardTitle></CardHeader><CardContent>
       {missing.includes("kyc.status") ? <Empty>Verification status is temporarily unavailable.</Empty> : <>
@@ -229,9 +286,9 @@ function Account({ data, settings, missing = [] }: { data: AccountStatus; settin
         <p className="text-2xl font-semibold text-[var(--text-strong)]">{count(data.messaging?.unreadCount)} <span className="text-sm font-normal text-[var(--text-subtle)]">unread</span></p>
         <p className="mt-2 text-sm text-[var(--text-muted)]">{count(data.messaging?.conversationCount)} conversations</p>
       </>}
-      <p className="panel-note mt-6">Message counts only. Conversation content is not connected yet.</p>
+      <p className="panel-note mt-6">This page shows account-level message counts. Open a leased license in Licenses to view its verified conversation and target its ULO.</p>
     </CardContent></Card>
-    <WorkspaceActions title="Security actions" description="Keep identity, session, and account data in one review loop." actions={[{ label: "Refresh account session", href: "#/overview", detail: "Return to the account summary and reload current data." }, { label: "Review lease preferences", href: "#/settings", detail: "Inspect marketplace and default lease values." }, { label: "Open support messages", detail: "Conversation content is not connected to NodeHub yet.", disabled: true }]} />
+    <LazyWorkspaceActions title="Security actions" description="Keep identity, session, and account data in one review loop." actions={[{ label: "Refresh account session", href: "#/overview", detail: "Return to the account summary and reload current data." }, { label: "Review lease preferences", href: "#/settings", detail: "Inspect marketplace and default lease values." }, { label: "Open license messaging", href: "#/licenses", detail: "Choose a leased license to view its verified conversation." }]} />
   </div>;
 }
 
@@ -293,12 +350,14 @@ export function App() {
   const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(nodePage, undefined, signal), [nodePage]);
   useEffect(() => { setLicensePage(1); setNodePage(1); setEarningCounts(null); }, [identity]);
   const summary = useResource(authenticated && ["Overview", "Rewards", "Trends", "Insights", "Network Incentives"].includes(active), loadSummary, identity, revision, expireSession);
-  const licenses = useResource(authenticated && ["Licenses", "Dispenser"].includes(active), licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession);
+  const licenses = useResource(authenticated && ["Licenses", "Dispenser", "Messages"].includes(active), licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession);
   const pendingLicenseRewards = useResource(authenticated && active === "Licenses", pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession);
-  const nodes = useResource(authenticated && ["Nodes", "Trends", "Licenses", "Insights", "Network Incentives"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
+  const nodes = useResource(authenticated && ["Overview", "Nodes", "Trends", "Licenses", "Insights", "Network Incentives"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession);
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession);
   const account = useResource(authenticated && ["Security", "Settings", "Messages"].includes(active), loadAccount, identity, revision, expireSession);
-  const publicConfig = useResource(true, loadPublicConfig, "public", revision);
+  // The bridge reference is only needed to decorate the signed-out wallet
+  // card. Avoid starting it during an already-authenticated dashboard load.
+  const publicConfig = useResource(!authenticated && !checking, loadPublicConfig, "public", revision);
   useEffect(() => { let mounted = true; getAccountSession().then(s => { if (mounted) { setSession(s); setLastUpdated(new Date()); } }).catch(error => { if (!mounted) return; setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); }).finally(() => { if (mounted) setChecking(false); }); return () => { mounted = false; }; }, []);
   useEffect(() => {
     if (session.authenticated && !session.demo && ((wallet.address && wallet.address.toLowerCase() !== session.walletAddress?.toLowerCase()) || (wallet.chainId && wallet.chainId !== session.chainId))) {
@@ -365,24 +424,25 @@ export function App() {
   const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || nodes.loading || bridge.loading || account.loading || taskLoading;
   return <DashboardShell active={active} connection={connection} walletLabel={session.demo ? "Demo wallet · Local chain" : wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} lastUpdated={lastUpdated} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
-    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}>
+    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <div key={"account-content:" + identity}><Suspense fallback={<WorkspaceLoading />}>
+      {["Settings", "Security"].includes(active) && <div className="mb-5"><LazyAccountPlanSummary session={session} /></div>}
       {["Overview", "Rewards"].includes(active) ? <>
-        <Surface value={summary} onRetry={refresh}>{(data, missing) => active === "Overview" ? <Overview data={data} missing={missing} demo={session.demo === true} earningHistory={earningCounts?.history} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
+        <Surface value={summary} onRetry={refresh}>{(data, missing) => active === "Overview" ? <LazyOverview data={data} missing={missing} demo={session.demo === true} earningHistory={earningCounts?.history} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} onRetry={refresh} /> : <Rewards data={data} missing={missing} earningHistory={earningCounts?.history} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
       </> : active === "Licenses" ? <Surface value={licenses} onRetry={refresh}>{(data, missing) => <Licenses data={data} missing={missing} performance={nodes.data?.licensePerformance} performanceUnavailable={nodes.data == null || nodes.missing.includes("statistics.license-performance")} pendingRewards={pendingLicenseRewards.data} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Licenses" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
       : active === "Nodes" ? <>
         <Surface value={nodes} onRetry={refresh}>{(data, missing) => <Nodes data={data} missing={missing} earningHistory={earningCounts?.history} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
         <Pagination label="Fleet" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
       </> : active === "Trends" ? <>
-        <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <Surface value={nodes} onRetry={refresh}>{(statisticsData) => <Trends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
+        <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <Surface value={nodes} onRetry={refresh}>{(statisticsData) => <LazyTrends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
         <Pagination label="Trend license performance" page={nodePage} info={nodes.data?.pagination} loading={nodes.loading} onChange={setNodePage} />
-      </> : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <InsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
-      : active === "Tasks" ? <TasksWorkspace identity={identity} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} />
-      : active === "Dispenser" ? <Surface value={licenses} onRetry={refresh}>{(data, missing) => <DispenserWorkspace data={data} missing={missing} pagination={<Pagination label="Dispenser inventory" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
-      : active === "Messages" ? <Surface value={account} onRetry={refresh}>{(data, missing) => <MessagesWorkspace data={data} missing={missing} />}</Surface>
-      : active === "Network Incentives" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <NetworkIncentivesWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
+      </> : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <LazyInsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
+      : active === "Tasks" ? <LazyTasksWorkspace identity={identity} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} />
+      : active === "Dispenser" ? <Surface value={licenses} onRetry={refresh}>{(data, missing) => <LazyDispenserWorkspace data={data} missing={missing} historyContext={{ identity, revision, onUnauthorized: expireSession }} pagination={<Pagination label="Dispenser inventory" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} />}</Surface>
+      : active === "Messages" ? <Surface value={account} onRetry={refresh}>{(data, missing) => <LazyMessagesWorkspace data={data} missing={missing} licenses={licenses.data} licensesMissing={licenses.missing} licensesLoading={licenses.loading} targetPagination={<Pagination label="Messaging license targets" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>
+      : active === "Network Incentives" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <LazyNetworkIncentivesWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} />}</Surface>
       : active === "Bridge" ? <Surface value={bridge} onRetry={refresh}>{data => <Bridge data={data} />}</Surface> : <Surface value={account} onRetry={refresh}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} />}</Surface>}
-    </div>}
-    {authenticated && ["Overview", "Rewards", "Nodes", "Insights", "Network Incentives"].includes(active) && <EarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} onCountsChange={setEarningCounts} initialCounts={earningCounts} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} />}
+    </Suspense></div>}
+    {authenticated && ["Overview", "Rewards", "Nodes", "Insights", "Network Incentives"].includes(active) && <Suspense fallback={null}><DeferredEarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} onCountsChange={setEarningCounts} initialCounts={earningCounts} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} sourceReady={summary.data !== null || summary.error !== null} /></Suspense>}
   </DashboardShell>;
 }

@@ -15,3 +15,16 @@ For customer-facing frontend work:
 - Before finishing frontend work, verify 375px, 768px, 1280px, and 1440px widths.
 - Run lint, typecheck, build, and visual/browser checks before declaring frontend work done.
 - Do not stop at a plan: implement, test, inspect, and refine when frontend changes are requested.
+
+## Vercel agent skills
+
+Use the installed Vercel skills when the task matches their scope:
+
+- `vercel-react-best-practices` (`react-best-practices`) for React/Vite bundle, data-fetching, render, and re-render performance work. Read the specific rule files that apply before refactoring.
+- `web-design-guidelines` for UI, accessibility, interaction, and responsive audits. Fetch its current guideline source before each review.
+- `building-components` and `vercel-composition-patterns` for accessible, themed, composable shadcn-style primitives and feature components.
+- `agent-browser` with `before-and-after` for rendered browser checks and PR visual evidence when screenshots are requested.
+- `react-view-transitions` only when route or component transitions are explicitly in scope, with reduced-motion support.
+- `writing-guidelines` for README and product-copy reviews; `find-skills` when a task needs another capability.
+- `vercel-optimize` only after the exact Vercel project and account scope are linked and metric collection is available. This Vite worktree is not a substitute for a linked, metric-backed Vercel audit.
+- `vercel-cli` and `deploy-to-vercel` only for an explicitly requested deployment. Inspect the resolved project before any consequential Vercel command, and keep deployments preview-only unless production is explicitly requested.

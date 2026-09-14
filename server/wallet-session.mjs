@@ -3,6 +3,7 @@ import { getAddress, recoverMessageAddress } from "viem";
 import { createSiweMessage } from "viem/siwe";
 import { ProviderError } from "./provider-http.mjs";
 import { createWalletSessionStore } from "./wallet-session-store.mjs";
+import { createTenantDirectory } from "./tenant-directory.mjs";
 
 const CHALLENGE_TTL = 300000;
 const SESSION_TTL = 8 * 3600000;
@@ -37,8 +38,9 @@ function validTokens(value, now) {
   return { accessToken: value.access_token, refreshToken: value.refresh_token, accessExpires: now + value.expires_in * 1000 };
 }
 
-export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore() }) {
+export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore(), tenantDirectory = createTenantDirectory({ now }) }) {
   if (!store || !(store.challenges instanceof Map) || !(store.sessions instanceof Map) || typeof store.persist !== "function") throw new Error("WALLET_SESSION_STORE_INVALID");
+  if (!tenantDirectory || typeof tenantDirectory.ensureSession !== "function" || typeof tenantDirectory.provisionForIdentity !== "function" || typeof tenantDirectory.resolveSession !== "function" || typeof tenantDirectory.publicSession !== "function") throw new Error("TENANT_DIRECTORY_INVALID");
   const challenges = store.challenges;
   const sessions = store.sessions;
   const attempts = new Map();
@@ -59,12 +61,28 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
   }
   function limit(clientId) {
     purge();
+    if (!attempts.has(clientId) && attempts.size >= 1024) throw new ProviderError("AUTH_RATE_LIMITED", 429);
     const rate = attempts.get(clientId) ?? { count: 0, expires: now() + 60000 };
     rate.count += 1;
     attempts.set(clientId, rate);
     if (rate.count > 15) throw new ProviderError("AUTH_RATE_LIMITED", 429);
   }
-  const view = s => ({ authenticated: Boolean(s), source: "unetwork", walletAddress: s?.walletAddress ?? null, chainId: s?.chainId ?? null, expiresAt: s ? new Date(s.expires).toISOString() : null });
+  const view = s => {
+    if (!s) return { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
+    const tenant = tenantDirectory.publicSession(s);
+    return { authenticated: true, source: "unetwork", walletAddress: s.walletAddress, chainId: s.chainId, expiresAt: new Date(s.expires).toISOString(), ...tenant };
+  };
+
+  function ensureTenant(s) {
+    const ensured = tenantDirectory.ensureSession(s);
+    if (ensured.changed || s.tenantId !== ensured.tenantId || s.organizationId !== ensured.organizationId) {
+      s.tenantId = ensured.tenantId;
+      s.organizationId = ensured.organizationId;
+      persist();
+    }
+    tenantDirectory.resolveSession(s);
+    return s;
+  }
 
   function challenge({ origin, address, chainId, clientId = "loopback", cookieHeader }) {
     const url = validateOrigin(origin);
@@ -103,6 +121,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     const c = challenges.get(id);
     if (!c || c.expires <= now() || c.origin !== origin || c.message !== message) throw new ProviderError("SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID", 400);
     challenges.delete(id); // atomically consume before any asynchronous work
+    persist(); // consumption must survive failed exchanges and process restarts
     let recovered;
     try { recovered = await recoverMessageAddress({ message, signature }); } catch { throw new ProviderError("WALLET_SIGNATURE_INVALID", 400); }
     if (recovered.toLowerCase() !== c.walletAddress.toLowerCase()) throw new ProviderError("WALLET_SIGNATURE_MISMATCH", 400);
@@ -110,9 +129,11 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     const payload = await request("/auth/v1/token?grant_type=web3", { method: "POST", body: { chain: "ethereum", message, signature } });
     const tokens = validTokens(payload, now());
     let subjectId;
+    let tenant;
     try {
       const user = await request("/auth/v1/user", { accessToken: tokens.accessToken });
       subjectId = assertWalletIdentity(user, c.walletAddress, payload.user?.id);
+      tenant = tenantDirectory.provisionForIdentity({ subjectId, walletAddress: c.walletAddress });
     } catch (error) {
       await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: tokens.accessToken }).catch(() => {});
       throw error;
@@ -120,7 +141,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     const old = readCookie(origin, "session", cookieHeader);
     if (old) sessions.delete(old);
     const sessionHandle = handle();
-    const s = { ...tokens, origin, subjectId, walletAddress: c.walletAddress, chainId: c.chainId, expires: now() + SESSION_TTL, refreshing: null };
+    const s = { ...tokens, origin, subjectId, walletAddress: c.walletAddress, chainId: c.chainId, tenantId: tenant.accountId, organizationId: tenant.organizationId, expires: now() + SESSION_TTL, refreshing: null };
     sessions.set(sessionHandle, s);
     try { persist(); }
     catch (error) {
@@ -137,6 +158,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     const id = readCookie(origin, "session", cookieHeader);
     const s = sessions.get(id);
     if (!s || s.origin !== origin) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    ensureTenant(s);
     if (s.accessExpires <= now() + 60000) {
       if (!s.refreshing) s.refreshing = (async () => {
         let rotated;
@@ -146,13 +168,15 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
           // Retain the rotated token for revocation even if logout is racing
           // this refresh or identity verification subsequently fails.
           Object.assign(s, rotated);
-          persist();
           const user = await request("/auth/v1/user", { accessToken: rotated.accessToken });
           assertWalletIdentity(user, s.walletAddress, s.subjectId);
+          tenantDirectory.resolveSession(s);
           if (sessions.get(id) !== s) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+          persist();
         } catch (error) {
           sessions.delete(id);
           if (rotated) await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: rotated.accessToken }).catch(() => {});
+          persist();
           throw error;
         }
         finally { s.refreshing = null; }

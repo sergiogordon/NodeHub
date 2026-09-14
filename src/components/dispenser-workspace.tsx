@@ -8,6 +8,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { MetricStrip } from "./metric-strip";
 import { WorkspaceActions } from "./workspace-actions";
+import type { HistoryContext } from "./license-history";
+import { useLicenseDirectorySearch } from "../lib/license-directory-search";
+import { LicenseDirectoryPagination } from "./license-directory-pagination";
 
 type License = NonNullable<LicensesOverview["licenses"]>[number];
 
@@ -34,11 +37,12 @@ function canPrepareLicense(license: License) {
 }
 
 function LinkPreview({ tab, onTabChange }: { tab: "public" | "embed"; onTabChange: (tab: "public" | "embed") => void }) {
+  const panelId = "dispenser-link-panel";
   return <Card className="dispenser-link-panel">
     <CardHeader className="dispenser-panel-header"><div><CardTitle>Public distribution</CardTitle><p className="panel-note mt-1">The visual workflow is ready for a verified provider dispenser route.</p></div><Badge variant="muted">Not published</Badge></CardHeader>
     <CardContent>
-      <div className="workspace-tabs" role="tablist" aria-label="Dispenser link format"><button type="button" role="tab" aria-selected={tab === "public"} onClick={() => onTabChange("public")}>Public link</button><button type="button" role="tab" aria-selected={tab === "embed"} onClick={() => onTabChange("embed")}>Embed on your website</button></div>
-      <div className="dispenser-link-preview" role="tabpanel"><div className="dispenser-link-icon" aria-hidden="true">{tab === "public" ? <Link2 size={18} /> : <ExternalLink size={18} />}</div><div className="min-w-0 flex-1"><p className="metric-label">{tab === "public" ? "Public URL" : "Embed snippet"}</p><p id="dispenser-link-state" className="mt-2 break-words font-mono text-sm text-[var(--text-muted)]">{tab === "public" ? "No URL generated" : "No embed code generated"}</p><p className="panel-note mt-2">Publishing is unavailable until the upstream dispenser endpoint, permissions, and lease-code handling are verified.</p></div><Button variant="outline" size="sm" disabled title={tab === "public" ? "No provider public URL has been generated" : "No provider embed code has been generated"} aria-describedby="dispenser-link-state"><Clipboard size={14} aria-hidden="true" />Copy</Button></div>
+      <div className="workspace-tabs" role="tablist" aria-label="Dispenser link format"><button type="button" role="tab" id="dispenser-public-tab" aria-selected={tab === "public"} aria-controls={panelId} onClick={() => onTabChange("public")}>Public link</button><button type="button" role="tab" id="dispenser-embed-tab" aria-selected={tab === "embed"} aria-controls={panelId} onClick={() => onTabChange("embed")}>Embed on your website</button></div>
+      <div id={panelId} className="dispenser-link-preview" role="tabpanel" aria-labelledby={tab === "public" ? "dispenser-public-tab" : "dispenser-embed-tab"} tabIndex={0}><div className="dispenser-link-icon" aria-hidden="true">{tab === "public" ? <Link2 size={18} /> : <ExternalLink size={18} />}</div><div className="min-w-0 flex-1"><p className="metric-label">{tab === "public" ? "Public URL" : "Embed snippet"}</p><p id="dispenser-link-state" className="mt-2 break-words font-mono text-sm text-[var(--text-muted)]">{tab === "public" ? "No URL generated" : "No embed code generated"}</p><p className="panel-note mt-2">Publishing is unavailable until the upstream dispenser endpoint, permissions, and lease-code handling are verified.</p></div><Button variant="outline" size="sm" disabled title={tab === "public" ? "No provider public URL has been generated" : "No provider embed code has been generated"} aria-describedby="dispenser-link-state"><Clipboard size={14} aria-hidden="true" />Copy</Button></div>
       <div className="dispenser-action-row"><Button variant="outline" size="sm" disabled title="Dispenser name and terms are not writable until the upstream route is verified" aria-describedby="dispenser-publish-boundary"><PackageOpen size={14} aria-hidden="true" />Name &amp; terms</Button><Button size="sm" disabled title="Publishing and lease-code generation are not verified" aria-describedby="dispenser-publish-boundary"><Plus size={14} aria-hidden="true" />Publish dispenser</Button></div>
     </CardContent>
   </Card>;
@@ -47,7 +51,7 @@ function LinkPreview({ tab, onTabChange }: { tab: "public" | "embed"; onTabChang
 function InventoryRow({ license, selected, onToggle }: { license: License; selected: boolean; onToggle: () => void }) {
   const selectable = canPrepareLicense(license);
   const stage = licenseStage(license);
-  return <div className={`dispenser-inventory-row${selected ? " is-selected" : ""}`}>
+  return <div className={`dispenser-inventory-row${selected ? " is-selected" : ""}`} role="listitem">
     <label className="dispenser-check"><input type="checkbox" checked={selected} disabled={!selectable} title={!selectable ? license.inTransit === true ? "License is in transit" : license.isLeased === true ? "License is already leased" : "License eligibility was not explicitly reported" : undefined} onChange={onToggle} aria-label={`Select ${license.alias || shortId(license.id)} for dispenser draft`} /><span className="sr-only">Select</span></label>
     <div className="min-w-0"><p className="dispenser-license-name">{license.alias || "Unnamed license"}</p><p className="dispenser-license-subline" title={license.id}>{shortId(license.id)}{license.deviceName ? ` · ${license.deviceName}` : ""}</p></div>
     <Badge variant={stageTone(stage)}>{stage}</Badge>
@@ -57,12 +61,17 @@ function InventoryRow({ license, selected, onToggle }: { license: License; selec
   </div>;
 }
 
-export function DispenserWorkspace({ data, missing, pagination }: { data: LicensesOverview; missing: string[]; pagination?: ReactNode }) {
+export function DispenserWorkspace({ data, missing, pagination, historyContext }: { data: LicensesOverview; missing: string[]; pagination?: ReactNode; historyContext?: HistoryContext }) {
   const [tab, setTab] = useState<"public" | "embed">("public");
   const [query, setQuery] = useState("");
+  const [searchPage, setSearchPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [draftNotice, setDraftNotice] = useState(false);
-  const inventory = data.licenses ?? [];
+  const search = useLicenseDirectorySearch({ query, page: searchPage, identity: historyContext?.identity, revision: historyContext?.revision, enabled: Boolean(historyContext?.identity && query.trim()), onUnauthorized: historyContext?.onUnauthorized });
+  const searchActive = query.trim().length > 0;
+  const searchPending = searchActive && (!search || search.loading);
+  const searchUnavailable = searchActive && Boolean(search?.error && !search.data);
+  const inventory = searchActive ? (search?.data?.licenses ?? []) : data.licenses ?? [];
   const filtered = useMemo(() => inventory.filter(license => [license.alias, license.id, license.deviceName, license.nodeId].map(normalized).some(value => !query.trim() || value.includes(query.trim().toLocaleLowerCase()))), [inventory, query]);
   const selectable = filtered.filter(canPrepareLicense);
   const selected = inventory.filter(license => selectedIds.has(license.id));
@@ -82,10 +91,12 @@ export function DispenserWorkspace({ data, missing, pagination }: { data: Licens
 
     <Card className="dispenser-inventory-panel"><CardHeader className="dispenser-panel-header"><div><CardTitle>Your licenses</CardTitle><p className="panel-note mt-1">Select explicit unleased licenses to prepare a local draft. Nothing is published or changed.</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={!selectable.length} title={!selectable.length ? "No explicitly unleased, not-in-transit licenses are loaded on this page" : "Select every eligible license on this page"} aria-describedby="dispenser-selection-boundary" onClick={selectAll}>{selected.length && selectable.every(license => selectedIds.has(license.id)) ? "Clear available" : "Select available"}</Button><Button size="sm" disabled={!selected.length} title={!selected.length ? "Select an eligible license before preparing a local draft" : "Prepare a local draft without sending a provider request"} aria-describedby="dispenser-selection-boundary" onClick={() => setDraftNotice(true)}><PackageOpen size={14} aria-hidden="true" />Prepare draft</Button></div></CardHeader><CardContent>
       {draftNotice && <div role="status" className="coverage-callout mb-4"><ShieldCheck size={16} aria-hidden="true" /><div><strong>Local dispenser draft prepared</strong><p>{selected.length.toLocaleString()} license{selected.length === 1 ? "" : "s"} selected in this browser only. No provider request was sent and no lease terms changed.</p></div><Button variant="ghost" size="sm" onClick={() => setDraftNotice(false)} aria-label="Dismiss draft notice"><Trash2 size={14} aria-hidden="true" /></Button></div>}
-      <div className="dispenser-filter-row"><label className="dispenser-search"><span className="sr-only">Search loaded licenses</span><Input aria-label="Search loaded dispenser licenses" type="search" placeholder="Search alias, license, device, or node" value={query} onChange={event => setQuery(event.target.value)} /><Search size={16} aria-hidden="true" /></label><span className="panel-note">{filtered.length.toLocaleString()} of {inventory.length.toLocaleString()} loaded on this page</span></div>
+      <div className="dispenser-filter-row"><label className="dispenser-search"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input aria-label="Search all licenses by alias, ID, node, or device" name="dispenser-search" autoComplete="off" type="search" placeholder="Search all licenses by alias or last 4" value={query} onChange={event => { setQuery(event.target.value); setSearchPage(1); }} /><Search size={16} aria-hidden="true" /></label><span className="panel-note">{searchActive ? searchPending ? "Preparing complete inventory search…" : `${filtered.length.toLocaleString()} of ${search?.data?.pagination.totalCount?.toLocaleString() ?? "—"} indexed matches` : `${filtered.length.toLocaleString()} of ${inventory.length.toLocaleString()} loaded on this page`}</span></div>
       <div id="dispenser-selection-boundary" className="dispenser-selection-row"><span>{selected.length ? `${selected.length.toLocaleString()} selected` : "No licenses selected"}</span><span className="panel-note">Only rows explicitly unleased and not in transit can be selected.</span></div>
-      {missing.includes("licenses.list") ? <div className="dispenser-empty">License inventory is unavailable from the provider right now.</div> : filtered.length ? <div className="dispenser-inventory-list" role="list" aria-label="Dispenser license inventory">{filtered.map(license => <InventoryRow key={license.id} license={license} selected={selectedIds.has(license.id)} onToggle={() => toggle(license.id)} />)}</div> : <div className="dispenser-empty">{inventory.length ? "No loaded licenses match this search." : "No licenses returned for this account."}</div>}
-      {pagination}
+      {searchPending && <p role="status" className="loading-line">Searching the complete provider-reported inventory…</p>}
+      {searchUnavailable && <p role="alert" className="state-callout mb-3 p-3 text-sm">The complete inventory search is unavailable right now. Clear the query to browse the loaded page.</p>}
+      {missing.includes("licenses.list") ? <div className="dispenser-empty">License inventory is unavailable from the provider right now.</div> : searchPending ? <div className="dispenser-empty">Searching the account index…</div> : searchUnavailable ? <div className="dispenser-empty">Search is unavailable. Clear the query to browse the loaded page.</div> : filtered.length ? <div className="dispenser-inventory-list" role="list" aria-label="Dispenser license inventory">{filtered.map(license => <InventoryRow key={license.id} license={license} selected={selectedIds.has(license.id)} onToggle={() => toggle(license.id)} />)}</div> : <div className="dispenser-empty">{inventory.length ? "No licenses match this search." : "No licenses returned for this account."}</div>}
+      {searchActive ? <LicenseDirectoryPagination label="Dispenser license search" info={search?.data?.pagination} loading={Boolean(search?.loading)} onChange={setSearchPage} /> : pagination}
     </CardContent></Card>
 
     <div id="dispenser-publish-boundary" className="coverage-callout" role="note"><ShieldCheck size={16} aria-hidden="true" /><div><strong>Why publishing stays disabled</strong><p>The discovered route inventory does not contain a verified dispenser read or write contract. NodeHub will not manufacture public links or expose lease codes until route permissions, subject binding, and post-write behavior are captured.</p></div></div>

@@ -164,6 +164,9 @@ test("chart x positions represent elapsed days, and missing dates break the line
   assert.ok(Math.abs((geometry.plot[1].x - geometry.plot[0].x) / (geometry.plot[2].x - geometry.plot[0].x) - 1 / 11) < 1e-10);
   assert.equal((geometry.line.match(/M/g) ?? []).length, 2);
   assert.equal((geometry.line.match(/L/g) ?? []).length, 1);
+  assert.ok(geometry.bars[0].width > 24);
+  assert.equal(geometry.hitAreas.length, geometry.plot.length);
+  assert.ok(geometry.hitAreas[0].width > 0);
 });
 
 test("negative, zero, huge and single-day values remain inside the plot", () => {

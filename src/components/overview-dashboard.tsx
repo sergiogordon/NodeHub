@@ -5,16 +5,19 @@ import { DataTable } from "./data-table";
 import { MetricStrip } from "./metric-strip";
 import { formatRewardsUsd as formatRewards, formatDate } from "../lib/reward-format";
 import { RewardValuationNote } from "./reward-valuation-note";
-import type { DashboardSummary } from "../lib/bff-client";
+import type { DashboardSummary, StatisticsOverview } from "../lib/bff-client";
 import type { EarningLicenseSnapshot } from "../lib/earning-license-series";
 import { WorkspaceActions } from "./workspace-actions";
+import { AttentionCenter } from "./attention-center";
+import { operatorContextHref } from "../lib/operator-context";
+import { sourceLabel } from "../lib/source-labels";
 
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
 export function SectionLink({ page, children, className = "" }: { page: "rewards" | "nodes" | "licenses" | "bridge"; children: React.ReactNode; className?: string }) {
-  return <a href={"#/" + page} className={"section-link " + className}>{children}<ArrowRight size={15} aria-hidden="true" /></a>;
+  return <a href={operatorContextHref("#/" + page)} className={"section-link " + className}>{children}<ArrowRight size={15} aria-hidden="true" /></a>;
 }
 
-export function Overview({ data, missing, demo = false, earningHistory = [] }: { data: DashboardSummary; missing: string[]; demo?: boolean; earningHistory?: EarningLicenseSnapshot[] }) {
+export function Overview({ data, missing, demo = false, earningHistory = [], statistics, statisticsMissing = [], statisticsLoading = false, onRetry }: { data: DashboardSummary; missing: string[]; demo?: boolean; earningHistory?: EarningLicenseSnapshot[]; statistics?: StatisticsOverview; statisticsMissing?: string[]; statisticsLoading?: boolean; onRetry?: () => Promise<void> }) {
   const licenses = data.licenseSummary;
   const windows = data.rewardWindows;
   const todayMicros = windows?.todayMicros;
@@ -38,6 +41,7 @@ export function Overview({ data, missing, demo = false, earningHistory = [] }: {
         <span className={"signal-ticker-val" + (item.positive ? " is-pos" : "")}>{item.value}</span>
       </span>)}
     </div>
+    <AttentionCenter summary={data} summaryMissing={missing} summaryMissingLabels={missing.map(sourceLabel)} statistics={statistics} statisticsMissing={statisticsMissing} statisticsMissingLabels={statisticsMissing.map(sourceLabel)} statisticsLoading={statisticsLoading} onRetry={onRetry} />
     <MetricStrip label="Account summary" items={[
       { label: "Available rewards", value: formatRewards(data.balanceMicros), details: ["Recorded " + formatRewards(data.recordedMicros), "Pending " + formatRewards(data.pendingMicros)] },
       { label: "Today’s rewards", value: formatRewards(windows?.todayMicros), details: ["This week " + formatRewards(windows?.thisWeekMicros), "UTC daily total"] },

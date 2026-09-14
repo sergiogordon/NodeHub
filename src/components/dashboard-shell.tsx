@@ -6,15 +6,17 @@ import { ConnectionStatus } from "./account-connection";
 import { ThemeToggle } from "./theme-toggle";
 import { DASHBOARD_PAGES, type DashboardPage } from "../lib/navigation";
 import type { ConnectionPresentation } from "../lib/connection-state";
+import { operatorContextHref, useOperatorContext, type OperatorContext } from "../lib/operator-context";
+import { OperatorContextBar } from "./operator-context-bar";
 
 const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, Dispenser: PackageOpen, Messages: MessageSquare, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
-function NavigationLinks({ active, onNavigate, collapsed = false }: { active: DashboardPage; onNavigate?: () => void; collapsed?: boolean }) {
+function NavigationLinks({ active, onNavigate, collapsed = false, context }: { active: DashboardPage; onNavigate?: () => void; collapsed?: boolean; context: OperatorContext }) {
   return <nav aria-label="Primary navigation" className="space-y-1">
     {!collapsed && <p className="nav-section-label mb-2">Workspace</p>}
     {DASHBOARD_PAGES.map(({ name, href }) => {
       const Icon = icons[name];
-      return <a key={name} href={href} onClick={onNavigate} title={collapsed ? name : undefined} aria-label={name} aria-current={active === name ? "page" : undefined}
+      return <a key={name} href={operatorContextHref(href, context)} onClick={onNavigate} title={collapsed ? name : undefined} aria-label={name} aria-current={active === name ? "page" : undefined}
         className={"nav-link flex min-h-11 items-center gap-3 px-3 py-2 font-medium " + (active === name ? "nav-link-active" : "")}>
         <Icon size={20} className="shrink-0" aria-hidden="true" />{!collapsed && name}
       </a>;
@@ -42,6 +44,7 @@ type ShellProps = {
 };
 
 export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, lastUpdated, children }: ShellProps) {
+  const { context } = useOperatorContext();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -89,7 +92,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
     <div className="shell-layout flex min-h-screen">
       <aside className={"nav-rail sticky top-0 hidden h-dvh shrink-0 flex-col overflow-y-auto border-r lg:flex" + (collapsed ? " is-collapsed" : "")}>
         <div className="sidebar-brand-row">{!collapsed && <Brand />}<Button variant="ghost" size="icon" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><ChevronLeft size={18} className={collapsed ? "rotate-180" : ""} aria-hidden="true" /></Button></div>
-        <div className="sidebar-links"><NavigationLinks active={active} collapsed={collapsed} /></div>
+        <div className="sidebar-links"><NavigationLinks active={active} context={context} collapsed={collapsed} /></div>
         <div className={"sidebar-account mt-auto space-y-4 px-5 py-5" + (collapsed ? " sr-only" : "")}>
           <div className="session-panel">
             <p className="session-label">Session</p>
@@ -109,7 +112,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
         if (event.target === event.currentTarget && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) setMobileOpen(false);
       }}>
         <div className="flex items-center justify-between gap-2"><Brand /><Button variant="ghost" size="icon" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={20} aria-hidden="true" /></Button></div>
-        <div className="mt-8"><NavigationLinks active={active} onNavigate={() => {
+        <div className="mt-8"><NavigationLinks active={active} context={context} onNavigate={() => {
           setMobileOpen(false);
           window.requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
         }} /></div>
@@ -134,6 +137,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
               <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className="hidden sm:inline">{authenticated ? "Refresh" : "Check connection"}</span>
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
+          {!["Settings", "Security", "Bridge"].includes(active) && <OperatorContextBar authenticated={authenticated} />}
           {children}
           <footer className="shell-footer mt-10 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{demoMode ? "Synthetic fixture data · Local demo" : authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
         </main>

@@ -4,9 +4,13 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "start": "node server/production.mjs",
+    "lint": "eslint src server",
+    "typecheck": "tsc --noEmit",
     "dev": "vite",
     "dev:bff": "node server/index.mjs",
     "dev:bff:live": "BFF_MODE=live node server/index.mjs",
+    "dev:bff:live:messaging": "BFF_MODE=live UNETWORK_LIVE_MESSAGING=1 node server/index.mjs",
     "dev:bff:local-auth": "BFF_LOCAL_AUTH=1 node server/index.mjs",
     "dev:bff:fixture": "BFF_MODE=fixture node server/index.mjs",
     "dev:bff:demo": "BFF_MODE=fixture BFF_DEMO_SESSION=1 node server/index.mjs",
@@ -19,7 +23,8 @@
     "audit:bundle": "node server/bundle-audit.mjs",
     "canary:public": "node server/public-canary.mjs",
     "audit:client": "node server/client-artifact-audit.mjs",
-    "verify": "npm run build && npm test && npm run audit:contracts && npm run security:scan && npm run audit:client && npm run audit:bundle && npm run canary:public"
+    "verify": "npm run lint && npm run build && npm test && npm run audit:contracts && npm run security:scan && npm run audit:client && npm run audit:bundle && npm run canary:public",
+    "perf:benchmark": "node server/performance-benchmark.mjs"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.3",
@@ -32,12 +37,16 @@
     "viem": "^2.56.3"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.1.13",
     "@types/react": "^19.0.2",
     "@types/react-dom": "^19.0.2",
     "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^10.10.0",
+    "globals": "^17.12.0",
     "tailwindcss": "^4.1.13",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.70.0",
     "vite": "^6.0.5"
   }
 }

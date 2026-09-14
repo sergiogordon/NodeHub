@@ -1,0 +1,456 @@
+import { ProviderError } from "./provider-http.mjs";
+import { normalizeMessagingConversation } from "./schemas.mjs";
+import { parseMessagingQuery } from "./license-messaging.mjs";
+
+export const MESSAGE_ASSIST_DRAFT_ROUTE = "/api/licenses/messaging/assist/draft";
+export const MESSAGE_ASSIST_BATCH_ROUTE = "/api/licenses/messaging/assist/batch";
+export const MESSAGE_ASSIST_ROUTES = new Set([MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_BATCH_ROUTE]);
+
+// The first assistant is intentionally provider-agnostic and deterministic.
+// A future model can sit behind this contract after a model provider, prompt
+// boundary, retention policy, and evaluation set are accepted. Until then,
+// NodeHub can still produce useful, source-backed drafts without sending
+// account data to a new service or pretending that a model is available.
+export const MESSAGE_ASSIST_CONTRACT = Object.freeze({
+  id: "message-assist",
+  engine: "nodehub-policy-v1",
+  readOnly: true,
+  maxContextMessages: 8,
+  maxBatchItems: 12,
+  maxConcurrency: 3,
+});
+
+const MAX_PAGE = 5001;
+const MAX_BATCH_ITEMS = MESSAGE_ASSIST_CONTRACT.maxBatchItems;
+const MAX_CONTEXT_MESSAGES = MESSAGE_ASSIST_CONTRACT.maxContextMessages;
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const SAFE_CODE = /^[A-Z0-9_]{1,80}$/;
+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+function currentTime(now) {
+  const value = typeof now === "function" ? now() : now;
+  return Number.isFinite(value) ? value : Date.now();
+}
+
+function safeCode(error, fallback = "ASSIST_ITEM_UNAVAILABLE") {
+  return error && typeof error.code === "string" && SAFE_CODE.test(error.code) ? error.code : fallback;
+}
+
+function safeText(value, fallback, maxLength = 160) {
+  if (typeof value !== "string" || CONTROL_CHARACTERS.test(value)) return fallback;
+  const normalized = value.trim().replace(/[\r\n\t]+/g, " ");
+  return normalized ? normalized.slice(0, maxLength) : fallback;
+}
+
+function displayDate(value) {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return null;
+  return value.slice(0, 10);
+}
+
+function displayPercent(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) return null;
+  return `${(value * 100).toFixed(2)}%`;
+}
+
+function safeLicenseId(value) {
+  return typeof value === "string" && SAFE_ID.test(value) ? value : "unknown-license";
+}
+
+function displayAlias(value) {
+  return safeText(value, "this license", 120);
+}
+
+function parsePage(value, code) {
+  if (!Number.isInteger(value) || value < 1 || value > MAX_PAGE) throw new ProviderError(code, 400);
+  return value;
+}
+
+export function parseMessageAssistBatchQuery(params = new URLSearchParams()) {
+  if (!(params instanceof URLSearchParams)) throw new ProviderError("MESSAGE_ASSIST_QUERY_INVALID", 400);
+  for (const key of params.keys()) {
+    if (!["page", "limit"].includes(key) || params.getAll(key).length !== 1) throw new ProviderError("MESSAGE_ASSIST_QUERY_INVALID", 400);
+  }
+  if (params.get("page") === null) throw new ProviderError("MESSAGE_ASSIST_QUERY_INVALID", 400);
+  const page = parsePage(Number(params.get("page")), "MESSAGE_ASSIST_QUERY_INVALID");
+  const rawLimit = params.get("limit");
+  const limit = rawLimit === null || rawLimit === "" ? MAX_BATCH_ITEMS : parsePage(Number(rawLimit), "MESSAGE_ASSIST_QUERY_INVALID");
+  if (limit > MAX_BATCH_ITEMS) throw new ProviderError("MESSAGE_ASSIST_LIMIT_INVALID", 400);
+  return Object.freeze({ page, limit });
+}
+
+export function classifyUloMessage(body) {
+  const text = typeof body === "string" ? body.trim() : "";
+  const lower = text.toLocaleLowerCase();
+  if (!text) return { intent: "general", risk: "review", confidence: "none", reasonCode: "EMPTY_MESSAGE" };
+
+  // Credential, payment, and account-control requests never get an automatic
+  // response. They require a human to inspect the full conversation and the
+  // provider account before anyone decides what to do.
+  if (/\b(seed phrase|secret phrase|private key|password|passcode|one[- ]time password|\botp\b|2fa|verification code|api key|access token|login code)\b/i.test(lower)) {
+    return { intent: "sensitive_request", risk: "review", confidence: "none", reasonCode: "SENSITIVE_CREDENTIAL_REQUEST" };
+  }
+  if (/\b(withdraw(?:al)?|payout|payment|bank|refund|send funds|transfer funds|wallet address|change wallet|compensation)\b/i.test(lower)) {
+    return { intent: "sensitive_request", risk: "review", confidence: "none", reasonCode: "ACCOUNT_OR_PAYMENT_REQUEST" };
+  }
+  if (/\b(?:approve|accept|change|extend|renew|terminate|cancel|transfer|reassign|bind|unbind)\b.{0,36}\b(?:lease|license|wallet|account|terms?)\b/i.test(lower)) {
+    return { intent: "sensitive_request", risk: "review", confidence: "none", reasonCode: "ACCOUNT_CHANGE_REQUEST" };
+  }
+  if (/\b(maintenance|maintain|offline|downtime|outage|reboot|restart|unavailable|repair|service window)\b/i.test(lower)) {
+    return { intent: "maintenance", risk: "assist", confidence: "high" };
+  }
+  if (/\b(reward|rewards|earning|earnings|allocation|allocations|up\b|incentive|incentives)\b/i.test(lower)) {
+    return { intent: "rewards", risk: "assist", confidence: "high" };
+  }
+  if (/\b(lease|leased|leasing|license term|lease end|lease period)\b/i.test(lower)) {
+    return { intent: "lease", risk: "assist", confidence: "high" };
+  }
+  if (/\b(uptime|online|status|check[- ]?in|reporting|node health|node state)\b/i.test(lower)) {
+    return { intent: "uptime_status", risk: "assist", confidence: "high" };
+  }
+  return { intent: "general", risk: "assist", confidence: "medium" };
+}
+
+function normalizedConversation(input, { licenseId, leaseId, subjectId }) {
+  if (!input) return null;
+  if (input.conversation && Array.isArray(input.messages)) {
+    try {
+      return normalizeMessagingConversation(input, { licenseId, leaseId, subjectId });
+    } catch (error) {
+      throw new ProviderError(safeCode(error, "MESSAGING_CONVERSATION_INVALID"), 502);
+    }
+  }
+  if (!Array.isArray(input.messages)) return null;
+  const messages = input.messages.slice(-100).filter((message) => {
+    return message && typeof message === "object"
+      && typeof message.body === "string"
+      && message.body.trim().length > 0
+      && message.body.length <= 5000
+      && !CONTROL_CHARACTERS.test(message.body)
+      && typeof message.sentAt === "string"
+      && Number.isFinite(Date.parse(message.sentAt));
+  }).map((message, index) => ({
+    id: typeof message.id === "string" ? message.id : `message-${index}`,
+    body: message.body,
+    sentAt: message.sentAt,
+    readAt: message.readAt ?? null,
+    isMine: message.isMine === true,
+    readState: message.readState === "read" || message.readState === "unread" || message.readState === "unknown" ? message.readState : "unknown",
+  }));
+  return {
+    createdAt: input.createdAt ?? null,
+    updatedAt: input.updatedAt ?? null,
+    isArchived: input.isArchived ?? null,
+    myOptIn: input.myOptIn ?? null,
+    theirOptIn: input.theirOptIn ?? null,
+    hasMore: input.hasMore ?? null,
+    unreadCount: input.unreadCount ?? null,
+    messages,
+  };
+}
+
+function latestMessage(messages) {
+  return messages.reduce((latest, message) => {
+    if (!latest) return message;
+    const timestamp = Date.parse(message.sentAt);
+    const latestTimestamp = Date.parse(latest.sentAt);
+    return timestamp > latestTimestamp || (timestamp === latestTimestamp && message.id > latest.id) ? message : latest;
+  }, null);
+}
+
+function activeLeaseEvidence(target) {
+  const endAt = displayDate(target.leaseEndAt);
+  return endAt ? `Active lease reported through ${endAt} UTC.` : "Active lease reported; end date was not returned.";
+}
+
+function statusEvidence(target) {
+  const status = target.status ?? {};
+  const online = status.isOnline === true ? "Online" : status.isOnline === false ? "Offline" : "Online state not reported";
+  const uptime = displayPercent(status.uptime);
+  return uptime ? `${online}; reported uptime ${uptime}.` : `${online}; per-license uptime not returned.`;
+}
+
+function conversationEvidence(latest) {
+  if (!latest) return "No inbound ULO message returned.";
+  const date = displayDate(latest.sentAt);
+  const dateLabel = date ? `${date} UTC` : "date unavailable";
+  return latest.isMine ? `Latest message from you: ${dateLabel}.` : `Latest inbound ULO message: ${dateLabel}.`;
+}
+
+function evidenceFor(target, eligibility, latest, contextCount) {
+  const evidence = [
+    { label: "Conversation", value: conversationEvidence(latest), source: "messaging conversation" },
+    { label: "Lease", value: activeLeaseEvidence(target), source: "active lease read" },
+    { label: "Eligibility", value: eligibility?.isEligible === true ? "Messaging eligibility is currently positive." : `Messaging is not eligible: ${safeText(eligibility?.reason, "provider reason unavailable", 80)}.`, source: "messaging eligibility" },
+    { label: "Context window", value: `${contextCount.toLocaleString()} recent message${contextCount === 1 ? "" : "s"} considered.`, source: "NodeHub bounded context" },
+  ];
+  if (target.status?.isOnline !== undefined || target.status?.uptime !== undefined) {
+    evidence.push({ label: "Node status", value: statusEvidence(target), source: "license inventory" });
+  }
+  return evidence.slice(0, 5);
+}
+
+function commonLimitations(contextCount) {
+  return [
+    "Generated by NodeHub's deterministic policy engine; no external model was used.",
+    `Only the latest returned ULO message and up to ${MAX_CONTEXT_MESSAGES} recent messages were considered (${contextCount.toLocaleString()} included).`,
+    "Reward amounts, provider timelines, and account changes are never inferred from a message.",
+    "Edit the draft and complete the exact review step before any send attempt.",
+  ];
+}
+
+function noAction({ target, source, reasonCode, summary, conversation, latest, now, contextCount }) {
+  return {
+    source,
+    engine: MESSAGE_ASSIST_CONTRACT.engine,
+    state: "no_action",
+    licenseId: safeLicenseId(target.licenseId),
+    alias: displayAlias(target.alias),
+    intent: "general",
+    risk: "assist",
+    confidence: "none",
+    summary,
+    draft: null,
+    reasonCode,
+    evidence: evidenceFor(target, target.eligibility, latest, contextCount),
+    limitations: commonLimitations(contextCount),
+    latestMessageAt: latest?.sentAt ?? conversation?.updatedAt ?? null,
+    context: { returnedMessageCount: conversation?.messages?.length ?? 0, consideredMessageCount: contextCount, latestFrom: latest ? (latest.isMine ? "you" : "ulo") : "none" },
+    fetchedAt: new Date(currentTime(now)).toISOString(),
+  };
+}
+
+function holdResult({ target, source, classification, summary, conversation, latest, now, contextCount }) {
+  return {
+    source,
+    engine: MESSAGE_ASSIST_CONTRACT.engine,
+    state: "hold",
+    licenseId: safeLicenseId(target.licenseId),
+    alias: displayAlias(target.alias),
+    intent: classification.intent,
+    risk: "review",
+    confidence: "none",
+    summary,
+    draft: null,
+    reasonCode: classification.reasonCode ?? "MANUAL_REVIEW_REQUIRED",
+    evidence: evidenceFor(target, target.eligibility, latest, contextCount),
+    limitations: ["No draft was generated because this request needs human review.", ...commonLimitations(contextCount)],
+    latestMessageAt: latest?.sentAt ?? conversation?.updatedAt ?? null,
+    context: { returnedMessageCount: conversation?.messages?.length ?? 0, consideredMessageCount: contextCount, latestFrom: latest ? (latest.isMine ? "you" : "ulo") : "none" },
+    fetchedAt: new Date(currentTime(now)).toISOString(),
+  };
+}
+
+function unavailableResult({ target, source, reasonCode, summary, conversation, latest, now, contextCount }) {
+  return {
+    source,
+    engine: MESSAGE_ASSIST_CONTRACT.engine,
+    state: "unavailable",
+    licenseId: safeLicenseId(target.licenseId),
+    alias: displayAlias(target.alias),
+    intent: "general",
+    risk: "review",
+    confidence: "none",
+    summary,
+    draft: null,
+    reasonCode,
+    evidence: evidenceFor(target, target.eligibility, latest, contextCount),
+    limitations: ["No draft was generated because the required verified context is unavailable.", ...commonLimitations(contextCount)],
+    latestMessageAt: latest?.sentAt ?? conversation?.updatedAt ?? null,
+    context: { returnedMessageCount: conversation?.messages?.length ?? 0, consideredMessageCount: contextCount, latestFrom: latest ? (latest.isMine ? "you" : "ulo") : "none" },
+    fetchedAt: new Date(currentTime(now)).toISOString(),
+  };
+}
+
+function draftBody(target, classification) {
+  const alias = displayAlias(target.alias);
+  const leaseEnd = displayDate(target.leaseEndAt);
+  const leaseWindow = leaseEnd ? ` The active lease is currently reported through ${leaseEnd} UTC.` : " The active lease is present, but its end date was not returned.";
+  const nodeStatus = statusEvidence(target);
+  switch (classification.intent) {
+    case "uptime_status":
+      return `Hi — thanks for the update on ${alias}. NodeHub currently reports ${nodeStatus.toLocaleLowerCase()} for this active lease.${leaseWindow} Please share any expected reporting or maintenance impact, and I’ll compare it with the next provider update.`;
+    case "maintenance":
+      return `Thanks for the maintenance update for ${alias}. Please confirm the expected start and end times and whether reporting should be interrupted.${leaseWindow} I’ll keep the lease record unchanged while I review the provider status.`;
+    case "rewards":
+      return `Thanks for the rewards update for ${alias}. NodeHub can confirm the active lease.${leaseEnd ? ` The current lease window is reported through ${leaseEnd} UTC.` : " The lease end date was not returned."} This message context does not include a verified per-license reward amount, so I won’t guess. Please share the reward period or exact record you are referring to and I’ll reconcile it against the provider data.`;
+    case "lease":
+      return `Thanks for the lease update for ${alias}. NodeHub currently reports the active lease.${leaseEnd ? ` The current lease window ends ${leaseEnd} UTC.` : " The lease end date was not returned."} Please confirm the exact proposed dates and terms; I will review any change in NodeHub rather than treating this message as authorization.`;
+    default:
+      return `Thanks for the note about ${alias}. I’m reviewing the provider-reported lease and conversation context.${leaseWindow} Please share the specific status, reward period, or maintenance detail you want me to check. I won’t change account or lease settings from a message alone.`;
+  }
+}
+
+export function buildMessageAssist({ target, conversation = null, source = "upstream", subjectId, now = Date.now }) {
+  const normalized = normalizedConversation(conversation, {
+    licenseId: target?.licenseId,
+    leaseId: target?.leaseId,
+    subjectId,
+  });
+  const messages = normalized?.messages ?? [];
+  const latest = latestMessage(messages);
+  const recent = messages.slice(-MAX_CONTEXT_MESSAGES);
+  const contextCount = recent.length;
+
+  if (!target || typeof target !== "object" || typeof target.licenseId !== "string") {
+    throw new ProviderError("MESSAGE_ASSIST_TARGET_INVALID", 502);
+  }
+  if (!target.eligibility || typeof target.eligibility !== "object") {
+    return unavailableResult({ target, source, reasonCode: "MESSAGING_ELIGIBILITY_UNAVAILABLE", summary: "Messaging eligibility was not returned, so NodeHub cannot prepare a safe draft.", conversation: normalized, latest, now, contextCount });
+  }
+  if (target.eligibility.isEligible !== true) {
+    return unavailableResult({ target, source, reasonCode: safeCode({ code: target.eligibility.reason }, "MESSAGING_NOT_ELIGIBLE"), summary: "This lease is not currently eligible for messaging, so NodeHub did not prepare a reply.", conversation: normalized, latest, now, contextCount });
+  }
+  if (target.status?.flagged === true) {
+    return holdResult({ target, source, classification: { intent: "general", reasonCode: "LICENSE_FLAGGED" }, summary: "This license is flagged in the provider record. Review the conversation manually before replying.", conversation: normalized, latest, now, contextCount });
+  }
+  if (!latest) {
+    return noAction({ target, source, reasonCode: "NO_INBOUND_MESSAGE", summary: "No inbound ULO message was returned. There is no reply to prepare yet.", conversation: normalized, latest, now, contextCount });
+  }
+  if (latest.isMine) {
+    return noAction({ target, source, reasonCode: "WAITING_FOR_ULO", summary: "The latest returned message is from you. NodeHub did not prepare another reply.", conversation: normalized, latest, now, contextCount });
+  }
+
+  const classification = classifyUloMessage(latest.body);
+  if (classification.risk === "review") {
+    return holdResult({ target, source, classification, summary: "The latest ULO message touches an account, payment, credential, or lease-change decision. Review it manually before replying.", conversation: normalized, latest, now, contextCount });
+  }
+  return {
+    source,
+    engine: MESSAGE_ASSIST_CONTRACT.engine,
+    state: "ready",
+    licenseId: safeLicenseId(target.licenseId),
+    alias: displayAlias(target.alias),
+    intent: classification.intent,
+    risk: "assist",
+    confidence: classification.confidence,
+    summary: `Prepared a conservative ${classification.intent.replaceAll("_", " ")} reply from the latest ULO message and verified lease context.`,
+    draft: draftBody(target, classification),
+    evidence: evidenceFor(target, target.eligibility, latest, contextCount),
+    limitations: commonLimitations(contextCount),
+    latestMessageAt: latest.sentAt,
+    context: { returnedMessageCount: messages.length, consideredMessageCount: contextCount, latestFrom: "ulo" },
+    fetchedAt: new Date(currentTime(now)).toISOString(),
+  };
+}
+
+function assistEnvelope(route, data, sources, now, state = "ok", reason) {
+  return {
+    version: 1,
+    route,
+    state,
+    ...(reason ? { reason } : {}),
+    data: { ...data, fetchedAt: new Date(currentTime(now)).toISOString() },
+    sources,
+  };
+}
+
+function genericUnavailableItem(item, error, source, now) {
+  return {
+    source,
+    engine: MESSAGE_ASSIST_CONTRACT.engine,
+    state: "unavailable",
+    licenseId: safeLicenseId(item?.id),
+    alias: displayAlias(item?.alias),
+    intent: "general",
+    risk: "review",
+    confidence: "none",
+    summary: "Verified context was unavailable for this license, so NodeHub did not prepare a draft.",
+    draft: null,
+    reasonCode: safeCode(error),
+    evidence: [],
+    limitations: ["No draft was generated because this license could not be revalidated.", "Refresh the current provider page before trying again."],
+    latestMessageAt: null,
+    context: { returnedMessageCount: 0, consideredMessageCount: 0, latestFrom: "none" },
+    fetchedAt: new Date(currentTime(now)).toISOString(),
+  };
+}
+
+function shouldAbortBatch(error) {
+  return error instanceof ProviderError && (error.status === 401 || error.status === 403);
+}
+
+// Dedupe and bound work before starting any provider reads. The worker pool is
+// intentionally small so a page of 12 targets cannot create a request storm.
+export async function runAssistBatch(items, worker, { maxItems = MAX_BATCH_ITEMS, concurrency = MESSAGE_ASSIST_CONTRACT.maxConcurrency, keyOf = (item) => item?.id, onError = genericUnavailableItem, source = "upstream", now = Date.now } = {}) {
+  if (!Array.isArray(items) || typeof worker !== "function") throw new ProviderError("MESSAGE_ASSIST_BATCH_INVALID", 400);
+  if (!Number.isInteger(maxItems) || maxItems < 1 || maxItems > MAX_BATCH_ITEMS || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > MESSAGE_ASSIST_CONTRACT.maxConcurrency) throw new ProviderError("MESSAGE_ASSIST_BATCH_LIMIT_INVALID", 400);
+  const unique = [];
+  const seen = new Set();
+  for (const item of items) {
+    const key = keyOf(item);
+    if (typeof key !== "string" || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+    if (unique.length >= maxItems) break;
+  }
+  const result = new Array(unique.length);
+  let next = 0;
+  async function consume() {
+    while (true) {
+      const index = next++;
+      if (index >= unique.length) return;
+      try {
+        result[index] = await worker(unique[index], index);
+      } catch (error) {
+        if (shouldAbortBatch(error)) throw error;
+        result[index] = onError(unique[index], error, source, now);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, unique.length) }, () => consume()));
+  return { items: result, returnedCount: result.length };
+}
+
+export function createMessageAssist({ sessions, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, source = "upstream", now = Date.now }) {
+  if (!sessions || typeof sessions.requireSession !== "function" || typeof readOwnedMessagingTarget !== "function" || typeof readMessagingConversation !== "function" || typeof readOwnedMessagingPage !== "function") throw new Error("MESSAGE_ASSIST_DEPENDENCY_INVALID");
+
+  async function owned(context, selection) {
+    const session = await sessions.requireSession(context);
+    const target = await readOwnedMessagingTarget(session, selection);
+    if (!target || target.licenseId !== selection.licenseId || typeof target.leaseId !== "string" || !target.leaseId) throw new ProviderError("MESSAGE_ASSIST_TARGET_INVALID", 502);
+    if (await sessions.requireSession(context) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    return { session, target };
+  }
+
+  async function one(context, query) {
+    const selection = parseMessagingQuery(query);
+    const { session, target } = await owned(context, selection);
+    const conversation = target.conversationId ? await readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
+    const item = buildMessageAssist({ target, conversation, source, subjectId: session.subjectId, now });
+    const sources = [
+      { id: "licenses.ids", state: "ok" },
+      { id: "licenses.list", state: "ok" },
+      { id: "lease.id-by-license", state: "ok" },
+      { id: "messaging.conversation-for-lease", state: "ok" },
+      { id: "messaging.eligibility", state: "ok" },
+      { id: "messaging.conversation", state: conversation ? "ok" : "unavailable" },
+    ];
+    return assistEnvelope(MESSAGE_ASSIST_DRAFT_ROUTE, item, sources, now, sources.every((entry) => entry.state === "ok") ? "ok" : "partial", conversation ? undefined : "conversation_not_returned");
+  }
+
+  async function batch(context, query) {
+    const selection = parseMessageAssistBatchQuery(query);
+    const session = await sessions.requireSession(context);
+    const page = await readOwnedMessagingPage(session, selection.page);
+    const candidates = (page?.licenses ?? []).filter((item) => item && typeof item.id === "string" && item.isLeased === true).slice(0, selection.limit);
+    const result = await runAssistBatch(candidates, async (candidate) => {
+      const current = await owned(context, { licenseId: candidate.id, page: selection.page });
+      const conversation = current.target.conversationId ? await readMessagingConversation(current.session, { ...current.target, subjectId: current.session.subjectId }) : null;
+      return buildMessageAssist({ target: current.target, conversation, source, subjectId: current.session.subjectId, now });
+    }, { maxItems: selection.limit, concurrency: MESSAGE_ASSIST_CONTRACT.maxConcurrency, source, now });
+    const hasUnavailable = result.items.some((item) => item.state === "unavailable");
+    return assistEnvelope(MESSAGE_ASSIST_BATCH_ROUTE, {
+      source,
+      scope: "current-page",
+      page: selection.page,
+      limit: selection.limit,
+      returnedCount: result.returnedCount,
+      items: result.items,
+    }, [
+      { id: "licenses.list", state: "ok" },
+      { id: "messaging.conversation", state: hasUnavailable ? "error" : "ok" },
+    ], now, hasUnavailable ? "partial" : "ok", hasUnavailable ? "some_targets_unavailable" : undefined);
+  }
+
+  return Object.freeze({ one, batch });
+}

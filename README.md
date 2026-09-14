@@ -34,11 +34,25 @@ authenticated to Unetwork and is no longer the product UI's login flow.
 
 ## Runtime boundaries
 
+For the new single-process hosted profile and current acceptance status, see
+[production release](docs/production-release.md). The loopback defaults below
+remain in place unless that explicitly configured profile is selected.
+
+The server now also has a multi-tenant SaaS foundation: verified wallet
+identities provision an account and organization binding, account reads and
+message-assist usage are entitlement-checked, and subscription events have a
+Stripe-compatible normalization/idempotency boundary. No public signup or live
+subscription billing is enabled. See [multi-tenant SaaS foundation](docs/multi-tenant-saas.md).
+
 - Default `npm run dev:bff`: disabled account integration.
 - `BFF_MODE=public`: two schema-checked public reference reads only.
-- `npm run dev:bff:live`: real Web3 exchange, server-side session, and 23
+- `npm run dev:bff:live`: real Web3 exchange, server-side session, and 27
   explicitly allowlisted account reads. Only loopback development origins
   are permitted; production/external hosting is rejected.
+- `npm run dev:bff:live:messaging`: additionally enables the controlled,
+  lease-scoped messaging adapter for local testing only. It is still disabled
+  by default and only permits one exact upstream send after a fresh review,
+  explicit confirmation, and server-side readback.
 - `UNETWORK_LIVE_MUTATIONS=1` is only a deployment intent flag for the typed
   alias/lease executor. It cannot enable writes by itself: a source-controlled
   provider mutation approval remains false until authorization, side effects,
@@ -101,7 +115,9 @@ an encrypted transactional database adapter before production use.
 Actual later-page behavior still needs live-account acceptance. Failed list
 reads do not present themselves as a successful empty result. Transfers,
 withdrawals, and account changes remain visibly read-only/unavailable in
-NodeHub; no external portal handoff or upstream write is performed.
+NodeHub; no external portal handoff or upstream write is performed. The one
+exception is the local-only, confirmation-gated per-license message adapter
+described below.
 
 ## Verification
 
@@ -116,6 +132,19 @@ npm run canary:public
 
 `npm run audit:bundle` checks the current portal's public bundle inventory.
 `npm run verify` runs the complete sequence, including that network audit.
+
+## Performance measurement
+
+Build the production bundle, start the local BFF and preview server, then run:
+
+```bash
+npm run perf:benchmark
+```
+
+The benchmark repeats the initial demo-session reads five times and reports
+route timing distributions plus raw and gzip sizes for the initial JavaScript,
+lazy workspaces, all JavaScript, and CSS. Set `NODEHUB_PERF_RUNS` or
+`NODEHUB_PERF_BASE_URL` to measure a different local run.
 
 Unit/integration tests use synthetic provider responses to test the boundary;
 a green suite does **not** prove live Unetwork authentication, permissions, or
@@ -144,3 +173,33 @@ redacted proposed dates/settings without sending an upstream request.
 `server/wallet-session.mjs` implements the local-integration auth broker.
 `server/auth-contract.mjs` tracks production-readiness evidence, not an
 automatic production enablement switch.
+
+Per-license messaging is implemented in `server/license-messaging.mjs`. The
+read route derives the selected license's active lease from fresh account
+membership, an explicit owner-wallet field, the observed lease lookup, the
+lease conversation lookup, and messaging eligibility. The browser receives
+message bodies only after that subject/lease binding succeeds; provider lease
+IDs, participant IDs, and access tokens remain server-side. Sending uses the
+observed `POST /functions/v1/messaging_send_message` body `{ leaseId, body }`,
+but remains a loopback opt-in behind `UNETWORK_LIVE_MESSAGING=1`, one-use
+confirmation, and exact message readback. A lost provider response is never
+retried automatically; the result is `verified` only when the exact message
+appears in a fresh conversation read. See [messaging findings](docs/unetwork-api/messaging-contracts.md).
+
+The messaging workspace also provides three operator-focused workflows without
+inventing provider data: an account-wide indexed license target finder that
+opens a lease-scoped conversation in place, unread/read-state filtering and
+message search for the records returned by the provider, and local
+starter/custom templates with per-license draft recovery. Templates and drafts
+are stored in the browser only; they are not upstream account data and are
+never sent until the normal exact-message review and confirmation step.
+
+It also provides an optional verified-context draft assist. The deterministic
+`nodehub-policy-v1` engine classifies common ULO intents, uses only the latest
+returned inbound message plus a bounded recent context window, and returns
+ready, hold, unavailable, or no-action states. A deliberately page-scoped queue can prepare
+up to 12 leased targets with three concurrent reads, deduplicating work before
+each target is revalidated. Operators can open a result, edit the draft, and
+continue through the same exact review flow. No draft is sent automatically;
+account-wide conversation queues, durable job storage, model-provider
+integration, and production-safe idempotency remain future contracts.

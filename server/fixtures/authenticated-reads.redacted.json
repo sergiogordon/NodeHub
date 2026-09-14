@@ -8,7 +8,7 @@
         "description": "Synthetic allocation",
         "nodeId": "fixture-node-1",
         "licenseId": "fixture-license-1",
-        "licenseLeaseId": "fixture-lease-1",
+        "licenseLeaseId": "fixture-lease-code",
         "taskKey": "fixture-task",
         "taskMetadata": { "fixture": true },
         "completedAt": "2026-09-10T12:00:00.000Z",
@@ -67,11 +67,11 @@
         "alias": "Synthetic license",
         "isBound": true,
         "attested": true,
-        "isLeased": false,
+        "isLeased": true,
         "flagged": false,
         "ownerId": "fixture-owner",
         "nodeId": "fixture-node-1",
-        "leaseId": "fixture-lease-1",
+        "leaseId": "fixture-lease-code",
         "createdAt": "2026-09-01T12:00:00.000Z",
         "updatedAt": "2026-09-01T12:00:00.000Z",
         "totalCount": 1
@@ -83,7 +83,7 @@
         "alias": "Synthetic license",
         "isBound": true,
         "attested": true,
-        "isLeased": false,
+        "isLeased": true,
         "attestationTier": "fixture"
       }
     ],
@@ -94,7 +94,7 @@
       {
         "totalLicensesCount": 1,
         "activeLicensesCount": 1,
-        "leasedLicensesCount": 0,
+        "leasedLicensesCount": 1,
         "boundLicensesCount": 1,
         "recentlyValidLicensesCount": 1
       }
@@ -146,19 +146,19 @@
     {
       "licenseAlias": "Synthetic license",
       "leaseStartAt": "2026-09-01T12:00:00.000Z",
-      "leaseEndAt": null,
+      "leaseEndAt": "2027-09-01T12:00:00.000Z",
       "lastMessageAt": "2026-09-10T12:00:00.000Z",
       "unreadCount": 2,
       "isArchived": false
     }
   ],
-  "messagingOptIn": false,
+  "messagingOptIn": true,
   "messagingDetail": {
     "eligibility": [
       {
         "isEligible": true,
         "reason": "OK",
-        "activeLeaseId": "fixture-lease-1",
+        "activeLeaseId": "fixture-lease-code",
         "conversationId": "fixture-conversation-1",
         "unoUserId": "fixture-uno-user-1",
         "uloUserId": "fixture-ulo-user-1",
@@ -168,7 +168,7 @@
     ],
     "conversationForLease": {
       "id": "fixture-conversation-1",
-      "leaseId": "fixture-lease-1",
+      "leaseId": "fixture-lease-code",
       "unoUserId": "fixture-uno-user-1",
       "uloUserId": "fixture-ulo-user-1",
       "createdAt": "2026-09-01T12:00:00.000Z",
@@ -177,6 +177,35 @@
       "uloBlockedAt": null,
       "unoLastReadAt": "2026-09-09T12:00:00.000Z",
       "uloLastReadAt": null
+    },
+    "conversation": {
+      "conversation": {
+        "id": "fixture-conversation-1",
+        "leaseId": "fixture-lease-code",
+        "unoUserId": "fixture-uno-user-1",
+        "uloUserId": "fixture-ulo-user-1",
+        "licenseId": "fixture-license-1",
+        "createdAt": "2026-09-01T12:00:00.000Z",
+        "updatedAt": "2026-09-10T12:00:00.000Z",
+        "unoBlockedAt": null,
+        "uloBlockedAt": null,
+        "unoLastReadAt": "2026-09-09T12:00:00.000Z",
+        "uloLastReadAt": null
+      },
+      "messages": [
+        {
+          "id": "fixture-message-1",
+          "body": "REDACTED",
+          "sentAt": "2026-09-10T12:00:00.000Z",
+          "senderUserId": "fixture-ulo-user-1",
+          "readAt": null
+        }
+      ],
+      "hasMore": false,
+      "userRole": "uno",
+      "isArchived": false,
+      "myOptIn": true,
+      "theirOptIn": true
     }
   },
   "bridge": {

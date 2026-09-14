@@ -13,7 +13,7 @@ export function DataTable({ headers, rows, label = "Records", empty = "No record
     observer.observe(element);
     if (element.firstElementChild) observer.observe(element.firstElementChild);
     return () => observer.disconnect();
-  }, [rows, headers, unavailable]);
+  }, [rows.length, headers.length, unavailable]);
   if (unavailable || !rows.length) return <p className="py-10 text-center text-sm text-[var(--text-muted)]">{unavailable ? "These records are temporarily unavailable. Refresh to try again." : empty}</p>;
   return <>
     {overflow && <p className="mb-2 text-xs text-[var(--text-muted)]">Scroll horizontally to see all columns.</p>}

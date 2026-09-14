@@ -12,6 +12,7 @@ import { assertBridgeConfig, assertKycCountries } from "./schemas.mjs";
 import { SOURCE_ONLY_UPSTREAM_ROUTES } from "./source-routes.mjs";
 import { SESSION_READ_IDS } from "./live-data.mjs";
 import { ALIAS_COMMAND_CONTRACT } from "./license-alias.mjs";
+import { MESSAGING_COMMAND_CONTRACT } from "./license-messaging.mjs";
 import { LEASE_WRITE_COMMANDS } from "./lease-actions.mjs";
 
 const ENABLED_FIXTURES = Object.freeze({
@@ -52,6 +53,7 @@ const AUTHENTICATED_FIXTURE_BODIES = Object.freeze({
   "kyc.status": AUTHENTICATED_FIXTURE.kyc,
   "wallet.settings": AUTHENTICATED_FIXTURE.wallet,
   "messaging.conversations": AUTHENTICATED_FIXTURE.messaging,
+  "messaging.conversation": AUTHENTICATED_FIXTURE.messagingDetail.conversation,
   "messaging.conversation-for-lease": AUTHENTICATED_FIXTURE.messagingDetail.conversationForLease,
   "messaging.eligibility": AUTHENTICATED_FIXTURE.messagingDetail.eligibility,
   "messaging.opt-in": AUTHENTICATED_FIXTURE.messagingOptIn,
@@ -157,6 +159,9 @@ export function runContractAudit() {
   const authStatus = authContractStatus(OBSERVED_AUTH_EVIDENCE);
   const aliasSource = SOURCE_ONLY_UPSTREAM_ROUTES[ALIAS_COMMAND_CONTRACT.id];
   if (aliasSource?.path !== ALIAS_COMMAND_CONTRACT.path || aliasSource?.method !== ALIAS_COMMAND_CONTRACT.method || !ALIAS_COMMAND_CONTRACT.confirmationRequired || !ALIAS_COMMAND_CONTRACT.readbackRequired) addError(errors, "ALIAS_COMMAND_CONTRACT_INVALID");
+  const messagingSource = SOURCE_ONLY_UPSTREAM_ROUTES[MESSAGING_COMMAND_CONTRACT.id];
+  if (messagingSource?.path !== MESSAGING_COMMAND_CONTRACT.path || messagingSource?.method !== MESSAGING_COMMAND_CONTRACT.method || messagingSource?.safety !== "write-unknown") addError(errors, "MESSAGING_COMMAND_CONTRACT_INVALID");
+  if (!MESSAGING_COMMAND_CONTRACT.confirmationRequired || !MESSAGING_COMMAND_CONTRACT.readbackRequired || MESSAGING_COMMAND_CONTRACT.liveAccepted !== false) addError(errors, "MESSAGING_COMMAND_GATE_INVALID");
   for (const command of LEASE_WRITE_COMMANDS) {
     const source = SOURCE_ONLY_UPSTREAM_ROUTES[command.id];
     if (source?.path !== command.path || source?.method !== command.method || source?.safety !== "write-unknown") addError(errors, "LEASE_COMMAND_CONTRACT_INVALID", command.id);

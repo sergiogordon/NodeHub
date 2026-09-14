@@ -9,6 +9,7 @@ import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./
 import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
 import { FLEET_PERFORMANCE_ROUTE, scanFleetPerformance } from "./fleet-performance.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -16,7 +17,7 @@ export const SESSION_READ_IDS = Object.freeze([
   "rewards.balance", "rewards.allocations", "rewards.pending-allocations", "rewards.allocations-summary", "rewards.withdrawals", "rewards.daily-statistics",
   "licenses.groups", "licenses.list", "licenses.ids", "licenses.activation-credits", "licenses.uno-summary",
   "statistics.incentives-by-hour", "statistics.withdrawals-summary", "statistics.fleet-summary", "statistics.license-performance", "statistics.license-daily", "licenses.settings", "lease.id-by-license",
-  "kyc.status", "wallet.settings", "messaging.conversations", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
+  "kyc.status", "wallet.settings", "messaging.conversations", "messaging.conversation", "messaging.conversation-for-lease", "messaging.eligibility", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
 ]);
 
 const micros = value => value === undefined || value === null ? null : String(value);
@@ -26,6 +27,10 @@ function licenseDistribution(row) {
   const defaultShare = percentage(row.settings?.leaseDefaultSharePercentage);
   const unoPercentage = activeLeaseShare ?? defaultShare;
   return unoPercentage === null ? null : { unoPercentage, uloPercentage: 100 - unoPercentage, source: activeLeaseShare !== null ? "active-lease" : "license-default" };
+}
+function projectLicenseRow(row, identity) {
+  const { id, alias, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason } = row;
+  return { id, alias, isBound: identity?.isBound ?? row.isBound ?? null, isLeased: identity?.isLeased ?? row.isLeased ?? null, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason, distribution: licenseDistribution(row) };
 }
 const payouts = data => data == null ? null : normalizeRewardsWithdrawals(data).map(r => ({ date: r.createdAt, amountMicros: micros(r.amountMicros), source: "Rewards withdrawal", status: r.completedAt ? "Completed" : r.failedAt ? "Failed" : "Pending" }));
 // Opt-in local diagnostics report field TYPES only, never account values,
@@ -70,7 +75,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     const path = route.path.replace("{walletAddress}", encodeURIComponent(session.walletAddress));
     const selectedPage = pagination?.source === id ? { skip: pagination.offset, take: pagination.pageSize } : {};
     if (id === "statistics.license-daily" && !history) throw new ProviderError("LICENSE_SELECTOR_REQUIRED", 400);
-    const built = contract.buildRequest?.({ owner: session.walletAddress, ...selectedPage, ...(history ? { licenseId: history.licenseId } : {}), query: history ?? { endDate: new Date().toISOString().slice(0, 10) } });
+    const built = contract.buildRequest?.({ owner: session.walletAddress, ...selectedPage, ...(history ?? {}), query: history ?? { endDate: new Date().toISOString().slice(0, 10) } });
     let data = await request(path, {
       method: contract.method, bridge: route.origin === "bridge",
       accessToken: route.origin === "api" ? session.accessToken : undefined,
@@ -84,7 +89,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (data.length > 1) throw new ProviderError("PROVIDER_SCHEMA_INVALID");
       data = data[0] ?? null;
     }
-    try { contract.validate(data); } catch { reportShape(id, data); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
+    try {
+      const validated = contract.validate(data);
+      if (id === "messaging.conversation-for-lease") data = validated;
+    } catch { reportShape(id, data); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
     if (pagination?.source === id && data.length > pagination.pageSize) throw new ProviderError("PROVIDER_PAGE_SIZE_INVALID");
     // Defense in depth for payloads with explicit owner columns.
     if (id.startsWith("rewards.") && Array.isArray(data) && data.some(row => row.userId && row.userId !== session.subjectId)) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
@@ -93,8 +101,30 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return data;
   }
 
+  // The provider's license list is a verified paged read. Build one bounded,
+  // account-keyed server index from those pages so search is O(query matches)
+  // after the first refresh rather than O(provider pages) on every keystroke.
+  const licenseDirectory = createLicenseDirectory({
+    readPage: (session, { offset, pageSize }) => readSource("licenses.list", session, { source: "licenses.list", offset, pageSize }),
+    readMembership: session => readSource("licenses.ids", session),
+    readGroups: session => readSource("licenses.groups", session),
+    projectLicense: projectLicenseRow,
+  });
+
   async function load(pathname, context, params) {
     const session = await sessions.requireSession(context);
+    if (pathname === LICENSE_DIRECTORY_SEARCH_ROUTE) {
+      const data = await licenseDirectory.search(session, params);
+      const currentSession = await sessions.requireSession(context);
+      if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "licenses.list", state: "ok" }] });
+    }
+    if (pathname === LICENSE_DIRECTORY_GROUPS_ROUTE) {
+      const data = await licenseDirectory.groups(session, params);
+      const currentSession = await sessions.requireSession(context);
+      if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: [{ id: "licenses.groups", state: "ok" }] });
+    }
     if (pathname === EARNING_LICENSES_ROUTE) {
       if (params && [...params.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
       const key = earningSnapshotSessionKey(session);
@@ -220,11 +250,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       data = {
         summary: d("licenses.uno-summary")?.[0] ?? null,
         groups: (d("licenses.groups") ?? []).map(({ id, name, licenseCount }) => ({ id, name, licenseCount })),
-        licenses: (d("licenses.list") ?? []).map(row => {
-          const identity = identities.get(row.id);
-          const { id, alias, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason } = row;
-          return { id, alias, isBound: identity?.isBound ?? row.isBound ?? null, isLeased: identity?.isLeased ?? row.isLeased ?? null, flagged, attested, nodeId, deviceName, isOnline, uptime, chainId, inTransit, activationStartAt, activationEndAt, leaseFrom, leaseTo, validationLastSuccessAt, attestationTier, flagReason, distribution: licenseDistribution(row) };
-        }),
+        licenses: (d("licenses.list") ?? []).map(row => projectLicenseRow(row, identities.get(row.id))),
         activationCredits: d("licenses.activation-credits") ?? null,
       };
     } else if (pathname === "/api/statistics") {
@@ -259,5 +285,92 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
     return { id: row.id, alias: row.alias ?? "" };
   }
-  return { load, readOwnedLicense };
+
+  async function readOwnedMessagingTarget(session, { licenseId, page }) {
+    const identities = await readSource("licenses.ids", session);
+    const identity = identities.find((candidate) => candidate.id === licenseId);
+    if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+
+    const pagination = parseReadQuery("/api/licenses", new URLSearchParams({ page: String(page) }));
+    const rows = await readSource("licenses.list", session, pagination);
+    const matches = rows.filter((candidate) => candidate.id === licenseId);
+    if (matches.length !== 1) throw new ProviderError("LICENSE_PAGE_CHANGED", 409);
+    const row = matches[0];
+    if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) {
+      throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
+    }
+    if (identity.isLeased !== true && row.isLeased !== true) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
+
+    const lease = await readSource("lease.id-by-license", session, undefined, { licenseId });
+    if (!lease) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
+
+    const [conversation, eligibilityRows] = await Promise.all([
+      readSource("messaging.conversation-for-lease", session, undefined, { leaseId: lease.leaseCode }),
+      readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" }),
+    ]);
+    const eligibility = eligibilityRows.find((candidate) => !candidate.activeLeaseId || candidate.activeLeaseId === lease.leaseCode);
+    if (!eligibility) throw new ProviderError("MESSAGING_ELIGIBILITY_UNAVAILABLE", 502);
+    if (eligibility.activeLeaseId && eligibility.activeLeaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
+    if (eligibility.unoUserId && eligibility.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    if (conversation && conversation.leaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
+    if (conversation && conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    if (conversation && eligibility.conversationId && conversation.id !== eligibility.conversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+
+    return {
+      licenseId,
+      alias: row.alias ?? null,
+      leaseId: lease.leaseCode,
+      leaseStartAt: lease.startAt,
+      leaseEndAt: lease.endAt,
+      conversationId: conversation?.id ?? eligibility.conversationId ?? null,
+      conversation,
+      eligibility,
+      // This is a deliberately small, read-only context projection for the
+      // message assistant. Provider identifiers stay server-side and the
+      // client only receives the already-safe generated result.
+      status: {
+        isBound: identity.isBound ?? row.isBound ?? null,
+        isLeased: identity.isLeased ?? row.isLeased ?? null,
+        flagged: typeof row.flagged === "boolean" ? row.flagged : null,
+        attested: typeof row.attested === "boolean" ? row.attested : null,
+        isOnline: typeof row.isOnline === "boolean" ? row.isOnline : null,
+        uptime: typeof row.uptime === "number" ? row.uptime : null,
+        deviceName: typeof row.deviceName === "string" ? row.deviceName : null,
+      },
+    };
+  }
+
+  async function readOwnedMessagingPage(session, page) {
+    const pagination = parseReadQuery("/api/licenses", new URLSearchParams({ page: String(page) }));
+    const [identities, rows] = await Promise.all([
+      readSource("licenses.ids", session),
+      readSource("licenses.list", session, pagination),
+    ]);
+    const identityById = new Map(identities.map((row) => [row.id, row]));
+    return {
+      licenses: rows.map((row) => {
+        const identity = identityById.get(row.id);
+        return {
+          id: row.id,
+          alias: row.alias ?? null,
+          isBound: identity?.isBound ?? row.isBound ?? null,
+          isLeased: identity?.isLeased ?? row.isLeased ?? null,
+          flagged: typeof row.flagged === "boolean" ? row.flagged : null,
+          deviceName: typeof row.deviceName === "string" ? row.deviceName : null,
+        };
+      }),
+      pagination: pageMetadata(pagination, rows),
+    };
+  }
+
+  async function readMessagingConversation(session, target) {
+    if (!target?.conversationId) return null;
+    const body = await readSource("messaging.conversation", session, undefined, { conversationId: target.conversationId, take: 100 });
+    if (body.conversation.id !== target.conversationId || body.conversation.leaseId !== target.leaseId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+    if (body.conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    if (body.conversation.licenseId && body.conversation.licenseId !== target.licenseId) throw new ProviderError("MESSAGING_LICENSE_MISMATCH", 502);
+    return body;
+  }
+
+  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, invalidateLicenseDirectory: session => licenseDirectory.invalidate(session) };
 }

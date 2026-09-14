@@ -16,7 +16,7 @@ export function normalizeAlias(alias) {
   return alias.trim();
 }
 
-export function createAliasCommands({ sessions, readOwnedLicense, request, now = Date.now, commandContract = ALIAS_COMMAND_CONTRACT }) {
+export function createAliasCommands({ sessions, readOwnedLicense, request, now = Date.now, commandContract = ALIAS_COMMAND_CONTRACT, invalidateLicenseDirectory }) {
   const previews = new Map();
   const busy = new Set();
   const limits = new WeakMap();
@@ -71,6 +71,10 @@ export function createAliasCommands({ sessions, readOwnedLicense, request, now =
       // only the subsequent owned read establishes the requested result.
       try { await request(commandContract.path, { method: commandContract.method, accessToken: session.accessToken, body: { alias: preview.after, licenseId: preview.licenseId } }); }
       catch { /* Even a lost response may have committed; read back, never retry. */ }
+      // The directory is a read cache, not an authorization source. Invalidate
+      // it after the one write attempt so a verified rename is searchable
+      // immediately, including when the provider response was ambiguous.
+      invalidateLicenseDirectory?.(session);
       try {
         const after = await owned(session, context, preview);
         if ((after.alias ?? "") === preview.after) return { state: "verified", licenseId: preview.licenseId, alias: preview.after, checkedAt: new Date(now()).toISOString() };

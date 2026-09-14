@@ -333,10 +333,54 @@ export function assertMessagingEligibility(body) {
 export function assertMessagingConversationForLease(body) {
   if (body === null) return body;
   if (!isObject(body)) throw new Error("INVALID_SCHEMA_MESSAGING_CONVERSATION_FOR_LEASE");
+  // The portal RPC represents a lease with no conversation as a composite
+  // with every field null, rather than JSON null. Only accept that exact
+  // empty shape; partially populated identities must still fail validation.
+  const emptyFields = ["id", "leaseId", "unoUserId", "uloUserId", "createdAt", "updatedAt", "unoBlockedAt", "uloBlockedAt", "unoLastReadAt", "uloLastReadAt"];
+  if (emptyFields.every(field => Object.hasOwn(body, field) && body[field] === null)
+    && Object.keys(body).every(field => emptyFields.includes(field))) return null;
   for (const field of ["id", "leaseId", "unoUserId", "uloUserId"]) assertString(body[field], `conversation_for_lease_${field}`);
   for (const field of ["createdAt", "updatedAt", "unoBlockedAt", "uloBlockedAt", "unoLastReadAt", "uloLastReadAt"]) {
     if (field in body) assertTimestamp(body[field], `conversation_for_lease_${field}`);
   }
+  return body;
+}
+
+function assertMessageBody(value, field) {
+  assertString(value, field);
+  if (value.length > 5000 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value)) {
+    throw new Error(`INVALID_SCHEMA_${field.toUpperCase()}`);
+  }
+}
+
+export function assertMessagingConversation(body) {
+  if (!isObject(body) || !isObject(body.conversation) || !Array.isArray(body.messages) || body.messages.length > 100) {
+    throw new Error("INVALID_SCHEMA_MESSAGING_CONVERSATION");
+  }
+  const conversation = body.conversation;
+  for (const field of ["id", "leaseId", "unoUserId", "uloUserId"]) assertString(conversation[field], `conversation_${field}`);
+  for (const field of ["licenseId", "licenseAlias"]) assertOptionalString(conversation, field);
+  for (const field of ["createdAt", "updatedAt", "unoBlockedAt", "uloBlockedAt", "unoLastReadAt", "uloLastReadAt"]) {
+    if (field in conversation) assertTimestamp(conversation[field], `conversation_${field}`);
+  }
+  for (const field of ["hasMore", "isArchived", "myOptIn", "theirOptIn"]) assertOptionalBoolean(body, field);
+  assertOptionalString(body, "userRole");
+  for (const message of body.messages) {
+    for (const field of ["id", "sentAt", "senderUserId"]) assertString(message[field], `message_${field}`);
+    assertMessageBody(message.body, "message_body");
+    if ("readAt" in message) assertTimestamp(message.readAt, "message_read_at");
+    if ("conversationId" in message) assertOptionalString(message, "conversationId");
+  }
+  return body;
+}
+
+export function assertMessagingSendResponse(body) {
+  if (!isObject(body) || !isObject(body.message)) throw new Error("INVALID_SCHEMA_MESSAGING_SEND_RESPONSE");
+  const message = body.message;
+  for (const field of ["id", "sentAt", "senderUserId"]) assertString(message[field], `sent_message_${field}`);
+  assertMessageBody(message.body, "sent_message_body");
+  if ("readAt" in message) assertTimestamp(message.readAt, "sent_message_read_at");
+  if ("conversationId" in message) assertOptionalString(message, "conversationId");
   return body;
 }
 
@@ -452,6 +496,7 @@ export const OBSERVED_ROUTE_VALIDATORS = Object.freeze({
   "kyc.status": assertKycStatus,
   "wallet.settings": assertWalletSettings,
   "messaging.conversations": assertMessagingConversations,
+  "messaging.conversation": assertMessagingConversation,
   "messaging.conversation-for-lease": assertMessagingConversationForLease,
   "messaging.eligibility": assertMessagingEligibility,
   "messaging.opt-in": assertMessagingOptIn,
@@ -549,13 +594,56 @@ export function normalizeMessagingEligibility(body) {
 }
 
 export function normalizeMessagingConversationForLease(body) {
-  assertMessagingConversationForLease(body);
+  body = assertMessagingConversationForLease(body);
   if (body === null) return null;
   const result = {};
   for (const field of ["createdAt", "updatedAt", "unoBlockedAt", "uloBlockedAt", "unoLastReadAt", "uloLastReadAt"]) {
     if (field in body) result[field] = body[field];
   }
   return result;
+}
+
+export function normalizeMessagingConversation(body, { licenseId, leaseId, subjectId } = {}) {
+  assertMessagingConversation(body);
+  const conversation = body.conversation;
+  if (leaseId !== undefined && conversation.leaseId !== leaseId) throw new Error("MESSAGING_LEASE_MISMATCH");
+  if (licenseId !== undefined && conversation.licenseId !== undefined && conversation.licenseId !== null && conversation.licenseId !== licenseId) {
+    throw new Error("MESSAGING_LICENSE_MISMATCH");
+  }
+  if (subjectId !== undefined && conversation.unoUserId !== subjectId) throw new Error("UPSTREAM_SUBJECT_MISMATCH");
+  if (body.userRole !== undefined && body.userRole !== "uno") throw new Error("MESSAGING_ROLE_MISMATCH");
+  const messages = body.messages.map((message) => {
+    if (message.conversationId !== undefined && message.conversationId !== null && message.conversationId !== conversation.id) {
+      throw new Error("MESSAGING_CONVERSATION_MESSAGE_MISMATCH");
+    }
+    if (message.senderUserId !== conversation.unoUserId && message.senderUserId !== conversation.uloUserId) {
+      throw new Error("MESSAGING_SENDER_MISMATCH");
+    }
+    const isMine = subjectId === undefined ? false : message.senderUserId === subjectId;
+    return {
+      id: message.id,
+      body: message.body,
+      sentAt: message.sentAt,
+      readAt: message.readAt ?? null,
+      isMine,
+      // An omitted readAt is not the same thing as an unread message. Keep
+      // that distinction visible so the UI does not invent unread state.
+      readState: !Object.hasOwn(message, "readAt") ? "unknown" : message.readAt === null ? "unread" : "read",
+    };
+  });
+  const unreadCount = messages.some((message) => message.readState === "unknown")
+    ? null
+    : messages.filter((message) => !message.isMine && message.readState === "unread").length;
+  return {
+    createdAt: conversation.createdAt ?? null,
+    updatedAt: conversation.updatedAt ?? null,
+    isArchived: body.isArchived ?? null,
+    myOptIn: body.myOptIn ?? null,
+    theirOptIn: body.theirOptIn ?? null,
+    hasMore: body.hasMore ?? null,
+    unreadCount,
+    messages,
+  };
 }
 
 export function normalizeRewardsWithdrawals(body) {

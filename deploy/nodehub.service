@@ -1,0 +1,25 @@
+[Unit]
+Description=NodeHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nodehub
+Group=nodehub
+WorkingDirectory=/opt/nodehub
+EnvironmentFile=/etc/nodehub.env
+ExecStart=/usr/bin/node server/production.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=160
+StateDirectory=nodehub
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nodehub
+
+[Install]
+WantedBy=multi-user.target

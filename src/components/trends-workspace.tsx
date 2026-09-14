@@ -12,6 +12,7 @@ import type { EarningLicenseCounts, FleetPerformanceScan as FleetPerformanceScan
 import { PerformanceHighlights } from "./performance-highlights";
 import { FleetPerformanceScan } from "./fleet-performance-scan";
 import { RewardAnalytics } from "./reward-analytics";
+import { useOperatorContext } from "../lib/operator-context";
 
 const shortId = (value: string) => value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
 
@@ -31,17 +32,19 @@ function UptimeSummary({ fleet }: { fleet: StatisticsOverview["fleetSummary"][nu
 
 function LicenseTrendPicker({ performance, historyContext, complete = false }: { performance: StatisticsOverview["licensePerformance"]; historyContext: HistoryContext; complete?: boolean }) {
   const choices = performance.filter(row => typeof row.licenseId === "string");
-  const [selectedId, setSelectedId] = useState<string | null>(() => choices[0]?.licenseId ?? null);
+  const { context, updateContext } = useOperatorContext();
+  const [selectedId, setSelectedId] = useState<string | null>(() => context.licenseId ?? choices[0]?.licenseId ?? null);
   useEffect(() => {
+    if (context.licenseId && choices.some(row => row.licenseId === context.licenseId)) { setSelectedId(context.licenseId); return; }
     if (selectedId && choices.some(row => row.licenseId === selectedId)) return;
     setSelectedId(choices[0]?.licenseId ?? null);
-  }, [performance, selectedId]);
+  }, [context.licenseId, performance, selectedId]);
   const selected = choices.find(row => row.licenseId === selectedId);
   return <Card className="table-panel">
     <CardHeader><CardTitle>License uptime &amp; reward history</CardTitle><p className="panel-note">{complete ? "Choose any license from the complete ownership-checked scan for a full daily drilldown." : "Choose a license from the current fleet-performance page for a full daily drilldown. Run the complete scan below to select from the entire returned fleet."} Missing days stay unreported.</p></CardHeader>
     <CardContent>
       {!choices.length ? <p className="py-8 text-sm text-[var(--text-muted)]">No license identifiers were returned on this page, so per-license history cannot be selected.</p> : <>
-        <label className="chart-control-label block max-w-xl"><span className="block">License</span><select aria-label="Select a license for trend history" className="ui-select mt-2 min-h-11 w-full" value={selectedId ?? ""} onChange={event => setSelectedId(event.target.value)}>{choices.map(row => <option key={row.licenseId} value={row.licenseId}>{row.alias || shortId(row.licenseId!)}</option>)}</select></label>
+        <label className="chart-control-label block max-w-xl"><span className="block">License</span><select aria-label="Select a license for trend history" className="ui-select mt-2 min-h-11 w-full" value={selectedId ?? ""} onChange={event => { setSelectedId(event.target.value); updateContext({ licenseId: event.target.value || null }); }}>{choices.map(row => <option key={row.licenseId} value={row.licenseId}>{row.alias || shortId(row.licenseId!)}</option>)}</select></label>
         <p className="panel-note mt-3">{selected ? `${selected.alias || shortId(selected.licenseId!)} · ${formatUptime(selected.uptime7d)} 7D uptime · ${formatRewards(selected.ups7dMicros)} in the 7D window` : "Select a returned license."}</p>
         {selected && <div className="mt-5"><LicenseHistory key={selected.licenseId} licenseId={selected.licenseId!} initiallyOpened compact {...historyContext} /></div>}
       </>}

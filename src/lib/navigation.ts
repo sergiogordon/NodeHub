@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isValidOperatorContextQuery } from "./operator-context.ts";
 
 export const DASHBOARD_PAGES = [
   { name: "Overview", href: "#/overview", description: "Your rewards and network participation at a glance." },
@@ -19,7 +20,9 @@ export const DASHBOARD_PAGES = [
 export type DashboardPage = typeof DASHBOARD_PAGES[number]["name"];
 
 export function pageFromHash(hash: string): DashboardPage {
-  return DASHBOARD_PAGES.find(page => page.href === hash)?.name ?? "Overview";
+  if (!isValidOperatorContextQuery(hash)) return "Overview";
+  const route = hash.split("?")[0];
+  return DASHBOARD_PAGES.find(page => page.href === route)?.name ?? "Overview";
 }
 
 export function useDashboardPage() {

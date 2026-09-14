@@ -23,6 +23,7 @@ import {
   assertLicenseSettings,
   assertLicenseSummary,
   assertLicensePerformance,
+  assertMessagingConversation,
   assertMessagingConversationForLease,
   assertMessagingConversations,
   assertMessagingEligibility,
@@ -130,6 +131,11 @@ function messagingConversationForLeaseRequest({ leaseId } = {}) {
   return jsonRequest({ p_lease_id: requireText(leaseId, "lease_id") });
 }
 
+function messagingConversationRequest({ conversationId, take = 100 } = {}) {
+  if (!Number.isSafeInteger(take) || take < 1 || take > 100) throw new Error("UPSTREAM_MESSAGING_TAKE_INVALID");
+  return jsonRequest({ p_conversation_id: requireText(conversationId, "conversation_id"), p_take: take });
+}
+
 function bridgeTransitRequest({ owner } = {}) {
   if (!owner) throw new Error("UPSTREAM_OWNER_MUST_BE_DERIVED_FROM_SESSION");
   return jsonRequest({ p_wallet_address: owner, p_chain_id: 1 });
@@ -166,6 +172,7 @@ export const AUTHENTICATED_READ_CONTRACTS = Object.freeze({
   "kyc.status": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertKycStatus }),
   "wallet.settings": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertWalletSettings }),
   "messaging.conversations": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertMessagingConversations }),
+  "messaging.conversation": Object.freeze({ method: "POST", readOnly: true, buildRequest: messagingConversationRequest, validate: assertMessagingConversation }),
   "messaging.conversation-for-lease": Object.freeze({ method: "POST", readOnly: true, buildRequest: messagingConversationForLeaseRequest, validate: assertMessagingConversationForLease }),
   "messaging.eligibility": Object.freeze({ method: "POST", readOnly: true, buildRequest: messagingEligibilityRequest, validate: assertMessagingEligibility }),
   "messaging.opt-in": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertMessagingOptIn }),

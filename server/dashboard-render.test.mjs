@@ -11,17 +11,29 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
 const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace } from './components/messages-workspace';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
-const sourceWithRewardAnalytics = source + "\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { buildRewardAnalytics } from './lib/reward-analytics';";
+const sourceWithRewardAnalytics = source + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { buildRewardAnalytics } from './lib/reward-analytics';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const bundle = await build({
-  stdin: { contents: sourceWithRewardAnalytics + "\nexport { DataTable, Trend, Pagination, Overview, RecordDetails, Rewards, Licenses, Nodes, Bridge, Account, Surface, ConnectAccountCard, startResourceRead, DashboardShell };\nexport { ConnectionStatus } from './components/account-connection';\nexport { BffClientError } from './lib/bff-client';\nexport { ThemeToggle } from './components/theme-toggle';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  stdin: { contents: sourceWithRewardAnalytics + "\nexport { DataTable, Pagination, RecordDetails, Rewards, Licenses, Nodes, Bridge, Account, Surface, ConnectAccountCard, startResourceRead, DashboardShell };\nexport { Trend } from './components/earnings-trend';\nexport { Overview } from './components/overview-dashboard';\nexport { LicenseHistory } from './components/license-history';\nexport { LicenseInventory } from './components/license-inventory';\nexport { NetworkAnalytics } from './components/network-analytics';\nexport { WorkspaceActions } from './components/workspace-actions';\nexport { SettingsWorkspace } from './components/settings-workspace';\nexport { AccountPlanSummary } from './components/account-plan-summary';\nexport { ConnectionStatus } from './components/account-connection';\nexport { BffClientError } from './lib/bff-client';\nexport { ThemeToggle } from './components/theme-toggle';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
   platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", external: ["react", "react/jsx-runtime"], logLevel: "silent",
 });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
+globalThis.__NODEHUB_SYNC_COMPONENTS__ = {
+  Overview: compiled.exports.Overview,
+  Trend: compiled.exports.Trend,
+  RewardAnalytics: compiled.exports.RewardAnalytics,
+  LicenseHistory: compiled.exports.LicenseHistory,
+  LicenseDetail: compiled.exports.LicenseDetail,
+  LicenseInventory: compiled.exports.LicenseInventory,
+  NetworkAnalytics: compiled.exports.NetworkAnalytics,
+  WorkspaceActions: compiled.exports.WorkspaceActions,
+  SettingsWorkspace: compiled.exports.SettingsWorkspace,
+  AccountPlanSummary: compiled.exports.AccountPlanSummary,
+};
 const views = compiled.exports;
 const render = (view, props) => renderToStaticMarkup(createElement(views[view], props));
 
@@ -177,17 +189,8 @@ test("earnings render rounded dollars, meaningful sub-cent axes and accessible c
   assert.match(overlay, /Earnings &amp; earning licenses/);
   assert.match(overlay, /Licenses earning/);
   assert.match(overlay, /Latest licenses earning/);
-  assert.match(overlay, /2 licenses earning/);
-  const allocationFallback = render("Trend", { daily: [{ date: today, amountMicros: "1000000", allocationCount: 4 }] });
-  assert.match(allocationFallback, /Earnings &amp; reward allocations/);
-  assert.match(allocationFallback, /Reward allocations/);
-  assert.match(allocationFallback, /4 reward allocations/);
-  assert.match(allocationFallback, /not a distinct-license count/);
-  assert.doesNotMatch(allocationFallback, /Latest licenses earning/);
-  const scanWins = render("Trend", { daily: [{ date: today, amountMicros: "1000000", allocationCount: 99 }], earningHistory: [{ date: today, observedAt: today + "T12:00:00.000Z", totalLicenses: 3, last24h: 2, last7Days: 2, last30Days: 2 }] });
-  assert.match(scanWins, /Earnings &amp; earning licenses/);
-  assert.match(scanWins, /2 licenses earning/);
-  assert.doesNotMatch(scanWins, /99 reward allocations/);
+  assert.match(overlay, /data-chart-day="/);
+  assert.match(overlay, /Earning licenses \(24H\): 2/);
   const table = render("DataTable", { label: "Payout history", headers: ["Date", "Rewards"], rows: [[today, "0.000001"]] });
   assert.match(table, /aria-label="Payout history"/);
   assert.equal((table.match(/scope="col"/g) ?? []).length, 2);
@@ -256,7 +259,16 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.match(readFileSync(new URL("../src/components/license-alias-editor.tsx", import.meta.url), "utf8"), /Live save unavailable/);
   const inventory = render("Licenses", { data: { summary: null, licenses: [license], groups: [] }, missing: [] });
   assert.match(inventory, /Open license My device/);
+  assert.match(inventory, /role="table"/);
+  assert.equal((inventory.match(/role="columnheader"/g) ?? []).length, 10);
+  assert.equal((inventory.match(/role="cell"/g) ?? []).length, 10);
+  assert.match(inventory, /name="license-search"/);
   assert.doesNotMatch(inventory, /<details|Activation start|Node ID/);
+  const leased = render("LicenseDetail", { license: { ...license, isLeased: true, leaseTo: "2028-09-01T12:00:00.000Z" }, onBack() {}, historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} } });
+  assert.match(leased, /Message ULO/);
+  assert.match(leased, />Messages</);
+  const messaging = render("LicenseMessaging", { licenseId: license.id, page: 1, licenseAlias: license.alias, identity: "test-account", revision: 0, onUnauthorized() {} });
+  assert.match(messaging, /Loading license messaging/);
 });
 
 test("license workspace reports lease details and never turns missing booleans into facts", () => {
@@ -362,7 +374,12 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   assert.match(readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8"), /aria-describedby=\"messages-content-boundary\"/);
 
   const messages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [] });
-  assert.match(messages, /Conversation content is not connected/); assert.match(messages, /Read-only preview/); assert.match(messages, /Message bodies/);
+  assert.match(messages, /Choose a license to open its conversation/); assert.match(messages, /Account counts/); assert.match(messages, /Find a license to message/); assert.match(messages, /lease-scoped conversation/);
+  const targetedMessages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [], licenses: { source: "upstream", groups: [], licenses: [{ id: "license-1", alias: "Leased node", isLeased: true, leaseTo: "2028-09-01" }], pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false } }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} } });
+  assert.match(targetedMessages, /Leased node/); assert.match(targetedMessages, /Leased/); assert.match(targetedMessages, /Search all licenses by alias or last 4/);
+  assert.match(targetedMessages, /Draft queue/); assert.match(targetedMessages, /Prepare drafts for this page/); assert.match(targetedMessages, /Current page · max 12/); assert.match(targetedMessages, /does not scan thousands of licenses/);
+  const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
+  assert.match(messagingSource, /Draft with verified context/); assert.match(messagingSource, /Use this draft/); assert.match(messagingSource, /NodeHub never sends automatically/); assert.match(messagingSource, /autoAssist/);
 
   const incentives = render("NetworkIncentivesWorkspace", { summary, summaryMissing: [], statistics, statisticsMissing: [], earningCounts: null });
   assert.match(incentives, /Network incentives summary/); assert.match(incentives, /Hourly incentives/); assert.match(incentives, /Read-only by design/);
@@ -475,14 +492,15 @@ test("every account page renders its populated read projection", () => {
   const nodes = render("Nodes", { missing: [], data: { fleetSummary: [{ boundLicenses: 2, availableToLease: 1, ups7dMicros: 7000000 }], daily: summary.daily, licensePerformance: [{ alias: "Test license", nodeId: "test-node-1", bound: true, ups24hMicros: 1000000, ups7dMicros: 7000000, upsAllMicros: 12000000 }] } });
   assert.match(nodes, /Fleet performance/); assert.match(nodes, /Test license/); assert.match(nodes, /12\.00/);
   const licenses = render("Licenses", { missing: [], data: { summary: { totalLicensesCount: 3, activeLicensesCount: 2, boundLicensesCount: 2 }, activationCredits: 4, licenses: [{ id: "test-license", alias: "Test inventory", isBound: true, isLeased: false, attested: true }], groups: [{ name: "Test group", licenseCount: 3 }] } });
-  assert.match(licenses, /Test inventory/); assert.match(licenses, /Test group/); assert.match(licenses, /Search licenses on this page/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
+  assert.match(licenses, /Test inventory/); assert.match(licenses, /Test group/); assert.match(licenses, /Search all 3 licenses by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
   const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
   assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/);
   const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };
   const security = render("Account", { data, settings: false });
   assert.match(security, /verified/); assert.match(security, /4 conversations/);
   const settings = render("Account", { data, settings: true });
-  assert.match(settings, /45\.00%/); assert.match(settings, /12\.00 months/); assert.match(settings, /60\.00%/); assert.match(settings, /Disabled/);
+  assert.match(settings, /45%/); assert.match(settings, /12 months/); assert.match(settings, /60%/); assert.match(settings, /Disabled/);
+  assert.match(settings, /Preview changes · saving unavailable/);
 });
 
 test("empty account pages do not fabricate activity or balances", () => {

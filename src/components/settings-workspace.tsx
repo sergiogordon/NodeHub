@@ -25,7 +25,7 @@ function draftFromSettings(settings: WalletSettings): SettingsDraft | null {
 
 function valueLabel(value: number | boolean | undefined, suffix = "") {
   if (typeof value === "boolean") return value ? "Enabled" : "Disabled";
-  return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(2)}${suffix}` : "—";
+  return typeof value === "number" && Number.isFinite(value) ? `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}${suffix}` : "—";
 }
 
 function settingRows(settings: WalletSettings): Array<[string, string]> {
@@ -60,7 +60,7 @@ export function SettingsWorkspace({ data, missing }: { data: AccountStatus; miss
       <CardHeader className="settings-workspace-header">
         <div>
           <div className="flex flex-wrap items-center gap-2"><CardTitle>Lease preferences</CardTitle><Badge variant="muted">Account defaults</Badge></div>
-          <p className="panel-note mt-1">These defaults apply to new leases. Existing active leases keep their current terms until the provider reports a verified change.</p>
+          <p className="panel-note mt-1">These defaults apply to new leases. Saving account defaults is not available yet; the optional draft below is a local preview only.</p>
         </div>
         <SlidersHorizontal size={18} className="text-[var(--text-subtle)]" aria-hidden="true" />
       </CardHeader>
@@ -70,7 +70,7 @@ export function SettingsWorkspace({ data, missing }: { data: AccountStatus; miss
             <div className="mb-3 flex items-center justify-between gap-3"><div><p className="metric-label">Current values</p><p className="panel-note mt-1">Observed from the authenticated account</p></div><Badge variant="success">Read-only source</Badge></div>
             <dl className="settings-facts">{settingRows(data.wallet).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
           </div>
-          {hasSettings && draft ? <div className="settings-editor-panel">
+          {hasSettings && draft ? <details className="settings-editor-panel self-start"><summary className="cursor-pointer text-sm font-medium">Preview changes · saving unavailable</summary><div className="mt-4">
             <div className="mb-3 flex items-center justify-between gap-3"><div><p className="metric-label">Draft changes</p><p className="panel-note mt-1">Local review only · nothing is sent</p></div>{dirty ? <Badge variant="warning">Unsaved draft</Badge> : <Badge variant="muted">No changes</Badge>}</div>
             <fieldset className="settings-preference-form"><legend className="sr-only">Draft lease preference changes</legend>
               <label className="settings-range-row"><span><strong>Default share</strong><small>Reward share on new leases</small></span><output>{draft.share.toFixed(0)}%</output><input aria-label="Draft default share percentage" type="range" min="0" max="100" step="1" value={draft.share} onChange={event => { setDraft({ ...draft, share: Number(event.target.value) }); setReviewOpen(false); }} /></label>
@@ -79,7 +79,7 @@ export function SettingsWorkspace({ data, missing }: { data: AccountStatus; miss
               <label className="settings-toggle-row"><span><strong>Marketplace visibility</strong><small>Make licenses discoverable to operators</small></span><Switch aria-label="Draft marketplace visibility" checked={draft.marketplace} onChange={event => { setDraft({ ...draft, marketplace: event.target.checked }); setReviewOpen(false); }} /></label>
             </fieldset>
             <div className="mt-4 flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={!dirty} onClick={() => setReviewOpen(true)}>Review proposed changes</Button><Button variant="ghost" size="sm" disabled={!dirty} onClick={resetDraft}><RotateCcw size={14} aria-hidden="true" />Reset</Button></div>
-          </div> : <div className="state-callout p-4 text-sm"><strong>Draft controls are unavailable.</strong><p className="mt-1 text-[var(--text-muted)]">The provider returned only part of the preference object, so NodeHub is keeping this workspace read-only.</p></div>}
+          </div></details> : <div className="state-callout p-4 text-sm"><strong>Draft controls are unavailable.</strong><p className="mt-1 text-[var(--text-muted)]">The provider returned only part of the preference object, so NodeHub is keeping this workspace read-only.</p></div>}
         </div>}
         {reviewOpen && current && draft && <div className="settings-review" role="region" aria-label="Review proposed lease preference changes"><div><p className="metric-label">Review before save</p><p className="panel-note mt-1">This is a local diff. Final saving stays disabled until authorization, request semantics, and post-write readback are verified.</p></div><div className="settings-review-grid"><div className="settings-review-cell"><span>Default share</span><strong>{current.share.toFixed(0)}% <i>→</i> {draft.share.toFixed(0)}%</strong></div><div className="settings-review-cell"><span>Lease duration</span><strong>{current.duration.toFixed(0)} months <i>→</i> {draft.duration.toFixed(0)} months</strong></div><div className="settings-review-cell"><span>Minimum uptime</span><strong>{current.minUptime.toFixed(0)}% <i>→</i> {draft.minUptime.toFixed(0)}%</strong></div><div className="settings-review-cell"><span>Marketplace</span><strong>{current.marketplace ? "Enabled" : "Disabled"} <i>→</i> {draft.marketplace ? "Enabled" : "Disabled"}</strong></div></div><div className="flex flex-wrap items-center gap-2"><Button variant="outline" size="sm" disabled title="Provider write authorization and readback are not verified">Save changes unavailable</Button><Button variant="ghost" size="sm" onClick={() => setReviewOpen(false)}>Close review</Button></div></div>}
       </CardContent>

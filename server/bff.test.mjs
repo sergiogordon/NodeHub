@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { randomBytes } from "node:crypto";
 import { after, before, describe, it } from "node:test";
+import { privateKeyToAccount } from "viem/accounts";
 import { configFromEnv, createBffServer, normalizeAllowedOrigins } from "./bff.mjs";
 import {
   AUTH_CONTRACT_REQUIREMENTS,
@@ -151,11 +154,87 @@ describe("read-only BFF", () => {
     assert.equal(body.error.code, "LIVE_MODE_REQUIRED");
   });
 
+  it("keeps the message-assist reads unavailable when the BFF is not in live mode", async () => {
+    const response = await fetch(`${baseUrl}/api/licenses/messaging/assist/batch?page=1&limit=12`);
+    const body = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(body.error.code, "LIVE_MODE_REQUIRED");
+  });
+
   it("enforces the explicit CORS allowlist", async () => {
     const response = await fetch(`${baseUrl}/api/health`, { headers: { origin: "https://evil.example" } });
     const body = await response.json();
     assert.equal(response.status, 403);
     assert.equal(body.error.code, "CORS_ORIGIN_NOT_ALLOWED");
+  });
+});
+
+describe("live message-assist metering validation", () => {
+  const account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
+  const subject = "metering-validation-subject";
+  const origin = "http://localhost:5173";
+  const identity = () => ({ id: subject, identities: [{ id: `web3:ethereum:${account.address.toLowerCase()}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${account.address.toLowerCase()}` } }], user: { id: subject } });
+  const tokens = () => ({ access_token: "metering-test-access", refresh_token: "metering-test-refresh", expires_in: 3600, token_type: "bearer", user: { id: subject } });
+  let server;
+  let baseUrl;
+
+  // Use the HTTP client to preserve the reverse proxy's Host header. Node's
+  // fetch may replace a caller-supplied Host with the target URL's authority.
+  const fetch = (url, init = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest(url, { method: init.method ?? "GET", headers: init.headers }, res => {
+      const chunks = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("error", reject);
+      res.on("end", () => {
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) for (const item of Array.isArray(value) ? value : [value]) if (item !== undefined) headers.append(key, item);
+        resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, headers }));
+      });
+    });
+    req.on("error", reject); req.end(init.body);
+  });
+
+  before(async () => {
+    server = createBffServer({
+      config: { mode: "live", allowedOrigins: [origin] },
+      upstreamFetch: async (url) => {
+        const parsed = new URL(url);
+        if (parsed.searchParams.get("grant_type")) return Response.json(tokens());
+        if (parsed.pathname.endsWith("/user")) return Response.json(identity());
+        throw new Error(`unexpected upstream call: ${url}`);
+      },
+    });
+    baseUrl = await start(server);
+  });
+
+  after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  });
+
+  it("rejects malformed batch limits through the adapter contract, not billing", async () => {
+    const sessionHeaders = { host: "localhost:5173", origin, "content-type": "application/json" };
+    const challengeResponse = await fetch(`${baseUrl}/api/auth/challenge`, { method: "POST", headers: sessionHeaders, body: JSON.stringify({ address: account.address, chainId: 1 }) });
+    assert.equal(challengeResponse.status, 200);
+    const challenge = await challengeResponse.json();
+    const verifiedResponse = await fetch(`${baseUrl}/api/auth/verify`, {
+      method: "POST",
+      headers: { ...sessionHeaders, cookie: challengeResponse.headers.get("set-cookie").split(";")[0] },
+      body: JSON.stringify({ message: challenge.message, signature: await account.signMessage({ message: challenge.message }) }),
+    });
+    assert.equal(verifiedResponse.status, 200);
+    const authenticatedHeaders = { host: "localhost:5173", origin, cookie: verifiedResponse.headers.getSetCookie()[0].split(";")[0] };
+
+    for (const [limit, expected] of [
+      ["abc", "MESSAGE_ASSIST_QUERY_INVALID"],
+      ["0", "MESSAGE_ASSIST_QUERY_INVALID"],
+      ["-1", "MESSAGE_ASSIST_QUERY_INVALID"],
+      ["13", "MESSAGE_ASSIST_LIMIT_INVALID"],
+    ]) {
+      const response = await fetch(`${baseUrl}/api/licenses/messaging/assist/batch?page=1&limit=${limit}`, { headers: authenticatedHeaders });
+      const body = await response.json();
+      assert.equal(response.status, 400, `limit=${limit} (status ${response.status} code ${body.error?.code})`);
+      assert.equal(body.error.code, expected, `limit=${limit}`);
+    }
   });
 });
 
@@ -855,7 +934,7 @@ describe("synthetic fixture BFF reads", () => {
     assert.equal(response.status, 200);
     assert.equal(body.data.source, "synthetic-fixture");
     assert.equal("walletAddress" in body.data.wallet, false);
-    assert.equal(body.data.optedIn, false);
+    assert.equal(body.data.optedIn, true);
     assert.equal(body.data.messaging.conversationCount, 1);
     assert.equal("licenseAlias" in body.data.messaging, false);
     assert.equal("lastMessageBody" in body.data.messaging, false);
@@ -956,5 +1035,76 @@ describe("fixture demo session guard", () => {
     assert.equal(body.data.source, "synthetic-fixture");
     assert.equal(body.data.authenticated, false);
     assert.equal(body.data.demo, undefined);
+  });
+
+  it("exercises the populated messaging fixture without enabling a provider write", async () => {
+    const readResponse = await fetch(`${localBaseUrl}/api/licenses/messaging?licenseId=fixture-license-1&page=1`, { headers: { origin: "http://localhost:5173" } });
+    const readBody = await readResponse.json();
+    assert.equal(readResponse.status, 200);
+    assert.equal(readBody.route, "/api/licenses/messaging");
+    assert.equal(readBody.data.source, "synthetic-fixture");
+    assert.equal(readBody.data.licenseId, "fixture-license-1");
+    assert.equal(readBody.data.conversation.messages.length, 1);
+    assert.equal(readBody.data.conversation.unreadCount, 1);
+    for (const secret of ["fixture-lease-code", "fixture-conversation-1", "fixture-uno-user-1", "fixture-ulo-user-1"]) assert.doesNotMatch(JSON.stringify(readBody), new RegExp(secret));
+
+    const previewResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/send/preview`, {
+      method: "POST",
+      headers: { origin: "http://localhost:5173", "content-type": "application/json" },
+      body: JSON.stringify({ licenseId: "fixture-license-1", page: 1, body: "Preview only" }),
+    });
+    const previewBody = await previewResponse.json();
+    assert.equal(previewResponse.status, 200);
+    assert.equal(previewBody.ok, true);
+    assert.equal(previewBody.liveAccepted, false);
+    assert.equal(previewBody.messageLength, "Preview only".length);
+
+    const confirmResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/send/confirm`, {
+      method: "POST",
+      headers: { origin: "http://localhost:5173", "content-type": "application/json" },
+      body: JSON.stringify({ confirmationId: previewBody.confirmationId }),
+    });
+    const confirmBody = await confirmResponse.json();
+    assert.equal(confirmResponse.status, 503);
+    assert.equal(confirmBody.error.code, "LIVE_MESSAGING_NOT_ACCEPTED");
+  });
+
+  it("prepares bounded, synthetic-context drafts without exposing upstream identifiers", async () => {
+    const headers = { origin: "http://localhost:5173" };
+    const draftResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/assist/draft?licenseId=fixture-license-1&page=1`, { headers });
+    const draftBody = await draftResponse.json();
+    assert.equal(draftResponse.status, 200);
+    assert.equal(draftBody.route, "/api/licenses/messaging/assist/draft");
+    assert.equal(draftBody.data.source, "synthetic-fixture");
+    assert.equal(draftBody.data.state, "ready");
+    assert.equal(draftBody.data.engine, "nodehub-policy-v1");
+    assert.match(draftBody.data.draft, /Synthetic license/);
+    assert.doesNotMatch(JSON.stringify(draftBody), /fixture-lease-code|fixture-conversation-1|fixture-uno-user-1|fixture-ulo-user-1/);
+
+    const batchResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/assist/batch?page=1&limit=12`, { headers });
+    const batchBody = await batchResponse.json();
+    assert.equal(batchResponse.status, 200);
+    assert.equal(batchBody.route, "/api/licenses/messaging/assist/batch");
+    assert.equal(batchBody.data.scope, "current-page");
+    assert.equal(batchBody.data.page, 1);
+    assert.equal(batchBody.data.limit, 12);
+    assert.equal(batchBody.data.returnedCount, 1);
+    assert.equal(batchBody.data.items[0].state, "ready");
+    assert.equal(batchBody.data.items[0].licenseId, "fixture-license-1");
+    assert.doesNotMatch(JSON.stringify(batchBody), /fixture-lease-code|fixture-conversation-1|fixture-uno-user-1|fixture-ulo-user-1/);
+  });
+
+  it("does not expose fixture messaging outside loopback demo mode", async () => {
+    const response = await fetch(`${externalBaseUrl}/api/licenses/messaging?licenseId=fixture-license-1&page=1`, { headers: { origin: "https://preview.example.com", host: "preview.example.com" } });
+    const body = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(body.error.code, "DEMO_SESSION_REQUIRED");
+  });
+
+  it("does not expose fixture message-assist reads outside loopback demo mode", async () => {
+    const response = await fetch(`${externalBaseUrl}/api/licenses/messaging/assist/batch?page=1&limit=12`, { headers: { origin: "https://preview.example.com", host: "preview.example.com" } });
+    const body = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(body.error.code, "DEMO_SESSION_REQUIRED");
   });
 });
