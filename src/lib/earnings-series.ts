@@ -2,9 +2,14 @@ import { CHART_CENTER_X, CHART_MAX_BAR_WIDTH, CHART_SPAN_X, CHART_START_X } from
 import { parseMicros, utcDay } from "./reward-format";
 
 export type EarningsRange = "1D" | "7D" | "30D" | "90D" | "All";
-export type DailyEarning = { date: string; amountMicros: string | null };
-export type EarningsPoint = { date: string; timestamp: number; amountMicros: bigint | null };
+/** Provider-reported reward allocations for the UTC day; not a distinct-license count. */
+export type DailyEarning = { date: string; amountMicros: string | null; allocationCount?: number | null };
+export type EarningsPoint = { date: string; timestamp: number; amountMicros: bigint | null; allocationCount: number | null };
 export const DAY_MS = 86400000;
+
+function normalizeAllocationCount(value: number | null | undefined) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
 
 export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumulative: boolean, now = new Date()) {
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -17,8 +22,14 @@ export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumu
     if (timestamp === null || timestamp > today) { invalidRecords++; continue; }
     if (timestamp < cutoff) continue;
     const amount = parseMicros(row.amountMicros);
+    const allocationCount = normalizeAllocationCount(row.allocationCount);
     const previous = byDay.get(timestamp);
-    byDay.set(timestamp, { date: row.date, timestamp, amountMicros: previous ? previous.amountMicros === null || amount === null ? null : previous.amountMicros + amount : amount });
+    byDay.set(timestamp, {
+      date: row.date,
+      timestamp,
+      amountMicros: previous ? previous.amountMicros === null || amount === null ? null : previous.amountMicros + amount : amount,
+      allocationCount: previous ? previous.allocationCount === null || allocationCount === null ? null : previous.allocationCount + allocationCount : allocationCount,
+    });
   }
   const points = [...byDay.values()].sort((a, b) => a.timestamp - b.timestamp);
   let total = 0n, known = true;
@@ -64,8 +75,8 @@ export function earningsGeometry(points: EarningsPoint[]) {
     else segment.push(point);
   }
   const area = segments.map(segment => `M${segment[0].x},${y(0n)} ` + segment.map(p => `L${p.x},${p.y}`).join(" ") + ` L${segment.at(-1)!.x},${y(0n)} Z`).join(" ");
-  const barWidth = first === last ? CHART_MAX_BAR_WIDTH : Math.max(0.5, Math.min(CHART_MAX_BAR_WIDTH, CHART_SPAN_X * DAY_MS / (last - first) * 0.55));
-  const bars = valid.map(point => ({ date: point.date, x: point.x - barWidth / 2, y: Math.min(point.y!, y(0n)), width: barWidth, height: Math.abs(point.y! - y(0n)) }));
+  const barWidth = first === last ? CHART_MAX_BAR_WIDTH : Math.max(0.5, Math.min(CHART_MAX_BAR_WIDTH, CHART_SPAN_X * DAY_MS / (last - first) * 0.68));
+  const bars = valid.map(point => ({ date: point.date, x: point.x - barWidth / 2, y: Math.min(point.y!, y(0n)), width: barWidth, height: Math.abs(point.y! - y(0n)), amountMicros: point.amountMicros }));
   const stride = Math.max(1, Math.ceil(valid.length / 120));
   return { line: line.join(" "), area, bars, markers, plot, tooltipPoints: valid.filter((_, index) => index % stride === 0 || index === valid.length - 1), min, max, zeroY: y(0n) };
 }

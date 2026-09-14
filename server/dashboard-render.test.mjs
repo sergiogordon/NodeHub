@@ -178,6 +178,16 @@ test("earnings render rounded dollars, meaningful sub-cent axes and accessible c
   assert.match(overlay, /Licenses earning/);
   assert.match(overlay, /Latest licenses earning/);
   assert.match(overlay, /2 licenses earning/);
+  const allocationFallback = render("Trend", { daily: [{ date: today, amountMicros: "1000000", allocationCount: 4 }] });
+  assert.match(allocationFallback, /Earnings &amp; reward allocations/);
+  assert.match(allocationFallback, /Reward allocations/);
+  assert.match(allocationFallback, /4 reward allocations/);
+  assert.match(allocationFallback, /not a distinct-license count/);
+  assert.doesNotMatch(allocationFallback, /Latest licenses earning/);
+  const scanWins = render("Trend", { daily: [{ date: today, amountMicros: "1000000", allocationCount: 99 }], earningHistory: [{ date: today, observedAt: today + "T12:00:00.000Z", totalLicenses: 3, last24h: 2, last7Days: 2, last30Days: 2 }] });
+  assert.match(scanWins, /Earnings &amp; earning licenses/);
+  assert.match(scanWins, /2 licenses earning/);
+  assert.doesNotMatch(scanWins, /99 reward allocations/);
   const table = render("DataTable", { label: "Payout history", headers: ["Date", "Rewards"], rows: [[today, "0.000001"]] });
   assert.match(table, /aria-label="Payout history"/);
   assert.equal((table.match(/scope="col"/g) ?? []).length, 2);
