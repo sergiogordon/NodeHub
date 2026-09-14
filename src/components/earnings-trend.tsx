@@ -104,6 +104,7 @@ export function Trend({
   const activeTooltip = tooltipPoints.find(point => point.key === activePointKey) ?? null;
   const latestObservation = observedHistory.at(-1);
   const hasPlottablePoint = geometry.plot.some(point => point.y !== null) || licenseObservedPoints.length > 0;
+  const showBarLabels = !overlayEnabled && geometry.bars.length > 0 && geometry.bars.length <= 10 && geometry.bars[0].width >= 22;
   const title = overlayEnabled ? "Earnings & earning licenses" : "Earnings trend";
   const description = overlayEnabled ? "Daily rewards (bars) and licenses earning in the last 24 hours (line)." : "Reward movement across returned UTC records";
 
@@ -132,8 +133,9 @@ export function Trend({
           <text x="75" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)" fontFamily="Geist Mono, ui-monospace, monospace">{axisLabel(geometry.min)}</text>
           {overlayEnabled && <><text x="760" y="34" fontSize="11" fill="var(--chart-secondary)" fontFamily="Geist Mono, ui-monospace, monospace">{maxLicenseCount.toLocaleString()}</text><text x="760" y="184" fontSize="11" fill="var(--chart-secondary)" fontFamily="Geist Mono, ui-monospace, monospace">0</text></>}
           {chartType === "bar" ? <>
-            {geometry.bars.map(bar => <rect key={bar.date} x={bar.x} y={bar.y} width={bar.width} height={bar.height} rx="3" fill="url(#earnings-reward-bars)" />)}
-            {overlayEnabled ? <><path d={licensePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />{licenseObservedPoints.map(point => <circle key={`license-bar-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-secondary)" />)}</> : <><path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2" /><path d={geometry.markers} fill="none" stroke="var(--chart-line)" strokeWidth="5" strokeLinecap="round" /></>}
+            {geometry.bars.map(bar => <rect key={bar.date} x={bar.x} y={bar.y} width={bar.width} height={bar.height} rx={Math.min(6, bar.width / 3)} fill="url(#earnings-reward-bars)" opacity={activePointKey && activePointKey !== bar.date ? 0.45 : 1} />)}
+            {showBarLabels && geometry.bars.map(bar => bar.amountMicros === null ? null : <text key={`label-${bar.date}`} x={bar.x + bar.width / 2} y={Math.max(14, bar.y - 8)} textAnchor="middle" fontSize="10.5" fontWeight="600" fontFamily="Geist Mono, ui-monospace, monospace" fill="var(--text-strong)" opacity={activePointKey && activePointKey !== bar.date ? 0.45 : 1}>{axisLabel(bar.amountMicros)}</text>)}
+            {overlayEnabled && <><path d={licensePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />{licenseObservedPoints.map(point => <circle key={`license-bar-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-secondary)" />)}</>}
           </> : <>
             {chartType === "area" && <path d={geometry.area} fill="var(--chart-line)" opacity="0.15" />}
             <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />

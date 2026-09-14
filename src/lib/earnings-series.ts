@@ -64,8 +64,8 @@ export function earningsGeometry(points: EarningsPoint[]) {
     else segment.push(point);
   }
   const area = segments.map(segment => `M${segment[0].x},${y(0n)} ` + segment.map(p => `L${p.x},${p.y}`).join(" ") + ` L${segment.at(-1)!.x},${y(0n)} Z`).join(" ");
-  const barWidth = first === last ? CHART_MAX_BAR_WIDTH : Math.max(0.5, Math.min(CHART_MAX_BAR_WIDTH, CHART_SPAN_X * DAY_MS / (last - first) * 0.55));
-  const bars = valid.map(point => ({ date: point.date, x: point.x - barWidth / 2, y: Math.min(point.y!, y(0n)), width: barWidth, height: Math.abs(point.y! - y(0n)) }));
+  const barWidth = first === last ? CHART_MAX_BAR_WIDTH : Math.max(0.5, Math.min(CHART_MAX_BAR_WIDTH, CHART_SPAN_X * DAY_MS / (last - first) * 0.68));
+  const bars = valid.map(point => ({ date: point.date, x: point.x - barWidth / 2, y: Math.min(point.y!, y(0n)), width: barWidth, height: Math.abs(point.y! - y(0n)), amountMicros: point.amountMicros }));
   const stride = Math.max(1, Math.ceil(valid.length / 120));
   return { line: line.join(" "), area, bars, markers, plot, tooltipPoints: valid.filter((_, index) => index % stride === 0 || index === valid.length - 1), min, max, zeroY: y(0n) };
 }
