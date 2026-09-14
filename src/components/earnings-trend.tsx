@@ -69,16 +69,24 @@ export function Trend({
   const observedHistory = useMemo(() => buildObservedEarningLicenseHistory({ daily, history: earningHistory }, "24H"), [daily, earningHistory]);
   const historyByDate = useMemo(() => new Map(observedHistory.map(row => [row.date, row.licenseCount])), [observedHistory]);
   const overlayAvailable = observedHistory.length > 0;
-  const overlayEnabled = overlayAvailable && !cumulative;
+  const rewardSeries = useMemo(() => earningsSeries(daily, range, cumulative), [daily, range, cumulative]);
+  // Every daily reward record already reports how many licenses earned that
+  // UTC day, so that is the primary line source: it needs no fleet scan and
+  // covers every returned day. The scan-based history only fills in for
+  // accounts whose provider never reports a per-day allocation count.
+  const dailyAllocationByDate = useMemo(() => new Map(rewardSeries.points.filter(point => point.allocationCount !== null).map(point => [point.date, point.allocationCount as number])), [rewardSeries.points]);
+  const hasDailyAllocationData = dailyAllocationByDate.size > 0;
+  const licenseSource: "daily" | "scan" | null = cumulative ? null : hasDailyAllocationData ? "daily" : overlayAvailable ? "scan" : null;
+  const overlayEnabled = licenseSource !== null;
+  const licenseCountByDate = licenseSource === "daily" ? dailyAllocationByDate : licenseSource === "scan" ? historyByDate : null;
   const chartDaily = useMemo(() => {
-    if (!overlayEnabled) return daily;
+    if (licenseSource !== "scan") return daily;
     const byDate = new Map(daily.map(row => [row.date, row]));
     for (const observation of observedHistory) {
       if (!byDate.has(observation.date)) byDate.set(observation.date, { date: observation.date, amountMicros: null });
     }
     return [...byDate.values()];
-  }, [daily, observedHistory, overlayEnabled]);
-  const rewardSeries = useMemo(() => earningsSeries(daily, range, cumulative), [daily, range, cumulative]);
+  }, [daily, observedHistory, licenseSource]);
   const series = useMemo(() => earningsSeries(chartDaily, range, cumulative), [chartDaily, range, cumulative]);
   const geometry = useMemo(() => earningsGeometry(series.points), [series.points]);
   const pageCount = Math.max(1, Math.ceil(rewardSeries.points.length / PAGE_SIZE));
@@ -87,26 +95,34 @@ export function Trend({
   const known = rewardSeries.points.filter(point => point.amountMicros !== null);
   const total = known.length === rewardSeries.points.length && rewardSeries.points.length ? known.reduce((sum, point) => sum + point.amountMicros!, 0n) : null;
   const average = total !== null && rewardSeries.points.length ? total / BigInt(rewardSeries.points.length) : null;
-  const maxLicenseCount = Math.max(0, ...series.points.map(point => historyByDate.get(point.date) ?? 0));
+  const maxLicenseCount = Math.max(0, ...series.points.map(point => licenseCountByDate?.get(point.date) ?? 0));
   const licenseAxisMaximum = Math.max(1, maxLicenseCount);
   const overlayPoints = series.points.map((point, index) => {
-    const count = historyByDate.get(point.date) ?? null;
+    const count = licenseCountByDate?.get(point.date) ?? null;
     return count === null ? null : { x: geometry.plot[index].x, y: licenseY(count, licenseAxisMaximum)! };
   });
   const licenseObservedPoints = overlayPoints.filter((point): point is { x: number; y: number } => point !== null);
   const licensePath = linePath(overlayPoints);
   const tooltipPoints: TooltipPoint[] = series.points.map((point, index) => {
     const rewardY = geometry.plot[index].y;
-    const count = historyByDate.get(point.date) ?? null;
+    const count = licenseCountByDate?.get(point.date) ?? null;
     const countY = overlayEnabled ? licenseY(count, licenseAxisMaximum) : null;
     return { key: point.date, label: formatDate(point.date) + " (UTC)", x: geometry.plot[index].x, y: rewardY ?? countY ?? 180, rewardY, licenseY: countY, amountMicros: point.amountMicros, licenseCount: overlayEnabled ? count : null };
   }).filter(point => point.rewardY !== null || point.licenseY !== null);
   const activeTooltip = tooltipPoints.find(point => point.key === activePointKey) ?? null;
-  const latestObservation = observedHistory.at(-1);
+  const latestLicenseEntry = useMemo(() => {
+    if (!licenseCountByDate) return null;
+    for (let index = series.points.length - 1; index >= 0; index--) {
+      const point = series.points[index];
+      const count = licenseCountByDate.get(point.date);
+      if (count !== undefined) return { date: point.date, count };
+    }
+    return null;
+  }, [series.points, licenseCountByDate]);
   const hasPlottablePoint = geometry.plot.some(point => point.y !== null) || licenseObservedPoints.length > 0;
   const showBarLabels = !overlayEnabled && geometry.bars.length > 0 && geometry.bars.length <= 10 && geometry.bars[0].width >= 22;
   const title = overlayEnabled ? "Earnings & earning licenses" : "Earnings trend";
-  const description = overlayEnabled ? "Daily rewards (bars) and licenses earning in the last 24 hours (line)." : "Reward movement across returned UTC records";
+  const description = licenseSource === "daily" ? "Daily rewards (bars) and number of licenses earning that day (line)." : licenseSource === "scan" ? "Daily rewards (bars) and licenses earning in the last 24 hours (line)." : "Reward movement across returned UTC records";
 
   if (unavailable) return <Card className="chart-panel"><CardHeader><CardTitle>Earnings trend</CardTitle></CardHeader><CardContent><p className="py-10 text-center text-sm text-[var(--text-muted)]">Earnings history is temporarily unavailable.</p></CardContent></Card>;
   return <Card className="chart-panel">
@@ -117,13 +133,13 @@ export function Trend({
       <label className="chart-control-label">View<select aria-label="Earnings view" value={cumulative ? "cumulative" : "daily"} onChange={event => { setCumulative(event.target.value === "cumulative"); setPage(1); }} className="ui-select"><option value="daily">Daily</option><option value="cumulative">Cumulative</option></select></label></div>
     </div></CardHeader>
     <CardContent>
-      <div className="chart-meta-row"><p className="text-xs text-[var(--text-muted)]">USD · UTC dates · {boundedPeriod ? boundedPeriod + " · " : range === "1D" ? "Today so far · daily total, not hourly samples · " : ""}{cumulative ? "Cumulative total of records in this period" : "Daily rewards"}</p>{overlayEnabled ? <div className="chart-legend chart-overlay-legend" aria-label="Chart legend"><span><i className="chart-legend-line chart-legend-line-reward" aria-hidden="true" />Rewards</span><span><i className="chart-legend-line chart-legend-line-license" aria-hidden="true" />Licenses earning</span></div> : overlayAvailable && cumulative ? <p className="chart-overlay-status">License overlay is available in Daily view.</p> : <p className="chart-overlay-status">Run a complete scan to add licenses earning.</p>}</div>
+      <div className="chart-meta-row"><p className="text-xs text-[var(--text-muted)]">USD · UTC dates · {boundedPeriod ? boundedPeriod + " · " : range === "1D" ? "Today so far · daily total, not hourly samples · " : ""}{cumulative ? "Cumulative total of records in this period" : "Daily rewards"}</p>{overlayEnabled ? <div className="chart-legend chart-overlay-legend" aria-label="Chart legend"><span><i className="chart-legend-line chart-legend-line-reward" aria-hidden="true" />Rewards</span><span><i className="chart-legend-line chart-legend-line-license" aria-hidden="true" />Licenses earning</span></div> : (hasDailyAllocationData || overlayAvailable) && cumulative ? <p className="chart-overlay-status">License overlay is available in Daily view.</p> : <p className="chart-overlay-status">No per-day license count is available yet.</p>}</div>
       {(rewardSeries.invalidRecords > 0 || rewardSeries.missingAmounts > 0) && <p role="status" className="state-callout mb-3 p-3 text-xs leading-5">Some earnings records are incomplete. Missing values are not counted as zero{cumulative ? "; totals after a missing value are unavailable" : ""}.</p>}
       {hasPlottablePoint ? <>
         <div className="chart-kpis">
           <div><p className="metric-label">Total rewards</p><p className="metric-value mt-2">{formatRewards(total)}</p></div>
           <div><p className="metric-label">Avg / day</p><p className="metric-value mt-2">{formatRewards(average)}</p></div>
-          <div><p className="metric-label">{overlayEnabled ? "Latest licenses earning" : "Returned days"}</p><p className="metric-value mt-2">{overlayEnabled ? latestObservation?.licenseCount.toLocaleString() ?? "—" : rewardSeries.points.length.toLocaleString()}</p>{overlayEnabled && latestObservation && <p className="chart-kpi-note">Observed {formatDate(latestObservation.date)}</p>}</div>
+          <div><p className="metric-label">{overlayEnabled ? "Latest licenses earning" : "Returned days"}</p><p className="metric-value mt-2">{overlayEnabled ? latestLicenseEntry?.count.toLocaleString() ?? "—" : rewardSeries.points.length.toLocaleString()}</p>{overlayEnabled && latestLicenseEntry && <p className="chart-kpi-note">{licenseSource === "daily" ? "On " : "Observed "}{formatDate(latestLicenseEntry.date)}</p>}</div>
         </div>
         <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 770 215" role="img" aria-label={(overlayEnabled ? "Daily rewards and licenses earning" : cumulative ? "Cumulative rewards" : "Daily rewards") + " for " + (boundedPeriod ?? range) + " · " + chartType + " chart in USD"}>
           <defs><linearGradient id="earnings-reward-bars" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="var(--chart-bar-top)" /><stop offset="100%" stopColor="var(--chart-bar-bottom)" /></linearGradient></defs>
@@ -147,7 +163,7 @@ export function Trend({
           <ChartTooltip point={activeTooltip} />
           {series.points.length === 1 ? <text x={CHART_CENTER_X} y="207" textAnchor="middle" fontSize="11" fill="var(--chart-label)">{series.points[0].date}</text> : <>{series.points.length > 0 && <text x={CHART_START_X} y="207" fontSize="11" fill="var(--chart-label)">{series.points[0].date}</text>}<text x={CHART_END_X} y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{series.points.at(-1)?.date}</text></>}
         </svg>
-        <p className="mt-2 text-xs text-[var(--text-muted)]">{overlayEnabled ? "The green line uses completed 24-hour fleet scans only. Missing scan days remain gaps; no count is interpolated." : "Gaps indicate days without a returned record."}</p>
+        <p className="mt-2 text-xs text-[var(--text-muted)]">{licenseSource === "daily" ? "The green line counts distinct licenses with a reward allocation on that UTC day." : licenseSource === "scan" ? "The green line uses completed 24-hour fleet scans only. Missing scan days remain gaps; no count is interpolated." : "Gaps indicate days without a returned record."}</p>
       </> : <p className="py-10 text-center text-sm text-[var(--text-muted)]">{rewardSeries.missingAmounts || rewardSeries.invalidRecords ? "Earnings records could not be plotted." : overlayAvailable ? "No reward or earning-license observations are available in this period." : "No earnings recorded in this period."}</p>}
       {rewardSeries.points.length > 0 && <details className="mt-4 text-sm text-[var(--text-muted)]" open={showData} onToggle={event => setShowData(event.currentTarget.open)}>
         <summary className="min-h-11 cursor-pointer py-3">View earnings data</summary>
