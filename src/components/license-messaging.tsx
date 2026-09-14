@@ -106,7 +106,7 @@ function MessageList({ conversation, query, unreadOnly, onQueryChange, onUnreadO
       <span>{visibleLabel}</span>
       <span>{knownUnread === null ? "Unread state not fully reported" : `${knownUnread.toLocaleString()} unread from ULO`}</span>
     </div>
-    {conversation.messages.length === 0 ? <div className="message-thread-empty">No messages have been returned for this conversation.</div> : visibleMessages.length === 0 ? <div className="message-thread-empty">No messages match the current {unreadOnly ? "unread filter" : "search"}. <Button variant="ghost" size="sm" onClick={() => { onQueryChange(""); onUnreadOnlyChange(false); }}>Clear filters</Button></div> : <div className="message-thread-list" aria-label="Messages with ULO">
+    {conversation.messages.length === 0 ? <div className="message-thread-empty">No messages have been returned for this conversation.</div> : visibleMessages.length === 0 ? <div className="message-thread-empty">No messages match the current {unreadOnly ? "unread filter" : "search"}. <Button variant="ghost" size="sm" onClick={() => { onQueryChange(""); onUnreadOnlyChange(false); }}>Clear filters</Button></div> : <div className="message-thread-list" role="group" aria-label="Messages with ULO">
       {visibleMessages.map(message => <article ref={message.id === conversation.messages.at(-1)?.id ? latestMessage : undefined} key={message.id} className={`message-bubble ${message.isMine ? "is-mine" : "is-theirs"} ${messageIsUnread(message) ? "is-unread" : ""}`}>
         <div className="message-bubble-meta"><span>{message.isMine ? "You" : "ULO"}{messageIsUnread(message) && <span className="message-unread-label">Unread</span>}{message.readState === "unknown" && <span className="message-unknown-label">Read state unavailable</span>}</span><time dateTime={message.sentAt}>{formatTimestampUtc(message.sentAt)} UTC</time></div>
         <p>{message.body}</p>
@@ -151,7 +151,7 @@ function TemplateTools({ identity, draft, templates, onTemplatesChange, onInsert
     onTemplatesChange(listMessageTemplates(identity));
     onNotice(`Removed “${template.name}” from local templates.`);
   };
-  return <div className="message-template-tools" aria-label="Message templates">
+  return <div className="message-template-tools" role="group" aria-label="Message templates">
     <div className="message-template-row">
       <label className="message-template-select"><span>Template</span><select aria-label="Insert message template" className="ui-select" value={selectedId} onChange={event => { const id = event.target.value; setSelectedId(""); const template = templates.find(candidate => candidate.id === id); if (template) onInsert(template); }}><option value="">Start from a template…</option>{templates.map(template => <option key={template.id} value={template.id}>{template.name}{template.starter ? " · starter" : ""}</option>)}</select></label>
       {!saving && <Button type="button" variant="ghost" size="sm" disabled={!draft.trim()} onClick={() => setSaving(true)}><FileText size={14} aria-hidden="true" />Save as template</Button>}
@@ -248,7 +248,7 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
   const partialNotice = current.partial ? <p role="status" className="state-callout p-3 text-sm">Some messaging records were unavailable. NodeHub is showing only the records it could verify.</p> : null;
   const metaLine = <p className="message-meta-line">{conversation ? `${conversation.messages.length.toLocaleString()} message${conversation.messages.length === 1 ? "" : "s"} returned` : "No conversation yet"} · Updated {formatTimestampUtc(conversation?.updatedAt)}</p>;
 
-  if (embedded) return <div className="space-y-4" aria-label={`Messages for ${licenseAlias || licenseId}`}>
+  if (embedded) return <section className="space-y-4" aria-label={`Messages for ${licenseAlias || licenseId}`}>
     <div className="license-messaging-embedded-toolbar">{eligibilityBadge}{refreshButton}</div>
     {partialNotice}
     {metaLine}
@@ -258,7 +258,7 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
       {uncertain && <Button variant="outline" size="sm" disabled={busy} onClick={() => { setUncertain(false); setNotice(""); setRetry(value => value + 1); }}><CheckCircle2 size={14} aria-hidden="true" />Refresh and check current conversation</Button>}
       {notice && <p role="status" className="rounded-lg border border-[var(--border)] p-3 text-sm leading-5 text-[var(--text-muted)]">{notice}</p>}
       <p className="panel-note">Eligibility, lease identity, and account ownership are rechecked on the server before every review and send. The browser never receives the provider lease ID or access token.</p>
-  </div>;
+  </section>;
 
   return <Card aria-label={`Messages for ${licenseAlias || licenseId}`}>
     <CardHeader className="flex-row items-start justify-between gap-3"><div><CardTitle className="flex items-center gap-2"><MessageSquare size={17} aria-hidden="true" />Messages with ULO</CardTitle><p className="panel-note mt-1">A lease-scoped conversation for {licenseAlias || "this license"}. NodeHub keeps the conversation inside this dashboard.</p></div><div className="flex items-center gap-2">{eligibilityBadge}{refreshButton}</div></CardHeader>

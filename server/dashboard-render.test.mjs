@@ -10,7 +10,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace } from './components/messages-workspace';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace, resolveMessageSearchState } from './components/messages-workspace';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
 const sourceWithRewardAnalytics = source + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { buildRewardAnalytics } from './lib/reward-analytics';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
@@ -380,9 +380,26 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   assert.match(targetedMessages, /Prepare drafts/); assert.match(targetedMessages, /up to 12 leased licenses on this page/); assert.match(targetedMessages, /does not scan thousands of licenses/);
   const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
   assert.match(messagingSource, /Draft with verified context/); assert.match(messagingSource, /Use this draft/); assert.match(messagingSource, /NodeHub never sends automatically/); assert.match(messagingSource, /autoAssist/);
+  assert.match(messagingSource, /message-thread-list" role="group"/); assert.match(messagingSource, /message-template-tools" role="group"/); assert.match(messagingSource, /if \(embedded\) return <section/);
+  const workspaceSource = readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8");
+  assert.match(workspaceSource, /disabled=\{!prepareAllowed \|\| draftsLoading\}/);
+  assert.match(workspaceSource, /draftsError && !searchActive/);
+  assert.match(workspaceSource, /Search uses a server-side, account-scoped index/);
 
   const incentives = render("NetworkIncentivesWorkspace", { summary, summaryMissing: [], statistics, statisticsMissing: [], earningCounts: null });
   assert.match(incentives, /Network incentives summary/); assert.match(incentives, /Hourly incentives/); assert.match(incentives, /Read-only by design/);
+});
+
+test("message target search states never render loading, empty, and error branches together", () => {
+  const resolveState = compiled.exports.resolveMessageSearchState;
+  const base = { active: true, directoryEnabled: true, pending: false, unavailable: false, hasData: true, baseLoading: false, baseAvailable: true, matchCount: 0 };
+  assert.equal(resolveState({ ...base, pending: true, hasData: false }), "search-loading");
+  assert.equal(resolveState({ ...base, unavailable: true }), "search-unavailable");
+  assert.equal(resolveState({ ...base, matchCount: 2 }), "results");
+  assert.equal(resolveState(base), "empty");
+  assert.equal(resolveState({ ...base, active: false, baseLoading: true }), "base-loading");
+  assert.equal(resolveState({ ...base, active: false, baseAvailable: false }), "base-unavailable");
+  assert.equal(resolveState({ ...base, directoryEnabled: false }), "search-unavailable");
 });
 
 test("earning-license chart exposes date, reward, and earning-license hover labels", () => {
