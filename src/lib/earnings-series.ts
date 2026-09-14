@@ -2,12 +2,13 @@ import { CHART_CENTER_X, CHART_MAX_BAR_WIDTH, CHART_SPAN_X, CHART_START_X } from
 import { parseMicros, utcDay } from "./reward-format";
 
 export type EarningsRange = "1D" | "7D" | "30D" | "90D" | "All";
+/** Provider-reported reward allocations for the UTC day; not a distinct-license count. */
 export type DailyEarning = { date: string; amountMicros: string | null; allocationCount?: number | null };
 export type EarningsPoint = { date: string; timestamp: number; amountMicros: bigint | null; allocationCount: number | null };
 export const DAY_MS = 86400000;
 
 function normalizeAllocationCount(value: number | null | undefined) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumulative: boolean, now = new Date()) {

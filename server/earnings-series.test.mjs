@@ -148,6 +148,16 @@ test("daily allocation counts are exposed per point and summed for duplicate day
   assert.deepEqual(points.map(point => point.allocationCount), [3, null, 3]);
 });
 
+test("allocation counts accept only nonnegative safe integers", () => {
+  const points = earningsSeries([
+    { date: "2026-09-09", amountMicros: "1", allocationCount: -1 },
+    { date: "2026-09-10", amountMicros: "1", allocationCount: 1.5 },
+    { date: "2026-09-11", amountMicros: "1", allocationCount: Number.MAX_SAFE_INTEGER + 1 },
+    { date: "2026-09-12", amountMicros: "1", allocationCount: Number.MAX_SAFE_INTEGER },
+  ], "All", false, now).points;
+  assert.deepEqual(points.map(point => point.allocationCount), [null, null, null, Number.MAX_SAFE_INTEGER]);
+});
+
 test("chart x positions represent elapsed days, and missing dates break the line", () => {
   const points = earningsSeries([row("2026-09-01", "1"), row("2026-09-02", "2"), row("2026-09-12", "3")], "All", false, now).points;
   const geometry = earningsGeometry(points);

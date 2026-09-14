@@ -2,6 +2,7 @@ import { parseMicros, utcDay } from "./reward-format";
 
 export const EARNING_WINDOW_KEYS = ["24H", "7D", "30D"] as const;
 export type EarningWindowKey = typeof EARNING_WINDOW_KEYS[number];
+/** Provider-reported reward allocations for the UTC day; not a distinct-license count. */
 export type DailyRewardRecord = { date: string; amountMicros: string | null; allocationCount?: number | null };
 export type RewardWindowSummary = { todayMicros?: string | null; last7DaysMicros?: string | null };
 export type EarningLicenseWindowCounts = { last24h: number; last7Days: number; last30Days: number; history?: EarningLicenseSnapshot[] };
