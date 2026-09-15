@@ -93,13 +93,14 @@ test("a request hydrates the D1 store before the handler runs", async () => {
 
   const first = await handle(handler);
   assert.equal(first.status, 200);
-  // One hydrate covers all three durable adapters: 6 tenant SELECTs, 2 session
-  // SELECTs and 1 earning-history SELECT.
-  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 9);
+  // One hydrate covers every durable adapter: 6 tenant SELECTs, 2 session
+  // SELECTs, 1 earning-history SELECT and the fleet-scan store's 1 retained-set
+  // SELECT.
+  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 10);
 
   // The memo holds for this isolate: a second request performs no new read.
   await handle(handler);
-  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 9);
+  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 10);
 });
 
 test("a hydration failure answers 500 and the next request retries instead of failing forever", async () => {

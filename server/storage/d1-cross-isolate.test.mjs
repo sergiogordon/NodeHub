@@ -43,7 +43,13 @@ import { runNodeHandler } from "../runtime/http-bridge.mjs";
 import { createD1WalletSessionStore } from "./d1-session-store.mjs";
 import { createD1TenantDirectory } from "./d1-tenant-store.mjs";
 
-const MIGRATION = readFileSync(new URL("../../migrations/0001_init.sql", import.meta.url), "utf8");
+// Both committed migrations, in order. The request boundary builds the entire
+// durable store set, and the fleet-scan job store hydrates from
+// `fleet_scan_jobs`, which only `0002_fleet_scan_jobs.sql` creates.
+const MIGRATION = [
+  readFileSync(new URL("../../migrations/0001_init.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../../migrations/0002_fleet_scan_jobs.sql", import.meta.url), "utf8"),
+].join("\n");
 const ORIGIN = "http://localhost:5173";
 const STORAGE_KEY = "5a".repeat(32);
 const GARBAGE_ENVELOPE = "v1.AAAA.BBBB";

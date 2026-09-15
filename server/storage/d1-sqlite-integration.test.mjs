@@ -3,9 +3,10 @@
  * engine behind the D1 API instead of a hand-written fake.
  *
  * What this covers:
- *   - the committed migration (`migrations/0001_init.sql`) applies to a real
- *     SQLite engine, so the tables, CHECK constraints and unique indexes the D1
- *     adapters write against are the ones the database actually parses;
+ *   - the committed migrations (`migrations/0001_init.sql` and
+ *     `migrations/0002_fleet_scan_jobs.sql`) apply to a real SQLite engine, so
+ *     the tables, CHECK constraints and unique indexes the D1 adapters write
+ *     against are the ones the database actually parses;
  *   - the full sign-in flow through the real BFF creates durable account,
  *     organization, membership, subscription, usage and session rows;
  *   - provider tokens are never stored in the clear and the session cookie stays
@@ -30,7 +31,12 @@ import { runNodeHandler } from "../runtime/http-bridge.mjs";
 import { createD1EarningLicenseSnapshotStore } from "./d1-earning-history-store.mjs";
 import { createD1TenantDirectory } from "./d1-tenant-store.mjs";
 
-const MIGRATION = readFileSync(new URL("../../migrations/0001_init.sql", import.meta.url), "utf8");
+// Both committed migrations, in order: the schema the BFF's whole durable store
+// set needs, including the `fleet_scan_jobs` table the fleet-scan adapter reads.
+const MIGRATION = [
+  readFileSync(new URL("../../migrations/0001_init.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../../migrations/0002_fleet_scan_jobs.sql", import.meta.url), "utf8"),
+].join("\n");
 const ORIGIN = "http://localhost:5173";
 const STORAGE_KEY = "7c".repeat(32);
 
@@ -131,8 +137,8 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     const names = tables.results.map((row) => row.name).filter((name) => !name.startsWith("sqlite_"));
     assert.deepEqual(names, [
       "accounts", "audit_events", "auth_challenges", "billing_events",
-      "earning_history", "organization_members", "organizations", "sessions",
-      "subscriptions", "usage_counters",
+      "earning_history", "fleet_scan_jobs", "organization_members",
+      "organizations", "sessions", "subscriptions", "usage_counters",
     ]);
 
     const insertAccount = (id, subject, wallet) => schemaDb

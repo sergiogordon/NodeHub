@@ -15,7 +15,11 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { MAX_PENDING_EVENTS, createD1AuditStore } from "./d1-audit-store.mjs";
 
-const MIGRATION = readFileSync(new URL("../../migrations/0001_init.sql", import.meta.url), "utf8");
+// Both migrations, in order: the BFF hydrates every durable adapter before the
+// handler runs, so the fleet-scan table has to exist in the fixture too.
+const MIGRATION = ["../../migrations/0001_init.sql", "../../migrations/0002_fleet_scan_jobs.sql"]
+  .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
+  .join("\n");
 const ACCOUNT_A = `acct_${"1".repeat(32)}`;
 
 // Credential-shaped values. They are assembled rather than written literally so

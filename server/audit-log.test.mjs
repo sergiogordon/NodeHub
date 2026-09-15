@@ -38,7 +38,12 @@ const ACCOUNT_B = `acct_${"3".repeat(32)}`;
 const ORIGIN = "http://localhost:5173";
 const STORAGE_KEY = "9d".repeat(32);
 const WEBHOOK_SECRET = "whsec_audit_boundary_test";
-const MIGRATION = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
+// Both migrations, in order: the BFF builds every durable adapter for this
+// deployment shape, so a fixture that stops at `0001` is missing a table the
+// request path now reads and fails on `no such table: fleet_scan_jobs`.
+const MIGRATION = ["../migrations/0001_init.sql", "../migrations/0002_fleet_scan_jobs.sql"]
+  .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
+  .join("\n");
 const SUBJECT = "audit-subject-one";
 const MESSAGE_ASSIST_ROUTE = "/api/licenses/messaging/assist/draft";
 

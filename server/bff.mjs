@@ -12,6 +12,8 @@ import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
 import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
 import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-history-store.mjs";
 import { createD1AuditStore } from "./storage/d1-audit-store.mjs";
+import { createD1FleetScanJobStore } from "./storage/d1-fleet-scan-store.mjs";
+import { createFleetScanJobStore, createFleetScanService } from "./fleet-scan-service.mjs";
 import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
@@ -94,6 +96,23 @@ function auditStoreFromEnv(env) {
     throw new Error("AUDIT_STORE_CONFIG_INVALID");
   }
   return createEncryptedFileAuditStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
+}
+
+/**
+ * The fleet-scan job store.
+ *
+ * The Cloudflare profile gets the D1 adapter, so a job started in one isolate is
+ * visible to a consumer in another and survives a redeploy. The Node profile
+ * keeps the in-memory store it has always had, exactly as it keeps the
+ * in-memory audit store: it is one process, and its jobs are its own. There is
+ * no file-backed variant, because a job record is small, short-lived (terminal
+ * jobs are kept for fifteen minutes) and never the only copy of anything —
+ * unlike a session or a tenant, nothing else can rebuild it.
+ */
+function fleetScanJobStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1FleetScanJobStore({ db, storageKey: requireStorageKey(env) });
+  return createFleetScanJobStore();
 }
 
 /**
@@ -723,13 +742,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   assertTenantDirectory(tenantDirectory);
   const sessionStore = walletSessionStoreFromEnv(env);
   const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
+  // Registered with the durable set only in the `cloudflare-workers` shape: the
+  // in-memory store exposes no lifecycle to drive, so the Node profile is
+  // unaffected.
+  const fleetScanStore = fleetScanJobStoreFromEnv(env);
   // Order matters: the tenant directory is flushed first so an account row
   // exists before any session references it. Every durable adapter is
   // registered here, and the registry only drives adapters that expose the
   // lifecycle, so the Node profile is unaffected.
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
-  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore]);
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore]);
   // Billing stays disabled unless the deployment supplies the Stripe endpoint
   // secret. Without it the boundary answers 503 rather than accepting an
   // unverified event, so a missing secret can never widen access.
@@ -777,7 +800,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return session;
     },
   });
-  const liveData = createLiveData({ request: providerRequest, sessions: accountSessions, earningLicenseSnapshots: earningHistoryStore });
+  const liveData = createLiveData({
+    request: providerRequest,
+    sessions: accountSessions,
+    earningLicenseSnapshots: earningHistoryStore,
+    // The scan is unchanged: same route, same answer, same error codes. Only the
+    // store behind the job record is now a function of the deployment.
+    fleetScans: createFleetScanService({ store: fleetScanStore }),
+  });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",
     walletAddress: DEMO_SESSION_WALLET_ADDRESS,
