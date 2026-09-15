@@ -1,11 +1,8 @@
 import { ProviderError } from "./provider-http.mjs";
+import { createLicensePageWalker, MAX_LICENSES } from "./license-paging.mjs";
 
 export const FLEET_PERFORMANCE_ROUTE = "/api/statistics/fleet-performance";
-// The provider's native Statistics > Licenses table requests 25 rows per
-// page. Keep complete scans on that observed contract instead of assuming a
-// larger page limit that the provider may reject.
-const PAGE_SIZE = 25;
-const MAX_LICENSES = 10000;
+const SCAN_SOURCE = "statistics.license-performance";
 const MAX_DURATION_MS = 120000;
 
 function fail(code) {
@@ -45,9 +42,9 @@ export async function scanFleetPerformance({ readMembership, readPage, now = Dat
 
   const seen = new Set();
   const rows = [];
-  const consume = (page, offset) => {
+  const consume = (page, offset, pageSize) => {
     if (now() - started > MAX_DURATION_MS) throw new ProviderError("FLEET_SCAN_TIMEOUT", 504);
-    if (!Array.isArray(page) || page.length !== Math.min(PAGE_SIZE, owned.size - offset)) fail("FLEET_COVERAGE_UNAVAILABLE");
+    if (!Array.isArray(page) || page.length !== Math.min(pageSize, owned.size - offset)) fail("FLEET_COVERAGE_UNAVAILABLE");
     for (const row of page) {
       if (!owned.has(row?.licenseId) || seen.has(row.licenseId)) fail("FLEET_COVERAGE_UNAVAILABLE");
       seen.add(row.licenseId);
@@ -55,10 +52,18 @@ export async function scanFleetPerformance({ readMembership, readPage, now = Dat
     }
   };
 
-  for (let offset = 0; offset < owned.size; offset += PAGE_SIZE * 4) {
-    const offsets = Array.from({ length: 4 }, (_, index) => offset + index * PAGE_SIZE).filter(value => value < owned.size);
-    const pages = await Promise.all(offsets.map(value => readPage(value, PAGE_SIZE)));
-    pages.forEach((page, index) => consume(page, offsets[index]));
+  if (owned.size > 0) {
+    // The first read discovers the honored page size, so it stands alone; every
+    // round after it keeps at most four simultaneous upstream reads at that one
+    // size.
+    const walker = createLicensePageWalker({ readPage, ownedSize: owned.size, source: SCAN_SOURCE });
+    consume(await walker.read(0, walker.pageSize), 0, walker.pageSize);
+    for (let offset = walker.pageSize; offset < owned.size; offset += walker.pageSize * 4) {
+      const pageSize = walker.pageSize;
+      const offsets = Array.from({ length: 4 }, (_, index) => offset + index * pageSize).filter(value => value < owned.size);
+      const pages = await Promise.all(offsets.map(value => walker.read(value, pageSize)));
+      pages.forEach((page, index) => consume(page, offsets[index], pageSize));
+    }
   }
 
   const after = await readMembership();

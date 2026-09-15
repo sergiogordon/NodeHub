@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { scanFleetPerformance } from "./fleet-performance.mjs";
 
+// Every scan emits one page-decision line through console.log. Capture it so
+// these suites stay quiet and so the line itself can be asserted here.
+const scanLogs = [];
+const consoleLog = console.log;
+console.log = line => scanLogs.push(line);
+test.after(() => { console.log = consoleLog; });
+
 const rows = Array.from({ length: 205 }, (_, index) => ({
   licenseId: `license-${index}`,
   nodeId: `node-${index}`,
@@ -36,9 +43,40 @@ test("whole-fleet performance scan returns every owned row with safe fields", as
   assert.doesNotMatch(JSON.stringify(result), /totalCount/);
 });
 
+test("whole-fleet performance scan walks a large fleet at what the provider serves", async () => {
+  const fleetSize = 5005;
+  const fleet = Array.from({ length: fleetSize }, (_, index) => ({
+    licenseId: `license-${index}`, nodeId: `node-${index}`, alias: null, leased: false, bound: true, flagged: false,
+    uptime7d: 0.5, ups24hMicros: index, ups7dMicros: index, ups30dMicros: index, upsAllMicros: index, totalCount: fleetSize,
+  }));
+  const fleetMembership = fleet.map(row => ({ id: row.licenseId }));
+  const requests = [];
+  const before = scanLogs.length;
+  const result = await scanFleetPerformance({
+    readMembership: async () => fleetMembership,
+    readPage: async (offset, take) => {
+      requests.push(take);
+      return fleet.slice(offset, offset + Math.min(take, 25));
+    },
+  });
+  // 5,005 licenses at the provider's observed 25 rows per page is 201 reads,
+  // the walk the old fixed-size scan could not finish inside a Worker.
+  assert.equal(requests.length, 201);
+  assert.equal(requests[0], 1000);
+  assert.deepEqual([...new Set(requests.slice(1))], [25]);
+  assert.equal(result.source, "upstream"); assert.equal(result.coverage, "complete"); assert.equal(result.totalLicenses, fleetSize);
+  assert.equal(result.rows.length, fleetSize);
+  assert.deepEqual(result.rows.at(-1), { licenseId: "license-5004", nodeId: "node-5004", alias: null, leased: false, bound: true, flagged: false, uptime7d: 0.5, ups24hMicros: 5004, ups7dMicros: 5004, ups30dMicros: 5004, upsAllMicros: 5004 });
+  assert.equal(JSON.stringify(result).includes("totalCount"), false);
+  const lines = scanLogs.slice(before);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(JSON.parse(lines[0]), { event: "license_scan_pages", source: "statistics.license-performance", owned: fleetSize, pageSize: 25, probeHonored: false, probeFellBack: false });
+});
+
 test("whole-fleet performance scan fails closed for incomplete or substituted pages", async () => {
   for (const mutate of [
     page => page.slice(1),
+    page => [...page, page[0]],
     page => page.map(row => ({ ...row, licenseId: "foreign" })),
     page => page.map(row => ({ ...row, licenseId: rows[0].licenseId })),
     page => page.map(row => ({ ...row, totalCount: 206 })),

@@ -1,11 +1,8 @@
 import { ProviderError } from "./provider-http.mjs";
+import { createLicensePageWalker, MAX_LICENSES } from "./license-paging.mjs";
 
 export const EARNING_LICENSES_ROUTE = "/api/statistics/earning-licenses";
-// The provider's native Statistics > Licenses table requests 25 rows per
-// page. Keep complete scans on that observed contract instead of assuming a
-// larger page limit that the provider may reject.
-const PAGE_SIZE = 25;
-const MAX_LICENSES = 10000;
+const SCAN_SOURCE = "statistics.license-performance";
 const MAX_DURATION_MS = 120000;
 
 // No page-local extrapolation: return counts only after every owned license
@@ -17,9 +14,9 @@ export async function countEarningLicenses({ readMembership, readPage, now = Dat
   if (owned.size !== membership.length || owned.size > MAX_LICENSES) throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502);
   const seen = new Set();
   let last24h = 0, last7Days = 0, last30Days = 0;
-  const consume = (rows, offset) => {
+  const consume = (rows, offset, pageSize) => {
     if (now() - started > MAX_DURATION_MS) throw new ProviderError("FLEET_SCAN_TIMEOUT", 504);
-    if (rows.length !== Math.min(PAGE_SIZE, owned.size - offset)) throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502);
+    if (rows.length !== Math.min(pageSize, owned.size - offset)) throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502);
     for (const row of rows) {
       if (!owned.has(row.licenseId) || seen.has(row.licenseId) || row.totalCount !== owned.size) throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502);
       seen.add(row.licenseId);
@@ -29,11 +26,18 @@ export async function countEarningLicenses({ readMembership, readPage, now = Dat
       if (row.ups30dMicros > 0) last30Days++;
     }
   };
-  // At most four simultaneous, read-only upstream requests.
-  for (let offset = 0; offset < owned.size; offset += PAGE_SIZE * 4) {
-    const offsets = Array.from({ length: 4 }, (_, i) => offset + i * PAGE_SIZE).filter(n => n < owned.size);
-    const pages = await Promise.all(offsets.map(n => readPage(n, PAGE_SIZE)));
-    pages.forEach((rows, index) => consume(rows, offsets[index]));
+  if (owned.size > 0) {
+    // The first read discovers the honored page size, so it stands alone;
+    // every round after it keeps at most four simultaneous, read-only upstream
+    // requests at that one size.
+    const walker = createLicensePageWalker({ readPage, ownedSize: owned.size, source: SCAN_SOURCE });
+    consume(await walker.read(0, walker.pageSize), 0, walker.pageSize);
+    for (let offset = walker.pageSize; offset < owned.size; offset += walker.pageSize * 4) {
+      const pageSize = walker.pageSize;
+      const offsets = Array.from({ length: 4 }, (_, i) => offset + i * pageSize).filter(n => n < owned.size);
+      const pages = await Promise.all(offsets.map(n => walker.read(n, pageSize)));
+      pages.forEach((rows, index) => consume(rows, offsets[index], pageSize));
+    }
   }
   const after = await readMembership();
   if (after.length !== owned.size || new Set(after.map(row => row.id)).size !== owned.size || after.some(row => !owned.has(row.id)) || seen.size !== owned.size) throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502);

@@ -70,8 +70,15 @@ function licenseListRequest({ skip = 0, take = 20 } = {}) {
   return jsonRequest({ role: "uno", page: skip / take + 1, pageSize: take, enabled: true, skip, take });
 }
 
+// The performance table is the one paged read whose page size is a variable
+// rather than a captured constant: the fleet scan probes for the largest page
+// the provider actually honors, so the shared 100-row `pagedRequest` ceiling
+// would silently cap every scan at 100 rows and waste the probe. The bound
+// stays explicit and finite; it only has to admit the scan's own probe size.
+// Every other paged route keeps the captured contract unchanged.
+export const MAX_PERFORMANCE_PAGE_SIZE = 1000;
 function performanceRequest({ skip = 0, take = 25 } = {}) {
-  pagedRequest({ skip, take });
+  if (!Number.isSafeInteger(skip) || skip < 0 || skip > 100000 || !Number.isSafeInteger(take) || take < 1 || take > MAX_PERFORMANCE_PAGE_SIZE) throw new Error("UPSTREAM_PAGINATION_INVALID");
   return jsonRequest({ sort: "ups_all", dir: "desc", ungrouped: false, pageLimit: take, pageOffset: skip });
 }
 
