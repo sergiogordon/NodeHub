@@ -842,6 +842,84 @@ one. See [Custom domains](#custom-domains).
 The Node profile is untouched and still passes its own suite, so it remains the
 rollback: `npm start` serves the same BFF from the file-backed stores.
 
+## Continuous deployment
+
+The manual deploy above is no longer the path a normal change takes.
+`.github/workflows/deploy.yml` publishes on every push to `main`, and on
+`workflow_dispatch` for redeploying the current `main` without a new commit:
+
+```text
+npm ci                     the same lockfile main was verified against
+npm run verify             the gate main is held to, and the step that builds dist/
+wrangler deploy --env staging
+npm run cf:accept          ACCEPT_BASE_URL=https://staging.unetworknodes.io
+wrangler deploy --env production
+```
+
+Three properties are deliberate.
+
+The deployed artifact is the verified artifact. `npm run verify` and the
+`ASSETS` upload are the same step here, so no commit can reach an origin
+without having passed what `main` is held to.
+
+Production is gated on staging answering a real signature. The migration record
+above describes a transport defect that survived a deploy because a
+bogus-signature `400` was read as proof the sign-in exchange worked; no build
+check catches that, and a signed exchange against a deployed origin does. A
+failure at that step leaves the previous production version serving, which is
+the intended outcome rather than a missed release.
+
+Concurrency is not cancelled mid-flight. `concurrency.cancel-in-progress` is
+`false`, because an upload interrupted by a newer push can leave the previous
+version serving a revision nobody chose.
+
+D1 migrations are not applied by the workflow. A schema change is a data
+decision rather than a build artifact, and it stays the reviewed manual step it
+is elsewhere in this file. A commit that adds a migration therefore needs that
+command run once, by hand, alongside its deploy:
+
+```bash
+npx wrangler d1 migrations apply nodehub-production --remote --env production
+```
+
+Two repository secrets carry the credentials: `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`. Worker secrets are untouched by a deploy, so
+`NODEHUB_STORAGE_KEY` and the provider keys are not in GitHub at all and do not
+need to be.
+
+Vercel is not part of this. The project is still linked to the repository, so it
+keeps building a static copy that answers at its own `vercel.app` hostname with
+`/api/health` returning `404` — a shell with no BFF behind it. Nothing routes a
+NodeHub hostname to it. See [The leftover Vercel project](#the-leftover-vercel-project).
+
+### The leftover Vercel project
+
+The Vercel project is a residue of the pre-Cloudflare hosting, not a second
+deployment of the same product. Measured on 2026-09-15:
+
+```text
+GET https://unetwork-uno-dashboard.vercel.app/            200  server: Vercel
+                                                               the same 1053-byte SPA shell
+GET https://unetwork-uno-dashboard.vercel.app/api/health  404  NOT_FOUND
+GET https://manage.unetworknodes.io/api/health            200  {"mode":"live"}
+GET https://staging.unetworknodes.io/api/health           200  {"mode":"live"}
+```
+
+Both NodeHub hostnames answer from Cloudflare, `server: cloudflare` with a
+`cf-ray`, and both `custom_domain` routes are declared in `wrangler.jsonc`. The
+`vercel.app` hostname serves the front end with no API behind it, so a session
+there cannot complete a sign-in — it is not a working deployment and not a
+fallback.
+
+The link lives only in Vercel's own Git integration: this repository has no
+`vercel.json`, no `.vercel` directory, no `vercel` script, and no workflow that
+touches it. That is why nothing in the repository detects or prevents it still
+building on every push. Detaching it is a Vercel-side action, not a code change:
+
+```bash
+vercel git disconnect      # project-level: pushes stop producing builds
+```
+
 ## Custom domains
 
 Production and staging are served from their own subdomains of
