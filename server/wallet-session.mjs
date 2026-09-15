@@ -272,7 +272,18 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       try { await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: s.accessToken }); }
       catch { revoked = false; }
     }
-    return { ...view(null), upstreamRevoked: revoked, setCookies: [cookie(origin, "session", "", 0), cookie(origin, "challenge", "", 0)] };
+    // The account the removed session was bound to, read off the row this
+    // sign-out just loaded back rather than inferred from the request. It is the
+    // same `tenantId` the exchange writes, the refresh path audits and
+    // `requireSession` authorizes from; a session that resolves to no tenant
+    // names no account. It is scope for the trail — the request boundary strips
+    // it from the reply — so the anonymous sign-out view stays anonymous.
+    return {
+      ...view(null),
+      accountId: s?.tenantId ?? null,
+      upstreamRevoked: revoked,
+      setCookies: [cookie(origin, "session", "", 0), cookie(origin, "challenge", "", 0)],
+    };
   }
 
   return Object.freeze({ challenge, verify, requireSession, session, logout });

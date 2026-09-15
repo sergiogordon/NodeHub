@@ -3,8 +3,8 @@
  * engine behind the D1 API instead of a hand-written fake.
  *
  * What this covers:
- *   - the committed migrations (`migrations/0001_init.sql` and
- *     `migrations/0002_fleet_scan_jobs.sql`) apply to a real SQLite engine, so
+ *   - every committed migration (`migrations/*.sql`, in filename order) applies
+ *     to a real SQLite engine, so
  *     the tables, CHECK constraints and unique indexes the D1 adapters write
  *     against are the ones the database actually parses;
  *   - the full sign-in flow through the real BFF creates durable account,
@@ -14,13 +14,17 @@
  *   - a fresh set of adapters (a new isolate) over the same database and the
  *     same Worker Secret still authenticates the existing cookie;
  *   - a second identity gets its own tenant and cannot resolve as the first;
- *   - observed earning history round-trips through the same real database.
+ *   - observed earning history round-trips through the same real database;
+ *   - `0003_account_foreign_keys.sql` is a rebuild that keeps every row and
+ *     column value and leaves the account reference a database fact in
+ *     `sessions`, `earning_history` and `audit_events`, while a NULL
+ *     `account_id` stays legal.
  *
  * `node:sqlite` is required; the suite skips itself when the runtime does not
  * provide it rather than failing for an unrelated reason.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -30,13 +34,11 @@ import { createBffRequestHandler } from "../bff.mjs";
 import { runNodeHandler } from "../runtime/http-bridge.mjs";
 import { createD1EarningLicenseSnapshotStore } from "./d1-earning-history-store.mjs";
 import { createD1TenantDirectory } from "./d1-tenant-store.mjs";
+import { readMigrationSql, readMigrations } from "./migration-fixtures.mjs";
 
-// Both committed migrations, in order: the schema the BFF's whole durable store
+// Every committed migration, in order: the schema the BFF's whole durable store
 // set needs, including the `fleet_scan_jobs` table the fleet-scan adapter reads.
-const MIGRATION = [
-  readFileSync(new URL("../../migrations/0001_init.sql", import.meta.url), "utf8"),
-  readFileSync(new URL("../../migrations/0002_fleet_scan_jobs.sql", import.meta.url), "utf8"),
-].join("\n");
+const MIGRATION = readMigrationSql();
 const ORIGIN = "http://localhost:5173";
 const STORAGE_KEY = "7c".repeat(32);
 
@@ -333,5 +335,150 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     assert.deepEqual(read.map((row) => row.date), ["2026-03-09", "2026-03-10"]);
     assert.deepEqual(read.map((row) => row.last24h), [3, 4]);
     assert.equal(read.some((row) => row.date === "2026-03-08"), false);
+  });
+
+  it("makes a non-NULL account reference a database fact and keeps NULL legal", async () => {
+    // A database of its own, so this case's deliberate rows (an orphan attempt, a
+    // cascade delete) cannot change what any earlier case counted.
+    const guard = createSqliteD1({ filePath: join(directory, "guard.sqlite") });
+    try {
+      guard.exec(MIGRATION);
+      const boundAccount = `acct_${"7".repeat(32)}`;
+      const unknownAccount = `acct_${"9".repeat(32)}`;
+      const wallet = `0x${"ab".repeat(20)}`;
+      const stamp = "2026-04-01T00:00:00.000Z";
+      await guard.prepare("INSERT INTO accounts (id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at) VALUES (?, ?, ?, 'active', 'pilot', ?, ?)")
+        .bind(boundAccount, "fk-subject", wallet, stamp, stamp)
+        .run();
+
+      const insertSession = (id, accountRef) => guard.prepare(`INSERT INTO sessions (id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at, created_at, updated_at)
+        VALUES (?, ?, NULL, 'fk-subject', ?, 8453, ?, 1, 'v1.AAAA.BBBB', 'v1.AAAA.BBBB', 1, 1, ?, ?)`)
+        .bind(id, accountRef, wallet, ORIGIN, stamp, stamp)
+        .run();
+
+      // The id is well formed (`acct_` plus 32 characters), so the reference is
+      // the only thing that can reject the row.
+      await assert.rejects(async () => { await insertSession("s".repeat(43), unknownAccount); }, /FOREIGN KEY/i);
+      // A session written before the tenant was bound is still a legal row.
+      await insertSession("t".repeat(43), null);
+      assert.equal((await guard.prepare("SELECT account_id FROM sessions WHERE id = ?").bind("t".repeat(43)).first()).account_id, null);
+
+      const insertObservation = (accountRef, observedDate) => guard.prepare(`INSERT INTO earning_history (account_id, unetwork_subject, wallet_address, observed_at, observed_date, total_licenses, last_24h, last_7d, last_30d, created_at, updated_at)
+        VALUES (?, 'fk-subject', ?, ?, ?, 1, 1, 1, 1, ?, ?)`)
+        .bind(accountRef, wallet, stamp, observedDate, stamp, stamp)
+        .run();
+
+      await assert.rejects(async () => { await insertObservation(unknownAccount, "2026-04-01"); }, /FOREIGN KEY/i);
+      await insertObservation(null, "2026-04-02");
+      assert.equal((await guard.prepare("SELECT account_id FROM earning_history WHERE observed_date = ?").bind("2026-04-02").first()).account_id, null);
+
+      const insertEvent = (id, accountRef, eventType) => guard.prepare(`INSERT INTO audit_events (id, account_id, event_type, metadata, created_at)
+        VALUES (?, ?, ?, '{}', ?)`)
+        .bind(id, accountRef, eventType, stamp)
+        .run();
+
+      // The security trail follows the same rule: a well-formed id that names no
+      // account is rejected, and an event written before the subject was bound is
+      // still a legal row.
+      await assert.rejects(async () => { await insertEvent("v".repeat(43), unknownAccount, "auth.failed"); }, /FOREIGN KEY/i);
+      await insertEvent("w".repeat(43), null, "auth.failed");
+      assert.equal((await guard.prepare("SELECT account_id FROM audit_events WHERE id = ?").bind("w".repeat(43)).first()).account_id, null);
+
+      // Deleting the account takes its bound rows with it and leaves the unbound
+      // ones alone.
+      await insertSession("u".repeat(43), boundAccount);
+      await insertObservation(boundAccount, "2026-04-03");
+      await insertEvent("x".repeat(43), boundAccount, "auth.verified");
+      assert.equal((await guard.prepare("SELECT count(*) AS n FROM sessions WHERE account_id = ?").bind(boundAccount).first()).n, 1);
+      await guard.prepare("DELETE FROM accounts WHERE id = ?").bind(boundAccount).run();
+      assert.equal((await guard.prepare("SELECT count(*) AS n FROM sessions WHERE account_id = ?").bind(boundAccount).first()).n, 0);
+      assert.equal((await guard.prepare("SELECT count(*) AS n FROM earning_history WHERE account_id = ?").bind(boundAccount).first()).n, 0);
+      assert.equal((await guard.prepare("SELECT count(*) AS n FROM audit_events WHERE account_id = ?").bind(boundAccount).first()).n, 0);
+      assert.equal((await guard.prepare("SELECT count(*) AS n FROM sessions WHERE account_id IS NULL").first()).n, 1);
+      assert.equal((await guard.prepare("SELECT count(*) AS n FROM audit_events WHERE account_id IS NULL").first()).n, 1);
+    } finally {
+      guard.close();
+    }
+  });
+
+  it("applies 0003 as a rebuild that keeps every session, observation and audit value", async () => {
+    const upgrade = createSqliteD1({ filePath: join(directory, "upgrade.sqlite") });
+    try {
+      // Built exactly one migration short of the rebuild, so `0003` runs against
+      // a database that already holds rows — which is the production upgrade.
+      const ordered = readMigrations();
+      const rebuildIndex = ordered.findIndex(({ name }) => name.startsWith("0003_"));
+      assert.ok(rebuildIndex > 0, "migrations/0003_*.sql must exist and follow the schema it rebuilds");
+      upgrade.exec(ordered.slice(0, rebuildIndex).map(({ sql }) => sql).join("\n"));
+
+      const accountId = `acct_${"5".repeat(32)}`;
+      const wallet = `0x${"11".repeat(20)}`;
+      const stamp = "2026-05-01T00:00:00.000Z";
+      await upgrade.prepare("INSERT INTO accounts (id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at) VALUES (?, ?, ?, 'active', 'pilot', ?, ?)")
+        .bind(accountId, "upgrade-subject", wallet, stamp, stamp)
+        .run();
+      const insertSession = (id, accountRef, walletAddress, encrypted) => upgrade.prepare(`INSERT INTO sessions (id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at, created_at, updated_at)
+        VALUES (?, ?, NULL, 'upgrade-subject', ?, 8453, ?, 1, ?, ?, 1700000000, 1700000001, ?, ?)`)
+        .bind(id, accountRef, walletAddress, ORIGIN, encrypted, `${encrypted}.refresh`, stamp, stamp)
+        .run();
+      await insertSession("m".repeat(43), accountId, wallet, "v1.BOUND.BOUND");
+      await insertSession("n".repeat(43), null, `0x${"22".repeat(20)}`, "v1.UNBOUND.UNBOUND");
+      const insertObservation = (accountRef, observedDate, total) => upgrade.prepare(`INSERT INTO earning_history (account_id, unetwork_subject, wallet_address, observed_at, observed_date, total_licenses, last_24h, last_7d, last_30d, created_at, updated_at)
+        VALUES (?, 'upgrade-subject', ?, ?, ?, ?, 2, 3, 4, ?, ?)`)
+        .bind(accountRef, wallet, stamp, observedDate, total, stamp, stamp)
+        .run();
+      await insertObservation(accountId, "2026-05-01", 10);
+      await insertObservation(null, "2026-05-02", 11);
+
+      const insertEvent = (id, accountRef, eventType, metadata) => upgrade.prepare("INSERT INTO audit_events (id, account_id, event_type, metadata, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(id, accountRef, eventType, metadata, stamp)
+        .run();
+      await insertEvent("audit-bound", accountId, "auth.verified", '{"wallet":"0x11","attempt":1}');
+      await insertEvent("audit-unbound", null, "auth.failed", "{}");
+
+      const sessionColumns = "id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at, created_at, updated_at";
+      const observationColumns = "account_id, unetwork_subject, wallet_address, observed_at, observed_date, total_licenses, last_24h, last_7d, last_30d, created_at, updated_at";
+      const eventColumns = "id, account_id, event_type, metadata, created_at";
+      const sessionsBefore = (await upgrade.prepare(`SELECT ${sessionColumns} FROM sessions ORDER BY id`).all()).results;
+      const observationsBefore = (await upgrade.prepare(`SELECT ${observationColumns} FROM earning_history ORDER BY observed_date`).all()).results;
+      const eventsBefore = (await upgrade.prepare(`SELECT ${eventColumns} FROM audit_events ORDER BY id`).all()).results;
+      assert.equal(sessionsBefore.length, 2);
+      assert.equal(observationsBefore.length, 2);
+      assert.equal(eventsBefore.length, 2);
+
+      upgrade.exec(ordered[rebuildIndex].sql);
+
+      const sessionsAfter = (await upgrade.prepare(`SELECT ${sessionColumns} FROM sessions ORDER BY id`).all()).results;
+      const observationsAfter = (await upgrade.prepare(`SELECT ${observationColumns} FROM earning_history ORDER BY observed_date`).all()).results;
+      const eventsAfter = (await upgrade.prepare(`SELECT ${eventColumns} FROM audit_events ORDER BY id`).all()).results;
+      assert.deepEqual(sessionsAfter, sessionsBefore);
+      assert.deepEqual(observationsAfter, observationsBefore);
+      assert.deepEqual(eventsAfter, eventsBefore);
+
+      // The rebuild finished: no scratch table survives it, and the indexes the
+      // dropped tables took with them are back.
+      const tableNames = (await upgrade.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()).results
+        .map((row) => row.name)
+        .filter((name) => !name.startsWith("sqlite_"));
+      assert.deepEqual(tableNames, [
+        "accounts", "audit_events", "auth_challenges", "billing_events",
+        "earning_history", "fleet_scan_jobs", "organization_members",
+        "organizations", "sessions", "subscriptions", "usage_counters",
+      ]);
+      const indexNames = (await upgrade.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all()).results.map((row) => row.name);
+      for (const name of ["sessions_expiry", "sessions_account", "earning_history_account", "audit_events_account", "audit_events_type"]) {
+        assert.ok(indexNames.includes(name), `${name} must be recreated by the rebuild`);
+      }
+
+      // And the reference is in the schema, which is the whole point of the file.
+      const sessionsSql = (await upgrade.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").first()).sql;
+      const observationsSql = (await upgrade.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'earning_history'").first()).sql;
+      const eventsSql = (await upgrade.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'audit_events'").first()).sql;
+      assert.match(sessionsSql, /account_id\s+TEXT REFERENCES accounts \(id\) ON DELETE CASCADE/);
+      assert.match(observationsSql, /account_id\s+TEXT REFERENCES accounts \(id\) ON DELETE CASCADE/);
+      assert.match(eventsSql, /account_id\s+TEXT REFERENCES accounts \(id\) ON DELETE CASCADE/);
+    } finally {
+      upgrade.close();
+    }
   });
 });

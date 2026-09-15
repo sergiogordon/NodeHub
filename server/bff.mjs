@@ -918,13 +918,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             });
           }
           else if (url.pathname === "/api/auth/logout") {
-            result = await walletSessions.logout(sessionContext);
-            // The sign-out view is anonymous by construction, so this event
-            // carries no account scope. Naming the tenant would need either a
-            // token-rotating read of the session before it is revoked or a change
-            // to the broker's return shape, and neither belongs in an audit-only
-            // change.
-            auditLog.record({ eventType: "logout", accountId: null, metadata: { upstreamRevoked: result.upstreamRevoked === true } });
+            // The broker loads the session row back before it revokes it, so the
+            // tenant it returns is the account this sign-out is actually
+            // removing — attested by the row, never by the request. Destructured
+            // out here, the way `setCookie`/`setCookies` are below, because the
+            // sign-out reply is anonymous by design and `publicResult` is spread
+            // straight into it.
+            const { accountId, ...logoutResult } = await walletSessions.logout(sessionContext);
+            result = logoutResult;
+            auditLog.record({ eventType: "logout", accountId: accountId ?? null, metadata: { upstreamRevoked: logoutResult.upstreamRevoked === true } });
           }
           else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
           const { setCookie, setCookies, ...publicResult } = result;

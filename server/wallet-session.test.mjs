@@ -151,6 +151,29 @@ test("logout revokes the local BFF handle even if the provider is unavailable", 
   assert.equal((await broker.session(context)).authenticated, false);
 });
 
+test("sign-out returns the account the removed session belonged to, and null when it has none", async () => {
+  const store = { challenges: new Map(), sessions: new Map(), persist: () => {} };
+  const broker = createWalletSessions({ origins: [origin], request: async () => null, store });
+  const tenantId = `acct_${"1".repeat(32)}`;
+  const session = extra => ({ origin, accessToken: "test-access", refreshToken: "test-refresh", expires: Date.now() + 60000, refreshing: null, subjectId: subject, walletAddress: account.address, chainId: 1, ...extra });
+  const bound = "b".repeat(43);
+  const unbound = "c".repeat(43);
+  store.sessions.set(bound, session({ tenantId }));
+  store.sessions.set(unbound, session({}));
+
+  // The account is read off the row the sign-out removed, not off the request:
+  // the same tenant the exchange wrote and the refresh path audits.
+  const claimed = await broker.logout({ origin, cookieHeader: `nodehub_session=${bound}` });
+  assert.equal(claimed.accountId, tenantId);
+  assert.equal(claimed.authenticated, false);
+
+  // A session with no tenant to name is still removed; the audit scope being
+  // absent is not a reason to fail the sign-out, and it is not an exception.
+  const anonymous = await broker.logout({ origin, cookieHeader: `nodehub_session=${unbound}` });
+  assert.equal(anonymous.accountId, null);
+  assert.equal(anonymous.upstreamRevoked, true);
+});
+
 test("provider origin denial is surfaced without minting a NodeHub session", async () => {
   const request = createProviderHttp({ fetchImpl: async () => Response.json({ error: "invalid_grant", error_description: "Signed Ethereum message is using URI which is not allowed on this server, message was signed for another app" }, { status: 400 }) });
   const broker = createWalletSessions({ origins: [origin], request });

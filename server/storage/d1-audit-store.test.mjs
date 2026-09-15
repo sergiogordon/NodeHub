@@ -11,15 +11,13 @@
  * reason, exactly like `d1-sqlite-integration.test.mjs`.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { MAX_PENDING_EVENTS, createD1AuditStore } from "./d1-audit-store.mjs";
+import { readMigrationSql } from "./migration-fixtures.mjs";
 
-// Both migrations, in order: the BFF hydrates every durable adapter before the
+// Every migration, in order: the BFF hydrates every durable adapter before the
 // handler runs, so the fleet-scan table has to exist in the fixture too.
-const MIGRATION = ["../../migrations/0001_init.sql", "../../migrations/0002_fleet_scan_jobs.sql"]
-  .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
-  .join("\n");
+const MIGRATION = readMigrationSql();
 const ACCOUNT_A = `acct_${"1".repeat(32)}`;
 
 // Credential-shaped values. They are assembled rather than written literally so
@@ -81,6 +79,13 @@ describe("D1 audit store against real SQLite", { skip: sqliteUnavailable ? "node
   beforeEach(() => {
     db = createSqliteD1({});
     db.exec(MIGRATION);
+    // `audit_events.account_id` is a real reference now, so a row that names an
+    // account needs that account row to exist first — the same order the request
+    // boundary uses, where the tenant directory flushes ahead of the audit
+    // store. Without this the foreign key rejects the whole batch and the
+    // fixture would be asserting against an empty table.
+    db.exec(`INSERT INTO accounts (id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at)
+      VALUES ('${ACCOUNT_A}', 'subject-audit-fixture', '0x${"1".repeat(40)}', 'active', 'pilot', '2026-04-01T09:30:00.000Z', '2026-04-01T09:30:00.000Z');`);
     store = createD1AuditStore({ db });
   });
 

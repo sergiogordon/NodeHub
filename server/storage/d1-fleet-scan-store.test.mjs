@@ -15,10 +15,10 @@
  * runtime does not provide it rather than failing for an unrelated reason.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { beforeEach, describe, test } from "node:test";
 import { createFleetScanService } from "../fleet-scan-service.mjs";
 import { MAX_OUTCOME_CHARS, createD1FleetScanJobStore } from "./d1-fleet-scan-store.mjs";
+import { readMigrations } from "./migration-fixtures.mjs";
 
 const STORAGE_KEY = "3b".repeat(32);
 const CLOCK = Date.parse("2026-09-15T00:00:00.000Z");
@@ -40,8 +40,13 @@ try {
   sqliteUnavailable = true;
 }
 
-const INIT_MIGRATION = readFileSync(new URL("../../migrations/0001_init.sql", import.meta.url), "utf8");
-const FLEET_MIGRATION = readFileSync(new URL("../../migrations/0002_fleet_scan_jobs.sql", import.meta.url), "utf8");
+// Every committed migration, in filename order. The whole list is applied so a
+// new migration is not a change to this fixture; `0002` is still looked up on
+// its own because this suite asserts against its text.
+const MIGRATIONS = readMigrations();
+const FLEET_MIGRATION_FILE = MIGRATIONS.find(({ name }) => name === "0002_fleet_scan_jobs.sql");
+if (!FLEET_MIGRATION_FILE) throw new Error("migrations/0002_fleet_scan_jobs.sql is missing");
+const FLEET_MIGRATION = FLEET_MIGRATION_FILE.sql;
 
 function normalize(sql) {
   return String(sql).replace(/\s+/g, " ").trim();
@@ -568,8 +573,7 @@ test("a settle for a job that does not exist is the same 404 the store reports",
 describe("real SQL against a real engine", { skip: sqliteUnavailable ? "node:sqlite unavailable" : false }, () => {
   const setup = () => {
     const db = createSqliteD1({ filePath: ":memory:" });
-    db.exec(INIT_MIGRATION);
-    db.exec(FLEET_MIGRATION);
+    for (const migration of MIGRATIONS) db.exec(migration.sql);
     return db;
   };
 

@@ -33,7 +33,7 @@
  */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -42,14 +42,12 @@ import { createBffRequestHandler } from "../bff.mjs";
 import { runNodeHandler } from "../runtime/http-bridge.mjs";
 import { createD1WalletSessionStore } from "./d1-session-store.mjs";
 import { createD1TenantDirectory } from "./d1-tenant-store.mjs";
+import { readMigrationSql } from "./migration-fixtures.mjs";
 
-// Both committed migrations, in order. The request boundary builds the entire
+// Every committed migration, in order. The request boundary builds the entire
 // durable store set, and the fleet-scan job store hydrates from
 // `fleet_scan_jobs`, which only `0002_fleet_scan_jobs.sql` creates.
-const MIGRATION = [
-  readFileSync(new URL("../../migrations/0001_init.sql", import.meta.url), "utf8"),
-  readFileSync(new URL("../../migrations/0002_fleet_scan_jobs.sql", import.meta.url), "utf8"),
-].join("\n");
+const MIGRATION = readMigrationSql();
 const ORIGIN = "http://localhost:5173";
 const STORAGE_KEY = "5a".repeat(32);
 const GARBAGE_ENVELOPE = "v1.AAAA.BBBB";
@@ -207,6 +205,19 @@ async function writeSession(db, id, accountId, organizationId) {
   await db.prepare(`INSERT INTO sessions (id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(id, accountId, organizationId, "subject-one", owner.address.toLowerCase(), 8453, ORIGIN, 1, GARBAGE_ENVELOPE, GARBAGE_ENVELOPE, now + 3600000, now + 28800000, new Date(now).toISOString(), new Date(now).toISOString())
+    .run();
+}
+
+/**
+ * The account row a hand-written session points at. `0003_account_foreign_keys.sql`
+ * makes `sessions.account_id` a real reference, so a fixture that writes a
+ * session directly writes the account first — the order the request boundary
+ * already uses when it flushes the tenant directory ahead of the sessions.
+ */
+async function writeAccount(db, id) {
+  const now = new Date().toISOString();
+  await db.prepare("INSERT INTO accounts (id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at) VALUES (?, ?, ?, 'active', 'pilot', ?, ?)")
+    .bind(id, "subject-one", owner.address.toLowerCase(), now, now)
     .run();
 }
 
@@ -640,6 +651,7 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
 
       const account = `acct_${"a".repeat(32)}`;
       const organization = `org_${"b".repeat(32)}`;
+      await writeAccount(isolates.first, account);
       await writeSession(isolates.first, handle(), account, organization);
       const session = await isolates.first.prepare("SELECT id FROM sessions").first();
       assert.equal(await sessions.loadSession(session.id), null);

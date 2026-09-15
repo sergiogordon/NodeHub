@@ -21,7 +21,7 @@ the Cloudflare profile passes staging acceptance.
 | 3. Replace the Node HTTP boundary | Done | The Worker executes the same `createBffRequestHandler` the Node server runs; `server/cloudflare-runtime.test.mjs` covers the bridge contract |
 | 8. Static frontend hosting | Done | The Worker serves `dist/` through the `ASSETS` binding with the same CSP, `nosniff`, `referrer-policy`, `frame-options`, cache rules, and no SPA fallback as `static-site.mjs` |
 | 4. Storage interfaces | Done | `server/storage/contract.mjs` defines the `hydrate()`/`flush()` lifecycle and `createStorageRegistry`; the request boundary in `server/bff.mjs` awaits both around every handler |
-| 5. D1 schema | Done | `migrations/0001_init.sql`, 10 tables, applied to `nodehub-dev` (21 statements) |
+| 5. D1 schema | Done | `migrations/0001_init.sql`, 10 tables, applied to `nodehub-dev` (21 statements); `0002_fleet_scan_jobs.sql` adds the durable job table and `0003_account_foreign_keys.sql` adds the three deferred `accounts` references |
 | 6. D1 session store | Done | `server/storage/d1-session-store.mjs` + `server/storage/cloudflare-crypto.mjs`; 12 adapter tests and a live Worker round trip |
 | 7. D1 tenant store | Done | `server/storage/d1-tenant-store.mjs`; 16 adapter tests, plus a real-SQLite sign-in round trip |
 | 8. D1 earning-history store | Done | `server/storage/d1-earning-history-store.mjs`; 17 adapter tests, plus a real-SQLite record/hydrate round trip |
@@ -428,6 +428,116 @@ together with the domain, or every request is refused as a foreign host.
 The Node profile is untouched and still passes its own suite, so it remains the
 rollback: `npm start` serves the same BFF from the file-backed stores.
 
+## Production operations
+
+The plan's production checklist has four items that are configuration and
+operational decisions rather than code. Each is recorded here with what was
+actually measured.
+
+### Logging, verified live
+
+`wrangler.jsonc` sets `observability.enabled`, so the Worker's request events go
+to Workers Logs. A tail against the running production script while issuing
+three requests returned this per request:
+
+```text
+scriptName        nodehub
+scriptVersion.id  55ebc113-1139-4324-aaaf-a1d5e35bcfa3
+scriptTags        cf:service=nodehub, cf:environment=production
+
+GET  /api/health                          outcome ok  status 200  wallTime 1 ms  cpuTime 0 ms
+GET  /api/licenses        (anonymous)     outcome ok  status 401
+POST /api/auth/challenge  (foreign Origin) outcome ok status 403
+
+logs []   exceptions []
+```
+
+The deployed version id is the one created at `2026-09-15T07:05:45Z`, which is
+37 seconds after HEAD `0a63ef2` was committed, so the tailed script is the
+reviewed artifact.
+
+Two operational details worth keeping:
+
+- The script is named `nodehub` in every environment; only the *variables*
+differ. `npx wrangler tail nodehub --env production` rewrites the name to
+`nodehub-production` and fails with "This Worker does not exist"; tail the script
+name, not the environment.
+- A healthy request path emits no application log line. `logs: []` above is the
+correct result, not a logging gap: the application writes structured lines only
+for security-relevant events (the audit
+trail) and for storage failures, and those are the lines worth alerting on. The
+platform supplies outcome, status, wall time, CPU time, colo, and the exception
+list for everything else.
+
+### Rate limiting, reviewed
+
+Three per-caller counters exist in the application and are unchanged by this
+migration:
+
+```text
+AUTH_RATE_LIMITED      15/minute per client id, at most 1024 tracked keys   server/wallet-session.mjs
+ALIAS_RATE_LIMITED     15/minute per session                                server/license-alias.mjs
+MESSAGING_RATE_LIMITED 15/minute per session                                server/license-messaging.mjs
+```
+
+Every one of them is an in-isolate `Map`, which has the same shape as the
+problem the session store had before it moved to read-through: the effective
+deployment-wide limit is 15 requests per minute *per live isolate*, and an
+isolate that has just started has an empty map. That is a real weakening, not a
+theoretical one, and it is recorded rather than papered over.
+
+The decision for this migration is to keep them as the cheap per-isolate guard
+and to add a Cloudflare rate limiting rule at the edge as the deployment-wide
+control before the product is opened to accounts other than the operator's. The
+edge rule belongs to the zone, not to this Worker's code, so it is deliberately
+not implemented here: moving the counters into D1 would add a write to every
+sign-in and every metered action, which is the kind of behavior change Phase 15
+tells this migration not to make. The counters stay as they are until an edge
+rule exists.
+
+### Backups, defined
+
+D1 Time Travel is enabled on the production database and answers with a live
+bookmark:
+
+```bash
+npx wrangler d1 time-travel info nodehub-production
+# bookmark 00000014-00000000-000050e7-e90754e4e601f2568062cdd7736b5379
+npx wrangler d1 time-travel restore nodehub-production --bookmark=<bookmark>
+```
+
+For an offline copy, `npx wrangler d1 export nodehub-production --remote --output=<file>`
+writes the schema and rows as SQL. Retention of the Time Travel window is a plan
+setting, so confirm the window in the dashboard before treating it as the only
+copy.
+
+The database is not the whole backup. `NODEHUB_STORAGE_KEY` is a Worker Secret
+and is not recoverable from D1, so a restored database read without the original
+key yields rows whose provider tokens and challenge messages cannot be
+decrypted. That is fail-closed by design — the affected sessions stop
+authenticating rather than leaking — but it means the key must be escrowed
+separately from the data, and a key restored from a different generation is an
+outage rather than a recovery. `docs/production-release.md` already states the
+rule for the Node profile (keep key backups separate from encrypted data
+backups); it applies here unchanged.
+
+### Rollback
+
+Three levels, cheapest first:
+
+```text
+1. Code    npx wrangler rollback --name nodehub        # previous Worker version
+2. Profile npm start                                   # the Node profile, file-backed stores
+3. Data    npx wrangler d1 time-travel restore ...     # bookmark restore, needs the matching key
+```
+
+Level 1 is what a bad deploy needs and it does not touch the database. Level 2
+is the reason the Node profile was kept: it serves the same BFF from the
+encrypted-file stores, so it is a genuine second implementation rather than a
+copy of the same failure. Level 3 restores state, and it is the only one of the
+three that can lose data — everything written after the bookmark is gone — so it
+is the last resort, not the first.
+
 ## Next
 
 1. Sign in on production with the real node-owning wallet. The acceptance harness
@@ -444,19 +554,39 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
    leaves no live session behind.
 3. Choose the production domain, attach it to the `nodehub` Worker and update
    `UNETWORK_ALLOWED_ORIGINS` in the same change.
-4. `sessions.account_id` / `earning_history.account_id` foreign keys. The write
-   ordering is already correct (the tenant directory flushes first); this is the
-   schema guard, and it needs a table rebuild because SQLite cannot add a
-   constraint in place.
-5. Audit trail follow-ups: all eleven events Task 14 names are recorded, so the
-   only open item here is `logout`, which carries no account scope because the
-   sign-out view is anonymous by construction. The trail is also optional on the
-   Node profile (`NODEHUB_AUDIT_STORE_PATH` / `NODEHUB_AUDIT_STORE_KEY`), where it
-   stays in memory when unconfigured; the D1 adapter is what makes it durable in
-   the Worker. `session_refreshed` names the tenant a durable rotation extended
-   and is filed only when the rotation landed; the fleet-scan pair names the
-   tenant the scan ran for and carries the terminal status and elapsed time,
-   never a payload, a license id or an upstream message.
+4. Deferred `accounts` foreign keys — done. `migrations/0003_account_foreign_keys.sql`
+   rebuilds `sessions`, `earning_history` and `audit_events` so each
+   `account_id` is a real `REFERENCES accounts (id) ON DELETE CASCADE`, keeping
+   every column, CHECK, primary key and index. `account_id` stays nullable: a
+   failed sign-in has no account to name, and a session can exist before tenant
+   binding. The write ordering makes it safe — the registry flushes the tenant
+   directory first, and the three tables measured zero orphan rows in production
+   before the rebuild. The rebuild is safe to run unattended because D1 applies
+   one migration file inside one transaction: a file that fails part-way rolls
+   back whole. That was measured, not assumed, by applying a two-file probe to a
+   throwaway remote database where the second file dropped a table, renamed a
+   scratch copy and then failed — afterwards the original table and its row were
+   still there, the scratch table was gone, and the failed file was unrecorded.
+   The file carries that evidence in its own header. A database that *does* hold
+   orphan rows refuses the migration and stays on the old schema, which is the
+   intended signal rather than a silent pass.
+5. Audit trail: all eleven events Task 14 names are recorded, and every event
+   that can name an account now does. `logout` was the last gap — it was filed
+   with `accountId: null` on the reasoning that the sign-out view is anonymous
+   by construction, but the broker already loads the session row back before it
+   revokes it, so the tenant was in hand and was simply being dropped. The
+   broker now returns it, the route destructures it out of the reply (the
+   sign-out body stays anonymous, asserted field-for-field) and files it on the
+   event. `login_failed` is the one deliberate exception: a rejected signature
+   proves no identity, so there is no account to name, and the column is
+   nullable for exactly that reason.
+   The trail is optional on the Node profile (`NODEHUB_AUDIT_STORE_PATH` /
+   `NODEHUB_AUDIT_STORE_KEY`), where it stays in memory when unconfigured; the
+   D1 adapter is what makes it durable in the Worker. `session_refreshed` names
+   the tenant a durable rotation extended and is filed only when the rotation
+   landed; the fleet-scan pair names the tenant the scan ran for and carries the
+   terminal status and elapsed time, never a payload, a license id or an
+   upstream message.
 6. Fleet-scan job durability. Done for the store. `server/storage/d1-fleet-scan-store.mjs`
    writes the six-field summary — identity, account scope, executor, timestamps
    and a bounded outcome, never the payload — to `fleet_scan_jobs`

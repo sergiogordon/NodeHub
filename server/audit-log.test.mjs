@@ -32,18 +32,17 @@ import {
 import { createBffRequestHandler } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { MAX_EVENTS, createAuditStore, createEncryptedFileAuditStore } from "./storage/audit-store.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
 const ACCOUNT_A = `acct_${"2".repeat(32)}`;
 const ACCOUNT_B = `acct_${"3".repeat(32)}`;
 const ORIGIN = "http://localhost:5173";
 const STORAGE_KEY = "9d".repeat(32);
 const WEBHOOK_SECRET = "whsec_audit_boundary_test";
-// Both migrations, in order: the BFF builds every durable adapter for this
+// Every migration, in order: the BFF builds every durable adapter for this
 // deployment shape, so a fixture that stops at `0001` is missing a table the
 // request path now reads and fails on `no such table: fleet_scan_jobs`.
-const MIGRATION = ["../migrations/0001_init.sql", "../migrations/0002_fleet_scan_jobs.sql"]
-  .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
-  .join("\n");
+const MIGRATION = readMigrationSql();
 const SUBJECT = "audit-subject-one";
 const MESSAGE_ASSIST_ROUTE = "/api/licenses/messaging/assist/draft";
 
@@ -705,6 +704,76 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     const after = await auditRows();
     assert.equal(countOf(after, "session_refreshed"), 1, "a refused rotation is not an extended session");
     assert.equal(countOf(after, "login_failed"), 0, "a spent refresh token is not a failed sign-in");
+  });
+
+  it("records a sign-out against the account it removed, and keeps the reply anonymous", async () => {
+    // The shared harness only answers the exchange and `/user`, so this handler
+    // adds the revocation the sign-out path actually makes; without it the
+    // session is still removed but `upstreamRevoked` is honestly false.
+    const signingOut = createBffRequestHandler({
+      env: envFor(),
+      upstreamFetch: async (url) => {
+        if (new URL(url).pathname.endsWith("/logout")) return new Response(null, { status: 204 });
+        return upstream()(url);
+      },
+    });
+    const verified = await signIn(signingOut);
+    assert.equal(verified.status, 200, await verified.clone().text());
+    const sessionCookie = verified.headers.getSetCookie()[0].split(";")[0];
+    const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
+    assert.equal(countOf(await auditRows(), "logout"), 0, "signing in is not a sign-out");
+
+    const signedOut = await call(signingOut, "/api/auth/logout", {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json", cookie: sessionCookie },
+      body: JSON.stringify({}),
+    });
+    assert.equal(signedOut.status, 200, await signedOut.clone().text());
+
+    const logoutRows = (await auditRows()).filter(row => row.event_type === "logout");
+    assert.equal(logoutRows.length, 1);
+    assert.equal(logoutRows[0].account_id, accountRow.id, "the row names the tenant whose session was removed");
+    assert.deepEqual(JSON.parse(logoutRows[0].metadata), { upstreamRevoked: true });
+
+    // The account scopes the trail without leaking back to the browser: the
+    // reply is the anonymous sign-out view it has always been, field for field,
+    // with the per-request `requestId` the only value that varies.
+    const body = await signedOut.json();
+    const { requestId, ...reply } = body;
+    assert.equal(typeof requestId, "string");
+    assert.deepEqual(reply, {
+      version: 1,
+      ok: true,
+      authenticated: false,
+      source: "unetwork",
+      walletAddress: null,
+      chainId: null,
+      expiresAt: null,
+      upstreamRevoked: true,
+    });
+    assert.equal("accountId" in body, false);
+    assert.equal(JSON.stringify(body).includes(accountRow.id), false);
+  });
+
+  it("records an anonymous sign-out against no account, and still answers 200", async () => {
+    // No cookie at all, and a cookie that names a handle no session store holds:
+    // both sign out nothing, and neither may fail the request or invent an
+    // account for the trail.
+    const unknownHandle = "u".repeat(43);
+    for (const headers of [
+      { origin: ORIGIN, "content-type": "application/json" },
+      { origin: ORIGIN, "content-type": "application/json", cookie: `nodehub_session=${unknownHandle}` },
+    ]) {
+      const response = await call(handler, "/api/auth/logout", { method: "POST", headers, body: JSON.stringify({}) });
+      assert.equal(response.status, 200, await response.clone().text());
+      const body = await response.json();
+      assert.equal(body.authenticated, false);
+      assert.equal("accountId" in body, false);
+    }
+
+    const logoutRows = (await auditRows()).filter(row => row.event_type === "logout");
+    assert.equal(logoutRows.length, 2, "a sign-out with no session is still a sign-out");
+    for (const row of logoutRows) assert.equal(row.account_id, null);
   });
 
   it("records a fleet scan's start and completion against the account, and a failure as a failure", async () => {
