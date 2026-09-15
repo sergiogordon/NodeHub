@@ -1,0 +1,50 @@
+name: Product contract check
+on:
+  push:
+    branches: [fix/messaging-directory-product-polish]
+    paths: [.github/workflows/product-contract-check.yml]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Inspect public portal read contracts
+        run: |
+          node --input-type=module <<'JS'
+          import { writeFileSync } from 'node:fs';
+          import { runBundleAudit } from './server/bundle-audit.mjs';
+          const original = globalThis.fetch;
+          const terms = ['licenses_get_by_ids', 'licenses_get_licenses', 'messaging_conversation_get_for_lease', 'messaging_conversation_get', 'messaging_contact_eligibility_get', 'get_lease_id_by_license'];
+          const captured = [];
+          globalThis.fetch = async (...args) => {
+            const response = await original(...args);
+            const url = String(args[0]);
+            if (url.startsWith('https://manage.unetwork.io/assets/') && response.ok) {
+              const source = await response.clone().text();
+              for (const term of terms) {
+                let position = source.indexOf(term), count = 0;
+                while (position >= 0 && count++ < 8) {
+                  captured.push({ url, term, snippet: source.slice(Math.max(0, position - 600), position + 1800) });
+                  position = source.indexOf(term, position + term.length);
+                }
+              }
+            }
+            return response;
+          };
+          const audit = await runBundleAudit();
+          writeFileSync('contract-snippets.json', JSON.stringify({ audit, captured }, null, 2));
+          console.log(JSON.stringify(audit));
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodehub-public-contract-check
+          path: contract-snippets.json
+          retention-days: 1
