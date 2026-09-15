@@ -94,3 +94,8 @@ webhook (`OCR_AGENT_WEBHOOK_URL`, optional `OCR_AGENT_REPOSITORY_DISPATCH`).
 The notify lane always binds the report to a revision: set
 `OCR_EXPECTED_HEAD_SHA` to the reviewed 40-character commit, otherwise it
 loads nothing, publishes nothing, and sends nothing.
+
+Findings from that review are also worked automatically by an operator-side
+Codex automation named "Nightly OCR auto-fix". The lane follows
+`docs/nightly-autofix.md` and may merge its own fixes after the gates in that
+doc pass. The local `ocr:*` commands stay available for ad-hoc use.

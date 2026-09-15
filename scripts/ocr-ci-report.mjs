@@ -367,7 +367,7 @@ export function buildAgentPayload({ report, blocking, bySeverity, github, review
               "Read critical/high findings below (full JSON in workflow artifact ci-review.json).",
               "Fix only real defects; triage overstated items in alibaba-findings.md.",
               "Run npm test and npm run ocr:review locally on the diff.",
-              "Push to the same head branch; OCR CI will run again on the PR.",
+              "Land the fix on main; the next nightly review covers it, or force one sooner with a workflow_dispatch supplying from and to.",
             ]
           : [],
   };
