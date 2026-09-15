@@ -33,7 +33,8 @@
     "perf:benchmark": "node server/performance-benchmark.mjs",
     "cf:dev": "wrangler dev",
     "cf:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
-    "cf:accept": "node scripts/cloudflare-acceptance.mjs"
+    "cf:accept": "node scripts/cloudflare-acceptance.mjs",
+    "cf:browser": "node scripts/browser-acceptance.mjs"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.3",

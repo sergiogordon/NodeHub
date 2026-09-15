@@ -53,7 +53,12 @@ export function createNodeResponse() {
   const finished = new Promise((resolve) => { resolveFinished = resolve; });
   const setHeader = (name, value) => {
     if (value === undefined) return;
-    headers.set(String(name).toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value));
+    // A repeated header keeps its array, the way Node keeps it. Collapsing it
+    // here is what turned the two Set-Cookie values `/api/auth/verify` issues
+    // into one comma-joined line, which a browser parses as a single cookie with
+    // a mangled attribute list instead of two cookies — so the session cookie
+    // never landed and sign-in could not complete in a real browser.
+    headers.set(String(name).toLowerCase(), Array.isArray(value) ? value.map(String) : String(value));
   };
   const res = {
     get statusCode() { return status; },
@@ -131,7 +136,13 @@ export async function runNodeHandler(handler, request, { remoteAddress } = {}) {
   await finished;
   const result = state();
   const headers = new Headers();
-  for (const [name, value] of result.headers) headers.set(name, value);
+  for (const [name, value] of result.headers) {
+    if (!Array.isArray(value)) { headers.set(name, value); continue; }
+    // Node writes one line per element for Set-Cookie. Every other repeated
+    // header is a single comma-joined line, which is Node's own behaviour.
+    if (name === "set-cookie") for (const entry of value) headers.append(name, entry);
+    else headers.set(name, value.join(", "));
+  }
   const omitBody = result.destroyed || request.method === "HEAD" || NO_BODY_STATUS.has(result.status);
   return new Response(omitBody ? null : concatBytes(result.chunks), { status: result.status, headers });
 }

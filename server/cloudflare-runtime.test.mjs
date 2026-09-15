@@ -146,3 +146,57 @@ test("the asset site refuses to build without an assets binding or env", () => {
   assert.throws(() => createCloudflareRuntime({ env: publicEnv() }), /CLOUDFLARE_ASSETS_BINDING_REQUIRED/);
   assert.throws(() => createCloudflareRuntime({}), /CLOUDFLARE_ENV_REQUIRED/);
 });
+
+/**
+ * Regression: the bridge used to join an array-valued header with ", ".
+ * `/api/auth/verify` sets two Set-Cookie values — the session it just created
+ * and the challenge it just consumed — so the join produced one comma-joined
+ * line. A browser parses that as a *single* cookie with a mangled attribute
+ * list, so it never stored the session cookie and sign-in could not complete in
+ * a real browser, while a client that splits on ";" (the acceptance harness)
+ * still read the first name/value pair and reported a pass.
+ */
+test("the bridge keeps each Set-Cookie value a separate header", async () => {
+  const session = "__Host-nodehub_session=opaque-handle; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000";
+  const clearChallenge = "__Host-nodehub_challenge=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";
+  const response = await runNodeHandler(async (_req, res) => {
+    res.setHeader("set-cookie", [session, clearChallenge]);
+    res.setHeader("content-type", "application/json");
+    res.end("{}");
+  }, new Request(`${ORIGIN}/api/auth/verify`, { method: "POST" }));
+
+  assert.deepEqual(response.headers.getSetCookie(), [session, clearChallenge]);
+  for (const value of response.headers.getSetCookie()) assert.doesNotMatch(value, /,/, `a Set-Cookie value must not contain a comma: ${value}`);
+});
+
+test("a repeated non-cookie header is still one comma-joined line, as Node sends it", async () => {
+  const response = await runNodeHandler(async (_req, res) => {
+    res.setHeader("vary", ["origin", "cookie"]);
+    res.setHeader("x-single", "one");
+    res.end();
+  }, new Request(`${ORIGIN}/api/health`));
+  assert.equal(response.headers.get("vary"), "origin, cookie");
+  assert.equal(response.headers.get("x-single"), "one");
+});
+
+test("a sign-in through the Worker returns both cookies as separate headers", async () => {
+  const runtime = createCloudflareRuntime({
+    env: publicEnv(),
+    assets: builtAssets,
+    requestHandler: async (_req, res) => {
+      // The order `bff.mjs` uses: the cookies are set, then the body is sent.
+      res.setHeader("set-cookie", [
+        "__Host-nodehub_session=opaque-handle; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000",
+        "__Host-nodehub_challenge=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
+      ]);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
+    },
+  });
+  const response = await runtime.fetch(new Request(`${ORIGIN}/api/auth/verify`, { method: "POST", headers: { origin: ORIGIN } }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.headers.getSetCookie().map((value) => value.split("=", 1)[0]), [
+    "__Host-nodehub_session",
+    "__Host-nodehub_challenge",
+  ]);
+});

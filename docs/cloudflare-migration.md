@@ -29,7 +29,7 @@ the Cloudflare profile passes staging acceptance.
 | 10. Public auth acceptance | Done | `scripts/cloudflare-acceptance.mjs` signs a real SIWE challenge with a real secp256k1 key against the deployed origin: 29/29 checks on both staging and production, then 12/12 after a redeploy including upstream revocation on logout. A cross-isolate staleness defect that failed about 40% of sign-ins is fixed by the read-through described below |
 | 11. Subscription persistence + Stripe webhook | Done | `server/billing-boundary.mjs` + `server/stripe-signature.mjs`, route in `server/bff.mjs`; 7 route tests and 12 signature tests, including replay, conflict and customer-mismatch paths |
 | 12. Audit log | Done for the eight owned events | `server/audit-log.mjs` (the rules) with `server/storage/audit-store.mjs` and `server/storage/d1-audit-store.mjs`; account, login, logout, subscription, billing-delivery, metered message-assist and authorization-denied events, metadata bounded to an allowlisted set of scalars per event type, and a refused or failed write counted and logged instead of failing the request |
-| 13-14. Fleet-scan job, Durable Objects, R2 | Partial | `server/fleet-scan-service.mjs` runs the `/api/statistics/fleet-performance` scan as a bounded, account-scoped job — durable id, executor, start time and a six-field outcome — with the same response, envelope and error codes; the executor argument is the drop-in seam for a Queue/Workflow consumer. The job store is still per-isolate and in memory, and Durable Objects and R2 remain out of scope |
+| 13-14. Fleet-scan job, Durable Objects, R2 | Partial | `server/fleet-scan-service.mjs` runs the `/api/statistics/fleet-performance` scan as a bounded, account-scoped job — durable id, executor, start time and a six-field outcome — with the same response, envelope and error codes; the executor argument is the drop-in seam for a Queue/Workflow consumer. The job store is durable: `server/storage/d1-fleet-scan-store.mjs` writes the summary to `fleet_scan_jobs` (`migrations/0002_fleet_scan_jobs.sql`), the request boundary hydrates and flushes it with the other adapters, and `server/bff.mjs` selects it whenever the D1 binding is present. A Queue/Workflow executor, Durable Objects and R2 remain out of scope |
 
 Two configuration rules are load-bearing:
 
@@ -200,6 +200,23 @@ client subject selector     400 CLIENT_SUBJECT_SELECTOR_NOT_ALLOWED
 redeploy, same cookie       still authenticated, and all nine reads still answer
 logout                      200 upstreamRevoked=true, then anonymous
 ```
+
+### Signed-in browser pass
+
+`scripts/browser-acceptance.mjs` is the half `cf:accept` cannot reach. It
+injects an EIP-1193 provider backed by a throwaway secp256k1 key into a real
+Chrome context, signs in through the UI, walks every route, and signs out.
+
+```text
+staging    sign-in ok, 13/13 routes rendered, 0 console errors, 0 failed requests
+production sign-in ok, wallet shown in the shell, 13/13 routes, 0 console errors,
+           0 failed requests, signed out at the end
+```
+
+`cf:accept` passing while this failed is the whole point of running it: the
+harness reads cookie headers, a browser has to store them. Recorded here because
+the next person to trust a green acceptance run should know which claim it
+actually supports.
 
 Read back from the production database while a session was live:
 
@@ -420,8 +437,11 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
    one thing a generated wallet cannot answer. `npm run cf:accept` is the same
    harness with `ACCEPT_PRIVATE_KEY` set.
 2. A browser pass over the signed-in dashboard. Every route is proven to answer;
-   none of them has been rendered in a browser against a real account in this
-   environment, and the client applies its own validation on top.
+   `scripts/browser-acceptance.mjs` now renders all thirteen of them against the
+   deployed origin with a real injected wallet. This is what found the Set-Cookie
+   defect below: the API checks passed because the harness parses cookies itself,
+   and only a browser has to actually store them. It signs out at the end, so it
+   leaves no live session behind.
 3. Choose the production domain, attach it to the `nodehub` Worker and update
    `UNETWORK_ALLOWED_ORIGINS` in the same change.
 4. `sessions.account_id` / `earning_history.account_id` foreign keys. The write
@@ -434,14 +454,32 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
    also optional on the Node profile (`NODEHUB_AUDIT_STORE_PATH` /
    `NODEHUB_AUDIT_STORE_KEY`), where it stays in memory when unconfigured; the
    D1 adapter is what makes it durable in the Worker.
-6. Fleet-scan job durability. The abstraction exists and the route runs through
-   it (`server/fleet-scan-service.mjs`), but the job store is per-isolate and in
-   memory, so a job started in one isolate is invisible to a consumer in
-   another. The next step is a D1 job store plus a Queue or Workflow executor
-   behind the existing seam, which is what finally takes the scan out of the
-   request. Until then `MAX_FLEET_SCAN_JOBS` (4096 records, terminal jobs kept
-   for 15 minutes) is the ceiling at which a new scan is refused as
-   `FLEET_SCAN_CAPACITY` rather than silently dropped.
+6. Fleet-scan job durability. Done for the store. `server/storage/d1-fleet-scan-store.mjs`
+   writes the six-field summary — identity, account scope, executor, timestamps
+   and a bounded outcome, never the payload — to `fleet_scan_jobs`
+   (`migrations/0002_fleet_scan_jobs.sql`), and `server/bff.mjs` selects it
+   whenever the D1 binding is present while the Node profile keeps the
+   in-memory store. The record is flushed by the request boundary, so a job
+   started in one isolate is visible to a consumer in another through
+   `loadJob()`; `settle()` stays first-writer-wins against a terminal status
+   because no statement in the adapter can move a terminal row.
+   `MAX_FLEET_SCAN_JOBS` (4096 records, terminal jobs kept for 15 minutes) is
+   now the database's ceiling rather than a Map's: the insert statement counts
+   the retained rows in the same statement it inserts, and a refusal is still
+   `FLEET_SCAN_CAPACITY` rather than a dropped scan. Applying the migration is
+   therefore part of deploying the Worker: a database that has only
+   `0001_init.sql` cannot serve the fleet route. Every fixture that builds its
+   schema from the committed migrations now applies both
+   (`server/storage/d1-cross-isolate.test.mjs`,
+   `server/storage/d1-sqlite-integration.test.mjs`, `server/audit-log.test.mjs`,
+   `server/storage/d1-audit-store.test.mjs`, and the fleet-scan suite's own
+   real-SQL layer), and `server/storage/cloudflare-wiring.test.mjs` counts the
+   fleet store's retained-set read as part of the hydrate. The missing fixtures
+   were a real break, not a tidy-up: the BFF hydrates every adapter before the
+   handler runs, so a fixture holding only `0001` failed on
+   `no such table: fleet_scan_jobs`. The remaining work is the consumer — a Queue
+   or Workflow executor behind the same seam — which is what finally takes the
+   scan out of the request.
 7. `challenge()` still replaces a cookie-bound challenge by deleting the handle
    from the working set, so if that isolate had already evicted the row the
    `DELETE` is not emitted and the replaced row lives out its own five-minute
@@ -450,10 +488,29 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
 
 ## Resolved on the way
 
-Three defects were found by insisting on an end-to-end measurement rather than a
-plausible one. Two would have blocked the product rather than degraded it; the
-third shipped, because a deployed page that renders in the wrong font and logs a
-404 on every load still looks healthy in a curl.
+Four defects were found by insisting on an end-to-end measurement rather than a
+plausible one. Three would have blocked the product rather than degraded it; the
+fourth shipped, because a deployed page that renders in the wrong font and logs
+a 404 on every load still looks healthy in a curl.
+
+- **A browser could not sign in at all, and every check said it could.** The
+  Worker's `http-bridge` collapsed an array-valued header with `join(", ")`, so
+  the two `Set-Cookie` values `/api/auth/verify` sets — the session it just
+  created and the challenge it just consumed — left as *one* comma-joined line.
+  A browser parses that as a single cookie with a mangled attribute list and
+  stores neither. The account was created, the exchange answered `200`, and the
+  very next `/api/session` was anonymous, which the client reported as
+  `SESSION_COOKIE_NOT_ESTABLISHED`. The Node profile was never affected (real
+  Node http writes one line per element), and neither the 29- nor the 30-check
+  acceptance run caught it: `scripts/cloudflare-acceptance.mjs` splits the header
+  on `;` and takes the first name/value pair, so it recovered
+  `__Host-nodehub_session=<handle>` out of the mangled line and passed every
+  downstream check. Only a browser, which has to actually store the cookie,
+  could tell the difference. The bridge now keeps Set-Cookie values separate and
+  still comma-joins every other repeated header the way Node does
+  (`server/runtime/http-bridge.mjs`), the acceptance harness asserts the shape a
+  browser needs rather than the pair its own parser happens to salvage, and
+  `scripts/browser-acceptance.mjs` is the check that would have caught it.
 
 - **The upstream transport could not send a request at all** (see
   [The transport defect](#the-transport-defect)). Nothing the Worker does with

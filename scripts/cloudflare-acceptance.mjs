@@ -254,7 +254,7 @@ const message = first.json?.message ?? "";
 const second = await issueChallenge();
 const signature = await account.signMessage({ message: second.json?.message ?? "" });
 const exchange = await call("/api/auth/verify", { method: "POST", cookie: browser.header(), body: { message: second.json?.message, signature } });
-browser.absorb(exchange.response);
+const exchangeCookies = browser.absorb(exchange.response);
 
 const signedIn = exchange.status === 200 && exchange.json?.authenticated === true;
 record(
@@ -262,6 +262,23 @@ record(
   signedIn,
   signedIn ? `accountId=${exchange.json?.accountId ?? "?"}` : `status=${exchange.status} ${exchange.json?.error?.code ?? JSON.stringify(exchange.json ?? exchange.text).slice(0, 200)}`,
 );
+
+// A browser is the only client that has to be able to store these, and the
+// harness's own `absorb()` splits on ";" — so a response that joined both
+// Set-Cookie values into one line still yielded the first name/value pair and
+// passed every check below while no real browser could sign in. Assert the
+// shape a browser needs, not just the pair this parser happens to recover.
+{
+  const sessionName = SECURE_ORIGIN ? "__Host-nodehub_session" : "nodehub_session";
+  const names = exchangeCookies.map((value) => value.split("=", 1)[0].trim());
+  record(
+    "POST /api/auth/verify returns each cookie as its own Set-Cookie header",
+    exchangeCookies.length === 2
+      && exchangeCookies.every((value) => !value.includes(","))
+      && names.includes(sessionName),
+    `${exchangeCookies.length} header(s): ${names.join(", ") || "none"}`,
+  );
+}
 
 // ---------------------------------------------------------------------------
 // 5. Session-bound reads and sign-out.
