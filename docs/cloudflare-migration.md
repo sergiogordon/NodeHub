@@ -26,9 +26,9 @@ the Cloudflare profile passes staging acceptance.
 | 7. D1 tenant store | Done | `server/storage/d1-tenant-store.mjs`; 16 adapter tests, plus a real-SQLite sign-in round trip |
 | 8. D1 earning-history store | Done | `server/storage/d1-earning-history-store.mjs`; 17 adapter tests, plus a real-SQLite record/hydrate round trip |
 | 9. Public-origin hosting | Done | Deployed as `nodehub-staging` and as `nodehub` for production; each public HTTPS origin issues an encrypted, `__Host-`-prefixed, `Secure`/`HttpOnly`/`SameSite=Strict` challenge and rejects a foreign origin |
-| 10. Public auth acceptance | Partial | Challenge issuance, origin binding, cookie policy, deploy-survival and signature verification are verified on staging; the wallet-signed exchange still needs a real Unetwork account, because the upstream token exchange is not stubbable in a deployed Worker. Live staging also exposes a cross-isolate staleness defect — about 40% of sign-ins failed across five measured attempts — which the read-through described below fixes |
+| 10. Public auth acceptance | Done | `scripts/cloudflare-acceptance.mjs` signs a real SIWE challenge with a real secp256k1 key against the deployed origin: 29/29 checks on both staging and production, then 12/12 after a redeploy including upstream revocation on logout. A cross-isolate staleness defect that failed about 40% of sign-ins is fixed by the read-through described below |
 | 11. Subscription persistence + Stripe webhook | Done | `server/billing-boundary.mjs` + `server/stripe-signature.mjs`, route in `server/bff.mjs`; 7 route tests and 12 signature tests, including replay, conflict and customer-mismatch paths |
-| 12. Audit log | Not started | No code yet |
+| 12. Audit log | Done for the eight owned events | `server/audit-log.mjs` (the rules) with `server/storage/audit-store.mjs` and `server/storage/d1-audit-store.mjs`; account, login, logout, subscription, billing-delivery, metered message-assist and authorization-denied events, metadata bounded to an allowlisted set of scalars per event type, and a refused or failed write counted and logged instead of failing the request |
 | 13-14. Fleet-scan job, Durable Objects, R2 | Partial | `server/fleet-scan-service.mjs` runs the `/api/statistics/fleet-performance` scan as a bounded, account-scoped job — durable id, executor, start time and a six-field outcome — with the same response, envelope and error codes; the executor argument is the drop-in seam for a Queue/Workflow consumer. The job store is still per-isolate and in memory, and Durable Objects and R2 remain out of scope |
 
 Two configuration rules are load-bearing:
@@ -121,9 +121,97 @@ POST /api/auth/verify      400  WALLET_SIGNATURE_INVALID   (bogus signature)
   -> the challenge had to be decrypted out of D1 to reach ECDSA recovery
 ```
 
-That is the public-origin proof for everything except the wallet-signed
-exchange, which requires a real Unetwork account: the upstream token exchange is
-not stubbable in a deployed Worker, so a throwaway key cannot complete it.
+That was the public-origin proof for everything except the wallet-signed
+exchange. The assumption recorded here — that the exchange needs a real
+Unetwork account, because the upstream is not stubbable in a deployed Worker —
+was wrong twice over, and both errors are worth keeping:
+
+1. The exchange does **not** need a populated account. Unetwork's GoTrue
+   provisions a first identity on `grant_type=web3`, so a throwaway key
+   completes the exchange and lands on an empty account. What it reaches is
+   real product data (all zeros, because the wallet owns nothing), never a
+   fixture.
+2. The Worker could not have completed the exchange with any key. See
+   [The transport defect](#the-transport-defect) — every upstream call from the
+   Worker was failing, and this section's "bogus signature" result was being
+   read as a transport success.
+
+### The transport defect
+
+`server/provider-http.mjs` passed `redirect: "error"`, which Node accepts and
+workerd rejects outright:
+
+```text
+TypeError: Invalid redirect value, must be one of "follow" or "manual"
+("error" won't be implemented since it does not make sense at the edge; use
+"manual" and check the response status code).
+```
+
+The throw happened before a request was sent, so `PROVIDER_NETWORK_ERROR`
+covered every upstream call the Worker made. Every anonymous route kept working,
+which is why a deploy and a challenge/verify acceptance run both looked healthy:
+nothing signed in, so nothing called upstream. The first real sign-in produced
+`502 PROVIDER_NETWORK_ERROR` at the exchange.
+
+The rule the option expressed is still enforced — the request asks for manual
+redirects and a 3xx or `opaqueredirect` response is refused as
+`PROVIDER_REDIRECT_BLOCKED`, so a provider redirect can never carry the
+publishable key to another host. `server/bundle-audit.mjs` already used exactly
+that shape. The swallowed transport error now reports its name and cause,
+because a generic code with no cause is what hid this.
+
+`server/provider-http.test.mjs` pins the option the runtime accepts, the
+refusal to follow a redirect, and the rest of the transport's status mapping.
+
+### Wallet-signed acceptance, measured
+
+`scripts/cloudflare-acceptance.mjs` (`npm run cf:accept`) is the execution half
+of plan tasks 10 and 17. It drives a deployed origin over HTTPS, signs the
+returned challenge with a real secp256k1 key, and checks the message against the
+browser client's own `AUTH_CHALLENGE_INVALID` rules rather than a second copy of
+them.
+
+```text
+staging    https://nodehub-staging.nodehub-uno.workers.dev   29/29, then 12/12 after a redeploy
+production https://nodehub.nodehub-uno.workers.dev           29/29, then 12/12 after a redeploy
+```
+
+What those runs prove, per check:
+
+```text
+GET / and /api/*            served, CSP + HSTS + nosniff + frame-options intact
+foreign Origin              403 CORS_ORIGIN_NOT_ALLOWED
+second hostname             421 (loopback pair; the check keys off the request URL)
+challenge cookie            __Host-, Secure, HttpOnly, SameSite=Strict
+SIWE message                unitynodes.io audience, lowercase address, chain id,
+                            nonce, NodeHub origin in statement and Resources
+other wallet's signature    400 WALLET_SIGNATURE_MISMATCH
+replayed challenge          400 SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID
+real signature              200, accountId acct_..., session cookie issued
+/api/session                the signed-in wallet
+9 client account reads      200 state=ok  (/api/account/status,
+                            /api/dashboard/summary, /api/licenses,
+                            /api/rewards/allocations, /api/rewards/withdrawals,
+                            /api/statistics/earning-licenses,
+                            /api/statistics/fleet-performance,
+                            /api/reference/bridge-config,
+                            /api/reference/kyc-countries)
+client subject selector     400 CLIENT_SUBJECT_SELECTOR_NOT_ALLOWED
+redeploy, same cookie       still authenticated, and all nine reads still answer
+logout                      200 upstreamRevoked=true, then anonymous
+```
+
+Read back from the production database while a session was live:
+
+```text
+accounts 2  sessions 1  subscriptions 2  auth_challenges 0
+sessions.encrypted_access_token   "v1." + 1552 chars, no plaintext token
+sessions.encrypted_refresh_token  "v1."
+earning_history                   observed rows for the signed-in wallets
+```
+
+`auth_challenges` at zero is the consumption persisting; the session row is gone
+after the resume phase signs out.
 
 ## D1 databases
 
@@ -177,9 +265,14 @@ is not mistaken for an oversight.
 
 ### Known limits
 
-- Every working set is bounded and loaded whole per isolate, and exceeding a
-  bound fails loudly rather than truncating: 256 sessions, 256 challenges,
-  10,000 tenants, 50,000 billing events.
+- Every working set is bounded. A set that is loaded whole per isolate fails
+  loudly rather than truncating when it exceeds its bound: 10,000 tenants,
+  50,000 billing events. Sessions and challenges are no longer loaded whole:
+  they are read one row at a time by handle, and the working set an isolate
+  keeps is capped at 128 rows each (`WORKING_SET_CAP` in
+  `server/storage/d1-session-store.mjs`), evicting the oldest entry that has no
+  unflushed delta. The deployment's live set no longer decides whether an
+  isolate can serve a request, which is what the 256/256 ceiling did.
 - A failed write leaves the affected records dirty and retries on the next
   flush. A session whose write failed after the upstream exchange leaves an
   unreferenced row behind; the session TTL bounds it.
@@ -260,6 +353,7 @@ npx wrangler d1 migrations apply nodehub-dev --local
 cp .dev.vars.example .dev.vars             # then set a real `openssl rand -hex 32`
 npm run cf:dev                             # wrangler dev, http://localhost:8787
 npm run cf:dry-run                         # bundle and show bindings without deploying
+npm run cf:accept                          # public-origin acceptance against the deployed origin
 npm run verify                             # Node profile regression suite
 ```
 
@@ -288,10 +382,25 @@ GET /api/session            200  {"authenticated":false} (anonymous)
 POST /api/auth/challenge    403  CORS_ORIGIN_NOT_ALLOWED   (foreign Origin)
 POST /api/auth/challenge    200  __Host-nodehub_challenge; Path=/; HttpOnly;
                                  SameSite=Strict; Max-Age=300; Secure
-POST /api/auth/verify       400  WALLET_SIGNATURE_INVALID  (10 of 10 attempts)
+POST /api/auth/verify       400  WALLET_SIGNATURE_INVALID  (bogus signature)
 GET /api/nope               404
 GET /server/bff.mjs         404
-D1 auth_challenges          14 rows, every message stored as "v1." ciphertext
+```
+
+Production was then re-deployed from the verified commit and re-measured with a
+real signature: 29/29 checks, then 12/12 after a redeploy, in
+[Wallet-signed acceptance, measured](#wallet-signed-acceptance-measured). The
+`WALLET_SIGNATURE_INVALID` line above is what a bogus signature returns; it is
+not evidence that the exchange worked, and it is kept here because believing it
+was how the transport defect above survived a deploy.
+
+Deploying from a clean worktree checked out at the verified commit is what makes
+the deployed artifact the reviewed artifact:
+
+```bash
+DEPLOY_DIR=$(mktemp -d) && git worktree add --detach "$DEPLOY_DIR" <sha>
+ln -s "$PWD/node_modules" "$DEPLOY_DIR/node_modules" && cp -R dist "$DEPLOY_DIR/dist"
+(cd "$DEPLOY_DIR" && npx wrangler deploy --env production)
 ```
 
 `UNETWORK_ALLOWED_ORIGINS` is the worker's own workers.dev hostname because the
@@ -304,23 +413,28 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
 
 ## Next
 
-1. Wallet-signed acceptance: complete one real sign-in against a populated
-   Unetwork account on the production origin, then confirm the
-   `accounts`/`sessions` rows it writes and a restart that keeps it signed in.
-   This is the last item the code cannot prove for itself — the upstream token
-   exchange is not stubbable in a deployed Worker, so a throwaway key reaches
-   the signature check and stops there.
-2. Choose the production domain, attach it to the `nodehub` Worker and update
+1. Sign in on production with the real node-owning wallet. The acceptance harness
+   proves the whole path with a throwaway key, which lands on an empty account:
+   the remaining question is whether a *populated* Unetwork account's reads
+   come back through the same routes at the volume they really are, which is the
+   one thing a generated wallet cannot answer. `npm run cf:accept` is the same
+   harness with `ACCEPT_PRIVATE_KEY` set.
+2. A browser pass over the signed-in dashboard. Every route is proven to answer;
+   none of them has been rendered in a browser against a real account in this
+   environment, and the client applies its own validation on top.
+3. Choose the production domain, attach it to the `nodehub` Worker and update
    `UNETWORK_ALLOWED_ORIGINS` in the same change.
-3. `sessions.account_id` / `earning_history.account_id` foreign keys. The write
+4. `sessions.account_id` / `earning_history.account_id` foreign keys. The write
    ordering is already correct (the tenant directory flushes first); this is the
    schema guard, and it needs a table rebuild because SQLite cannot add a
    constraint in place.
-4. Audit trail (`audit_events`): account, login, refresh, logout, subscription,
-   billing and authorization-denied events, with no token, signature or key in
-   the metadata. The table exists in `0001_init.sql`; only the adapter and its
-   wiring are missing.
-5. Fleet-scan job durability. The abstraction exists and the route runs through
+5. Audit trail follow-ups: `session_refreshed` and the fleet-scan events belong
+   to the changes that own those code paths, and `logout` carries no account
+   scope because the sign-out view is anonymous by construction. The trail is
+   also optional on the Node profile (`NODEHUB_AUDIT_STORE_PATH` /
+   `NODEHUB_AUDIT_STORE_KEY`), where it stays in memory when unconfigured; the
+   D1 adapter is what makes it durable in the Worker.
+6. Fleet-scan job durability. The abstraction exists and the route runs through
    it (`server/fleet-scan-service.mjs`), but the job store is per-isolate and in
    memory, so a job started in one isolate is invisible to a consumer in
    another. The next step is a D1 job store plus a Queue or Workflow executor
@@ -328,8 +442,25 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
    request. Until then `MAX_FLEET_SCAN_JOBS` (4096 records, terminal jobs kept
    for 15 minutes) is the ceiling at which a new scan is refused as
    `FLEET_SCAN_CAPACITY` rather than silently dropped.
-6. Raise `MAX_SESSIONS` / `MAX_CHALLENGES` past 256, or move the session read
-   path to per-account loads. Today a fresh isolate fails hydrate — and so every
-   request it serves — once more than 256 sessions or live challenges exist
-   across the deployment. That is an availability ceiling, not a correctness
-   bug, and it is the next thing that will bite a growing user base.
+7. `challenge()` still replaces a cookie-bound challenge by deleting the handle
+   from the working set, so if that isolate had already evicted the row the
+   `DELETE` is not emitted and the replaced row lives out its own five-minute
+   TTL. Reads filter on `expires_at > ?`, so it is unreachable for a new
+   challenge, but making it exact needs a read on the challenge-creation path.
+
+## Resolved on the way
+
+Two defects were found by insisting on an end-to-end measurement rather than a
+plausible one, and both would have blocked the product rather than degraded it:
+
+- **The upstream transport could not send a request at all** (see
+  [The transport defect](#the-transport-defect)). Nothing the Worker does with
+  Unetwork worked, including every signed-in read.
+- **The 256-record session/challenge ceiling.** One isolate's `hydrate()`
+  loaded the deployment's whole live set, so roughly the 257th concurrent
+  session or live challenge failed every request a fresh isolate would have
+  served. The read path is per record now, `hydrate()` proves the storage key
+  against a bounded sample of live rows instead of loading the live set, and
+  the working set is capped at 128 rows per isolate with eviction that skips
+  any entry holding an unflushed write. Fail-closed behaviour is unchanged: a
+  wrong secret or key version still fails, because nothing in the sample opens.
