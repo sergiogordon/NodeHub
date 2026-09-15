@@ -18,12 +18,13 @@
  *   ACCEPT_BASE_URL=https://staging.example node scripts/...   # any origin
  *   ACCEPT_PRIVATE_KEY=0x... node scripts/...                  # reuse a wallet
  *   ACCEPT_STATE_FILE=/tmp/state.json node scripts/...         # resume location
+ *   ACCEPT_PRINT_TARGET=1 node scripts/...                     # print target, exit
  *
  * The generated key is printed so a run can be repeated against the same
  * account; it is a throwaway test identity and must never hold value.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { acceptanceBaseUrl, acceptanceStateFile } from "./acceptance-target.mjs";
 
@@ -34,6 +35,20 @@ const CHAIN_ID = Number(process.env.ACCEPT_CHAIN_ID ?? 8453);
 const TIMEOUT_MS = Number(process.env.ACCEPT_TIMEOUT_MS ?? 30000);
 const STATE_FILE = acceptanceStateFile(BASE, process.env.ACCEPT_STATE_FILE);
 const RESUME = process.env.ACCEPT_RESUME === "1";
+
+function targetHeader() {
+  return `\n=== ${BASE}${RESUME ? " (resume)" : ""} ===\n`;
+}
+
+// A side-effect-free way to read the resolved target: print the same header a
+// real run prints and stop. This sits before the state file is read, before a
+// wallet is constructed, and before the first request, so the flag can only
+// ever print. `writeSync` keeps the one line from being truncated by
+// `process.exit` when stdout is a pipe.
+if (process.env.ACCEPT_PRINT_TARGET === "1") {
+  writeSync(1, targetHeader());
+  process.exit(0);
+}
 
 const results = [];
 let failures = 0;
@@ -97,7 +112,7 @@ const ACCOUNT_READS = [
   "/api/reference/kyc-countries",
 ];
 
-console.log(`\n=== ${BASE}${RESUME ? " (resume)" : ""} ===\n`);
+console.log(targetHeader());
 
 // ---------------------------------------------------------------------------
 // Resume phase: the cookie from the previous process must still authenticate
