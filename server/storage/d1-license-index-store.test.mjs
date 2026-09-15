@@ -507,6 +507,65 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     );
   });
 
+  it("records an empty fleet's index, and refuses every other zero-record append", async () => {
+    const db = database();
+    const store = storeOver(db);
+    await store.load(accountKey(ownerA));
+    // An account the provider reports as empty. The empty page is the whole index,
+    // and the slot says so with a zero total rather than a nil one; the real
+    // migration accepts it because `0 = 0` satisfies the complete-state coupling.
+    store.append(accountKey(ownerA), { records: [], pageSize: 100, providerTotal: 0, startedAt: STAMP, updatedAt: STAMP });
+    store.complete(accountKey(ownerA), { indexedAt: STAMP, updatedAt: STAMP });
+    await store.flush();
+    assert.deepEqual(
+      await rowsOf(db, "SELECT next_offset, page_size, provider_total, indexed_count, complete, indexed_at FROM license_index_state WHERE account_id = ?", accountKey(ownerA)),
+      [{ next_offset: 0, page_size: 100, provider_total: 0, indexed_count: 0, complete: 1, indexed_at: STAMP }],
+    );
+    assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_records WHERE account_id = ?", accountKey(ownerA)), [{ rows: 0 }]);
+
+    // A fresh adapter over the same database is the read path a new isolate takes,
+    // and a complete index with no chunks is a row set it can still serve.
+    const reopened = storeOver(db);
+    const loaded = await reopened.load(accountKey(ownerA));
+    assert.equal(loaded.state.complete, true);
+    assert.equal(loaded.state.indexedCount, 0);
+    assert.equal(loaded.state.providerTotal, 0);
+    assert.deepEqual(loaded.records, []);
+
+    // Every other zero-record append stays refused. An empty page that is not the
+    // provider's own zero total is a partial read, and it cannot become the
+    // statement above: omitted, nil and non-zero totals are all refused.
+    const other = storeOver(db);
+    await other.load(accountKey(ownerB));
+    assert.throws(() => other.append(accountKey(ownerB), { records: [], pageSize: 100, startedAt: STAMP, updatedAt: STAMP }), { message: "LICENSE_INDEX_STORAGE_INVALID" });
+    assert.throws(() => other.append(accountKey(ownerB), { records: [], pageSize: 100, providerTotal: null, startedAt: STAMP, updatedAt: STAMP }), { message: "LICENSE_INDEX_STORAGE_INVALID" });
+    assert.throws(() => other.append(accountKey(ownerB), { records: [], pageSize: 100, providerTotal: 5_005, startedAt: STAMP, updatedAt: STAMP }), { message: "LICENSE_INDEX_STORAGE_INVALID" });
+    await other.flush();
+    assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_state WHERE account_id = ?", accountKey(ownerB)), [{ rows: 0 }]);
+  });
+
+  it("completes a zero-count slot only when the slot itself says the provider total is zero", async () => {
+    const db = database();
+    const store = storeOver(db);
+    // A slot that was loaded and never appended to holds no provider total at all,
+    // so it cannot be completed however empty it is.
+    await store.load(accountKey(ownerA));
+    assert.throws(() => store.complete(accountKey(ownerA), { indexedAt: STAMP, updatedAt: STAMP }), { message: "LICENSE_INDEX_STORAGE_INVALID" });
+    await store.flush();
+    assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_state"), [{ rows: 0 }]);
+    assert.equal(await store.load(accountKey(ownerA)), null);
+
+    // A non-zero provider total beside no records cannot be queued either, so a
+    // slot with `indexed_count = 0` and `provider_total = 5005` never exists to be
+    // completed - the completeness recomputation is what would refuse it.
+    const drifted = storeOver(db);
+    await drifted.load(accountKey(ownerB));
+    assert.throws(() => drifted.append(accountKey(ownerB), { records: [], pageSize: 100, providerTotal: 5_005, startedAt: STAMP, updatedAt: STAMP }), { message: "LICENSE_INDEX_STORAGE_INVALID" });
+    assert.throws(() => drifted.complete(accountKey(ownerB), { indexedAt: STAMP, updatedAt: STAMP }), { message: "LICENSE_INDEX_STORAGE_INVALID" });
+    await drifted.flush();
+    assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_state WHERE account_id = ?", accountKey(ownerB)), [{ rows: 0 }]);
+  });
+
   it("raises every storage failure with the code as a property, not only in the message", async () => {
     const db = database();
     // The message is what this suite matched on before, and the property is what

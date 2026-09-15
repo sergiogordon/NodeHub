@@ -491,7 +491,12 @@ export function createD1LicenseIndexStore({
    */
   function append(accountId, { records, pageSize = null, providerTotal = null, startedAt = null, updatedAt = nowIso() } = {}) {
     const entry = loadedEntry(accountId);
-    if (!Array.isArray(records) || records.length === 0) throw invalid();
+    if (!Array.isArray(records)) throw invalid();
+    // A zero-record append is allowed only as the precise statement that the
+    // provider reported this account as empty. Every other zero-record append is
+    // an empty page somewhere in a walk, which is a partial read rather than an
+    // index, so it stays refused.
+    if (records.length === 0 && providerTotal !== 0) throw invalid();
     if (pageSize !== null && (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE)) throw invalid();
     // The record ceiling is checked first, so a caller that hands over more
     // records than the store may hold gets the capacity failure rather than a
@@ -527,9 +532,12 @@ export function createD1LicenseIndexStore({
    */
   function complete(accountId, { indexedAt = nowIso(), updatedAt = nowIso() } = {}) {
     const entry = loadedEntry(accountId);
-    if (entry.count === 0) throw invalid();
-    emitRemainder(entry);
     const providerTotal = entry.state?.providerTotal ?? null;
+    // A slot holding no records is completed only when the entry's own state says
+    // the provider reported the account as empty. Any other zero-count completion
+    // is a claim the row set here does not support, so it stays refused.
+    if (entry.count === 0 && providerTotal !== 0) throw invalid();
+    emitRemainder(entry);
     if (providerTotal !== null && providerTotal !== entry.count) throw invalid();
     entry.state = logicalState({
       accountId,

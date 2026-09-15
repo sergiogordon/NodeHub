@@ -515,6 +515,103 @@ test("a durable build that fails on a storage error clears the rows it appended 
   assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
 });
 
+test("a durable build of an empty fleet completes with a zero-record index instead of failing closed", async () => {
+  const store = memoryStore();
+  // A freshly generated wallet that owns nothing: the provider answers the first
+  // page as a complete, empty read. The in-process build already treats that as a
+  // finished index of zero records, so the durable path has to agree rather than
+  // failing closed on the zero-row page it was always going to see first.
+  const datasets = { a: [], b: makeRows("b") };
+  const { directory } = directoryFor(datasets, [], { store });
+  const result = await directory.search(ownerA, new URLSearchParams({ q: "", page: "1", pageSize: "100" }));
+  assert.equal(result.coverage.state, "complete");
+  assert.equal(result.coverage.indexedCount, 0);
+  assert.equal(result.coverage.providerTotal, 0);
+  assert.deepEqual(result.licenses, []);
+  assert.deepEqual(result.pagination, { page: 1, pageSize: 100, returnedCount: 0, totalCount: 0, nextPage: null, unavailable: false });
+  assert.deepEqual(result.counts, { all: 0, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 });
+  // The slot records the empty read as the statement it is - the provider
+  // reported this account as empty - rather than as a nil total, which is what
+  // lets a zero-record row set be complete at all.
+  const slot = store.rows.get(keyOf(ownerA));
+  assert.equal(slot.state.complete, true);
+  assert.equal(slot.state.indexedCount, 0);
+  assert.equal(slot.state.providerTotal, 0);
+  assert.deepEqual(slot.records, []);
+
+  // The stored slot is a complete snapshot rather than a build in progress: the
+  // next isolate answers from it with no provider read at all.
+  const laterCalls = [];
+  const later = await directoryFor(datasets, laterCalls, { store }).directory.search(ownerA, new URLSearchParams());
+  assert.equal(later.coverage.state, "complete");
+  assert.equal(later.coverage.indexedCount, 0);
+  assert.deepEqual(laterCalls, []);
+});
+
+test("a durable build of an empty fleet answers what the in-process build answers", async () => {
+  // The in-process build is the reference behaviour for an empty account, and the
+  // two paths have to agree on the answer rather than only on the fact that one
+  // exists: same coverage, same empty page, same zeroed counts.
+  const datasets = { a: [], b: makeRows("b") };
+  const durable = await directoryFor(datasets, [], { store: memoryStore() }).directory.search(ownerA, new URLSearchParams());
+  const inProcess = await directoryFor(datasets).directory.search(ownerA, new URLSearchParams());
+  assert.deepEqual({ ...durable.coverage, indexedAt: null }, { ...inProcess.coverage, indexedAt: null });
+  assert.deepEqual(durable.licenses, inProcess.licenses);
+  assert.deepEqual(durable.pagination, inProcess.pagination);
+  assert.deepEqual(durable.counts, inProcess.counts);
+});
+
+test("a zero-row page after a populated first page still fails closed with no reported total", async () => {
+  const store = memoryStore();
+  // The first page is a full read that reports no total, and the page after it
+  // comes back empty. That is a truncated read rather than an empty account, and
+  // it stays fail-closed: treating it as terminal would store a complete index
+  // for a fleet the provider was only momentarily unable to page.
+  const firstPage = makeRows("a", 1_000).map(({ totalCount, ...row }) => row);
+  const directory = createLicenseDirectory({
+    readPage: async (_session, { offset, pageSize }) => (offset === 0 ? firstPage.slice(0, pageSize) : []),
+    readMembership: async () => firstPage,
+    readGroups: async () => [],
+    projectLicense: row => ({ id: row.id, alias: row.alias }),
+    store,
+    subrequestBudget: 200,
+    log: () => {},
+  });
+  await assert.rejects(directory.search(ownerA, new URLSearchParams()), error => error.code === "LICENSE_DIRECTORY_INCOMPLETE" && error.status === 503);
+  // The prefix the walk appended before the gap is not left behind as a row set
+  // to resume from, and nothing was completed.
+  assert.equal(store.calls.some(call => call.kind === "complete"), false);
+  assert.equal(store.rows.has(keyOf(ownerA)), false);
+});
+
+test("a durable refresh of an account that went empty replaces the snapshot with a zero-record index", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+
+  // Minutes later every license is gone. The snapshot is past the refresh
+  // interval, so it is served while the replacement runs behind it - and the
+  // replacement for an account the provider now reports as empty is a complete
+  // index of nothing rather than a build that can never finish.
+  clock += 2_000;
+  datasets.a = [];
+  const dusty = directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory;
+  const shown = await dusty.search(ownerA, new URLSearchParams());
+  assert.equal(shown.coverage.state, "complete");
+  assert.equal(shown.coverage.indexedCount, 5_005);
+  const refreshed = await dusty.search(ownerA, new URLSearchParams());
+  assert.equal(refreshed.coverage.state, "complete");
+  assert.equal(refreshed.coverage.indexedCount, 0);
+  assert.equal(refreshed.coverage.providerTotal, 0);
+  assert.deepEqual(refreshed.licenses, []);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+  assert.equal(store.rows.get(keyOf(ownerA)).records.length, 0);
+  assert.equal(store.rows.has(`${keyOf(ownerA)}:refresh`), false);
+});
+
 test("a durable build that stops on budget keeps the progress it made", async () => {
   const store = memoryStore();
   const datasets = { a: makeRows("a"), b: makeRows("b") };

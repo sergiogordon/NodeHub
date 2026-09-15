@@ -680,6 +680,28 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       state.owned = providerTotal;
       if (providerTotal !== null && providerTotal > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
       startedAt = origin ?? new Date(now()).toISOString();
+      // An empty first page is the whole index of an account the provider reports
+      // as empty, not a truncated build: the in-process build ends its walk on the
+      // same read and assembles an index with zero records. The provider's own
+      // total has to agree that there is nothing to walk before this read is
+      // terminal, and it stays terminal only here - a zero-row page at any later
+      // offset still fails closed, which is what keeps a transiently empty page
+      // from being laundered into a complete index for a large fleet.
+      if (first.length === 0 && (providerTotal === null || providerTotal === 0)) {
+        const indexedAt = new Date(now()).toISOString();
+        // The store accepts an empty page only as the statement it is here: the
+        // provider reported this account as empty. That statement is what lets a
+        // slot holding no records be completed.
+        store.append(slot, { records: [], pageSize, providerTotal: 0, startedAt, updatedAt: indexedAt });
+        store.complete(slot, { indexedAt, updatedAt: indexedAt });
+        state.indexed = 0;
+        return Object.freeze({
+          complete: true,
+          totalCount: 0,
+          indexedCount: 0,
+          index: assembleIndex(indexKey, [], 0, indexedAt),
+        });
+      }
       appendPage(first, 0, requested);
       offset = records.length;
     }
