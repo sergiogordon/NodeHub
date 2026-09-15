@@ -849,14 +849,19 @@ The manual deploy above is no longer the path a normal change takes.
 `workflow_dispatch` for redeploying the current `main` without a new commit:
 
 ```text
-npm ci                     the same lockfile main was verified against
-npm run verify             the gate main is held to, and the step that builds dist/
-wrangler deploy --env staging
-npm run cf:accept          ACCEPT_BASE_URL=https://staging.unetworknodes.io
-wrangler deploy --env production
+staging job
+  npm ci                     the same lockfile main was verified against
+  npm run verify             the gate the pull request runs, and the step that builds dist/
+  npm audit --omit=dev --audit-level=high    ditto, which `verify` alone does not run
+  wrangler deploy --env staging
+  npm run cf:accept          ACCEPT_BASE_URL=https://staging.unetworknodes.io
+
+production job (needs: staging, environment: production)
+  npm ci && npm run build    rebuilt from the commit rather than carried as an artifact
+  wrangler deploy --env production
 ```
 
-Three properties are deliberate.
+Four properties are deliberate.
 
 The deployed artifact is the verified artifact. `npm run verify` and the
 `ASSETS` upload are the same step here, so no commit can reach an origin
@@ -872,6 +877,20 @@ the intended outcome rather than a missed release.
 Concurrency is not cancelled mid-flight. `concurrency.cancel-in-progress` is
 `false`, because an upload interrupted by a newer push can leave the previous
 version serving a revision nobody chose.
+
+The token's blast radius is narrow, because this job is the only one in the
+repository holding a credential that can publish to production. `permissions`
+is `contents: read`; both actions are pinned to full commit SHAs like every
+sibling workflow; `persist-credentials: false` keeps the GitHub token out of
+`.git/config` while `npm ci` and the test suite run next to it; and the
+Cloudflare credentials are scoped to the two deploy steps rather than the job.
+`scripts/deploy-workflow.test.mjs` asserts each of those, so a later edit drops
+one and fails the suite instead of shipping it.
+
+The production job declares `environment: production` for the deployment record,
+and deliberately carries no required reviewers: an approval step would restore
+the manual deploy this workflow exists to remove. Protection rules can be added
+later without restructuring the workflow if that trade-off is ever revisited.
 
 D1 migrations are not applied by the workflow. A schema change is a data
 decision rather than a build artifact, and it stays the reviewed manual step it
