@@ -25,7 +25,7 @@ the Cloudflare profile passes staging acceptance.
 | 6. D1 session store | Done | `server/storage/d1-session-store.mjs` + `server/storage/cloudflare-crypto.mjs`; 12 adapter tests and a live Worker round trip |
 | 7. D1 tenant store | Done | `server/storage/d1-tenant-store.mjs`; 16 adapter tests, plus a real-SQLite sign-in round trip |
 | 8. D1 earning-history store | Done | `server/storage/d1-earning-history-store.mjs`; 17 adapter tests, plus a real-SQLite record/hydrate round trip |
-| 9. Public-origin hosting | Done for staging | Deployed as `nodehub-staging`; the public HTTPS origin issues an encrypted, `__Host-`-prefixed, `Secure`/`HttpOnly`/`SameSite=Strict` challenge and rejects a foreign origin |
+| 9. Public-origin hosting | Done | Deployed as `nodehub-staging` and as `nodehub` for production; each public HTTPS origin issues an encrypted, `__Host-`-prefixed, `Secure`/`HttpOnly`/`SameSite=Strict` challenge and rejects a foreign origin |
 | 10. Public auth acceptance | Partial | Challenge issuance, origin binding, cookie policy, deploy-survival and signature verification are verified on staging; the wallet-signed exchange still needs a real Unetwork account, because the upstream token exchange is not stubbable in a deployed Worker. Live staging also exposes a cross-isolate staleness defect — about 40% of sign-ins failed across five measured attempts — which the read-through described below fixes |
 | 11. Subscription persistence + Stripe webhook | Done | `server/billing-boundary.mjs` + `server/stripe-signature.mjs`, route in `server/bff.mjs`; 7 route tests and 12 signature tests, including replay, conflict and customer-mismatch paths |
 | 12. Audit log | Not started | No code yet |
@@ -211,6 +211,10 @@ just that record by primary key from D1, inserts it, and retries once. The
 loaders live on the D1 adapters, and the wiring is conditional on the loader
 existing, so the Node profile is unchanged.
 
+Re-measured after deploying it: 25 of 25 attempts on staging and 10 of 10 on
+production reach the signature check, so the challenge is being read back from
+D1 rather than assumed absent.
+
 ### Public hosting is now open
 
 `server/storage/readiness.mjs` records which stores are durable enough for
@@ -268,19 +272,57 @@ Worker Secrets, never in `wrangler.jsonc`, `.env`, or the repository.
 derives its own key with HKDF, so a leak of one store's derived key does not
 open another.
 
+## Production
+
+`npx wrangler deploy --env production` published the `nodehub` Worker at
+`https://nodehub.nodehub-uno.workers.dev`, bound to the `nodehub-production` D1
+database with `0001_init.sql` applied (21 statements) and its own
+`NODEHUB_STORAGE_KEY` Worker Secret, separate from staging's.
+
+What the running origin was measured doing:
+
+```text
+GET /                       200  text/html, CSP, HSTS, nosniff, frame-options, no-store
+GET /api/health             200  {"status":"ok","mode":"live"}
+GET /api/session            200  {"authenticated":false} (anonymous)
+POST /api/auth/challenge    403  CORS_ORIGIN_NOT_ALLOWED   (foreign Origin)
+POST /api/auth/challenge    200  __Host-nodehub_challenge; Path=/; HttpOnly;
+                                 SameSite=Strict; Max-Age=300; Secure
+POST /api/auth/verify       400  WALLET_SIGNATURE_INVALID  (10 of 10 attempts)
+GET /api/nope               404
+GET /server/bff.mjs         404
+D1 auth_challenges          14 rows, every message stored as "v1." ciphertext
+```
+
+`UNETWORK_ALLOWED_ORIGINS` is the worker's own workers.dev hostname because the
+Worker host check uses the first entry as the canonical origin. Replacing it with
+a custom domain is a one-line change in `wrangler.jsonc`, and it must be made
+together with the domain, or every request is refused as a foreign host.
+
+The Node profile is untouched and still passes its own suite, so it remains the
+rollback: `npm start` serves the same BFF from the file-backed stores.
+
 ## Next
 
-1. Wallet-signed acceptance on staging: complete one real sign-in against a
-   populated Unetwork account, then confirm the `accounts`/`sessions` rows it
-   writes and a restart that keeps it signed in.
-2. `sessions.account_id` / `earning_history.account_id` foreign keys. The write
+1. Wallet-signed acceptance: complete one real sign-in against a populated
+   Unetwork account on the production origin, then confirm the
+   `accounts`/`sessions` rows it writes and a restart that keeps it signed in.
+   This is the last item the code cannot prove for itself — the upstream token
+   exchange is not stubbable in a deployed Worker, so a throwaway key reaches
+   the signature check and stops there.
+2. Choose the production domain, attach it to the `nodehub` Worker and update
+   `UNETWORK_ALLOWED_ORIGINS` in the same change.
+3. `sessions.account_id` / `earning_history.account_id` foreign keys. The write
    ordering is already correct (the tenant directory flushes first); this is the
    schema guard, and it needs a table rebuild because SQLite cannot add a
    constraint in place.
-3. Audit trail (`audit_events`): account, login, refresh, logout, subscription,
+4. Audit trail (`audit_events`): account, login, refresh, logout, subscription,
    billing and authorization-denied events, with no token, signature or key in
-   the metadata.
-4. Fleet-scan job abstraction so a long scan is not one long HTTP request.
-5. A custom staging/production domain to replace the workers.dev hostname, then
-   the production cutover in `wrangler.jsonc` (`"name": "nodehub"`) with the Node
-   profile kept as the rollback.
+   the metadata. The table exists in `0001_init.sql`; only the adapter and its
+   wiring are missing.
+5. Fleet-scan job abstraction so a long scan is not one long HTTP request.
+6. Raise `MAX_SESSIONS` / `MAX_CHALLENGES` past 256, or move the session read
+   path to per-account loads. Today a fresh isolate fails hydrate — and so every
+   request it serves — once more than 256 sessions or live challenges exist
+   across the deployment. That is an availability ceiling, not a correctness
+   bug, and it is the next thing that will bite a growing user base.
