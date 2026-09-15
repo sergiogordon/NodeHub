@@ -12,3 +12,4 @@ dist/
 .opencodereview/reports/
 alibaba-findings.md
 .wrangler/
+.vercel/

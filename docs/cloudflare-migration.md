@@ -874,6 +874,18 @@ check catches that, and a signed exchange against a deployed origin does. A
 failure at that step leaves the previous production version serving, which is
 the intended outcome rather than a missed release.
 
+Production is verified after it publishes as well as before. A successful upload
+only proves Cloudflare accepted the version; it cannot see a missing binding, a
+bad route or an asset-routing regression, and the staging acceptance cannot
+either — nor may it run there, because it provisions a tenant on purpose. So the
+production job ends with a read-only pass over the origin it just published
+(`npm run cf:smoke`): health reporting `live` with a session-required upstream,
+the shell served with its security headers, an anonymous read of an
+authenticated route refused with `SIGN_IN_REQUIRED`, a server source path
+answered `404`, and an unknown API route answered by the API boundary. A
+publish that leaves the origin broken now fails the run that published it
+instead of reporting green.
+
 Concurrency is not cancelled mid-flight. `concurrency.cancel-in-progress` is
 `false`, because an upload interrupted by a newer push can leave the previous
 version serving a revision nobody chose.
@@ -906,15 +918,17 @@ Two repository secrets carry the credentials: `CLOUDFLARE_API_TOKEN` and
 `NODEHUB_STORAGE_KEY` and the provider keys are not in GitHub at all and do not
 need to be.
 
-Vercel is not part of this. The project is still linked to the repository, so it
-keeps building a static copy that answers at its own `vercel.app` hostname with
-`/api/health` returning `404` — a shell with no BFF behind it. Nothing routes a
-NodeHub hostname to it. See [The leftover Vercel project](#the-leftover-vercel-project).
+Publishing has no second origin. The Vercel project left over from the
+pre-Cloudflare hosting is detached from the repository, so a push to `main`
+produces one build and one publish: the Worker. See
+[The detached Vercel project](#the-detached-vercel-project).
 
-### The leftover Vercel project
+### The detached Vercel project
 
-The Vercel project is a residue of the pre-Cloudflare hosting, not a second
-deployment of the same product. Measured on 2026-09-15:
+The Vercel project `unetwork-uno-dashboard` was a residue of the pre-Cloudflare
+hosting, not a second deployment of the same product: it built the same
+frontend on every push and served it, with no API behind it, from its own
+`vercel.app` hostname. Measured on 2026-09-15, before the detach:
 
 ```text
 GET https://unetwork-uno-dashboard.vercel.app/            200  server: Vercel
@@ -926,18 +940,36 @@ GET https://staging.unetworknodes.io/api/health           200  {"mode":"live"}
 
 Both NodeHub hostnames answer from Cloudflare, `server: cloudflare` with a
 `cf-ray`, and both `custom_domain` routes are declared in `wrangler.jsonc`. The
-`vercel.app` hostname serves the front end with no API behind it, so a session
-there cannot complete a sign-in — it is not a working deployment and not a
+`vercel.app` hostname served the front end with no API behind it, so a session
+there could not complete a sign-in — not a working deployment and not a
 fallback.
 
-The link lives only in Vercel's own Git integration: this repository has no
+The link lived only in Vercel's own Git integration: this repository has no
 `vercel.json`, no `.vercel` directory, no `vercel` script, and no workflow that
-touches it. That is why nothing in the repository detects or prevents it still
-building on every push. Detaching it is a Vercel-side action, not a code change:
+touches it. That is why nothing in the repository could detect it still building
+on every push — detaching it is a Vercel-side action, not a code change. It was
+done on 2026-09-15:
+
+```text
+$ vercel git disconnect --yes   # project-level: pushes stop producing builds
+> Disconnected sergiogordon/unetwork-uno-dashboard.
+
+$ GET https://api.vercel.com/v9/projects/unetwork-uno-dashboard
+  "link": null
+```
+
+The last Vercel build is the merge commit `0219ac2` at 19:34Z; no push since has
+produced one. The project itself still exists with that build as its production
+deployment, so `https://unetwork-uno-dashboard.vercel.app` keeps answering a
+stale copy of the frontend whose `/api/health` is a `404`. Deleting the project
+removes that last surface; nothing in this repository depends on it:
 
 ```bash
-vercel git disconnect      # project-level: pushes stop producing builds
+vercel project rm unetwork-uno-dashboard
 ```
+
+Linking the project to run the detach created `.vercel/` and `.env.local`
+locally, and both are gitignored now.
 
 ## Custom domains
 

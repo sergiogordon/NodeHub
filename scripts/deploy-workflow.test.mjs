@@ -68,3 +68,58 @@ test("credentials come from secrets and are scoped to the deploy steps", () => {
     assert.match(line.trim(), /^CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}$/);
   }
 });
+
+// A green upload is not a working origin: the deploy step only proves
+// Cloudflare accepted the version. The production job therefore reads the
+// customer-facing origin back, and these tests pin where that happens and what
+// it is allowed to carry.
+const productionSteps = productionSection.split(/\n(?= {6}- )/);
+
+function productionStep(name) {
+  const step = productionSteps.find((candidate) => candidate.startsWith(`      - name: ${name}\n`));
+  assert.ok(step, `the production job has a step named "${name}"`);
+  return step;
+}
+
+test("the smoke check runs after the production deploy, not before", () => {
+  const deployIndex = productionSection.indexOf("npx wrangler deploy --env production");
+  const smokeIndex = productionSection.indexOf("npm run cf:smoke");
+  assert.notEqual(deployIndex, -1, "production still deploys");
+  assert.notEqual(smokeIndex, -1, "production is smoked");
+  assert.ok(
+    deployIndex < smokeIndex,
+    "the smoke check reads back the version the deploy it follows has just uploaded",
+  );
+  // Reading the origin back deploys nothing, so the command list is unchanged.
+  assert.deepEqual(deployCommands, ["staging", "production"]);
+});
+
+test("the smoke step is scoped to the production origin and runs exactly one command", () => {
+  const step = productionStep("Smoke the production origin");
+  assert.match(
+    step,
+    /^ {6}- name: Smoke the production origin\n {8}env:\n {10}SMOKE_BASE_URL: https:\/\/manage\.unetworknodes\.io\n {8}run: npm run cf:smoke\n/m,
+  );
+  // A `run:` that merely contains the command would accept
+  // `npm run cf:smoke && npm run cf:accept`, which provisions a production
+  // tenant from the step that is supposed to only read the origin back. The
+  // command is therefore pinned whole, and chaining it is refused outright.
+  const commands = [...step.matchAll(/^ {8}run:(.*)$/gm)].map((match) => match[1].trim());
+  assert.deepEqual(commands, ["npm run cf:smoke"]);
+  assert.doesNotMatch(commands[0], /&&|\|\||[;|`]|\$\(/);
+  // No second way to execute something inside the same step.
+  assert.doesNotMatch(step, /^ {8}uses:/m);
+  // A read-only origin check needs no credential, and one here would widen the
+  // blast radius of the job that already holds the deploy token.
+  assert.doesNotMatch(step, /secrets\./);
+  assert.doesNotMatch(step, /CLOUDFLARE_/);
+});
+
+test("the tenant-provisioning acceptance never reaches production", () => {
+  // `cf:accept` signs up a real tenant on the origin it is pointed at, so a
+  // second occurrence — or one in production — is a production data change.
+  assert.equal((workflow.match(/npm run cf:accept/g) ?? []).length, 1);
+  assert.match(stagingSection, /run: npm run cf:accept/);
+  assert.doesNotMatch(productionSection, /cf:accept/);
+  assert.match(stagingSection, /ACCEPT_BASE_URL: https:\/\/staging\.unetworknodes\.io/);
+});

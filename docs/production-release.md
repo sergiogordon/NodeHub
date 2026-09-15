@@ -50,7 +50,11 @@ account and organization binding created after a verified upstream wallet
 identity, subscription status, plan identifier, and bounded usage counters. It
 never stores upstream access or refresh tokens. The current release is still a
 single-process profile; the tenant file must move to an encrypted transactional
-database before multiple replicas or a Vercel/serverless BFF are introduced.
+database before multiple replicas or a serverless BFF are introduced. That move
+is the Cloudflare Worker profile: the session, tenant, earning-history, audit,
+fleet-scan and license-index adapters are D1-backed, and the deployment refuses
+to start without them ([migration record](cloudflare-migration.md)). The Node
+profile described here remains the single-process rollback.
 
 The auth limiter currently uses the backend socket address. Behind this local
 proxy it is a conservative shared limit (15 auth operations per minute),
