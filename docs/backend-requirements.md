@@ -126,7 +126,7 @@ source-only routes and all mutations remain disabled.
 | Messaging | `POST /rest/v1/rpc/messaging_opt_in_get` | Network-observed | Signed-in `200`; empty body and boolean response observed. |
 | Wallet/KYC | `POST /functions/v1/kyc_sdk_token` | Source-observed | Provider token route exists in the bundle; token handling and provider contract are unknown and remain disabled. |
 | Wallet/KYC | `POST /functions/v1/kyc_start` | Source-observed | KYC start mutation exists in the bundle; provider payload, webhook, and retention contract are unknown. |
-| Wallet/KYC | `POST /rest/v1/rpc/kyc_cancel_pending` | Source-observed | KYC cancellation mutation exists in the bundle; disabled. |
+| Wallet/KYC | `POST /functions/v1/kyc_cancel` | Source-observed | The 2026-09-15 bundle calls this edge function from `cancelPending()` with `{ body: {} }` and reads `cancelled`; it replaced the `/rest/v1/rpc/kyc_cancel_pending` call, and stays disabled. |
 | Wallet | `POST /rest/v1/rpc/bank_account_get` | Source-observed | Bank-account read exists in the bundle; it is financial PII and cannot enter the dashboard contract. |
 | Wallet | `POST /rest/v1/rpc/wallet_settings_save` | Source-observed | Wallet policy mutation exists in the bundle; exact body, CSRF, audit, and confirmation behavior are unknown. |
 | Rewards | `POST /functions/v1/rewards_withdrawal_options` | Source-observed | Payout-option read exists in the bundle; eligibility and provider semantics are unknown. |
@@ -471,7 +471,7 @@ subject-isolation check. In particular:
   `bank_account_get` are payout-sensitive source surfaces. They are not a
   reason to expose a Withdraw button, and their exact eligibility, quote
   freshness, bank-data, and idempotency rules are unknown.
-- `kyc_sdk_token`, `kyc_start`, `kyc_cancel_pending`, and
+- `kyc_sdk_token`, `kyc_start`, `kyc_cancel`, and
   `wallet_settings_save` require provider, privacy, CSRF, audit, and explicit
   confirmation decisions before any UI action can call them.
 - The bundle subscribes to a user-scoped messaging realtime channel. The
