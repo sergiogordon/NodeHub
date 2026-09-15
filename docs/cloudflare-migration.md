@@ -1041,6 +1041,61 @@ copy of the same failure. Level 3 restores state, and it is the only one of the
 three that can lose data — everything written after the bookmark is gone — so it
 is the last resort, not the first.
 
+### Level 2, measured
+
+Level 2 was the one that had only ever been argued for. It was exercised on
+2026-09-15 against the same harness the Cloudflare origins answer, and it passed
+both phases: **30/30** on the live profile, then **12/12** after the process was
+restarted. Sessions survived because the profile writes them to
+`NODEHUB_SESSION_STORE_PATH` and encrypts them with
+`NODEHUB_SESSION_STORE_KEY`, which is the property the Cloudflare profile gets
+from D1.
+
+The exercise is repeatable, and three details are what make it work:
+
+- The production shape refuses a loopback origin
+  (`PRODUCTION_HTTPS_REQUIRED` in `server/production-config.mjs`), so the
+  origin has to be an https hostname that is not loopback. `nodehub.lvh.me`
+  resolves to `127.0.0.1` in public DNS, so a local TLS terminator in front of
+  the profile satisfies the gate without exposing anything off the machine.
+- That terminator must **preserve the incoming `Host` header**. The BFF matches
+  `req.headers.host` against the allowlist to choose the canonical origin, so a
+  proxy that rewrites `Host` to its upstream address makes every request look
+  like a foreign host.
+- `NODE_TLS_REJECT_UNAUTHORIZED=0` is for the self-signed certificate only. It
+  is a property of the local exercise, not of the profile.
+
+```bash
+# 1. a certificate for the loopback-resolving hostname
+openssl req -x509 -newkey rsa:2048 -nodes -subj "/CN=nodehub.lvh.me" \
+  -addext "subjectAltName=DNS:nodehub.lvh.me" \
+  -keyout key.pem -out cert.pem -days 1
+
+# 2. the profile, production shape, three distinct encrypted stores
+export NODE_ENV=production BFF_MODE=live NODEHUB_DEPLOYMENT=single-process
+export UNETWORK_ALLOWED_ORIGINS=https://nodehub.lvh.me:8443 PORT=8790
+export NODEHUB_SESSION_STORE_PATH=/var/lib/nodehub/sessions.enc
+export NODEHUB_EARNING_HISTORY_PATH=/var/lib/nodehub/earnings.enc
+export NODEHUB_TENANT_STORE_PATH=/var/lib/nodehub/tenants.enc
+export NODEHUB_SESSION_STORE_KEY=<64-hex>
+export NODEHUB_EARNING_HISTORY_KEY=<64-hex>
+export NODEHUB_TENANT_STORE_KEY=<64-hex>
+node server/production.mjs
+
+# 3. the same harness, twice, with the process restarted in between
+NODE_TLS_REJECT_UNAUTHORIZED=0 ACCEPT_BASE_URL=https://nodehub.lvh.me:8443 \
+  node scripts/cloudflare-acceptance.mjs
+NODE_TLS_REJECT_UNAUTHORIZED=0 ACCEPT_RESUME=1 \
+  ACCEPT_BASE_URL=https://nodehub.lvh.me:8443 \
+  node scripts/cloudflare-acceptance.mjs
+```
+
+The gate was checked by trying to defeat it, not only by reading it. Three
+boots were refused: the same shape with a loopback origin, the same shape with
+no durable stores configured, and the `cloudflare-workers` shape on the Node
+runtime — `PRODUCTION_HTTPS_REQUIRED`, `PRODUCTION_ENCRYPTED_STORAGE_REQUIRED`
+and `PRODUCTION_D1_BINDING_REQUIRED`, in that order.
+
 ## Phase 18 production checklist
 
 The plan's Phase 18 checklist has twelve items. Four of them are the
@@ -1082,15 +1137,22 @@ whole checklist is kept here so its status reads item by item.
    --bookmark=<bookmark>`. The database is 2.18 MB, and over the last 24h it
    took 1,549 read queries, 652 write queries, 12,734 rows read and 1,978 rows
    written.
-9. Rollback process documented — **retention confirmed, procedure not yet
-   exercised.** The Node profile is still in the repository: `npm start` runs
-   `server/production.mjs`, alongside `deploy/Caddyfile` and
-   `deploy/nodehub.service`, and `npm run verify` still exercises it, so the
-   rollback target exists. No Node instance is running today, and a rollback
-   does not carry D1 state: the Node profile persists through encrypted files
-   while the Cloudflare profile persists through D1, so falling back to the
-   Node profile serves its own stores rather than production's. That is the
-   consequence to plan for, not a drop-in.
+9. Rollback process documented — **exercised, 2026-09-15.** All three levels
+   are written up under [Rollback](#rollback). Level 2 was the untested one,
+   because no Node instance was running; it is measured now rather than
+   assumed. The Node profile was booted in its real production shape — the
+   `single-process` deployment, `NODE_ENV=production`, `BFF_MODE=live`, one
+   non-loopback https origin and its three encrypted stores on disk — in front
+   of the same acceptance harness the Cloudflare profile answers, and passed
+   **30/30**, then **12/12** after the process was restarted, which is the Node
+   profile's version of surviving a redeploy. Three negative boots were refused
+   with the right error rather than starting anyway: a loopback origin
+   (`PRODUCTION_HTTPS_REQUIRED`), a production shape with no durable stores
+   (`PRODUCTION_ENCRYPTED_STORAGE_REQUIRED`), and the `cloudflare-workers`
+   shape on the Node runtime (`PRODUCTION_D1_BINDING_REQUIRED`). The
+   consequence recorded before the exercise still stands and is the reason
+   level 2 is a fallback rather than a drop-in: a rollback does not carry D1
+   state, because the Node profile persists to its own encrypted files.
 10. Custom domain configured — **done, 2026-09-15.** Production is
     `https://manage.unetworknodes.io` and staging is
     `https://staging.unetworknodes.io`, each a `custom_domain` route in
