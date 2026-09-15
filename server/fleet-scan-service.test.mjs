@@ -156,6 +156,58 @@ test("a queue consumer replaces the executor without changing the call site", as
   assert.throws(() => service.settle({ accountId: "acct-owner", jobId: open.jobId, outcome: { state: "partial" } }), { code: "FLEET_SCAN_OUTCOME_INVALID", status: 400 });
 });
 
+test("a scan files a start and one completion, with the audit scope it was given", async () => {
+  const events = [];
+  const auditLog = { record: event => events.push(event) };
+  const account = `acct_${"4".repeat(32)}`;
+  let time = Date.parse("2026-09-15T00:00:00.000Z");
+  const service = createFleetScanService({ now: () => time, jobId: sequentialJobIds(), auditLog });
+
+  const job = service.start({ accountId: "uno-user:0xaa", scan: async () => payload, auditAccountId: account });
+  // The scan's own scope key is not the trail's account, and the started event is
+  // filed before the executor is handed the job.
+  assert.deepEqual(events, [{ eventType: "fleet_scan_started", accountId: account, metadata: { status: "running" } }]);
+  assert.equal(service.status({ accountId: "uno-user:0xaa", jobId: job.jobId }).status, "running");
+
+  time += 2500;
+  await job.result;
+  assert.deepEqual(events[1], { eventType: "fleet_scan_completed", accountId: account, metadata: { status: "succeeded", durationMs: 2500 } });
+
+  // A failure is a completion too: the terminal status and the elapsed time, and
+  // never the provider's code, message or payload.
+  const failing = service.start({ accountId: "uno-user:0xaa", scan: async () => { throw new ProviderError("FLEET_COVERAGE_UNAVAILABLE", 502); }, auditAccountId: account });
+  await assert.rejects(failing.result, { code: "FLEET_COVERAGE_UNAVAILABLE", status: 502 });
+  assert.deepEqual(events[3], { eventType: "fleet_scan_completed", accountId: account, metadata: { status: "failed", durationMs: 0 } });
+
+  // A job started without a tenant names no account rather than a stand-in.
+  const anonymous = service.start({ accountId: "uno-user:0xaa", scan: async () => payload });
+  await anonymous.result;
+  assert.deepEqual(events[4], { eventType: "fleet_scan_started", accountId: null, metadata: { status: "running" } });
+  assert.deepEqual(events[5], { eventType: "fleet_scan_completed", accountId: null, metadata: { status: "succeeded", durationMs: 0 } });
+
+  // Nothing the scan returned reaches the trail, and neither does the store's own
+  // account record: the audit scope is the only account in these events.
+  const serialized = JSON.stringify(events);
+  for (const secret of ["license-", "node-", "uno-user", "0xaa"]) assert.equal(serialized.includes(secret), false, `${secret} must not reach the trail`);
+  assert.equal(events.length, 6);
+
+  // A wiring mistake is refused where it is made, rather than leaving every scan
+  // silently unrecorded.
+  assert.throws(() => createFleetScanService({ auditLog: {} }), /FLEET_SCAN_AUDIT_INVALID/);
+});
+
+test("a job the store refuses files no start: there was no scan", async () => {
+  const events = [];
+  const service = createFleetScanService({
+    store: createFleetScanJobStore({ maxJobs: 1 }),
+    jobId: sequentialJobIds(),
+    auditLog: { record: event => events.push(event) },
+  });
+  service.start({ accountId: "uno-user:0xaa", scan: () => new Promise(() => {}) });
+  assert.throws(() => service.start({ accountId: "uno-user:0xaa", scan: async () => payload }), { code: "FLEET_SCAN_CAPACITY", status: 503 });
+  assert.deepEqual(events.map(event => event.eventType), ["fleet_scan_started"]);
+});
+
 test("the job store is bounded and prunes only expired terminal jobs", async () => {
   let clock = Date.parse("2026-09-15T00:00:00.000Z");
   const store = createFleetScanJobStore({ now: () => clock, maxJobs: 3, retentionMs: 60_000 });

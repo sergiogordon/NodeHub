@@ -55,11 +55,15 @@ function validTokens(value, now) {
   return { accessToken: value.access_token, refreshToken: value.refresh_token, accessExpires: now + value.expires_in * 1000 };
 }
 
-export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore(), tenantDirectory = createTenantDirectory({ now }) }) {
+export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore(), tenantDirectory = createTenantDirectory({ now }), auditLog = null }) {
   // Shared with the storage adapters so the store and directory contracts have
   // exactly one definition instead of one per call site.
   assertSessionStore(store);
   assertTenantDirectory(tenantDirectory);
+  // Optional: the Node profile may run without a trail. A recorder that is
+  // supplied but is not one is a wiring error rather than a rotation nobody
+  // hears about.
+  if (auditLog !== null && auditLog !== undefined && typeof auditLog.record !== "function") throw new Error("WALLET_SESSION_AUDIT_INVALID");
   const challenges = store.challenges;
   const sessions = store.sessions;
   const attempts = new Map();
@@ -210,6 +214,19 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
           tenantDirectory.resolveSession(s);
           if (sessions.get(id) !== s) throw new ProviderError("SIGN_IN_REQUIRED", 401);
           persist();
+          // Filed last, and only when the rotation is durable and this session
+          // is still the live one for the handle. The event says a session was
+          // extended, so a refresh a racing sign-out undid — or one whose token
+          // never landed in the store — is not recorded as one. The account is
+          // the tenant `resolveSession` just proved this subject and wallet are a
+          // member of, and the origin is the one this session was issued for;
+          // nothing else on this path is the trail's business. `record()` never
+          // throws, so a failed audit write cannot fail a refresh that succeeded.
+          auditLog?.record({
+            eventType: "session_refreshed",
+            accountId: s.tenantId ?? null,
+            metadata: { origin },
+          });
         } catch (error) {
           sessions.delete(id);
           if (rotated) await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: rotated.accessToken }).catch(() => {});

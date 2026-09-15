@@ -161,8 +161,15 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         // executor and a bounded outcome are recorded server-side instead of the
         // whole scan existing only as this request's side effect. The answer,
         // the cache window and every error code stay exactly as they were.
+        //
+        // `auditAccountId` is the tenant this session resolved to, which is the
+        // scope the audit trail names; the job's own `accountId` is the scan's
+        // scope key and is deliberately not promoted into an account column. A
+        // session that has no tenant (the fixture session) passes `null` rather
+        // than a stand-in.
         const job = fleetScans.start({
           accountId: key,
+          auditAccountId: session.tenantId ?? null,
           scan: () => scanFleetPerformance({
             readMembership: () => readSource("licenses.ids", session),
             readPage: (offset, pageSize) => readSource("statistics.license-performance", session, { source: "statistics.license-performance", offset, pageSize }),
