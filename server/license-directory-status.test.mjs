@@ -45,6 +45,36 @@ test("a poll attempt that fails mid-build keeps the build's own progress on scre
   assert.equal(licenseDirectoryStatus(true, merged).phase, "building");
 });
 
+test("a failed poll during a build does not report building forever", () => {
+  const onScreen = mergeLicenseDirectoryRead(null, building, KEY);
+  // While the bounded sequence still has attempts left, the failure is the
+  // transient kind rule 3 exists for and the build keeps reporting progress.
+  const stillPolling = mergeLicenseDirectoryRead(onScreen, failed, KEY);
+  assert.equal(licenseDirectoryStatus(true, stillPolling).phase, "building");
+  // The last attempt is not transient: nothing will poll again, so the carried
+  // build is dropped and the read failure is what the operator is told about.
+  const exhausted = mergeLicenseDirectoryRead(stillPolling, failed, KEY, { attemptsExhausted: true });
+  assert.equal(exhausted.data, null);
+  assert.equal(exhausted.error, failed.error);
+  const status = licenseDirectoryStatus(true, exhausted);
+  assert.equal(status.phase, "unavailable");
+  assert.notEqual(status.phase, "building");
+});
+
+test("a healthy in-flight build still reports progress on the last attempt of the sequence", () => {
+  const onScreen = mergeLicenseDirectoryRead(null, building, KEY);
+  // A fresh answer is never discarded by exhaustion, only carried-over data.
+  const lastAttempt = mergeLicenseDirectoryRead(onScreen, building, KEY, { attemptsExhausted: true });
+  const status = licenseDirectoryStatus(true, lastAttempt);
+  assert.equal(status.phase, "building");
+  assert.deepEqual(status.progress, { indexedCount: 300, providerTotal: 5_005 });
+  assert.equal(licenseDirectoryProgressLabel(status.progress, { snapshotOnScreen: status.refreshing }), `Indexing 300 of 5,005 licenses… ${PAGE_VISIBLE}`);
+  // And a build that failed one attempt and answered the next one is progress
+  // again, whether or not that next answer was the sequence's last.
+  const recovered = mergeLicenseDirectoryRead(mergeLicenseDirectoryRead(onScreen, failed, KEY), building, KEY, { attemptsExhausted: true });
+  assert.equal(licenseDirectoryStatus(true, recovered).phase, "building");
+});
+
 test("a read that failed with nothing on screen is the one unavailable state", () => {
   assert.equal(licenseDirectoryStatus(true, failed).phase, "unavailable");
   // A directory that is not enabled has no state to report at all.

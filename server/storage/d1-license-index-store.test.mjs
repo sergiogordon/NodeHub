@@ -362,11 +362,12 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     assert.equal(bound, Math.ceil(LICENSE_INDEX_MAX_RECORDS / RECORDS_PER_CHUNK) - 1);
   });
 
-  it("serves a complete index inside its TTL with no upstream read, and rebuilds one past it", async () => {
+  it("serves a complete index inside its refresh interval with no upstream read, and refreshes one past it behind the answer", async () => {
     const db = database();
     let clock = Date.parse(STAMP);
     const options = { store: { now: () => clock }, directory: { ttlMs: 1_000, subrequestBudget: 200, now: () => clock } };
     const datasets = { a: rows("a", 300), b: rows("b", 300) };
+    const key = accountKey(ownerA);
 
     const buildCalls = [];
     const build = isolateOver(db, datasets, buildCalls, options);
@@ -376,7 +377,7 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     await build.store.flush();
     assert.ok(buildCalls.length > 0);
 
-    // A fresh isolate inside the TTL: every record comes from the store.
+    // A fresh isolate inside the refresh interval: every record comes from D1.
     const warmCalls = [];
     const warm = isolateOver(db, datasets, warmCalls, options);
     const served = await warm.directory.search(ownerA, new URLSearchParams());
@@ -387,22 +388,49 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     assert.equal(served.pagination.totalCount, 300);
     assert.deepEqual(warmCalls, []);
 
-    // Past the TTL the stored snapshot is rebuilt, and the served index is the
-    // provider's current one rather than the stale rows.
+    // Past it the stored snapshot is still the answer: this response is composed
+    // without a single provider read, the rows on screen are the snapshot's, and
+    // the replacement is announced beside them rather than waited for.
     clock += 2_000;
     datasets.a = datasets.a.map(row => ({ ...row, alias: "renamed" }));
-    const staleCalls = [];
-    const stale = isolateOver(db, datasets, staleCalls, options);
-    const refreshed = await stale.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
+    const dustyCalls = [];
+    const dusty = isolateOver(db, datasets, dustyCalls, options);
+    const shown = await dusty.directory.search(ownerA, new URLSearchParams());
+    assert.equal(shown.coverage.state, "complete");
+    assert.equal(shown.coverage.indexedCount, 300);
+    assert.equal(shown.coverage.indexedAt, STAMP);
+    assert.equal(shown.licenses[0].alias, "a-node-0000");
+    assert.deepEqual(shown.coverage.indexing, { indexedCount: 0, providerTotal: 300 });
+    assert.deepEqual(dustyCalls, []);
+    // The owed refresh is durable: the stored row keeps its `indexed_at` and takes
+    // an `updated_at` no completion writes.
+    await dusty.store.flush();
+    const stamped = await rowsOf(db, "SELECT indexed_at, updated_at FROM license_index_state WHERE account_id = ?", key);
+    assert.equal(stamped[0].indexed_at, STAMP);
+    assert.ok(Date.parse(stamped[0].updated_at) > Date.parse(stamped[0].indexed_at));
+
+    // The next request builds the replacement in its own slot, promotes it, and
+    // answers from it: the renamed alias is what the search now finds.
+    const refreshCalls = [];
+    const refresh = isolateOver(db, datasets, refreshCalls, options);
+    const refreshed = await refresh.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
     assert.equal(refreshed.coverage.state, "complete");
     assert.equal(refreshed.coverage.indexedCount, 300);
     assert.equal(refreshed.pagination.totalCount, 300);
-    assert.ok(staleCalls.some(call => call.kind === "page"));
-    await stale.store.flush();
-    const stored = await rowsOf(db, "SELECT indexed_at, complete FROM license_index_state WHERE account_id = ?", accountKey(ownerA));
+    assert.equal("indexing" in refreshed.coverage, false);
+    assert.equal(refreshed.licenses[0].alias, "renamed");
+    assert.ok(refreshCalls.some(call => call.kind === "page"));
+    await refresh.store.flush();
+    // One row set at the account's key, at the provider's own total, with the
+    // refresh slot emptied behind it: a replacement never doubles the index.
+    const stored = await rowsOf(db, "SELECT indexed_at, complete FROM license_index_state WHERE account_id = ?", key);
     assert.equal(stored[0].complete, 1);
     assert.notEqual(stored[0].indexed_at, STAMP);
     assert.ok(Date.parse(stored[0].indexed_at) > Date.parse(STAMP));
+    const rowsHeld = await rowsOf(db, "SELECT records FROM license_index_records WHERE account_id = ? ORDER BY chunk_index", key);
+    assert.equal(rowsHeld.reduce((total, row) => total + JSON.parse(row.records).length, 0), 300);
+    assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_state WHERE account_id = ?", `${key}:refresh`), [{ rows: 0 }]);
+    assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_records WHERE account_id = ?", `${key}:refresh`), [{ rows: 0 }]);
   });
 
   it("never serves one account's index to another", async () => {
@@ -434,6 +462,28 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     // And the store reports the other account's absence before its build.
     const empty = storeOver(db);
     assert.equal(await empty.load("subject-c:0xcccccccccccccccccccccccccccccccccccccccc"), null);
+  });
+
+  it("evicts an entry with nothing to hold, and never one a build is writing to", async () => {
+    const db = database();
+    const bounded = storeOver(db, { maxLoadedAccounts: 1 });
+    // The shape a promoted refresh slot leaves behind: rows that were read, then
+    // removed, with nothing queued afterwards. It re-reads on demand, so it is
+    // what yields when the next account needs the working set.
+    assert.equal(await bounded.load(accountKey(ownerA)), null);
+    bounded.reset(accountKey(ownerA));
+    await bounded.flush();
+    assert.equal(await bounded.load(accountKey(ownerB)), null);
+    assert.equal(bounded.stats().evictions, 1);
+
+    // A build in flight is a different thing: its rows are what the request that
+    // is mid-build is writing to, so the bound never takes them, even when every
+    // other entry is empty.
+    const inFlight = storeOver(db, { maxLoadedAccounts: 1 });
+    await inFlight.load(accountKey(ownerA));
+    inFlight.append(accountKey(ownerA), { records: [record(0)], pageSize: 100, providerTotal: 5_005, startedAt: STAMP, updatedAt: STAMP });
+    await inFlight.load(accountKey(ownerB));
+    assert.equal(inFlight.stats().evictions, 0);
   });
 
   it("refuses a complete state for a partial build, and refuses the record ceiling", async () => {

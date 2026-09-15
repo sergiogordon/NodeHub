@@ -23,6 +23,13 @@ export type LicenseDirectoryStatus = {
 
 const IDLE: LicenseDirectoryStatus = Object.freeze({ phase: "idle", progress: null, refreshing: false });
 
+/**
+ * The bounded poll budget for one attempt at a build in flight. The read path
+ * polls a running build this many times and then stops, so the mapping below can
+ * tell an attempt a later poll will follow from the last attempt of the sequence.
+ */
+export const LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS = 20;
+
 export function licenseDirectoryStatus(
   enabled: boolean,
   resource: Pick<Resource<LicenseDirectorySearch>, "data" | "error"> | null,
@@ -74,11 +81,19 @@ export function licenseDirectoryProgressLabel(
  *      own progress instead of replacing it with an empty failed read: the build
  *      continues in another isolate, so a transient failure is not the index
  *      being unavailable.
+ *
+ * Rule 3 holds only while another attempt is still coming. On the last attempt of
+ * the bounded sequence (`attemptsExhausted`) no poll remains that could find a
+ * healthy answer, so the carried build is not kept: the failed read stands as the
+ * failed read it is, and `licenseDirectoryStatus` reports it as unavailable
+ * instead of leaving "building" on screen forever behind an outage. A fresh
+ * answer is never discarded this way - only the carried-over data is.
  */
 export function mergeLicenseDirectoryRead(
   previous: Resource<LicenseDirectorySearch> | null,
   value: Resource<LicenseDirectorySearch>,
   key: string,
+  { attemptsExhausted = false }: { attemptsExhausted?: boolean } = {},
 ): Resource<LicenseDirectorySearch> {
   const carried = previous && previous.identity === key ? previous : null;
   if (value.loading) return carried ? { ...carried, loading: true } : value;
@@ -96,6 +111,6 @@ export function mergeLicenseDirectoryRead(
       },
     };
   }
-  if (!next && value.error && before?.coverage.state === "building") return { ...value, data: before };
+  if (!next && value.error && before?.coverage.state === "building") return attemptsExhausted ? value : { ...value, data: before };
   return value;
 }

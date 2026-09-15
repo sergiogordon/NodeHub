@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { getLicenseDirectoryGroups, getLicenseDirectorySearch, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch } from "./bff-client";
-import { licenseDirectoryStatus, mergeLicenseDirectoryRead } from "./license-directory-status";
+import { LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS, licenseDirectoryStatus, mergeLicenseDirectoryRead } from "./license-directory-status";
 import { startResourceRead, type Resource } from "./resource-state";
 
 type SearchOptions = {
@@ -18,7 +18,6 @@ type SearchOptions = {
 // An account-wide index can span several provider reads. Poll at a bounded rate
 // until the build completes or the per-query attempt budget is spent.
 const INDEX_BUILD_POLL_MS = 1200;
-const INDEX_BUILD_MAX_ATTEMPTS = 20;
 
 export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, leasedOnly = false, identity = "signed-out", revision = 0, enabled = true, filters = {}, onUnauthorized }: SearchOptions) {
   const normalizedQuery = query.trim();
@@ -41,7 +40,9 @@ export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, lea
     // ask the same mapping the inventory asks whether a build is still running.
     let onScreen: Resource<LicenseDirectorySearch> | null = null;
     const publish = (value: Resource<LicenseDirectorySearch>) => {
-      onScreen = mergeLicenseDirectoryRead(onScreen, value, key);
+      // This hook owns the attempt count; the mapping owns what a failed last
+      // attempt means, so a build in flight cannot outlive the poll supporting it.
+      onScreen = mergeLicenseDirectoryRead(onScreen, value, key, { attemptsExhausted: attempts >= LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS });
       setResult(onScreen);
     };
     const read = () => {
@@ -51,7 +52,7 @@ export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, lea
         // Poll while an index is still being built, including across an attempt
         // that failed mid-build: the build continues in another isolate, so the
         // next attempt is what finishes it rather than a retry of a broken read.
-        if (cancelled || value.loading || attempts >= INDEX_BUILD_MAX_ATTEMPTS) return;
+        if (cancelled || value.loading || attempts >= LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS) return;
         if (licenseDirectoryStatus(true, onScreen).phase !== "building") return;
         timer = window.setTimeout(read, INDEX_BUILD_POLL_MS);
       }, onUnauthorized);

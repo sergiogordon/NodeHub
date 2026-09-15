@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
-import { createLicenseDirectory, LICENSE_DIRECTORY_SUBREQUEST_BUDGET, PROBE_PAGE_SIZE, PROBE_PAGE_SIZES, parseLicenseDirectoryGroupsQuery, parseLicenseDirectoryQuery } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS, LICENSE_DIRECTORY_SUBREQUEST_BUDGET, PROBE_PAGE_SIZE, PROBE_PAGE_SIZES, parseLicenseDirectoryGroupsQuery, parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { getAuthenticatedReadContract } from "./read-contracts.mjs";
 
 const ownerA = { subjectId: "subject-a", walletAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
@@ -408,7 +408,7 @@ test("a durable build that never reaches the provider total never reports comple
   assert.equal(store.rows.get(keyOf(ownerA)).state.complete, false);
 });
 
-test("a durable build that cannot reach the provider total fails closed instead of storing a short index", async () => {
+test("a durable build that cannot reach the provider total fails closed and clears the rows it appended", async () => {
   const store = memoryStore();
   const rows = makeRows("a");
   const directory = createLicenseDirectory({
@@ -421,11 +421,63 @@ test("a durable build that cannot reach the provider total fails closed instead 
     log: () => {},
   });
   await assert.rejects(directory.search(ownerA, new URLSearchParams()), error => error.code === "LICENSE_DIRECTORY_INCOMPLETE" && error.status === 503);
-  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, false);
+  // The walk appended pages before it found the gap, and none of them is left
+  // behind: a prefix that can never complete is not a row set to resume from.
   assert.equal(store.calls.some(call => call.kind === "complete"), false);
+  assert.ok(store.calls.some(call => call.kind === "append"));
+  assert.ok(store.calls.some(call => call.kind === "reset" && call.accountId === keyOf(ownerA)));
+  assert.equal(store.rows.has(keyOf(ownerA)), false);
 });
 
-test("a fresh durable index is served with no upstream read, and one past its TTL is rebuilt", async () => {
+test("a durable build that fails a completeness check clears the stored rows so the next attempt starts clean", async () => {
+  const store = memoryStore();
+  const rows = makeRows("a");
+  const calls = [];
+  let drifting = true;
+  const directory = createLicenseDirectory({
+    // The captured drift: the provider answers the first page, then serves a short
+    // page for a walk it has already told the account is 5,005 records long.
+    readPage: async (_session, { offset, pageSize }) => {
+      calls.push(offset);
+      if (drifting && offset >= 1_000) return [];
+      return rows.slice(offset, offset + pageSize);
+    },
+    readMembership: async () => rows,
+    readGroups: async () => [],
+    projectLicense: row => ({ id: row.id, alias: row.alias }),
+    store,
+    subrequestBudget: 200,
+    log: () => {},
+  });
+  await assert.rejects(directory.search(ownerA, new URLSearchParams()), error => error.code === "LICENSE_DIRECTORY_INCOMPLETE");
+  assert.equal(store.rows.has(keyOf(ownerA)), false);
+
+  // The next attempt starts from an empty store rather than resuming the prefix
+  // that could never complete, so one drifting poll does not poison the account
+  // out of ever building its index.
+  drifting = false;
+  calls.length = 0;
+  const retried = await directory.search(ownerA, new URLSearchParams());
+  assert.equal(retried.coverage.state, "complete");
+  assert.equal(retried.coverage.indexedCount, 5_005);
+  assert.equal(calls[0], 0);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+});
+
+test("a durable build that stops on budget keeps the progress it made", async () => {
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  const { directory } = directoryFor(datasets, [], { store, subrequestBudget: 14 });
+  const partial = await directory.search(ownerA, new URLSearchParams());
+  assert.equal(partial.coverage.state, "building");
+  // Running out of budget is not an integrity failure: the rows the invocation
+  // read stay durable, so the next invocation resumes instead of starting over.
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, false);
+  assert.equal(store.rows.get(keyOf(ownerA)).records.length, 1_000);
+  assert.equal(store.calls.some(call => call.kind === "reset"), false);
+});
+
+test("a durable snapshot inside the refresh interval is served with no upstream read at all", async () => {
   let clock = Date.parse("2026-09-15T00:00:00.000Z");
   const now = () => clock;
   const store = memoryStore();
@@ -433,30 +485,276 @@ test("a fresh durable index is served with no upstream read, and one past its TT
   const built = directoryFor(datasets, [], { store, now, ttlMs: 1_000 });
   const first = await built.directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
   assert.equal(first.coverage.state, "complete");
+  assert.equal(first.coverage.indexing, undefined);
 
-  // A fresh isolate inside the TTL reads the index out of the store: no page read
-  // and no membership read at all.
+  // A fresh isolate inside the refresh interval reads the index out of the store:
+  // no page read and no membership read at all.
   const warmCalls = [];
   const warm = directoryFor(datasets, warmCalls, { store, now, ttlMs: 1_000 });
   const served = await warm.directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
   assert.equal(served.coverage.state, "complete");
   assert.equal(served.coverage.indexedCount, 5_005);
   assert.equal(served.licenses[0].alias, "a-Serg-work");
+  assert.equal("indexing" in served.coverage, false);
   assert.deepEqual(warmCalls, []);
+});
 
-  // Past the TTL the stored snapshot is not served: the provider is read again,
-  // and the alias that changed in the meantime is what the search finds.
+test("a durable snapshot past the refresh interval is served while the rebuild runs behind it", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  const key = keyOf(ownerA);
+  const builtAt = new Date(clock).toISOString();
+  assert.equal(store.rows.get(key).state.indexedAt, builtAt);
+
+  // The operator's next search, minutes later: the stored snapshot has left the
+  // refresh interval, and it is still the answer. The alias the provider now
+  // serves is not what this request waits on - the rows already here are.
   clock += 2_000;
   datasets.a = datasets.a.map(row => ({ ...row, alias: row.alias === "a-Serg-work" ? "a-renamed" : row.alias }));
-  const staleCalls = [];
-  const stale = directoryFor(datasets, staleCalls, { store, now, ttlMs: 1_000 });
-  const refreshed = await stale.directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  const dustyCalls = [];
+  const dusty = directoryFor(datasets, dustyCalls, { store, now, ttlMs: 1_000 });
+  const shown = await dusty.directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  assert.equal(shown.coverage.state, "complete");
+  assert.equal(shown.coverage.indexedCount, 5_005);
+  assert.equal(shown.coverage.providerTotal, 5_005);
+  assert.equal(shown.coverage.indexedAt, builtAt);
+  assert.equal(shown.licenses[0].alias, "a-Serg-work");
+  // Answered from the store alone: no provider page read was needed to answer.
+  assert.deepEqual(dustyCalls, []);
+  // And the answer says what is going on: the snapshot on screen, and the
+  // replacement that has not started yet.
+  assert.deepEqual(shown.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  // The owed refresh is durable, not a note in the isolate that served this: the
+  // stored row carries a stamp completion never writes.
+  assert.notEqual(store.rows.get(key).state.updatedAt, store.rows.get(key).state.indexedAt);
+
+  // The next request is the one that rebuilds. It completes at the provider's own
+  // total, replaces the snapshot, and the search finds what changed - without any
+  // request in between having had nothing to show.
+  const refreshed = await dusty.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
   assert.equal(refreshed.coverage.state, "complete");
   assert.equal(refreshed.coverage.indexedCount, 5_005);
-  assert.ok(staleCalls.length > 0);
-  const staleMiss = await stale.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
-  assert.equal(staleMiss.licenses[0].alias, "a-renamed");
-  assert.equal(store.rows.get(keyOf(ownerA)).state.indexedAt, new Date(clock).toISOString());
+  assert.equal(refreshed.coverage.providerTotal, 5_005);
+  assert.equal("indexing" in refreshed.coverage, false);
+  assert.equal(refreshed.licenses[0].alias, "a-renamed");
+  assert.ok(dustyCalls.length > 0);
+  // The replacement replaced the snapshot: one row set at the account's key, at
+  // the provider's total, with the refresh slot left empty behind it.
+  assert.equal(store.rows.get(key).records.length, 5_005);
+  assert.equal(store.rows.get(key).state.complete, true);
+  assert.equal(store.rows.get(key).state.indexedAt, new Date(clock).toISOString());
+  assert.equal(store.rows.get(key).state.indexedAt, store.rows.get(key).state.updatedAt);
+  assert.equal(store.rows.has(`${key}:refresh`), false);
+});
+
+test("a durable snapshot past the maximum age is not served as the current index", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  const key = keyOf(ownerA);
+  assert.equal(store.rows.get(key).state.complete, true);
+
+  // Long past any refresh that could ever have succeeded, the snapshot is no
+  // longer evidence of what the account holds: it is not served as current, the
+  // provider is read again, and the answer is built from what it reports.
+  clock += LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS + 1_000;
+  datasets.a = datasets.a.map(row => ({ ...row, alias: row.alias === "a-Serg-work" ? "a-renamed" : row.alias }));
+  const calls = [];
+  const aged = directoryFor(datasets, calls, { store, now, ttlMs: 1_000 });
+  const current = await aged.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
+  assert.equal(current.coverage.state, "complete");
+  assert.equal(current.coverage.indexedCount, 5_005);
+  assert.equal("indexing" in current.coverage, false);
+  assert.equal(current.licenses[0].alias, "a-renamed");
+  assert.ok(calls.length > 0);
+  assert.ok(store.calls.some(call => call.kind === "reset" && call.accountId === key));
+  assert.equal(store.rows.get(key).state.complete, true);
+  assert.equal(store.rows.get(key).state.indexedAt, new Date(clock).toISOString());
+});
+
+test("an incomplete row set is never served as complete, and a refresh never doubles the snapshot", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  const store = memoryStore();
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  const key = keyOf(ownerA);
+  const builtAt = store.rows.get(key).state.indexedAt;
+  assert.equal(store.rows.get(key).records.length, 5_005);
+
+  // A build that only read one page is progress, not an index: its coverage says
+  // so and none of its rows is served as a license.
+  const partialStore = memoryStore();
+  const partial = await directoryFor(datasets, [], { store: partialStore, now, ttlMs: 1_000, subrequestBudget: 14 }).directory.search(ownerA, new URLSearchParams());
+  assert.equal(partial.coverage.state, "building");
+  assert.notEqual(partial.coverage.state, "complete");
+  assert.deepEqual(partial.licenses, []);
+  assert.equal(partialStore.rows.get(key).state.complete, false);
+
+  // Past the refresh interval, with a budget that cannot finish the replacement in
+  // one invocation: the answer is still the complete snapshot at its full total,
+  // and the partial replacement is only ever reported as progress beside it.
+  clock += 2_000;
+  datasets.a = datasets.a.map(row => ({ ...row, alias: "a-renamed" }));
+  const dusty = directoryFor(datasets, [], { store, now, ttlMs: 1_000, subrequestBudget: 14 });
+  const armed = await dusty.directory.search(ownerA, new URLSearchParams());
+  assert.deepEqual(armed.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  const behind = await dusty.directory.search(ownerA, new URLSearchParams());
+  assert.equal(behind.coverage.state, "complete");
+  assert.equal(behind.coverage.indexedCount, 5_005);
+  assert.equal(behind.coverage.providerTotal, 5_005);
+  assert.deepEqual(behind.coverage.indexing, { indexedCount: 1_000, providerTotal: 5_005 });
+  assert.equal(behind.pagination.totalCount, 5_005);
+  assert.equal(behind.licenses.length, 100);
+  // The snapshot is untouched while its replacement is incomplete, and the
+  // replacement's own rows are its own prefix - not the served index's.
+  assert.equal(store.rows.get(key).records.length, 5_005);
+  assert.equal(store.rows.get(key).state.complete, true);
+  assert.equal(store.rows.get(key).state.indexedAt, builtAt);
+  assert.equal(store.rows.get(`${key}:refresh`).records.length, 1_000);
+  assert.equal(store.rows.get(`${key}:refresh`).state.complete, false);
+
+  // A later invocation finishes the replacement from the prefix it left, and the
+  // account's slot is replaced rather than appended to: 5,005 records, never
+  // 10,010, and no row set holding both indexes at once.
+  const finishCalls = [];
+  const finishing = directoryFor(datasets, finishCalls, { store, now, ttlMs: 1_000 });
+  const finished = await finishing.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
+  assert.equal(finished.coverage.state, "complete");
+  assert.equal(finished.coverage.indexedCount, 5_005);
+  assert.equal(finished.coverage.providerTotal, 5_005);
+  assert.equal("indexing" in finished.coverage, false);
+  assert.equal(finished.licenses[0].alias, "a-renamed");
+  assert.equal(finishCalls[0].offset, 1_000);
+  assert.equal(store.rows.get(key).records.length, 5_005);
+  assert.equal(store.rows.get(key).state.complete, true);
+  assert.equal(store.rows.has(`${key}:refresh`), false);
+});
+
+test("a refresh that cannot finish leaves the complete snapshot answering", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  clock += 2_000;
+
+  const logs = [];
+  const directory = createLicenseDirectory({
+    readPage: async (_session, { offset, pageSize }) => {
+      // The provider answers the replacement's first page and then fails, which is
+      // the shape a transient outage takes mid-refresh.
+      if (offset > 0) throw new Error("provider unavailable");
+      return datasets.a.slice(offset, offset + pageSize);
+    },
+    readMembership: async () => datasets.a,
+    readGroups: async () => [],
+    projectLicense: (row, identity) => ({ id: row.id, alias: identity?.alias ?? row.alias }),
+    store,
+    now,
+    ttlMs: 1_000,
+    log: line => logs.push(line),
+  });
+  const armed = await directory.search(ownerA, new URLSearchParams());
+  assert.deepEqual(armed.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  // The refresh is the next request, and it fails. The search is still an answer:
+  // the snapshot is complete, the rows are its rows, and the failure is visible as
+  // itself - a code and two counts, never an account or a license.
+  const answered = await directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  assert.equal(answered.coverage.state, "complete");
+  assert.equal(answered.coverage.indexedCount, 5_005);
+  assert.equal(answered.licenses[0].alias, "a-Serg-work");
+  assert.deepEqual(answered.coverage.indexing, { indexedCount: 1_000, providerTotal: 5_005 });
+  const failure = logs.map(line => JSON.parse(line)).find(line => line.event === "license_directory_refresh_failed");
+  assert.ok(failure);
+  assert.deepEqual(Object.keys(failure).sort(), ["code", "event", "indexed", "owned", "source"]);
+  assert.equal(/0x|serg|node-|subject-|wallet/i.test(JSON.stringify(failure)), false);
+  // The snapshot is still the account's complete index afterwards, and the next
+  // request can still replace it.
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+  assert.equal(store.rows.get(keyOf(ownerA)).records.length, 5_005);
+});
+
+test("a replacement left behind by an earlier snapshot is dropped rather than resumed", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  const key = keyOf(ownerA);
+  const slot = `${key}:refresh`;
+  const firstSnapshotAt = store.rows.get(key).state.indexedAt;
+
+  // A dusty episode whose replacement only got one page in, so it is left behind
+  // as rows this snapshot started.
+  clock += 2_000;
+  const dusty = directoryFor(datasets, [], { store, now, ttlMs: 1_000, subrequestBudget: 14 }).directory;
+  await dusty.search(ownerA, new URLSearchParams());
+  await dusty.search(ownerA, new URLSearchParams());
+  assert.equal(store.rows.get(slot).records.length, 1_000);
+  assert.equal(store.rows.get(slot).state.startedAt, firstSnapshotAt);
+
+  // A different snapshot now under the account's key, with that slot never cleared:
+  // the shape a crash between replacing a snapshot and dropping its replacement
+  // leaves behind.
+  const secondSnapshotAt = new Date(clock).toISOString();
+  store.rows.set(key, { state: { ...store.rows.get(key).state, indexedAt: secondSnapshotAt, updatedAt: secondSnapshotAt }, records: store.rows.get(key).records });
+  // And the operator comes back after the refresh interval, as before.
+  clock += 2_000;
+
+  // The next episode builds against the snapshot it is actually replacing: the
+  // leftover is dropped, the walk starts from the account's first record rather
+  // than from a prefix of the older read, and every record the replacement serves
+  // is the current provider's.
+  datasets.a = datasets.a.map(row => ({ ...row, alias: "a-second" }));
+  const calls = [];
+  const later = directoryFor(datasets, calls, { store, now, ttlMs: 1_000 }).directory;
+  // The first request of the episode serves the snapshot it has, as always ...
+  const armed = await later.search(ownerA, new URLSearchParams());
+  assert.deepEqual(armed.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  assert.deepEqual(calls, []);
+  // ... and the next one replaces it.
+  const replaced = await later.search(ownerA, new URLSearchParams({ q: "a-second" }));
+  assert.equal(replaced.coverage.state, "complete");
+  assert.equal(replaced.coverage.indexedCount, 5_005);
+  assert.equal(replaced.pagination.totalCount, 5_005);
+  assert.equal("indexing" in replaced.coverage, false);
+  assert.equal(calls[0].offset, 0);
+  assert.equal(store.rows.has(slot), false);
+  assert.equal(store.rows.get(key).records.every(record => record.alias === "a-second"), true);
+});
+
+test("with no store the in-process TTL is unchanged: past it the caller waits for the rebuild", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  const calls = [];
+  const directory = directoryFor(datasets, calls, { now, ttlMs: 1_000 }).directory;
+  const first = await directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  assert.equal(first.coverage.state, "complete");
+  assert.equal("indexing" in first.coverage, false);
+  const builds = calls.length;
+
+  // Inside the TTL the in-process index answers again without a second build.
+  const warm = await directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  assert.equal(warm.licenses[0].alias, "a-Serg-work");
+  assert.equal(calls.length, builds);
+
+  // Past it the index is dropped and rebuilt in front of the caller, which is the
+  // behaviour this profile has always had: no snapshot is served, and nothing is
+  // marked as refreshing behind one.
+  clock += 2_000;
+  datasets.a = datasets.a.map(row => ({ ...row, alias: row.alias === "a-Serg-work" ? "a-renamed" : row.alias }));
+  const stale = await directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
+  assert.equal(stale.coverage.state, "complete");
+  assert.equal(stale.licenses[0].alias, "a-renamed");
+  assert.equal("indexing" in stale.coverage, false);
+  assert.ok(calls.length > builds);
 });
 
 test("the durable index is account-scoped, and a store this shape is required to be complete", async () => {
@@ -534,6 +832,10 @@ test("a verified alias write drops the stored index with the in-memory one", asy
   const { directory } = directoryFor(datasets, [], { store });
   await directory.search(ownerA, new URLSearchParams());
   assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+  // A replacement a refresh had started goes with the index it was built against:
+  // its rows were read before the write that made the index wrong.
+  store.append(`${keyOf(ownerA)}:refresh`, { records: [{ id: "0x01", alias: "a-node-0000" }], pageSize: 1_000, providerTotal: 5_005 });
   directory.invalidate(ownerA);
   assert.equal(store.rows.has(keyOf(ownerA)), false);
+  assert.equal(store.rows.has(`${keyOf(ownerA)}:refresh`), false);
 });

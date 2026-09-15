@@ -43,9 +43,34 @@ export const PROBE_PAGE_SIZES = Object.freeze([PROBE_PAGE_SIZE, PROBE_PAGE_SIZE 
 const PROVIDER_PAGE_SIZE = 20;
 const MAX_PAGE = 100_000;
 const MAX_RECORDS = 250_000;
+// A durable build that fails one of these checks cannot finish the row set it
+// started: every page it already appended is durable, and the next attempt would
+// resume from that same prefix and fail the same way instead of retrying cleanly.
+// The durable path drops the account's rows on the way out so the next attempt
+// starts from an empty store. The budget path is deliberately absent: a build that
+// merely ran out of budget returns normally, and that progress is the point of
+// the store.
+const FAIL_CLOSED_INDEX_CODES = new Set([
+  "LICENSE_DIRECTORY_INCOMPLETE",
+  "LICENSE_DIRECTORY_TOO_LARGE",
+  "LICENSE_DIRECTORY_PAGE_INVALID",
+  "LICENSE_DIRECTORY_PROJECTION_INVALID",
+]);
 const MAX_GROUPS = 10_000;
 const MAX_CONCURRENCY = 4;
 const DEFAULT_TTL_MS = 120_000;
+// How long a stored snapshot may be served without a successful refresh, after
+// which it is rebuilt in front of the operator instead of being served.
+//
+// The directory's freshness interval is the configured TTL, and a snapshot past
+// it is refreshed behind the answer rather than dropped, so this bound exists for
+// the case where no refresh ever succeeds: a provider that is down for hours must
+// not leave an index that is never rebuilt. Six hours is a hundred times the
+// default TTL - long enough that an operator searching twice a day still meets a
+// current index instead of waiting for one - and it stays well inside the durable
+// store's own 24-hour retention sweep, so the bound that decides is this one and
+// not a row disappearing underneath it.
+export const LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 32;
 const QUERY_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
@@ -334,11 +359,14 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * Build the durable index for one account, or resume the build an earlier
    * invocation started.
    *
-   * A complete, still-fresh index is served straight from the store with no
-   * upstream inventory read at all. Otherwise this invocation spends at most the
-   * durable budget on provider page reads, queues every page it indexed and the
-   * progress that implies, and answers with that progress when the budget runs
-   * out, so the next invocation continues instead of starting over.
+   * A complete stored snapshot is always answered from the store: served as it is
+   * while it is current, and served with a refresh beside it once it is old,
+   * because the rows to show are already here and the operator's wait for the
+   * provider should not be. Only a snapshot past the maximum age, or no snapshot
+   * at all, is built in front of the operator. In every other case this invocation
+   * spends at most the durable budget on provider page reads, queues every page it
+   * indexed and the progress that implies, and answers with that progress when the
+   * budget runs out, so the next invocation continues instead of starting over.
    */
   async function buildDurable(session, key) {
     const state = { pageSize: null, probeHonored: false, probeFellBack: false, probes: 0, pages: 0, owned: null, indexed: 0, complete: false, spent: 0 };
@@ -347,9 +375,25 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       state.owned = result.totalCount;
       state.indexed = result.indexedCount;
       state.complete = result.complete;
-      return result.complete
-        ? { state: "ready", index: result.index }
-        : { state: "building", progress: { indexedCount: result.indexedCount, providerTotal: result.totalCount } };
+      if (!result.complete) return { state: "building", progress: { indexedCount: result.indexedCount, providerTotal: result.totalCount } };
+      // A snapshot that owes a refresh is served with the replacement's own
+      // progress beside it; one inside the refresh interval is served as the
+      // current index it is. Either way the stored rows are the whole answer.
+      return result.refreshing ? { state: "ready", index: result.index, refreshing: result.refreshing } : { state: "ready", index: result.index };
+    } catch (error) {
+      // The pages this build appended are already durable, so a fail-closed
+      // completeness or integrity check must drop them rather than leave a prefix
+      // that every later attempt resumes from and fails against the same way. A
+      // store that cannot drop its own rows does not replace the reason the build
+      // failed: that failure is still the answer this invocation owes.
+      if (FAIL_CLOSED_INDEX_CODES.has(error?.code)) {
+        try {
+          store.reset(key);
+        } catch {
+          // Nothing better is available here; the original error still surfaces.
+        }
+      }
+      throw error;
     } finally {
       // One line per invocation, naming the durable decision and never an account
       // identifier: `owned` is the provider's own count, `indexed` what the store
@@ -363,11 +407,194 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
   }
 
   /**
-   * The resumable half of the durable build. It reads the persisted row set,
-   * resumes from the number of records it could actually read back, and stops at
-   * the durable budget rather than at the platform's ceiling.
+   * The store slot a refresh builds into, beside the account's own slot.
+   *
+   * The two are separate because the rows under the account's key are the only
+   * complete index that account has: a refresh writing into that slot would have
+   * to drop the rows it is about to replace, and every search until the refresh's
+   * last page would then have nothing complete to answer from - which is the wait
+   * this path exists to remove. The suffix is the account's own key, which the
+   * store already bounds as a storage identifier, plus one word.
+   */
+  function refreshSlot(key) {
+    return `${key}:refresh`;
+  }
+
+  /** One account's stored snapshot, in the shape a search serves it. */
+  function snapshotIndex(key, persisted) {
+    return assembleIndex(key, persisted.records, persisted.state.providerTotal ?? persisted.records.length, persisted.state.indexedAt);
+  }
+
+  /**
+   * The durable path: answer from the best complete snapshot the store holds, and
+   * only build one in front of the operator when there is nothing complete to
+   * answer with.
+   *
+   *   - a snapshot inside the refresh interval is simply current, and is answered
+   *     with no upstream read at all;
+   *   - a snapshot past the refresh interval is still an answer, served as it is
+   *     with a refresh beside it, so the wait for the provider is never on the
+   *     operator's screen while the rows to show are already here;
+   *   - a snapshot past the maximum age is not served as current, and its rows go
+   *     with the refresh that could never finish it.
    */
   async function indexInventoryDurable(session, key, state) {
+    const persisted = await store.load(key);
+    if (persisted?.state.complete === true) {
+      const age = now() - Date.parse(persisted.state.indexedAt);
+      if (age <= LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS) {
+        const index = snapshotIndex(key, persisted);
+        state.pageSize = persisted.state.pageSize;
+        state.owned = index.totalCount;
+        state.indexed = index.records.length;
+        if (age <= ttlMs) return Object.freeze({ complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null });
+        return await serveSnapshotAndRefresh(session, key, state, persisted, index);
+      }
+      // Past the maximum age the snapshot is not served as current, whatever else
+      // happens: the rows go, and the refresh built against those rows goes with
+      // them, so the answer the operator waits for here is a current index rather
+      // than the same snapshot being served for as long as the account searches.
+      store.reset(key);
+      store.reset(refreshSlot(key));
+    }
+    return await walkDurable(session, key, key, state);
+  }
+
+  /**
+   * Serve the complete snapshot, and refresh behind the answer.
+   *
+   * The first answer of a dusty episode is the snapshot alone: it stamps the
+   * stored row without rebuilding anything, so that request spends no provider
+   * read at all. The next request is the one that builds the replacement, and
+   * every request in between keeps answering from the snapshot - with the
+   * replacement's own progress beside it - until a build that reached the
+   * provider's total replaces it.
+   *
+   * The stamp is the durable half of "this snapshot was served old, so the next
+   * request owes the refresh": completing a build always writes `updatedAt` equal
+   * to `indexedAt`, so the two stamps differing is exactly the owed refresh, and
+   * it survives the isolate that served the first answer. Without it the wait
+   * would come back, one request later, wherever the operator's next search
+   * happened to land.
+   */
+  async function serveSnapshotAndRefresh(session, key, state, persisted, index) {
+    if (persisted.state.updatedAt === persisted.state.indexedAt) {
+      store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: new Date(now()).toISOString() });
+      return Object.freeze({
+        complete: true,
+        totalCount: index.totalCount,
+        indexedCount: index.records.length,
+        index,
+        refreshing: { indexedCount: 0, providerTotal: index.totalCount },
+      });
+    }
+    const replacement = await refreshBehind(session, key, state, persisted);
+    if (replacement.index) {
+      return Object.freeze({ complete: true, totalCount: replacement.index.records.length, indexedCount: replacement.index.records.length, index: replacement.index, refreshing: null });
+    }
+    return Object.freeze({
+      complete: true,
+      totalCount: index.totalCount,
+      indexedCount: index.records.length,
+      index,
+      refreshing: { indexedCount: replacement.indexedCount, providerTotal: replacement.providerTotal ?? index.totalCount },
+    });
+  }
+
+  /**
+   * Build the replacement index behind the answer, or resume the one an earlier
+   * invocation started.
+   *
+   * The replacement is built under its own slot and promoted only once it has
+   * proved itself complete against the provider's own total, so the rows a search
+   * is answering from are untouched until there is a whole index to replace them
+   * with, and a refresh that cannot finish leaves a complete snapshot serving
+   * rather than an operator waiting for one. A failure here is therefore logged
+   * and swallowed: the snapshot is an answer, and a refresh that cannot be built
+   * is not the same thing as a search that cannot be answered.
+   *
+   * It returns the promoted index, or how far the replacement has got - which is
+   * progress rather than failure, and is what the next request continues.
+   */
+  async function refreshBehind(session, key, state, persisted) {
+    const slot = refreshSlot(key);
+    try {
+      let stored = await store.load(slot);
+      // A replacement has to be newer than the snapshot it replaces: a complete
+      // slot that is not is a leftover from a snapshot that is already gone, and
+      // it is dropped rather than promoted.
+      if (stored?.state.complete === true && Date.parse(stored.state.indexedAt) <= Date.parse(persisted.state.indexedAt)) {
+        store.reset(slot);
+        stored = null;
+      }
+      // An unfinished replacement carries the snapshot it was started against in
+      // its `started_at`, so rows left behind by an earlier snapshot's episode are
+      // never resumed into this one: they would be the older read's aliases served
+      // as the current index, and a replacement that is only partly this
+      // snapshot's is not a replacement for it.
+      if (stored && stored.state.startedAt !== persisted.state.indexedAt) {
+        store.reset(slot);
+        stored = null;
+      }
+      if (stored?.state.complete !== true) {
+        const walked = await walkDurable(session, slot, key, state, persisted.state.indexedAt);
+        // Out of budget: the rows this invocation read are durable, and the
+        // progress they represent is the answer's refresh indicator.
+        if (!walked.complete) return { indexedCount: walked.indexedCount, providerTotal: walked.totalCount };
+      }
+      const built = await store.load(slot);
+      const totalCount = built?.state?.providerTotal ?? built?.records?.length ?? 0;
+      // Only the account's whole row set is a replacement: a slot whose records
+      // and reported total disagree is never promoted, and the snapshot keeps
+      // answering instead.
+      if (!built || built.state.complete !== true || built.records.length !== totalCount) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
+      // The swap, as one queued delta per slot: the old rows are deleted in the
+      // same write that stores the new ones, so the account's slot never holds
+      // both row sets at once and its record count can never double.
+      store.reset(key);
+      store.append(key, { records: built.records, pageSize: built.state.pageSize ?? null, providerTotal: totalCount, startedAt: null, updatedAt: built.state.indexedAt });
+      store.complete(key, { indexedAt: built.state.indexedAt, updatedAt: built.state.indexedAt });
+      store.reset(slot);
+      return { index: assembleIndex(key, built.records, totalCount, built.state.indexedAt) };
+    } catch (error) {
+      // Rows a refresh cannot finish must not become the prefix every later
+      // attempt resumes from and fails against the same way.
+      if (FAIL_CLOSED_INDEX_CODES.has(error?.code)) {
+        try {
+          store.reset(slot);
+        } catch {
+          // The snapshot still answers; the original reason is logged below.
+        }
+      }
+      try {
+        // Counts only, and never an account identifier or a license id.
+        log(JSON.stringify({ event: "license_directory_refresh_failed", source: "licenses.list", code: error?.code ?? "unknown", indexed: state.indexed ?? 0, owned: state.owned ?? null }));
+      } catch {
+        // Diagnostics never outrank the answer the store already holds.
+      }
+      // The count beside the failure is how far the refresh itself got, which is
+      // what the indicator reports until the snapshot is replaced.
+      return { indexedCount: state.indexed ?? 0, providerTotal: state.owned ?? null };
+    }
+  }
+
+  /**
+   * The resumable half of a durable build: read one slot's persisted rows, resume
+   * from the number of records that could actually be read back, and stop at the
+   * durable budget rather than at the platform's ceiling.
+   *
+   * The caller hands this walk a slot that is absent or holds an unfinished build.
+   * A complete row set reaching here is dropped before anything is appended to it,
+   * because appended records extend the same prefix: rebuilding on top of a
+   * complete index is exactly how one slot would end up holding the account's
+   * records twice.
+   *
+   * `origin` is the stamp a replacement is anchored to - the snapshot it replaces.
+   * It is written as the slot's own start, which is what lets a later invocation
+   * tell a replacement of this snapshot from rows an earlier one left behind. A
+   * build of the account's own slot passes null and is stamped with its own start.
+   */
+  async function walkDurable(session, slot, indexKey, state, origin = null) {
     const budget = Math.max(2, subrequestBudget - LICENSE_DIRECTORY_DURABLE_RESERVE);
     const claimSubrequest = () => {
       if (state.spent >= budget) throw new ProviderError("LICENSE_DIRECTORY_SUBREQUEST_BUDGET", 503);
@@ -379,33 +606,13 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       return readPage(session, { offset, pageSize: take });
     };
 
-    const persisted = await store.load(key);
-    let records = persisted ? [...persisted.records] : [];
-    let providerTotal = persisted?.state.providerTotal ?? null;
-    let pageSize = persisted?.state.pageSize ?? null;
-    let startedAt = persisted?.state.startedAt ?? null;
-    if (persisted?.state.complete === true) {
-      const indexedAt = persisted.state.indexedAt;
-      state.pageSize = pageSize;
-      state.owned = providerTotal;
-      if (Date.parse(indexedAt) + ttlMs > now()) {
-        // The whole point of the store: a fresh complete index is served without
-        // a single upstream read.
-        return Object.freeze({
-          complete: true,
-          totalCount: providerTotal ?? records.length,
-          indexedCount: records.length,
-          index: assembleIndex(key, records, providerTotal ?? records.length, indexedAt),
-        });
-      }
-      // The stored snapshot has left the TTL, so this build starts over rather
-      // than serving it or appending to it.
-      store.reset(key);
-      records = [];
-      providerTotal = null;
-      pageSize = null;
-      startedAt = null;
-    }
+    const stored = await store.load(slot);
+    if (stored?.state.complete === true) store.reset(slot);
+    const resume = stored?.state.complete === true ? null : stored;
+    let records = resume ? [...resume.records] : [];
+    let providerTotal = resume?.state.providerTotal ?? null;
+    let pageSize = resume?.state.pageSize ?? null;
+    let startedAt = resume?.state.startedAt ?? null;
     state.pageSize = pageSize;
     state.owned = providerTotal;
     state.indexed = records.length;
@@ -431,9 +638,12 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
         return record;
       });
       records.push(...projected);
+      // The count this slot holds right now, which is what a refresh that stops
+      // reports as its own progress.
+      state.indexed = records.length;
       // Queued before the next page read, so an invocation that ends here has
       // already made this page durable.
-      store.append(key, { records: projected, pageSize, providerTotal, startedAt, updatedAt: new Date(now()).toISOString() });
+      store.append(slot, { records: projected, pageSize, providerTotal, startedAt, updatedAt: new Date(now()).toISOString() });
     };
 
     if (pageSize === null) {
@@ -460,7 +670,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       providerTotal = totalCountFromRows(first);
       state.owned = providerTotal;
       if (providerTotal !== null && providerTotal > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
-      startedAt = new Date(now()).toISOString();
+      startedAt = origin ?? new Date(now()).toISOString();
       appendPage(first, 0, requested);
       offset = records.length;
     }
@@ -483,13 +693,15 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     // records it holds are the records the provider said the account has.
     if (providerTotal !== null && records.length !== providerTotal) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
     const indexedAt = new Date(now()).toISOString();
-    store.complete(key, { indexedAt, updatedAt: indexedAt });
+    // Completing writes the two stamps equal, which is what tells the next
+    // request this row set owes no refresh.
+    store.complete(slot, { indexedAt, updatedAt: indexedAt });
     state.indexed = records.length;
     return Object.freeze({
       complete: true,
       totalCount: providerTotal ?? records.length,
       indexedCount: records.length,
-      index: assembleIndex(key, records, providerTotal ?? records.length, indexedAt),
+      index: assembleIndex(indexKey, records, providerTotal ?? records.length, indexedAt),
     });
   }
 
@@ -631,9 +843,10 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
 
   /**
    * Load the account's index, from the isolate cache when it is warm, from the
-   * durable store when it is fresh there, and otherwise by building it. The
-   * result says which of the two things it is: a ready index, or the honest
-   * progress of a build that has not finished.
+   * durable store whenever it holds a complete snapshot there, and otherwise by
+   * building it. The result says which of the two things it is: a ready index -
+   * with a refresh indicator when that snapshot is old enough to be replaced - or
+   * the honest progress of a build that has not finished.
    */
   async function load(session) {
     const key = sessionKey(session);
@@ -650,7 +863,10 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       // A build that is still running is deliberately not cached: the next
       // request must continue it, and caching progress would replay a stale
       // answer until the TTL closed.
-      if (result.state === "building") cache.delete(key);
+      // A served snapshot that owes a refresh is not cached either: the next
+      // request is the one that replaces it, and a cached answer would hold that
+      // replacement back for a whole TTL while the index stayed old.
+      if (result.state === "building" || result.refreshing) cache.delete(key);
       else cache.set(key, { result, expires: now() + ttlMs });
     }, () => {
       if (cache.get(key)?.pending === pending) cache.delete(key);
@@ -685,12 +901,17 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     });
     const matches = queryMatches.filter(record => matchesFilters(record, selection)).sort((left, right) => (left.alias ?? "").localeCompare(right.alias ?? "") || left.id.localeCompare(right.id));
     const start = (selection.page - 1) * selection.pageSize;
+    // A snapshot that owes a refresh is still the complete index this answer is
+    // built from: the indicator beside it names the replacement's progress, not
+    // the coverage of the rows served here.
+    const coverage = { state: "complete", indexedCount: index.records.length, providerTotal: index.totalCount, indexedAt: index.indexedAt };
+    if (loaded.refreshing) coverage.indexing = loaded.refreshing;
     return {
       query: selection.query,
       licenses: matches.slice(start, start + selection.pageSize),
       pagination: pageInfo(selection.page, selection.pageSize, Math.max(0, Math.min(selection.pageSize, matches.length - start)), matches.length),
       counts: summarize(queryMatches),
-      coverage: { state: "complete", indexedCount: index.records.length, providerTotal: index.totalCount, indexedAt: index.indexedAt },
+      coverage,
     };
   }
 
@@ -712,8 +933,10 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     // A verified alias write is the one event that makes an index wrong on
     // purpose rather than merely old, so the durable rows go with the in-memory
     // ones: the next search rebuilds from the provider instead of serving the
-    // stored index for the rest of its TTL.
+    // stored index for the rest of its TTL. The replacement a refresh may have
+    // started goes with them: it was read before the write that made it wrong.
     store?.reset(key);
+    store?.reset(refreshSlot(key));
   }
 
   return Object.freeze({ load, search, groups, invalidate });

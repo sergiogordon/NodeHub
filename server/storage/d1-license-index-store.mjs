@@ -55,10 +55,12 @@
  * `maxRecords` defaults to the directory's own `LICENSE_INDEX_MAX_RECORDS`
  * ceiling and is refused here as a storage ceiling; the migration's chunk-index
  * bound is the same ceiling expressed in chunks. Eviction from the per-isolate
- * working set only ever drops an account whose stored index is already complete:
- * an account whose build is in flight is never evicted, so a request can never
- * lose the working set it is writing to. The cache is therefore bounded by the
- * loaded complete indexes plus the builds this isolate is actually running.
+ * working set only ever drops what carries nothing: an account whose stored index
+ * is already complete in D1, or an entry holding no state and owing no write - the
+ * shape a promoted refresh slot leaves behind. An account whose build is in flight
+ * is never evicted, so a request can never lose the working set it is writing to.
+ * The cache is therefore bounded by the loaded complete indexes plus the builds
+ * this isolate is actually running.
  *
  * Encryption
  * ----------
@@ -320,17 +322,23 @@ export function createD1LicenseIndexStore({
 
   /**
    * Keep the per-isolate cache bounded by dropping the least recently touched
-   * index that is already complete in D1. An account whose build is in flight is
-   * never a candidate, because dropping it would lose the working set the request
-   * that is mid-build is writing to; the cache can therefore hold at most
-   * `maxLoadedAccounts` complete indexes plus the builds this isolate is running.
+   * entry that has nothing to lose: an index that is already complete in D1, or an
+   * entry with no state and no queued write. Both re-read on demand, while a build
+   * in flight, an entry still being read and a queued delta are never candidates,
+   * because dropping one would lose the working set the request is writing to; the
+   * cache can therefore hold at most `maxLoadedAccounts` complete indexes plus the
+   * builds this isolate is running.
    */
   function evictIfNeeded() {
     while (accounts.size >= maxLoadedAccounts) {
       let oldestId = null;
       let oldestAt = Number.POSITIVE_INFINITY;
       for (const [id, entry] of accounts) {
-        if (entry.dirty || entry.state?.complete !== true) continue;
+        // An entry nothing loaded and nothing queued for is not a working set at
+        // all: an account whose rows are absent, and a slot whose rows a `reset()`
+        // already removed in D1, both read back the same answer on demand.
+        const idle = entry.settled && !entry.dirty && entry.state === null;
+        if (!idle && (entry.dirty || entry.state?.complete !== true)) continue;
         if (entry.touchedAt < oldestAt) {
           oldestAt = entry.touchedAt;
           oldestId = id;

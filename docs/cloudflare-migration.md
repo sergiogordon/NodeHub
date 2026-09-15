@@ -105,9 +105,16 @@ partial) fails without that change and resumes cleanly with it.
 | Last-four search `0355` | `3 of 3 indexed licenses` in **283 ms** — the search that used to take 15–20 s and then fail with a 502 |
 | Browsing with no query | `100 of 5,005 indexed licenses` served from the stored index, no upstream inventory read |
 
-The index is rebuilt when it leaves its TTL or when a verified alias write
-invalidates it, and a build in progress is reported as progress ("Indexing N of
-5,005 licenses…"), never as an empty or failed inventory.
+The index is served whenever the store holds a complete snapshot. Past its TTL
+that snapshot is still served, with a refresh beside it ("Indexing N of 5,005
+licenses… The complete snapshot remains visible while it finishes."), and the
+replacement is built behind that answer over the next requests, replacing the
+snapshot only once it reaches the provider's own total. Only a snapshot past its
+six-hour maximum age, no snapshot at all, or a verified alias write asks the
+operator to wait, and a build in progress is reported as progress ("Indexing N of
+5,005 licenses…"), never as an empty or failed inventory. This is the worktree's
+behaviour: the deployed Worker still rebuilds in front of the search until the
+next deploy.
 
 Two configuration rules are load-bearing:
 
