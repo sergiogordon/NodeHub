@@ -4,9 +4,11 @@
  * Public hosting is not a property of the runtime; it is a property of where
  * the state lives. A Cloudflare Worker can host the BFF perfectly well while
  * the tenant directory and observed earning history are still in-memory, and
- * the result is worse than not hosting it at all: sign-in succeeds, the session
- * is durable, and the entitlement state that `authorize()` and `runMetered()`
- * trust silently resets on every isolate recycle.
+ * the result is worse than not hosting it at all: sign-in would succeed, the
+ * session would be durable, and the entitlement state that `authorize()` and
+ * `runMetered()` trust would reset on every isolate recycle. That is why this
+ * module exists: it refuses public hosting outright until both stores are
+ * durable, rather than letting the deployment start and degrade quietly.
  *
  * These flags are code, not environment, on purpose. An operator cannot set a
  * variable to declare a store durable, and the guard fails closed if the

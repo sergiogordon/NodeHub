@@ -124,7 +124,10 @@ export function createCloudflareAssetSite({ assets }) {
 export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = console.error, upstreamFetch, requestHandler } = {}) {
   if (!env) throw new Error("CLOUDFLARE_ENV_REQUIRED");
   const config = configFromEnv(env);
-  const api = requestHandler ?? createBffRequestHandler({ env, config, upstreamFetch });
+  // The bridge buffers: `runNodeHandler` materialises the Response only after
+  // the handler resolves, so a durable-write failure that happens after the
+  // handler ended its response can still replace it with a clean 500.
+  const api = requestHandler ?? createBffRequestHandler({ env, config, upstreamFetch, bufferedResponse: true });
   const site = createCloudflareAssetSite({ assets });
   const host = new URL(config.allowedOrigins[0]).host;
 

@@ -87,13 +87,24 @@ function requireStorageKey(env) {
   return value;
 }
 
+/**
+ * A D1 deployment must not also carry filesystem store configuration. The
+ * session store would move to D1 while the tenant and earning-history stores
+ * stayed file-backed, and in a Worker a file write reports success without
+ * persisting anything.
+ */
+function assertNoFilesystemStores(env) {
+  const configured = [
+    "NODEHUB_SESSION_STORE_PATH", "NODEHUB_SESSION_STORE_KEY",
+    "NODEHUB_TENANT_STORE_PATH", "NODEHUB_TENANT_STORE_KEY",
+    "NODEHUB_EARNING_HISTORY_PATH", "NODEHUB_EARNING_HISTORY_KEY",
+  ].filter(name => env[name] !== undefined);
+  if (configured.length > 0) throw new Error(`STORAGE_CONFIG_AMBIGUOUS:${configured.join(",")}`);
+}
+
 function walletSessionStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) {
-    // Two durable targets in one environment is an ambiguity, not a preference
-    // order: an operator who set both would believe the filesystem is active
-    // while sessions actually land in D1.
-    if (env.NODEHUB_SESSION_STORE_PATH !== undefined || env.NODEHUB_SESSION_STORE_KEY !== undefined) throw new Error("SESSION_STORAGE_CONFIG_AMBIGUOUS");
     return createD1WalletSessionStore({ db, storageKey: requireStorageKey(env) });
   }
   const filePath = env.NODEHUB_SESSION_STORE_PATH;
@@ -557,7 +568,12 @@ export function normalizeAllowedOrigins(origins) {
   return Object.freeze(normalized);
 }
 
-export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch } = {}) {
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+  // Checked before any store is constructed: with a D1 binding present, any
+  // filesystem store configuration is an ambiguity rather than a preference
+  // order. A Worker has no persistent filesystem, so a store left on the
+  // filesystem would report success while writing nothing.
+  if (d1DatabaseFromEnv(env)) assertNoFilesystemStores(env);
   const runtimeConfig = Object.freeze({
     ...config,
     localAuthEnabled: config.localAuthEnabled === true,
@@ -595,10 +611,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const tenantDirectory = tenantDirectoryFromEnv(env);
   const sessionStore = walletSessionStoreFromEnv(env);
   const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
-  // Durable adapters hydrate before the first read and flush before the
-  // response is written. Without both, a recycled Worker isolate would answer
-  // with a session or tenant state that was never actually persisted.
-  const storage = createStorageRegistry([sessionStore, earningHistoryStore]);
+  // Every durable adapter is registered here, including ones that have no
+  // database implementation yet: the registry only drives adapters that expose
+  // the lifecycle, so registering the tenant directory now means it is covered
+  // the moment its D1 adapter lands rather than needing a second edit.
+  const storage = createStorageRegistry([sessionStore, tenantDirectory, earningHistoryStore]);
   const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, tenantDirectory });
   // Keep session inspection/logout usable when billing is inactive, while
   // enforcing access on every adapter, including messaging and command previews.
@@ -978,11 +995,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       failure ??= error;
     }
     if (!failure) return;
-    if (res.headersSent) {
-      // The response is already on the wire, so it cannot be replaced by a
-      // clean 500. The Worker bridge always buffers, so this is the Node
-      // profile's shape; the failure still has to be visible rather than
-      // silently reported as success.
+    if (!bufferedResponse && res.headersSent) {
+      // `headersSent` is true on both runtimes once the handler calls `end()`,
+      // but only the Cloudflare bridge buffers: `runNodeHandler` collects the
+      // chunks and materialises the Response after this handler resolves. On a
+      // runtime that has already put the bytes on the wire the response cannot
+      // be replaced, so the failure has to be visible in the log rather than
+      // silently reported as success. `createNodeRequestHandler`-style hosts
+      // declare `bufferedResponse` when they can still replace it.
       console.error(JSON.stringify({ event: "durable_write_after_response", code: failure.code ?? failure.message ?? "unknown" }));
       return;
     }
@@ -990,9 +1010,26 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   };
 }
 
-/** Node host for the same handler. The Worker uses `createBffRequestHandler` directly. */
+/**
+ * Node host for the same handler. The Worker uses `createBffRequestHandler`
+ * directly and `runNodeHandler` awaits it.
+ *
+ * `node:http` ignores the promise a listener returns, so a rejection from the
+ * durable boundary would become an unhandled rejection and leave the client
+ * hanging. This adapter turns it into a response, matching the Worker's opaque
+ * failure body.
+ */
 export function createBffServer(options = {}) {
-  return createServer(createBffRequestHandler(options));
+  const handler = createBffRequestHandler(options);
+  return createServer((req, res) => {
+    handler(req, res).catch((error) => {
+      console.error(JSON.stringify({ event: "bff_request_failed", code: error?.code ?? error?.message ?? "unknown" }));
+      if (res.headersSent) { res.destroy?.(); return; }
+      res.statusCode = 500;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(errorBody("INTERNAL_SERVER_ERROR")));
+    });
+  });
 }
 
 export function startBffServer({ port = Number(process.env.PORT ?? 8787), host = "127.0.0.1", ...options } = {}) {

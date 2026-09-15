@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createBffRequestHandler } from "../bff.mjs";
 import { createNodeResponse } from "../runtime/http-bridge.mjs";
+import { createCloudflareRuntime } from "../runtime/cloudflare-runtime.mjs";
 
 const STORAGE_KEY = "a1".repeat(32);
 
@@ -11,21 +12,29 @@ const STORAGE_KEY = "a1".repeat(32);
  */
 function fakeDb({ failReads = false } = {}) {
   const statements = [];
-  return {
+  const db = {
     statements,
+    failReads: failReads ? 1 : 0,
+    failWrites: 0,
     prepare(sql) {
       const normalized = String(sql).replace(/\s+/g, " ").trim();
-      return {
-        bind: () => ({ run: async () => ({ success: true }) }),
+      const statement = {
+        bind: () => statement,
         all: async () => {
+          if (db.failReads > 0) {
+            db.failReads -= 1;
+            throw new Error("D1_READ_ERROR");
+          }
           statements.push(normalized);
-          if (failReads) throw new Error("D1_READ_ERROR");
           return { results: [] };
         },
+        run: async () => ({ success: true }),
       };
+      return statement;
     },
     batch: async () => [],
   };
+  return db;
 }
 
 function request(overrides = {}) {
@@ -64,7 +73,16 @@ test("a filesystem store and a D1 binding in one environment is rejected, not si
     NODEHUB_SESSION_STORE_KEY: "b".repeat(64),
   };
 
-  assert.throws(() => createBffRequestHandler({ env }), /SESSION_STORAGE_CONFIG_AMBIGUOUS/);
+  assert.throws(() => createBffRequestHandler({ env }), /STORAGE_CONFIG_AMBIGUOUS/);
+
+  // The same ambiguity applies to the stores that are not yet D1-backed: a
+  // Worker would accept a file path it cannot durably write.
+  for (const name of ["NODEHUB_TENANT_STORE_PATH", "NODEHUB_EARNING_HISTORY_PATH", "NODEHUB_TENANT_STORE_KEY"]) {
+    const mixed = { ...env };
+    delete mixed.NODEHUB_SESSION_STORE_PATH;
+    delete mixed.NODEHUB_SESSION_STORE_KEY;
+    assert.throws(() => createBffRequestHandler({ env: { ...mixed, [name]: name.endsWith("_KEY") ? "c".repeat(64) : "/data/store.enc" } }), /STORAGE_CONFIG_AMBIGUOUS/);
+  }
 });
 
 test("a request hydrates the D1 store before the handler runs", async () => {
@@ -84,23 +102,9 @@ test("a request hydrates the D1 store before the handler runs", async () => {
 });
 
 test("a hydration failure answers 500 and the next request retries instead of failing forever", async () => {
-  let fail = true;
-  const db = fakeDb();
-  const flaky = {
-    ...db,
-    prepare(sql) {
-      const statement = db.prepare(sql);
-      return {
-        ...statement,
-        all: async () => {
-          if (fail) { fail = false; throw new Error("D1_READ_ERROR"); }
-          return statement.all();
-        },
-      };
-    },
-  };
+  const db = fakeDb({ failReads: true });
   const handler = createBffRequestHandler({
-    env: { NODE_ENV: "development", BFF_MODE: "live", DB: flaky, NODEHUB_STORAGE_KEY: STORAGE_KEY },
+    env: { NODE_ENV: "development", BFF_MODE: "live", DB: db, NODEHUB_STORAGE_KEY: STORAGE_KEY },
     upstreamFetch: async () => new Response("{}", { status: 200 }),
   });
 
@@ -122,4 +126,31 @@ test("the deployed staging shape is refused while entitlement state is per-isola
   };
 
   assert.throws(() => createBffRequestHandler({ env }), /PRODUCTION_TENANT_STORE_NOT_DURABLE/);
+});
+
+test("a write that does not land answers 500 on the Worker path instead of confirming it", async () => {
+  const db = fakeDb();
+  db.batch = async () => { throw new Error("D1_WRITE_ERROR"); };
+  const runtime = createCloudflareRuntime({
+    env: {
+      NODE_ENV: "development",
+      BFF_MODE: "live",
+      UNETWORK_ALLOWED_ORIGINS: "http://localhost:8787",
+      DB: db,
+      NODEHUB_STORAGE_KEY: STORAGE_KEY,
+    },
+    assets: { fetch: async () => new Response("<!doctype html><html></html>", { status: 200 }) },
+    upstreamFetch: async () => new Response("{}", { status: 200 }),
+  });
+
+  const response = await runtime.fetch(new Request("http://localhost:8787/api/auth/challenge", {
+    method: "POST",
+    headers: { origin: "http://localhost:8787", "content-type": "application/json" },
+    body: JSON.stringify({ address: `0x${"ab".repeat(20)}`, chainId: 8453 }),
+  }));
+
+  // The handler buffered a 200, then the flush failed. The bridge replaces it
+  // with a clean 500 rather than reporting a challenge that D1 does not have.
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: { code: "INTERNAL_SERVER_ERROR" } });
 });

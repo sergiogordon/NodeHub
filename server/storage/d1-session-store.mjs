@@ -46,11 +46,14 @@ const SESSION_UPSERT = `INSERT INTO sessions (id, account_id, organization_id, u
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET account_id = excluded.account_id, organization_id = excluded.organization_id, unetwork_subject = excluded.unetwork_subject, wallet_address = excluded.wallet_address, chain_id = excluded.chain_id, origin = excluded.origin, key_version = excluded.key_version, encrypted_access_token = excluded.encrypted_access_token, encrypted_refresh_token = excluded.encrypted_refresh_token, access_expires_at = excluded.access_expires_at, expires_at = excluded.expires_at, updated_at = excluded.updated_at`;
 const SESSION_DELETE = "DELETE FROM sessions WHERE id = ?";
-// One row past the cap so an overflowing table is detected instead of silently
-// truncated. The session broker enforces these limits when it creates records,
-// so exceeding one means foreign or corrupted rows, not normal operation.
-const CHALLENGE_SELECT = `SELECT id, origin, wallet_address, chain_id, message, expires_at FROM auth_challenges LIMIT ${MAX_CHALLENGES + 1}`;
-const SESSION_SELECT = `SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions LIMIT ${MAX_SESSIONS + 1}`;
+// Expired rows are filtered before the cap is applied, and one row past the cap
+// is read so an overflowing live set is detected instead of silently truncated.
+// The session broker enforces these limits when it creates records, so
+// exceeding one means foreign or corrupted rows, not normal operation.
+const CHALLENGE_SELECT = `SELECT id, origin, wallet_address, chain_id, message, expires_at FROM auth_challenges WHERE expires_at > ? ORDER BY expires_at LIMIT ${MAX_CHALLENGES + 1}`;
+const SESSION_SELECT = `SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions WHERE expires_at > ? ORDER BY expires_at LIMIT ${MAX_SESSIONS + 1}`;
+const CHALLENGE_PURGE = "DELETE FROM auth_challenges WHERE expires_at <= ?";
+const SESSION_PURGE = "DELETE FROM sessions WHERE expires_at <= ?";
 
 function invalid() {
   return new Error("WALLET_SESSION_STORAGE_INVALID");
@@ -182,7 +185,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   let hydration = null;
   // Rows the last successful hydrate could not read. They are deliberately left
   // in the database rather than deleted, so corruption stays investigable.
-  let unreadable = { challenges: 0, sessions: 0 };
+  let unreadable = { challenges: 0, sessions: 0, staleKeyVersion: 0 };
   const keys = new Map();
 
   function derivedKey(label) {
@@ -302,10 +305,12 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
           // independent record, and a retry re-sends upserts that are
           // already idempotent.
           for (const group of chunk(statements, STATEMENTS_PER_BATCH)) await db.batch(group);
-        } catch {
+        } catch (error) {
           // Leave the delta queued. A later flush retries it, and a delta that
           // arrived meanwhile stays queued too because it is not this object.
-          throw new Error("SESSION_STORAGE_UNAVAILABLE");
+          // The cause is preserved so an operator can tell a constraint failure
+          // from a transient outage.
+          throw new Error("SESSION_STORAGE_UNAVAILABLE", { cause: error });
         }
       }
       if (pending === batch) pending = null;
@@ -315,23 +320,33 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   }
 
   async function runHydrate() {
+    unreadable = { challenges: 0, sessions: 0, staleKeyVersion: 0 };
     const [accessKey, refreshKey, messageKey] = await Promise.all([
       derivedKey(ACCESS_LABEL),
       derivedKey(REFRESH_LABEL),
       derivedKey(MESSAGE_LABEL),
     ]);
+    const cutoff = now();
+    if (!Number.isFinite(cutoff) || cutoff <= 0) throw invalid();
     const [challengeResult, sessionResult] = await Promise.all([
-      db.prepare(CHALLENGE_SELECT).all(),
-      db.prepare(SESSION_SELECT).all(),
+      // Expired rows are excluded before the cap is applied: without the
+      // filter, rows that expire while no write-path request touches an isolate
+      // would accumulate and eventually fail the cap on live traffic alone.
+      db.prepare(CHALLENGE_SELECT).bind(cutoff).all(),
+      db.prepare(SESSION_SELECT).bind(cutoff).all(),
     ]);
     const challengeRows = rowsOf(challengeResult);
     const sessionRows = rowsOf(sessionResult);
     if (challengeRows.length > MAX_CHALLENGES || sessionRows.length > MAX_SESSIONS) throw new Error("WALLET_SESSION_STORAGE_CAPACITY_EXCEEDED");
 
+    // Built into separate maps and published only after every check passes, so
+    // a hydrate that ends up failing leaves no partially loaded working set
+    // behind for the retry to build on.
+    const loadedChallenges = new Map();
+    const loadedSessions = new Map();
     const nextChallenges = new Map();
-    let unreadableChallenges = 0;
     for (const row of challengeRows) {
-      if (!HANDLE_PATTERN.test(String(row.id ?? ""))) { unreadableChallenges += 1; continue; }
+      if (!HANDLE_PATTERN.test(String(row.id ?? ""))) { unreadable.challenges += 1; continue; }
       let record;
       try {
         const message = await decode(messageKey, row.message, challengeAad(row.id));
@@ -342,15 +357,17 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
           message,
           expires: row.expires_at,
         });
-      } catch { unreadableChallenges += 1; continue; }
-      challenges.set(row.id, { origin: record.origin, walletAddress: record.walletAddress, chainId: record.chainId, message: record.message, expires: record.expires });
+      } catch { unreadable.challenges += 1; continue; }
+      loadedChallenges.set(row.id, { origin: record.origin, walletAddress: record.walletAddress, chainId: record.chainId, message: record.message, expires: record.expires });
       nextChallenges.set(row.id, JSON.stringify(record));
     }
 
     const nextSessions = new Map();
-    let unreadableSessions = 0;
     for (const row of sessionRows) {
-      if (!HANDLE_PATTERN.test(String(row.id ?? "")) || row.key_version !== keyVersion) { unreadableSessions += 1; continue; }
+      if (!HANDLE_PATTERN.test(String(row.id ?? ""))) { unreadable.sessions += 1; continue; }
+      // A rotation in progress is not corruption, so it is counted apart from
+      // rows that will not open at all.
+      if (row.key_version !== keyVersion) { unreadable.staleKeyVersion += 1; continue; }
       let record;
       try {
         const [accessToken, refreshToken] = await Promise.all([
@@ -369,8 +386,8 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
           accessExpires: row.access_expires_at,
           expires: row.expires_at,
         });
-      } catch { unreadableSessions += 1; continue; }
-      sessions.set(row.id, {
+      } catch { unreadable.sessions += 1; continue; }
+      loadedSessions.set(row.id, {
         accessToken: record.accessToken,
         refreshToken: record.refreshToken,
         accessExpires: record.accessExpires,
@@ -389,15 +406,34 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
 
     // A wrong storage key makes every row unreadable. That must fail loudly
     // instead of looking exactly like "this account has no sessions".
-    if (challengeRows.length > 0 && unreadableChallenges === challengeRows.length) throw invalid();
-    if (sessionRows.length > 0 && unreadableSessions === sessionRows.length) throw invalid();
-    if (unreadableChallenges > 0 || unreadableSessions > 0) {
+    if (challengeRows.length > 0 && unreadable.challenges === challengeRows.length) throw invalid();
+    if (sessionRows.length > 0 && unreadable.sessions === sessionRows.length) throw invalid();
+    // The same shape from a key-version misconfiguration: every session is on
+    // a version this deployment cannot read. That is an operator error, not an
+    // empty account, so it fails with its own code.
+    if (sessionRows.length > 0 && unreadable.staleKeyVersion === sessionRows.length) throw new Error("WALLET_SESSION_STORAGE_KEY_VERSION_STALE");
+
+    challenges.clear();
+    sessions.clear();
+    for (const [id, value] of loadedChallenges) challenges.set(id, value);
+    for (const [id, value] of loadedSessions) sessions.set(id, value);
+
+    if (unreadable.challenges > 0 || unreadable.sessions > 0 || unreadable.staleKeyVersion > 0) {
       // A scoped failure, not an isolate-wide outage: the unreadable rows are
       // left in the database for investigation and simply excluded here, so one
       // poisoned record cannot take down every other account's requests.
-      unreadable = { challenges: unreadableChallenges, sessions: unreadableSessions };
       console.error(JSON.stringify({ event: "session_storage_rows_unreadable", ...unreadable }));
     }
+
+    // Best-effort cleanup of rows that are already past their TTL. A failure
+    // here is not a durability problem: the reads above are filtered, so an
+    // expired backlog cannot crowd out live records.
+    try {
+      await db.batch([
+        db.prepare(CHALLENGE_PURGE).bind(cutoff),
+        db.prepare(SESSION_PURGE).bind(cutoff),
+      ]);
+    } catch { /* cleanup is opportunistic */ }
 
     acceptedChallenges = nextChallenges;
     acceptedSessions = nextSessions;

@@ -10,6 +10,7 @@ import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicense
 import { FLEET_PERFORMANCE_ROUTE, scanFleetPerformance } from "./fleet-performance.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
+import { assertEarningHistoryStore } from "./storage/contract.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -61,6 +62,7 @@ function dailyTotals(rows) {
 }
 
 export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore() }) {
+  assertEarningHistoryStore(earningLicenseSnapshots);
   const fleetCounts = new Map();
   const fleetPerformance = new Map();
   async function readSource(id, session, pagination, history) {

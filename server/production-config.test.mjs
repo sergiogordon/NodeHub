@@ -28,8 +28,13 @@ test("the Cloudflare deployment proves durable storage with a D1 binding plus th
   assert.throws(() => assertProductionConfig(workerEnv, { ...config, demoSessionEnabled: true }), /FORBIDDEN/);
   // A Worker must never be handed filesystem storage it cannot own, because a
   // "successful" file write there is not durable.
-  for (const field of ["NODEHUB_SESSION_STORE_PATH", "NODEHUB_EARNING_HISTORY_PATH", "NODEHUB_TENANT_STORE_PATH"]) {
-    assert.throws(() => assertProductionConfig({ ...workerEnv, [field]: "/data/store.enc" }, config), /FILESYSTEM_STORAGE_FORBIDDEN/);
+  for (const field of [
+    "NODEHUB_SESSION_STORE_PATH", "NODEHUB_SESSION_STORE_KEY",
+    "NODEHUB_EARNING_HISTORY_PATH", "NODEHUB_EARNING_HISTORY_KEY",
+    "NODEHUB_TENANT_STORE_PATH", "NODEHUB_TENANT_STORE_KEY",
+  ]) {
+    const value = field.endsWith("_KEY") ? "f".repeat(64) : "/data/store.enc";
+    assert.throws(() => assertProductionConfig({ ...workerEnv, [field]: value }, config), /FILESYSTEM_STORAGE_FORBIDDEN/);
   }
 });
 

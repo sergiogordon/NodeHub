@@ -4,6 +4,7 @@ import { createSiweMessage } from "viem/siwe";
 import { ProviderError } from "./provider-http.mjs";
 import { createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createTenantDirectory } from "./tenant-directory.mjs";
+import { assertSessionStore, assertTenantDirectory } from "./storage/contract.mjs";
 
 const CHALLENGE_TTL = 300000;
 const SESSION_TTL = 8 * 3600000;
@@ -39,8 +40,10 @@ function validTokens(value, now) {
 }
 
 export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore(), tenantDirectory = createTenantDirectory({ now }) }) {
-  if (!store || !(store.challenges instanceof Map) || !(store.sessions instanceof Map) || typeof store.persist !== "function") throw new Error("WALLET_SESSION_STORE_INVALID");
-  if (!tenantDirectory || typeof tenantDirectory.ensureSession !== "function" || typeof tenantDirectory.provisionForIdentity !== "function" || typeof tenantDirectory.resolveSession !== "function" || typeof tenantDirectory.publicSession !== "function") throw new Error("TENANT_DIRECTORY_INVALID");
+  // Shared with the storage adapters so the store and directory contracts have
+  // exactly one definition instead of one per call site.
+  assertSessionStore(store);
+  assertTenantDirectory(tenantDirectory);
   const challenges = store.challenges;
   const sessions = store.sessions;
   const attempts = new Map();

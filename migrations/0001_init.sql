@@ -28,8 +28,10 @@ CREATE TABLE IF NOT EXISTS accounts (
   plan_id           TEXT NOT NULL,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
-  CONSTRAINT accounts_id_shape     CHECK (id LIKE 'acct\_%' ESCAPE '\' AND length(id) BETWEEN 37 AND 70),
+  -- `acct_` plus 32..64 id characters, matching the application's generator.
+  CONSTRAINT accounts_id_shape     CHECK (id LIKE 'acct\_%' ESCAPE '\' AND length(id) BETWEEN 37 AND 69),
   CONSTRAINT accounts_wallet_shape CHECK (wallet_address LIKE '0x%' AND length(wallet_address) = 42),
+  CONSTRAINT accounts_wallet_canonical CHECK (wallet_address = lower(wallet_address)),
   CONSTRAINT accounts_status_domain CHECK (status IN ('active', 'suspended'))
 );
 
@@ -37,9 +39,14 @@ CREATE TABLE IF NOT EXISTS accounts (
 -- records the wallet the subject proved. This is the plan's subject/wallet
 -- uniqueness in its stronger form: a composite UNIQUE (subject, wallet) would
 -- still allow a second account for the same subject under another wallet, and
--- it is implied by this index anyway. The subject binding is what enforces
--- "a subject can never be re-bound to a different wallet", so do not relax this
--- index believing the pair is separately constrained.
+-- it is implied by this index anyway.
+--
+-- What this index does NOT do is stop an UPDATE from re-pointing an existing
+-- row at a different wallet; `accounts.wallet_canonical` only fixes the
+-- spelling. That immutability is enforced by the application today
+-- (`provisionForIdentity` raises TENANT_SUBJECT_WALLET_CONFLICT in
+-- `server/tenant-directory.mjs`) and must be restated as a schema guard in the
+-- migration that moves accounts into D1, rather than assumed from this index.
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_subject_unique ON accounts (unetwork_subject);
 
 CREATE TABLE IF NOT EXISTS organizations (
@@ -47,7 +54,7 @@ CREATE TABLE IF NOT EXISTS organizations (
   account_id  TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
   name        TEXT NOT NULL,
   created_at  TEXT NOT NULL,
-  CONSTRAINT organizations_id_shape CHECK (id LIKE 'org\_%' ESCAPE '\' AND length(id) BETWEEN 36 AND 69)
+  CONSTRAINT organizations_id_shape CHECK (id LIKE 'org\_%' ESCAPE '\' AND length(id) BETWEEN 36 AND 68)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS organizations_account_unique ON organizations (account_id);
@@ -61,7 +68,11 @@ CREATE TABLE IF NOT EXISTS organization_members (
   created_at      TEXT NOT NULL,
   PRIMARY KEY (organization_id, subject_id, wallet_address),
   CONSTRAINT organization_members_role_domain   CHECK (role IN ('owner', 'admin')),
-  CONSTRAINT organization_members_wallet_shape  CHECK (wallet_address LIKE '0x%' AND length(wallet_address) = 42)
+  CONSTRAINT organization_members_wallet_shape  CHECK (wallet_address LIKE '0x%' AND length(wallet_address) = 42),
+  -- Wallet is part of the key, and the application lowercases it
+  -- (`normalizeTenantWallet`). Without this, a checksummed spelling and its
+  -- lowercase form would be two distinct memberships for one identity.
+  CONSTRAINT organization_members_wallet_canonical CHECK (wallet_address = lower(wallet_address))
 );
 
 -- ---------------------------------------------------------------------------
@@ -109,9 +120,14 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at              TEXT NOT NULL,
   updated_at              TEXT NOT NULL,
   CONSTRAINT sessions_id_shape      CHECK (length(id) = 43),
+  -- `wallet_address` is stored exactly as the signing wallet reported it
+  -- (EIP-55), so it is deliberately not lowercased here; the identity
+  -- comparison is case-insensitive in the application.
   CONSTRAINT sessions_wallet_shape  CHECK (wallet_address LIKE '0x%' AND length(wallet_address) = 42),
   CONSTRAINT sessions_chain_domain  CHECK (chain_id > 0),
-  CONSTRAINT sessions_expiry_domain CHECK (access_expires_at > 0 AND expires_at > 0)
+  CONSTRAINT sessions_expiry_domain CHECK (access_expires_at > 0 AND expires_at > 0),
+  CONSTRAINT sessions_account_shape      CHECK (account_id IS NULL OR (account_id LIKE 'acct\_%' ESCAPE '\' AND length(account_id) BETWEEN 37 AND 69)),
+  CONSTRAINT sessions_organization_shape CHECK (organization_id IS NULL OR (organization_id LIKE 'org\_%' ESCAPE '\' AND length(organization_id) BETWEEN 36 AND 68))
 );
 
 CREATE INDEX IF NOT EXISTS sessions_expiry  ON sessions (expires_at);
@@ -148,6 +164,8 @@ CREATE TABLE IF NOT EXISTS billing_events (
   processed_at  TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS billing_events_account ON billing_events (account_id, processed_at);
+
 CREATE TABLE IF NOT EXISTS usage_counters (
   account_id   TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
   period       TEXT NOT NULL,
@@ -181,6 +199,9 @@ CREATE TABLE IF NOT EXISTS earning_history (
   updated_at        TEXT NOT NULL,
   PRIMARY KEY (unetwork_subject, wallet_address, observed_date),
   CONSTRAINT earning_history_wallet_shape CHECK (wallet_address LIKE '0x%' AND length(wallet_address) = 42),
+  -- Part of the primary key, and the application keys observations by the
+  -- lowercased wallet. Mixed case would let one day hold two rows.
+  CONSTRAINT earning_history_wallet_canonical CHECK (wallet_address = lower(wallet_address)),
   CONSTRAINT earning_history_date_shape   CHECK (length(observed_date) = 10),
   CONSTRAINT earning_history_counts_domain CHECK (total_licenses >= 0 AND last_24h >= 0 AND last_7d >= 0 AND last_30d >= 0)
 );
@@ -189,6 +210,10 @@ CREATE INDEX IF NOT EXISTS earning_history_account ON earning_history (account_i
 
 -- Security and commercial events. Never a token, signature, or key: the
 -- application writes only the event type and already-redacted metadata.
+--
+-- `account_id` is nullable because an event can precede tenant binding (a
+-- failed sign-in, for example). Like `sessions.account_id` it is deliberately
+-- not a foreign key yet; the migration that moves accounts into D1 adds it.
 CREATE TABLE IF NOT EXISTS audit_events (
   id          TEXT PRIMARY KEY,
   account_id  TEXT,

@@ -32,9 +32,15 @@ export function assertProductionConfig(env, config) {
     const db = env.DB;
     if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("PRODUCTION_D1_BINDING_REQUIRED");
     if (typeof env.NODEHUB_STORAGE_KEY !== "string" || !KEY_PATTERN.test(env.NODEHUB_STORAGE_KEY)) throw new Error("PRODUCTION_ENCRYPTED_STORAGE_REQUIRED");
-    // A Worker must never be told to read a filesystem path it cannot own.
-    for (const path of [env.NODEHUB_SESSION_STORE_PATH, env.NODEHUB_EARNING_HISTORY_PATH, env.NODEHUB_TENANT_STORE_PATH]) {
-      if (path !== undefined) throw new Error("PRODUCTION_FILESYSTEM_STORAGE_FORBIDDEN");
+    // A Worker must never be told to read a filesystem path it cannot own, and
+    // a leftover per-store key is the same misconfiguration: the runtime would
+    // reject the ambiguity, but the deployment should never get that far.
+    for (const name of [
+      "NODEHUB_SESSION_STORE_PATH", "NODEHUB_SESSION_STORE_KEY",
+      "NODEHUB_EARNING_HISTORY_PATH", "NODEHUB_EARNING_HISTORY_KEY",
+      "NODEHUB_TENANT_STORE_PATH", "NODEHUB_TENANT_STORE_KEY",
+    ]) {
+      if (env[name] !== undefined) throw new Error("PRODUCTION_FILESYSTEM_STORAGE_FORBIDDEN");
     }
     // The runtime can be correct while the deployment still is not. Until the
     // tenant directory and observed earning history are durable, the state that
