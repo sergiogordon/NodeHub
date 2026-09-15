@@ -11,6 +11,8 @@ import { FLEET_PERFORMANCE_ROUTE, scanFleetPerformance } from "./fleet-performan
 import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
+import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
+import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
@@ -119,13 +121,21 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     store: licenseIndexStore,
   });
 
+  const licenseLookup = createLicenseLookup({
+    readPage: (session, { offset, pageSize, ...filters }) => readSource("licenses.list", session, { source: "licenses.list", offset, pageSize }, filters),
+    readIdentities: session => readSource("licenses.ids", session),
+    projectLicense: projectLicenseRow,
+  });
+
   async function load(pathname, context, params) {
     const session = await sessions.requireSession(context);
     if (pathname === LICENSE_DIRECTORY_SEARCH_ROUTE) {
-      const data = await licenseDirectory.search(session, params);
+      const selection = parseLicenseDirectoryQuery(params);
+      const direct = supportsDirectLookup(selection);
+      const data = await (direct ? licenseLookup : licenseDirectory).search(session, params);
       const currentSession = await sessions.requireSession(context);
       if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
-      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "licenses.list", state: "ok" }] });
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: ["licenses.ids", "licenses.list"].map(id => ({ id, state: "ok" })) });
     }
     if (pathname === LICENSE_DIRECTORY_GROUPS_ROUTE) {
       const data = await licenseDirectory.groups(session, params);
@@ -213,16 +223,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     }
     if (pathname === LICENSE_MANAGEMENT_ROUTE) {
       const selection = parseLicenseManagementQuery(params);
-      const identities = await readSource("licenses.ids", session);
-      if (!identities.some(row => row.id === selection.licenseId)) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
-      const pagination = parseReadQuery("/api/licenses", new URLSearchParams({ page: String(selection.page) }));
-      const rows = await readSource("licenses.list", session, pagination);
-      const matches = rows.filter(row => row.id === selection.licenseId);
-      if (matches.length !== 1) throw new ProviderError("LICENSE_PAGE_CHANGED", 409);
-      const row = matches[0];
-      if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) {
-        throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
-      }
+      const { row } = await readOwnedLicenseRow(session, selection.licenseId);
       const readOptional = async (id) => {
         try { return { state: "ok", data: await readSource(id, session, undefined, { licenseId: selection.licenseId }) }; }
         catch (error) {
@@ -295,32 +296,30 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     } else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
     return assertAppEnvelope(pathname, { version: 1, route: pathname, state: entries.every(e => e.state === "ok") ? "ok" : "partial", reason: entries.some(e => e.state !== "ok") ? "some_sources_unavailable" : undefined, data: { ...data, ...(pagination ? { pagination: pageMetadata(pagination, d(pagination.source)) } : {}), source: "upstream", fetchedAt: new Date().toISOString() }, sources });
   }
-  async function readOwnedLicense(session, { licenseId, page }) {
+  async function readOwnedLicenseRow(session, licenseId) {
     const identities = await readSource("licenses.ids", session);
-    if (!identities.some(row => row.id === licenseId)) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
-    const pagination = parseReadQuery("/api/licenses", new URLSearchParams({ page: String(page) }));
-    const rows = await readSource("licenses.list", session, pagination);
-    const matches = rows.filter(row => row.id === licenseId);
-    if (matches.length !== 1) throw new ProviderError("LICENSE_PAGE_CHANGED", 409);
-    const row = matches[0];
-    // Read visibility is not write authority: require the explicit owner field.
+    const identity = identities.find(candidate => candidate.id === licenseId);
+    if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+    const rows = await readSource("licenses.list", session, undefined, { licenseId });
+    // A provider ignoring the selector must never expose or mutate a different
+    // license, even when that different row belongs to the same account.
+    if (rows.length !== 1 || rows[0].id !== licenseId) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+    const row = rows[0];
     if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
+    return { row, identity };
+  }
+
+  async function readOwnedLicense(session, { licenseId }) {
+    const { row } = await readOwnedLicenseRow(session, licenseId);
     return { id: row.id, alias: row.alias ?? "" };
   }
 
-  async function readOwnedMessagingTarget(session, { licenseId, page }) {
-    const identities = await readSource("licenses.ids", session);
-    const identity = identities.find((candidate) => candidate.id === licenseId);
-    if (!identity) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
-
-    const pagination = parseReadQuery("/api/licenses", new URLSearchParams({ page: String(page) }));
-    const rows = await readSource("licenses.list", session, pagination);
-    const matches = rows.filter((candidate) => candidate.id === licenseId);
-    if (matches.length !== 1) throw new ProviderError("LICENSE_PAGE_CHANGED", 409);
-    const row = matches[0];
-    if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) {
-      throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
-    }
+  async function readOwnedMessagingTarget(session, { licenseId }) {
+    const { row, identity } = await readOwnedLicenseRow(session, licenseId);
+    // Captured `licenses.list` rows do not carry the bound/leased flags; they are
+    // joined from the validated identity list by exact license ID. Gating on the
+    // list row alone would reject every real lease. The lease read below is still
+    // the authoritative check.
     if (identity.isLeased !== true && row.isLeased !== true) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
 
     const lease = await readSource("lease.id-by-license", session, undefined, { licenseId });
@@ -402,5 +401,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return body;
   }
 
-  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, invalidateLicenseDirectory: session => licenseDirectory.invalidate(session) };
+  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
 }

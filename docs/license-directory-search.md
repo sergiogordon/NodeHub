@@ -1,5 +1,37 @@
 # Account-wide license and group search
 
+## Interactive lookup
+
+Nonempty alias/ID queries without advanced inventory filters now use a separate
+provider-filtered lookup in `server/license-lookup.mjs`. Each lookup fetches at
+most 20 rows from `licenses_get_licenses` using the `search`, `isLeased`, and
+`isBound` fields observed in the public portal client. Unlike the paged body in
+`docs/backend-requirements.md`, these filter fields are **not yet confirmed
+against a live authenticated response**; live acceptance is still outstanding.
+It does not build the fleet index. The short-lived cache and in-flight requests
+are keyed by tenant, authenticated subject, wallet, and query. Failed requests
+are not cached; alias writes invalidate both paths.
+
+The provider filter is a fast path, not the guarantee. The account's membership
+list is read once per account and joined by exact license ID, because captured
+`licenses.list` rows do not carry the bound/leased flags at all. Requested exact
+filters are then re-applied locally, so a provider that ignores them cannot
+present an unleased license as a messaging target; rows dropped that way make
+the provider total untrustworthy, so it is reported as null. `search` remains
+provider-side because it is a fuzzy match this layer cannot verify.
+
+Filtered responses do not prove global facet totals, so unavailable counts are
+null. Provider latency and filter behavior still require live acceptance.
+
+Selected license details are reread by exact `licenseId`, not their former
+inventory page. Fresh membership, explicit owner wallet, active lease, and
+conversation checks remain required.
+
+## Full inventory and advanced filters
+
+The index behavior below applies to browsing and queries with advanced filters,
+not to the interactive lookup described above.
+
 NodeHub keeps table rendering paginated, but a license query is no longer
 limited to the currently visible provider page. A first account-wide browse or
 query for an authenticated account builds a short-lived server-side directory from the

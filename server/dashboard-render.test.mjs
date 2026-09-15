@@ -371,15 +371,16 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   const dispenser = render("DispenserWorkspace", { data: { source: "upstream", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }], groups: [] }, missing: [] });
   assert.match(dispenser, /Public distribution/); assert.match(dispenser, /No URL generated/); assert.match(dispenser, /Prepare draft/); assert.match(dispenser, /Nothing is published or changed/);
   assert.match(readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8"), /No provider request was sent/);
-  assert.match(readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8"), /aria-describedby=\"messages-content-boundary\"/);
+  assert.match(readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8"), /aria-controls=\"message-target-results\"/);
 
   const messages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [] });
-  assert.match(messages, /Choose a license to open its conversation/); assert.match(messages, /Account counts/); assert.match(messages, /Find a license to message/); assert.match(messages, /lease-scoped conversation/);
+  assert.match(messages, /Your next conversation starts here/); assert.match(messages, /Operators/); assert.match(messages, /Search all licenses by alias or ID/); assert.match(messages, /Nothing sends automatically/);
+  assert.doesNotMatch(messages, /Open account inbox|Message counts are unavailable|Messaging status/);
   const targetedMessages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [], licenses: { source: "upstream", groups: [], licenses: [{ id: "license-1", alias: "Leased node", isLeased: true, leaseTo: "2028-09-01" }], pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false } }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} } });
-  assert.match(targetedMessages, /Leased node/); assert.match(targetedMessages, /Leased/); assert.match(targetedMessages, /Search all licenses by alias or last 4/);
+  assert.match(targetedMessages, /Leased node/); assert.match(targetedMessages, /Leased/); assert.match(targetedMessages, /Search all licenses by alias or ID/);
   assert.match(targetedMessages, /Draft queue/); assert.match(targetedMessages, /Prepare drafts for this page/); assert.match(targetedMessages, /Current page · max 12/); assert.match(targetedMessages, /does not scan thousands of licenses/);
   const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
-  assert.match(messagingSource, /Draft with verified context/); assert.match(messagingSource, /Use this draft/); assert.match(messagingSource, /NodeHub never sends automatically/); assert.match(messagingSource, /autoAssist/);
+  assert.match(messagingSource, /Suggest a reply/); assert.match(messagingSource, /Use this draft/); assert.match(messagingSource, /NodeHub never sends automatically/); assert.match(messagingSource, /autoAssist/);
 
   const incentives = render("NetworkIncentivesWorkspace", { summary, summaryMissing: [], statistics, statisticsMissing: [], earningCounts: null });
   assert.match(incentives, /Network incentives summary/); assert.match(incentives, /Hourly incentives/); assert.match(incentives, /Read-only by design/);
