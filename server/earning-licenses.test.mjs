@@ -1,14 +1,16 @@
-import test from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { countEarningLicenses } from "./earning-licenses.mjs";
 import { createLiveData } from "./live-data.mjs";
 
 // Every scan emits one page-decision line through console.log. Capture it so
-// these suites stay quiet and so the line itself can be asserted here.
+// these suites stay quiet and so the line itself can be asserted here. The swap
+// is installed per test rather than at module scope, so a throw before or
+// between tests cannot leave console.log replaced for the rest of the run.
 const scanLogs = [];
-const consoleLog = console.log;
-console.log = line => scanLogs.push(line);
-test.after(() => { console.log = consoleLog; });
+let consoleLog = null;
+beforeEach(() => { scanLogs.length = 0; consoleLog = console.log; console.log = line => scanLogs.push(line); });
+afterEach(() => { if (consoleLog !== null) console.log = consoleLog; consoleLog = null; });
 
 const rows = Array.from({ length: 205 }, (_, i) => ({ licenseId: "license-" + i, totalCount: 205, ups24hMicros: i % 2 ? 1 : 0, ups7dMicros: i < 150 ? 2 : -1, ups30dMicros: 1 }));
 const membership = rows.map(row => ({ id: row.licenseId }));
@@ -45,11 +47,14 @@ test("earning counts walk a large fleet at what the provider actually serves", a
   assert.match(result.startedAt, /^\d{4}-\d{2}-\d{2}T/); assert.match(result.fetchedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(JSON.stringify(result).includes("license-"), false);
 
-  // One line per scan, naming the decision and nothing account-specific.
+  // One line per scan, naming the decision and nothing account-specific: the
+  // fleet size belongs to the account, so it is not in the line even though
+  // this fake fleet is exactly `fleetSize` licenses.
   const lines = scanLogs.slice(before);
   assert.equal(lines.length, 1);
-  assert.deepEqual(JSON.parse(lines[0]), { event: "license_scan_pages", source: "statistics.license-performance", owned: fleetSize, pageSize: 25, probeHonored: false, probeFellBack: false });
+  assert.deepEqual(JSON.parse(lines[0]), { event: "license_scan_pages", source: "statistics.license-performance", pageSize: 25, probeHonored: false, probeFellBack: false });
   assert.equal(/license-\d/.test(lines[0]), false);
+  assert.equal(lines[0].includes(String(fleetSize)), false);
 });
 test("earning counts reject incomplete, duplicate, substituted and drifting pages", async () => {
   for (const mutate of [page => page.slice(1), page => [...page, page[0]], page => page.map(row => ({ ...row, licenseId: "foreign" })), page => page.map(row => ({ ...row, licenseId: rows[0].licenseId })), page => page.map(row => ({ ...row, totalCount: 206 })), page => page.map(row => ({ ...row, ups24hMicros: Number.MAX_SAFE_INTEGER + 1 }))]) {

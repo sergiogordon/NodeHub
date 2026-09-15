@@ -54,9 +54,12 @@ export function createLicensePageWalker({ readPage, ownedSize, source = DEFAULT_
       adoptProbe(rows, offset);
       return rows;
     } catch (error) {
-      // A probe the provider refuses retries once at the observed size so the
-      // scan can still complete, but the original error is what surfaces when
-      // the provider is simply down.
+      // A probe the provider refuses retries once at the observed size. That is
+      // the size a small fleet still finishes in one invocation, and the one a
+      // fleet too large for the 50-subrequest ceiling was already stuck on, so
+      // the retry preserves the previous behaviour rather than adding a failure
+      // of its own. The original error is what surfaces when the provider is
+      // simply down.
       try {
         const rows = await readPage(offset, minPageSize);
         pageSize = minPageSize;
@@ -78,8 +81,10 @@ export function createLicensePageWalker({ readPage, ownedSize, source = DEFAULT_
       if (probed) return readPage(offset, pageSize);
       probed = true;
       const rows = await readProbe(offset);
-      // One line per scan, naming the decision and nothing account-specific.
-      log(JSON.stringify({ event: "license_scan_pages", source, owned: ownedSize, pageSize, probeHonored, probeFellBack }));
+      // One line per scan, naming the decision and nothing account-specific:
+      // the fleet's own size is an account value, so it is deliberately not
+      // logged even though the walker knows it.
+      log(JSON.stringify({ event: "license_scan_pages", source, pageSize, probeHonored, probeFellBack }));
       return rows;
     },
   };

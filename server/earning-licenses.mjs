@@ -31,9 +31,13 @@ export async function countEarningLicenses({ readMembership, readPage, now = Dat
     // every round after it keeps at most four simultaneous, read-only upstream
     // requests at that one size.
     const walker = createLicensePageWalker({ readPage, ownedSize: owned.size, source: SCAN_SOURCE });
-    consume(await walker.read(0, walker.pageSize), 0, walker.pageSize);
-    for (let offset = walker.pageSize; offset < owned.size; offset += walker.pageSize * 4) {
-      const pageSize = walker.pageSize;
+    // The probe read adopts the page size, so the size is read back *after* the
+    // await: the first page's coverage check has to use the size the provider
+    // honored, not the one that was asked for.
+    const firstPage = await walker.read(0, walker.pageSize);
+    const pageSize = walker.pageSize;
+    consume(firstPage, 0, pageSize);
+    for (let offset = pageSize; offset < owned.size; offset += pageSize * 4) {
       const offsets = Array.from({ length: 4 }, (_, i) => offset + i * pageSize).filter(n => n < owned.size);
       const pages = await Promise.all(offsets.map(n => walker.read(n, pageSize)));
       pages.forEach((rows, index) => consume(rows, offsets[index], pageSize));

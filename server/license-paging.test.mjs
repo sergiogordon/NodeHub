@@ -178,11 +178,12 @@ test("one log line per scan names the decision and carries no license id", async
   assert.deepEqual(JSON.parse(lines[0]), {
     event: "license_scan_pages",
     source: "statistics.license-performance",
-    owned: FLEET_SIZE,
     pageSize: MIN_PAGE_SIZE,
     probeHonored: false,
     probeFellBack: false,
   });
-  assert.deepEqual(Object.keys(JSON.parse(lines[0])).sort(), ["event", "owned", "pageSize", "probeFellBack", "probeHonored", "source"]);
-  assert.equal(/license-\d/.test(lines[0]), false);
+  // The fleet's own size is an account value, so the line names the decision
+  // and nothing about the account that made it.
+  assert.deepEqual(Object.keys(JSON.parse(lines[0])).sort(), ["event", "pageSize", "probeFellBack", "probeHonored", "source"]);
+  assert.equal(/\d{3,}/.test(lines[0]), false);
 });

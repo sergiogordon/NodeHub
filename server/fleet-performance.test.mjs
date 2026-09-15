@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import { scanFleetPerformance } from "./fleet-performance.mjs";
 
 // Every scan emits one page-decision line through console.log. Capture it so
-// these suites stay quiet and so the line itself can be asserted here.
+// these suites stay quiet and so the line itself can be asserted here. The swap
+// is installed per test rather than at module scope, so a throw before or
+// between tests cannot leave console.log replaced for the rest of the run.
 const scanLogs = [];
-const consoleLog = console.log;
-console.log = line => scanLogs.push(line);
-test.after(() => { console.log = consoleLog; });
+let consoleLog = null;
+beforeEach(() => { scanLogs.length = 0; consoleLog = console.log; console.log = line => scanLogs.push(line); });
+afterEach(() => { if (consoleLog !== null) console.log = consoleLog; consoleLog = null; });
 
 const rows = Array.from({ length: 205 }, (_, index) => ({
   licenseId: `license-${index}`,
@@ -70,7 +72,10 @@ test("whole-fleet performance scan walks a large fleet at what the provider serv
   assert.equal(JSON.stringify(result).includes("totalCount"), false);
   const lines = scanLogs.slice(before);
   assert.equal(lines.length, 1);
-  assert.deepEqual(JSON.parse(lines[0]), { event: "license_scan_pages", source: "statistics.license-performance", owned: fleetSize, pageSize: 25, probeHonored: false, probeFellBack: false });
+  // The fleet's own size is an account value, so the line names the decision
+  // and not how many licenses the account owns.
+  assert.deepEqual(JSON.parse(lines[0]), { event: "license_scan_pages", source: "statistics.license-performance", pageSize: 25, probeHonored: false, probeFellBack: false });
+  assert.equal(lines[0].includes(String(fleetSize)), false);
 });
 
 test("whole-fleet performance scan fails closed for incomplete or substituted pages", async () => {

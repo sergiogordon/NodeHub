@@ -57,9 +57,13 @@ export async function scanFleetPerformance({ readMembership, readPage, now = Dat
     // round after it keeps at most four simultaneous upstream reads at that one
     // size.
     const walker = createLicensePageWalker({ readPage, ownedSize: owned.size, source: SCAN_SOURCE });
-    consume(await walker.read(0, walker.pageSize), 0, walker.pageSize);
-    for (let offset = walker.pageSize; offset < owned.size; offset += walker.pageSize * 4) {
-      const pageSize = walker.pageSize;
+    // The probe read adopts the page size, so the size is read back *after* the
+    // await: the first page's coverage check has to use the size the provider
+    // honored, not the one that was asked for.
+    const firstPage = await walker.read(0, walker.pageSize);
+    const pageSize = walker.pageSize;
+    consume(firstPage, 0, pageSize);
+    for (let offset = pageSize; offset < owned.size; offset += pageSize * 4) {
       const offsets = Array.from({ length: 4 }, (_, index) => offset + index * pageSize).filter(value => value < owned.size);
       const pages = await Promise.all(offsets.map(value => walker.read(value, pageSize)));
       pages.forEach((page, index) => consume(page, offsets[index], pageSize));
