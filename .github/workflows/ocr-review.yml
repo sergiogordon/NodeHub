@@ -1,16 +1,16 @@
 name: Open Code Review
 
 # Two jobs, deliberately:
-#   review - runs pull-request code with contents:read only and no git credentials.
-#   notify - runs trusted base/default-ref scripts with the write scopes needed to
-#            publish the PR comment and (optionally) repository_dispatch.
-# Fork pull requests skip the review job entirely, before any checkout or key
-# resolution, so untrusted code never runs in a job that holds a key.
+#   review - runs the nightly review with contents:read and no git credentials.
+#   notify - runs trusted default-branch scripts with the write scope needed for
+#            the optional repository_dispatch handoff.
+# The workflow runs nightly on main (07:00 UTC) and by manual dispatch only.
+# It reviews what landed on main since the previous successful nightly run, and
+# makes no model call at all on a night when main has not moved.
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "0 7 * * *"
   workflow_dispatch:
     inputs:
       from:
@@ -26,19 +26,22 @@ permissions:
   contents: read
 
 concurrency:
-  group: ocr-review-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ocr-review-${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a review that is already running.
+  cancel-in-progress: false
 
 jobs:
   review:
     name: OCR diff review
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
       expected_head: ${{ steps.range.outputs.expected_head }}
+      reviewed: ${{ steps.reviewed.outputs.reviewed }}
+      mode: ${{ steps.range.outputs.mode }}
     permissions:
       contents: read
+      actions: read # read the previous successful nightly run for the range base
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
         with:
@@ -51,45 +54,55 @@ jobs:
           node-version: 24
           cache: npm
 
-      - run: npm ci
-
       - name: Resolve review range
         id: range
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
           INPUT_FROM: ${{ inputs.from }}
           INPUT_TO: ${{ inputs.to }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          zero=0000000000000000000000000000000000000000
           mode=""
           range_from=""
           range_to=""
           commit=""
+          reason=""
+          # Exactly two shapes: the nightly schedule, and the catch-all manual
+          # dispatch (from/to inputs, or the dispatched commit).
           case "$EVENT_NAME" in
-            pull_request)
-              if [ -z "$PR_BASE_SHA" ] || [ -z "$PR_HEAD_SHA" ]; then
-                echo "::error::Pull request base/head SHA missing from the event payload."
-                exit 1
-              fi
-              mode=range
-              range_from="$PR_BASE_SHA"
-              range_to="$PR_HEAD_SHA"
-              ;;
-            push)
-              if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$zero" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-                mode=range
-                range_from="$PUSH_BEFORE"
-                range_to="$HEAD_SHA"
+            schedule)
+              # Base is the head of the previous successful scheduled run, but
+              # only while it is still an ancestor of HEAD: a rewritten main
+              # invalidates it.
+              previous="$(gh run list --workflow=ocr-review.yml --event=schedule --status=success --limit=1 --json headSha --jq '.[0].headSha' 2>/dev/null || true)"
+              base=""
+              if [ -n "$previous" ] && git merge-base --is-ancestor "$previous" HEAD 2>/dev/null; then
+                base="$previous"
+                echo "::notice::Review base is the previous successful nightly head $previous, an ancestor of $HEAD_SHA."
               else
-                echo "::notice::Push base ${PUSH_BEFORE:-<empty>} is not available locally; reviewing the pushed commit instead of a range."
-                mode=commit
-                commit="$HEAD_SHA"
+                base="$(git rev-list -1 --before='24 hours ago' HEAD)"
+                if [ -n "$previous" ]; then
+                  echo "::notice::Previous nightly head $previous is missing or no longer an ancestor of $HEAD_SHA; using the newest commit before 24 hours ago ($base)."
+                else
+                  echo "::notice::No previous successful nightly run; using the newest commit before 24 hours ago ($base)."
+                fi
+              fi
+              if [ -z "$base" ]; then
+                mode=none
+                reason="no base commit could be resolved"
+              elif [ "$base" = "$HEAD_SHA" ]; then
+                mode=none
+                reason="the resolved base is already the current head"
+              elif [ -z "$(git diff --name-only "$base..$HEAD_SHA")" ]; then
+                mode=none
+                reason="the resolved range contains no changed files"
+              else
+                mode=range
+                range_from="$base"
+                range_to="$HEAD_SHA"
               fi
               ;;
             *)
@@ -107,14 +120,19 @@ jobs:
               fi
               ;;
           esac
-          if [ "$mode" = "range" ]; then
-            head_ref="$range_to"
+          if [ "$mode" = "none" ]; then
+            # Nothing to review: keep a head for the notify lane, resolve nothing.
+            expected_head="$HEAD_SHA"
           else
-            head_ref="$commit"
-          fi
-          if ! expected_head="$(git rev-parse "${head_ref}^{commit}" 2>/dev/null)"; then
-            echo "::error::Cannot resolve the expected head revision '$head_ref' in this checkout."
-            exit 1
+            if [ "$mode" = "range" ]; then
+              head_ref="$range_to"
+            else
+              head_ref="$commit"
+            fi
+            if ! expected_head="$(git rev-parse "${head_ref}^{commit}" 2>/dev/null)"; then
+              echo "::error::Cannot resolve the expected head revision '$head_ref' in this checkout."
+              exit 1
+            fi
           fi
           {
             echo "mode=$mode"
@@ -122,10 +140,31 @@ jobs:
             if [ -n "$range_to" ]; then echo "to=$range_to"; fi
             if [ -n "$commit" ]; then echo "commit=$commit"; fi
             echo "expected_head=$expected_head"
+            echo "reason=$reason"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Skip review (nothing new on main)
+        if: steps.range.outputs.mode == 'none'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          REASON: ${{ steps.range.outputs.reason }}
+        run: |
+          set -euo pipefail
+          message="Nothing new on main since ${HEAD_SHA} (${REASON:-the resolved range is empty}) - no review was run and no model call was made."
+          {
+            echo "## Open Code Review (nightly main)"
+            echo ""
+            echo "Skipped - ${message}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::${message}"
+
+      - run: npm ci
+        if: steps.range.outputs.mode != 'none'
 
       - name: Run OCR diff review (advisory; the gate is enforced after uploads)
         id: ocr
+        if: steps.range.outputs.mode != 'none'
         continue-on-error: true
         shell: bash
         env:
@@ -140,11 +179,12 @@ jobs:
           OCR_EXPECTED_HEAD: ${{ steps.range.outputs.expected_head }}
         run: |
           set -euo pipefail
-          # Repository-variable fallback for the same-repo runs only, and only
-          # with an explicit opt-in: a repository variable is readable by
-          # anyone with repository read access, so an API key must not be
-          # accepted from that source by accident. This job is skipped for
-          # fork pull requests, so the value never reaches untrusted code.
+          # The key is materialized in this step only, so nothing else in the
+          # job - including the dependency install - ever holds it.
+          # Repository-variable fallback only, and only with an explicit
+          # opt-in: a repository variable is readable by anyone with repository
+          # read access, so an API key must not be accepted from that source by
+          # accident.
           if [ -z "${OPENCODE_GO_API_KEY}" ] && [ -n "${OPENCODE_GO_API_KEY_VAR}" ]; then
             if [ "${OCR_ALLOW_VARIABLE_KEY}" != "true" ]; then
               {
@@ -171,8 +211,20 @@ jobs:
           fi
           npm run ocr:ci
 
+      - name: Record review outcome
+        id: reviewed
+        if: always() && steps.range.outputs.mode != 'none'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f .opencodereview/reports/ci-review.json ]; then
+            echo "reviewed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reviewed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload OCR report
-        if: always()
+        if: always() && steps.range.outputs.mode != 'none'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, pinned 2026-09-14
         with:
           name: ocr-ci-review-${{ github.run_id }}
@@ -183,7 +235,7 @@ jobs:
       # Last step on purpose: a merge-gate failure must not suppress the report
       # artifact or the agent handoff that runs in the notify job.
       - name: Enforce OCR result
-        if: steps.ocr.outcome == 'failure'
+        if: steps.range.outputs.mode != 'none' && steps.ocr.outcome == 'failure'
         shell: bash
         run: |
           echo "::error::OCR review did not pass (merge gate, partial review, empty scope, or workflow error). See the run summary and the ocr-ci-review artifact."
@@ -192,18 +244,19 @@ jobs:
   notify:
     name: OCR agent handoff
     needs: review
-    # Runs for success and failure so a gate failure still hands off findings.
-    if: always() && needs.review.result != 'skipped'
+    # Runs only when the review actually produced a report (success or gate
+    # failure), so a quiet night and a run that failed before reviewing publish
+    # nothing.
+    if: always() && needs.review.outputs.reviewed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write # repository_dispatch only (workflow_dispatch/repository_dispatch are the documented GITHUB_TOKEN exceptions)
-      pull-requests: write # gh pr comment
     steps:
-      # Trusted ref only. Pull-request head code never runs in this job.
+      # Trusted ref only. No unreviewed ref can run code in this job.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Check trusted OCR scripts
@@ -237,12 +290,6 @@ jobs:
           OCR_EXPECTED_HEAD_SHA: ${{ needs.review.outputs.expected_head }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ocr-ci-notify.mjs
-
-      - name: Comment on pull request
-        if: github.event_name == 'pull_request' && steps.notify.outputs.pr_comment_path != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh pr comment "${{ github.event.pull_request.number }}" --body-file .opencodereview/reports/ci-agent-pr-comment.md
 
       - name: Upload agent handoff payload
         if: always() && (steps.notify.outputs.has_findings == 'true' || steps.notify.outputs.status == 'not_reviewed' || steps.notify.outputs.status == 'partial')

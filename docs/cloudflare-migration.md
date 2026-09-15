@@ -919,11 +919,11 @@ Two repository secrets carry the credentials: `CLOUDFLARE_API_TOKEN` and
 need to be.
 
 Publishing has no second origin. The Vercel project left over from the
-pre-Cloudflare hosting is detached from the repository, so a push to `main`
-produces one build and one publish: the Worker. See
-[The detached Vercel project](#the-detached-vercel-project).
+pre-Cloudflare hosting is detached from the repository and deleted from the
+account, so a push to `main` produces one build and one publish: the Worker.
+See [The retired Vercel project](#the-retired-vercel-project).
 
-### The detached Vercel project
+### The retired Vercel project
 
 The Vercel project `unetwork-uno-dashboard` was a residue of the pre-Cloudflare
 hosting, not a second deployment of the same product: it built the same
@@ -959,17 +959,31 @@ $ GET https://api.vercel.com/v9/projects/unetwork-uno-dashboard
 ```
 
 The last Vercel build is the merge commit `0219ac2` at 19:34Z; no push since has
-produced one. The project itself still exists with that build as its production
-deployment, so `https://unetwork-uno-dashboard.vercel.app` keeps answering a
-stale copy of the frontend whose `/api/health` is a `404`. Deleting the project
-removes that last surface; nothing in this repository depends on it:
+produced one. The project was then deleted outright, later the same day, so no
+stale copy of the frontend answers anywhere. Nothing in this repository depended
+on it:
 
-```bash
-vercel project rm unetwork-uno-dashboard
+```text
+$ vercel project rm unetwork-uno-dashboard
+> Success! Project unetwork-uno-dashboard removed
+
+$ vercel project ls                       # the project is gone from the account
+  (no unetwork entry)
+$ GET https://api.vercel.com/v9/projects/unetwork-uno-dashboard
+  404  {"error":{"code":"not_found","message":"Project not found."}}
+$ GET https://unetwork-uno-dashboard.vercel.app/
+  404  DEPLOYMENT_NOT_FOUND
 ```
 
 Linking the project to run the detach created `.vercel/` and `.env.local`
 locally, and both are gitignored now.
+
+Deleting it is not a cost decision. The account is on Vercel's Pro plan and
+holds seventeen projects, so the subscription is the same whether
+`unetwork-uno-dashboard` exists or not; removing it ends this app's build usage
+and its duplicate public surface, and NodeHub itself runs entirely on
+Cloudflare — a Worker plus D1 on the Free plan — with no Vercel component
+anywhere in the serving path.
 
 ## Custom domains
 

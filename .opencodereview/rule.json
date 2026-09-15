@@ -45,7 +45,7 @@
     },
     {
       "path": ".github/workflows/**/*.{yml,yaml}",
-      "rule": "Review CI for secret leakage, overly broad permissions, untrusted pull-request code running with keys or write tokens, unpinned actions, and skipped verification steps. The review job must stay contents:read with persist-credentials:false and must skip fork pull requests before checkout; only the trusted notification job may hold contents:write/pull-requests:write, and it must never execute pull-request head code."
+      "rule": "Review CI for secret leakage, overly broad permissions, untrusted code running with keys or write tokens, unpinned actions, and skipped verification steps. The review job runs only from a nightly schedule or a manual dispatch on main, so no pull-request head code can reach it: it must stay contents:read plus actions:read with persist-credentials:false, and the review key must appear in exactly one step, never handed to other steps through the environment. Only the trusted notification job may hold contents:write, and it must never execute code from anywhere but the default branch. A night with no new commits must skip the install, the key, and the model call entirely."
     },
     {
       "path": "scripts/**/*.mjs",

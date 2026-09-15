@@ -1491,40 +1491,248 @@ test("report findings cannot inject Markdown or HTML into rendered handoff text"
   assert.equal(escapeMarkdownInline("a`b<c>d&e"), "a'b&lt;c&gt;d&amp;e");
 });
 
-test("ocr workflow keeps the security architecture in place", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/ocr-review.yml", import.meta.url), "utf8");
+function readOcrWorkflow() {
+  return readFileSync(new URL("../.github/workflows/ocr-review.yml", import.meta.url), "utf8");
+}
+
+function splitOcrJobs(workflow) {
   const [reviewSection, notifySection] = workflow.split(/\n {2}notify:\n/);
   assert.ok(reviewSection && notifySection, "workflow should define review and notify jobs");
+  return [reviewSection, notifySection];
+}
 
-  assert.match(
-    reviewSection,
-    /if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+test("ocr workflow runs nightly and on manual dispatch only", () => {
+  const workflow = readOcrWorkflow();
+  const triggerBlock = workflow.slice(0, workflow.indexOf("\npermissions:"));
+  assert.ok(triggerBlock.length > 0, "the trigger block must precede the workflow permissions");
+
+  assert.match(triggerBlock, /^on:\n/m);
+  assert.match(triggerBlock, /^ {2}schedule:\n/m);
+  assert.match(triggerBlock, /^ {4}- cron: "0 7 \* \* \*"$/m);
+  assert.match(triggerBlock, /^ {2}workflow_dispatch:\n/m);
+  // No per-pull-request and no per-push review remains.
+  assert.doesNotMatch(triggerBlock, /pull_request:/);
+  assert.doesNotMatch(triggerBlock, /push:/);
+  assert.doesNotMatch(triggerBlock, /branches:/);
+
+  // The manual-dispatch inputs stay byte-for-byte as they were.
+  assert.ok(
+    workflow.includes(
+      [
+        "  workflow_dispatch:",
+        "    inputs:",
+        "      from:",
+        '        description: "Optional base ref or SHA for a range review (requires to)"',
+        "        required: false",
+        '        default: ""',
+        "      to:",
+        '        description: "Optional head ref or SHA for a range review (requires from)"',
+        "        required: false",
+        '        default: ""',
+        "",
+      ].join("\n"),
+    ),
+    "the workflow_dispatch from/to inputs must be unchanged",
   );
-  assert.doesNotMatch(reviewSection, /github\.token/);
-  assert.equal((reviewSection.match(/persist-credentials: false/g) ?? []).length, 1);
+});
+
+test("ocr workflow keeps the fail-closed review architecture", () => {
+  const workflow = readOcrWorkflow();
+  const [reviewSection, notifySection] = splitOcrJobs(workflow);
+
+  // The review job holds contents:read plus actions:read, and nothing anywhere
+  // holds pull-requests:write now that the PR path is gone.
+  assert.match(reviewSection, /permissions:\n {6}contents: read\n {6}actions: read/);
+  assert.doesNotMatch(workflow, /pull-requests: write/);
+  assert.doesNotMatch(workflow, /gh pr comment/);
+  assert.doesNotMatch(workflow, /Comment on pull request/);
+  // No pull-request trigger, permission or context survives anywhere.
+  assert.doesNotMatch(workflow, /pull_request/);
+
+  // Every checkout keeps credentials out of .git/config, and every action is
+  // pinned to a 40-character SHA (never a floating tag).
+  const checkoutCount = (workflow.match(/uses: actions\/checkout@/g) ?? []).length;
+  assert.equal(checkoutCount, 2, "review and notify each check out once");
+  assert.equal((workflow.match(/persist-credentials: false/g) ?? []).length, checkoutCount);
+  const pins = [...workflow.matchAll(/uses: (actions\/[a-z-]+)@([0-9a-f]+)/g)];
+  assert.equal(pins.length, 6, "every pinned action in both jobs");
+  for (const [, action, sha] of pins) {
+    assert.equal(sha.length, 40, `${action} must be pinned to a 40-character SHA`);
+  }
+  assert.doesNotMatch(workflow, /uses: actions\/[a-z-]+@v\d/);
+
+  // Fail-closed plumbing stays in place on the review side.
   assert.match(reviewSection, /continue-on-error: true/);
-  assert.match(reviewSection, /if: steps\.ocr\.outcome == 'failure'/);
   assert.match(reviewSection, /OCR_EXPECTED_HEAD: \$\{\{ steps\.range\.outputs\.expected_head \}\}/);
   // A key that only exists as a repository (non-secret) variable needs an
   // explicit opt-in, and the fallback must mask the value before exporting it.
   assert.match(reviewSection, /OCR_ALLOW_VARIABLE_KEY: \$\{\{ vars\.OCR_ALLOW_VARIABLE_KEY \|\| 'false' \}\}/);
   assert.match(reviewSection, /if \[ "\$\{OCR_ALLOW_VARIABLE_KEY\}" != "true" \]; then/);
   assert.match(reviewSection, /add-mask::\$\{OPENCODE_GO_API_KEY_VAR\}/);
+  assert.match(reviewSection, /OCR_MERGE_GATE: \$\{\{ vars\.OCR_MERGE_GATE \|\| 'false' \}\}/);
+  assert.match(reviewSection, /OCR_ALLOW_EMPTY_REVIEW: \$\{\{ vars\.OCR_ALLOW_EMPTY_REVIEW \|\| '' \}\}/);
   // The subscription is the only key the lane may accept.
   assert.doesNotMatch(reviewSection, /DEEPSEEK/);
-  assert.match(reviewSection, /uses: actions\/checkout@[0-9a-f]{40}/);
-  assert.match(reviewSection, /uses: actions\/setup-node@[0-9a-f]{40}/);
-  assert.doesNotMatch(reviewSection, /uses: actions\/[a-z-]+@v\d/);
+  // The job exposes the range mode and whether a report was produced.
+  assert.match(reviewSection, /mode: \$\{\{ steps\.range\.outputs\.mode \}\}/);
+  assert.match(reviewSection, /reviewed: \$\{\{ steps\.reviewed\.outputs\.reviewed \}\}/);
 
-  assert.match(notifySection, /if: always\(\) && needs\.review\.result != 'skipped'/);
-  assert.match(notifySection, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.sha \}\}/);
-  assert.match(notifySection, /pull-requests: write/);
+  // The notify job keeps the trusted checkout, the trusted-script check, the
+  // artifact download, the expected-head binding, and the handoff upload.
+  assert.match(notifySection, /if: always\(\) && needs\.review\.outputs\.reviewed == 'true'/);
   assert.match(notifySection, /contents: write/);
+  // The notify job still checks out a trusted ref, never an untrusted one.
+  assert.match(notifySection, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(notifySection, /persist-credentials: false/);
-  assert.match(notifySection, /gh pr comment/);
+  assert.match(notifySection, /if \[ -f scripts\/ocr-ci-notify\.mjs \]; then/);
+  assert.match(notifySection, /name: ocr-ci-review-\$\{\{ github\.run_id \}\}/);
   assert.match(notifySection, /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
   assert.match(notifySection, /OCR_EXPECTED_HEAD_SHA: \$\{\{ needs\.review\.outputs\.expected_head \}\}/);
+  assert.match(notifySection, /node scripts\/ocr-ci-notify\.mjs/);
+  assert.match(notifySection, /name: ocr-agent-handoff-\$\{\{ github\.run_id \}\}/);
   assert.doesNotMatch(notifySection, /uses: actions\/[a-z-]+@v\d/);
 
   assert.doesNotMatch(workflow, /DEEPSEEK/);
+});
+
+test("ocr workflow resolves the nightly range from the previous successful run", () => {
+  const [reviewSection] = splitOcrJobs(readOcrWorkflow());
+
+  // The job reads run history with the workflow token, so it holds actions:read.
+  assert.match(reviewSection, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(
+    reviewSection,
+    /gh run list --workflow=ocr-review\.yml --event=schedule --status=success --limit=1 --json headSha --jq '\.\[0\]\.headSha'/,
+  );
+  // The previous head is accepted only while it is still an ancestor of HEAD.
+  assert.match(reviewSection, /git merge-base --is-ancestor "\$previous" HEAD/);
+  // Otherwise the base is the newest commit before the 24-hour window.
+  assert.match(reviewSection, /git rev-list -1 --before='24 hours ago' HEAD/);
+  // The chosen base is announced.
+  assert.match(reviewSection, /::notice::Review base is the previous successful nightly head/);
+
+  // Every mode=none condition is present: no base, base == head, empty diff.
+  assert.match(reviewSection, /if \[ -z "\$base" \]; then\n {16}mode=none/);
+  assert.match(reviewSection, /elif \[ "\$base" = "\$HEAD_SHA" \]; then\n {16}mode=none/);
+  assert.match(reviewSection, /elif \[ -z "\$\(git diff --name-only "\$base\.\.\$HEAD_SHA"\)" \]; then\n {16}mode=none/);
+  // A quiet night still records why, and its head, without resolving a range.
+  assert.match(reviewSection, /if \[ "\$mode" = "none" \]; then[\s\S]*?expected_head="\$HEAD_SHA"/);
+  assert.match(reviewSection, /echo "mode=\$mode"/);
+  assert.match(reviewSection, /echo "reason=\$reason"/);
+  // The manual-dispatch fallback is untouched.
+  assert.match(reviewSection, /Manual dispatch without inputs reviews the dispatched commit/);
+
+  // The step handles exactly two shapes: the nightly schedule and the manual
+  // catch-all. The dead pull-request and push plumbing is gone.
+  const rangeStep = reviewSection.slice(
+    reviewSection.indexOf("name: Resolve review range"),
+    reviewSection.indexOf("name: Skip review (nothing new on main)"),
+  );
+  assert.ok(rangeStep.length > 0, "the range step should be found");
+  assert.doesNotMatch(rangeStep, /pull_request/i);
+  assert.doesNotMatch(rangeStep, /push/i);
+  assert.doesNotMatch(rangeStep, /PR_[A-Z_]+/);
+  assert.doesNotMatch(rangeStep, /PUSH_BEFORE/);
+  assert.equal((rangeStep.match(/^ {12}(?:\w+|\*)\)$/gm) ?? []).length, 2);
+  assert.match(rangeStep, /^ {12}schedule\)$/m);
+  assert.match(rangeStep, /^ {12}\*\)$/m);
+});
+
+test("ocr workflow skips every paid step when there is nothing new", () => {
+  const workflow = readOcrWorkflow();
+  const [reviewSection, notifySection] = splitOcrJobs(workflow);
+
+  // The skip path names the reason and the commit, and is green and free.
+  const skipStep = reviewSection.slice(
+    reviewSection.indexOf("name: Skip review (nothing new on main)"),
+    reviewSection.indexOf("name: Run OCR diff review"),
+  );
+  assert.match(skipStep, /if: steps\.range\.outputs\.mode == 'none'/);
+  assert.match(skipStep, /Nothing new on main since/);
+  assert.match(skipStep, /GITHUB_STEP_SUMMARY/);
+  assert.match(skipStep, /::notice::/);
+
+  // The OCR command, the artifact upload and the enforce step all carry the
+  // mode gate, so nothing that costs anything can run on a quiet night.
+  assert.match(reviewSection, /if: steps\.range\.outputs\.mode != 'none'\n {8}continue-on-error: true/);
+  assert.match(
+    reviewSection,
+    /if: always\(\) && steps\.range\.outputs\.mode != 'none'\n {8}uses: actions\/upload-artifact@/,
+  );
+  assert.match(reviewSection, /if: steps\.range\.outputs\.mode != 'none' && steps\.ocr\.outcome == 'failure'/);
+
+  // The OCR step is gated too, so neither a key lookup nor a model call can
+  // happen when mode=none.
+  const ocrStep = reviewSection.slice(
+    reviewSection.indexOf("name: Run OCR diff review"),
+    reviewSection.indexOf("name: Record review outcome"),
+  );
+  assert.match(ocrStep, /id: ocr\n {8}if: steps\.range\.outputs\.mode != 'none'/);
+  assert.match(ocrStep, /npm run ocr:ci/);
+  assert.match(ocrStep, /OPENCODE_GO_API_KEY/);
+
+  // The notify job only runs when the review produced a report.
+  assert.match(notifySection, /if: always\(\) && needs\.review\.outputs\.reviewed == 'true'/);
+  assert.doesNotMatch(workflow, /needs\.review\.result != 'skipped'/);
+});
+
+test("ocr workflow does the unpaid work before the review decision", () => {
+  const [reviewSection] = splitOcrJobs(readOcrWorkflow());
+  const at = (needle) => {
+    const index = reviewSection.indexOf(needle);
+    assert.notEqual(index, -1, `expected to find ${needle}`);
+    return index;
+  };
+
+  const checkout = at("uses: actions/checkout@");
+  const setupNode = at("uses: actions/setup-node@");
+  const range = at("name: Resolve review range");
+  const install = at("- run: npm ci");
+  const ocr = at("name: Run OCR diff review");
+  const upload = at("name: Upload OCR report");
+  const enforce = at("name: Enforce OCR result");
+
+  // A quiet night costs a checkout and a `git`/`gh` decision, and nothing else.
+  assert.ok(checkout < setupNode && setupNode < range, "checkout and setup-node come first");
+  assert.ok(range < install, "npm ci must not run before the range is resolved");
+  assert.ok(install < ocr, "the install precedes the review");
+  assert.ok(ocr < upload && upload < enforce, "the upload and the enforce step stay last");
+  assert.doesNotMatch(reviewSection.slice(0, range), /npm ci/, "the install must not precede the decision");
+
+  // Both paid steps are gated on the decision.
+  assert.match(reviewSection, /- run: npm ci\n {8}if: steps\.range\.outputs\.mode != 'none'/);
+  assert.match(reviewSection, /id: ocr\n {8}if: steps\.range\.outputs\.mode != 'none'/);
+});
+
+test("ocr workflow keeps the key inside the single review step", () => {
+  const workflow = readOcrWorkflow();
+  const [reviewSection] = splitOcrJobs(workflow);
+
+  // No separate key step, and no handoff through the job environment: `npm ci`
+  // runs dependency lifecycle scripts, so the key must never be in the
+  // environment of anything but the one step that uses it.
+  assert.doesNotMatch(workflow, /id: key/);
+  assert.doesNotMatch(workflow, /GITHUB_ENV/);
+  assert.doesNotMatch(workflow, /OPENCODE_GO_API_KEY<</);
+
+  const ocrStep = reviewSection.slice(
+    reviewSection.indexOf("name: Run OCR diff review"),
+    reviewSection.indexOf("name: Record review outcome"),
+  );
+  assert.ok(ocrStep.length > 0, "the OCR step should be found");
+  // The step carries its own gate and the whole key block.
+  assert.match(ocrStep, /if: steps\.range\.outputs\.mode != 'none'/);
+  assert.match(ocrStep, /OPENCODE_GO_API_KEY: \$\{\{ secrets\.OPENCODE_GO_API_KEY \}\}/);
+  assert.match(ocrStep, /OPENCODE_GO_API_KEY_VAR: \$\{\{ vars\.OPENCODE_GO_API_KEY \}\}/);
+  assert.match(ocrStep, /OCR_ALLOW_VARIABLE_KEY: \$\{\{ vars\.OCR_ALLOW_VARIABLE_KEY \|\| 'false' \}\}/);
+  assert.match(ocrStep, /if \[ "\$\{OCR_ALLOW_VARIABLE_KEY\}" != "true" \]; then/);
+  assert.match(ocrStep, /add-mask::\$\{OPENCODE_GO_API_KEY_VAR\}/);
+  assert.match(ocrStep, /OPENCODE_GO_API_KEY is not set\./);
+  assert.match(ocrStep, /npm run ocr:ci/);
+
+  // Every mention of the key name in the whole workflow is inside that step.
+  const everywhere = (workflow.match(/OPENCODE_GO_API_KEY/g) ?? []).length;
+  const inStep = ocrStep.match(/OPENCODE_GO_API_KEY/g) ?? [];
+  assert.ok(everywhere > 0, "the key name must appear");
+  assert.equal(everywhere, inStep.length, "OPENCODE_GO_API_KEY must appear only inside the OCR step");
 });
