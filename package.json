@@ -30,7 +30,9 @@
     "ocr:review": "mkdir -p .opencodereview/reports && ocr review --format json --audience agent --output .opencodereview/reports/workspace-review.json --background-file .opencodereview/background.md",
     "ocr:ci": "node scripts/ocr-ci-review.mjs",
     "ocr:notify": "node scripts/ocr-ci-notify.mjs",
-    "perf:benchmark": "node server/performance-benchmark.mjs"
+    "perf:benchmark": "node server/performance-benchmark.mjs",
+    "cf:dev": "wrangler dev",
+    "cf:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry-run"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.3",
@@ -54,6 +56,7 @@
     "tailwindcss": "^4.1.13",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.70.0",
-    "vite": "^6.0.5"
+    "vite": "^6.0.5",
+    "wrangler": "^4.131.2"
   }
 }

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
+import { authenticatedReadsFixture as authenticatedFixture, bridgeConfigFixture as bridgeFixture, kycCountriesFixture } from "./fixtures.mjs";
 import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, assertAppEnvelope, healthResponse, availableResponse, unavailableResponse, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingConversation, normalizeMessagingSummary, normalizeRewardsWithdrawals, normalizeWalletSettings } from "./schemas.mjs";
 import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
 import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
@@ -50,10 +50,6 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
   "kyc.countries": Object.freeze({ ...VERIFIED_PUBLIC_ROUTE_CONTRACTS["kyc.countries"], validate: assertKycCountries }),
   "bridge.config": Object.freeze({ ...VERIFIED_PUBLIC_ROUTE_CONTRACTS["bridge.config"], validate: assertBridgeConfig }),
 });
-
-const authenticatedFixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url), "utf8"));
-const bridgeFixture = JSON.parse(readFileSync(new URL("./fixtures/bridge-config.redacted.json", import.meta.url), "utf8"));
-const kycCountriesFixture = JSON.parse(readFileSync(new URL("./fixtures/kyc-countries.redacted.json", import.meta.url), "utf8"));
 
 function earningLicenseSnapshotStoreFromEnv(env) {
   const filePath = env.NODEHUB_EARNING_HISTORY_PATH;
@@ -527,7 +523,7 @@ export function normalizeAllowedOrigins(origins) {
   return Object.freeze(normalized);
 }
 
-export function createBffServer({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch } = {}) {
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch } = {}) {
   const runtimeConfig = Object.freeze({
     ...config,
     localAuthEnabled: config.localAuthEnabled === true,
@@ -619,7 +615,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
     source: "upstream",
   });
 
-  return createServer(async (req, res) => {
+  return async function bffRequestHandler(req, res) {
     const requestId = randomUUID();
     const requestOrigin = req.headers.origin;
     const demoSessionForRequest = runtimeConfig.demoSessionEnabled
@@ -918,7 +914,12 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
 
     // The safe default deliberately does not call account APIs.
     json(res, 503, unavailableResponse(url.pathname), requestId, allowedOrigin);
-  });
+  };
+}
+
+/** Node host for the same handler. The Worker uses `createBffRequestHandler` directly. */
+export function createBffServer(options = {}) {
+  return createServer(createBffRequestHandler(options));
 }
 
 export function startBffServer({ port = Number(process.env.PORT ?? 8787), host = "127.0.0.1", ...options } = {}) {
