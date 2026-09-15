@@ -820,13 +820,109 @@ ln -s "$PWD/node_modules" "$DEPLOY_DIR/node_modules" && cp -R dist "$DEPLOY_DIR/
 (cd "$DEPLOY_DIR" && npx wrangler deploy --env production)
 ```
 
-`UNETWORK_ALLOWED_ORIGINS` is the worker's own workers.dev hostname because the
-Worker host check uses the first entry as the canonical origin. Replacing it with
-a custom domain is a one-line change in `wrangler.jsonc`, and it must be made
-together with the domain, or every request is refused as a foreign host.
+`UNETWORK_ALLOWED_ORIGINS` names the origin the Worker is actually served from,
+because the Worker host check uses the first entry as the canonical host and
+refuses every other hostname with 421. It was the environment's own workers.dev
+hostname, and it is now the custom domain: production is
+`https://manage.unetworknodes.io` and staging is
+`https://staging.unetworknodes.io`. The two are one change, not two — a route
+attached without the matching origin refuses every request to the new host as a
+foreign one, and an origin without the route refuses every request to the old
+one. See [Custom domains](#custom-domains).
 
 The Node profile is untouched and still passes its own suite, so it remains the
 rollback: `npm start` serves the same BFF from the file-backed stores.
+
+## Custom domains
+
+Production and staging are served from their own subdomains of
+`unetworknodes.io`, a zone this Cloudflare account owns. A Worker
+`custom_domain` route is what makes that true rather than a hand-created DNS
+record: Cloudflare creates the proxied record itself, serves the hostname from
+the zone's certificate, and refuses to serve it at all until both exist. There
+is therefore no CNAME to drift and no certificate to remember.
+
+```text
+zone        unetworknodes.io            e21a3f126b5bee59b88bea245caec694
+                                       active, Free Website
+                                       cosmin.ns.cloudflare.com, teresa.ns.cloudflare.com
+production  manage.unetworknodes.io    -> nodehub          (custom domain)
+staging     staging.unetworknodes.io   -> nodehub-staging  (custom domain)
+```
+
+The single-origin rule is what couples the route to the configuration.
+`assertProductionConfig` refuses any deployment whose allowlist holds more than
+one origin (`PRODUCTION_SINGLE_ORIGIN_REQUIRED`), and the runtime takes the
+first entry as the canonical hostname, answering 421 to every other host. So
+attaching the domain and naming it in `UNETWORK_ALLOWED_ORIGINS` have to land as
+one change, and the workers.dev hostname stops being an entry point at the same
+moment: it still resolves, and it answers 421.
+
+The sign-in message is deliberately not part of this change. Its `domain` and
+`uri` are the fixed `unitynodes.io` / `https://unitynodes.io` pair the
+provider's web3 exchange requires, so the audience a wallet is asked to sign for
+does not move with our hostname; only the statement and the resource entry name
+the NodeHub origin the operator is actually on. The exchange is untouched by the
+domain change, and no provider-side origin authorization is involved on either
+side of it.
+
+### What the two origins were measured doing
+
+```text
+                         manage.unetworknodes.io           staging.unetworknodes.io
+GET /api/health          200, mode live, requestId        200, mode live, requestId
+GET /                    200 text/html, 1,053 bytes       200 text/html, 1,053 bytes
+GET /assets/index-*.js   200 immutable, CSP + HSTS        200 immutable, CSP + HSTS
+GET /api/account/status  401 SIGN_IN_REQUIRED             401 SIGN_IN_REQUIRED
+GET /server/bff.mjs      404                              404
+GET /api/does-not-exist  404                              404
+GET http:// (same host)  301 -> https                     301 -> https
+TLS                      CN=unetworknodes.io, Google Trust Services WE1
+npm run cf:accept        30/30, then 12/12 after redeploy 30/30, then 12/12 after redeploy
+```
+
+Both runs are `scripts/cloudflare-acceptance.mjs` driven at the custom domain
+itself, so the challenge, the real signature, the six authenticated reads, the
+replay refusal are all exercised through the new hostname, and the 12/12 half is
+the redeploy-survival resume from the state file named for that hostname.
+
+### Zone settings applied with the domain
+
+Two zone-level settings were changed. Both only exist now that the zone does,
+and both are reversible:
+
+- `always_use_https: on`, so a plaintext request is redirected rather than
+  answered. Measured: `http://manage.unetworknodes.io/api/health` answers `301`
+  to the `https` URL.
+- `min_tls_version: 1.2`, raised from Cloudflare's default of `1.0`. Nothing in
+  this deployment speaks to the zone below that.
+
+### The item the zone introduced that is still open
+
+Cloudflare injects its Web Analytics beacon
+(`https://static.cloudflareinsights.com/beacon.min.js`) into the HTML document
+at the edge, and the static policy this app ships is `script-src 'self'`. The
+two cannot both hold: the browser refuses the script, so every page load logs a
+CSP violation and makes one failed third-party request, and the analytics the
+beacon exists to collect is never sent.
+
+Measured on 2026-09-15: the beacon appeared in 12 of 12 browser-shaped responses
+from `manage.unetworknodes.io`. `Cache-Control: no-transform` on the document
+was tried as a fix and rejected — it suppressed the injection in only 6 of 12
+responses from staging, which is not a fix, and it was reverted rather than
+shipped as one. The injection is controlled by the account's Web Analytics setup
+for the zone rather than by a zone setting this deployment can reach: the API
+token can read every zone setting (`rum` is already `off`) and the account-level
+`/rum/site_info` endpoints answer `Unable to authenticate request`, so the
+beacon cannot be switched off from this repository's tooling.
+
+Two ways to close it, and the choice is a product decision rather than a
+mechanical one: turn the zone's automatic Web Analytics off in the Cloudflare
+dashboard, which keeps the policy exactly as written and drops the beacon; or
+add `https://static.cloudflareinsights.com` to `script-src`, which keeps the
+beacon and widens the policy. The first is what this deployment recommends,
+because the policy is asserted in tests and the app makes no other third-party
+request.
 
 ## Production operations
 
@@ -988,27 +1084,29 @@ whole checklist is kept here so its status reads item by item.
    while the Cloudflare profile persists through D1, so falling back to the
    Node profile serves its own stores rather than production's. That is the
    consequence to plan for, not a drop-in.
-10. Custom domain configured — **not done.** Production is
-    `https://nodehub.nodehub-uno.workers.dev` and staging is
-    `https://nodehub-staging.nodehub-uno.workers.dev`.
-    `GET https://api.cloudflare.com/client/v4/zones` on this account returns
-    `success: true` with an empty `result` (`total_count: 0`), so the account
-    owns no zones and no custom domain can be attached without adding one. The
-    plan's `staging.nodehub.<domain>` and production `app.<domain>` stay
-    outstanding, and each environment's `UNETWORK_ALLOWED_ORIGINS` will have to
-    change with the domain, because the Worker host check uses the first
-    allowlist entry as the canonical origin.
-11. Rate limiting reviewed — **reviewed, gap identified.** There is no
-    zone-level rate limiting, and none can be configured without a zone. What
-    exists today is per-action protection inside the app:
+10. Custom domain configured — **done, 2026-09-15.** Production is
+    `https://manage.unetworknodes.io` and staging is
+    `https://staging.unetworknodes.io`, each a `custom_domain` route in
+    `wrangler.jsonc`, each with the matching `UNETWORK_ALLOWED_ORIGINS`. The
+    earlier reading of this item ("the account owns no zones, `total_count: 0`")
+    was true when it was taken; the `unetworknodes.io` zone now exists in this
+    account and both hostnames serve the Worker over a valid certificate. See
+    [Custom domains](#custom-domains) for the measurements, the zone settings
+    and the one item the zone introduced that is still open.
+11. Rate limiting reviewed — **partly closed on 2026-09-15: an edge rule now
+    exists.** The zone that made edge rate limiting possible is the same zone
+    the custom domains use, and it carries one `http_ratelimit` rule on
+    `/api/auth/challenge` and `/api/auth/verify` (20 requests per 10 seconds per
+    `ip.src` per colo, block for 10 seconds). What remains per-isolate is
+    unchanged and still recorded under
+    [Rate limiting, reviewed](#rate-limiting-reviewed):
     `server/license-alias.mjs` and `server/license-messaging.mjs` count 15 per
     window and throw a 429, `server/lease-action-preview.mjs` and
     `server/license-messaging.mjs` cap outstanding previews and throw a 429,
     `server/local-auth.mjs` caps challenges and sessions, and
-    `server/provider-http.mjs` maps an upstream 429 through. The per-isolate
-    limit and the edge rule it needs are recorded under
-    [Rate limiting, reviewed](#rate-limiting-reviewed); a public origin with a
-    domain is the trigger for adding edge rate limiting.
+    `server/provider-http.mjs` maps an upstream 429 through. The rule covers the
+    unauthenticated surface only; every metered route is still bounded in the
+    app, which is what keeps one operator's usage from spending another's.
 12. Stripe production webhook configured — **not done, and not required yet.**
     The route is implemented and tested, but no Stripe endpoint is registered
     and `billing_events` holds 0 rows in production. The plan says not to enable
@@ -1029,7 +1127,13 @@ whole checklist is kept here so its status reads item by item.
    transport failures, and each one says so on the page. The pass is what found
    the license-index restart defect above, which no API-level check could see.
 3. Choose the production domain, attach it to the `nodehub` Worker and update
-   `UNETWORK_ALLOWED_ORIGINS` in the same change.
+   `UNETWORK_ALLOWED_ORIGINS` in the same change — **done, 2026-09-15.**
+   Production is `https://manage.unetworknodes.io` and staging is
+   `https://staging.unetworknodes.io`; both pass 30/30 and then 12/12 after a
+   redeploy, and both custom domains, the zone settings and the one open item
+   they introduced are recorded under [Custom domains](#custom-domains). This
+   closes the last of the plan's twelve production-checklist items that was
+   waiting on a domain, apart from the Web Analytics decision above.
 4. Deferred `accounts` foreign keys — done. `migrations/0003_account_foreign_keys.sql`
    rebuilds `sessions`, `earning_history` and `audit_events` so each
    `account_id` is a real `REFERENCES accounts (id) ON DELETE CASCADE`, keeping
@@ -1099,6 +1203,34 @@ whole checklist is kept here so its status reads item by item.
    `DELETE` is not emitted and the replaced row lives out its own five-minute
    TTL. Reads filter on `expires_at > ?`, so it is unreachable for a new
    challenge, but making it exact needs a read on the challenge-creation path.
+8. The license search answers a permanent `503 LICENSE_DIRECTORY_INCOMPLETE` for
+   an account that owns no licenses. Found on 2026-09-15 by walking the new
+   production origin in a browser: the Licenses page search fired
+   `/api/licenses/search?q=&page=1&pageSize=100`, the console recorded `503`,
+   and `/api/licenses` and `/api/licenses/groups` both answered `200` with empty
+   results for the same session. It reproduces deterministically against
+   `manage.unetworknodes.io` for a throwaway wallet that owns nothing, and it
+   does not affect the operator's populated account, which is why no earlier
+   pass met it.
+
+   The cause is a disagreement between the directory's two builds about an empty
+   account. `walkDurable`'s `appendPage` refuses any zero-row page as
+   `LICENSE_DIRECTORY_INCOMPLETE` — correct for a page in the middle of a
+   walk, where zero rows means the prefix this invocation resumed from cannot
+   be finished — and an empty fleet's *first* page is zero rows too. The
+   in-process build carries no such rule: `candidateHonored` accepts an empty
+   page that reports a total of `0` as honored, and its own walk ends there, so
+   that path indexes the same account as an empty index instead of refusing it.
+   `store.complete` refuses a zero-record slot as well (`if (entry.count === 0)
+   throw invalid()`), so a fix has to decide both halves together: what an empty
+   first page means, and whether a complete index of nothing is a state the
+   store may hold. The migration's constraint would accept it — a complete row
+   with `indexed_count = provider_total = 0` satisfies it.
+
+   Left open rather than patched at the end of a domain change, because it
+   relaxes a deliberate fail-closed check: the same guard is what stops a
+   provider that transiently answers an empty first page from being laundered
+   into a complete empty index for an account that owns thousands of licenses.
 
 ## Resolved on the way
 

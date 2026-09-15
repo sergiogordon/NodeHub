@@ -56,7 +56,7 @@ try {
   sqliteUnavailable = true;
 }
 
-const WORKER_ORIGIN = "https://nodehub-staging.nodehub-uno.workers.dev";
+const WORKER_ORIGIN = "https://staging.unetworknodes.io";
 // The Worker Secret shape `wrangler secret put NODEHUB_STORAGE_KEY` holds: 64
 // hex characters, from which the per-purpose store keys are derived.
 const STORAGE_KEY = "5b".repeat(32);

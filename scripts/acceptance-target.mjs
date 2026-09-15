@@ -16,7 +16,7 @@
  * phase ends by signing the session out: a staging run that wrote the file a
  * production run resumes from would read back as a failed redeploy.
  */
-export const PRODUCTION_BASE_URL = "https://nodehub.nodehub-uno.workers.dev";
+export const PRODUCTION_BASE_URL = "https://manage.unetworknodes.io";
 
 export function acceptanceBaseUrl(envBaseUrl, positionalBaseUrl) {
   return (envBaseUrl ?? positionalBaseUrl ?? PRODUCTION_BASE_URL).replace(/\/+$/, "");

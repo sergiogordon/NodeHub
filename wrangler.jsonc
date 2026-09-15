@@ -52,15 +52,28 @@
     // `server/storage/readiness.mjs` and `docs/cloudflare-migration.md`.
     "staging": {
       "name": "nodehub-staging",
+      // The staging Worker is reached at its own subdomain of the zone that
+      // owns NodeHub. A custom domain (rather than a route pattern) is what
+      // gives the Worker the TLS certificate and the hostname Cloudflare
+      // proxies: it creates the DNS record itself, so no hand-managed A/AAAA
+      // entry exists to drift.
+      "routes": [
+        {
+          "pattern": "staging.unetworknodes.io",
+          "custom_domain": true
+        }
+      ],
       "vars": {
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         // The Worker host check uses the first allowlist entry as the canonical
         // origin, so this must be the URL the staging Worker is actually served
-        // from. Until a custom staging domain exists, that is the workers.dev
-        // hostname of this environment.
-        "UNETWORK_ALLOWED_ORIGINS": "https://nodehub-staging.nodehub-uno.workers.dev"
+        // from: the custom domain attached above. `custom_domain` creates the
+        // DNS record itself, so this origin is the one Cloudflare proxies.
+        // The workers.dev hostname of this environment still resolves, and
+        // deliberately answers 421, because it is not the canonical host.
+        "UNETWORK_ALLOWED_ORIGINS": "https://staging.unetworknodes.io"
       },
       "assets": {
         "directory": "./dist",
@@ -79,17 +92,26 @@
     },
     "production": {
       "name": "nodehub",
+      "routes": [
+        {
+          "pattern": "manage.unetworknodes.io",
+          "custom_domain": true
+        }
+      ],
       "vars": {
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         // The Worker host check uses the first allowlist entry as the canonical
         // origin, so this must be the URL the production Worker is actually
-        // served from. Until a custom domain is attached, that is the
-        // workers.dev hostname of this environment; replace it (and only it)
-        // when the domain is chosen, or every request will be refused as a
-        // foreign host.
-        "UNETWORK_ALLOWED_ORIGINS": "https://nodehub.nodehub-uno.workers.dev"
+        // served from: the custom domain attached above. Leaving the workers.dev
+        // hostname here instead would make every request to the custom domain
+        // a foreign host and refuse it with 421.
+        //
+        // The SIWE message is unaffected by this value. Its `domain` and `uri`
+        // are the fixed `unitynodes.io` pair the provider's web3 exchange
+        // requires, and only the statement's origin names this host.
+        "UNETWORK_ALLOWED_ORIGINS": "https://manage.unetworknodes.io"
       },
       "assets": {
         "directory": "./dist",

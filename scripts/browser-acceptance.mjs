@@ -6,12 +6,12 @@
  * rendered. This is the browser half of plan tasks 10/17: `cf:accept` proves
  * the API answers, this proves the pages actually draw.
  *
- *   node /tmp/nodehub-browser-acceptance.mjs https://nodehub.nodehub-uno.workers.dev
+ *   node /tmp/nodehub-browser-acceptance.mjs https://manage.unetworknodes.io
  */
 import { mkdirSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
-const BASE = (process.argv[2] ?? "https://nodehub.nodehub-uno.workers.dev").replace(/\/$/, "");
+const BASE = (process.argv[2] ?? "https://manage.unetworknodes.io").replace(/\/$/, "");
 const OUT = process.env.OUT_DIR ?? `/tmp/nodehub-browser-${new URL(BASE).hostname}`;
 const SHOTS = process.env.SHOT_DIR ?? `${OUT}/shots`;
 mkdirSync(SHOTS, { recursive: true });

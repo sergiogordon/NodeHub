@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { acceptanceBaseUrl, acceptanceStateFile } from "./acceptance-target.mjs";
 
-const PRODUCTION = "https://nodehub.nodehub-uno.workers.dev";
-const STAGING = "https://nodehub-staging.nodehub-uno.workers.dev";
+const PRODUCTION = "https://manage.unetworknodes.io";
+const STAGING = "https://staging.unetworknodes.io";
 const SCRIPT = fileURLToPath(new URL("./cloudflare-acceptance.mjs", import.meta.url));
 const SOURCE = readFileSync(new URL("./cloudflare-acceptance.mjs", import.meta.url), "utf8");
 
@@ -89,7 +89,7 @@ test("the state file follows the resolved target, not the environment", () => {
   assert.equal(staged, STAGING);
   assert.equal(
     acceptanceStateFile(staged),
-    "/tmp/nodehub-acceptance-nodehub-staging.nodehub-uno.workers.dev.json",
+    "/tmp/nodehub-acceptance-staging.unetworknodes.io.json",
   );
   assert.notEqual(
     acceptanceStateFile(acceptanceBaseUrl(undefined, STAGING)),
@@ -100,11 +100,11 @@ test("the state file follows the resolved target, not the environment", () => {
 test("the resume state file is named for the target's hostname", () => {
   assert.equal(
     acceptanceStateFile(PRODUCTION),
-    "/tmp/nodehub-acceptance-nodehub.nodehub-uno.workers.dev.json",
+    "/tmp/nodehub-acceptance-manage.unetworknodes.io.json",
   );
   assert.equal(
     acceptanceStateFile(STAGING),
-    "/tmp/nodehub-acceptance-nodehub-staging.nodehub-uno.workers.dev.json",
+    "/tmp/nodehub-acceptance-staging.unetworknodes.io.json",
   );
 });
 
