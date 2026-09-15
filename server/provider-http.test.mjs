@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createProviderHttp, UNETWORK_API, UNETWORK_BRIDGE, UNETWORK_PUBLISHABLE_KEY } from "./provider-http.mjs";
+
+const json = (value, init = {}) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" }, ...init });
+
+// The transport used to pass `redirect: "error"`, which Node accepts and workerd
+// rejects outright:
+//
+//   TypeError: Invalid redirect value, must be one of "follow" or "manual"
+//   ("error" won't be implemented since it does not make sense at the edge)
+//
+// Every upstream call from the Cloudflare Worker failed that way, so this pins
+// both the option the runtime accepts and the policy the option was expressing:
+// a provider redirect is an integrity failure, never a host to follow.
+test("the transport asks for manual redirects and never follows one", async () => {
+  const seen = [];
+  const request = createProviderHttp({
+    fetchImpl: async (url, init) => {
+      seen.push({ url, init });
+      return new Response(null, { status: 302, headers: { location: "https://evil.example/steal" } });
+    },
+  });
+
+  await assert.rejects(() => request("/auth/v1/token?grant_type=web3"), { code: "PROVIDER_REDIRECT_BLOCKED" });
+  assert.equal(seen.length, 1, "the redirect target must never be fetched");
+  assert.equal(seen[0].init.redirect, "manual");
+  assert.notEqual(seen[0].init.redirect, "error", "workerd refuses this value");
+});
+
+test("an opaque redirect is refused even without a status", async () => {
+  const request = createProviderHttp({
+    fetchImpl: async () => ({ type: "opaqueredirect", status: 0, headers: new Headers() }),
+  });
+  await assert.rejects(() => request("/auth/v1/user"), { code: "PROVIDER_REDIRECT_BLOCKED" });
+});
+
+test("upstream status codes keep their own meaning instead of collapsing into a generic error", async () => {
+  const cases = [
+    { status: 401, code: "PROVIDER_HTTP_401", mapped: 401 },
+    { status: 429, code: "PROVIDER_HTTP_429", mapped: 429 },
+    { status: 500, code: "PROVIDER_HTTP_500", mapped: 502 },
+  ];
+  for (const { status, code, mapped } of cases) {
+    const request = createProviderHttp({ fetchImpl: async () => json({ message: "nope" }, { status }) });
+    await assert.rejects(() => request("/auth/v1/user"), (error) => {
+      assert.equal(error.code, code);
+      assert.equal(error.status, mapped);
+      return true;
+    });
+  }
+});
+
+test("a refused audience and a captcha challenge are named, not reported as a transport failure", async () => {
+  const request = createProviderHttp({ fetchImpl: async () => json({ error_description: "URI not allowed" }, { status: 400 }) });
+  await assert.rejects(() => request("/auth/v1/token?grant_type=web3"), { code: "UNETWORK_ORIGIN_NOT_ALLOWED", status: 403 });
+
+  const captcha = createProviderHttp({ fetchImpl: async () => json({ msg: "captcha protection: request disallowed" }, { status: 400 }) });
+  await assert.rejects(() => captcha("/auth/v1/token?grant_type=web3"), { code: "UNETWORK_CAPTCHA_REQUIRED", status: 403 });
+});
+
+test("an oversize response is refused before it is read", async () => {
+  const request = createProviderHttp({ maxBytes: 8, fetchImpl: async () => json({ a: "x".repeat(64) }) });
+  await assert.rejects(() => request("/auth/v1/user"), { code: "PROVIDER_RESPONSE_TOO_LARGE" });
+});
+
+test("a timeout and a transport failure stay distinct", async () => {
+  const timedOut = createProviderHttp({ fetchImpl: async () => { const error = new Error("timed out"); error.name = "TimeoutError"; throw error; } });
+  await assert.rejects(() => timedOut("/auth/v1/user"), { code: "PROVIDER_TIMEOUT", status: 504 });
+
+  const refused = createProviderHttp({ fetchImpl: async () => { const error = new TypeError("fetch failed"); error.cause = { code: "ECONNREFUSED" }; throw error; } });
+  await assert.rejects(() => refused("/auth/v1/user"), { code: "PROVIDER_NETWORK_ERROR" });
+});
+
+test("the publishable key goes to the API origin and never to the bridge", async () => {
+  const seen = [];
+  const request = createProviderHttp({ fetchImpl: async (url, init) => { seen.push({ url, headers: init.headers }); return json({ ok: true }); } });
+
+  await request("/auth/v1/user", { accessToken: "token" });
+  assert.equal(seen[0].url, `${UNETWORK_API}/auth/v1/user`);
+  assert.equal(seen[0].headers.apikey, UNETWORK_PUBLISHABLE_KEY);
+  assert.equal(seen[0].headers.authorization, "Bearer token");
+
+  await request("/bridge/session", { bridge: true });
+  assert.equal(seen[1].url, `${UNETWORK_BRIDGE}/bridge/session`);
+  assert.equal(seen[1].headers.apikey, undefined);
+  assert.equal(seen[1].headers.authorization, undefined);
+
+  await assert.rejects(() => request("/bridge/session", { bridge: true, accessToken: "token" }), { code: "BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN" });
+});
+
+test("callers cannot smuggle a transport header through the extra headers", async () => {
+  const seen = [];
+  const request = createProviderHttp({ fetchImpl: async (_url, init) => { seen.push(init.headers); return json({}); } });
+  // Forbidden headers are dropped rather than thrown, so the call still succeeds
+  // with the transport's own key and no caller-supplied authority.
+  await request("/auth/v1/user", { headers: { host: "evil.example", apikey: "stolen", authorization: "Bearer stolen", cookie: "session=stolen" } });
+  assert.equal(seen[0].host, undefined);
+  assert.equal(seen[0].cookie, undefined);
+  assert.equal(seen[0].apikey, UNETWORK_PUBLISHABLE_KEY);
+  assert.equal(seen[0].authorization, undefined);
+
+  // A header value that could break out of the header is rejected outright.
+  const strict = createProviderHttp({ fetchImpl: async () => json({}) });
+  await assert.rejects(() => strict("/auth/v1/user", { headers: { "x-trace": "a\r\napikey: stolen" } }), { code: "PROVIDER_HEADER_INVALID" });
+});
+
+test("a path that could rewrite the request is refused before any fetch", async () => {
+  let called = false;
+  const request = createProviderHttp({ fetchImpl: async () => { called = true; return json({}); } });
+  for (const path of ["/auth/../secrets", "/auth/%2e%2e/secrets", "//evil.example/x", "/auth/v1/user#frag"]) {
+    await assert.rejects(() => request(path), { code: "PROVIDER_PATH_INVALID" });
+  }
+  assert.equal(called, false);
+});

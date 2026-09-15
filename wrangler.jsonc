@@ -1,0 +1,97 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nodehub",
+  "main": "server/cloudflare-worker.mjs",
+  "compatibility_date": "2026-09-14",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": true,
+  "observability": {
+    "enabled": true
+  },
+  // Every request goes through the Worker first so the static policy (CSP,
+  // nosniff, referrer-policy, frame-options, cache rules) always applies. The
+  // Worker then serves the file itself from the ASSETS binding.
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "none"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "nodehub-dev",
+      "database_id": "eadf7118-d165-4bd8-ac94-b195920cf87c",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "NODE_ENV": "development",
+    "BFF_MODE": "live",
+    "UNETWORK_ALLOWED_ORIGINS": "http://localhost:8787,http://127.0.0.1:8787"
+  },
+  "env": {
+    // The staging and production shapes declare NODEHUB_DEPLOYMENT so the
+    // deployment is *named*, and therefore refused by name
+    // (`PRODUCTION_TENANT_STORE_NOT_DURABLE`) until the tenant and
+    // earning-history stores are durable in D1. See
+    // `server/storage/readiness.mjs` and `docs/cloudflare-migration.md`.
+    "staging": {
+      "name": "nodehub-staging",
+      "vars": {
+        "NODE_ENV": "production",
+        "NODEHUB_DEPLOYMENT": "cloudflare-workers",
+        "BFF_MODE": "live",
+        // The Worker host check uses the first allowlist entry as the canonical
+        // origin, so this must be the URL the staging Worker is actually served
+        // from. Until a custom staging domain exists, that is the workers.dev
+        // hostname of this environment.
+        "UNETWORK_ALLOWED_ORIGINS": "https://nodehub-staging.nodehub-uno.workers.dev"
+      },
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "run_worker_first": true,
+        "not_found_handling": "none"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "nodehub-staging",
+          "database_id": "167f457a-fded-49a3-94ab-2d5b00b95869",
+          "migrations_dir": "migrations"
+        }
+      ]
+    },
+    "production": {
+      "name": "nodehub",
+      "vars": {
+        "NODE_ENV": "production",
+        "NODEHUB_DEPLOYMENT": "cloudflare-workers",
+        "BFF_MODE": "live",
+        // The Worker host check uses the first allowlist entry as the canonical
+        // origin, so this must be the URL the production Worker is actually
+        // served from. Until a custom domain is attached, that is the
+        // workers.dev hostname of this environment; replace it (and only it)
+        // when the domain is chosen, or every request will be refused as a
+        // foreign host.
+        "UNETWORK_ALLOWED_ORIGINS": "https://nodehub.nodehub-uno.workers.dev"
+      },
+      "assets": {
+        "directory": "./dist",
+        "binding": "ASSETS",
+        "run_worker_first": true,
+        "not_found_handling": "none"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "nodehub-production",
+          "database_id": "a271f28f-f14a-4ad4-996a-5da42b46418f",
+          "migrations_dir": "migrations"
+        }
+      ]
+    }
+  }
+}

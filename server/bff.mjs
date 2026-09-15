@@ -1,16 +1,25 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
+import { authenticatedReadsFixture as authenticatedFixture, bridgeConfigFixture as bridgeFixture, kycCountriesFixture } from "./fixtures.mjs";
 import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, assertAppEnvelope, healthResponse, availableResponse, unavailableResponse, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingConversation, normalizeMessagingSummary, normalizeRewardsWithdrawals, normalizeWalletSettings } from "./schemas.mjs";
 import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
 import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
 import { createProviderHttp, ProviderError } from "./provider-http.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
+import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
+import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
+import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-history-store.mjs";
+import { createD1AuditStore } from "./storage/d1-audit-store.mjs";
+import { createD1FleetScanJobStore } from "./storage/d1-fleet-scan-store.mjs";
+import { createFleetScanJobStore, createFleetScanService } from "./fleet-scan-service.mjs";
+import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
-import { createEncryptedFileTenantDirectory, createTenantDirectory } from "./tenant-directory.mjs";
+import { createAuditStore, createEncryptedFileAuditStore } from "./storage/audit-store.mjs";
+import { createAuditLog } from "./audit-log.mjs";
+import { TenantDirectoryError, createEncryptedFileTenantDirectory, createTenantDirectory } from "./tenant-directory.mjs";
 import { ALIAS_COMMAND_CONTRACT, ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
 import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
@@ -18,6 +27,9 @@ import { MESSAGING_CONFIRM_ROUTE, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE,
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
+import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
+import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
+import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
 // development origins available; external origins still require a configured
@@ -42,6 +54,10 @@ const LOCAL_AUTH_ROUTES = Object.freeze({
   "/api/dev-auth/logout": Object.freeze({ method: "POST", originRequired: true }),
 });
 const LOCAL_AUTH_MAX_BODY_BYTES = 16 * 1024;
+// Stripe caps a webhook payload well below `BILLING_MAX_BODY_BYTES`; the bound is
+// shared with the verifier and the boundary so the route cannot accept a body the
+// signature check would later refuse (or the reverse). The comment on the shared
+// constant carries the reasoning.
 
 // A live route is not enabled by method alone. The adapter also requires a
 // response validator so a provider-side shape change cannot silently become
@@ -51,11 +67,9 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
   "bridge.config": Object.freeze({ ...VERIFIED_PUBLIC_ROUTE_CONTRACTS["bridge.config"], validate: assertBridgeConfig }),
 });
 
-const authenticatedFixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url), "utf8"));
-const bridgeFixture = JSON.parse(readFileSync(new URL("./fixtures/bridge-config.redacted.json", import.meta.url), "utf8"));
-const kycCountriesFixture = JSON.parse(readFileSync(new URL("./fixtures/kyc-countries.redacted.json", import.meta.url), "utf8"));
-
 function earningLicenseSnapshotStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1EarningLicenseSnapshotStore({ db, storageKey: requireStorageKey(env) });
   const filePath = env.NODEHUB_EARNING_HISTORY_PATH;
   const encodedKey = env.NODEHUB_EARNING_HISTORY_KEY;
   if (filePath === undefined && encodedKey === undefined) return createEarningLicenseSnapshotStore();
@@ -65,7 +79,87 @@ function earningLicenseSnapshotStoreFromEnv(env) {
   return createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
 }
 
+/**
+ * The audit trail is observability, not state the product reads back, so it is
+ * the one store the Node profile does not require: without a configured path the
+ * trail stays in memory and the dashboard behaves exactly as it did before. A
+ * D1 deployment always selects the D1 adapter, because a Worker has no persistent
+ * filesystem and a "successful" file write there would be a lie.
+ */
+function auditStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1AuditStore({ db, storageKey: requireStorageKey(env) });
+  const filePath = env.NODEHUB_AUDIT_STORE_PATH;
+  const encodedKey = env.NODEHUB_AUDIT_STORE_KEY;
+  if (filePath === undefined && encodedKey === undefined) return createAuditStore();
+  if (typeof filePath !== "string" || typeof encodedKey !== "string" || !/^[a-f0-9]{64}$/i.test(encodedKey)) {
+    throw new Error("AUDIT_STORE_CONFIG_INVALID");
+  }
+  return createEncryptedFileAuditStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
+}
+
+/**
+ * The fleet-scan job store.
+ *
+ * The Cloudflare profile gets the D1 adapter, so a job started in one isolate is
+ * visible to a consumer in another and survives a redeploy. The Node profile
+ * keeps the in-memory store it has always had, exactly as it keeps the
+ * in-memory audit store: it is one process, and its jobs are its own. There is
+ * no file-backed variant, because a job record is small, short-lived (terminal
+ * jobs are kept for fifteen minutes) and never the only copy of anything —
+ * unlike a session or a tenant, nothing else can rebuild it.
+ */
+function fleetScanJobStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1FleetScanJobStore({ db, storageKey: requireStorageKey(env) });
+  return createFleetScanJobStore();
+}
+
+/**
+ * A Cloudflare deployment is detected by the D1 binding, not by a hostname or
+ * a flag, because the binding is the thing that makes persistence durable. When
+ * it is present the file-backed adapters must not be selected: a Worker has no
+ * persistent filesystem, so a "successful" file write would be a lie.
+ */
+function d1DatabaseFromEnv(env) {
+  const db = env.DB;
+  if (db === undefined || db === null) return null;
+  if (typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("D1_BINDING_INVALID");
+  return db;
+}
+
+/**
+ * The Cloudflare profile keeps one Worker Secret and derives a per-purpose key
+ * from it, so the same 64-hex-character material the Node profile uses for
+ * `*_STORE_KEY` works here without a second secret format.
+ */
+function requireStorageKey(env) {
+  const value = env.NODEHUB_STORAGE_KEY;
+  if (typeof value !== "string" || !/^[a-f0-9]{64}$/i.test(value)) throw new Error("NODEHUB_STORAGE_KEY_REQUIRED");
+  return value;
+}
+
+/**
+ * A D1 deployment must not also carry filesystem store configuration. The
+ * session store would move to D1 while the tenant and earning-history stores
+ * stayed file-backed, and in a Worker a file write reports success without
+ * persisting anything.
+ */
+function assertNoFilesystemStores(env) {
+  const configured = [
+    "NODEHUB_SESSION_STORE_PATH", "NODEHUB_SESSION_STORE_KEY",
+    "NODEHUB_TENANT_STORE_PATH", "NODEHUB_TENANT_STORE_KEY",
+    "NODEHUB_EARNING_HISTORY_PATH", "NODEHUB_EARNING_HISTORY_KEY",
+    "NODEHUB_AUDIT_STORE_PATH", "NODEHUB_AUDIT_STORE_KEY",
+  ].filter(name => env[name] !== undefined);
+  if (configured.length > 0) throw new Error(`STORAGE_CONFIG_AMBIGUOUS:${configured.join(",")}`);
+}
+
 function walletSessionStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) {
+    return createD1WalletSessionStore({ db, storageKey: requireStorageKey(env) });
+  }
   const filePath = env.NODEHUB_SESSION_STORE_PATH;
   const encodedKey = env.NODEHUB_SESSION_STORE_KEY;
   if (filePath === undefined && encodedKey === undefined) return createWalletSessionStore();
@@ -76,6 +170,8 @@ function walletSessionStoreFromEnv(env) {
 }
 
 function tenantDirectoryFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1TenantDirectory({ db, storageKey: requireStorageKey(env) });
   const filePath = env.NODEHUB_TENANT_STORE_PATH;
   const encodedKey = env.NODEHUB_TENANT_STORE_KEY;
   if (filePath === undefined && encodedKey === undefined) return createTenantDirectory();
@@ -497,6 +593,32 @@ async function readJsonBody(req, maxBytes) {
   return body;
 }
 
+/**
+ * The billing webhook signs the exact bytes Stripe sent, so it cannot be read
+ * through `readJsonBody`: re-serializing the parsed object would produce a
+ * different MAC. This returns the raw text and leaves signature verification
+ * to the billing boundary.
+ */
+async function readRawBody(req, maxBytes) {
+  // The early check is an optimisation; the byte counter below is the
+  // enforcement. A missing, duplicated or malformed header therefore skips the
+  // early exit rather than being read as a length of zero.
+  const declared = req.headers["content-length"];
+  if (typeof declared === "string" && /^\d{1,15}$/.test(declared.trim()) && Number(declared.trim()) > maxBytes) {
+    throw new ProviderError("BILLING_BODY_TOO_LARGE", 413);
+  }
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buffer.byteLength;
+    if (totalBytes > maxBytes) throw new ProviderError("BILLING_BODY_TOO_LARGE", 413);
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) throw new ProviderError("BILLING_BODY_INVALID", 400);
+  return Buffer.concat(chunks, totalBytes).toString("utf8");
+}
+
 export function normalizeAllowedOrigins(origins) {
   if (!Array.isArray(origins) || origins.length === 0) {
     throw new Error("BFF_ORIGIN_ALLOWLIST_INVALID");
@@ -527,7 +649,55 @@ export function normalizeAllowedOrigins(origins) {
   return Object.freeze(normalized);
 }
 
-export function createBffServer({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch } = {}) {
+/**
+ * Record a tenant creation without editing the wallet-session broker.
+ *
+ * The broker builds the tenant itself — `provisionForIdentity` during the SIWE
+ * exchange, `ensureSession` when a session was written before the tenant could be
+ * — and neither call tells the caller whether anything was created. The response
+ * certainly does not: an account that already existed and one that was just
+ * provisioned look identical to the browser, which is the point. So the count is
+ * observed around those two calls instead. Both are synchronous in every adapter,
+ * so the difference is this request's own creation and not a concurrent one.
+ */
+function withProvisioningAudit(directory, auditLog) {
+  return Object.freeze({
+    ...directory,
+    provisionForIdentity(identity) {
+      const before = directory.size();
+      const tenant = directory.provisionForIdentity(identity);
+      if (directory.size() > before) {
+        auditLog.record({ eventType: "account_created", accountId: tenant.accountId, metadata: { planId: tenant.plan } });
+      }
+      return tenant;
+    },
+    ensureSession(session) {
+      const ensured = directory.ensureSession(session);
+      if (ensured.changed) {
+        auditLog.record({ eventType: "account_created", accountId: ensured.tenantId, metadata: { planId: ensured.tenant?.plan } });
+      }
+      return ensured;
+    },
+  });
+}
+
+/**
+ * The tenant directory answers an access decision with 401, 402 or 429 — a
+ * session that cannot resolve a tenant, a subscription that is not active, an
+ * entitlement or usage limit — and a fault with 409, 500 or 503. Only the first
+ * group is a denial worth recording: a concurrency conflict or a storage failure
+ * is a different thing and must not be filed as an authorization event.
+ */
+function isAuthorizationDenial(error) {
+  return error instanceof TenantDirectoryError && [401, 402, 429].includes(error.status);
+}
+
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+  // Checked before any store is constructed: with a D1 binding present, any
+  // filesystem store configuration is an ambiguity rather than a preference
+  // order. A Worker has no persistent filesystem, so a store left on the
+  // filesystem would report success while writing nothing.
+  if (d1DatabaseFromEnv(env)) assertNoFilesystemStores(env);
   const runtimeConfig = Object.freeze({
     ...config,
     localAuthEnabled: config.localAuthEnabled === true,
@@ -562,19 +732,82 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
   });
   const localAuthBroker = createLocalAuthBroker({ allowedOrigins: runtimeConfig.allowedOrigins });
   const providerRequest = createProviderHttp({ fetchImpl: upstreamFetch, timeoutMs: runtimeConfig.upstreamTimeoutMs, maxBytes: runtimeConfig.maxResponseBytes });
-  const tenantDirectory = tenantDirectoryFromEnv(env);
-  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: walletSessionStoreFromEnv(env), tenantDirectory });
+  // Built first because the audit boundary is what records a provisioning that
+  // happens inside the wallet-session broker below.
+  const auditStore = auditStoreFromEnv(env);
+  const auditLog = createAuditLog({ store: auditStore });
+  const tenantDirectory = withProvisioningAudit(tenantDirectoryFromEnv(env), auditLog);
+  // The request boundary authorizes through this object, so it is asserted here
+  // too rather than relying on the broker's narrower check.
+  assertTenantDirectory(tenantDirectory);
+  const sessionStore = walletSessionStoreFromEnv(env);
+  const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
+  // Registered with the durable set only in the `cloudflare-workers` shape: the
+  // in-memory store exposes no lifecycle to drive, so the Node profile is
+  // unaffected.
+  const fleetScanStore = fleetScanJobStoreFromEnv(env);
+  // Order matters: the tenant directory is flushed first so an account row
+  // exists before any session references it. Every durable adapter is
+  // registered here, and the registry only drives adapters that expose the
+  // lifecycle, so the Node profile is unaffected.
+  // The audit store is last and is the one adapter whose `flush()` cannot fail a
+  // request; see `server/storage/d1-audit-store.mjs`.
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore]);
+  // Billing stays disabled unless the deployment supplies the Stripe endpoint
+  // secret. Without it the boundary answers 503 rather than accepting an
+  // unverified event, so a missing secret can never widen access.
+  const billingWebhook = createBillingWebhookBoundary({
+    tenantDirectory,
+    verifySignature: typeof env.STRIPE_WEBHOOK_SECRET === "string" && env.STRIPE_WEBHOOK_SECRET.length > 0
+      ? createStripeSignatureVerifier({ secret: env.STRIPE_WEBHOOK_SECRET })
+      : undefined,
+  });
+  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, tenantDirectory });
+  /**
+   * A denial is audited with the capability and the directory's own code, and
+   * with the account the session was bound to when it had one. Never the
+   * session's tokens, signature or wallet: the reason a request was refused is
+   * the security fact, and the credential that was presented is not.
+   */
+  function recordDenial(session, capability, error) {
+    auditLog.record({
+      eventType: "authorization_denied",
+      accountId: session?.tenantId ?? null,
+      metadata: { capability, reason: error?.code ?? "AUTHORIZATION_FAILED" },
+    });
+  }
+  /**
+   * `authorize` only ever throws an access decision — a session that cannot
+   * resolve its tenant, an inactive subscription, a missing entitlement — so no
+   * status filter is needed here; the filter exists for the metered path, where
+   * the same call sits inside a larger operation.
+   */
+  function authorizeAccount(session, capability, quantity) {
+    try {
+      return tenantDirectory.authorize(session, capability, quantity);
+    } catch (error) {
+      recordDenial(session, capability, error);
+      throw error;
+    }
+  }
   // Keep session inspection/logout usable when billing is inactive, while
   // enforcing access on every adapter, including messaging and command previews.
   const accountSessions = Object.freeze({
     ...walletSessions,
     async requireSession(context) {
       const session = await walletSessions.requireSession(context);
-      tenantDirectory.authorize(session, "account.read");
+      authorizeAccount(session, "account.read");
       return session;
     },
   });
-  const liveData = createLiveData({ request: providerRequest, sessions: accountSessions, earningLicenseSnapshots: earningLicenseSnapshotStoreFromEnv(env) });
+  const liveData = createLiveData({
+    request: providerRequest,
+    sessions: accountSessions,
+    earningLicenseSnapshots: earningHistoryStore,
+    // The scan is unchanged: same route, same answer, same error codes. Only the
+    // store behind the job record is now a function of the deployment.
+    fleetScans: createFleetScanService({ store: fleetScanStore }),
+  });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",
     walletAddress: DEMO_SESSION_WALLET_ADDRESS,
@@ -619,7 +852,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
     source: "upstream",
   });
 
-  return createServer(async (req, res) => {
+  const handleRequest = async function bffRequestHandler(req, res) {
     const requestId = randomUUID();
     const requestOrigin = req.headers.origin;
     const demoSessionForRequest = runtimeConfig.demoSessionEnabled
@@ -670,14 +903,38 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
           const body = await readJsonBody(req, LOCAL_AUTH_MAX_BODY_BYTES);
           let result;
           if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId });
-          else if (url.pathname === "/api/auth/verify") result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
-          else if (url.pathname === "/api/auth/logout") result = await walletSessions.logout(sessionContext);
+          else if (url.pathname === "/api/auth/verify") {
+            result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
+            // Recorded after the exchange, with the account the session was
+            // provisioned into. The wallet address is deliberately not part of
+            // the metadata: `accounts` is where an address is recorded.
+            auditLog.record({
+              eventType: "login_success",
+              accountId: result.accountId ?? null,
+              metadata: { chainId: result.chainId, origin: hostOrigin, planId: result.planId },
+            });
+          }
+          else if (url.pathname === "/api/auth/logout") {
+            result = await walletSessions.logout(sessionContext);
+            // The sign-out view is anonymous by construction, so this event
+            // carries no account scope. Naming the tenant would need either a
+            // token-rotating read of the session before it is revoked or a change
+            // to the broker's return shape, and neither belongs in an audit-only
+            // change.
+            auditLog.record({ eventType: "logout", accountId: null, metadata: { upstreamRevoked: result.upstreamRevoked === true } });
+          }
           else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
           const { setCookie, setCookies, ...publicResult } = result;
           if (setCookies || setCookie) res.setHeader("set-cookie", setCookies ?? setCookie);
           json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
         }
       } catch (error) {
+        // A failed exchange is the security event worth keeping: it is what a
+        // credential-stuffing attempt looks like from here. The reason is the
+        // broker's own code — never the message or signature that was presented.
+        if (url.pathname === "/api/auth/verify") {
+          auditLog.record({ eventType: "login_failed", accountId: null, metadata: { reason: error.code ?? "AUTHENTICATION_FAILED" } });
+        }
         json(res, error.status ?? 500, errorBody(error.code ?? "AUTHENTICATION_FAILED"), requestId, allowedOrigin);
       }
       return;
@@ -689,6 +946,50 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
         return;
       }
       json(res, 200, healthResponse(runtimeConfig.mode), requestId, allowedOrigin);
+      return;
+    }
+
+    // Stripe calls this server-to-server, so it carries no Origin and is
+    // deliberately outside the browser origin allowlist path. Authority is the
+    // signature, not an origin: an unverified body is rejected before it can
+    // change a subscription.
+    if (url.pathname === BILLING_WEBHOOK_ROUTE) {
+      if (req.method !== "POST") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      if (runtimeConfig.mode !== "live") {
+        json(res, 503, errorBody("LIVE_MODE_REQUIRED"), requestId, allowedOrigin);
+        return;
+      }
+      try {
+        const rawBody = await readRawBody(req, BILLING_MAX_BODY_BYTES);
+        const result = await billingWebhook.receive({ rawBody, signature: req.headers["stripe-signature"] });
+        // Two events, because they answer two different questions: the delivery
+        // was processed exactly once (and the duplicate path is the replay guard
+        // visible in the trail), and the subscription actually moved. A duplicate
+        // carries no account id, because the boundary reports the replay as an
+        // event id and a state rather than re-deriving the tenant it already
+        // applied.
+        if (result.state === "applied") {
+          auditLog.record({
+            eventType: "subscription_changed",
+            accountId: result.accountId ?? null,
+            metadata: { eventId: result.eventId, planId: result.planId, status: result.subscriptionStatus },
+          });
+        }
+        auditLog.record({
+          eventType: "billing_event_processed",
+          accountId: result.accountId ?? null,
+          metadata: { eventId: result.eventId, state: result.state },
+        });
+        // A delivery acknowledgement, not a read of the tenant: the caller
+        // supplied the account id, so echoing it back would put a tenant
+        // identifier in a response body for no operational gain.
+        json(res, 200, { version: 1, route: BILLING_WEBHOOK_ROUTE, state: "ok", data: { state: result.state, eventId: result.eventId } }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_WEBHOOK_FAILED"), requestId, allowedOrigin);
+      }
       return;
     }
 
@@ -790,14 +1091,33 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
           // Validate the batch window before metering so malformed or
           // out-of-range limits always fail as the adapter contract requires,
           // not as a misleading billing decision.
-          const quantity = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
-            ? 1
-            : parseMessageAssistBatchQuery(url.searchParams).limit;
-          const result = await tenantDirectory.runMetered(session, quantity, async () => {
-            const value = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
-              ? await liveMessageAssist.one(sessionContext, url.searchParams)
-              : await liveMessageAssist.batch(sessionContext, url.searchParams);
-            return { value, consumed: url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE ? 1 : value.data?.returnedCount ?? 0 };
+          const isDraft = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE;
+          const quantity = isDraft ? 1 : parseMessageAssistBatchQuery(url.searchParams).limit;
+          // The metered quantity is what the adapter reported, so it is captured
+          // where it is decided instead of recomputed from the response.
+          let consumed = 0;
+          let result;
+          try {
+            result = await tenantDirectory.runMetered(session, quantity, async () => {
+              const value = isDraft
+                ? await liveMessageAssist.one(sessionContext, url.searchParams)
+                : await liveMessageAssist.batch(sessionContext, url.searchParams);
+              consumed = isDraft ? 1 : value.data?.returnedCount ?? 0;
+              return { value, consumed };
+            });
+          } catch (error) {
+            // The meter denies through the same authorization decision an
+            // explicit `authorize` call makes, so a denial is recorded here too.
+            // A concurrency conflict or a storage fault is not a denial.
+            if (isAuthorizationDenial(error)) recordDenial(session, "message.assist", error);
+            throw error;
+          }
+          // Recorded for every handled request, including one that returned no
+          // licenses and therefore moved the meter by zero.
+          auditLog.record({
+            eventType: "message_assist_used",
+            accountId: session.tenantId,
+            metadata: { route: isDraft ? "draft" : "batch", quantity: consumed },
           });
           json(res, 200, result, requestId, allowedOrigin);
         }
@@ -907,7 +1227,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
       try {
         if (!hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
         const session = await walletSessions.requireSession(sessionContext);
-        tenantDirectory.authorize(session, "account.read");
+        authorizeAccount(session, "account.read");
         const result = await liveData.load(url.pathname, sessionContext, url.searchParams);
         json(res, result.state === "unavailable" ? 503 : 200, result, requestId, allowedOrigin);
       } catch (error) {
@@ -918,6 +1238,66 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
 
     // The safe default deliberately does not call account APIs.
     json(res, 503, unavailableResponse(url.pathname), requestId, allowedOrigin);
+  };
+
+  return async function durableBffRequestHandler(req, res) {
+    let failure = null;
+    try {
+      await storage.hydrate();
+    } catch (error) {
+      failure = error;
+    }
+    if (!failure) {
+      try {
+        await handleRequest(req, res);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    try {
+      // Always attempted, even when hydration or the handler failed, so a delta
+      // queued earlier in this isolate is never stranded.
+      await storage.flush();
+    } catch (error) {
+      failure ??= error;
+    }
+    if (!failure) return;
+    if (!bufferedResponse && res.headersSent) {
+      // `headersSent` is true on both runtimes once the handler calls `end()`,
+      // but only the Cloudflare bridge buffers: `runNodeHandler` collects the
+      // chunks and materialises the Response after this handler resolves. On a
+      // runtime that has already put the bytes on the wire the response cannot
+      // be replaced, so the failure has to be visible in the log rather than
+      // silently reported as success. `createNodeRequestHandler`-style hosts
+      // declare `bufferedResponse` when they can still replace it.
+      console.error(JSON.stringify({ event: "durable_write_after_response", code: failure.code ?? failure.message ?? "unknown" }));
+      return;
+    }
+    throw failure;
+  };
+}
+
+/**
+ * Node host for the same handler. The Worker uses `createBffRequestHandler`
+ * directly and `runNodeHandler` awaits it.
+ *
+ * `node:http` ignores the promise a listener returns, so a rejection from the
+ * durable boundary would become an unhandled rejection and leave the client
+ * hanging. This adapter turns it into a response, matching the Worker's opaque
+ * failure body.
+ */
+export function createBffServer(options = {}) {
+  const handler = createBffRequestHandler(options);
+  return createServer((req, res) => {
+    handler(req, res).catch((error) => {
+      console.error(JSON.stringify({ event: "bff_request_failed", code: error?.code ?? error?.message ?? "unknown" }));
+      if (res.headersSent) { res.destroy?.(); return; }
+      res.statusCode = 500;
+      res.setHeader("content-type", "application/json");
+      res.setHeader("cache-control", "no-store");
+      res.setHeader("x-content-type-options", "nosniff");
+      res.end(JSON.stringify(errorBody("INTERNAL_SERVER_ERROR")));
+    });
   });
 }
 

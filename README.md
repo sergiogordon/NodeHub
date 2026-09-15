@@ -141,6 +141,39 @@ By default OCR is **advisory** (does not block merge). Set repository variable `
 
 **Agent loop:** webhook/comment includes branch, PR URL, session id, and findings JSON (`ci-agent-payload.json` artifact). Optional `repository_dispatch` (`OCR_AGENT_REPOSITORY_DISPATCH=true` → `.github/workflows/ocr-agent-handoff.yml`) uses the workflow token, which can start workflows for that event type, and carries a compact payload because GitHub caps `client_payload` at 10 top-level properties and 64KB; the handoff workflow must exist on `main` to receive it. The notify lane binds every report to a revision, so local `npm run ocr:notify` runs need `OCR_EXPECTED_HEAD_SHA` set to the reviewed 40-character commit; without it nothing is loaded, published, or sent. Your agent checks out the PR branch, fixes items, runs `npm test` / `npm run ocr:review`, and pushes to the same branch — OCR CI runs again automatically.
 
+## Hosting on Cloudflare
+
+The Cloudflare profile runs the same BFF as a Worker, with the built React app
+served from static assets:
+
+```bash
+npx wrangler d1 migrations apply nodehub-dev --local
+cp .dev.vars.example .dev.vars   # then replace the placeholder: openssl rand -hex 32
+npm run cf:dev                   # wrangler dev -> http://localhost:8787
+npm run cf:dry-run               # bundle and list bindings without deploying
+```
+
+`wrangler.jsonc` declares the `ASSETS` binding, the `DB` D1 binding, and
+`development` / `staging` / `production` environments. `/api/*` runs through the
+BFF handler; everything else is served from `dist/` with the same CSP,
+`nosniff`, `referrer-policy`, `frame-options`, and cache rules the Node profile
+uses, and with no SPA fallback.
+
+Sessions are persisted in D1 when the `DB` binding is present, and provider
+tokens are encrypted with the `NODEHUB_STORAGE_KEY` Worker Secret before they
+are written. `wrangler dev` reads that secret from the gitignored `.dev.vars`.
+The request boundary hydrates the store before a handler and flushes it before
+the response, so a Worker isolate that is recycled after a sign-in does not lose
+the session the client was told about.
+
+Tenant state (accounts, organizations, memberships, subscriptions, usage
+counters) and observed earning history are persisted in D1 as well, so the
+`cloudflare-workers` deployment shape is accepted: entitlements and usage no
+longer depend on an isolate staying alive. `server/storage/readiness.mjs` is the
+gate that decides this, and it flips back if an adapter is ever pulled off D1.
+The [migration record](docs/cloudflare-migration.md) lists what is verified, the
+staging acceptance results, and which phases remain.
+
 ## Performance measurement
 
 Build the production bundle, start the local BFF and preview server, then run:

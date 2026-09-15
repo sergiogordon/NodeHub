@@ -1,0 +1,161 @@
+/**
+ * Cloudflare runtime for the NodeHub BFF.
+ *
+ * Same boundary contract as the Node profile:
+ *   1. canonical host enforcement (421 for anything else),
+ *   2. HSTS on every response,
+ *   3. `/api/*` through the BFF handler, everything else from the static
+ *      asset binding with no SPA fallback,
+ *   4. a JSON 500 instead of a stack trace or a partially declared success.
+ *
+ * The BFF itself is unchanged: `runNodeHandler` adapts the Web request to the
+ * Node `(req, res)` shape the existing handlers implement, so both profiles
+ * execute one tested request path.
+ */
+import { configFromEnv, createBffRequestHandler } from "../bff.mjs";
+import { clientAddressOf, runNodeHandler } from "./http-bridge.mjs";
+import { HSTS_MAX_AGE, INTERNAL_ERROR_BODY } from "./node-runtime.mjs";
+
+const ASSET_TYPES = Object.freeze({
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".json": "application/json",
+});
+
+const STATIC_SECURITY_HEADERS = Object.freeze({
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+});
+
+const encoder = new TextEncoder();
+
+function extensionOf(pathname) {
+  const index = pathname.lastIndexOf(".");
+  return index === -1 ? "" : pathname.slice(index).toLowerCase();
+}
+
+async function sha256Base64(value) {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+  let binary = "";
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+export function contentSecurityPolicy(scriptHashes) {
+  const scripts = scriptHashes.length ? ` 'self' ${scriptHashes.join(" ")}` : " 'self'";
+  return `default-src 'self'; script-src${scripts}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`;
+}
+
+/**
+ * Static hosting over the `assets` binding. Only the built entry document and
+ * `/assets/*` build output are public: no source, no source maps, and no SPA
+ * fallback, matching `static-site.mjs`.
+ */
+export function createCloudflareAssetSite({ assets }) {
+  if (!assets || typeof assets.fetch !== "function") throw new Error("CLOUDFLARE_ASSETS_BINDING_REQUIRED");
+  let indexPromise = null;
+  let policyPromise = null;
+  const indexDocument = () => {
+    indexPromise ??= (async () => {
+      const response = await assets.fetch(new Request("https://assets.nodehub.internal/index.html"));
+      if (!response.ok) throw new Error("CLOUDFLARE_ASSETS_INDEX_MISSING");
+      return response.text();
+    })();
+    return indexPromise;
+  };
+  const policy = () => {
+    policyPromise ??= indexDocument()
+      .then(async (html) => {
+        const inline = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
+          .map((match) => match[1])
+          .filter((source) => source.trim());
+        return contentSecurityPolicy(await Promise.all(inline.map((source) => sha256Base64(source).then((hash) => `'sha256-${hash}'`))));
+      })
+      // A missing entry document is reported by the request itself; it must not
+      // become an unhandled rejection that takes down the whole isolate.
+      .catch(() => contentSecurityPolicy([]));
+    return policyPromise;
+  };
+
+  return async function serveAsset(request) {
+    const headers = new Headers(STATIC_SECURITY_HEADERS);
+    headers.set("content-security-policy", await policy());
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      headers.set("allow", "GET, HEAD");
+      return new Response(null, { status: 405, headers });
+    }
+    let pathname;
+    try {
+      pathname = decodeURIComponent(new URL(request.url).pathname);
+    } catch {
+      return new Response(null, { status: 400, headers });
+    }
+    if (pathname === "/" || pathname === "/index.html") {
+      const html = await indexDocument();
+      headers.set("content-type", "text/html; charset=utf-8");
+      headers.set("cache-control", "no-store");
+      return new Response(request.method === "HEAD" ? null : html, { status: 200, headers });
+    }
+    const type = ASSET_TYPES[extensionOf(pathname)];
+    if (!pathname.startsWith("/assets/") || !type) return new Response(null, { status: 404, headers });
+    const asset = await assets.fetch(new Request(new URL(pathname, request.url), { method: "GET", headers: { accept: "*/*" } }));
+    if (!asset.ok) return new Response(null, { status: 404, headers });
+    headers.set("content-type", asset.headers.get("content-type") ?? type);
+    headers.set("cache-control", "public, max-age=31536000, immutable");
+    return new Response(request.method === "HEAD" ? null : asset.body, { status: 200, headers });
+  };
+}
+
+/**
+ * Build the Worker-facing runtime. `env` is the Wrangler environment object, so
+ * configuration uses the same variable names as the Node profile.
+ */
+export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = console.error, upstreamFetch, requestHandler } = {}) {
+  if (!env) throw new Error("CLOUDFLARE_ENV_REQUIRED");
+  const config = configFromEnv(env);
+  // The bridge buffers: `runNodeHandler` materialises the Response only after
+  // the handler resolves, so a durable-write failure that happens after the
+  // handler ended its response can still replace it with a clean 500.
+  const api = requestHandler ?? createBffRequestHandler({ env, config, upstreamFetch, bufferedResponse: true });
+  const site = createCloudflareAssetSite({ assets });
+  const host = new URL(config.allowedOrigins[0]).host;
+
+  async function handle(request) {
+    // Cloudflare terminates TLS in front of the Worker, so the request URL
+    // carries the canonical hostname the client actually asked for.
+    if (new URL(request.url).host !== host) return new Response(null, { status: 421 });
+    try {
+      const response = new URL(request.url).pathname.startsWith("/api/")
+        ? await runNodeHandler(api, request, { remoteAddress: clientAddressOf(request) })
+        : await site(request);
+      const headers = new Headers(response.headers);
+      headers.set("strict-transport-security", HSTS_MAX_AGE);
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    } catch {
+      // Nothing has been streamed to the client yet: the bridge buffers, so a
+      // failure after `res.end()` can still be replaced by a clean error body.
+      log(JSON.stringify({ event: "request_failed" }));
+      return new Response(INTERNAL_ERROR_BODY, {
+        status: 500,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          "strict-transport-security": HSTS_MAX_AGE,
+        },
+      });
+    }
+  }
+
+  return Object.freeze({ config, host, fetch: handle });
+}

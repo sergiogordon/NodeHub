@@ -1,0 +1,608 @@
+/**
+ * The audit boundary, and the wiring that feeds it.
+ *
+ * The unit half proves the rules: which events exist, what a row is allowed to
+ * carry, and that a credential cannot survive normalization even when a caller
+ * puts it in a field that is otherwise legal.
+ *
+ * The second half drives the real BFF over a real SQLite database behind the D1
+ * API, because the wiring is the part that has to be true end to end: a real
+ * signed-in session writes an account and a login row exactly once, a failed
+ * exchange writes a failed-login row with no account, a Stripe delivery writes
+ * the change and the replay, a refusal writes the denial — and an
+ * `audit_events` table that cannot be written changes none of those responses.
+ *
+ * `node:sqlite` is required for the second half; that half skips itself when the
+ * runtime does not provide it rather than failing for an unrelated reason.
+ */
+import assert from "node:assert/strict";
+import { createCipheriv, createHmac, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { privateKeyToAccount } from "viem/accounts";
+import {
+  AUDIT_EVENT_TYPES,
+  AUDIT_METADATA_FIELDS,
+  MAX_METADATA_BYTES,
+  createAuditLog,
+  normalizeAuditEvent,
+} from "./audit-log.mjs";
+import { createBffRequestHandler } from "./bff.mjs";
+import { runNodeHandler } from "./runtime/http-bridge.mjs";
+import { MAX_EVENTS, createAuditStore, createEncryptedFileAuditStore } from "./storage/audit-store.mjs";
+
+const ACCOUNT_A = `acct_${"2".repeat(32)}`;
+const ACCOUNT_B = `acct_${"3".repeat(32)}`;
+const ORIGIN = "http://localhost:5173";
+const STORAGE_KEY = "9d".repeat(32);
+const WEBHOOK_SECRET = "whsec_audit_boundary_test";
+// Both migrations, in order: the BFF builds every durable adapter for this
+// deployment shape, so a fixture that stops at `0001` is missing a table the
+// request path now reads and fails on `no such table: fleet_scan_jobs`.
+const MIGRATION = ["../migrations/0001_init.sql", "../migrations/0002_fleet_scan_jobs.sql"]
+  .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
+  .join("\n");
+const SUBJECT = "audit-subject-one";
+const MESSAGE_ASSIST_ROUTE = "/api/licenses/messaging/assist/draft";
+
+// Credential-shaped values, assembled rather than written literally so the
+// repository's own secret scanners do not have to reason about a fixture.
+const JWT = `eyJ${"d".repeat(20)}.${"e".repeat(24)}.${"f".repeat(20)}`;
+const SIGNATURE = `0x${"ab".repeat(65)}`;
+const WALLET = `0x${"cd".repeat(20)}`;
+const HMAC_KEY = "7f".repeat(32);
+const SIWE = `unitynodes.io wants you to sign in with your Ethereum account:\n${WALLET}\n\nSign in to NodeHub.`;
+
+let createSqliteD1 = null;
+let sqliteUnavailable = false;
+try {
+  ({ createSqliteD1 } = await import("./storage/d1-sqlite-shim.mjs"));
+} catch (error) {
+  const missingSqlite = error?.code === "ERR_UNKNOWN_BUILTIN_MODULE" && /node:sqlite\b/.test(String(error?.message));
+  if (!missingSqlite) throw error;
+  sqliteUnavailable = true;
+}
+
+function spyStore({ onRecord = null } = {}) {
+  const calls = [];
+  return {
+    calls,
+    record(event) {
+      calls.push(event);
+      if (onRecord) onRecord(event);
+    },
+  };
+}
+
+describe("audit boundary", () => {
+  it("audits exactly the documented events and nothing else", () => {
+    assert.deepEqual(AUDIT_EVENT_TYPES, [
+      "account_created",
+      "login_success",
+      "login_failed",
+      "logout",
+      "subscription_changed",
+      "billing_event_processed",
+      "message_assist_used",
+      "authorization_denied",
+    ]);
+    // The events other changes own must not appear here: this boundary would
+    // otherwise be the second writer of an event it cannot observe.
+    for (const foreign of ["session_refreshed", "fleet_scan_started", "fleet_scan_completed"]) {
+      assert.equal(AUDIT_EVENT_TYPES.includes(foreign), false);
+    }
+    // Every event's metadata is a short list of named fields, which is the whole
+    // reason a caller cannot add a field of its own later.
+    for (const [eventType, fields] of Object.entries(AUDIT_METADATA_FIELDS)) {
+      assert.ok(fields.length > 0 && fields.length <= 3, `${eventType} has ${fields.length} fields`);
+      assert.equal(new Set(fields).size, fields.length);
+    }
+  });
+
+  it("refuses an unknown event type instead of storing it", () => {
+    const store = spyStore();
+    const log = createAuditLog({ store, report: () => {} });
+    log.record({ eventType: "fleet_scan_completed", accountId: null, metadata: { licenses: 3 } });
+    log.record({ eventType: "login-failed", accountId: null, metadata: {} });
+    log.record({});
+    assert.deepEqual(store.calls, []);
+    assert.deepEqual(log.stats(), { recorded: 0, refused: 3, failed: 0, droppedFields: 0 });
+  });
+
+  it("keeps only the fields its event type allows", () => {
+    const reported = [];
+    const store = spyStore();
+    const log = createAuditLog({ store, report: event => reported.push(event) });
+    const metadata = { chainId: 8453, origin: "http://localhost:5173", planId: "pilot", accessToken: JWT, message: SIWE, walletAddress: WALLET };
+    log.record({ eventType: "login_success", accountId: ACCOUNT_A, metadata });
+
+    assert.equal(store.calls.length, 1);
+    assert.deepEqual(store.calls[0], {
+      eventType: "login_success",
+      accountId: ACCOUNT_A,
+      metadata: { chainId: 8453, origin: "http://localhost:5173", planId: "pilot" },
+    });
+    assert.deepEqual(log.stats(), { recorded: 1, refused: 0, failed: 0, droppedFields: 3 });
+    assert.deepEqual(reported, [{ event: "audit_fields_dropped", eventType: "login_success", droppedFields: 3 }]);
+    // The distinction the column is for: what was dropped is counted and named,
+    // never stored and never echoed.
+    assert.equal(JSON.stringify(reported).includes(JWT), false);
+    assert.equal(JSON.stringify(store.calls).includes(SIWE), false);
+    assert.equal(JSON.stringify(store.calls).includes(WALLET), false);
+
+    // The record is a copy: a caller mutating its own object afterwards cannot
+    // change what the trail holds.
+    metadata.chainId = 1;
+    assert.equal(store.calls[0].metadata.chainId, 8453);
+  });
+
+  it("refuses a credential-shaped value even in an allowlisted field", () => {
+    const cases = [
+      ["login_failed", { reason: SIGNATURE }],
+      ["login_failed", { reason: JWT }],
+      ["login_failed", { reason: WALLET }],
+      ["authorization_denied", { capability: "account.read", reason: SIWE }],
+      ["login_success", { origin: `${ORIGIN}/?token=${JWT}` }],
+      ["billing_event_processed", { eventId: HMAC_KEY, state: "applied" }],
+      ["message_assist_used", { route: "draft", quantity: -1 }],
+      ["message_assist_used", { route: "draft", quantity: 1.5 }],
+      ["login_success", { chainId: 0 }],
+      ["logout", { upstreamRevoked: "yes" }],
+    ];
+    for (const [eventType, metadata] of cases) {
+      const normalized = normalizeAuditEvent({ eventType, accountId: null, metadata });
+      assert.equal(normalized.droppedFields > 0, true, `${JSON.stringify(metadata)} must be refused`);
+      assert.equal(
+        JSON.stringify(normalized.metadata).includes(SIGNATURE) || JSON.stringify(normalized.metadata).includes(JWT),
+        false,
+      );
+    }
+    // The legitimate neighbours of those values are still accepted, so the guard
+    // is a shape check rather than a blanket ban on short strings.
+    assert.deepEqual(
+      normalizeAuditEvent({ eventType: "message_assist_used", accountId: null, metadata: { route: "batch", quantity: 0 } }).metadata,
+      { route: "batch", quantity: 0 },
+    );
+    assert.deepEqual(
+      normalizeAuditEvent({ eventType: "logout", accountId: null, metadata: { upstreamRevoked: false } }).metadata,
+      { upstreamRevoked: false },
+    );
+  });
+
+  it("refuses an oversized metadata object instead of inspecting it", () => {
+    const store = spyStore();
+    const log = createAuditLog({ store, report: () => {} });
+    const metadata = {};
+    for (let index = 0; index < 33; index += 1) metadata[`field${index}`] = index;
+    log.record({ eventType: "login_failed", accountId: null, metadata });
+    assert.deepEqual(store.calls, []);
+    assert.equal(log.stats().refused, 1);
+
+    // A single over-long value is dropped at the field, not accepted and
+    // truncated: half an error code is not an error code.
+    assert.deepEqual(normalizeAuditEvent({ eventType: "billing_event_processed", accountId: null, metadata: { eventId: "e".repeat(4096) } }).metadata, {});
+
+    // And the column bound holds by construction: the longest value each field
+    // kind accepts, in every event, still encodes far inside `MAX_METADATA_BYTES`.
+    // Deliberately not hex-only: a 64-character hex string is refused as a key
+    // shape, which is the behaviour the case above relies on.
+    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), capability: "y".repeat(64), origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, upstreamRevoked: true };
+    for (const eventType of AUDIT_EVENT_TYPES) {
+      const metadata = Object.fromEntries(AUDIT_METADATA_FIELDS[eventType].map(field => [field, longest[field]]));
+      const normalized = normalizeAuditEvent({ eventType, accountId: ACCOUNT_A, metadata });
+      assert.ok(JSON.stringify(normalized.metadata).length < MAX_METADATA_BYTES, `${eventType} must fit the column bound`);
+      assert.equal(normalized.droppedFields, 0, `${eventType} must accept the longest legal value of every field it declares`);
+    }
+  });
+
+  it("only ever names a real account, and never promotes a wrong string into the column", () => {
+    const store = spyStore();
+    const log = createAuditLog({ store, report: () => {} });
+    log.record({ eventType: "logout", accountId: null, metadata: {} });
+    log.record({ eventType: "login_failed", metadata: { reason: "SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID" } });
+    log.record({ eventType: "logout", accountId: WALLET, metadata: {} });
+    log.record({ eventType: "logout", accountId: "acct_too-short", metadata: {} });
+    log.record({ eventType: "logout", accountId: ACCOUNT_B, metadata: {} });
+
+    assert.deepEqual(store.calls.map(call => call.accountId), [null, null, null, null, ACCOUNT_B]);
+    assert.deepEqual(log.stats(), { recorded: 5, refused: 0, failed: 0, droppedFields: 2 });
+  });
+
+  it("swallows a write failure and reports it without the metadata", () => {
+    const reported = [];
+    const store = spyStore({ onRecord: () => { throw Object.assign(new Error("AUDIT_STORE_CAPACITY_EXCEEDED"), { code: "AUDIT_STORE_CAPACITY_EXCEEDED" }); } });
+    const log = createAuditLog({ store, report: event => reported.push(event) });
+
+    assert.doesNotThrow(() => log.record({ eventType: "login_failed", accountId: null, metadata: { reason: "WALLET_SIGNATURE_INVALID" } }));
+    assert.deepEqual(log.stats(), { recorded: 0, refused: 0, failed: 1, droppedFields: 0 });
+    assert.deepEqual(reported, [{ event: "audit_write_failed", eventType: "login_failed", code: "AUDIT_STORE_CAPACITY_EXCEEDED" }]);
+
+    // A store that is not a store is a construction error, not a silent no-op:
+    // a boundary that could be built around nothing would report every event as
+    // recorded while writing none of them.
+    assert.throws(() => createAuditLog({}), /AUDIT_LOG_STORE_INVALID/);
+    assert.throws(() => createAuditLog({ store: {} }), /AUDIT_LOG_STORE_INVALID/);
+    assert.throws(() => createAuditLog({ store: spyStore(), report: 5 }), /AUDIT_LOG_REPORT_INVALID/);
+  });
+
+  it("cannot be made to throw by a hostile input object", () => {
+    const log = createAuditLog({ store: spyStore(), report: () => {} });
+    const hostile = { eventType: "login_failed", accountId: null, get metadata() { throw new Error("BOOM"); } };
+    assert.doesNotThrow(() => log.record(hostile));
+    assert.doesNotThrow(() => log.record({ eventType: "login_failed", accountId: null, metadata: { get reason() { throw new Error("BOOM"); } } }));
+    assert.doesNotThrow(() => log.record({ eventType: "login_failed", accountId: null, metadata: Object.assign(Object.create(null), { reason: "SIGN_IN_REQUIRED" }) }));
+    assert.equal(log.stats().recorded, 1, "only the well-formed event reached the store");
+  });
+});
+
+describe("the Node profile's audit store", () => {
+  let directory;
+  const key = Buffer.from(HMAC_KEY, "hex");
+
+  beforeEach(() => { directory = mkdtempSync(join(tmpdir(), "nodehub-audit-")); });
+  afterEach(() => { rmSync(directory, { recursive: true, force: true }); });
+
+  /** An encrypted envelope this adapter did not write. */
+  function seal(filePath, encryptionKey, events) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", encryptionKey, iv);
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify({ version: 1, events }), "utf8"), cipher.final()]);
+    writeFileSync(filePath, JSON.stringify({ version: 1, iv: iv.toString("base64"), authTag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64") }), { mode: 0o600 });
+  }
+
+  it("keeps the in-memory trail append-only and bounded, with no lifecycle to await", () => {
+    const store = createAuditStore();
+    // Neither lifecycle call exists: the write already completed synchronously,
+    // so the storage registry has nothing to hydrate or flush for this adapter.
+    assert.equal("hydrate" in store, false);
+    assert.equal("flush" in store, false);
+    store.record({ eventType: "logout", accountId: null, metadata: { upstreamRevoked: true } });
+    assert.equal(store.events.length, 1);
+    assert.equal(Object.isFrozen(store), true);
+
+    // The bound fails loudly at the cap rather than evicting the oldest rows: a
+    // trail that silently forgets its first events is worse than one that says
+    // it is full, and the boundary counts the refusal.
+    const full = createAuditStore({ events: Array.from({ length: MAX_EVENTS }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      accountId: null,
+      eventType: "logout",
+      metadata: { upstreamRevoked: true },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    })) });
+    assert.throws(() => full.record({ eventType: "logout", accountId: null, metadata: {} }), /AUDIT_STORE_CAPACITY_EXCEEDED/);
+    assert.equal(full.events.length, MAX_EVENTS);
+  });
+
+  it("writes an encrypted file that a second adapter reads back, and rejects a foreign one", () => {
+    const filePath = join(directory, "audit.enc");
+    const store = createEncryptedFileAuditStore({ filePath, encryptionKey: key, now: () => Date.parse("2026-05-02T10:00:00.000Z") });
+    store.record({ eventType: "login_failed", accountId: null, metadata: { reason: "WALLET_SIGNATURE_MISMATCH" } });
+    store.record({ eventType: "account_created", accountId: ACCOUNT_A, metadata: { planId: "pilot" } });
+
+    // The file is an envelope, not a log: neither the event type nor the reason
+    // is readable without the key.
+    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+    const raw = readFileSync(filePath, "utf8");
+    for (const plaintext of ["login_failed", "WALLET_SIGNATURE_MISMATCH", ACCOUNT_A]) {
+      assert.equal(raw.includes(plaintext), false, `the file must not contain ${plaintext}`);
+    }
+
+    const reopened = createEncryptedFileAuditStore({ filePath, encryptionKey: key });
+    assert.deepEqual(reopened.events.map(event => event.eventType), ["login_failed", "account_created"]);
+    assert.deepEqual(reopened.events[0].metadata, { reason: "WALLET_SIGNATURE_MISMATCH" });
+    assert.equal(reopened.events[0].createdAt, "2026-05-02T10:00:00.000Z");
+
+    // A different key, and a record whose metadata carries a field the rules
+    // would drop, are both refused as a whole file: a partly-believed trail is
+    // not a trail.
+    const other = join(directory, "other.enc");
+    writeFileSync(other, raw, { mode: 0o600 });
+    assert.throws(() => createEncryptedFileAuditStore({ filePath: other, encryptionKey: Buffer.from("a1".repeat(32), "hex") }), /AUDIT_STORE_INVALID/);
+    const tampered = join(directory, "tampered.enc");
+    seal(tampered, key, [{ id: "00000000-0000-4000-8000-000000000001", accountId: null, eventType: "login_failed", metadata: { reason: "SIGN_IN_REQUIRED", accessToken: JWT }, createdAt: "2026-05-02T10:00:00.000Z" }]);
+    assert.throws(() => createEncryptedFileAuditStore({ filePath: tampered, encryptionKey: key }), /AUDIT_STORE_INVALID/);
+    assert.throws(() => createEncryptedFileAuditStore({ filePath: "relative.enc", encryptionKey: key }), /AUDIT_STORE_PATH_INVALID/);
+    assert.throws(() => createEncryptedFileAuditStore({ filePath: join(directory, "x.enc"), encryptionKey: Buffer.alloc(8) }), /AUDIT_STORE_KEY_INVALID/);
+  });
+});
+
+describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite unavailable" : false }, () => {
+  const account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
+
+  let db;
+  let handler;
+
+  function upstream() {
+    return async (url) => {
+      const parsed = new URL(url);
+      const identity = `web3:ethereum:${account.address.toLowerCase()}`;
+      if (parsed.searchParams.get("grant_type")) {
+        return Response.json({ access_token: `access-${SUBJECT}`, refresh_token: `refresh-${SUBJECT}`, expires_in: 3600, token_type: "bearer", user: { id: SUBJECT } });
+      }
+      if (parsed.pathname.endsWith("/user")) {
+        return Response.json({ id: SUBJECT, identities: [{ id: identity, provider: "web3", user_id: SUBJECT, identity_data: { sub: identity } }], user: { id: SUBJECT } });
+      }
+      throw new Error(`unexpected upstream call: ${url}`);
+    };
+  }
+
+  function envFor(database = db) {
+    return {
+      NODE_ENV: "development",
+      BFF_MODE: "live",
+      UNETWORK_ALLOWED_ORIGINS: ORIGIN,
+      NODEHUB_STORAGE_KEY: STORAGE_KEY,
+      STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      DB: database,
+    };
+  }
+
+  function build(database = db) {
+    return createBffRequestHandler({ env: envFor(database), upstreamFetch: upstream() });
+  }
+
+  function call(target, pathname, { method = "GET", headers = {}, body } = {}) {
+    return runNodeHandler(target, new Request(`${ORIGIN}${pathname}`, { method, headers, body }));
+  }
+
+  async function signIn(target, signature = null) {
+    const challengeResponse = await call(target, "/api/auth/challenge", {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({ address: account.address, chainId: 8453 }),
+    });
+    assert.equal(challengeResponse.status, 200);
+    const challenge = await challengeResponse.json();
+    const verified = await call(target, "/api/auth/verify", {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json", cookie: challengeResponse.headers.getSetCookie()[0].split(";")[0] },
+      body: JSON.stringify({ message: challenge.message, signature: signature ?? await account.signMessage({ message: challenge.message }) }),
+    });
+    return verified;
+  }
+
+  function stripeSignature(body, timestampSeconds = Math.floor(Date.now() / 1000)) {
+    const digest = createHmac("sha256", WEBHOOK_SECRET).update(`${timestampSeconds}.${body}`, "utf8").digest("hex");
+    return `t=${timestampSeconds},v1=${digest}`;
+  }
+
+  function subscriptionBody(eventId, accountId, { status = "active", planId = "operator", customer = "cus_audit" } = {}) {
+    return JSON.stringify({
+      id: eventId,
+      type: "customer.subscription.updated",
+      data: {
+        object: {
+          id: "sub_audit",
+          customer,
+          status,
+          current_period_end: 1_900_000_000,
+          metadata: { nodehubAccountId: accountId, nodehubPlanId: planId },
+        },
+      },
+    });
+  }
+
+  async function deliver(body, target = handler) {
+    return call(target, "/api/billing/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json", "stripe-signature": stripeSignature(body) },
+      body,
+    });
+  }
+
+  async function auditRows(database = db) {
+    const result = await database.prepare("SELECT id, account_id, event_type, metadata, created_at FROM audit_events ORDER BY rowid").all();
+    return result.results;
+  }
+
+  function countOf(rows, eventType) {
+    return rows.filter(row => row.event_type === eventType).length;
+  }
+
+  beforeEach(() => {
+    db = createSqliteD1({});
+    db.exec(MIGRATION);
+    handler = build();
+  });
+
+  afterEach(() => { db?.close?.(); });
+
+  it("records a real sign-in, the account it created, and never a second account_created", async () => {
+    const verified = await signIn(handler);
+    assert.equal(verified.status, 200, await verified.clone().text());
+
+    let rows = await auditRows();
+    assert.equal(countOf(rows, "account_created"), 1);
+    assert.equal(countOf(rows, "login_success"), 1);
+    const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
+    const created = rows.find(row => row.event_type === "account_created");
+    assert.equal(created.account_id, accountRow.id);
+    assert.deepEqual(JSON.parse(created.metadata), { planId: "pilot" });
+    const login = rows.find(row => row.event_type === "login_success");
+    assert.equal(login.account_id, accountRow.id);
+    assert.deepEqual(JSON.parse(login.metadata), { chainId: 8453, origin: ORIGIN, planId: "pilot" });
+
+    // A second sign-in for the same identity, from an isolate that has to read
+    // the account back out of D1: the account was reused, so only the login is
+    // recorded. A `account_created` here would report a creation that never
+    // happened.
+    const rebuilt = build();
+    const again = await signIn(rebuilt);
+    assert.equal(again.status, 200, await again.clone().text());
+    rows = await auditRows();
+    assert.equal(countOf(rows, "account_created"), 1);
+    assert.equal(countOf(rows, "login_success"), 2);
+
+    // Nothing the security boundary treats as a credential is in the trail.
+    const serialized = JSON.stringify(rows);
+    for (const secret of [account.address, account.address.toLowerCase(), `access-${SUBJECT}`, `refresh-${SUBJECT}`]) {
+      assert.equal(serialized.includes(secret), false, `the trail must not contain ${secret.slice(0, 10)}…`);
+    }
+  });
+
+  it("records a failed exchange against no account, and still answers 400", async () => {
+    const verified = await signIn(handler, SIGNATURE);
+    assert.equal(verified.status, 400);
+    assert.equal((await verified.json()).error.code, "WALLET_SIGNATURE_INVALID");
+
+    const rows = await auditRows();
+    assert.equal(countOf(rows, "login_failed"), 1);
+    const failed = rows[0];
+    assert.equal(failed.event_type, "login_failed");
+    assert.equal(failed.account_id, null, "an exchange that never resolved an identity has no account");
+    assert.deepEqual(JSON.parse(failed.metadata), { reason: "WALLET_SIGNATURE_INVALID" });
+    assert.equal(JSON.stringify(rows).includes(SIGNATURE), false);
+    assert.equal(JSON.stringify(rows).includes(account.address), false);
+  });
+
+  it("records the billing delivery, the subscription change, and the replayed duplicate", async () => {
+    const verified = await signIn(handler);
+    assert.equal(verified.status, 200, await verified.clone().text());
+    const sessionCookie = verified.headers.getSetCookie()[0].split(";")[0];
+    const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
+
+    const body = subscriptionBody("evt_audit_1", accountRow.id);
+    assert.equal((await deliver(body)).status, 200);
+    assert.equal((await deliver(body)).status, 200, "a replayed delivery is accepted and acknowledged");
+
+    let rows = await auditRows();
+    assert.equal(countOf(rows, "subscription_changed"), 1, "the plan moved once");
+    assert.equal(countOf(rows, "billing_event_processed"), 2, "both deliveries are recorded");
+    assert.deepEqual(JSON.parse(rows.find(row => row.event_type === "subscription_changed").metadata), {
+      eventId: "evt_audit_1",
+      planId: "operator",
+      status: "active",
+    });
+    const deliveries = rows.filter(row => row.event_type === "billing_event_processed").map(row => JSON.parse(row.metadata).state);
+    assert.deepEqual(deliveries, ["applied", "duplicate"]);
+    assert.equal(rows.filter(row => row.event_type === "billing_event_processed")[1].account_id, null);
+
+    // A past-due subscription then refuses an authorized read, and the refusal is
+    // what the trail records — with the account the session was bound to, not the
+    // wallet that presented the session.
+    const pastDue = subscriptionBody("evt_audit_2", accountRow.id, { status: "past_due" });
+    assert.equal((await deliver(pastDue)).status, 200);
+    const read = await call(handler, "/api/licenses", { headers: { origin: ORIGIN, cookie: sessionCookie } });
+    assert.equal(read.status, 402);
+    assert.equal((await read.json()).error.code, "SUBSCRIPTION_INACTIVE");
+
+    rows = await auditRows();
+    const denied = rows.find(row => row.event_type === "authorization_denied");
+    assert.equal(denied.account_id, accountRow.id);
+    assert.deepEqual(JSON.parse(denied.metadata), { capability: "account.read", reason: "SUBSCRIPTION_INACTIVE" });
+    assert.equal(countOf(rows, "subscription_changed"), 2);
+  });
+
+  it("records a metered message-assist request, and the denial when the meter refuses", async () => {
+    // The metered route reads the license, its lease and the conversation
+    // eligibility upstream, so the stub answers those reads with the shapes the
+    // live-data adapter requires. A conversation is deliberately absent: the
+    // draft is still metered, it is just reported as a partial source.
+    const LICENSE_ID = "owned-license";
+    const LEASE_CODE = "lease-code";
+    const messagingFetch = async (url) => {
+      const parsed = new URL(url);
+      const path = parsed.pathname;
+      const identity = `web3:ethereum:${account.address.toLowerCase()}`;
+      if (parsed.searchParams.get("grant_type")) {
+        return Response.json({ access_token: `access-${SUBJECT}`, refresh_token: `refresh-${SUBJECT}`, expires_in: 3600, token_type: "bearer", user: { id: SUBJECT } });
+      }
+      if (path.endsWith("/user")) {
+        return Response.json({ id: SUBJECT, identities: [{ id: identity, provider: "web3", user_id: SUBJECT, identity_data: { sub: identity } }], user: { id: SUBJECT } });
+      }
+      if (path.endsWith("licenses_get_all_ids")) return Response.json([{ id: LICENSE_ID, alias: "Synthetic license", isBound: true, attested: true, isLeased: true }]);
+      if (path.endsWith("licenses_get_licenses")) {
+        return Response.json([{
+          id: LICENSE_ID,
+          alias: "Synthetic license",
+          isBound: true,
+          isLeased: true,
+          flagged: false,
+          ownerWalletAddress: account.address,
+          leaseId: LEASE_CODE,
+          createdAt: "2026-09-01T12:00:00.000Z",
+          updatedAt: "2026-09-01T12:00:00.000Z",
+          totalCount: 1,
+        }]);
+      }
+      if (path.endsWith("get_lease_id_by_license")) {
+        return Response.json({ leaseCode: LEASE_CODE, startAt: "2026-09-01T12:00:00.000Z", endAt: "2027-09-01T12:00:00.000Z", sharePercentage: 45, minUptimePercentage: 60 });
+      }
+      if (path.endsWith("messaging_conversation_get_for_lease")) return Response.json(null);
+      if (path.endsWith("messaging_contact_eligibility_get")) {
+        return Response.json([{ isEligible: true, reason: "OK", activeLeaseId: LEASE_CODE, unoUserId: SUBJECT, uloUserId: "ulo-user", unoOptedIn: true, uloOptedIn: true }]);
+      }
+      throw new Error(`unexpected upstream call: ${url}`);
+    };
+    const metered = createBffRequestHandler({ env: envFor(), upstreamFetch: messagingFetch });
+    const verified = await signIn(metered);
+    assert.equal(verified.status, 200, await verified.clone().text());
+    const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
+    const requestCookie = verified.headers.getSetCookie()[0].split(";")[0];
+    const assistRoute = `${MESSAGE_ASSIST_ROUTE}?licenseId=${LICENSE_ID}&page=1`;
+
+    // The pilot plan has no message-assist limit, so the first request is allowed
+    // and the metered quantity is what the adapter reported.
+    const draft = await call(metered, assistRoute, { headers: { origin: ORIGIN, cookie: requestCookie } });
+    assert.equal(draft.status, 200, await draft.clone().text());
+    let rows = await auditRows();
+    assert.equal(countOf(rows, "message_assist_used"), 1);
+    assert.equal(rows.find(row => row.event_type === "message_assist_used").account_id, accountRow.id);
+    assert.deepEqual(JSON.parse(rows.find(row => row.event_type === "message_assist_used").metadata), { route: "draft", quantity: 1 });
+
+    // `trial` carries a 100-unit monthly limit. The plan moves through the
+    // webhook, the counter is written where a metered month would have left it,
+    // and an isolate that has to read both out of D1 is the one that refuses.
+    const trial = subscriptionBody("evt_audit_trial", accountRow.id, { planId: "trial" });
+    assert.equal((await deliver(trial, metered)).status, 200);
+    const timestamp = new Date().toISOString();
+    await db
+      .prepare("INSERT INTO usage_counters (account_id, period, feature, usage_count, updated_at) VALUES (?, ?, 'monthlyMessageAssist', ?, ?) ON CONFLICT(account_id, period, feature) DO UPDATE SET usage_count = excluded.usage_count, updated_at = excluded.updated_at")
+      .bind(accountRow.id, timestamp.slice(0, 7), 100, timestamp)
+      .run();
+    const cold = createBffRequestHandler({ env: envFor(), upstreamFetch: messagingFetch });
+    const refused = await call(cold, assistRoute, { headers: { origin: ORIGIN, cookie: requestCookie } });
+    assert.equal(refused.status, 429);
+    assert.equal((await refused.json()).error.code, "PLAN_USAGE_LIMIT_REACHED");
+
+    rows = await auditRows();
+    const denial = rows.find(row => row.event_type === "authorization_denied");
+    assert.equal(denial.account_id, accountRow.id);
+    assert.deepEqual(JSON.parse(denial.metadata), { capability: "message.assist", reason: "PLAN_USAGE_LIMIT_REACHED" });
+    assert.equal(countOf(rows, "message_assist_used"), 1, "a refused request must not be recorded as metered usage");
+  });
+
+  it("changes no response when the audit table cannot be written at all", async (t) => {
+    const errors = [];
+    t.mock.method(console, "error", (line) => { errors.push(line); });
+    // A database whose only defect is the audit table: every other statement is
+    // the real one, so the sign-in itself is unimpaired.
+    const broken = {
+      prepare(sql) {
+        if (String(sql).includes("audit_events")) throw new Error("SQLITE_ERROR: no such table: audit_events");
+        return db.prepare(sql);
+      },
+      batch: statements => db.batch(statements),
+      exec: sql => db.exec(sql),
+    };
+    const target = build(broken);
+
+    const verified = await signIn(target);
+    assert.equal(verified.status, 200, "an audit write may never fail the request it describes");
+    const sid = verified.headers.getSetCookie()[0].split(";")[0];
+    const session = await call(target, "/api/session", { headers: { origin: ORIGIN, cookie: sid } });
+    assert.equal(session.status, 200);
+    assert.equal((await session.json()).data.authenticated, true);
+
+    const rows = await auditRows();
+    assert.deepEqual(rows, [], "nothing was written, and nothing was silently confirmed either");
+    const deliveries = errors.map(line => JSON.parse(line)).filter(event => event.event === "audit_delivery_failed");
+    assert.ok(deliveries.length >= 1, "the lost delivery is reported");
+    assert.deepEqual(Object.keys(deliveries[0]).sort(), ["code", "dropped", "event", "requeued"]);
+    assert.equal(JSON.stringify(errors).includes(account.address), false);
+    assert.equal(JSON.stringify(errors).includes(SUBJECT), false);
+  });
+});

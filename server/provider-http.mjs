@@ -59,8 +59,14 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
     try {
       const response = await fetchImpl(`${bridge ? UNETWORK_BRIDGE : UNETWORK_API}${path}`, {
         method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+        // `redirect: "error"` is the direct way to say "a provider redirect is
+        // an integrity failure, never a license to follow it to another host
+        // with the publishable key attached". workerd refuses that value
+        // outright, so the same rule is enforced explicitly below, matching
+        // `server/bundle-audit.mjs`.
+        redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
       });
+      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) throw new ProviderError("PROVIDER_REDIRECT_BLOCKED", 502);
       if (Number(response.headers.get("content-length") ?? 0) > maxBytes) throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE");
       const chunks = [];
       let bytes = 0;
@@ -82,6 +88,9 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
     } catch (error) {
       if (error instanceof ProviderError) throw error;
       if (["TimeoutError", "AbortError"].includes(error?.name)) throw new ProviderError("PROVIDER_TIMEOUT", 504);
+      // The transport error is the only clue when an outbound call fails, and
+      // the codes are generic enough that the cause has to be visible somewhere.
+      console.error("provider_fetch_failed", { path, name: error?.name, message: error?.message, cause: error?.cause?.code ?? error?.cause?.message });
       throw new ProviderError("PROVIDER_NETWORK_ERROR");
     }
   };

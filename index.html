@@ -3,11 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#fcfcfc" />
+    <!-- These track `--app-bg` in both themes, so the browser chrome follows the
+         app instead of sitting on a light bar while the app is in dark mode. -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f7f4" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050706" />
+    <!-- Vite emits this into the build as a hashed `/assets/*.svg`. The deployed
+         Worker publishes `/` and `/assets/*` only, so an icon left in `public/`
+         would never be reachable and every load would log a 404. -->
+    <link rel="icon" type="image/svg+xml" href="/src/assets/favicon.svg" />
     <title>NodeHub Rewards</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="root"></div>

@@ -1,0 +1,11 @@
+# Copy to `.dev.vars` for `npm run cf:dev`. Wrangler loads that file only for
+# local development and never uploads it.
+#
+# NODEHUB_STORAGE_KEY is the Worker Secret that encrypts provider tokens before
+# they are written to D1. It must be 64 hex characters (32 bytes).
+#
+#   openssl rand -hex 32
+#
+# The value below is a placeholder. Generate your own: a key that has been
+# committed anywhere, including to a public repository, is not a secret.
+NODEHUB_STORAGE_KEY=0000000000000000000000000000000000000000000000000000000000000000
