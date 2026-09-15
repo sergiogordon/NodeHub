@@ -1,0 +1,977 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHmac } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  assertReportMatches,
+  buildAgentPayload,
+  buildDispatchPayload,
+  buildPrComment,
+  buildReviewArgs,
+  buildRunOutputs,
+  escapeMarkdownInline,
+  loadCiReport,
+  parseCiReport,
+  sanitizeForCommandStream,
+  summarizeRun,
+  workflowAnnotation,
+} from "./ocr-ci-report.mjs";
+import {
+  configPathFor,
+  createIsolatedHome,
+  removeIsolatedHome,
+  writeOcrCiConfig,
+} from "./ocr-ci-config.mjs";
+import { CHANNEL_TIMEOUT_MS, postWebhook, repositoryDispatch, runNotify } from "./ocr-ci-notify.mjs";
+
+const HEAD_SHA = "2".repeat(40);
+const BASE_SHA = "1".repeat(40);
+
+function items(prefix, count) {
+  return Array.from({ length: count }, (_, index) => ({
+    item_id: `${prefix}-${index}`,
+    path: `${prefix}-${index}.mjs`,
+    fingerprint: `fp-${prefix}-${index}`,
+  }));
+}
+
+function coverageFixture({ selected = 2, completed = 2, reused = 0, failed = 0, waived = 0 } = {}) {
+  const selectedItems = items("selected", selected);
+  return {
+    selected: selectedItems,
+    completed: selectedItems.slice(0, completed),
+    reused: items("reused", reused),
+    failed: items("failed", failed),
+    waived: items("waived", waived),
+  };
+}
+
+function reportFixture({
+  comments = [],
+  filesReviewed = 2,
+  coverage = coverageFixture(),
+  terminalState = "complete",
+  status = "complete",
+  manifest = true,
+  input = { mode: "range", resolved_base: BASE_SHA, resolved_head: HEAD_SHA, exact_range: `${BASE_SHA}..${HEAD_SHA}` },
+} = {}) {
+  const report = {
+    status,
+    session_id: "test-session",
+    llm: { provider: "deepseek", model: "deepseek-flash" },
+    summary: { files_reviewed: filesReviewed, comments: comments.length },
+    comments,
+    tool_calls: { total: 0, by_tool: {}, failure: 0, failure_by_tool: {}, failure_details: [] },
+  };
+  if (manifest) report.manifest = { schema_version: "ocr.run-manifest/v1", terminal_state: terminalState, input, coverage };
+  return report;
+}
+
+function tempPaths(context) {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-test-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  return {
+    dir,
+    reportPath: join(dir, "ci-review.json"),
+    payloadPath: join(dir, "ci-agent-payload.json"),
+    commentPath: join(dir, "ci-agent-pr-comment.md"),
+  };
+}
+
+/**
+ * The notify lane always binds the artifact to an expected head revision, so
+ * tests inject the shared HEAD_SHA unless they deliberately override it.
+ */
+function notifyWithDefaults(options = {}) {
+  return runNotify({
+    ...options,
+    env: {
+      OCR_EXPECTED_HEAD_SHA: HEAD_SHA,
+      // runNotify writes outputs and the summary to the real Actions files
+      // whenever those variables are set, so keep the in-process tests off
+      // them and on their injected log/return values instead.
+      GITHUB_OUTPUT: "",
+      GITHUB_STEP_SUMMARY: "",
+      ...(options.env ?? {}),
+    },
+  });
+}
+
+function highFinding(overrides = {}) {
+  return {
+    path: "server/provider-http.mjs",
+    content: "Missing allowlist check",
+    start_line: 12,
+    end_line: 14,
+    category: "security",
+    severity: "high",
+    ...overrides,
+  };
+}
+
+test("parses a complete report and splits severities", () => {
+  const parsed = parseCiReport(
+    reportFixture({
+      comments: [highFinding(), highFinding({ severity: "low", path: "src/lib/x.ts" })],
+    }),
+  );
+  assert.equal(parsed.notReviewed, false);
+  assert.equal(parsed.partial, false);
+  assert.equal(parsed.bySeverity.high, 1);
+  assert.equal(parsed.bySeverity.low, 1);
+  assert.equal(parsed.blocking.length, 1);
+  assert.equal(parsed.filesReviewed, 2);
+});
+
+test("accepts CLI file-level findings with start_line 0 and normalizes the line", () => {
+  const parsed = parseCiReport(
+    reportFixture({ comments: [highFinding({ start_line: 0, end_line: 0 })] }),
+  );
+  assert.equal(parsed.comments[0].start_line, null);
+  assert.match(workflowAnnotation(parsed.comments[0]), /line=1/);
+  assert.match(summarizeRun(parsed, {}).summary, /server\/provider-http\.mjs:1/);
+});
+
+test("rejects unknown severities instead of treating them as non-blocking", () => {
+  assert.throws(
+    () => parseCiReport(reportFixture({ comments: [highFinding({ severity: "moderate" })] })),
+    /severity "moderate" is not one of/,
+  );
+});
+
+test("rejects unknown or failed statuses", () => {
+  assert.throws(() => parseCiReport(reportFixture({ status: "failed" })), /is unknown/);
+  assert.throws(() => parseCiReport(reportFixture({ status: "error" })), /is unknown/);
+});
+
+test("requires manifest coverage for a completed review", () => {
+  assert.throws(
+    () => parseCiReport(reportFixture({ coverage: {} })),
+    /coverage\.selected must be an array/,
+  );
+  assert.throws(
+    () => parseCiReport(reportFixture({ manifest: false })),
+    /coverage is missing/,
+  );
+});
+
+test("rejects coverage that is missing selected items by identity", () => {
+  const parsed = parseCiReport(reportFixture({ coverage: coverageFixture({ selected: 3, completed: 2 }) }));
+  assert.equal(parsed.partial, true);
+  assert.equal(parsed.coverage.missing, 1);
+});
+
+test("rejects coverage with failed groups even when counts look complete", () => {
+  const parsed = parseCiReport(reportFixture({ coverage: coverageFixture({ failed: 1 }) }));
+  assert.equal(parsed.partial, true);
+  assert.equal(parsed.coverage.failed, 1);
+});
+
+test("rejects partial or failed terminal states even when counts look complete", () => {
+  assert.equal(parseCiReport(reportFixture({ terminalState: "partial" })).partial, true);
+  assert.equal(parseCiReport(reportFixture({ terminalState: "failed" })).partial, true);
+  assert.throws(() => parseCiReport(reportFixture({ terminalState: "mystery" })), /not a recognised review outcome/);
+});
+
+test("treats skipped and zero-file reports as not reviewed, not clean", () => {
+  const skipped = parseCiReport(
+    reportFixture({ status: "skipped", filesReviewed: 0, coverage: coverageFixture({ selected: 0, completed: 0 }) }),
+  );
+  assert.equal(skipped.notReviewed, true);
+  const summarized = summarizeRun(skipped, {});
+  assert.equal(summarized.status, "not_reviewed");
+  assert.equal(summarized.exitCode, 1);
+  assert.match(summarized.summary, /NOT REVIEWED/);
+  assert.doesNotMatch(summarized.summary, /No critical or high findings/);
+  assert.equal(summarizeRun(skipped, { allowEmptyReview: true }).exitCode, 0);
+});
+
+test("summarizes reviewed runs with and without the merge gate", () => {
+  const clean = parseCiReport(reportFixture());
+  assert.equal(summarizeRun(clean, {}).exitCode, 0);
+  assert.match(summarizeRun(clean, {}).summary, /No critical or high findings in the reviewed diff/);
+
+  const blocking = parseCiReport(reportFixture({ comments: [highFinding()] }));
+  const advisory = summarizeRun(blocking, { mergeGate: false });
+  assert.equal(advisory.exitCode, 0);
+  assert.match(advisory.summary, /Agent handoff/);
+
+  const gated = summarizeRun(blocking, { mergeGate: true });
+  assert.equal(gated.exitCode, 1);
+  assert.match(gated.summary, /Merge blocked/);
+});
+
+test("summarizes partial reviews as failures with coverage numbers", () => {
+  const parsed = parseCiReport(reportFixture({ coverage: coverageFixture({ selected: 3, completed: 2, failed: 1 }) }));
+  const result = summarizeRun(parsed, {});
+  assert.equal(result.status, "partial");
+  assert.equal(result.exitCode, 1);
+  assert.match(result.summary, /PARTIAL REVIEW/);
+});
+
+test("a skipped label never bypasses partial coverage validation", () => {
+  const parsed = parseCiReport(
+    reportFixture({
+      status: "skipped",
+      filesReviewed: 0,
+      terminalState: "skipped",
+      coverage: coverageFixture({ selected: 2, completed: 1, failed: 1 }),
+    }),
+  );
+  assert.equal(parsed.notReviewed, true);
+  assert.equal(parsed.partial, true);
+  const result = summarizeRun(parsed, { allowEmptyReview: true });
+  assert.equal(result.status, "partial");
+  assert.equal(result.exitCode, 1, "empty-review override must not accept failed groups");
+});
+
+test("not-reviewed annotations escape report-supplied status and terminal state", () => {
+  // Unknown terminal states are rejected outright by the parser...
+  assert.throws(
+    () => parseCiReport(reportFixture({ status: "skipped", filesReviewed: 0, terminalState: "skipped\n::error::injected" })),
+    /not a recognised review outcome/,
+  );
+
+  // ...and if a value ever reaches summarizeRun, it is escaped, not executed.
+  const forged = {
+    ...parseCiReport(reportFixture({ status: "skipped", filesReviewed: 0, coverage: coverageFixture({ selected: 0, completed: 0 }) })),
+    status: "skipped\n::error::injected",
+    terminalState: "skipped\n::error::injected",
+  };
+  const result = summarizeRun(forged, {});
+  assert.equal(result.exitCode, 1);
+  for (const annotation of result.annotations) {
+    assert.equal(annotation.split("\n").length, 1);
+  }
+  assert.match(result.annotations[0], /status: skipped%0A::error::injected/);
+  assert.match(result.annotations[0], /terminal_state: skipped%0A::error::injected/);
+});
+
+test("webhook fires for partial and not-reviewed handoffs, not only for findings", async (context) => {
+  const partialPaths = tempPaths(context);
+  writeFileSync(
+    partialPaths.reportPath,
+    JSON.stringify(reportFixture({ coverage: coverageFixture({ selected: 2, completed: 1, failed: 1 }) })),
+  );
+  const partialCalls = [];
+  const partial = await notifyWithDefaults({
+    env: { GITHUB_REPOSITORY: "o/r", OCR_AGENT_WEBHOOK_URL: "https://example.invalid/hook" },
+    paths: partialPaths,
+    fetchImpl: async (url, init) => {
+      partialCalls.push({ url, init });
+      return { ok: true, status: 204, text: async () => "" };
+    },
+    log: () => {},
+  });
+  assert.equal(partial.outputs.status, "partial");
+  assert.equal(partial.outputs.has_findings, "false");
+  assert.equal(partial.outputs.webhook_sent, "true");
+  assert.equal(partialCalls.length, 1);
+
+  const emptyPaths = tempPaths(context);
+  writeFileSync(
+    emptyPaths.reportPath,
+    JSON.stringify(
+      reportFixture({
+        status: "skipped",
+        filesReviewed: 0,
+        terminalState: "skipped",
+        coverage: coverageFixture({ selected: 0, completed: 0 }),
+      }),
+    ),
+  );
+  const emptyCalls = [];
+  const empty = await notifyWithDefaults({
+    env: { GITHUB_REPOSITORY: "o/r", OCR_AGENT_WEBHOOK_URL: "https://example.invalid/hook" },
+    paths: emptyPaths,
+    fetchImpl: async (url, init) => {
+      emptyCalls.push({ url, init });
+      return { ok: true, status: 204, text: async () => "" };
+    },
+    log: () => {},
+  });
+  assert.equal(empty.outputs.status, "not_reviewed");
+  assert.equal(empty.outputs.webhook_sent, "true");
+  assert.equal(emptyCalls.length, 1);
+});
+
+test("notify publishes a skipped report with failed groups as partial, not as an empty review", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(
+    paths.reportPath,
+    JSON.stringify(
+      reportFixture({
+        status: "skipped",
+        filesReviewed: 0,
+        terminalState: "skipped",
+        coverage: coverageFixture({ selected: 2, completed: 1, failed: 1 }),
+      }),
+    ),
+  );
+  let fetchCalls = 0;
+  const result = await notifyWithDefaults({
+    env: { GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "9" },
+    paths,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      throw new Error("must not be called");
+    },
+    log: () => {},
+  });
+  assert.equal(result.outputs.status, "partial");
+  assert.equal(result.outputs.partial, "true");
+  assert.equal(result.outputs.has_findings, "false");
+  assert.equal(fetchCalls, 0);
+
+  const payload = JSON.parse(readFileSync(paths.payloadPath, "utf8"));
+  assert.equal(payload.event, "ocr.partial_review");
+  assert.equal(payload.review.status, "partial");
+  assert.equal(payload.review.partial, true);
+  assert.match(readFileSync(paths.commentPath, "utf8"), /OCR review was partial/);
+});
+
+test("escapes workflow command data and properties", () => {
+  const annotation = workflowAnnotation({
+    severity: "high",
+    path: "server/a,b:c\n.mjs",
+    content: "50% broken\nsecond line",
+    start_line: 3,
+  });
+  assert.match(annotation, /file=server\/a%2Cb%3Ac%0A\.mjs/);
+  assert.match(annotation, /line=3/);
+  // Only the first content line becomes the annotation message, and % is escaped.
+  assert.match(annotation, /::50%25 broken$/);
+  assert.equal(annotation.split("\n").length, 1);
+
+  // CR in a property is escaped, and CR in content is stripped before the
+  // annotation is assembled, so no control characters reach the log stream.
+  const carriageReturn = workflowAnnotation({
+    severity: "high",
+    path: "server/a\rb.mjs",
+    content: "first\r\n::error::injected",
+    start_line: 2,
+  });
+  assert.match(carriageReturn, /file=server\/a%0Db\.mjs/);
+  assert.match(carriageReturn, /::first$/);
+  assert.ok(!carriageReturn.includes("\r"), "no raw CR");
+  assert.equal(carriageReturn.split("\n").length, 1);
+});
+
+test("guards stale reports by manifest head SHA", () => {
+  const parsed = parseCiReport(reportFixture());
+  assertReportMatches(parsed, { expectedHeadSha: HEAD_SHA });
+  assert.throws(() => assertReportMatches(parsed, { expectedHeadSha: "3".repeat(40) }), /stale or mismatched report/);
+  assert.throws(() => assertReportMatches(parseCiReport(reportFixture({ input: null })), { expectedHeadSha: HEAD_SHA }), /manifest.input is missing/);
+});
+
+test("builds agent payloads with dispatch-safe top-level keys", () => {
+  const parsed = parseCiReport(reportFixture({ comments: [highFinding()] }));
+  const github = { repository: "o/r", run_id: "7", run_url: "https://github.com/o/r/actions/runs/7" };
+  const payload = buildAgentPayload({
+    report: parsed.report,
+    blocking: parsed.blocking,
+    bySeverity: parsed.bySeverity,
+    github,
+    review: { status: "reviewed", files_reviewed: parsed.filesReviewed, terminal_state: parsed.terminalState, coverage: parsed.coverage },
+  });
+  assert.equal(payload.event, "ocr.findings.critical_high");
+  assert.equal(payload.findings.length, 1);
+  assert.ok(Object.keys(payload).length <= 10);
+  assert.match(buildPrComment(payload), /OCR agent handoff/);
+
+  const clear = buildAgentPayload({
+    report: parsed.report,
+    blocking: [],
+    bySeverity: parsed.bySeverity,
+    github,
+    review: { status: "reviewed", files_reviewed: 2 },
+  });
+  assert.equal(clear.event, "ocr.findings.clear");
+  assert.equal(buildPrComment(clear), null);
+
+  const notReviewed = buildAgentPayload({
+    report: parsed.report,
+    blocking: [],
+    bySeverity: parsed.bySeverity,
+    github,
+    review: { status: "not_reviewed", files_reviewed: 0 },
+  });
+  assert.equal(notReviewed.event, "ocr.not_reviewed");
+  assert.match(buildPrComment(notReviewed), /did not run/);
+});
+
+test("dispatch payload trimming uses UTF-8 bytes, not string length", () => {
+  const longFinding = highFinding({ content: "\u4e2d\u6587\u5185\u5bb9".repeat(300) });
+  const payload = {
+    version: 1,
+    event: "ocr.findings.critical_high",
+    github: { repository: "o/r" },
+    review: { status: "reviewed" },
+    ocr: { session_id: "s" },
+    summary: { critical: 0, high: 3, medium: 0, low: 0 },
+    findings: [longFinding, { ...longFinding, path: "b.mjs" }, { ...longFinding, path: "c.mjs" }],
+    agent_instructions: ["fix"],
+  };
+  const compact = buildDispatchPayload(payload, { maxBytes: 1200, maxContent: 900 });
+  assert.ok(Buffer.byteLength(JSON.stringify(compact), "utf8") <= 1200);
+  assert.ok(compact.findings.length < payload.findings.length);
+  assert.ok(Object.keys(compact).length <= 10);
+});
+
+test("builds review args for commit and range modes", () => {
+  const commitArgs = buildReviewArgs({ commit: "abc123", model: "deepseek-flash", exclude: "a,**/*.css" });
+  assert.deepEqual(commitArgs.slice(-2), ["--commit", "abc123"]);
+  const rangeArgs = buildReviewArgs({ from: BASE_SHA, to: HEAD_SHA, model: "deepseek-flash" });
+  assert.deepEqual(rangeArgs.slice(-4), ["--from", BASE_SHA, "--to", HEAD_SHA]);
+  assert.throws(() => buildReviewArgs({ model: "deepseek-flash" }), /Set OCR_COMMIT or both OCR_FROM and OCR_TO/);
+});
+
+test("isolated OCR config stays out of the operator HOME with 0600 permissions", (context) => {
+  const home = createIsolatedHome();
+  context.after(() => removeIsolatedHome(home));
+  const configPath = writeOcrCiConfig("test-key-not-real", home);
+  assert.equal(configPath, configPathFor(home));
+  assert.ok(configPath.startsWith(home));
+  assert.notEqual(configPath, join(homedir(), ".opencodereview", "config.json"));
+  assert.equal(statSync(configPath).mode & 0o777, 0o600);
+  assert.match(readFileSync(configPath, "utf8"), /deepseek-flash/);
+  assert.throws(() => writeOcrCiConfig("key"), /isolated HOME/);
+  assert.throws(() => writeOcrCiConfig(""), /DEEPSEEK_API_KEY is required/);
+});
+
+test("a pre-CLI setup failure still removes the run-scoped key directory", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A file where the reports directory belongs makes mkdirSync fail after the
+  // API key has already been written into the isolated HOME.
+  mkdirSync(join(dir, ".opencodereview"), { recursive: true });
+  writeFileSync(join(dir, ".opencodereview", "reports"), "not a directory");
+
+  const homesBefore = new Set(readdirSync(tmpdir()).filter(name => name.startsWith("ocr-ci-home-")));
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("./ocr-ci-review.mjs", import.meta.url))], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      DEEPSEEK_API_KEY: "sk-test-not-real",
+      OCR_COMMIT: "HEAD",
+      OCR_FROM: "",
+      OCR_TO: "",
+      OCR_EXPECTED_HEAD: "",
+      // The runner writes outputs to GITHUB_OUTPUT/GITHUB_STEP_SUMMARY when
+      // those are set, which would replace the stdout lines this test asserts.
+      // Blank them so the child always takes the stdout path, even in Actions.
+      GITHUB_OUTPUT: "",
+      GITHUB_STEP_SUMMARY: "",
+    },
+  });
+  const leaked = readdirSync(tmpdir())
+    .filter(name => name.startsWith("ocr-ci-home-"))
+    .filter(name => !homesBefore.has(name));
+
+  assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
+  assert.match(`${result.stdout}${result.stderr}`, /before the CLI could run/);
+  assert.match(result.stdout, /gate=failed/);
+  assert.deepEqual(leaked, [], `run-scoped HOME leaked: ${leaked.join(", ")}`);
+});
+
+test("notify refuses to load or publish without a valid expected head", async (context) => {
+  const cases = [
+    ["missing", undefined],
+    ["empty", ""],
+    ["whitespace", "   "],
+    ["short", "abc123"],
+    ["not-hex", "z".repeat(40)],
+    ["wrong-length", "a".repeat(39)],
+  ];
+  for (const [label, value] of cases) {
+    const paths = tempPaths(context);
+    writeFileSync(paths.reportPath, JSON.stringify(reportFixture({ comments: [highFinding()] })));
+    let fetchCalls = 0;
+    const env = {
+      GITHUB_REPOSITORY: "o/r",
+      OCR_AGENT_WEBHOOK_URL: "https://example.invalid/hook",
+      GITHUB_OUTPUT: "",
+      GITHUB_STEP_SUMMARY: "",
+    };
+    if (value !== undefined) env.OCR_EXPECTED_HEAD_SHA = value;
+
+    const result = await runNotify({
+      env,
+      paths,
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        throw new Error("outbound call attempted without a bound revision");
+      },
+      log: () => {},
+    });
+
+    assert.equal(result.outputs.status, "invalid_expected_head", label);
+    assert.equal(result.outputs.pr_comment_path, "", label);
+    assert.equal(result.outputs.has_findings, "false", label);
+    assert.equal(fetchCalls, 0, `${label}: no network`);
+    assert.ok(!existsSync(paths.payloadPath), `${label}: no payload write`);
+    assert.ok(!existsSync(paths.commentPath), `${label}: no comment write`);
+  }
+});
+
+test("a CLI error is surfaced as status=error even when the run already fails", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-cli-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const expected = "a".repeat(40);
+  // A partial report already exits 1 on its own; the CLI error must still win.
+  const report = {
+    status: "complete",
+    session_id: "stub-session",
+    llm: { model: "deepseek-flash" },
+    summary: { files_reviewed: 2, comments: [] },
+    comments: [],
+    manifest: {
+      terminal_state: "complete",
+      input: { mode: "range", resolved_head: expected },
+      coverage: {
+        selected: [
+          { item_id: "1", path: "a.mjs" },
+          { item_id: "2", path: "b.mjs" },
+        ],
+        completed: [{ item_id: "1", path: "a.mjs" }],
+        reused: [],
+        failed: [{ item_id: "2", path: "b.mjs" }],
+        waived: [],
+      },
+    },
+  };
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(
+    join(dir, "node_modules", ".bin", "ocr"),
+    `#!/bin/bash\nmkdir -p .opencodereview/reports\nprintf '%s' '${JSON.stringify(report)}' > .opencodereview/reports/ci-review.json\nexit 1\n`,
+    { mode: 0o755 },
+  );
+
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("./ocr-ci-review.mjs", import.meta.url))], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      DEEPSEEK_API_KEY: "sk-test-not-real",
+      OCR_COMMIT: expected,
+      OCR_FROM: "",
+      OCR_TO: "",
+      OCR_EXPECTED_HEAD: expected,
+      // Blanking these keeps assertions on stdout deterministic under Actions,
+      // where the real step env points them at per-step files.
+      GITHUB_OUTPUT: "",
+      GITHUB_STEP_SUMMARY: "",
+    },
+  });
+  const stdout = `${result.stdout}${result.stderr}`;
+  assert.equal(result.status, 1, stdout);
+  assert.match(result.stdout, /output status=error/, stdout);
+  assert.match(result.stdout, /output gate=failed/, stdout);
+  assert.match(stdout, /CLI ERROR/);
+  assert.match(stdout, /OCR review incomplete|PARTIAL REVIEW/);
+  assert.notEqual(result.stdout.match(/output status=(\w+)/)?.[1], "partial");
+});
+
+test("notify isolates webhook failures and still prepares the PR comment", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(paths.reportPath, JSON.stringify(reportFixture({ comments: [highFinding()] })));
+  const result = await notifyWithDefaults({
+    env: {
+      GITHUB_REPOSITORY: "o/r",
+      GITHUB_RUN_ID: "7",
+      GITHUB_SERVER_URL: "https://github.com",
+      OCR_AGENT_WEBHOOK_URL: "https://example.invalid/hook",
+      OCR_AGENT_WEBHOOK_SECRET: "secret-not-real",
+    },
+    paths,
+    fetchImpl: async () => {
+      throw new Error("connect ECONNREFUSED");
+    },
+    log: () => {},
+  });
+  assert.equal(result.status, "reviewed");
+  assert.equal(result.outputs.has_findings, "true");
+  assert.equal(result.outputs.webhook_error, "network_error");
+  assert.equal(result.outputs.pr_comment_path, paths.commentPath);
+  assert.ok(existsSync(paths.payloadPath));
+  assert.match(readFileSync(paths.commentPath, "utf8"), /Missing allowlist check/);
+});
+
+test("webhook signature is an exact HMAC over the serialized body", async () => {
+  const secret = "webhook-secret-under-test";
+  const body = { version: 1, event: "ocr.findings.critical_high", findings: [{ path: "a,b:c.mjs", content: "50% broken" }] };
+  const calls = [];
+  await postWebhook("https://example.invalid/hook", secret, body, {
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return { ok: true, status: 204, text: async () => "" };
+    },
+  });
+
+  assert.equal(calls.length, 1);
+  const expectedBody = JSON.stringify(body);
+  assert.equal(calls[0].init.body, expectedBody);
+  const expectedSignature = `sha256=${createHmac("sha256", secret).update(expectedBody).digest("hex")}`;
+  assert.equal(calls[0].init.headers["x-ocr-signature-256"], expectedSignature);
+
+  // No secret means no signature header, and the body still serializes once.
+  const unsigned = [];
+  await postWebhook("https://example.invalid/hook", "", body, {
+    fetchImpl: async (url, init) => {
+      unsigned.push({ url, init });
+      return { ok: true, status: 204, text: async () => "" };
+    },
+  });
+  assert.equal(unsigned[0].init.headers["x-ocr-signature-256"], undefined);
+  assert.equal(unsigned[0].init.body, expectedBody);
+});
+
+test("optional channels are bounded by a timeout and refuse redirects", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(paths.reportPath, JSON.stringify(reportFixture({ comments: [highFinding()] })));
+  const webhookInits = [];
+  const timedOut = await notifyWithDefaults({
+    env: {
+      GITHUB_REPOSITORY: "o/r",
+      OCR_AGENT_WEBHOOK_URL: "https://example.invalid/hook",
+    },
+    paths,
+    fetchImpl: async (url, init) => {
+      webhookInits.push(init);
+      throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    },
+    log: () => {},
+  });
+  assert.equal(timedOut.outputs.webhook_error, "timeout");
+  assert.equal(timedOut.outputs.pr_comment_path, paths.commentPath);
+  assert.equal(webhookInits[0].redirect, "error");
+  assert.ok(webhookInits[0].signal instanceof AbortSignal);
+  assert.ok(CHANNEL_TIMEOUT_MS <= 30_000);
+
+  const dispatchInits = [];
+  const dispatchTimeout = await notifyWithDefaults({
+    env: {
+      GITHUB_REPOSITORY: "o/r",
+      OCR_AGENT_REPOSITORY_DISPATCH: "true",
+      GITHUB_TOKEN: "ghs_test",
+    },
+    paths,
+    fetchImpl: async (url, init) => {
+      dispatchInits.push(init);
+      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    },
+    log: () => {},
+  });
+  assert.equal(dispatchTimeout.outputs.dispatch_error, "timeout");
+  assert.equal(dispatchInits[0].redirect, "error");
+  assert.ok(dispatchInits[0].signal instanceof AbortSignal);
+
+  await assert.rejects(
+    () => postWebhook("https://example.invalid/hook", "", {}, { fetchImpl: async () => ({ ok: false, status: 302 }) }),
+    /webhook failed \(http_302\)/,
+  );
+  await assert.rejects(
+    () => repositoryDispatch("ghs_test", "o/r", {}, { fetchImpl: async () => ({ ok: false, status: 404 }) }),
+    /dispatch failed \(http_404\)/,
+  );
+});
+
+test("remote response bodies never reach the workflow command stream", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(paths.reportPath, JSON.stringify(reportFixture({ comments: [highFinding()] })));
+  const notes = [];
+  const result = await notifyWithDefaults({
+    env: {
+      GITHUB_REPOSITORY: "o/r",
+      OCR_AGENT_WEBHOOK_URL: "https://example.invalid/hook",
+    },
+    paths,
+    fetchImpl: async () => ({
+      ok: false,
+      status: 500,
+      text: async () => "trusted-looking body\n::error::injected-by-remote",
+    }),
+    log: text => notes.push(text),
+  });
+  const printed = notes.join("\n");
+  assert.equal(result.outputs.webhook_error, "http_500");
+  assert.ok(!printed.includes("::error::injected-by-remote"));
+  assert.ok(!printed.includes("trusted-looking body"));
+  assert.equal(sanitizeForCommandStream("ok\n::error::x"), "ok\n ::error::x");
+});
+
+test("notify rejects a report for a different revision than the run expects", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(paths.reportPath, JSON.stringify(reportFixture({ comments: [highFinding()] })));
+  const result = await notifyWithDefaults({
+    env: { GITHUB_REPOSITORY: "o/r", OCR_EXPECTED_HEAD_SHA: "9".repeat(40) },
+    paths,
+    fetchImpl: async () => {
+      throw new Error("must not be called");
+    },
+    log: () => {},
+  });
+  assert.equal(result.outputs.status, "invalid_report");
+  assert.equal(result.outputs.has_findings, "false");
+  assert.equal(result.outputs.pr_comment_path, "");
+  assert.ok(!existsSync(paths.commentPath));
+
+  const accepted = await notifyWithDefaults({
+    env: { GITHUB_REPOSITORY: "o/r", OCR_EXPECTED_HEAD_SHA: HEAD_SHA },
+    paths,
+    fetchImpl: async () => {
+      throw new Error("must not be called");
+    },
+    log: () => {},
+  });
+  assert.equal(accepted.outputs.status, "reviewed");
+  assert.equal(accepted.outputs.has_findings, "true");
+});
+
+test("notify keeps the comment when repository_dispatch fails and never leaks the token", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(paths.reportPath, JSON.stringify(reportFixture({ comments: [highFinding()] })));
+  const token = "ghs_token_that_must_not_leak";
+  const calls = [];
+  const result = await notifyWithDefaults({
+    env: {
+      GITHUB_REPOSITORY: "o/r",
+      GITHUB_RUN_ID: "7",
+      GITHUB_SERVER_URL: "https://github.com",
+      OCR_AGENT_REPOSITORY_DISPATCH: "true",
+      GITHUB_TOKEN: token,
+    },
+    paths,
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return { ok: false, status: 403, text: async () => "Forbidden" };
+    },
+    log: () => {},
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://api.github.com/repos/o/r/dispatches");
+  assert.equal(calls[0].init.headers.authorization, `Bearer ${token}`);
+  assert.equal(
+    calls[0].init.headers["x-github-api-version"],
+    "2022-11-28",
+    "dispatch must use the API version GitHub documents as selectable",
+  );
+  assert.equal(result.outputs.dispatch_error, "http_403");
+  assert.equal(result.outputs.pr_comment_path, paths.commentPath);
+  assert.ok(!JSON.stringify(result.outputs).includes(token));
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.event_type, "ocr_findings");
+  assert.ok(Object.keys(body.client_payload).length <= 10);
+});
+
+test("notify sends the dispatch when the token has the required scope", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(paths.reportPath, JSON.stringify(reportFixture({ comments: [highFinding()] })));
+  const calls = [];
+  const result = await notifyWithDefaults({
+    env: {
+      GITHUB_REPOSITORY: "o/r",
+      GITHUB_RUN_ID: "7",
+      OCR_AGENT_REPOSITORY_DISPATCH: "true",
+      GITHUB_TOKEN: "ghs_ok",
+    },
+    paths,
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return { ok: true, status: 204, text: async () => "" };
+    },
+    log: () => {},
+  });
+  assert.equal(result.outputs.dispatch_sent, "true");
+  assert.equal(calls.length, 1);
+});
+
+test("notify skips dispatch without a token and reports missing reports", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(paths.reportPath, JSON.stringify(reportFixture({ comments: [highFinding()] })));
+  const skipped = await notifyWithDefaults({
+    env: { GITHUB_REPOSITORY: "o/r", OCR_AGENT_REPOSITORY_DISPATCH: "true" },
+    paths,
+    fetchImpl: async () => {
+      throw new Error("must not be called");
+    },
+    log: () => {},
+  });
+  assert.equal(skipped.outputs.dispatch_skipped, "no_token");
+
+  const missing = await notifyWithDefaults({
+    env: { GITHUB_REPOSITORY: "o/r" },
+    paths: { ...paths, reportPath: join(paths.dir, "absent.json") },
+    fetchImpl: async () => {
+      throw new Error("must not be called");
+    },
+    log: () => {},
+  });
+  assert.equal(missing.outputs.status, "no_report");
+  assert.equal(missing.outputs.has_findings, "false");
+});
+
+test("notify refuses to build a comment from an invalid report", async (context) => {
+  const paths = tempPaths(context);
+  writeFileSync(paths.reportPath, JSON.stringify({ status: "complete", summary: { files_reviewed: 1 }, comments: [{ severity: "nonsense" }] }));
+  const result = await notifyWithDefaults({
+    env: { GITHUB_REPOSITORY: "o/r" },
+    paths,
+    fetchImpl: async () => {
+      throw new Error("must not be called");
+    },
+    log: () => {},
+  });
+  assert.equal(result.outputs.status, "invalid_report");
+  assert.equal(result.outputs.pr_comment_path, "");
+  assert.ok(!existsSync(paths.commentPath));
+});
+
+test("loadCiReport surfaces unreadable reports", () => {
+  assert.throws(() => loadCiReport(join(tmpdir(), "definitely-missing-ocr-report.json")), /cannot read/);
+});
+
+test("runner outputs derive the gate from the final exit code for every path", () => {
+  const outputsFor = (parsed, options = {}) => {
+    const result = summarizeRun(parsed, options);
+    return buildRunOutputs({
+      status: result.status,
+      exitCode: result.exitCode,
+      filesReviewed: parsed.filesReviewed,
+      blocking: parsed.blocking.length,
+      partial: parsed.partial,
+    });
+  };
+
+  const clean = outputsFor(parseCiReport(reportFixture()));
+  assert.equal(clean.gate, "passed");
+
+  const advisoryFindings = outputsFor(parseCiReport(reportFixture({ comments: [highFinding()] })));
+  assert.equal(advisoryFindings.gate, "passed", "advisory findings must not fail the gate");
+  assert.equal(advisoryFindings.blocking, "1");
+
+  const gatedFindings = outputsFor(parseCiReport(reportFixture({ comments: [highFinding()] })), { mergeGate: true });
+  assert.equal(gatedFindings.gate, "failed");
+
+  const partial = outputsFor(
+    parseCiReport(reportFixture({ coverage: coverageFixture({ selected: 2, completed: 1, failed: 1 }) })),
+  );
+  assert.equal(partial.gate, "failed", "a partial review exits 1 and must not report a passed gate");
+
+  const empty = parseCiReport(
+    reportFixture({
+      status: "skipped",
+      filesReviewed: 0,
+      terminalState: "skipped",
+      coverage: coverageFixture({ selected: 0, completed: 0 }),
+    }),
+  );
+  assert.equal(outputsFor(empty).gate, "failed");
+  assert.equal(outputsFor(empty, { allowEmptyReview: true }).gate, "passed");
+
+  // Error paths, including the CLI-error override, are failures by construction.
+  assert.equal(buildRunOutputs({ status: "error", exitCode: 1 }).gate, "failed");
+  assert.equal(buildRunOutputs({ status: "reviewed", exitCode: 0 }).gate, "passed");
+});
+
+test("PR comments render file-level findings with line 1 instead of null", () => {
+  const parsed = parseCiReport(reportFixture({ comments: [highFinding({ start_line: 0, end_line: 0 })] }));
+  const base = {
+    report: parsed.report,
+    blocking: parsed.blocking,
+    bySeverity: parsed.bySeverity,
+    github: { repository: "o/r", run_id: "7" },
+    review: {
+      status: "reviewed",
+      files_reviewed: parsed.filesReviewed,
+      terminal_state: parsed.terminalState,
+      partial: parsed.partial,
+      coverage: parsed.coverage,
+    },
+  };
+  const comment = buildPrComment(buildAgentPayload(base));
+  assert.match(comment, /server\/provider-http\.mjs:1/);
+  assert.ok(!comment.includes("null"), "findings comment must not print a null line number");
+
+  const partialComment = buildPrComment(
+    buildAgentPayload({ ...base, review: { ...base.review, status: "partial", partial: true } }),
+  );
+  assert.match(partialComment, /server\/provider-http\.mjs:1/);
+  assert.ok(!partialComment.includes("null"), "partial comment must not print a null line number");
+});
+
+test("report findings cannot inject Markdown or HTML into rendered handoff text", () => {
+  const hostile = highFinding({
+    path: "server/`fence`</code><img src=x onerror=alert(1)>.mjs",
+    content: "![pixel](https://evil.example/track.png) <b>bold</b> ```fence``` & <script>alert(1)</script>",
+  });
+  const parsed = parseCiReport(reportFixture({ comments: [hostile] }));
+  const base = {
+    report: parsed.report,
+    blocking: parsed.blocking,
+    bySeverity: parsed.bySeverity,
+    github: { repository: "o/r", run_id: "7" },
+    review: {
+      status: "reviewed",
+      files_reviewed: parsed.filesReviewed,
+      terminal_state: parsed.terminalState,
+      partial: parsed.partial,
+      coverage: parsed.coverage,
+    },
+  };
+
+  const rendered = [
+    buildPrComment(buildAgentPayload(base)),
+    summarizeRun(parsed, {}).summary,
+  ];
+  for (const body of rendered) {
+    assert.ok(body.includes("(no text)") === false, "content is present, so the placeholder must not appear");
+    assert.ok(!body.includes("<img"), "raw HTML must not survive into rendered Markdown");
+    assert.ok(!body.includes("<script"), "raw HTML must not survive into rendered Markdown");
+    assert.ok(!body.includes("!["), "image syntax must not survive into rendered Markdown");
+    assert.ok(!body.includes("```"), "code fences must not survive into rendered Markdown");
+    assert.ok(body.includes("&lt;img"), "escaped HTML should still be visible as text");
+  }
+  assert.equal(escapeMarkdownInline("a`b<c>d&e"), "a'b&lt;c&gt;d&amp;e");
+});
+
+test("ocr workflow keeps the security architecture in place", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/ocr-review.yml", import.meta.url), "utf8");
+  const [reviewSection, notifySection] = workflow.split(/\n {2}notify:\n/);
+  assert.ok(reviewSection && notifySection, "workflow should define review and notify jobs");
+
+  assert.match(
+    reviewSection,
+    /if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+  );
+  assert.doesNotMatch(reviewSection, /github\.token/);
+  assert.equal((reviewSection.match(/persist-credentials: false/g) ?? []).length, 1);
+  assert.match(reviewSection, /continue-on-error: true/);
+  assert.match(reviewSection, /if: steps\.ocr\.outcome == 'failure'/);
+  assert.match(reviewSection, /OCR_EXPECTED_HEAD: \$\{\{ steps\.range\.outputs\.expected_head \}\}/);
+  // A key that only exists as a repository (non-secret) variable needs an
+  // explicit opt-in, and the fallback must mask the value before exporting it.
+  assert.match(reviewSection, /OCR_ALLOW_VARIABLE_KEY: \$\{\{ vars\.OCR_ALLOW_VARIABLE_KEY \|\| 'false' \}\}/);
+  assert.match(reviewSection, /if \[ "\$\{OCR_ALLOW_VARIABLE_KEY\}" != "true" \]; then/);
+  assert.match(reviewSection, /add-mask::\$\{DEEPSEEK_API_KEY_VAR\}/);
+  assert.match(reviewSection, /uses: actions\/checkout@[0-9a-f]{40}/);
+  assert.match(reviewSection, /uses: actions\/setup-node@[0-9a-f]{40}/);
+  assert.doesNotMatch(reviewSection, /uses: actions\/[a-z-]+@v\d/);
+
+  assert.match(notifySection, /if: always\(\) && needs\.review\.result != 'skipped'/);
+  assert.match(notifySection, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.sha \}\}/);
+  assert.match(notifySection, /pull-requests: write/);
+  assert.match(notifySection, /contents: write/);
+  assert.match(notifySection, /persist-credentials: false/);
+  assert.match(notifySection, /gh pr comment/);
+  assert.match(notifySection, /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(notifySection, /OCR_EXPECTED_HEAD_SHA: \$\{\{ needs\.review\.outputs\.expected_head \}\}/);
+  assert.doesNotMatch(notifySection, /uses: actions\/[a-z-]+@v\d/);
+
+  assert.doesNotMatch(workflow, /secrets\.DEEPSEEK_API_KEY_VAR/);
+});

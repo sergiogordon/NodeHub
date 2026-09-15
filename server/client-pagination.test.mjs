@@ -45,7 +45,11 @@ test("caller cancellation aborts the fetch without turning it into a session err
 });
 
 test("reads reject malformed success envelopes and disallow external destinations", async () => {
-  for (const body of [{ version: 1, route: "/api/licenses", state: "ok", sources: [] }, { version: 1, route: "/api/licenses", state: "partial", data: null, sources: [] }]) {
+  for (const body of [
+    { version: 1, route: "/api/licenses", state: "ok", sources: [] },
+    { version: 1, route: "/api/licenses", state: "partial", data: null, sources: [] },
+    { version: 1, route: "/api/licenses", state: "error", data: { licenses: [] }, sources: [{ id: "licenses.list", state: "error" }] },
+  ]) {
     await assert.rejects(readEnvelope("/api/licenses", async () => Response.json(body)), { code: "BFF_ENVELOPE_INVALID" });
   }
   await assert.rejects(readEnvelope("https://example.com/api/licenses"), { code: "BFF_PATH_INVALID" });

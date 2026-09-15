@@ -18,6 +18,17 @@ export default [
   },
   { files: ["server/**/*.test.mjs"], rules: { "no-useless-escape": "off" } },
   {
+    // OCR CI helpers: they handle the DeepSeek key and the webhook/dispatch
+    // tokens, so they get the same recommended-rule baseline as the server.
+    files: ["scripts/**/*.mjs"],
+    languageOptions: { globals: { ...globals.node, fetch: "readonly" } },
+    rules: {
+      ...js.configs.recommended.rules,
+      "no-unused-vars": "off",
+      "preserve-caught-error": "off",
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}"],
     languageOptions: { parser: tseslint.parser, globals: globals.browser, parserOptions: { ecmaFeatures: { jsx: true } } },
     // TypeScript's strict compiler handles names and types. These rules catch

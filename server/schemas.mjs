@@ -102,6 +102,9 @@ export function assertRewardsAllocations(body) {
   assertObjectArray(body, "rewards_allocations");
   for (const row of body) {
     assertString(row.id, "allocation_id");
+    // Network-observed allocation rows always carry the subject id; the live
+    // read additionally enforces that it matches the session subject.
+    assertString(row.userId, "allocation_user_id");
     assertString(row.type, "allocation_type");
     assertInteger(row.amountMicros, "allocation_amount_micros");
     assertString(row.createdAt, "allocation_created_at");
@@ -127,6 +130,7 @@ export function assertRewardsWithdrawals(body) {
   assertObjectArray(body, "rewards_withdrawals");
   for (const row of body) {
     assertString(row.id, "withdrawal_id");
+    assertString(row.userId, "withdrawal_user_id");
     assertInteger(row.amountMicros, "withdrawal_amount_micros");
     assertBoolean(row.bypassedMinimum, "withdrawal_bypassed_minimum");
     assertString(row.createdAt, "withdrawal_created_at");
@@ -702,8 +706,14 @@ export function assertAppEnvelope(pathname, body) {
   if (body.state === "ok" && body.data === null) {
     throw new Error("INVALID_SCHEMA_OK_DATA");
   }
+  if (body.state === "partial" && body.data === null) {
+    throw new Error("INVALID_SCHEMA_PARTIAL_DATA");
+  }
   if (body.state === "unavailable" && body.data !== null) {
     throw new Error("INVALID_SCHEMA_UNAVAILABLE_DATA");
+  }
+  if (body.state === "error" && body.data !== null) {
+    throw new Error("INVALID_SCHEMA_ERROR_DATA");
   }
   return body;
 }

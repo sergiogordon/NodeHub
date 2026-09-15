@@ -119,8 +119,13 @@ export function assertSubjectMatches(session, resource) {
     throw new AuthContractError("SESSION_SUBJECT_MISMATCH");
   }
 
-  if (resource.walletAddress !== undefined && resource.walletAddress !== null) {
-    if (!subject.walletAddress || normalizeWalletAddress(resource.walletAddress) !== subject.walletAddress) {
+  // When the session carries a wallet, the resource must present a matching
+  // walletAddress. Omitting the field used to skip the check and fail open.
+  if (subject.walletAddress) {
+    if (resource.walletAddress === undefined || resource.walletAddress === null) {
+      throw new AuthContractError("SESSION_SUBJECT_MISMATCH");
+    }
+    if (normalizeWalletAddress(resource.walletAddress) !== subject.walletAddress) {
       throw new AuthContractError("SESSION_SUBJECT_MISMATCH");
     }
   }

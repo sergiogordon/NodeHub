@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server/production.mjs",
-    "lint": "eslint src server",
+    "lint": "eslint src server scripts",
     "typecheck": "tsc --noEmit",
     "dev": "vite",
     "dev:bff": "node server/index.mjs",
@@ -17,13 +17,19 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test:bff": "node --test server/*.test.mjs",
-    "test": "npm run test:bff",
+    "test:ci": "node --test scripts/*.test.mjs",
+    "test": "npm run test:bff && npm run test:ci",
     "security:scan": "node server/secret-scan.mjs",
     "audit:contracts": "node server/contract-audit.mjs",
     "audit:bundle": "node server/bundle-audit.mjs",
     "canary:public": "node server/public-canary.mjs",
     "audit:client": "node server/client-artifact-audit.mjs",
     "verify": "npm run lint && npm run build && npm test && npm run audit:contracts && npm run security:scan && npm run audit:client && npm run audit:bundle && npm run canary:public",
+    "ocr:preview": "ocr scan --preview --exclude 'package-lock.json,**/*.png,**/*.css,.opencodereview/**'",
+    "ocr:scan": "mkdir -p .opencodereview/reports && ocr scan --format json --audience agent --output .opencodereview/reports/full-scan.json --background \"$(cat .opencodereview/background.md)\" --exclude 'package-lock.json,**/*.png,**/*.css,.opencodereview/**' --concurrency 4",
+    "ocr:review": "mkdir -p .opencodereview/reports && ocr review --format json --audience agent --output .opencodereview/reports/workspace-review.json --background-file .opencodereview/background.md",
+    "ocr:ci": "node scripts/ocr-ci-review.mjs",
+    "ocr:notify": "node scripts/ocr-ci-notify.mjs",
     "perf:benchmark": "node server/performance-benchmark.mjs"
   },
   "dependencies": {
@@ -37,6 +43,7 @@
     "viem": "^2.56.3"
   },
   "devDependencies": {
+    "@alibaba-group/open-code-review": "^1.12.1",
     "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.1.13",
     "@types/react": "^19.0.2",

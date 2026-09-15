@@ -28,3 +28,15 @@ Use the installed Vercel skills when the task matches their scope:
 - `writing-guidelines` for README and product-copy reviews; `find-skills` when a task needs another capability.
 - `vercel-optimize` only after the exact Vercel project and account scope are linked and metric collection is available. This Vite worktree is not a substitute for a linked, metric-backed Vercel audit.
 - `vercel-cli` and `deploy-to-vercel` only for an explicitly requested deployment. Inspect the resolved project before any consequential Vercel command, and keep deployments preview-only unless production is explicitly requested.
+
+## Pre-production code review
+
+Before a production push, run Open Code Review against the repository with the configured DeepSeek provider:
+
+- `npm run ocr:preview` — file set only, no LLM calls
+- `npm run ocr:scan` — full-file scan of the project
+- `npm run ocr:review` — staged/unstaged/untracked diff review
+
+Project rules live in `.opencodereview/rule.json`. The local working checklist is `alibaba-findings.md` (gitignored): daily agents must read it, work `fix-now`/`open` items, run `npm run ocr:review` on the diff, then `npx ocr session compare` against the baseline session id in that file. Do not full-scan to see what is already done. Do not treat a green `npm run verify` as a substitute for this review.
+
+CI runs the same diff review via `npm run ocr:ci` in `.github/workflows/ocr-review.yml` on pull requests, pushes to `main`, and manual dispatch, pinned to DeepSeek **`deepseek-flash`** (V4.1 Flash) with `DEEPSEEK_API_KEY` as an Actions secret. A same-name repository variable is only accepted when repo variable `OCR_ALLOW_VARIABLE_KEY=true` is set, because repository variables are readable by anyone with repository read access; either source is masked in logs. Fork PRs skip OCR before checkout; the review job is `contents: read` with `persist-credentials: false`, and a separate notification job runs only trusted base/default-ref scripts with the write scopes it needs. Default is advisory; set repo variable `OCR_MERGE_GATE=true` to fail on critical/high — the enforcement step runs after the artifact upload, so a failing gate still hands off. Skipped or zero-file reviews are explicit NOT REVIEWED failures (`OCR_ALLOW_EMPTY_REVIEW=1` to allow), partial reports always fail, and manual dispatch reviews the dispatched commit unless `from` and `to` inputs are set. Agent handoff: `npm run ocr:notify` after a local CI report, or rely on CI webhook/PR comment (`OCR_AGENT_WEBHOOK_URL`, optional `OCR_AGENT_REPOSITORY_DISPATCH`). The notify lane always binds the report to a revision: set `OCR_EXPECTED_HEAD_SHA` to the reviewed 40-character commit, otherwise it loads nothing, publishes nothing, and sends nothing.

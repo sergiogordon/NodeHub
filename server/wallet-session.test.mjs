@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
 import { assertWalletIdentity, createWalletSessions } from "./wallet-session.mjs";
 import { parseSiweMessage } from "viem/siwe";
-import { createProviderHttp, ProviderError } from "./provider-http.mjs";
+import { createProviderHttp, ProviderError, assertProviderPath } from "./provider-http.mjs";
 import { createBffServer } from "./bff.mjs";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -167,6 +167,44 @@ test("provider transport does not follow redirects or forward tokens to the brid
   assert.equal(calls[0].options.headers.authorization, undefined);
   assert.equal(calls[0].options.headers.apikey, undefined);
   await assert.rejects(request("/bridge/requests", { bridge: true, accessToken: "test" }), { code: "BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN" });
+});
+
+test("provider paths reject traversal, fragments, and encoded separators", async () => {
+  assert.doesNotThrow(() => assertProviderPath("/auth/v1/token?grant_type=web3"));
+  assert.doesNotThrow(() => assertProviderPath("/rest/v1/rpc/rewards_get_balance"));
+  for (const path of ["//evil", "/v1/%2e%2e/internal", "/v1/../secret", "/v1/foo#frag", "/v1/foo?a=1&b=%2f", "/v1/foo?a=1?b=2", "/v1/foo bar"]) {
+    assert.throws(() => assertProviderPath(path), { code: "PROVIDER_PATH_INVALID" }, path);
+  }
+});
+
+test("provider extra headers reject smuggled names and CR/LF values", async () => {
+  const calls = [];
+  const request = createProviderHttp({ fetchImpl: async (url, options) => { calls.push(options.headers); return Response.json([]); } });
+  await assert.rejects(
+    request("/rest/v1/rpc/rewards_get_balance", { headers: { "X-Trace": "ok", " Authorization": "smuggle", "content-length ": "9", "X-Bad": "line\r\ninject" } }),
+    { code: "PROVIDER_HEADER_INVALID" },
+  );
+  await request("/rest/v1/rpc/rewards_get_balance", { headers: { "X-Trace": "ok", " Authorization": "smuggle", "content-length ": "9" } });
+  const headers = calls.at(-1);
+  assert.equal(headers["x-trace"], "ok");
+  assert.equal(headers.authorization, undefined);
+  assert.equal(headers["content-length"], undefined);
+});
+
+test("provider extra headers reject non-string values that would bypass the CR/LF check", async () => {
+  const request = createProviderHttp({ fetchImpl: async () => Response.json([]) });
+  for (const value of [["line\r\ninject"], { toString: () => "line\r\ninject" }, 42, true]) {
+    await assert.rejects(
+      request("/rest/v1/rpc/rewards_get_balance", { headers: { "X-Bad": value } }),
+      { code: "PROVIDER_HEADER_INVALID" },
+    );
+  }
+  // An omitted header is skipped instead of being rejected or stringified.
+  const calls = [];
+  const tracked = createProviderHttp({ fetchImpl: async (url, options) => { calls.push(options.headers); return Response.json([]); } });
+  await tracked("/rest/v1/rpc/rewards_get_balance", { headers: { "X-Skip": undefined, "X-Keep": "value" } });
+  assert.equal(calls.at(-1)["x-skip"], undefined);
+  assert.equal(calls.at(-1)["x-keep"], "value");
 });
 
 test("live mode is restricted to loopback integration until deployment review", () => {

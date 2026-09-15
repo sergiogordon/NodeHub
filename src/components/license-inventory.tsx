@@ -16,6 +16,7 @@ import { MetricStrip } from "./metric-strip";
 import { licenseRewardWindowToOperatorWindow, operatorWindowToLicenseRewardWindow, useOperatorContext } from "../lib/operator-context";
 import { useLicenseDirectoryGroups, useLicenseDirectorySearch } from "../lib/license-directory-search";
 import { LicenseDirectoryPagination } from "./license-directory-pagination";
+import { downloadCsv } from "../lib/csv";
 
 type License = NonNullable<LicensesOverview["licenses"]>[number];
 type Performance = StatisticsOverview["licensePerformance"][number];
@@ -185,9 +186,7 @@ export function LicenseInventory({ data, missing, performance = [], performanceU
   const exportCsv = () => {
     const headers = ["license_id", "alias", "stage", "uptime_7d", "split_uno_pct", "split_ulo_pct", "reward_window", "reward", "pending_reward", "is_bound", "is_leased", "is_online", "flagged", "last_validation", "lease_end"];
     const values = visibleInventory.map(row => { const performanceRow = performanceByLicense.get(row.id); const pending = pendingRewards?.pendingByLicense[row.id] ?? (pendingRewards ? "0" : ""); return [row.id, row.alias ?? "", statusLabel(row, performanceRow), performanceRow?.uptime7d ?? row.uptime ?? "", row.distribution?.unoPercentage ?? "", row.distribution?.uloPercentage ?? "", rewardWindow, rewardValue(performanceRow, rewardWindow) ?? "", pending, row.isBound ?? "", row.isLeased ?? "", row.isOnline ?? "", row.flagged ?? "", row.validationLastSuccessAt ?? "", row.leaseTo ?? ""]; });
-    const csv = [headers, ...values].map(row => row.map(value => `"${String(value).replaceAll('"', '""')}"`).join(",")).join("\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a"); link.href = url; link.download = "nodehub-license-inventory.csv"; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    downloadCsv("nodehub-license-inventory.csv", headers, values);
   };
 
   const chipCounts = useMemo<Array<[StatusFilter, string, number | null]>>(() => {

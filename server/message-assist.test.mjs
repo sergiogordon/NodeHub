@@ -165,4 +165,14 @@ describe("message assist dependency boundary", () => {
     });
     await assert.rejects(assist.batch({}, new URLSearchParams("page=1&limit=1")), { code: "SIGN_IN_REQUIRED", status: 401 });
   });
+
+  it("fails closed when the owned messaging page is unavailable", async () => {
+    const assist = createMessageAssist({
+      sessions: { requireSession: async () => ({ subjectId: "uno-1" }) },
+      readOwnedMessagingTarget: async () => target,
+      readOwnedMessagingPage: async () => null,
+      readMessagingConversation: async () => conversation("Can you confirm the node status?"),
+    });
+    await assert.rejects(assist.batch({}, new URLSearchParams("page=1&limit=1")), { code: "MESSAGING_PAGE_UNAVAILABLE", status: 502 });
+  });
 });

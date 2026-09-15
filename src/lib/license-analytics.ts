@@ -54,13 +54,19 @@ function consecutiveDays(previous: LicenseAnalyticsRow | undefined, current: Lic
   return previous !== undefined && current.day - previous.day === 86400000;
 }
 
-export function buildLicenseAnalytics(daily: Array<{ date: string; uptime: number | null; amountMicros: string; allocationCount: number }>): LicenseAnalytics {
-  const rows = daily.flatMap(row => {
+type LicenseAnalyticsInput = { date: string; uptime: number | null; amountMicros: string; allocationCount: number };
+
+/** Rows that are valid enough to derive analytics from, sorted by UTC day. */
+function validAnalyticsRows(daily: LicenseAnalyticsInput[]): LicenseAnalyticsRow[] {
+  return daily.flatMap(row => {
     const day = utcDay(row.date);
     const rewardsMicros = parseMicros(row.amountMicros);
     if (day === null || rewardsMicros === null || !Number.isSafeInteger(row.allocationCount) || row.allocationCount < 0) return [];
     return [{ date: row.date, day, rewardsMicros, uptime: isFiniteUptime(row.uptime) ? row.uptime : null, allocationCount: row.allocationCount }];
   }).sort((a, b) => a.day - b.day);
+}
+
+function analyzeRows(rows: LicenseAnalyticsRow[]): LicenseAnalytics {
   const rewards = rows.map(row => row.rewardsMicros);
   const uptimeRows = rows.filter(row => row.uptime !== null);
   const totalRewardsMicros = rewards.length ? rewards.reduce((sum, value) => sum + value, 0n) : null;
@@ -105,25 +111,36 @@ export function buildLicenseAnalytics(daily: Array<{ date: string; uptime: numbe
   };
 }
 
+export function buildLicenseAnalytics(daily: LicenseAnalyticsInput[]): LicenseAnalytics {
+  return analyzeRows(validAnalyticsRows(daily));
+}
+
 /**
- * Builds compact 1D/7D/30D comparisons only from the loaded daily rows.
- * A period longer than the loaded range stays null so the UI cannot turn a
- * partial history into a complete-looking window.
+ * Builds compact 1D/7D/30D comparisons only when the returned daily records
+ * cover every calendar day of the window exactly once. A shorter, sparse, or
+ * duplicated history stays null: missing days are unreported, not zero, and a
+ * repeated day would double count, so a partial read must not render as a
+ * complete-window total. `loadedDays` is the requested window size from the
+ * read envelope; actual coverage is derived from the rows.
  */
 export function buildLicenseWindowAnalytics(
-  daily: Array<{ date: string; uptime: number | null; amountMicros: string; allocationCount: number }>,
+  daily: LicenseAnalyticsInput[],
   endDate: string,
   loadedDays: number,
 ): LicenseAnalyticsWindow[] {
   const end = utcDay(endDate);
+  const rows = validAnalyticsRows(daily);
   return ([1, 7, 30] as const).map(days => {
     const label = days === 1 ? "1D · UTC" : `${days}D`;
     if (end === null || loadedDays < days) return { days, label, analytics: null };
     const start = end - (days - 1) * 86400000;
-    const rows = daily.filter(row => {
-      const day = utcDay(row.date);
-      return day !== null && day >= start && day <= end;
-    });
-    return { days, label, analytics: buildLicenseAnalytics(rows) };
+    const windowRows = rows.filter(row => row.day >= start && row.day <= end);
+    const coveredDays = new Set<number>();
+    for (const row of windowRows) {
+      if (coveredDays.has(row.day)) return { days, label, analytics: null };
+      coveredDays.add(row.day);
+    }
+    if (coveredDays.size !== days) return { days, label, analytics: null };
+    return { days, label, analytics: analyzeRows(windowRows) };
   });
 }

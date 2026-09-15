@@ -9,6 +9,17 @@ function unique(values) {
   return [...new Set(values)];
 }
 
+export function assertPinnedEntryPage(entryPage) {
+  let url;
+  try {
+    url = new URL(entryPage);
+  } catch {
+    throw new Error("BUNDLE_ENTRY_ORIGIN_INVALID");
+  }
+  if (url.origin !== PORTAL_ORIGIN || url.username || url.password) throw new Error("BUNDLE_ENTRY_ORIGIN_INVALID");
+  return url.href;
+}
+
 function resolveAsset(candidate, baseUrl) {
   try {
     const url = new URL(candidate, baseUrl);
@@ -31,7 +42,10 @@ async function fetchText(url, { timeoutMs = 20_000 } = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    // Manual redirects keep every fetch pinned to the audited portal origin:
+    // a redirect is an integrity failure, not a license to follow it elsewhere.
+    const response = await fetch(url, { signal: controller.signal, redirect: "manual" });
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) throw new Error("BUNDLE_REDIRECT_BLOCKED");
     if (!response.ok) throw new Error(`BUNDLE_FETCH_${response.status}`);
     const declaredLength = Number(response.headers.get("content-length") ?? 0);
     if (declaredLength > MAX_ASSET_BYTES) throw new Error("BUNDLE_RESPONSE_TOO_LARGE");
@@ -65,8 +79,9 @@ export function extractSourceCalls(source) {
 }
 
 export async function runBundleAudit({ entryPage = process.env.UNETWORK_ENTRY_PAGE ?? DEFAULT_ENTRY_PAGE } = {}) {
-  const entrySource = await fetchText(entryPage);
-  const queue = discoverAssetUrls(entrySource, entryPage);
+  const pinnedEntryPage = assertPinnedEntryPage(entryPage);
+  const entrySource = await fetchText(pinnedEntryPage);
+  const queue = discoverAssetUrls(entrySource, pinnedEntryPage);
   const assets = new Map();
   const assetFetchFailures = [];
 
@@ -93,7 +108,7 @@ export async function runBundleAudit({ entryPage = process.env.UNETWORK_ENTRY_PA
 
   const complete = assetFetchFailures.length === 0 && queue.length === 0 && assets.size > 0;
   return {
-    entryPage,
+    entryPage: pinnedEntryPage,
     assetsScanned: assets.size,
     complete,
     assetFetchFailures: assetFetchFailures.length,

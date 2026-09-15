@@ -432,7 +432,8 @@ export function createMessageAssist({ sessions, readOwnedMessagingTarget, readOw
     const selection = parseMessageAssistBatchQuery(query);
     const session = await sessions.requireSession(context);
     const page = await readOwnedMessagingPage(session, selection.page);
-    const candidates = (page?.licenses ?? []).filter((item) => item && typeof item.id === "string" && item.isLeased === true).slice(0, selection.limit);
+    if (!page || !Array.isArray(page.licenses)) throw new ProviderError("MESSAGING_PAGE_UNAVAILABLE", 502);
+    const candidates = page.licenses.filter((item) => item && typeof item.id === "string" && item.isLeased === true).slice(0, selection.limit);
     const result = await runAssistBatch(candidates, async (candidate) => {
       const current = await owned(context, { licenseId: candidate.id, page: selection.page });
       const conversation = current.target.conversationId ? await readMessagingConversation(current.session, { ...current.target, subjectId: current.session.subjectId }) : null;

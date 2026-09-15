@@ -533,7 +533,7 @@ export async function readEnvelope<T>(path: string, fetcher: typeof fetch = fetc
       sourceIds.add(source.id);
     }
     if ((envelope.state === "ok" || envelope.state === "partial") && envelope.data == null) throw new BffClientError("BFF_ENVELOPE_INVALID", 502, envelope.requestId);
-    if (envelope.state === "unavailable" && envelope.data !== null) throw new BffClientError("BFF_ENVELOPE_INVALID", 502, envelope.requestId);
+    if ((envelope.state === "unavailable" || envelope.state === "error") && envelope.data !== null) throw new BffClientError("BFF_ENVELOPE_INVALID", 502, envelope.requestId);
     // A disabled or gated read is intentionally represented as a structured
     // unavailable envelope with HTTP 503. Preserve that reason for the UI;
     // only non-envelope error bodies should collapse into a generic failure.

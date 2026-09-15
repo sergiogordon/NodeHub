@@ -133,6 +133,14 @@ npm run canary:public
 `npm run audit:bundle` checks the current portal's public bundle inventory.
 `npm run verify` runs the complete sequence, including that network audit.
 
+Pre-production AI review uses [Open Code Review](https://github.com/alibaba/open-code-review) with the DeepSeek API (`DEEPSEEK_API_KEY` or the machine OCR config). `npm run ocr:preview` lists files; `npm run ocr:scan` reviews the whole repository; `npm run ocr:review` reviews working-tree changes. Results are written under `.opencodereview/reports/` and are not committed.
+
+**GitHub Actions:** `.github/workflows/ocr-review.yml` runs on pull requests, pushes to `main`, and manual dispatch, using **`deepseek-flash`** (DeepSeek V4.1 Flash) only. Add `DEEPSEEK_API_KEY` as an Actions secret; a same-name repository *variable* is refused unless repository variable `OCR_ALLOW_VARIABLE_KEY=true` opts in, because repository variables are readable by anyone with repository read access. Either source is masked in logs. Fork pull requests skip OCR before any checkout. The job that runs pull-request code holds `contents: read` with `persist-credentials: false`; a separate notification job checks out the trusted base/default ref, runs only that ref's scripts, and owns the write scopes (`pull-requests: write`, plus `contents: write` for the optional dispatch).
+
+By default OCR is **advisory** (does not block merge). Set repository variable `OCR_MERGE_GATE=true` to fail the job on critical/high findings; the report artifact and agent handoff are still published because the enforcement step runs last. A skipped or zero-file review is reported as **NOT REVIEWED** and fails unless repository variable `OCR_ALLOW_EMPTY_REVIEW=1`; partial runs (the CLI can exit 0 with failed file groups) always fail and say so. Manual dispatch reviews the dispatched commit unless both `from` and `to` inputs are supplied.
+
+**Agent loop:** webhook/comment includes branch, PR URL, session id, and findings JSON (`ci-agent-payload.json` artifact). Optional `repository_dispatch` (`OCR_AGENT_REPOSITORY_DISPATCH=true` → `.github/workflows/ocr-agent-handoff.yml`) uses the workflow token, which can start workflows for that event type, and carries a compact payload because GitHub caps `client_payload` at 10 top-level properties and 64KB; the handoff workflow must exist on `main` to receive it. The notify lane binds every report to a revision, so local `npm run ocr:notify` runs need `OCR_EXPECTED_HEAD_SHA` set to the reviewed 40-character commit; without it nothing is loaded, published, or sent. Your agent checks out the PR branch, fixes items, runs `npm test` / `npm run ocr:review`, and pushes to the same branch — OCR CI runs again automatically.
+
 ## Performance measurement
 
 Build the production bundle, start the local BFF and preview server, then run:

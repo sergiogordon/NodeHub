@@ -11,6 +11,7 @@ import { Input } from "./ui/input";
 import { Badge } from "./ui/badge";
 import { MetricStrip } from "./metric-strip";
 import { WorkspaceActions } from "./workspace-actions";
+import { downloadCsv } from "../lib/csv";
 
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
 
@@ -123,9 +124,7 @@ export function TaskAllocationView({ data, page, onPageChange, partial }: { data
   const selectedBucket = buckets.find(bucket => bucket.key === activeKey);
   const loadedAmount = parseAmount(visibleRows);
   const exportRows = () => {
-    const csv = [["created_at", "task_key", "description", "type", "amount", "status"], ...visibleRows.map(row => [row.createdAt, row.taskKey ?? "", row.description ?? "", row.type, row.amountMicros ?? "", allocationStatus(row)])].map(row => row.map(value => `"${String(value).replaceAll('"', '""')}"`).join(",")).join("\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a"); link.href = url; link.download = `nodehub-task-allocations-page-${page}.csv`; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    downloadCsv(`nodehub-task-allocations-page-${page}.csv`, ["created_at", "task_key", "description", "type", "amount", "status"], visibleRows.map(row => [row.createdAt, row.taskKey ?? "", row.description ?? "", row.type, row.amountMicros ?? "", allocationStatus(row)]));
   };
   return <div className="space-y-5">
     {partial && <div role="status" className="state-callout p-4 text-sm">Some allocation sources were unavailable. This page shows only the provider rows that loaded successfully.</div>}

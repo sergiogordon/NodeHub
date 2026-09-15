@@ -39,7 +39,8 @@ export function FleetPerformanceScan({ identity, revision, onUnauthorized, onDat
     return startResourceRead(key, signal => getFleetPerformanceScan(undefined, signal), setResult, onUnauthorized);
   }, [key, request, onUnauthorized]);
   const current = result?.identity === key ? result : null;
-  const data = current?.data;
+  // Partial or failed scans must not render as complete whole-fleet analytics.
+  const data = current && !current.loading && !current.error && !current.partial ? current.data : null;
   const rows = data?.rows ?? [];
   useEffect(() => { onData?.(data ?? null); }, [data, onData]);
   useEffect(() => { setPage(1); }, [query, status, sort]);
@@ -65,6 +66,7 @@ export function FleetPerformanceScan({ identity, revision, onUnauthorized, onDat
       {!request && <p className="text-sm text-[var(--text-muted)]">Run this on-demand scan to rank the complete owned fleet. NodeHub will not extrapolate from the current page.</p>}
       {current?.loading && <p role="status" className="mt-3 text-sm text-[var(--text-muted)]">Checking every performance page. Large fleets can take up to two minutes.</p>}
       {current?.error && <p role="alert" className="state-callout mt-3 p-3 text-sm">{current.error} Incomplete results are never presented as whole-fleet analytics.</p>}
+      {current?.partial && <p role="alert" className="state-callout mt-3 p-3 text-sm">The scan returned only partial coverage. Whole-fleet rankings stay hidden until every owned page is available.</p>}
       {data && <>
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           <div className="metric-inset rounded-xl border border-[var(--border)] p-4"><p className="metric-label">Scanned licenses</p><p className="metric-value mt-2">{data.totalLicenses.toLocaleString()}</p></div>

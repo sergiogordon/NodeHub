@@ -94,10 +94,12 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (id === "messaging.conversation-for-lease") data = validated;
     } catch { reportShape(id, data); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
     if (pagination?.source === id && data.length > pagination.pageSize) throw new ProviderError("PROVIDER_PAGE_SIZE_INVALID");
-    // Defense in depth for payloads with explicit owner columns.
-    if (id.startsWith("rewards.") && Array.isArray(data) && data.some(row => row.userId && row.userId !== session.subjectId)) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
-    if (id === "wallet.settings" && data.some(row => row.walletAddress && row.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
-    if (id === "licenses.list" && data.some(row => row.ownerWalletAddress && row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    // Defense in depth for payloads with explicit owner columns. Missing owner
+    // fields fail closed — a row without the binding is not treated as a match.
+    // Only row-shaped reward sources carry userId; aggregates (daily/summary) do not.
+    if ((id === "rewards.allocations" || id === "rewards.pending-allocations" || id === "rewards.withdrawals") && data.some(row => typeof row.userId !== "string" || !row.userId || row.userId !== session.subjectId)) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    if (id === "wallet.settings" && data.some(row => typeof row.walletAddress !== "string" || row.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    if (id === "licenses.list" && data.some(row => typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     return data;
   }
 
@@ -303,15 +305,23 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
 
     const lease = await readSource("lease.id-by-license", session, undefined, { licenseId });
     if (!lease) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
+    // Bind the ownership-checked license row to the lease payload by lease
+    // identity. Captured rows carry leaseId; a row without it fails closed
+    // instead of being matched on optional publication dates.
+    if (typeof row.leaseId !== "string" || !row.leaseId || row.leaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
 
     const [conversation, eligibilityRows] = await Promise.all([
       readSource("messaging.conversation-for-lease", session, undefined, { leaseId: lease.leaseCode }),
       readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" }),
     ]);
-    const eligibility = eligibilityRows.find((candidate) => !candidate.activeLeaseId || candidate.activeLeaseId === lease.leaseCode);
-    if (!eligibility) throw new ProviderError("MESSAGING_ELIGIBILITY_UNAVAILABLE", 502);
-    if (eligibility.activeLeaseId && eligibility.activeLeaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
-    if (eligibility.unoUserId && eligibility.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    const eligibility = eligibilityRows.find((candidate) => candidate.activeLeaseId === lease.leaseCode);
+    if (!eligibility) {
+      // An explicit conflicting lease is a cross-tenant mismatch; an absent or
+      // identity-less eligibility row cannot be bound to this lease at all.
+      if (eligibilityRows.some((candidate) => typeof candidate.activeLeaseId === "string" && candidate.activeLeaseId && candidate.activeLeaseId !== lease.leaseCode)) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
+      throw new ProviderError("MESSAGING_ELIGIBILITY_UNAVAILABLE", 502);
+    }
+    if (typeof eligibility.unoUserId !== "string" || !eligibility.unoUserId || eligibility.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     if (conversation && conversation.leaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
     if (conversation && conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     if (conversation && eligibility.conversationId && conversation.id !== eligibility.conversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);

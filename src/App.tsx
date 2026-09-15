@@ -21,6 +21,7 @@ import { formatUptime } from "./lib/uptime-format";
 import type { EarningLicenseSnapshot } from "./lib/earning-license-series";
 import { operatorContextHref, useOperatorContext } from "./lib/operator-context";
 import { sourceLabel } from "./lib/source-labels";
+import { downloadCsv } from "./lib/csv";
 import { useLicenseDirectorySearch } from "./lib/license-directory-search";
 import { LicenseDirectoryPagination } from "./components/license-directory-pagination";
 
@@ -92,15 +93,6 @@ function WorkspaceLoading() {
 
 const shortAddress = (address: string) => address.slice(0, 6) + "…" + address.slice(-4);
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
-function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number | boolean | null | undefined>>) {
-  const csv = [headers, ...rows].map(row => row.map(value => `"${String(value ?? "").replaceAll('"', '""')}"`).join(",")).join("\n");
-  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
-}
 const loadSummary = (signal?: AbortSignal) => getDashboardSummary(undefined, signal);
 const loadBridge = (signal?: AbortSignal) => getBridgeOverview(undefined, signal);
 const loadAccount = (signal?: AbortSignal) => getAccountStatus(undefined, signal);

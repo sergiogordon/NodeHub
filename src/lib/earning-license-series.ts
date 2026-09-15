@@ -18,6 +18,15 @@ export type EarningLicenseWindow = {
 
 const DAY_MS = 86400000;
 
+/**
+ * Provider counts must be non-negative safe integers. Anything else (NaN,
+ * floats, negatives, unsafe magnitudes) is reported as unknown instead of
+ * being rendered as a valid license count.
+ */
+function safeLicenseCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 export function observedHistoryWindow(points: EarningLicenseHistoryPoint[], window: EarningLicenseHistoryWindow, anchorDate = points.at(-1)?.date) {
   const end = anchorDate ? utcDay(anchorDate) : null;
   const days = window === "24H" ? 1 : window === "7D" ? 7 : 30;
@@ -68,9 +77,9 @@ export function buildEarningLicenseWindows({
   counts?: EarningLicenseWindowCounts | null;
 }, now = new Date()): EarningLicenseWindow[] {
   return [
-    { key: "24H", label: "24H · UTC day", rewardsMicros: sourceOrDaily(rewardWindows?.todayMicros, daily, 1, now), licenseCount: counts?.last24h ?? null },
-    { key: "7D", label: "7D", rewardsMicros: sourceOrDaily(rewardWindows?.last7DaysMicros, daily, 7, now), licenseCount: counts?.last7Days ?? null },
-    { key: "30D", label: "30D", rewardsMicros: sumDailyWindow(daily, 30, now), licenseCount: counts?.last30Days ?? null },
+    { key: "24H", label: "24H · UTC day", rewardsMicros: sourceOrDaily(rewardWindows?.todayMicros, daily, 1, now), licenseCount: safeLicenseCount(counts?.last24h) },
+    { key: "7D", label: "7D", rewardsMicros: sourceOrDaily(rewardWindows?.last7DaysMicros, daily, 7, now), licenseCount: safeLicenseCount(counts?.last7Days) },
+    { key: "30D", label: "30D", rewardsMicros: sumDailyWindow(daily, 30, now), licenseCount: safeLicenseCount(counts?.last30Days) },
   ];
 }
 
@@ -98,10 +107,9 @@ export function buildObservedEarningLicenseHistory({
   return history
     .map(row => ({
       row,
-      licenseCount: window === "24H" ? row.last24h : window === "30D" ? row.last30Days : row.last7Days,
+      licenseCount: safeLicenseCount(window === "24H" ? row.last24h : window === "30D" ? row.last30Days : row.last7Days),
     }))
-    .filter(({ row, licenseCount }) => utcDay(row.date) !== null && typeof row.observedAt === "string" && Number.isFinite(Date.parse(row.observedAt)) && Number.isSafeInteger(licenseCount) && licenseCount >= 0)
-    .slice()
+    .filter((entry): entry is { row: EarningLicenseSnapshot; licenseCount: number } => utcDay(entry.row.date) !== null && typeof entry.row.observedAt === "string" && Number.isFinite(Date.parse(entry.row.observedAt)) && entry.licenseCount !== null)
     .sort((a, b) => a.row.date.localeCompare(b.row.date))
     .map(({ row, licenseCount }) => ({
       date: row.date,

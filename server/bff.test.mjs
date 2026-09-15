@@ -314,6 +314,23 @@ describe("application envelope integrity", () => {
       sources: [{ id: "bridge.config", state: "unverified" }],
     }), /INVALID_SCHEMA_UNAVAILABLE_DATA/);
   });
+
+  it("requires partial envelopes to carry data and forbids data on error envelopes", () => {
+    assert.throws(() => assertAppEnvelope("/api/reference/bridge-config", {
+      version: 1,
+      route: "/api/reference/bridge-config",
+      state: "partial",
+      data: null,
+      sources: [{ id: "bridge.config", state: "error" }],
+    }), /INVALID_SCHEMA_PARTIAL_DATA/);
+    assert.throws(() => assertAppEnvelope("/api/reference/bridge-config", {
+      version: 1,
+      route: "/api/reference/bridge-config",
+      state: "error",
+      data: bridgeFixture,
+      sources: [{ id: "bridge.config", state: "error" }],
+    }), /INVALID_SCHEMA_ERROR_DATA/);
+  });
 });
 
 describe("upstream route safety", () => {
@@ -666,6 +683,7 @@ describe("authentication contract gate and subject boundary", () => {
     assert.throws(() => assertSubjectMatches(session, { subjectId: "subject-b" }), { code: "SESSION_SUBJECT_MISMATCH" });
     assert.throws(() => assertSubjectMatches(session, { subjectId: "subject-a", walletAddress: `0x${"b".repeat(40)}` }), { code: "SESSION_SUBJECT_MISMATCH" });
     assert.throws(() => assertSubjectMatches(session, { walletAddress: `0x${"a".repeat(40)}` }), { code: "SESSION_SUBJECT_BINDING_UNVERIFIED" });
+    assert.throws(() => assertSubjectMatches(session, { subjectId: "subject-a" }), { code: "SESSION_SUBJECT_MISMATCH" });
   });
 });
 

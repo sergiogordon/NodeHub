@@ -41,6 +41,22 @@ test("pending reward aggregation rejects membership drift after the scan", async
   );
 });
 
+test("live pending-rewards route fails closed when allocation rows omit userId", async () => {
+  const live = createLiveData({
+    sessions: { requireSession: async () => ({ subjectId: "user-a", walletAddress: "test-wallet", accessToken: "test-token" }) },
+    request: async path => {
+      if (path.endsWith("licenses_get_all_ids")) return [{ id: "license-a", alias: null, isBound: true, isLeased: false, attested: null }];
+      if (path.endsWith("rewards_get_allocations")) return [
+        { id: "pending-a", type: "network", licenseId: "license-a", amountMicros: 1250, createdAt: "2026-09-13T00:00:00Z" },
+      ];
+      throw new Error("unexpected path " + path);
+    },
+  });
+  // The schema now requires the owner id, so the missing-owner row is rejected
+  // before the live owner comparison ever runs.
+  await assert.rejects(live.load("/api/licenses/pending-rewards", {}, new URLSearchParams()), { code: "PROVIDER_SCHEMA_INVALID" });
+});
+
 test("live pending-rewards route forwards the incomplete filter and returns account-scoped totals", async () => {
   const calls = [];
   const live = createLiveData({
@@ -52,8 +68,8 @@ test("live pending-rewards route forwards the incomplete filter and returns acco
         { id: "license-b", alias: null, isBound: true, isLeased: false, attested: null },
       ];
       if (path.endsWith("rewards_get_allocations")) return [
-        { id: "pending-a", type: "network", licenseId: "license-a", amountMicros: 1250, createdAt: "2026-09-13T00:00:00Z" },
-        { id: "pending-b", type: "network", licenseId: "license-b", amountMicros: 2500, createdAt: "2026-09-13T00:00:00Z" },
+        { id: "pending-a", userId: "user-a", type: "network", licenseId: "license-a", amountMicros: 1250, createdAt: "2026-09-13T00:00:00Z" },
+        { id: "pending-b", userId: "user-a", type: "network", licenseId: "license-b", amountMicros: 2500, createdAt: "2026-09-13T00:00:00Z" },
       ];
       throw new Error("unexpected path " + path);
     },

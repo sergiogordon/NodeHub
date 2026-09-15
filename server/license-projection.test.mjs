@@ -50,3 +50,8 @@ test("unavailable or unrelated identity rows never invent bound and leased flags
 test("an explicit foreign owner in a returned inventory fails closed", async () => {
   await assert.rejects(adapter({ list: [{ ...row, ownerWalletAddress: "0x0000000000000000000000000000000000000002" }] }).load("/api/licenses", {}), { code: "UPSTREAM_SUBJECT_MISMATCH", status: 401 });
 });
+
+test("a missing owner column in inventory fails closed", async () => {
+  const { ownerWalletAddress: _ignored, ...unowned } = row;
+  await assert.rejects(adapter({ list: [unowned] }).load("/api/licenses", {}), { code: "UPSTREAM_SUBJECT_MISMATCH", status: 401 });
+});

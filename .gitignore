@@ -4,3 +4,5 @@ dist/
 .env
 .env.*
 !.env.example
+.opencodereview/reports/
+alibaba-findings.md
