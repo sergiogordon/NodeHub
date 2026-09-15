@@ -43,7 +43,8 @@ export function assertTenantDirectory(directory) {
     || typeof directory.ensureSession !== "function"
     || typeof directory.provisionForIdentity !== "function"
     || typeof directory.resolveSession !== "function"
-    || typeof directory.publicSession !== "function") {
+    || typeof directory.publicSession !== "function"
+    || typeof directory.authorize !== "function") {
     throw new Error("TENANT_DIRECTORY_INVALID");
   }
   return directory;

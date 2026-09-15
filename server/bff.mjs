@@ -9,7 +9,7 @@ import { createProviderHttp, ProviderError } from "./provider-http.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
-import { createStorageRegistry } from "./storage/contract.mjs";
+import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
 import { createEncryptedFileTenantDirectory, createTenantDirectory } from "./tenant-directory.mjs";
@@ -609,6 +609,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const localAuthBroker = createLocalAuthBroker({ allowedOrigins: runtimeConfig.allowedOrigins });
   const providerRequest = createProviderHttp({ fetchImpl: upstreamFetch, timeoutMs: runtimeConfig.upstreamTimeoutMs, maxBytes: runtimeConfig.maxResponseBytes });
   const tenantDirectory = tenantDirectoryFromEnv(env);
+  // The request boundary authorizes through this object, so it is asserted here
+  // too rather than relying on the broker's narrower check.
+  assertTenantDirectory(tenantDirectory);
   const sessionStore = walletSessionStoreFromEnv(env);
   const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
   // Every durable adapter is registered here, including ones that have no
@@ -1027,6 +1030,8 @@ export function createBffServer(options = {}) {
       if (res.headersSent) { res.destroy?.(); return; }
       res.statusCode = 500;
       res.setHeader("content-type", "application/json");
+      res.setHeader("cache-control", "no-store");
+      res.setHeader("x-content-type-options", "nosniff");
       res.end(JSON.stringify(errorBody("INTERNAL_SERVER_ERROR")));
     });
   });

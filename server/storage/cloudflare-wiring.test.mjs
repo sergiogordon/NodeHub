@@ -15,7 +15,6 @@ function fakeDb({ failReads = false } = {}) {
   const db = {
     statements,
     failReads: failReads ? 1 : 0,
-    failWrites: 0,
     prepare(sql) {
       const normalized = String(sql).replace(/\s+/g, " ").trim();
       const statement = {

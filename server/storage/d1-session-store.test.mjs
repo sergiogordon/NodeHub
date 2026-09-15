@@ -427,11 +427,12 @@ test("a hydrate that fails leaves no partially loaded working set", async () => 
   assert.equal(retrying.sessions.size, 0, "a failed hydrate must not publish a partial working set");
   assert.equal(retrying.challenges.size, 0);
 
-  // The memo was cleared, so repairing the row makes the next request work.
-  const healthy = storeOn(db);
+  // The memo was cleared, so the *same* store can retry once the data is
+  // readable again: a failed hydrate must not poison the instance.
   db.tables.auth_challenges.clear();
-  await healthy.hydrate();
-  assert.equal(healthy.sessions.size, 1);
+  await retrying.hydrate();
+  assert.equal(retrying.sessions.size, 1);
+  assert.equal(retrying.challenges.size, 0);
 });
 
 test("a delta queued while a flush is in flight is not dropped", async () => {

@@ -42,9 +42,10 @@ CREATE TABLE IF NOT EXISTS accounts (
 -- it is implied by this index anyway.
 --
 -- What this index does NOT do is stop an UPDATE from re-pointing an existing
--- row at a different wallet; `accounts.wallet_canonical` only fixes the
--- spelling. That immutability is enforced by the application today
--- (`provisionForIdentity` raises TENANT_SUBJECT_WALLET_CONFLICT in
+-- row at a different wallet; the `accounts_wallet_canonical` constraint on
+-- `wallet_address` only fixes the spelling. That immutability is enforced by
+-- the application today (`provisionForIdentity` raises
+-- TENANT_SUBJECT_WALLET_CONFLICT in
 -- `server/tenant-directory.mjs`) and must be restated as a schema guard in the
 -- migration that moves accounts into D1, rather than assumed from this index.
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_subject_unique ON accounts (unetwork_subject);
