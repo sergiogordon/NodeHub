@@ -411,17 +411,17 @@ src index.html vite.config.ts` returns exactly them and nothing else.
 `git merge-base --is-ancestor`.
 
 ```text
-deployed revision          b8db201  the license-index fix (a883c72) and the
-                           challenge fix (dad2251) on top of 25866a9; 25866a9,
-                           eda7e45, 41419f5 and 6aca857 are all ancestors of it.
-                           Commits to this file after it are documentation only
-runtime since 41419f5      a883c72, dad2251 and 25866a9 only
-workflows                  Verify and Open Code Review both pass on the push
-                           carrying this revision, and on the a883c72 push
-production worker version  d40408ab-211f-44f7-920f-edbf2cfefa5d
-                           b7ba8105-d4cd-40f4-8c61-13e562e3a6b6 immediately before it
-staging worker version     e6f5ba82-3da5-4b8c-af36-78460e766440
-                           462d09b7-111c-4c77-b9ba-15263a363be0 immediately before it
+deployed revision          5188ab1  the beacon policy (c5c3606, 5188ab1) on top
+                           of b8db201; b8db201, 25866a9, eda7e45, 41419f5 and
+                           6aca857 are all ancestors of it. Commits to this file
+                           after it are documentation only
+runtime since 41419f5      a883c72, dad2251, 25866a9, c5c3606 and 5188ab1 only
+workflows                  Verify and Open Code Review both pass on the pushes
+                           carrying c5c3606 and 5188ab1, and on the a883c72 push
+production worker version  6b29a1d6-da6d-4602-961b-4085124fad5d
+                           e48e78ff-8703-4cbe-9b56-98e48bd6ddba immediately before it
+staging worker version     600765c3-74d8-4766-9fd1-4d4ca35d3b05
+                           cc1cdb7e-cc2c-46d1-9f1e-97bd0fb3fbcc immediately before it
 served assets              assets/index-Bhj_o_3S.css   assets/index-D89do0Rr.js
                            unchanged from the previous deploy, because the delta
                            is server-side only; still sha256-identical to a
