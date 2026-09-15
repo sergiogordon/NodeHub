@@ -1600,16 +1600,22 @@ test("ocr workflow resolves the nightly range from the previous successful run",
 
   // The job reads run history with the workflow token, so it holds actions:read.
   assert.match(reviewSection, /GH_TOKEN: \$\{\{ github\.token \}\}/);
-  assert.match(
-    reviewSection,
-    /gh run list --workflow=ocr-review\.yml --event=schedule --status=success --limit=1 --json headSha --jq '\.\[0\]\.headSha'/,
-  );
+  // The base lookup is trigger-agnostic: any successful run of this workflow
+  // reviewed main, so any of them is a legitimate base. The event filter is
+  // what had to go; the success/limit filters are what keep the run honest.
+  const lookup = (reviewSection.match(/gh run list[^\n]*/) ?? [""])[0];
+  assert.match(lookup, /--workflow=ocr-review\.yml/);
+  assert.doesNotMatch(lookup, /--event=/, "the base lookup must not filter by event");
+  assert.match(lookup, /--status=success/);
+  assert.match(lookup, /--limit=1/);
+  assert.match(lookup, /--json headSha --jq '\.\[0\]\.headSha'/);
+  assert.doesNotMatch(reviewSection, /--event=schedule/);
   // The previous head is accepted only while it is still an ancestor of HEAD.
   assert.match(reviewSection, /git merge-base --is-ancestor "\$previous" HEAD/);
   // Otherwise the base is the newest commit before the 24-hour window.
   assert.match(reviewSection, /git rev-list -1 --before='24 hours ago' HEAD/);
   // The chosen base is announced.
-  assert.match(reviewSection, /::notice::Review base is the previous successful nightly head/);
+  assert.match(reviewSection, /::notice::Review base is the head of the most recent successful review of main/);
 
   // Every mode=none condition is present: no base, base == head, empty diff.
   assert.match(reviewSection, /if \[ -z "\$base" \]; then\n {16}mode=none/);

@@ -5,8 +5,9 @@ name: Open Code Review
 #   notify - runs trusted default-branch scripts with the write scope needed for
 #            the optional repository_dispatch handoff.
 # The workflow runs nightly on main (07:00 UTC) and by manual dispatch only.
-# It reviews what landed on main since the previous successful nightly run, and
-# makes no model call at all on a night when main has not moved.
+# It reviews what landed on main since the head of the most recent successful
+# review of main, whichever trigger produced it, and makes no model call at all
+# on a night when main has not moved.
 
 on:
   schedule:
@@ -41,7 +42,7 @@ jobs:
       mode: ${{ steps.range.outputs.mode }}
     permissions:
       contents: read
-      actions: read # read the previous successful nightly run for the range base
+      actions: read # read the most recent successful review for the range base
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
         with:
@@ -74,20 +75,25 @@ jobs:
           # dispatch (from/to inputs, or the dispatched commit).
           case "$EVENT_NAME" in
             schedule)
-              # Base is the head of the previous successful scheduled run, but
-              # only while it is still an ancestor of HEAD: a rewritten main
-              # invalidates it.
-              previous="$(gh run list --workflow=ocr-review.yml --event=schedule --status=success --limit=1 --json headSha --jq '.[0].headSha' 2>/dev/null || true)"
+              # Base is the head of the most recent successful run of this
+              # workflow, but only while it is still an ancestor of HEAD: a
+              # rewritten main invalidates it. The lookup is trigger-agnostic: a
+              # manual dispatch that reviewed a range is a real review of main,
+              # so its head is a legitimate base. The merge-base guard below
+              # refuses a base that is not an ancestor, and an ancestor base can
+              # only make a night review more than usual, never less, so the
+              # failure mode is over-reviewing rather than skipping.
+              previous="$(gh run list --workflow=ocr-review.yml --status=success --limit=1 --json headSha --jq '.[0].headSha' 2>/dev/null || true)"
               base=""
               if [ -n "$previous" ] && git merge-base --is-ancestor "$previous" HEAD 2>/dev/null; then
                 base="$previous"
-                echo "::notice::Review base is the previous successful nightly head $previous, an ancestor of $HEAD_SHA."
+                echo "::notice::Review base is the head of the most recent successful review of main ($previous), an ancestor of $HEAD_SHA."
               else
                 base="$(git rev-list -1 --before='24 hours ago' HEAD)"
                 if [ -n "$previous" ]; then
-                  echo "::notice::Previous nightly head $previous is missing or no longer an ancestor of $HEAD_SHA; using the newest commit before 24 hours ago ($base)."
+                  echo "::notice::The most recent successful review of main is at $previous, which is no longer an ancestor of $HEAD_SHA; using the newest commit before 24 hours ago ($base)."
                 else
-                  echo "::notice::No previous successful nightly run; using the newest commit before 24 hours ago ($base)."
+                  echo "::notice::No successful review of main has ever run; using the newest commit before 24 hours ago ($base)."
                 fi
               fi
               if [ -z "$base" ]; then

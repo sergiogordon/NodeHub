@@ -48,9 +48,10 @@ the `ASSETS` binding (`server/cloudflare-worker.mjs`, `server/runtime/*`).
 ## Pre-production code review
 
 Open Code Review runs nightly on `main` through CI (see
-`.github/workflows/ocr-review.yml`), reviewing everything that landed since the
-last successful nightly run; a night when `main` has not moved makes no model
-call at all. There is no pre-push requirement: `npm run ocr:review` is no
+`.github/workflows/ocr-review.yml`), reviewing everything that landed on `main`
+since the head of the most recent successful review of `main`, whichever
+trigger produced it; a night when `main` has not moved makes no model call at
+all. There is no pre-push requirement: `npm run ocr:review` is no
 longer a required step before a production push. The commands below stay
 available for ad-hoc use when you want review sooner than the next nightly run.
 They use the configured OpenCode Go provider, and one-time local setup
@@ -74,9 +75,10 @@ sends a fresh one; a request without it fails with `MissingSessionID`. A
 same-name repository variable is only accepted when repo variable
 `OCR_ALLOW_VARIABLE_KEY=true` is set, because repository variables are
 readable by anyone with repository read access; either source is masked in
-logs. Each nightly reviews everything that landed since the previous
-successful nightly, and a night when `main` has not moved makes no model call
-at all. The review job is `contents: read` plus `actions: read` with
+logs. Each nightly reviews everything that landed on `main` since the head of
+the most recent successful review of `main`, whichever trigger produced it, and
+a night when `main` has not moved makes no model call at all. The review job is
+`contents: read` plus `actions: read` with
 `persist-credentials: false`, and a separate notification job checks out the
 trusted ref and runs only that ref's scripts, holding `contents: write` for
 the optional dispatch. Default is advisory; set repo variable
