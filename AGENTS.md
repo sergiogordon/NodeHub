@@ -27,7 +27,7 @@ Use the installed Vercel skills when the task matches their scope:
 - `react-view-transitions` only when route or component transitions are explicitly in scope, with reduced-motion support.
 - `writing-guidelines` for README and product-copy reviews; `find-skills` when a task needs another capability.
 - `vercel-optimize` only after the exact Vercel project and account scope are linked and metric collection is available. This Vite worktree is not a substitute for a linked, metric-backed Vercel audit.
-- `vercel-cli` and `deploy-to-vercel` only for an explicitly requested deployment. Inspect the resolved project before any consequential Vercel command, and keep deployments preview-only unless production is explicitly requested.
+- Vercel is no longer a serving target: production is the Cloudflare Worker `nodehub` at `https://manage.unetworknodes.io`. Do not add Vercel deployment steps, and do not treat a Vercel build as evidence a release is live. Use `vercel-cli` only to inspect or detach the leftover project, never to publish.
 
 ## Cloudflare runtime
 
@@ -43,7 +43,7 @@ the `ASSETS` binding (`server/cloudflare-worker.mjs`, `server/runtime/*`).
 - Keep `assets.run_worker_first: true`. Without it the asset server answers `/` and `/assets/*` before the Worker, and the static security headers are never applied.
 - Never put secrets in `wrangler.jsonc`, `.env`, or the repository. Session keys, provider credentials, and the Stripe webhook secret belong in Worker Secrets.
 - Do not weaken the boundary while migrating: host enforcement, HSTS, the CSP and cache policy on static files, the disabled mutation registry, and loopback-only live-mode gating stay as they are.
-- Deploy only when explicitly requested, and use `--env staging` before production. `docs/cloudflare-migration.md` records verified state and remaining phases.
+- A push to `main` publishes: `.github/workflows/deploy.yml` runs `npm run verify`, deploys `--env staging`, drives a wallet-signed acceptance run against the staging origin, and only then deploys `--env production`. Do not deploy by hand for a normal change; land it on `main` instead. A manual `workflow_dispatch` of that workflow is the way to redeploy the current `main` without a new commit. D1 migrations stay a separate reviewed step and are never applied by the workflow. `docs/cloudflare-migration.md` records verified state and remaining phases.
 
 ## Pre-production code review
 
