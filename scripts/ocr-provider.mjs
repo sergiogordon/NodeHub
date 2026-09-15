@@ -7,10 +7,11 @@
  * `$HOME/.opencodereview/config.json`, so that is where the provider has to be
  * registered for `npm run ocr:review` to use the subscription.
  *
- * The key is read from `OPENCODE_GO_API_KEY` or, failing that, from the file the
- * Codex router already keeps it in. It is written to a 0600 user-level config
- * and is never printed: the summary reports where the key came from and nothing
- * about its value.
+ * The key is read from the file the Codex router already keeps it in, or from
+ * `OPENCODE_GO_API_KEY` when that file is absent. Either way the config only
+ * references the key through `api_key_cmd`, so the value is never written into
+ * the user-level config and never printed: the summary reports where the key
+ * came from and nothing about the key itself.
  *
  *   node scripts/ocr-provider.mjs
  */
