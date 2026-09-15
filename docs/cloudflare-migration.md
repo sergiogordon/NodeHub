@@ -31,6 +31,54 @@ the Cloudflare profile passes staging acceptance.
 | 12. Audit log | Done, all eleven events | `server/audit-log.mjs` (the rules) with `server/storage/audit-store.mjs` and `server/storage/d1-audit-store.mjs`; account, login, session-refresh, logout, subscription, fleet-scan start/completion, billing-delivery, metered message-assist and authorization-denied events, each written by the path that owns it (`server/bff.mjs`, `server/wallet-session.mjs`, `server/fleet-scan-service.mjs`), metadata bounded to an allowlisted set of scalars per event type, and a refused or failed write counted and logged instead of failing the request |
 | 13-14. Fleet-scan job, Durable Objects, R2 | Partial | `server/fleet-scan-service.mjs` runs the `/api/statistics/fleet-performance` scan as a bounded, account-scoped job — durable id, executor, start time and a six-field outcome — with the same response, envelope and error codes; the executor argument is the drop-in seam for a Queue/Workflow consumer. The job store is durable: `server/storage/d1-fleet-scan-store.mjs` writes the summary to `fleet_scan_jobs` (`migrations/0002_fleet_scan_jobs.sql`), the request boundary hydrates and flushes it with the other adapters, and `server/bff.mjs` selects it whenever the D1 binding is present. A Queue/Workflow executor, Durable Objects and R2 remain out of scope |
 
+### Audit events in production, measured
+
+Production `audit_events` holds 121 rows covering 7 of the eleven event types
+the plan names:
+
+```text
+login_failed           28
+account_created        21
+login_success          21
+fleet_scan_completed   17
+fleet_scan_started     17
+logout                 14
+session_refreshed       3
+```
+
+The other four — `subscription_changed`, `message_assist_used`,
+`billing_event_processed` and `authorization_denied` — have not occurred in
+production: no webhook has been delivered, nothing has been metered, and no
+denial has been recorded there. They are not missing from the implementation:
+`server/audit-log.mjs` defines all eleven events with their allowlisted
+metadata fields, and `server/audit-log.test.mjs` plus
+`server/storage/d1-audit-store.test.mjs` cover the four. The row counts measure
+what production has done, not what the code can write.
+
+## Phase 13 and Phase 14 decisions
+
+The plan asks for a decision on Durable Objects and R2 rather than adding them
+by default. Both were evaluated and neither was added, and each carries the
+trigger that would reverse the decision.
+
+**Phase 13, Durable Objects: not added.** The only serialization requirement
+identified is one assist preparation per tenant at a time, which the existing
+D1-backed paths plus the app's per-tenant capacity counters already bound. The
+current product has no live collaboration, no WebSocket state, no distributed
+lock and no high-contention message operation, so a Durable Object would add a
+second consistency model without a measured need. Revisit this if concurrent
+writes to one tenant's assist state from different isolates need strict
+serialization, or if a live or collaborative feature is added.
+
+**Phase 14, R2: not used.** There is no export, generated CSV, report or
+uploaded-artifact workflow yet, D1 remains the source of truth for application
+state, and D1 Time Travel covers the backup need. Revisit this when a
+customer-facing export or report, or an uploaded artifact, has to be stored.
+
+This agrees with the phase table above, which keeps "13-14. Fleet-scan job,
+Durable Objects, R2" at Partial: the fleet-scan job is durable, and the
+Queue/Workflow executor, Durable Objects and R2 remain out of scope.
+
 ## The license index could not be built on one invocation either
 
 The fleet scan was not the only read that exceeded one invocation. Search over
@@ -889,6 +937,82 @@ encrypted-file stores, so it is a genuine second implementation rather than a
 copy of the same failure. Level 3 restores state, and it is the only one of the
 three that can lose data — everything written after the bookmark is gone — so it
 is the last resort, not the first.
+
+## Phase 18 production checklist
+
+The plan's Phase 18 checklist has twelve items. Four of them are the
+configuration and operational decisions that
+[Production operations](#production-operations) above records in detail. The
+whole checklist is kept here so its status reads item by item.
+
+1. Production D1 created — **done.** `nodehub-production`,
+   `a271f28f-f14a-4ad4-996a-5da42b46418f`.
+2. D1 migrations applied — **done.** `npx wrangler d1 migrations list
+   nodehub-production --remote --env production` reports "No migrations to
+   apply!".
+3. Worker secrets configured — **done.** `NODEHUB_STORAGE_KEY` is present as a
+   Worker Secret in both the staging and production environments (`npx wrangler
+   secret list`); one entry per environment, and the values are not readable.
+4. Staging and production separated — **done.** Separate D1 databases
+   (`nodehub-staging`, `nodehub-production`), separate Worker Secret entries,
+   separate Worker names (`nodehub-staging`, `nodehub`) and a separate
+   `UNETWORK_ALLOWED_ORIGINS` per environment.
+5. HSTS enabled and TLS valid — **done for the workers.dev origins.** Every
+   response carries `strict-transport-security: max-age=31536000`, and
+   workers.dev is HTTPS-only.
+6. Logging verified — **done.** `observability.enabled: true` in
+   `wrangler.jsonc`, and every response echoes a `requestId`, visible in the
+   `/api/health` body.
+7. Production authentication tested with a populated UNO account — **done.**
+   The operator's own wallet `0x15f859bf25f3911d80b45415c7b58bbe2ff32a51`, the
+   wallet that owns the 5,005-license index row, has `accounts` row
+   `acct_0a61587`, created `2026-09-15T07:14:11.852Z` in `nodehub-production`,
+   and its audit trail is `account_created` 1, `login_success` 1,
+   `session_refreshed` 3, `fleet_scan_started` 1 and `fleet_scan_completed` 1,
+   so a real sign-in and a real fleet scan against the populated account are
+   both recorded.
+8. Backups defined — **done for D1.** D1 Time Travel is available and reports
+   a current bookmark
+   `00000033-00000002-000050e7-23d5ad734ded05cd56689a62802a6395`, later than
+   the one recorded under [Backups, defined](#backups-defined). Restore is
+   `npx wrangler d1 time-travel restore nodehub-production
+   --bookmark=<bookmark>`. The database is 2.18 MB, and over the last 24h it
+   took 1,549 read queries, 652 write queries, 12,734 rows read and 1,978 rows
+   written.
+9. Rollback process documented — **retention confirmed, procedure not yet
+   exercised.** The Node profile is still in the repository: `npm start` runs
+   `server/production.mjs`, alongside `deploy/Caddyfile` and
+   `deploy/nodehub.service`, and `npm run verify` still exercises it, so the
+   rollback target exists. No Node instance is running today, and a rollback
+   does not carry D1 state: the Node profile persists through encrypted files
+   while the Cloudflare profile persists through D1, so falling back to the
+   Node profile serves its own stores rather than production's. That is the
+   consequence to plan for, not a drop-in.
+10. Custom domain configured — **not done.** Production is
+    `https://nodehub.nodehub-uno.workers.dev` and staging is
+    `https://nodehub-staging.nodehub-uno.workers.dev`.
+    `GET https://api.cloudflare.com/client/v4/zones` on this account returns
+    `success: true` with an empty `result` (`total_count: 0`), so the account
+    owns no zones and no custom domain can be attached without adding one. The
+    plan's `staging.nodehub.<domain>` and production `app.<domain>` stay
+    outstanding, and each environment's `UNETWORK_ALLOWED_ORIGINS` will have to
+    change with the domain, because the Worker host check uses the first
+    allowlist entry as the canonical origin.
+11. Rate limiting reviewed — **reviewed, gap identified.** There is no
+    zone-level rate limiting, and none can be configured without a zone. What
+    exists today is per-action protection inside the app:
+    `server/license-alias.mjs` and `server/license-messaging.mjs` count 15 per
+    window and throw a 429, `server/lease-action-preview.mjs` and
+    `server/license-messaging.mjs` cap outstanding previews and throw a 429,
+    `server/local-auth.mjs` caps challenges and sessions, and
+    `server/provider-http.mjs` maps an upstream 429 through. The per-isolate
+    limit and the edge rule it needs are recorded under
+    [Rate limiting, reviewed](#rate-limiting-reviewed); a public origin with a
+    domain is the trigger for adding edge rate limiting.
+12. Stripe production webhook configured — **not done, and not required yet.**
+    The route is implemented and tested, but no Stripe endpoint is registered
+    and `billing_events` holds 0 rows in production. The plan says not to enable
+    paid checkout yet, so this stays outstanding until monetization.
 
 ## Next
 
