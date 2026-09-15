@@ -70,7 +70,13 @@
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
-        "UNETWORK_ALLOWED_ORIGINS": "https://app.nodehub.example"
+        // The Worker host check uses the first allowlist entry as the canonical
+        // origin, so this must be the URL the production Worker is actually
+        // served from. Until a custom domain is attached, that is the
+        // workers.dev hostname of this environment; replace it (and only it)
+        // when the domain is chosen, or every request will be refused as a
+        // foreign host.
+        "UNETWORK_ALLOWED_ORIGINS": "https://nodehub.nodehub-uno.workers.dev"
       },
       "assets": {
         "directory": "./dist",

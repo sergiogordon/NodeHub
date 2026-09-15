@@ -121,7 +121,15 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     validateOrigin(origin);
     limit(clientId);
     const id = readCookie(origin, "challenge", cookieHeader);
-    const c = challenges.get(id);
+    let c = challenges.get(id);
+    // The challenge was issued by whichever isolate answered the POST, and this
+    // isolate may have hydrated before it existed — a stored adapter can read the
+    // one row back, and that read is what separates a valid challenge from an
+    // expired one. A miss is still a failure; it is just no longer assumed to be.
+    if (!c && id && typeof store.loadChallenge === "function") {
+      await store.loadChallenge(id);
+      c = challenges.get(id);
+    }
     if (!c || c.expires <= now() || c.origin !== origin || c.message !== message) throw new ProviderError("SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID", 400);
     challenges.delete(id); // atomically consume before any asynchronous work
     persist(); // consumption must survive failed exchanges and process restarts
@@ -159,8 +167,18 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     validateOrigin(origin);
     purge();
     const id = readCookie(origin, "session", cookieHeader);
-    const s = sessions.get(id);
+    let s = sessions.get(id);
+    if (!s && id && typeof store.loadSession === "function") {
+      await store.loadSession(id);
+      s = sessions.get(id);
+    }
     if (!s || s.origin !== origin) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    // A session records the tenant it was provisioned into, but the tenant's own
+    // rows are loaded per isolate and `ensureTenant` resolves them synchronously,
+    // failing closed with TENANT_NOT_FOUND. Read the tenant back first whenever
+    // this isolate does not have it, or a session written by another isolate
+    // authenticates and then fails on its first authorized read.
+    if (s.tenantId && typeof tenantDirectory.loadTenant === "function") await tenantDirectory.loadTenant(s.tenantId);
     ensureTenant(s);
     if (s.accessExpires <= now() + 60000) {
       if (!s.refreshing) s.refreshing = (async () => {
@@ -199,7 +217,15 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
   async function logout({ origin, cookieHeader }) {
     validateOrigin(origin);
     const id = readCookie(origin, "session", cookieHeader);
-    const s = sessions.get(id);
+    let s = sessions.get(id);
+    // Sign-out has to see the row before it can remove it: the DELETE this queues
+    // is computed against the accepted baseline, and a session this isolate never
+    // loaded is not in that baseline, so the upstream session would outlive the
+    // sign-out. Reading it back is what makes the revocation real.
+    if (!s && id && typeof store.loadSession === "function") {
+      await store.loadSession(id);
+      s = sessions.get(id);
+    }
     sessions.delete(id);
     try { persist(); }
     catch (error) {

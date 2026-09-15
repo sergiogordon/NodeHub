@@ -7,6 +7,7 @@
  *   hydrate()  read every challenge and session once per isolate
  *   persist()  compute the delta against D1 and queue it (no I/O)
  *   flush()    encrypt, write, and only then accept the delta as durable
+ *   load*()    read one record back when a lookup misses the working set
  *
  * Two properties are load-bearing and are why `persist()` and `flush()` are
  * separate:
@@ -17,6 +18,13 @@
  *   2. A failed write is never reported as success. The accepted baseline only
  *      advances after `db.batch()` resolves, so a failure leaves every affected
  *      record dirty and a later flush retries it.
+ *
+ * The working set is loaded once per isolate, which is what makes lookups
+ * synchronous, and which also means a record written by another isolate stays
+ * invisible here for this isolate's whole lifetime. `loadChallenge` and
+ * `loadSession` close that gap at the one point it is observable: a miss. They
+ * read that one row back, so a caller that missed re-reads the map afterwards
+ * and answers from the record instead of from a stale negative.
  *
  * Provider tokens are encrypted with the Worker Secret before they reach D1,
  * and the ciphertext is bound to its own row and column, so a value copied from
@@ -54,6 +62,12 @@ const CHALLENGE_SELECT = `SELECT id, origin, wallet_address, chain_id, message, 
 const SESSION_SELECT = `SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions WHERE expires_at > ? ORDER BY expires_at LIMIT ${MAX_SESSIONS + 1}`;
 const CHALLENGE_PURGE = "DELETE FROM auth_challenges WHERE expires_at <= ?";
 const SESSION_PURGE = "DELETE FROM sessions WHERE expires_at <= ?";
+// The read-through counterparts of the two wide selects above. They apply the
+// same expiry filter, so a row the full hydrate would have excluded from the
+// working set cannot be surfaced by a load instead: an expired session stays
+// signed out, and an expired challenge stays unusable.
+const CHALLENGE_SELECT_ONE = "SELECT id, origin, wallet_address, chain_id, message, expires_at FROM auth_challenges WHERE id = ? AND expires_at > ? LIMIT 1";
+const SESSION_SELECT_ONE = "SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions WHERE id = ? AND expires_at > ? LIMIT 1";
 
 function invalid() {
   return new Error("WALLET_SESSION_STORAGE_INVALID");
@@ -135,6 +149,32 @@ function challengeAad(id) {
   return `nodehub.v1|challenge|${id}|message`;
 }
 
+/** The working-set view of a challenge: the record without its row id. */
+function workingChallenge(record) {
+  return { origin: record.origin, walletAddress: record.walletAddress, chainId: record.chainId, message: record.message, expires: record.expires };
+}
+
+/**
+ * The working-set view of a session. `refreshing` is runtime-only state for an
+ * in-flight rotation, so a decoded row never carries one: a promise must not be
+ * compared against the accepted baseline or inherited across requests.
+ */
+function workingSession(record) {
+  return {
+    accessToken: record.accessToken,
+    refreshToken: record.refreshToken,
+    accessExpires: record.accessExpires,
+    origin: record.origin,
+    subjectId: record.subjectId,
+    walletAddress: record.walletAddress,
+    chainId: record.chainId,
+    tenantId: record.tenantId,
+    organizationId: record.organizationId,
+    expires: record.expires,
+    refreshing: null,
+  };
+}
+
 /**
  * A stored ciphertext that will not open is a storage-integrity failure, the
  * same as a malformed envelope on the file adapter. Collapsing a wrong key, a
@@ -192,6 +232,111 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     let key = keys.get(label);
     if (!key) { key = deriveStorageKey(rawKey, label); keys.set(label, key); }
     return key;
+  }
+
+  /**
+   * Decode and validate one stored challenge row, or `null` when it cannot mean
+   * what it says. Sharing this between the full hydrate and the single-row
+   * read-through is what keeps a loaded record on exactly the same AAD binding
+   * and the same validation as a hydrated one; a second parsing path is how a
+   * ciphertext would end up accepted in one place and rejected in the other.
+   */
+  async function challengeFromRow(row, messageKey) {
+    if (!HANDLE_PATTERN.test(String(row?.id ?? ""))) return null;
+    try {
+      const message = await decode(messageKey, row.message, challengeAad(row.id));
+      return challengeRecord(row.id, {
+        origin: row.origin,
+        walletAddress: row.wallet_address,
+        chainId: row.chain_id,
+        message,
+        expires: row.expires_at,
+      });
+    } catch { return null; }
+  }
+
+  /**
+   * The session counterpart of `challengeFromRow`. A rotation in progress is not
+   * corruption, so a row written by another key version is reported apart from a
+   * row that will not open at all — the same distinction hydrate makes.
+   */
+  async function sessionFromRow(row, accessKey, refreshKey) {
+    if (!HANDLE_PATTERN.test(String(row?.id ?? ""))) return { record: null, stale: false };
+    if (row.key_version !== keyVersion) return { record: null, stale: true };
+    try {
+      const [accessToken, refreshToken] = await Promise.all([
+        decode(accessKey, row.encrypted_access_token, tokenAad(row.id, "access_token")),
+        decode(refreshKey, row.encrypted_refresh_token, tokenAad(row.id, "refresh_token")),
+      ]);
+      return {
+        record: sessionRecord(row.id, {
+          origin: row.origin,
+          subjectId: row.unetwork_subject,
+          walletAddress: row.wallet_address,
+          chainId: row.chain_id,
+          tenantId: row.account_id,
+          organizationId: row.organization_id,
+          accessToken,
+          refreshToken,
+          accessExpires: row.access_expires_at,
+          expires: row.expires_at,
+        }),
+        stale: false,
+      };
+    } catch { return { record: null, stale: false }; }
+  }
+
+  /**
+   * Count a row the read-through could not read, exactly the way hydrate counts
+   * one, and report it with the same event shape. A load that returns `null` for
+   * a row that is demonstrably present must not look like a row that is absent.
+   */
+  function countUnreadable(fields) {
+    unreadable = { ...unreadable, ...fields };
+    console.error(JSON.stringify({ event: "session_storage_rows_unreadable", ...unreadable }));
+  }
+
+  /**
+   * Take a loaded record into the accepted baseline.
+   *
+   * The row genuinely exists in D1, so it is not a change this isolate still has
+   * to write. Without this, the next `persist()` would queue an upsert for a row
+   * that is already stored, and — because the baseline is what deletion is
+   * computed against — a later `delete` of that record would emit no statement at
+   * all, leaving the row in D1 after the browser had forgotten it.
+   *
+   * A batch already queued needs the same entry: when it lands, its `accepted`
+   * maps replace the live baseline, so an entry added only to the latter would be
+   * overwritten and the record would look dirty again.
+   *
+   * The baseline value is `buildPending`'s own encoding of the record, so a
+   * loaded row compares equal to itself on the next persist instead of looking
+   * like a change.
+   */
+  function acceptLoaded(kind, id, value) {
+    const logical = JSON.stringify(kind === "challenge" ? challengeRecord(id, value) : sessionRecord(id, value));
+    if (kind === "challenge") {
+      acceptedChallenges.set(id, logical);
+      pending?.accepted.challenges?.set(id, logical);
+    } else {
+      acceptedSessions.set(id, logical);
+      pending?.accepted.sessions?.set(id, logical);
+    }
+  }
+
+  /**
+   * Whether this isolate has already consumed the record, but not yet written the
+   * deletion.
+   *
+   * The row is still in D1 until the flush lands, so a read-through would find it
+   * and put it back in the working set — undoing the consumption. That is a spent
+   * challenge made replayable and a signed-out session that keeps working, in both
+   * cases for a duplicate or concurrent request in the isolate that consumed it.
+   * The queued delta is the authority on what is already gone.
+   */
+  function queuedForDeletion(kind, id) {
+    const deletes = kind === "challenge" ? pending?.deletedChallenges : pending?.deletedSessions;
+    return Array.isArray(deletes) && deletes.includes(id);
   }
 
   function buildPending() {
@@ -346,61 +491,18 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     const loadedSessions = new Map();
     const nextChallenges = new Map();
     for (const row of challengeRows) {
-      if (!HANDLE_PATTERN.test(String(row.id ?? ""))) { unreadable.challenges += 1; continue; }
-      let record;
-      try {
-        const message = await decode(messageKey, row.message, challengeAad(row.id));
-        record = challengeRecord(row.id, {
-          origin: row.origin,
-          walletAddress: row.wallet_address,
-          chainId: row.chain_id,
-          message,
-          expires: row.expires_at,
-        });
-      } catch { unreadable.challenges += 1; continue; }
-      loadedChallenges.set(row.id, { origin: record.origin, walletAddress: record.walletAddress, chainId: record.chainId, message: record.message, expires: record.expires });
+      const record = await challengeFromRow(row, messageKey);
+      if (!record) { unreadable.challenges += 1; continue; }
+      loadedChallenges.set(row.id, workingChallenge(record));
       nextChallenges.set(row.id, JSON.stringify(record));
     }
 
     const nextSessions = new Map();
     for (const row of sessionRows) {
-      if (!HANDLE_PATTERN.test(String(row.id ?? ""))) { unreadable.sessions += 1; continue; }
-      // A rotation in progress is not corruption, so it is counted apart from
-      // rows that will not open at all.
-      if (row.key_version !== keyVersion) { unreadable.staleKeyVersion += 1; continue; }
-      let record;
-      try {
-        const [accessToken, refreshToken] = await Promise.all([
-          decode(accessKey, row.encrypted_access_token, tokenAad(row.id, "access_token")),
-          decode(refreshKey, row.encrypted_refresh_token, tokenAad(row.id, "refresh_token")),
-        ]);
-        record = sessionRecord(row.id, {
-          origin: row.origin,
-          subjectId: row.unetwork_subject,
-          walletAddress: row.wallet_address,
-          chainId: row.chain_id,
-          tenantId: row.account_id,
-          organizationId: row.organization_id,
-          accessToken,
-          refreshToken,
-          accessExpires: row.access_expires_at,
-          expires: row.expires_at,
-        });
-      } catch { unreadable.sessions += 1; continue; }
-      loadedSessions.set(row.id, {
-        accessToken: record.accessToken,
-        refreshToken: record.refreshToken,
-        accessExpires: record.accessExpires,
-        origin: record.origin,
-        subjectId: record.subjectId,
-        walletAddress: record.walletAddress,
-        chainId: record.chainId,
-        tenantId: record.tenantId,
-        organizationId: record.organizationId,
-        expires: record.expires,
-        // Runtime-only: a promise must never be serialized or compared.
-        refreshing: null,
-      });
+      const { record, stale } = await sessionFromRow(row, accessKey, refreshKey);
+      if (stale) { unreadable.staleKeyVersion += 1; continue; }
+      if (!record) { unreadable.sessions += 1; continue; }
+      loadedSessions.set(row.id, workingSession(record));
       nextSessions.set(row.id, JSON.stringify(record));
     }
 
@@ -452,7 +554,83 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     return hydration;
   }
 
-  return Object.freeze({ challenges, sessions, persist, hydrate, flush, unreadable: () => ({ ...unreadable }) });
+  /**
+   * Read one challenge back by primary key.
+   *
+   * This is the miss path, and it is the path that decides whether a sign-in
+   * succeeds: the challenge is issued by whichever isolate answers the POST and
+   * presented to whichever isolate answers the verify, and a working set is only
+   * ever filled once per isolate. Answering a miss from the map alone turned a
+   * valid challenge into `SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID`.
+   *
+   * Returns the working-set record, or `null` when D1 holds no live row for the
+   * handle. A record already in the working set is returned untouched: it is
+   * newer than the stored row by definition, and overwriting it would discard
+   * state this isolate is already mutating.
+   */
+  async function loadChallenge(id) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return null;
+    const current = challenges.get(id);
+    if (current) return current;
+    if (queuedForDeletion("challenge", id)) return null;
+    const cutoff = now();
+    if (!Number.isFinite(cutoff) || cutoff <= 0) throw invalid();
+    const rows = rowsOf(await db.prepare(CHALLENGE_SELECT_ONE).bind(id, cutoff).all());
+    const row = rows[0];
+    if (!row) return null;
+    const record = await challengeFromRow(row, await derivedKey(MESSAGE_LABEL));
+    if (!record) {
+      countUnreadable({ challenges: unreadable.challenges + 1 });
+      return null;
+    }
+    // Re-read after the suspension: a concurrent request in this isolate may have
+    // consumed or replaced the same handle while this read was in flight, and both
+    // make this read's answer stale.
+    const settled = challenges.get(id);
+    if (settled || queuedForDeletion("challenge", id)) return settled ?? null;
+    const value = workingChallenge(record);
+    challenges.set(id, value);
+    acceptLoaded("challenge", id, value);
+    return value;
+  }
+
+  /**
+   * The session counterpart of `loadChallenge`.
+   *
+   * A miss here is not only a signed-out browser: `logout` has to see the row
+   * before it can delete it, because the deletion it queues is computed against
+   * the accepted baseline, and a session this isolate never loaded is not in that
+   * baseline — so the upstream session would have survived the sign-out.
+   */
+  async function loadSession(id) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return null;
+    const current = sessions.get(id);
+    if (current) return current;
+    if (queuedForDeletion("session", id)) return null;
+    const cutoff = now();
+    if (!Number.isFinite(cutoff) || cutoff <= 0) throw invalid();
+    const rows = rowsOf(await db.prepare(SESSION_SELECT_ONE).bind(id, cutoff).all());
+    const row = rows[0];
+    if (!row) return null;
+    const [accessKey, refreshKey] = await Promise.all([derivedKey(ACCESS_LABEL), derivedKey(REFRESH_LABEL)]);
+    const { record, stale } = await sessionFromRow(row, accessKey, refreshKey);
+    if (stale) {
+      countUnreadable({ staleKeyVersion: unreadable.staleKeyVersion + 1 });
+      return null;
+    }
+    if (!record) {
+      countUnreadable({ sessions: unreadable.sessions + 1 });
+      return null;
+    }
+    const settled = sessions.get(id);
+    if (settled || queuedForDeletion("session", id)) return settled ?? null;
+    const value = workingSession(record);
+    sessions.set(id, value);
+    acceptLoaded("session", id, value);
+    return value;
+  }
+
+  return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, unreadable: () => ({ ...unreadable }) });
 }
 
 export { MAX_CHALLENGES, MAX_SESSIONS };

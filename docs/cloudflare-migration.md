@@ -26,7 +26,7 @@ the Cloudflare profile passes staging acceptance.
 | 7. D1 tenant store | Done | `server/storage/d1-tenant-store.mjs`; 16 adapter tests, plus a real-SQLite sign-in round trip |
 | 8. D1 earning-history store | Done | `server/storage/d1-earning-history-store.mjs`; 17 adapter tests, plus a real-SQLite record/hydrate round trip |
 | 9. Public-origin hosting | Done for staging | Deployed as `nodehub-staging`; the public HTTPS origin issues an encrypted, `__Host-`-prefixed, `Secure`/`HttpOnly`/`SameSite=Strict` challenge and rejects a foreign origin |
-| 10. Public auth acceptance | Partial | Challenge issuance, origin binding, cookie policy, deploy-survival and signature verification are verified on staging; the wallet-signed exchange still needs a real Unetwork account, because the upstream token exchange is not stubbable in a deployed Worker |
+| 10. Public auth acceptance | Partial | Challenge issuance, origin binding, cookie policy, deploy-survival and signature verification are verified on staging; the wallet-signed exchange still needs a real Unetwork account, because the upstream token exchange is not stubbable in a deployed Worker. Live staging also exposes a cross-isolate staleness defect — about 40% of sign-ins failed across five measured attempts — which the read-through described below fixes |
 | 11. Subscription persistence + Stripe webhook | Done | `server/billing-boundary.mjs` + `server/stripe-signature.mjs`, route in `server/bff.mjs`; 7 route tests and 12 signature tests, including replay, conflict and customer-mismatch paths |
 | 12. Audit log | Not started | No code yet |
 | 13-14. Fleet-scan job, Durable Objects, R2 | Not started | Explicitly out of scope until justified |
@@ -177,10 +177,9 @@ is not mistaken for an oversight.
 
 ### Known limits
 
-- The session working set is bounded (256 sessions, 256 challenges) and is
-  loaded whole per isolate; exceeding either bound fails loudly rather than
-  truncating. Tenant and earning-history working sets are not yet
-  database-backed, so that bound has not been exercised.
+- Every working set is bounded and loaded whole per isolate, and exceeding a
+  bound fails loudly rather than truncating: 256 sessions, 256 challenges,
+  10,000 tenants, 50,000 billing events.
 - A failed write leaves the affected records dirty and retries on the next
   flush. A session whose write failed after the upstream exchange leaves an
   unreferenced row behind; the session TTL bounds it.
@@ -188,7 +187,31 @@ is not mistaken for an oversight.
   the write is suspended, so two overlapping requests in one isolate cannot drop
   each other's write.
 
-### Public hosting stays closed
+### Cross-isolate visibility
+
+`hydrate()` is memoized for the isolate's lifetime, and every lookup is a
+synchronous `Map.get`. That made a record written by one isolate invisible to
+another isolate that had already hydrated — for as long as that isolate lives.
+
+Measured against the deployed staging Worker on 2026-09-15, five sign-in
+attempts from one machine:
+
+| Result | Count | Meaning |
+| --- | --- | --- |
+| `WALLET_SIGNATURE_INVALID` | 3 | the challenge was decrypted out of D1 by a fresh isolate |
+| `SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID` | 2 | the isolate had hydrated before the challenge existed |
+
+About 40% of sign-ins failed, and the same staleness applies to sessions (random
+`SIGN_IN_REQUIRED` for a valid cookie, and a logout that emitted no DELETE
+because the delta is computed against a baseline that never held the row) and to
+the tenant a session is bound to (`TENANT_NOT_FOUND` for a valid session).
+
+The fix is a targeted read-through: a lookup that misses the working set loads
+just that record by primary key from D1, inserts it, and retries once. The
+loaders live on the D1 adapters, and the wiring is conditional on the loader
+existing, so the Node profile is unchanged.
+
+### Public hosting is now open
 
 `server/storage/readiness.mjs` records which stores are durable enough for
 public hosting, and `assertProductionConfig` refuses the
@@ -199,10 +222,13 @@ state, and deploying that would produce a durable sign-in over volatile
 entitlements. The gate is code, not an environment variable, so it cannot be
 configured away.
 
-Both flags are now `true` because both adapters exist, and
-`server/production-config.test.mjs` asserts the flags and the acceptance
-together, so pulling an adapter back off D1 fails a test instead of silently
-reopening a hosting shape whose entitlements do not survive an isolate recycle.
+Both flags are now `true` because both adapters exist, so the gate admits the
+`cloudflare-workers` shape: staging answers `/api/health` and issues a challenge
+on its public origin with `NODE_ENV=production` set, which is the proof that the
+assertion passes instead of throwing on the request path. The gate keeps a
+deny-only parameter so `server/production-config.test.mjs` can still show that
+removing the call reopens the shape, which is what stops the guard from quietly
+becoming a no-op now that its flags are constants.
 
 ### Never hand-write tenant rows
 

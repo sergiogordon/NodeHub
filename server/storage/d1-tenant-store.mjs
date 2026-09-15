@@ -8,6 +8,9 @@
  *   hydrate()  read every tenant row group once per isolate
  *   persist()  compute the delta against D1 and queue it (no I/O)
  *   flush()    write, and only then accept the delta as durable
+ *   loadTenant(accountId)
+ *              read one account's row set back when a lookup misses the working
+ *              set, so a session written by another isolate is resolvable here
  *
  * Two properties are load-bearing and are why `persist()` and `flush()` are
  * separate:
@@ -97,6 +100,17 @@ const MEMBER_SELECT = `SELECT organization_id, account_id, subject_id, wallet_ad
 const SUBSCRIPTION_SELECT = `SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, updated_at FROM subscriptions ORDER BY account_id LIMIT ${MAX_TENANTS + 1}`;
 const USAGE_SELECT = `SELECT account_id, period, feature, usage_count, updated_at FROM usage_counters ORDER BY account_id, period LIMIT ${MAX_USAGE_ROWS + 1}`;
 const BILLING_EVENT_SELECT = `SELECT event_id, account_id, payload_hash, processed_at FROM billing_events ORDER BY event_id LIMIT ${MAX_BILLING_EVENTS + 1}`;
+
+// The read-through counterparts of the wide selects above: one account's whole
+// row set, reached by the columns the schema indexes it on. Each reads one row
+// past its own bound so an overflowing row set is detected rather than silently
+// truncated, exactly like the full hydrate does.
+const LOADED_ACCOUNT_SELECT = "SELECT id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at FROM accounts WHERE id = ? LIMIT 1";
+const LOADED_ORGANIZATION_SELECT = "SELECT id, account_id FROM organizations WHERE account_id = ? LIMIT 2";
+const LOADED_MEMBER_SELECT = `SELECT organization_id, account_id, subject_id, wallet_address, role FROM organization_members WHERE account_id = ? ORDER BY organization_id, subject_id, wallet_address LIMIT ${MAX_MEMBERS_PER_TENANT + 1}`;
+const LOADED_SUBSCRIPTION_SELECT = "SELECT account_id, provider, provider_customer_id, provider_subscription_id, plan_id, status, current_period_end, updated_at FROM subscriptions WHERE account_id = ? LIMIT 2";
+const LOADED_USAGE_SELECT = `SELECT account_id, period, feature, usage_count, updated_at FROM usage_counters WHERE account_id = ? ORDER BY period LIMIT ${MAX_USAGE_PERIODS_PER_TENANT + 1}`;
+const LOADED_BILLING_EVENT_SELECT = `SELECT event_id, account_id, payload_hash, processed_at FROM billing_events WHERE account_id = ? ORDER BY event_id LIMIT ${MAX_BILLING_EVENTS + 1}`;
 
 /** A row that will not map to the application's shape, scoped to its row group. */
 class RowUnreadable extends Error {}
@@ -1002,7 +1016,6 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
   }
 
   async function runHydrate() {
-    unreadable = { tenants: 0, organizations: 0, members: 0, subscriptions: 0, usage: 0, billingEvents: 0 };
     const period = usagePeriod(now);
     const [accountResult, organizationResult, memberResult, subscriptionResult, usageResult, billingEventResult] = await Promise.all([
       db.prepare(ACCOUNT_SELECT).all(),
@@ -1025,6 +1038,29 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       || usageRows.length > MAX_USAGE_ROWS
       || billingEventRows.length > MAX_BILLING_EVENTS) throw new Error("TENANT_DIRECTORY_STORAGE_CAPACITY_EXCEEDED");
 
+    const { counts, loaded } = mapRowGroups({ accountRows, organizationRows, memberRows, subscriptionRows, usageRows, billingEventRows, period });
+    unreadable = counts;
+
+    // A wrong shape for every account is one indistinguishable failure, the same
+    // as a malformed envelope on the file adapter. It must fail loudly instead of
+    // looking exactly like "NodeHub has no tenants yet".
+    if (accountRows.length > 0 && counts.tenants === accountRows.length) throw invalid();
+
+    accepted = publishRowGroups(loaded);
+    reportUnreadable(counts);
+  }
+
+  /**
+   * Turn one set of table rows into working-set structures.
+   *
+   * Shared by the full hydrate and the single-account read-through, because both
+   * have to apply the same row validation, the same cross-row rules (a member
+   * belongs to a loaded organization, a billing event to a loaded account) and
+   * the same cap. Two mapping paths would be two places for a row to be accepted
+   * in one and rejected in the other.
+   */
+  function mapRowGroups({ accountRows, organizationRows, memberRows, subscriptionRows, usageRows, billingEventRows, period }) {
+    const counts = { tenants: 0, organizations: 0, members: 0, subscriptions: 0, usage: 0, billingEvents: 0 };
     // A row that will not map is scoped to its own row group; a bug in this
     // adapter is not, so anything that is not `RowUnreadable` is re-thrown.
     const scoped = (error) => {
@@ -1040,7 +1076,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       try {
         const record = storedAccount(row);
         accountRecords.set(record.accountId, record);
-      } catch (error) { if (scoped(error)) unreadable.tenants += 1; }
+      } catch (error) { if (scoped(error)) counts.tenants += 1; }
     }
 
     const organizationsById = new Map();
@@ -1048,10 +1084,10 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     for (const row of organizationRows) {
       try {
         const record = storedOrganization(row);
-        if (!accountRecords.has(record.accountId) || organizationsByAccount.has(record.accountId)) { unreadable.organizations += 1; continue; }
+        if (!accountRecords.has(record.accountId) || organizationsByAccount.has(record.accountId)) { counts.organizations += 1; continue; }
         organizationsById.set(record.id, record);
         organizationsByAccount.set(record.accountId, record);
-      } catch (error) { if (scoped(error)) unreadable.organizations += 1; }
+      } catch (error) { if (scoped(error)) counts.organizations += 1; }
     }
 
     const membersByOrganization = new Map();
@@ -1059,19 +1095,19 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       try {
         const record = storedMember(row);
         const organization = organizationsById.get(record.organizationId);
-        if (!organization || organization.accountId !== record.accountId) { unreadable.members += 1; continue; }
+        if (!organization || organization.accountId !== record.accountId) { counts.members += 1; continue; }
         const list = membersByOrganization.get(record.organizationId);
         if (list) list.push(record); else membersByOrganization.set(record.organizationId, [record]);
-      } catch (error) { if (scoped(error)) unreadable.members += 1; }
+      } catch (error) { if (scoped(error)) counts.members += 1; }
     }
 
     const subscriptionByAccount = new Map();
     for (const row of subscriptionRows) {
       try {
         const record = storedSubscription(row);
-        if (!accountRecords.has(record.accountId) || subscriptionByAccount.has(record.accountId)) { unreadable.subscriptions += 1; continue; }
+        if (!accountRecords.has(record.accountId) || subscriptionByAccount.has(record.accountId)) { counts.subscriptions += 1; continue; }
         subscriptionByAccount.set(record.accountId, record);
-      } catch (error) { if (scoped(error)) unreadable.subscriptions += 1; }
+      } catch (error) { if (scoped(error)) counts.subscriptions += 1; }
     }
 
     const usageByAccount = new Map();
@@ -1081,10 +1117,10 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
       if (row?.feature !== MONTHLY_MESSAGE_ASSIST) continue;
       try {
         const record = storedUsage(row);
-        if (!accountRecords.has(record.accountId)) { unreadable.usage += 1; continue; }
+        if (!accountRecords.has(record.accountId)) { counts.usage += 1; continue; }
         const list = usageByAccount.get(record.accountId);
         if (list) list.push(record); else usageByAccount.set(record.accountId, [record]);
-      } catch (error) { if (scoped(error)) unreadable.usage += 1; }
+      } catch (error) { if (scoped(error)) counts.usage += 1; }
     }
 
     const latestUsage = (rows) => {
@@ -1097,9 +1133,9 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     for (const row of billingEventRows) {
       try {
         const record = storedBillingEvent(row);
-        if (!accountRecords.has(record.accountId) || loadedBillingEvents.has(record.eventId)) { unreadable.billingEvents += 1; continue; }
+        if (!accountRecords.has(record.accountId) || loadedBillingEvents.has(record.eventId)) { counts.billingEvents += 1; continue; }
         loadedBillingEvents.set(record.eventId, record);
-      } catch (error) { if (scoped(error)) unreadable.billingEvents += 1; }
+      } catch (error) { if (scoped(error)) counts.billingEvents += 1; }
     }
 
     const loadedTenants = new Map();
@@ -1147,45 +1183,109 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
         for (const member of members) loadedMembers.set(memberKey(member), member);
         loadedSubscriptions.set(accountId, subscriptionRow(record));
         if (storedUsageRow) loadedUsage.set(usageKey(storedUsageRow), usageRow(record).logical);
-      } catch (error) { if (scoped(error)) unreadable.tenants += 1; }
+      } catch (error) { if (scoped(error)) counts.tenants += 1; }
     }
 
-    // A wrong shape for every account is one indistinguishable failure, the same
-    // as a malformed envelope on the file adapter. It must fail loudly instead of
-    // looking exactly like "NodeHub has no tenants yet".
-    if (accountRows.length > 0 && unreadable.tenants === accountRows.length) throw invalid();
+    return {
+      counts,
+      loaded: {
+        tenants: loadedTenants,
+        accounts: loadedAccounts,
+        organizations: loadedOrganizations,
+        members: loadedMembers,
+        subscriptions: loadedSubscriptions,
+        usage: loadedUsage,
+        billingEvents: loadedBillingEvents,
+      },
+    };
+  }
 
-    tenants.clear();
-    bindings.clear();
-    subjects.clear();
-    billingEvents.clear();
-    for (const [accountId, record] of loadedTenants) {
+  /**
+   * The accepted baseline for a mapped row set: the rows the isolate may now
+   * assume D1 holds.
+   *
+   * It is what the next `persist()` compares against, so it has to describe
+   * exactly those rows: an account row without its organization, or an event
+   * whose account did not load, would make the delta either re-insert a row D1
+   * already holds or delete one it must keep.
+   */
+  function acceptedTables(loaded) {
+    const acceptedBillingEvents = new Map();
+    for (const [eventId, record] of loaded.billingEvents) {
+      // An event cannot outlive its account, and an event whose account did not
+      // load is not the application's replay memory.
+      if (!loaded.tenants.has(record.accountId)) continue;
+      acceptedBillingEvents.set(eventId, { eventId, accountId: record.accountId, payloadHash: record.payloadHash, processedAt: record.processedAt });
+    }
+    return {
+      accounts: loaded.accounts,
+      organizations: loaded.organizations,
+      members: loaded.members,
+      subscriptions: loaded.subscriptions,
+      usage: loaded.usage,
+      billingEvents: acceptedBillingEvents,
+    };
+  }
+
+  /**
+   * Add a mapped row set to the working set without replacing what is already
+   * there. A read-through loads one account into an isolate that is already
+   * serving others, so this must never behave like the hydrate's full publish.
+   */
+  function publishLoadedRows(loaded) {
+    for (const [accountId, record] of loaded.tenants) {
       tenants.set(accountId, record);
       bindings.set(bindingKey(record.owner.subjectId, record.owner.walletAddress), accountId);
       subjects.set(record.owner.subjectId, accountId);
     }
-    const acceptedBillingEvents = new Map();
-    for (const [eventId, record] of loadedBillingEvents) {
-      if (!loadedTenants.has(record.accountId)) continue;
+    for (const [eventId, record] of loaded.billingEvents) {
+      if (!loaded.tenants.has(record.accountId)) continue;
       billingEvents.set(eventId, { accountId: record.accountId, processedAt: record.processedAt, digest: record.payloadHash });
-      acceptedBillingEvents.set(eventId, { eventId, accountId: record.accountId, payloadHash: record.payloadHash, processedAt: record.processedAt });
     }
+  }
 
-    if (unreadable.tenants > 0 || unreadable.organizations > 0 || unreadable.members > 0
-      || unreadable.subscriptions > 0 || unreadable.usage > 0 || unreadable.billingEvents > 0) {
-      // A scoped failure, not an isolate-wide outage: the unreadable rows are
-      // left in the database exactly as they are, and only counts are logged.
-      console.error(JSON.stringify({ event: "tenant_storage_rows_unreadable", ...unreadable }));
+  /** Publish a whole hydrate's row set and return the baseline that matches it. */
+  function publishRowGroups(loaded) {
+    tenants.clear();
+    bindings.clear();
+    subjects.clear();
+    billingEvents.clear();
+    publishLoadedRows(loaded);
+    return acceptedTables(loaded);
+  }
+
+  /**
+   * Record a read-through load as already durable.
+   *
+   * The rows genuinely exist in D1, so they are not changes this isolate still
+   * has to write. Without this, the next `persist()` would build a delta against a
+   * baseline that does not know them, and the plain `INSERT` for the account row
+   * would come back as a constraint violation — which the drain treats as a lost
+   * provisioning race and answers by dropping the tenant the load just produced.
+   *
+   * A batch already queued needs the same entries: when it lands, its `accepted`
+   * maps replace the live baseline, so an entry added only to the latter would be
+   * overwritten and the rows would look dirty again.
+   */
+  function acceptLoadedRows(loaded) {
+    const tables = acceptedTables(loaded);
+    for (const [table, rows] of Object.entries(tables)) {
+      for (const [key, value] of rows) {
+        accepted[table].set(key, value);
+        pending?.accepted[table]?.set(key, value);
+      }
     }
+  }
 
-    accepted = {
-      accounts: loadedAccounts,
-      organizations: loadedOrganizations,
-      members: loadedMembers,
-      subscriptions: loadedSubscriptions,
-      usage: loadedUsage,
-      billingEvents: acceptedBillingEvents,
-    };
+  /**
+   * A scoped read failure is not an isolate-wide outage: the unreadable rows are
+   * left in the database exactly as they are, and only counts are logged.
+   */
+  function reportUnreadable(counts) {
+    if (counts.tenants > 0 || counts.organizations > 0 || counts.members > 0
+      || counts.subscriptions > 0 || counts.usage > 0 || counts.billingEvents > 0) {
+      console.error(JSON.stringify({ event: "tenant_storage_rows_unreadable", ...counts }));
+    }
   }
 
   async function hydrate() {
@@ -1201,6 +1301,84 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     return hydration;
   }
 
+  /**
+   * Read one account's whole row set back by primary key.
+   *
+   * This is the same gap the session adapter closes, one level down: a session is
+   * written by whichever isolate answers the sign-in and carries the account it
+   * was provisioned into, while this isolate — hydrated before that account
+   * existed — resolves the session's tenant synchronously through `resolveTenant`,
+   * which fails closed with `TENANT_NOT_FOUND` for a tenant it has never seen.
+   * Loading the account here is what makes a session written elsewhere usable
+   * instead of merely readable.
+   *
+   * Returns the tenant record, or `null` when D1 holds no such account or its row
+   * group cannot be read. A tenant already in the working set is returned
+   * untouched: it is newer than the stored rows by definition, and overwriting it
+   * would discard state this isolate is already mutating.
+   */
+  async function loadTenant(targetAccountId) {
+    if (typeof targetAccountId !== "string" || !ACCOUNT_ID.test(targetAccountId)) return null;
+    const current = tenants.get(targetAccountId);
+    if (current) return current;
+    const [accountResult, organizationResult, memberResult, subscriptionResult, usageResult, billingEventResult] = await Promise.all([
+      db.prepare(LOADED_ACCOUNT_SELECT).bind(targetAccountId).all(),
+      db.prepare(LOADED_ORGANIZATION_SELECT).bind(targetAccountId).all(),
+      db.prepare(LOADED_MEMBER_SELECT).bind(targetAccountId).all(),
+      db.prepare(LOADED_SUBSCRIPTION_SELECT).bind(targetAccountId).all(),
+      db.prepare(LOADED_USAGE_SELECT).bind(targetAccountId).all(),
+      db.prepare(LOADED_BILLING_EVENT_SELECT).bind(targetAccountId).all(),
+    ]);
+    const accountRows = rowsOf(accountResult);
+    const organizationRows = rowsOf(organizationResult);
+    const memberRows = rowsOf(memberResult);
+    const subscriptionRows = rowsOf(subscriptionResult);
+    const usageRows = rowsOf(usageResult);
+    const billingEventRows = rowsOf(billingEventResult);
+    // Each select reads one row past its own bound, so a row set that outgrows
+    // what the application can represent fails exactly the way the full hydrate
+    // fails instead of being silently truncated into a smaller account.
+    if (accountRows.length > 1
+      || organizationRows.length > 1
+      || subscriptionRows.length > 1
+      || memberRows.length > MAX_MEMBERS_PER_TENANT
+      || usageRows.length > MAX_USAGE_PERIODS_PER_TENANT
+      || billingEventRows.length > MAX_BILLING_EVENTS) throw new Error("TENANT_DIRECTORY_STORAGE_CAPACITY_EXCEEDED");
+    if (accountRows.length === 0) return null;
+
+    const { counts, loaded } = mapRowGroups({
+      accountRows,
+      organizationRows,
+      memberRows,
+      subscriptionRows,
+      usageRows,
+      billingEventRows,
+      period: usagePeriod(now),
+    });
+    // Counted, never thrown, and never published: a row group this read could not
+    // map is this account's problem rather than an isolate-wide outage, so the
+    // caller fails closed on the `null` instead of every request failing.
+    unreadable = {
+      tenants: unreadable.tenants + counts.tenants,
+      organizations: unreadable.organizations + counts.organizations,
+      members: unreadable.members + counts.members,
+      subscriptions: unreadable.subscriptions + counts.subscriptions,
+      usage: unreadable.usage + counts.usage,
+      billingEvents: unreadable.billingEvents + counts.billingEvents,
+    };
+    reportUnreadable(counts);
+    if (!loaded.tenants.has(targetAccountId)) return null;
+
+    // Re-read after the suspension: a concurrent request in this isolate may have
+    // provisioned or loaded the same account while these reads were in flight, and
+    // that record is the one the isolate is already working with.
+    const settled = tenants.get(targetAccountId);
+    if (settled) return settled;
+    publishLoadedRows(loaded);
+    acceptLoadedRows(loaded);
+    return tenants.get(targetAccountId) ?? null;
+  }
+
   return Object.freeze({
     tenants,
     bindings,
@@ -1209,6 +1387,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     persist,
     hydrate,
     flush,
+    loadTenant,
     provisionForIdentity: identity => transaction(() => provisionForIdentity(identity)),
     // A session that already carries a tenant is a pure read; only the
     // provisioning path mutates, so only that path pays for a snapshot.
