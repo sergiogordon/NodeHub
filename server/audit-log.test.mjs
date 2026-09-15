@@ -50,6 +50,9 @@ const MESSAGE_ASSIST_ROUTE = "/api/licenses/messaging/assist/draft";
 // Credential-shaped values, assembled rather than written literally so the
 // repository's own secret scanners do not have to reason about a fixture.
 const JWT = `eyJ${"d".repeat(20)}.${"e".repeat(24)}.${"f".repeat(20)}`;
+// A `eyJ`-prefixed triple that is short enough to pass the code-shape check, so
+// the case below fails only because it is a credential.
+const SHORT_JWT = `eyJ${"a".repeat(10)}.${"b".repeat(10)}.${"c".repeat(10)}`;
 const SIGNATURE = `0x${"ab".repeat(65)}`;
 const WALLET = `0x${"cd".repeat(20)}`;
 const HMAC_KEY = "7f".repeat(32);
@@ -78,19 +81,24 @@ function spyStore({ onRecord = null } = {}) {
 
 describe("audit boundary", () => {
   it("audits exactly the documented events and nothing else", () => {
+    // Task 14's list, in its order: the eleven events this deployment writes and
+    // the only ones it accepts.
     assert.deepEqual(AUDIT_EVENT_TYPES, [
       "account_created",
       "login_success",
       "login_failed",
+      "session_refreshed",
       "logout",
       "subscription_changed",
-      "billing_event_processed",
+      "fleet_scan_started",
+      "fleet_scan_completed",
       "message_assist_used",
+      "billing_event_processed",
       "authorization_denied",
     ]);
-    // The events other changes own must not appear here: this boundary would
-    // otherwise be the second writer of an event it cannot observe.
-    for (const foreign of ["session_refreshed", "fleet_scan_started", "fleet_scan_completed"]) {
+    // A name nobody writes is still refused, so the list above is a boundary and
+    // not just a description.
+    for (const foreign of ["session_revoked", "fleet_scan_queued", "session_refresh_failed"]) {
       assert.equal(AUDIT_EVENT_TYPES.includes(foreign), false);
     }
     // Every event's metadata is a short list of named fields, which is the whole
@@ -104,7 +112,7 @@ describe("audit boundary", () => {
   it("refuses an unknown event type instead of storing it", () => {
     const store = spyStore();
     const log = createAuditLog({ store, report: () => {} });
-    log.record({ eventType: "fleet_scan_completed", accountId: null, metadata: { licenses: 3 } });
+    log.record({ eventType: "session_revoked", accountId: null, metadata: { reason: "SIGN_OUT" } });
     log.record({ eventType: "login-failed", accountId: null, metadata: {} });
     log.record({});
     assert.deepEqual(store.calls, []);
@@ -150,12 +158,19 @@ describe("audit boundary", () => {
       ["message_assist_used", { route: "draft", quantity: 1.5 }],
       ["login_success", { chainId: 0 }],
       ["logout", { upstreamRevoked: "yes" }],
+      // The three events this change adds are refused on the same terms: a raw
+      // key in a status, a JWT in a status, a wallet or a token in the origin.
+      ["fleet_scan_started", { status: HMAC_KEY }],
+      ["fleet_scan_completed", { status: SHORT_JWT, durationMs: 1200 }],
+      ["fleet_scan_completed", { status: "succeeded", durationMs: SIGNATURE }],
+      ["session_refreshed", { origin: WALLET }],
+      ["session_refreshed", { origin: `${ORIGIN}/?token=${JWT}` }],
     ];
     for (const [eventType, metadata] of cases) {
       const normalized = normalizeAuditEvent({ eventType, accountId: null, metadata });
       assert.equal(normalized.droppedFields > 0, true, `${JSON.stringify(metadata)} must be refused`);
       assert.equal(
-        JSON.stringify(normalized.metadata).includes(SIGNATURE) || JSON.stringify(normalized.metadata).includes(JWT),
+        [SIGNATURE, JWT, SHORT_JWT, WALLET, HMAC_KEY].some(secret => JSON.stringify(normalized.metadata).includes(secret)),
         false,
       );
     }
@@ -169,6 +184,28 @@ describe("audit boundary", () => {
       normalizeAuditEvent({ eventType: "logout", accountId: null, metadata: { upstreamRevoked: false } }).metadata,
       { upstreamRevoked: false },
     );
+    assert.deepEqual(
+      normalizeAuditEvent({ eventType: "session_refreshed", accountId: null, metadata: { origin: ORIGIN } }).metadata,
+      { origin: ORIGIN },
+    );
+    assert.deepEqual(
+      normalizeAuditEvent({ eventType: "fleet_scan_completed", accountId: null, metadata: { status: "failed", durationMs: 120_000 } }).metadata,
+      { status: "failed", durationMs: 120_000 },
+    );
+    assert.deepEqual(
+      normalizeAuditEvent({ eventType: "fleet_scan_started", accountId: null, metadata: { status: "running" } }).metadata,
+      { status: "running" },
+    );
+    // An elapsed time that cannot be a scan is dropped rather than stored: the
+    // bound is a day, and the two neighbours are the empty and the impossible
+    // value.
+    for (const durationMs of [86_400_001, -1, 1.5, "1200", null]) {
+      assert.deepEqual(
+        normalizeAuditEvent({ eventType: "fleet_scan_completed", accountId: null, metadata: { status: "succeeded", durationMs } }).metadata,
+        { status: "succeeded" },
+        `${JSON.stringify(durationMs)} must not be recorded as a duration`,
+      );
+    }
   });
 
   it("refuses an oversized metadata object instead of inspecting it", () => {
@@ -188,7 +225,7 @@ describe("audit boundary", () => {
     // kind accepts, in every event, still encodes far inside `MAX_METADATA_BYTES`.
     // Deliberately not hex-only: a 64-character hex string is refused as a key
     // shape, which is the behaviour the case above relies on.
-    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), capability: "y".repeat(64), origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, upstreamRevoked: true };
+    const longest = { eventId: "z".repeat(255), reason: "R".repeat(64), planId: "p".repeat(32), status: "s".repeat(64), state: "q".repeat(64), route: "r".repeat(64), capability: "y".repeat(64), origin: `https://${"o".repeat(180)}.example`, chainId: 8453, quantity: 1_000_000, durationMs: 86_400_000, upstreamRevoked: true };
     for (const eventType of AUDIT_EVENT_TYPES) {
       const metadata = Object.fromEntries(AUDIT_METADATA_FIELDS[eventType].map(field => [field, longest[field]]));
       const normalized = normalizeAuditEvent({ eventType, accountId: ACCOUNT_A, metadata });
@@ -342,6 +379,55 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
 
   function build(database = db) {
     return createBffRequestHandler({ env: envFor(database), upstreamFetch: upstream() });
+  }
+
+  // A sign-in that hands out a token expiring in one second, so the very next
+  // authorized read enters the refresh path instead of an hour from now. The
+  // rotation can be answered normally (the control) or refused (the negative
+  // case), and the refusal is what a provider returns for a spent refresh token.
+  function rotatingUpstream({ refreshRefused = false, identityFor = () => true } = {}) {
+    return async (url) => {
+      const parsed = new URL(url);
+      const identity = `web3:ethereum:${account.address.toLowerCase()}`;
+      if (parsed.searchParams.get("grant_type") === "refresh_token") {
+        if (refreshRefused) return Response.json({ error: "invalid_grant" });
+        return Response.json({ access_token: `access-rotated-${SUBJECT}`, refresh_token: `refresh-rotated-${SUBJECT}`, expires_in: 3600, token_type: "bearer", user: { id: SUBJECT } });
+      }
+      if (parsed.searchParams.get("grant_type")) {
+        return Response.json({ access_token: `access-${SUBJECT}`, refresh_token: `refresh-${SUBJECT}`, expires_in: 1, token_type: "bearer", user: { id: SUBJECT } });
+      }
+      if (parsed.pathname.endsWith("/user")) {
+        if (!identityFor()) return Response.json({ id: SUBJECT, identities: [], user: { id: SUBJECT } });
+        return Response.json({ id: SUBJECT, identities: [{ id: identity, provider: "web3", user_id: SUBJECT, identity_data: { sub: identity } }], user: { id: SUBJECT } });
+      }
+      throw new Error(`unexpected upstream call: ${url}`);
+    };
+  }
+
+  // The fleet-performance route reads two sources: the wallet's membership list
+  // and the paged per-license rows. These are the shapes the live-data contracts
+  // validate, so the scan under test is the real one.
+  const FLEET_ROWS = Object.freeze(["license-1", "license-2", "license-3"].map((licenseId, index) => ({
+    licenseId, alias: null, nodeId: `node-${index}`, groups: [], leased: false, bound: true, flagged: false,
+    uptime7d: 0.9, ups24hMicros: index, ups7dMicros: index * 2, ups30dMicros: index * 3, upsAllMicros: index * 4, totalCount: 3,
+  })));
+  const FLEET_MEMBERSHIP = Object.freeze(FLEET_ROWS.map(row => ({ id: row.licenseId, alias: null, isBound: true, isLeased: false, attested: null })));
+  const FLEET_ROUTE = "/api/statistics/fleet-performance";
+
+  function upstreamWithFleet({ rows = () => FLEET_ROWS } = {}) {
+    const base = upstream();
+    return async (url, options) => {
+      const parsed = new URL(url);
+      if (parsed.searchParams.get("grant_type") || parsed.pathname.endsWith("/user")) return base(url, options);
+      if (parsed.pathname.endsWith("licenses_get_all_ids")) return Response.json(FLEET_MEMBERSHIP);
+      if (parsed.pathname.endsWith("statistics_license_performance")) {
+        // The provider client serializes the built request before it reaches
+        // `fetch`, which is what a real endpoint would receive.
+        const body = typeof options?.body === "string" ? JSON.parse(options.body) : options?.body ?? {};
+        return Response.json(rows().slice(body.pageOffset, body.pageOffset + body.pageLimit));
+      }
+      throw new Error(`unexpected upstream call: ${url}`);
+    };
   }
 
   function call(target, pathname, { method = "GET", headers = {}, body } = {}) {
@@ -573,6 +659,152 @@ describe("audit wiring end to end", { skip: sqliteUnavailable ? "node:sqlite una
     assert.equal(denial.account_id, accountRow.id);
     assert.deepEqual(JSON.parse(denial.metadata), { capability: "message.assist", reason: "PLAN_USAGE_LIMIT_REACHED" });
     assert.equal(countOf(rows, "message_assist_used"), 1, "a refused request must not be recorded as metered usage");
+  });
+
+  it("records a session rotation against the account it extended, and not one that was refused", async () => {
+    const rotating = createBffRequestHandler({ env: envFor(), upstreamFetch: rotatingUpstream() });
+    const verified = await signIn(rotating);
+    assert.equal(verified.status, 200, await verified.clone().text());
+    const sessionCookie = verified.headers.getSetCookie()[0].split(";")[0];
+    const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
+    assert.equal(countOf(await auditRows(), "session_refreshed"), 0, "signing in is not a rotation");
+
+    // The token handed out at sign-in expires in a second, so this read is the
+    // one that rotates it — the same path an eight-hour session takes near its
+    // end, reached without waiting for it.
+    const first = await call(rotating, "/api/session", { headers: { origin: ORIGIN, cookie: sessionCookie } });
+    assert.equal(first.status, 200, await first.clone().text());
+    assert.equal((await first.json()).data.authenticated, true);
+
+    const rows = await auditRows();
+    const refreshed = rows.filter(row => row.event_type === "session_refreshed");
+    assert.equal(refreshed.length, 1);
+    assert.equal(refreshed[0].account_id, accountRow.id, "the row names the tenant whose session was extended");
+    assert.deepEqual(JSON.parse(refreshed[0].metadata), { origin: ORIGIN });
+    // The rotated token and the session handle are not in the trail.
+    const serialized = JSON.stringify(refreshed);
+    for (const secret of [`access-${SUBJECT}`, `refresh-${SUBJECT}`, `access-rotated-${SUBJECT}`, `refresh-rotated-${SUBJECT}`, sessionCookie, account.address]) {
+      assert.equal(serialized.includes(secret), false, `the trail must not contain ${secret.slice(0, 12)}…`);
+    }
+
+    // The rotated session lasts an hour, so a second read is not a second
+    // rotation: a second row would report work that did not happen.
+    const second = await call(rotating, "/api/session", { headers: { origin: ORIGIN, cookie: sessionCookie } });
+    assert.equal(second.status, 200);
+    assert.equal(countOf(await auditRows(), "session_refreshed"), 1);
+
+    // A rotation the upstream refuses extends nothing, so it is not recorded as
+    // one — and it is not recorded as `login_failed` either, because the wallet
+    // did not present a credential; the session is simply gone.
+    const refusing = createBffRequestHandler({ env: envFor(), upstreamFetch: rotatingUpstream({ refreshRefused: true }) });
+    const refusalSignIn = await signIn(refusing);
+    assert.equal(refusalSignIn.status, 200, await refusalSignIn.clone().text());
+    const refused = await call(refusing, "/api/session", { headers: { origin: ORIGIN, cookie: refusalSignIn.headers.getSetCookie()[0].split(";")[0] } });
+    assert.equal(refused.status, 502);
+    assert.equal((await refused.json()).error.code, "UPSTREAM_SESSION_INVALID");
+    const after = await auditRows();
+    assert.equal(countOf(after, "session_refreshed"), 1, "a refused rotation is not an extended session");
+    assert.equal(countOf(after, "login_failed"), 0, "a spent refresh token is not a failed sign-in");
+  });
+
+  it("records a fleet scan's start and completion against the account, and a failure as a failure", async () => {
+    const fleet = createBffRequestHandler({ env: envFor(), upstreamFetch: upstreamWithFleet() });
+    const verified = await signIn(fleet);
+    assert.equal(verified.status, 200, await verified.clone().text());
+    const sessionCookie = verified.headers.getSetCookie()[0].split(";")[0];
+    const accountRow = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind(SUBJECT).first();
+
+    const scan = await call(fleet, FLEET_ROUTE, { headers: { origin: ORIGIN, cookie: sessionCookie } });
+    assert.equal(scan.status, 200, await scan.clone().text());
+    assert.equal((await scan.json()).data.totalLicenses, 3);
+    // The route caches a finished scan for two minutes, so a second read must not
+    // file a second pair: these events describe scans, not requests.
+    const again = await call(fleet, FLEET_ROUTE, { headers: { origin: ORIGIN, cookie: sessionCookie } });
+    assert.equal(again.status, 200);
+
+    let rows = await auditRows();
+    let started = rows.filter(row => row.event_type === "fleet_scan_started");
+    let completed = rows.filter(row => row.event_type === "fleet_scan_completed");
+    assert.equal(started.length, 1);
+    assert.equal(completed.length, 1);
+    assert.equal(started[0].account_id, accountRow.id, "the scan is filed against the tenant that ran it");
+    assert.equal(completed[0].account_id, accountRow.id);
+    assert.deepEqual(JSON.parse(started[0].metadata), { status: "running" });
+    const outcome = JSON.parse(completed[0].metadata);
+    assert.deepEqual(Object.keys(outcome).sort(), ["durationMs", "status"]);
+    assert.equal(outcome.status, "succeeded");
+    assert.ok(Number.isSafeInteger(outcome.durationMs) && outcome.durationMs >= 0 && outcome.durationMs <= 86_400_000);
+    // The scan's rows, its license identifiers, its wallet and every credential
+    // stay out of the trail.
+    const serialized = JSON.stringify([started[0], completed[0]]);
+    for (const secret of ["license-", "node-", "access-", "refresh-", account.address]) {
+      assert.equal(serialized.includes(secret), false, `${secret} must not reach the trail`);
+    }
+
+    // A scan that cannot cover the fleet is still a completion, filed as the
+    // failure it was: the terminal status, and no upstream message or code.
+    const failing = createBffRequestHandler({
+      env: envFor(),
+      upstreamFetch: upstreamWithFleet({ rows: () => FLEET_ROWS.map(row => ({ ...row, licenseId: "foreign-license" })) }),
+    });
+    const failed = await call(failing, FLEET_ROUTE, { headers: { origin: ORIGIN, cookie: sessionCookie } });
+    assert.equal(failed.status, 502);
+    assert.equal((await failed.json()).error.code, "FLEET_COVERAGE_UNAVAILABLE");
+
+    rows = await auditRows();
+    started = rows.filter(row => row.event_type === "fleet_scan_started");
+    const failures = rows.filter(row => row.event_type === "fleet_scan_completed" && JSON.parse(row.metadata).status === "failed");
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].account_id, accountRow.id);
+    assert.deepEqual(Object.keys(JSON.parse(failures[0].metadata)).sort(), ["durationMs", "status"], "a failure carries its status, not a message");
+    // The refused scan's start is filed too, which is what makes the pair read as
+    // "it ran and it failed" rather than "nothing happened".
+    assert.equal(started.length, 2);
+  });
+
+  it("writes nothing and changes no fleet-scan response when the audit table is missing", async (t) => {
+    const errors = [];
+    t.mock.method(console, "error", line => { errors.push(line); });
+    const impaired = {
+      prepare(sql) {
+        if (String(sql).includes("audit_events")) throw new Error("SQLITE_ERROR: no such table: audit_events");
+        return db.prepare(sql);
+      },
+      batch: statements => db.batch(statements),
+      exec: sql => db.exec(sql),
+    };
+    const healthy = createBffRequestHandler({ env: envFor(), upstreamFetch: upstreamWithFleet() });
+    const broken = createBffRequestHandler({ env: envFor(impaired), upstreamFetch: upstreamWithFleet() });
+    const healthySignIn = await signIn(healthy);
+    const brokenSignIn = await signIn(broken);
+    assert.equal(healthySignIn.status, 200);
+    assert.equal(brokenSignIn.status, 200, "an audit write may never fail the request it describes");
+
+    const healthyScan = await call(healthy, FLEET_ROUTE, { headers: { origin: ORIGIN, cookie: healthySignIn.headers.getSetCookie()[0].split(";")[0] } });
+    const brokenScan = await call(broken, FLEET_ROUTE, { headers: { origin: ORIGIN, cookie: brokenSignIn.headers.getSetCookie()[0].split(";")[0] } });
+    assert.equal(healthyScan.status, 200, await healthyScan.clone().text());
+    assert.equal(brokenScan.status, 200, await brokenScan.clone().text());
+    const healthyBody = await healthyScan.text();
+    const brokenBody = await brokenScan.text();
+
+    // Byte for byte, once the two things the request itself generates are folded:
+    // the correlation id every response carries, and the scan's own start/fetch
+    // stamps, which come from the scan and not from the audit write. The profile
+    // and the rows are not folded, so a difference anywhere else fails this.
+    const fold = text => text.replace(/"requestId":"[^"]*"/, '"requestId":"<id>"').replace(/"\d{4}-\d{2}-\d{2}T[^"]*"/g, '"<ts>"');
+    assert.equal(fold(brokenBody), fold(healthyBody));
+    assert.equal(JSON.parse(brokenBody).data.rows.length, 3);
+
+    // Only the handler with a working table wrote anything, and the loss is
+    // reported rather than confirmed.
+    const rows = await auditRows();
+    assert.equal(countOf(rows, "fleet_scan_started"), 1);
+    assert.equal(countOf(rows, "fleet_scan_completed"), 1);
+    const deliveries = errors.map(line => JSON.parse(line)).filter(event => event.event === "audit_delivery_failed");
+    assert.ok(deliveries.length >= 1, "the lost delivery is reported");
+    assert.deepEqual(Object.keys(deliveries[0]).sort(), ["code", "dropped", "event", "requeued"]);
+    assert.equal(JSON.stringify(errors).includes(account.address), false);
+    assert.equal(JSON.stringify(errors).includes(SUBJECT), false);
   });
 
   it("changes no response when the audit table cannot be written at all", async (t) => {

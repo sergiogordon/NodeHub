@@ -38,6 +38,30 @@ import { ProviderError } from "./provider-http.mjs";
  * durable adapter (D1). That is why every job carries its own id and why the
  * stored record is small enough to persist verbatim: identity, timestamps, the
  * executor name and a bounded outcome — never the scan payload.
+ *
+ * Recording, and where the account scope comes from
+ * -----------------------------------------------
+ * The service is what knows a scan started and how it ended, so it is what files
+ * `fleet_scan_started` and `fleet_scan_completed` through the audit boundary it
+ * is handed. Both are written from the transition itself — `start()` for the
+ * former, and `complete()`/`fail()`, the only two functions that move a job to a
+ * terminal status, for the latter — so a job an external consumer settles is
+ * recorded here too, and neither event can be written twice.
+ *
+ * What is *not* recorded is the payload. The metadata is the job's status and,
+ * on completion, its elapsed time: no rows, no license id, no upstream message,
+ * none of which this event type's allowlist would accept anyway.
+ *
+ * The audit scope is the tenant account id, and it is not the job's own
+ * `accountId` — that one is the scan's scope key (`subject:wallet`) and naming a
+ * session key as an account in the trail would be wrong. The caller that has a
+ * tenant hands it in as `auditAccountId`, and the value is held on the job record
+ * in memory only: every durable adapter encodes an explicit field list, so it is
+ * never stored and never returned by `status()`. A completion settled in another
+ * isolate therefore carries `null` — the record it read back has no tenant to
+ * name — rather than promoting the scan scope key into the column. That is
+ * deliberate: an audit row with no account is worse to read than a precise one,
+ * but a row naming the wrong account is worse still.
  */
 
 export const FLEET_SCAN_JOB_STATUSES = Object.freeze(["pending", "running", "succeeded", "failed"]);
@@ -110,6 +134,24 @@ function snapshot(record) {
   });
 }
 
+// The elapsed time of a finished job, or `null` when one of the two fixed-width
+// timestamps cannot be read. Both are written by `start()` and by `complete()` /
+// `fail()` themselves, so a `null` here means the record was not one this
+// service produced and a guessed duration would be worse than none.
+function elapsedMs(record) {
+  const started = Date.parse(record.startedAt ?? "");
+  const finished = Date.parse(record.finishedAt ?? "");
+  return Number.isFinite(started) && Number.isFinite(finished) && finished >= started ? finished - started : null;
+}
+
+// The terminal status, and the elapsed time when there is a readable one. The
+// failure code the job record keeps is deliberately not part of this: an audit
+// row names the outcome, and the job record is where a code can be read back.
+function completionMetadata(record) {
+  const duration = elapsedMs(record);
+  return duration === null ? { status: record.status } : { status: record.status, durationMs: duration };
+}
+
 export function createFleetScanJobStore({ now = Date.now, maxJobs = MAX_FLEET_SCAN_JOBS, retentionMs = FLEET_SCAN_JOB_RETENTION_MS } = {}) {
   if (!Number.isSafeInteger(maxJobs) || maxJobs < 1 || maxJobs > MAX_FLEET_SCAN_JOBS) throw new Error("FLEET_SCAN_JOB_LIMIT_INVALID");
   if (!Number.isSafeInteger(retentionMs) || retentionMs < 1 || retentionMs > FLEET_SCAN_JOB_RETENTION_MS) throw new Error("FLEET_SCAN_RETENTION_INVALID");
@@ -159,11 +201,16 @@ export function synchronousFleetScanExecutor({ scan }) {
   return scan().then(payload => ({ payload }));
 }
 
-export function createFleetScanService({ executor = synchronousFleetScanExecutor, store = createFleetScanJobStore(), now = Date.now, jobId = () => randomUUID() } = {}) {
+export function createFleetScanService({ executor = synchronousFleetScanExecutor, store = createFleetScanJobStore(), now = Date.now, jobId = () => randomUUID(), auditLog = null } = {}) {
   if (!store || !(store.jobs instanceof Map) || typeof store.insert !== "function" || typeof store.read !== "function" || typeof store.purge !== "function") {
     throw new Error("FLEET_SCAN_JOB_STORE_INVALID");
   }
   if (typeof executor !== "function" && typeof executor?.run !== "function") throw new Error("FLEET_SCAN_EXECUTOR_INVALID");
+  // Optional, because the Node profile runs without a trail. A recorder that is
+  // supplied but is not one is a wiring error rather than a scan that silently
+  // goes unrecorded.
+  if (auditLog !== null && auditLog !== undefined && typeof auditLog.record !== "function") throw new Error("FLEET_SCAN_AUDIT_INVALID");
+  const audit = auditLog ?? null;
   const executorName = typeof executor.name === "string" && executor.name.length > 0 ? executor.name : "custom";
   const runExecutor = typeof executor === "function" ? executor : context => executor.run(context);
   // The payload belongs to whoever started the job; the job record never holds
@@ -171,11 +218,24 @@ export function createFleetScanService({ executor = synchronousFleetScanExecutor
   // entry the moment the job settles.
   const pending = new Map();
 
+  /**
+   * File one scan event. `record()` never throws — that is the audit boundary's
+   * own contract, and the reason a scan cannot gain an audit failure mode by
+   * being recorded — so there is no try/catch here and nothing to unwind.
+   * A scope the caller could not supply is passed through as `null` rather than
+   * guessed at.
+   */
+  function auditScan(eventType, record, metadata) {
+    if (!audit) return;
+    audit.record({ eventType, accountId: record.auditAccountId ?? null, metadata });
+  }
+
   function complete(record, summary) {
     record.status = "succeeded";
     record.finishedAt = isoTimestamp(now);
     record.updatedAt = record.finishedAt;
     record.outcome = Object.freeze({ state: "ok", ...boundedOutcome(summary) });
+    auditScan("fleet_scan_completed", record, completionMetadata(record));
   }
 
   function fail(record, error) {
@@ -183,6 +243,7 @@ export function createFleetScanService({ executor = synchronousFleetScanExecutor
     record.finishedAt = isoTimestamp(now);
     record.updatedAt = record.finishedAt;
     record.outcome = Object.freeze({ state: "error", code: errorCode(error), status: errorStatus(error) });
+    auditScan("fleet_scan_completed", record, completionMetadata(record));
   }
 
   function deliver(id, delivery) {
@@ -215,18 +276,25 @@ export function createFleetScanService({ executor = synchronousFleetScanExecutor
     return snapshot(record);
   }
 
-  function start({ accountId, scan } = {}) {
+  function start({ accountId, scan, auditAccountId } = {}) {
     const owner = assertAccountId(accountId);
     if (typeof scan !== "function") throw new ProviderError("FLEET_SCAN_REQUEST_INVALID", 400);
     const id = assertJobId(jobId());
     if (store.jobs.has(id) || pending.has(id)) throw new ProviderError("FLEET_SCAN_JOB_ID_INVALID", 500);
     const startedAt = isoTimestamp(now);
-    const record = { jobId: id, accountId: owner, status: "pending", executor: executorName, startedAt, updatedAt: startedAt, finishedAt: null, outcome: null };
+    // `auditAccountId` is carried on the record but is not part of it: every
+    // durable adapter encodes an explicit field list, so this value never reaches
+    // a row and never reaches `status()`.
+    const record = { jobId: id, accountId: owner, status: "pending", executor: executorName, startedAt, updatedAt: startedAt, finishedAt: null, outcome: null, auditAccountId: auditAccountId ?? null };
     // Bounded here, before any upstream work starts: a refused job must not
     // have already issued provider reads.
     store.insert(record);
     record.status = "running";
     record.updatedAt = isoTimestamp(now);
+    // Filed after the job exists and before the executor is handed it: a job the
+    // store refused records no start, and the start is filed before the first
+    // upstream read rather than after it.
+    auditScan("fleet_scan_started", record, { status: record.status });
 
     let resolveResult;
     let rejectResult;

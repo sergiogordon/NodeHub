@@ -28,7 +28,7 @@ the Cloudflare profile passes staging acceptance.
 | 9. Public-origin hosting | Done | Deployed as `nodehub-staging` and as `nodehub` for production; each public HTTPS origin issues an encrypted, `__Host-`-prefixed, `Secure`/`HttpOnly`/`SameSite=Strict` challenge and rejects a foreign origin |
 | 10. Public auth acceptance | Done | `scripts/cloudflare-acceptance.mjs` signs a real SIWE challenge with a real secp256k1 key against the deployed origin: 29/29 checks on both staging and production, then 12/12 after a redeploy including upstream revocation on logout. A cross-isolate staleness defect that failed about 40% of sign-ins is fixed by the read-through described below |
 | 11. Subscription persistence + Stripe webhook | Done | `server/billing-boundary.mjs` + `server/stripe-signature.mjs`, route in `server/bff.mjs`; 7 route tests and 12 signature tests, including replay, conflict and customer-mismatch paths |
-| 12. Audit log | Done for the eight owned events | `server/audit-log.mjs` (the rules) with `server/storage/audit-store.mjs` and `server/storage/d1-audit-store.mjs`; account, login, logout, subscription, billing-delivery, metered message-assist and authorization-denied events, metadata bounded to an allowlisted set of scalars per event type, and a refused or failed write counted and logged instead of failing the request |
+| 12. Audit log | Done, all eleven events | `server/audit-log.mjs` (the rules) with `server/storage/audit-store.mjs` and `server/storage/d1-audit-store.mjs`; account, login, session-refresh, logout, subscription, fleet-scan start/completion, billing-delivery, metered message-assist and authorization-denied events, each written by the path that owns it (`server/bff.mjs`, `server/wallet-session.mjs`, `server/fleet-scan-service.mjs`), metadata bounded to an allowlisted set of scalars per event type, and a refused or failed write counted and logged instead of failing the request |
 | 13-14. Fleet-scan job, Durable Objects, R2 | Partial | `server/fleet-scan-service.mjs` runs the `/api/statistics/fleet-performance` scan as a bounded, account-scoped job — durable id, executor, start time and a six-field outcome — with the same response, envelope and error codes; the executor argument is the drop-in seam for a Queue/Workflow consumer. The job store is durable: `server/storage/d1-fleet-scan-store.mjs` writes the summary to `fleet_scan_jobs` (`migrations/0002_fleet_scan_jobs.sql`), the request boundary hydrates and flushes it with the other adapters, and `server/bff.mjs` selects it whenever the D1 binding is present. A Queue/Workflow executor, Durable Objects and R2 remain out of scope |
 
 Two configuration rules are load-bearing:
@@ -448,12 +448,15 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
    ordering is already correct (the tenant directory flushes first); this is the
    schema guard, and it needs a table rebuild because SQLite cannot add a
    constraint in place.
-5. Audit trail follow-ups: `session_refreshed` and the fleet-scan events belong
-   to the changes that own those code paths, and `logout` carries no account
-   scope because the sign-out view is anonymous by construction. The trail is
-   also optional on the Node profile (`NODEHUB_AUDIT_STORE_PATH` /
-   `NODEHUB_AUDIT_STORE_KEY`), where it stays in memory when unconfigured; the
-   D1 adapter is what makes it durable in the Worker.
+5. Audit trail follow-ups: all eleven events Task 14 names are recorded, so the
+   only open item here is `logout`, which carries no account scope because the
+   sign-out view is anonymous by construction. The trail is also optional on the
+   Node profile (`NODEHUB_AUDIT_STORE_PATH` / `NODEHUB_AUDIT_STORE_KEY`), where it
+   stays in memory when unconfigured; the D1 adapter is what makes it durable in
+   the Worker. `session_refreshed` names the tenant a durable rotation extended
+   and is filed only when the rotation landed; the fleet-scan pair names the
+   tenant the scan ran for and carries the terminal status and elapsed time,
+   never a payload, a license id or an upstream message.
 6. Fleet-scan job durability. Done for the store. `server/storage/d1-fleet-scan-store.mjs`
    writes the six-field summary — identity, account scope, executor, timestamps
    and a bounded outcome, never the payload — to `fleet_scan_jobs`

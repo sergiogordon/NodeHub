@@ -762,7 +762,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       ? createStripeSignatureVerifier({ secret: env.STRIPE_WEBHOOK_SECRET })
       : undefined,
   });
-  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, tenantDirectory });
+  // The trail is handed to the broker so a token rotation can be recorded by the
+  // code path that owns it; the broker calls `record()`, which never throws.
+  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, tenantDirectory, auditLog });
   /**
    * A denial is audited with the capability and the directory's own code, and
    * with the account the session was bound to when it had one. Never the
@@ -805,8 +807,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     sessions: accountSessions,
     earningLicenseSnapshots: earningHistoryStore,
     // The scan is unchanged: same route, same answer, same error codes. Only the
-    // store behind the job record is now a function of the deployment.
-    fleetScans: createFleetScanService({ store: fleetScanStore }),
+    // store behind the job record is now a function of the deployment, and the
+    // same service files the scan's start and completion as audit events.
+    fleetScans: createFleetScanService({ store: fleetScanStore, auditLog }),
   });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",

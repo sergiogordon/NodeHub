@@ -39,17 +39,30 @@
  * allowed to carry. Frozen and exported so the tests, the adapters and this
  * file's documentation can be read against one list.
  *
- * Deliberately absent: `session_refreshed`, `fleet_scan_started` and
- * `fleet_scan_completed`, which are owned by other changes in this migration.
+ * All eleven events Task 14 names are here, and each one is written by the code
+ * path that owns the fact rather than by a caller that can only guess at it:
+ * `server/bff.mjs` writes the eight request events, `server/wallet-session.mjs`
+ * writes `session_refreshed` when a rotation lands, and
+ * `server/fleet-scan-service.mjs` writes `fleet_scan_started` and
+ * `fleet_scan_completed` as a scan job starts and reaches a terminal state.
  */
 export const AUDIT_METADATA_FIELDS = Object.freeze({
   account_created: Object.freeze(["planId"]),
   login_success: Object.freeze(["chainId", "origin", "planId"]),
   login_failed: Object.freeze(["reason"]),
+  // The refresh path re-validates the relying origin against the session's own
+  // before it rotates anything, so the origin is attested rather than copied
+  // from the caller. The account is the same session's tenant.
+  session_refreshed: Object.freeze(["origin"]),
   logout: Object.freeze(["upstreamRevoked"]),
   subscription_changed: Object.freeze(["eventId", "planId", "status"]),
-  billing_event_processed: Object.freeze(["eventId", "state"]),
+  // A scan's status and elapsed time, never its payload, a license id or an
+  // upstream message: the job record already keeps the bounded summary and the
+  // route's own response is where rows live.
+  fleet_scan_started: Object.freeze(["status"]),
+  fleet_scan_completed: Object.freeze(["status", "durationMs"]),
   message_assist_used: Object.freeze(["route", "quantity"]),
+  billing_event_processed: Object.freeze(["eventId", "state"]),
   authorization_denied: Object.freeze(["capability", "reason"]),
 });
 
@@ -78,6 +91,12 @@ const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{32,64}$/;
 const CODE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const IDENTIFIER = /^[A-Za-z0-9_.:-]{1,255}$/;
 const PLAN_ID = /^[a-z][a-z0-9_-]{1,31}$/;
+/**
+ * Upper bound on a recorded elapsed time. A batched fleet scan is documented to
+ * run for roughly two minutes, so a value beyond a day is not a scan duration; a
+ * job that somehow reports one has its duration dropped rather than stored.
+ */
+const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The second guard behind the field allowlist. A short code or identifier field
@@ -111,6 +130,7 @@ const KINDS = Object.freeze({
   flag: value => (typeof value === "boolean" ? value : null),
   count: value => (Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000 ? value : null),
   chain: value => (Number.isSafeInteger(value) && value > 0 && value < 2 ** 32 ? value : null),
+  duration: value => (Number.isSafeInteger(value) && value >= 0 && value <= MAX_DURATION_MS ? value : null),
   origin: value => {
     if (typeof value !== "string" || value.length === 0 || value.length > 200) return null;
     let parsed;
@@ -126,6 +146,7 @@ const FIELD_KINDS = Object.freeze({
   chainId: "chain",
   origin: "origin",
   reason: "code",
+  durationMs: "duration",
   upstreamRevoked: "flag",
   eventId: "identifier",
   status: "code",
