@@ -112,9 +112,10 @@ replacement is built behind that answer over the next requests, replacing the
 snapshot only once it reaches the provider's own total. Only a snapshot past its
 six-hour maximum age, no snapshot at all, or a verified alias write asks the
 operator to wait, and a build in progress is reported as progress ("Indexing N of
-5,005 licenses…"), never as an empty or failed inventory. This is the worktree's
-behaviour: the deployed Worker still rebuilds in front of the search until the
-next deploy.
+5,005 licenses…"), never as an empty or failed inventory. That is the deployed
+behaviour now, not only the worktree's: the durable index fix (PR #7) is
+deployed, so the deployed Worker serves the complete index rather than
+rebuilding in front of the search.
 
 Two configuration rules are load-bearing:
 
@@ -318,30 +319,49 @@ after the resume phase signs out.
 ### Merged to `main`, redeployed, and re-verified
 
 The work this file describes is on `main` now, not only on the branch it was
-built on: PR #7 merged, so `main` is `6aca857` ("Merge pull request #7 from
-sergiogordon/codex/durable-license-index"), and production deploys from that
-commit and serves it.
+built on: PR #7 merged at 2026-09-15T11:37:30Z as `6aca857` ("Merge pull request
+#7 from sergiogordon/codex/durable-license-index"), and PR #8 merged at
+2026-09-15T12:13:54Z, so `main` is `41419f5` ("Merge pull request #8 from
+sergiogordon/codex/acceptance-target"). `6aca857` is an ancestor of `main`,
+verified with `git merge-base --is-ancestor`.
 
 ```text
-main                       6aca857  Merge pull request #7 from sergiogordon/codex/durable-license-index
-production worker version  a3a7619b
+main                       41419f5  Merge pull request #8 from sergiogordon/codex/acceptance-target
+                           PR #7 (6aca857) merged, an ancestor of main
+production worker version  7c404441-31fa-45b7-af7e-dafad7105fa3
+                           d3788d21-e652-49d4-9c4d-7089e1864c94 immediately before it
+staging worker version     f29e7f57-6d0d-4afb-8112-0d0cfa76fe95
+                           a7c18019-3926-4507-b22e-9434f2ebbfbc immediately before it
 served assets              assets/index-Bhj_o_3S.css   assets/index-D89do0Rr.js
-                           byte-identical to a local `npm run build` from 6aca857
-staging worker version     08850358 first, 9893ca92 for the verified run
-public-origin acceptance   production 30/30, staging 30/30 from 9893ca92
-redeploy survival          production 12/12
+                           byte-identical to a local `npm run build` from 41419f5
+public-origin acceptance   production 30/30, staging 30/30
+redeploy survival          production 12/12 and staging 12/12
+migrations                 no migrations to apply on development, staging and production
+NODEHUB_STORAGE_KEY        present as a Worker Secret in staging and production
 ```
 
-The served asset filenames are what makes the deployed bundle the `main` bundle
-rather than a near copy: Vite hashes content into the name, so a different byte
-produces a different name, and both names came back identical to a local build
-of `6aca857`. Public-origin acceptance is 30/30 on each target, one check more
-than the 29 recorded above, because the harness now also asserts that
-`/api/auth/verify` returns each cookie as its own `Set-Cookie` header, which is
-the shape a browser needs. The staging figure is from a run whose printed header
-named `https://nodehub-staging.nodehub-uno.workers.dev` and whose session file
-was named for that hostname; the production figure is from the production runs
+The delta `6aca857..41419f5` touches only four files and no runtime code:
+`docs/cloudflare-migration.md`, `scripts/acceptance-target.mjs` (new),
+`scripts/cloudflare-acceptance.mjs`, `scripts/cloudflare-acceptance.test.mjs`
+(new) — 247 insertions, 4 deletions. The served asset filenames are what makes
+the deployed bundle the `main` bundle rather than a near copy: Vite hashes
+content into the name, so a different byte produces a different name, and both
+names came back identical to a local build of `41419f5`. Public-origin
+acceptance is 30/30 on each target, one check more than the 29 recorded above,
+because the harness now also asserts that `/api/auth/verify` returns each cookie
+as its own `Set-Cookie` header, which is the shape a browser needs. The staging
+figure is from a run whose printed header named
+`https://nodehub-staging.nodehub-uno.workers.dev` and whose session file was
+named for that hostname; the production figure is from the production runs
 described below.
+
+The earlier run of this check stands as history: it was made against `main` at
+`6aca857` with production worker version `a3a7619b` and staging versions
+`08850358` first then `9893ca92`, and its acceptance numbers, its asset-name
+argument, and the target-resolution defect it exposed are all still accurate for
+that revision. Public-origin acceptance and redeploy survival were re-run
+against both targets after the PR #8 redeploy, and the two version ids above are
+the ones that served those runs.
 
 A staging claim stood in this file before it was earned, and the harness is why.
 The script resolved its target from `ACCEPT_BASE_URL` alone and never read
@@ -391,6 +411,10 @@ from the run that mistook staging for production.
 | production | `nodehub-production` | `a271f28f-f14a-4ad4-996a-5da42b46418f` |
 
 The `DB` binding name is the same in every environment; the IDs are not.
+The staging and production databases are declared only inside the `env` blocks
+of `wrangler.jsonc`, so `npx wrangler d1 migrations list nodehub-staging
+--remote` without `--env staging` fails with "Couldn't find a D1 DB with the
+name or binding"; add `--env staging` or `--env production` for those two.
 
 ## Storage boundary
 
