@@ -101,7 +101,7 @@ function MessageAssistQueue({ data, missing, loading, identity, revision, onUnau
   </Card>;
 }
 
-export function MessagesWorkspace({ data, missing, licenses, licensesMissing = [], licensesLoading = false, targetPagination, historyContext }: { data?: AccountStatus | null; missing: string[]; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
+export function MessagesWorkspace({ data, missing, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading = false, targetPagination, historyContext }: { data?: AccountStatus | null; missing: string[]; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
   const [selectedTarget, setSelectedTarget] = useState<License | null>(null);
   const [autoAssistTargetId, setAutoAssistTargetId] = useState<string | null>(null);
   const conversationHeading = useRef<HTMLHeadingElement>(null);
@@ -128,6 +128,10 @@ export function MessagesWorkspace({ data, missing, licenses, licensesMissing = [
       {data?.optedIn === false && <Badge variant="warning">Messaging opt-in required</Badge>}
       {data?.messaging && !missing.includes("messaging.conversations") && <span>{count(data.messaging.unreadCount)} unread conversations</span>}
     </div>
+    {accountError && <div className="message-context-line" role="status">
+      <p>Account-level signals are unavailable right now. Operator search and conversations below are unaffected.</p>
+      {onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry account summary</Button>}
+    </div>}
     <div className={`message-workbench ${selectedTarget ? "has-conversation" : ""}`}>
       <TargetPicker data={licenses} missing={licensesMissing} loading={licensesLoading} selectedId={selectedTarget?.id ?? null} onSelect={selectTarget} pagination={targetPagination} historyContext={historyContext} />
       <section className="message-target-workspace" aria-label="Selected license messaging">

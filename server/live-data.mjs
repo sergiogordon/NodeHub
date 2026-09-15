@@ -123,6 +123,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
 
   const licenseLookup = createLicenseLookup({
     readPage: (session, { offset, pageSize, ...filters }) => readSource("licenses.list", session, { source: "licenses.list", offset, pageSize }, filters),
+    readIdentities: session => readSource("licenses.ids", session),
     projectLicense: projectLicenseRow,
   });
 
@@ -134,7 +135,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       const data = await (direct ? licenseLookup : licenseDirectory).search(session, params);
       const currentSession = await sessions.requireSession(context);
       if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
-      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: (direct ? ["licenses.list"] : ["licenses.ids", "licenses.list"]).map(id => ({ id, state: "ok" })) });
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: ["licenses.ids", "licenses.list"].map(id => ({ id, state: "ok" })) });
     }
     if (pathname === LICENSE_DIRECTORY_GROUPS_ROUTE) {
       const data = await licenseDirectory.groups(session, params);
@@ -315,7 +316,11 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
 
   async function readOwnedMessagingTarget(session, { licenseId }) {
     const { row, identity } = await readOwnedLicenseRow(session, licenseId);
-    if (row.isLeased !== true) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
+    // Captured `licenses.list` rows do not carry the bound/leased flags; they are
+    // joined from the validated identity list by exact license ID. Gating on the
+    // list row alone would reject every real lease. The lease read below is still
+    // the authoritative check.
+    if (identity.isLeased !== true && row.isLeased !== true) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
 
     const lease = await readSource("lease.id-by-license", session, undefined, { licenseId });
     if (!lease) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);

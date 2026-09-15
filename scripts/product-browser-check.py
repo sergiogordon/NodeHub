@@ -111,7 +111,14 @@ try:
             check(f"{width}: account summary failure does not block messaging")
             search = page.get_by_role("searchbox", name="Search all licenses by alias or ID")
             search.fill("Alpha")
-            expect(page.get_by_role("button", name="Operator Beta", exact=False)).not_to_be_visible()
+            # Enter only selects when the directory search has settled on exactly one
+            # result, so wait for the settled status before pressing it. Asserting on
+            # the result list here would pass trivially while the read is still in
+            # flight and make the Enter keystroke a silent no-op.
+            result_status = page.locator(".message-target-panel").get_by_role("status")
+            expect(result_status).to_have_text("1 matching license", timeout=15000)
+            expect(page.get_by_role("button", name="Operator Alpha", exact=False)).to_be_visible()
+            expect(page.get_by_role("button", name="Operator Beta", exact=False)).to_have_count(0)
             search.press("Enter")
             composer = page.get_by_role("textbox", name="New message", exact=True)
             expect(composer).to_be_visible()

@@ -208,8 +208,21 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
   useEffect(() => {
     if (draftHydratedKey !== draftKey || preview || uncertain) return;
     const timer = window.setTimeout(() => { if (writeMessageDraft(identity, licenseId, draft)) setDraftStatus(draft ? "saved" : "idle"); }, 250);
-    return () => { window.clearTimeout(timer); writeMessageDraft(identity, licenseId, draft); };
+    return () => window.clearTimeout(timer);
   }, [draft, draftHydratedKey, draftKey, identity, licenseId, preview, uncertain]);
+  // Track the newest hydrated draft per key so leaving a conversation cannot
+  // drop text the 250ms debounce has not written yet. Only a hydrated value is
+  // ever queued: the previous render's value would otherwise be written back
+  // after a verified send clears the draft, resurrecting a sent message.
+  const draftFlush = useRef<{ identity: string; licenseId: string; value: string } | null>(null);
+  useEffect(() => {
+    draftFlush.current = draftHydratedKey === draftKey ? { identity, licenseId, value: draft } : null;
+  }, [draft, draftHydratedKey, draftKey, identity, licenseId]);
+  useEffect(() => () => {
+    const queued = draftFlush.current;
+    draftFlush.current = null;
+    if (queued) writeMessageDraft(queued.identity, queued.licenseId, queued.value);
+  }, [draftKey]);
 
   const current = result?.identity === key ? result : null;
   if (!current || current.loading) return <Card aria-busy="true"><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license messaging…</CardContent></Card>;
