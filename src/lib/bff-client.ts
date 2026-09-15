@@ -280,7 +280,16 @@ export type LicenseRecord = {
   sourcePage?: number;
 };
 
-export type LicenseDirectoryCoverage = { state: "complete"; indexedCount: number | null; providerTotal: number | null; indexedAt: string };
+export type LicenseDirectoryCoverage =
+  | {
+    state: "complete";
+    indexedCount: number | null;
+    providerTotal: number | null;
+    indexedAt: string;
+    // A complete snapshot is on screen while a newer account index build runs.
+    indexing?: { indexedCount: number; providerTotal: number | null };
+  }
+  | { state: "building"; indexedCount: number; providerTotal: number | null; indexedAt: null };
 export type LicenseDirectoryStatus = "all" | "reporting" | "leased" | "bound" | "flagged" | "transit";
 export type LicenseDirectoryFilters = { status?: LicenseDirectoryStatus; attestedOnly?: boolean; onlineOnly?: boolean; inTransitOnly?: boolean };
 export type LicenseDirectoryCounts = { all: number; reporting: number; leased: number; bound: number; flagged: number; transit: number };

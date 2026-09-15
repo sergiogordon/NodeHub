@@ -1,15 +1,85 @@
 import { ProviderError } from "./provider-http.mjs";
+import { MAX_LICENSE_LIST_PAGE_SIZE } from "./read-contracts.mjs";
 
 export const LICENSE_DIRECTORY_SEARCH_ROUTE = "/api/licenses/search";
 export const LICENSE_DIRECTORY_GROUPS_ROUTE = "/api/licenses/groups";
 
+// The first read of every build asks for the largest page the request contract
+// admits; every later read reuses whatever size that probe proved the provider
+// honors, so one build never mixes page sizes.
+export const PROBE_PAGE_SIZE = MAX_LICENSE_LIST_PAGE_SIZE;
+// One provider read is one subrequest, and a complete index has to fit inside
+// the deployment's per-invocation ceiling. On the Workers Free plan that
+// ceiling is a hard 50 that cannot be raised, so the build names its own budget
+// below it and fails closed with this code rather than discovering the ceiling
+// through the platform's raw "Too many subrequests" error.
+const WORKER_SUBREQUEST_CEILING = 50;
+// Reads the invocation spends outside this build, which must stay inside the
+// same ceiling: the request boundary's session and storage work. The budget is
+// the ceiling minus that reserve.
+const OUTSIDE_BUILD_RESERVE = 5;
+export const LICENSE_DIRECTORY_SUBREQUEST_BUDGET = WORKER_SUBREQUEST_CEILING - OUTSIDE_BUILD_RESERVE;
+// The size the captured request used, and the size a refused ladder falls back
+// to when no candidate above it is answered.
 const PAGE_SIZE = 100;
+// The ceiling on one account's index. It is exported because the D1 adapter
+// stores the very same records and must refuse the same bound rather than
+// inventing its own: one number means the two cannot drift apart.
+export const LICENSE_INDEX_MAX_RECORDS = 250_000;
+// The durable build's own reserve, subtracted from the shared provider-read
+// budget because the store's D1 reads and writes are subrequests too and the
+// request boundary hydrates and flushes every adapter around this handler. It is
+// deliberately conservative: an invocation that stops early costs one more poll,
+// while an invocation that exceeds the platform ceiling costs the whole search.
+export const LICENSE_DIRECTORY_DURABLE_RESERVE = 12;
+// The captured production read refused an oversized page outright rather than
+// clamping it, so one refusal must not spend the build's whole chance. The
+// probe descends this ladder and keeps the largest candidate the provider
+// actually answers, which is what lets a big fleet finish inside the
+// invocation's subrequest ceiling instead of landing on the fallback.
+// Ordered largest first, and every candidate still above the fallback, so the
+// ladder can only ever do better than the size a refused build already used.
+export const PROBE_PAGE_SIZES = Object.freeze([PROBE_PAGE_SIZE, PROBE_PAGE_SIZE / 2, PROBE_PAGE_SIZE / 4].filter(size => Number.isSafeInteger(size) && size > PAGE_SIZE));
 const PROVIDER_PAGE_SIZE = 20;
 const MAX_PAGE = 100_000;
 const MAX_RECORDS = 250_000;
+// A durable build that fails one of these checks cannot finish the row set it
+// started: every page it already appended is durable, and the next attempt would
+// resume from that same prefix and fail the same way instead of retrying cleanly.
+// The durable path drops the account's rows on the way out so the next attempt
+// starts from an empty store. The storage failures that can be raised *inside* a
+// build are here for that same poisoned-prefix reason: a refusal raised while
+// appending a page lands after the pages before it are durable, so the prefix it
+// leaves is one no later attempt can get past. What is deliberately absent:
+// the budget path, because a build that merely ran out of budget returns
+// normally and that progress is the point of the store; storage-unavailable,
+// because a refused D1 write keeps its queued delta and is retried by the next
+// flush with the same idempotent upserts, so dropping the account's rows would
+// throw away progress a retry recovers; and construction-time config failures,
+// which are raised before the store exists and so can never strand a prefix.
+const FAIL_CLOSED_INDEX_CODES = new Set([
+  "LICENSE_DIRECTORY_INCOMPLETE",
+  "LICENSE_DIRECTORY_TOO_LARGE",
+  "LICENSE_DIRECTORY_PAGE_INVALID",
+  "LICENSE_DIRECTORY_PROJECTION_INVALID",
+  "LICENSE_INDEX_STORAGE_INVALID",
+  "LICENSE_INDEX_STORAGE_CAPACITY",
+]);
 const MAX_GROUPS = 10_000;
 const MAX_CONCURRENCY = 4;
 const DEFAULT_TTL_MS = 120_000;
+// How long a stored snapshot may be served without a successful refresh, after
+// which it is rebuilt in front of the operator instead of being served.
+//
+// The directory's freshness interval is the configured TTL, and a snapshot past
+// it is refreshed behind the answer rather than dropped, so this bound exists for
+// the case where no refresh ever succeeds: a provider that is down for hours must
+// not leave an index that is never rebuilt. Six hours is a hundred times the
+// default TTL - long enough that an operator searching twice a day still meets a
+// current index instead of waiting for one - and it stays well inside the durable
+// store's own 24-hour retention sweep, so the bound that decides is this one and
+// not a row disappearing underneath it.
+export const LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 32;
 const QUERY_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
@@ -92,6 +162,36 @@ function totalCountFromRows(rows) {
   return counts[0];
 }
 
+// What a candidate response proves that the provider honors its requested size,
+// and what size the accepted page therefore implies.
+//
+// The accepted first page is the measurement, and whatever it proves is the size
+// the whole build uses. What a provider honoring the request must return is
+// `min(requested, total)`; only a shorter non-empty page is a measurement of its
+// own, because it is either the provider's cap or the account's whole inventory.
+// A longer page means the provider ignored the request, so it keeps the requested
+// size and leaves the page for the coverage check to reject instead of being
+// adopted as a size this build never asked for.
+//
+// A non-empty page is the provider's answer at that size, possibly its own
+// smaller cap. An empty page only proves the size when the provider reports an
+// empty account, because zero is exactly what `min(size, total)` owes there; an
+// empty page that reports no account size proves nothing, so the ladder keeps
+// descending instead of adopting a size this build never saw honored. A response
+// that is not a page at all is adopted so the page reader still fails closed on
+// it rather than being laundered through the ladder.
+function adoptPageSize(pageRows, requested) {
+  if (!Array.isArray(pageRows)) return { size: requested, honored: false };
+  const total = totalCountFromRows(pageRows);
+  const expected = total === null ? requested : Math.min(requested, total);
+  const size = pageRows.length > 0 && pageRows.length < expected ? pageRows.length : requested;
+  return { size, honored: pageRows.length === expected };
+}
+
+function candidateHonored(pageRows) {
+  return !Array.isArray(pageRows) || pageRows.length > 0 || totalCountFromRows(pageRows) === 0;
+}
+
 function normalized(value) {
   return typeof value === "string" ? value.trim().toLocaleLowerCase() : "";
 }
@@ -168,45 +268,506 @@ function projectGroup(group) {
   return { id: group.id, name: group.name, licenseCount: group.licenseCount };
 }
 
-export function createLicenseDirectory({ readPage, readMembership, readGroups, projectLicense, now = Date.now, ttlMs = DEFAULT_TTL_MS } = {}) {
+export function createLicenseDirectory({ readPage, readMembership, readGroups, projectLicense, now = Date.now, ttlMs = DEFAULT_TTL_MS, subrequestBudget = LICENSE_DIRECTORY_SUBREQUEST_BUDGET, log = console.log, store = null } = {}) {
   if (typeof readPage !== "function" || typeof readMembership !== "function" || typeof readGroups !== "function" || typeof projectLicense !== "function") throw new Error("LICENSE_DIRECTORY_DEPENDENCY_INVALID");
   if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > 900_000) throw new Error("LICENSE_DIRECTORY_TTL_INVALID");
+  if (!Number.isSafeInteger(subrequestBudget) || subrequestBudget < 2) throw new Error("LICENSE_DIRECTORY_SUBREQUEST_BUDGET_INVALID");
+  if (typeof log !== "function") throw new Error("LICENSE_DIRECTORY_LOG_INVALID");
+  // The durable store is optional, and with none supplied this directory behaves
+  // exactly as it always has: one in-process build per TTL, no persistence, and
+  // the same fail-closed budget code when the fleet cannot fit in one invocation.
+  if (store !== null && (typeof store.load !== "function" || typeof store.append !== "function" || typeof store.complete !== "function" || typeof store.reset !== "function")) throw new Error("LICENSE_DIRECTORY_STORE_INVALID");
   const cache = new Map();
   const groupCache = new Map();
-  const touch = (store, key, value) => { store.delete(key); store.set(key, value); return value; };
+  const touch = (bucket, key, value) => { bucket.delete(key); bucket.set(key, value); return value; };
 
   async function build(session) {
     const key = sessionKey(session);
-    const first = await readPage(session, { offset: 0, pageSize: PAGE_SIZE });
-    if (!Array.isArray(first) || first.length > PAGE_SIZE) throw new ProviderError("LICENSE_DIRECTORY_PAGE_INVALID", 502);
+    // `pages` counts provider page reads and `spent` every provider read the
+    // build makes, the membership read included, because each one is a
+    // subrequest. Neither is account material.
+    const state = { pageSize: PROBE_PAGE_SIZE, probeHonored: false, probeFellBack: false, probes: 0, pages: 0, owned: null, complete: false, spent: 0 };
+    try {
+      const index = await indexInventory(session, key, state);
+      state.owned = index.totalCount;
+      state.complete = true;
+      return index;
+    } finally {
+      // One line per build, naming the decision. `owned` is the provider's own
+      // count for the account, which is what tells a short page apart from a
+      // complete one; like the scan's line it carries no license id, alias or
+      // wallet address.
+      try {
+        // `probes` counts candidate reads, so it is bounded by the ladder and
+        // grows with neither the fleet nor anything account-specific.
+        log(JSON.stringify({ event: "license_directory_pages", source: "licenses.list", pageSize: state.pageSize, probeHonored: state.probeHonored, probeFellBack: state.probeFellBack, probes: state.probes, pages: state.pages, owned: state.owned, complete: state.complete }));
+      } catch {
+        // Diagnostics never outrank the build's own outcome: a logger that
+        // throws must not replace a fail-closed error with its own failure.
+      }
+    }
+  }
+
+  // The caller's `readPage` is one provider subrequest per call. A build that
+  // would spend past the budget stops here instead of letting the platform's
+  // own subrequest ceiling become the answer to the search.
+  /**
+   * The ladder both builds start with: ask for the largest candidate page, and
+   * when the provider refuses it ask for the next one down rather than giving up,
+   * so an oversized page costs the build a probe instead of its whole chance.
+   *
+   * Every candidate refused falls back to the size the build asked for before the
+   * ladder existed and behaves exactly as it did then: the retry stays the
+   * previous behaviour rather than adding a failure of its own, and a provider
+   * that is simply down still surfaces its original error.
+   */
+  async function probeFirstPage(session, state, readPageWithinBudget) {
+    let first = null;
+    let requested = PAGE_SIZE;
+    let firstRefusal;
+    for (const candidate of PROBE_PAGE_SIZES) {
+      state.probes += 1;
+      try {
+        const pageRows = await readPageWithinBudget(0, candidate);
+        if (!candidateHonored(pageRows)) continue;
+        first = pageRows;
+        requested = candidate;
+        break;
+      } catch (error) {
+        if (error?.code === "LICENSE_DIRECTORY_SUBREQUEST_BUDGET") throw error;
+        firstRefusal ??= error;
+      }
+    }
+    if (first !== null) return { first, requested };
+    try {
+      const fallback = await readPageWithinBudget(0, PAGE_SIZE);
+      state.probeFellBack = true;
+      return { first: fallback, requested: PAGE_SIZE };
+    } catch (retryError) {
+      if (retryError?.code === "LICENSE_DIRECTORY_SUBREQUEST_BUDGET") throw retryError;
+      throw firstRefusal ?? retryError;
+    }
+  }
+
+  /**
+   * The envelope a build in progress answers with: the same shape a completed
+   * search has, with coverage naming exactly how far the index got and no license
+   * rows, because the rows are not what this answer is claiming to have.
+   */
+  function buildingResult(selection, progress) {
+    return {
+      query: selection.query,
+      licenses: [],
+      pagination: pageInfo(selection.page, selection.pageSize, 0, 0),
+      coverage: { state: "building", indexedCount: progress.indexedCount, providerTotal: progress.providerTotal, indexedAt: null },
+      counts: { all: 0, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 },
+    };
+  }
+
+  /**
+   * Build the durable index for one account, or resume the build an earlier
+   * invocation started.
+   *
+   * A complete stored snapshot is always answered from the store: served as it is
+   * while it is current, and served with a refresh beside it once it is old,
+   * because the rows to show are already here and the operator's wait for the
+   * provider should not be. Only a snapshot past the maximum age, or no snapshot
+   * at all, is built in front of the operator. In every other case this invocation
+   * spends at most the durable budget on provider page reads, queues every page it
+   * indexed and the progress that implies, and answers with that progress when the
+   * budget runs out, so the next invocation continues instead of starting over.
+   */
+  async function buildDurable(session, key) {
+    const state = { pageSize: null, probeHonored: false, probeFellBack: false, probes: 0, pages: 0, owned: null, indexed: 0, complete: false, spent: 0 };
+    try {
+      const result = await indexInventoryDurable(session, key, state);
+      state.owned = result.totalCount;
+      state.indexed = result.indexedCount;
+      state.complete = result.complete;
+      if (!result.complete) return { state: "building", progress: { indexedCount: result.indexedCount, providerTotal: result.totalCount } };
+      // A snapshot that owes a refresh is served with the replacement's own
+      // progress beside it; one inside the refresh interval is served as the
+      // current index it is. Either way the stored rows are the whole answer.
+      return result.refreshing ? { state: "ready", index: result.index, refreshing: result.refreshing } : { state: "ready", index: result.index };
+    } catch (error) {
+      // The pages this build appended are already durable, so a fail-closed
+      // completeness or integrity check must drop them rather than leave a prefix
+      // that every later attempt resumes from and fails against the same way. A
+      // store that cannot drop its own rows does not replace the reason the build
+      // failed: that failure is still the answer this invocation owes.
+      if (FAIL_CLOSED_INDEX_CODES.has(error?.code)) {
+        try {
+          store.reset(key);
+        } catch {
+          // Nothing better is available here; the original error still surfaces.
+        }
+      }
+      throw error;
+    } finally {
+      // One line per invocation, naming the durable decision and never an account
+      // identifier: `owned` is the provider's own count, `indexed` what the store
+      // holds, and neither is a license id, alias or wallet address.
+      try {
+        log(JSON.stringify({ event: "license_directory_index", source: "licenses.list", pageSize: state.pageSize, probes: state.probes, pages: state.pages, owned: state.owned, indexed: state.indexed, complete: state.complete }));
+      } catch {
+        // Diagnostics never outrank the build's own outcome.
+      }
+    }
+  }
+
+  /**
+   * The store slot a refresh builds into, beside the account's own slot.
+   *
+   * The two are separate because the rows under the account's key are the only
+   * complete index that account has: a refresh writing into that slot would have
+   * to drop the rows it is about to replace, and every search until the refresh's
+   * last page would then have nothing complete to answer from - which is the wait
+   * this path exists to remove. The suffix is the account's own key, which the
+   * store already bounds as a storage identifier, plus one word.
+   */
+  function refreshSlot(key) {
+    return `${key}:refresh`;
+  }
+
+  /** One account's stored snapshot, in the shape a search serves it. */
+  function snapshotIndex(key, persisted) {
+    return assembleIndex(key, persisted.records, persisted.state.providerTotal ?? persisted.records.length, persisted.state.indexedAt);
+  }
+
+  /**
+   * The durable path: answer from the best complete snapshot the store holds, and
+   * only build one in front of the operator when there is nothing complete to
+   * answer with.
+   *
+   *   - a snapshot inside the refresh interval is simply current, and is answered
+   *     with no upstream read at all;
+   *   - a snapshot past the refresh interval is still an answer, served as it is
+   *     with a refresh beside it, so the wait for the provider is never on the
+   *     operator's screen while the rows to show are already here;
+   *   - a snapshot past the maximum age is not served as current, and its rows go
+   *     with the refresh that could never finish it.
+   */
+  async function indexInventoryDurable(session, key, state) {
+    const persisted = await store.load(key);
+    if (persisted?.state.complete === true) {
+      const age = now() - Date.parse(persisted.state.indexedAt);
+      if (age <= LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS) {
+        const index = snapshotIndex(key, persisted);
+        state.pageSize = persisted.state.pageSize;
+        state.owned = index.totalCount;
+        state.indexed = index.records.length;
+        if (age <= ttlMs) return Object.freeze({ complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null });
+        return await serveSnapshotAndRefresh(session, key, state, persisted, index);
+      }
+      // Past the maximum age the snapshot is not served as current, whatever else
+      // happens: the rows go, and the refresh built against those rows goes with
+      // them, so the answer the operator waits for here is a current index rather
+      // than the same snapshot being served for as long as the account searches.
+      store.reset(key);
+      store.reset(refreshSlot(key));
+    }
+    return await walkDurable(session, key, key, state);
+  }
+
+  /**
+   * Serve the complete snapshot, and refresh behind the answer.
+   *
+   * The first answer of a dusty episode is the snapshot alone: it stamps the
+   * stored row without rebuilding anything, so that request spends no provider
+   * read at all. The next request is the one that builds the replacement, and
+   * every request in between keeps answering from the snapshot - with the
+   * replacement's own progress beside it - until a build that reached the
+   * provider's total replaces it.
+   *
+   * The stamp is the durable half of "this snapshot was served old, so the next
+   * request owes the refresh": completing a build always writes `updatedAt` equal
+   * to `indexedAt`, so the two stamps differing is exactly the owed refresh, and
+   * it survives the isolate that served the first answer. Without it the wait
+   * would come back, one request later, wherever the operator's next search
+   * happened to land.
+   */
+  async function serveSnapshotAndRefresh(session, key, state, persisted, index) {
+    if (persisted.state.updatedAt === persisted.state.indexedAt) {
+      store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: new Date(now()).toISOString() });
+      return Object.freeze({
+        complete: true,
+        totalCount: index.totalCount,
+        indexedCount: index.records.length,
+        index,
+        refreshing: { indexedCount: 0, providerTotal: index.totalCount },
+      });
+    }
+    const replacement = await refreshBehind(session, key, state, persisted);
+    if (replacement.index) {
+      return Object.freeze({ complete: true, totalCount: replacement.index.records.length, indexedCount: replacement.index.records.length, index: replacement.index, refreshing: null });
+    }
+    return Object.freeze({
+      complete: true,
+      totalCount: index.totalCount,
+      indexedCount: index.records.length,
+      index,
+      refreshing: { indexedCount: replacement.indexedCount, providerTotal: replacement.providerTotal ?? index.totalCount },
+    });
+  }
+
+  /**
+   * Build the replacement index behind the answer, or resume the one an earlier
+   * invocation started.
+   *
+   * The replacement is built under its own slot and promoted only once it has
+   * proved itself complete against the provider's own total, so the rows a search
+   * is answering from are untouched until there is a whole index to replace them
+   * with, and a refresh that cannot finish leaves a complete snapshot serving
+   * rather than an operator waiting for one. A failure here is therefore logged
+   * and swallowed: the snapshot is an answer, and a refresh that cannot be built
+   * is not the same thing as a search that cannot be answered.
+   *
+   * It returns the promoted index, or how far the replacement has got - which is
+   * progress rather than failure, and is what the next request continues.
+   */
+  async function refreshBehind(session, key, state, persisted) {
+    const slot = refreshSlot(key);
+    try {
+      let stored = await store.load(slot);
+      // A replacement has to be newer than the snapshot it replaces: a complete
+      // slot that is not is a leftover from a snapshot that is already gone, and
+      // it is dropped rather than promoted.
+      if (stored?.state.complete === true && Date.parse(stored.state.indexedAt) <= Date.parse(persisted.state.indexedAt)) {
+        store.reset(slot);
+        stored = null;
+      }
+      // An unfinished replacement carries the snapshot it was started against in
+      // its `started_at`, so rows left behind by an earlier snapshot's episode are
+      // never resumed into this one: they would be the older read's aliases served
+      // as the current index, and a replacement that is only partly this
+      // snapshot's is not a replacement for it.
+      if (stored && stored.state.startedAt !== persisted.state.indexedAt) {
+        store.reset(slot);
+        stored = null;
+      }
+      if (stored?.state.complete !== true) {
+        const walked = await walkDurable(session, slot, key, state, persisted.state.indexedAt);
+        // Out of budget: the rows this invocation read are durable, and the
+        // progress they represent is the answer's refresh indicator.
+        if (!walked.complete) return { indexedCount: walked.indexedCount, providerTotal: walked.totalCount };
+      }
+      const built = await store.load(slot);
+      const totalCount = built?.state?.providerTotal ?? built?.records?.length ?? 0;
+      // Only the account's whole row set is a replacement: a slot whose records
+      // and reported total disagree is never promoted, and the snapshot keeps
+      // answering instead.
+      if (!built || built.state.complete !== true || built.records.length !== totalCount) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
+      // The swap, as one queued delta per slot: the old rows are deleted in the
+      // same write that stores the new ones, so the account's slot never holds
+      // both row sets at once and its record count can never double.
+      store.reset(key);
+      store.append(key, { records: built.records, pageSize: built.state.pageSize ?? null, providerTotal: totalCount, startedAt: null, updatedAt: built.state.indexedAt });
+      store.complete(key, { indexedAt: built.state.indexedAt, updatedAt: built.state.indexedAt });
+      store.reset(slot);
+      return { index: assembleIndex(key, built.records, totalCount, built.state.indexedAt) };
+    } catch (error) {
+      // Rows a refresh cannot finish must not become the prefix every later
+      // attempt resumes from and fails against the same way.
+      if (FAIL_CLOSED_INDEX_CODES.has(error?.code)) {
+        try {
+          store.reset(slot);
+        } catch {
+          // The snapshot still answers; the original reason is logged below.
+        }
+      }
+      try {
+        // Counts only, and never an account identifier or a license id.
+        log(JSON.stringify({ event: "license_directory_refresh_failed", source: "licenses.list", code: error?.code ?? "unknown", indexed: state.indexed ?? 0, owned: state.owned ?? null }));
+      } catch {
+        // Diagnostics never outrank the answer the store already holds.
+      }
+      // The count beside the failure is how far the refresh itself got, which is
+      // what the indicator reports until the snapshot is replaced.
+      return { indexedCount: state.indexed ?? 0, providerTotal: state.owned ?? null };
+    }
+  }
+
+  /**
+   * The resumable half of a durable build: read one slot's persisted rows, resume
+   * from the number of records that could actually be read back, and stop at the
+   * durable budget rather than at the platform's ceiling.
+   *
+   * The caller hands this walk a slot that is absent or holds an unfinished build.
+   * A complete row set reaching here is dropped before anything is appended to it,
+   * because appended records extend the same prefix: rebuilding on top of a
+   * complete index is exactly how one slot would end up holding the account's
+   * records twice.
+   *
+   * `origin` is the stamp a replacement is anchored to - the snapshot it replaces.
+   * It is written as the slot's own start, which is what lets a later invocation
+   * tell a replacement of this snapshot from rows an earlier one left behind. A
+   * build of the account's own slot passes null and is stamped with its own start.
+   */
+  async function walkDurable(session, slot, indexKey, state, origin = null) {
+    const budget = Math.max(2, subrequestBudget - LICENSE_DIRECTORY_DURABLE_RESERVE);
+    const claimSubrequest = () => {
+      if (state.spent >= budget) throw new ProviderError("LICENSE_DIRECTORY_SUBREQUEST_BUDGET", 503);
+      state.spent += 1;
+    };
+    const readPageWithinBudget = async (offset, take) => {
+      claimSubrequest();
+      state.pages += 1;
+      return readPage(session, { offset, pageSize: take });
+    };
+
+    const stored = await store.load(slot);
+    if (stored?.state.complete === true) store.reset(slot);
+    const resume = stored?.state.complete === true ? null : stored;
+    let records = resume ? [...resume.records] : [];
+    let providerTotal = resume?.state.providerTotal ?? null;
+    let pageSize = resume?.state.pageSize ?? null;
+    let startedAt = resume?.state.startedAt ?? null;
+    state.pageSize = pageSize;
+    state.owned = providerTotal;
+    state.indexed = records.length;
+    const seen = new Set(records.map(record => record.id));
+    let offset = records.length;
+
+    // One membership read enriches every projection this invocation makes, and it
+    // is read again rather than persisted: it is provider data, not index state.
+    claimSubrequest();
+    const membership = await readMembership(session);
+    if (!Array.isArray(membership)) throw new ProviderError("LICENSE_DIRECTORY_SOURCE_INVALID", 502);
+    const identityById = new Map(membership.filter(row => row && typeof row.id === "string").map(row => [row.id, row]));
+
+    const appendPage = (pageRows, at, limit) => {
+      if (!Array.isArray(pageRows) || pageRows.length > limit) throw new ProviderError("LICENSE_DIRECTORY_PAGE_INVALID", 502);
+      if (pageRows.length === 0) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
+      const projected = pageRows.map((row, index) => {
+        const record = projectRow(row, at + index, identityById);
+        // The same duplicate rule the in-process build applies: an index that
+        // holds one license twice is not an index of that account.
+        if (seen.has(record.id)) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
+        seen.add(record.id);
+        return record;
+      });
+      records.push(...projected);
+      // The count this slot holds right now, which is what a refresh that stops
+      // reports as its own progress.
+      state.indexed = records.length;
+      // Queued before the next page read, so an invocation that ends here has
+      // already made this page durable.
+      store.append(slot, { records: projected, pageSize, providerTotal, startedAt, updatedAt: new Date(now()).toISOString() });
+    };
+
+    if (pageSize === null) {
+      let probed;
+      try {
+        probed = await probeFirstPage(session, state, readPageWithinBudget);
+      } catch (error) {
+        // The probe ladder can be the whole invocation when the provider refuses
+        // every candidate and the budget is small. Nothing has been persisted yet,
+        // so this is honest progress with no records rather than a failure: the
+        // next invocation measures again from the same empty starting point.
+        if (error?.code !== "LICENSE_DIRECTORY_SUBREQUEST_BUDGET" || state.spent < budget) throw error;
+        state.indexed = records.length;
+        return Object.freeze({ complete: false, totalCount: providerTotal, indexedCount: records.length });
+      }
+      const { first, requested } = probed;
+      const adopted = adoptPageSize(first, requested);
+      pageSize = adopted.size;
+      state.pageSize = pageSize;
+      // Honored means the first candidate, the one the whole build sizes itself
+      // by, came back as a full page; a build that adopted a smaller candidate or
+      // fell back is deliberately not honored.
+      state.probeHonored = requested === PROBE_PAGE_SIZE && adopted.honored;
+      providerTotal = totalCountFromRows(first);
+      state.owned = providerTotal;
+      if (providerTotal !== null && providerTotal > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
+      startedAt = origin ?? new Date(now()).toISOString();
+      appendPage(first, 0, requested);
+      offset = records.length;
+    }
+
+    // The provider's own total ends the walk when it reports one; a short page is
+    // the only end marker that exists when it does not, which is the same rule the
+    // in-process build uses.
+    while (providerTotal === null || offset < providerTotal) {
+      if (state.spent >= budget) {
+        state.indexed = records.length;
+        return Object.freeze({ complete: false, totalCount: providerTotal, indexedCount: records.length });
+      }
+      if (offset > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
+      const pageRows = await readPageWithinBudget(offset, pageSize);
+      appendPage(pageRows, offset, pageSize);
+      offset = records.length;
+      if (providerTotal === null && pageRows.length < pageSize) break;
+    }
+    // Never complete on a disagreement: the index is complete only when the
+    // records it holds are the records the provider said the account has.
+    if (providerTotal !== null && records.length !== providerTotal) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
+    const indexedAt = new Date(now()).toISOString();
+    // Completing writes the two stamps equal, which is what tells the next
+    // request this row set owes no refresh.
+    store.complete(slot, { indexedAt, updatedAt: indexedAt });
+    state.indexed = records.length;
+    return Object.freeze({
+      complete: true,
+      totalCount: providerTotal ?? records.length,
+      indexedCount: records.length,
+      index: assembleIndex(indexKey, records, providerTotal ?? records.length, indexedAt),
+    });
+  }
+
+  async function indexInventory(session, key, state) {
+    const claimSubrequest = () => {
+      if (state.spent >= subrequestBudget) throw new ProviderError("LICENSE_DIRECTORY_SUBREQUEST_BUDGET", 503);
+      state.spent += 1;
+    };
+    const readPageWithinBudget = async (offset, take) => {
+      claimSubrequest();
+      state.pages += 1;
+      return readPage(session, { offset, pageSize: take });
+    };
     const rows = [];
-    const addPage = (pageRows, offset) => {
-      if (!Array.isArray(pageRows) || pageRows.length > PAGE_SIZE) throw new ProviderError("LICENSE_DIRECTORY_PAGE_INVALID", 502);
+    const addPage = (pageRows, offset, limit) => {
+      if (!Array.isArray(pageRows) || pageRows.length > limit) throw new ProviderError("LICENSE_DIRECTORY_PAGE_INVALID", 502);
       pageRows.forEach((row, index) => rows.push({ row, offset: offset + index }));
     };
-    addPage(first, 0);
+    // The first read is the measurement, and the ladder behind it keeps the error
+    // from the largest refused candidate, so a build the provider serves nothing
+    // surfaces that provider failure instead of one the ladder invented.
+    const { first, requested } = await probeFirstPage(session, state, readPageWithinBudget);
+    const adopted = adoptPageSize(first, requested);
+    const pageSize = adopted.size;
+    state.pageSize = pageSize;
+    // Honored means the first candidate, the one the whole build used to size
+    // itself, came back as a full page. With a reported total a smaller account
+    // still counts, because `min(probe, total)` is exactly what a provider
+    // honoring the request must return; a shorter page that reports no total is
+    // recorded as not honored, because the account's size and the provider's own
+    // cap cannot be told apart. A build that adopted a smaller candidate or fell
+    // back is deliberately not honored.
+    state.probeHonored = requested === PROBE_PAGE_SIZE && adopted.honored;
+    addPage(first, 0, requested);
     const reportedTotal = totalCountFromRows(first);
+    state.owned = reportedTotal;
     if (reportedTotal !== null && reportedTotal > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
     // Some provider responses keep the observed 20-row page size even when a
-    // larger take is requested. Infer that effective boundary so the index
-    // never skip ranges and fail closed only when the provider truly drifts.
-    const effectivePageSize = first.length > 0 && first.length < PAGE_SIZE ? first.length : PAGE_SIZE;
-
+    // larger take is requested, and a build never mixes page sizes: the probe
+    // above measured the provider's boundary into `pageSize` and every later
+    // read reuses it, so the index never skips a range and fails closed only
+    // when the provider truly drifts.
     if (reportedTotal !== null) {
       const offsets = [];
-      for (let offset = effectivePageSize; offset < reportedTotal; offset += effectivePageSize) offsets.push(offset);
+      for (let offset = pageSize; offset < reportedTotal; offset += pageSize) offsets.push(offset);
       for (const batch of chunk(offsets, MAX_CONCURRENCY)) {
-        const pages = await Promise.all(batch.map(offset => readPage(session, { offset, pageSize: effectivePageSize })));
-        pages.forEach((pageRows, index) => addPage(pageRows, batch[index]));
+        const pages = await Promise.all(batch.map(offset => readPageWithinBudget(offset, pageSize)));
+        pages.forEach((pageRows, index) => addPage(pageRows, batch[index], pageSize));
       }
     } else {
       let offset = first.length;
       let pageRows;
-      while (first.length === PAGE_SIZE || (rows.length > 0 && rows.at(-1)?.row)) {
+      while (first.length === pageSize || (rows.length > 0 && rows.at(-1)?.row)) {
         if (offset > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
-        pageRows = await readPage(session, { offset, pageSize: effectivePageSize });
-        addPage(pageRows, offset);
-        if (pageRows.length < effectivePageSize) break;
+        pageRows = await readPageWithinBudget(offset, pageSize);
+        addPage(pageRows, offset, pageSize);
+        if (pageRows.length < pageSize) break;
         offset += pageRows.length;
       }
     }
@@ -219,14 +780,28 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     });
     if (reportedTotal !== null && seen.size !== reportedTotal) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
 
+    claimSubrequest();
     const membership = await readMembership(session);
     if (!Array.isArray(membership)) throw new ProviderError("LICENSE_DIRECTORY_SOURCE_INVALID", 502);
     const identityById = new Map(membership.filter(row => row && typeof row.id === "string").map(row => [row.id, row]));
-    const records = orderedRows.map(({ row, offset }) => {
-      const projected = projectLicense(row, identityById.get(row.id));
-      if (!projected || projected.id !== row.id) throw new ProviderError("LICENSE_DIRECTORY_PROJECTION_INVALID", 502);
-      return Object.freeze({ ...projected, sourcePage: Math.floor(offset / PROVIDER_PAGE_SIZE) + 1 });
-    });
+    const records = orderedRows.map(({ row, offset }) => projectRow(row, offset, identityById));
+    return assembleIndex(key, records, reportedTotal ?? records.length, new Date(now()).toISOString());
+  }
+
+  /** One projected record, at the offset the provider's page walk found it. */
+  function projectRow(row, offset, identityById) {
+    if (!row || typeof row.id !== "string" || !row.id) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
+    const projected = projectLicense(row, identityById.get(row.id));
+    if (!projected || projected.id !== row.id) throw new ProviderError("LICENSE_DIRECTORY_PROJECTION_INVALID", 502);
+    return Object.freeze({ ...projected, sourcePage: Math.floor(offset / PROVIDER_PAGE_SIZE) + 1 });
+  }
+
+  /**
+   * The searchable form of a projected record set. Both builds end here, so a
+   * served index is assembled from the same rules whether it came from one
+   * invocation or was read back from the durable store.
+   */
+  function assembleIndex(key, records, totalCount, indexedAt) {
     const suffixIndex = new Map();
     const trigramIndex = new Map();
     const recordsById = new Map();
@@ -245,10 +820,10 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
 
     return Object.freeze({
       key,
-      indexedAt: new Date(now()).toISOString(),
+      indexedAt,
       records,
       recordsById,
-      totalCount: reportedTotal ?? records.length,
+      totalCount,
       suffixIndex,
       trigramIndex,
     });
@@ -275,17 +850,33 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     return pending;
   }
 
-  async function get(session) {
+  /**
+   * Load the account's index, from the isolate cache when it is warm, from the
+   * durable store whenever it holds a complete snapshot there, and otherwise by
+   * building it. The result says which of the two things it is: a ready index -
+   * with a refresh indicator when that snapshot is old enough to be replaced - or
+   * the honest progress of a build that has not finished.
+   */
+  async function load(session) {
     const key = sessionKey(session);
     const cached = cache.get(key);
-    if (cached?.index && cached.expires > now()) return touch(cache, key, cached).index;
+    if (cached?.result && cached.expires > now()) return touch(cache, key, cached).result;
     if (cached?.pending) return cached.pending;
     if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
-    const pending = build(session);
+    const pending = store
+      ? buildDurable(session, key)
+      : build(session).then(index => ({ state: "ready", index }));
     cache.set(key, { pending });
-    pending.then(index => {
+    pending.then(result => {
       if (cache.get(key)?.pending !== pending) return;
-      cache.set(key, { index, expires: now() + ttlMs });
+      // A build that is still running is deliberately not cached: the next
+      // request must continue it, and caching progress would replay a stale
+      // answer until the TTL closed.
+      // A served snapshot that owes a refresh is not cached either: the next
+      // request is the one that replaces it, and a cached answer would hold that
+      // replacement back for a whole TTL while the index stayed old.
+      if (result.state === "building" || result.refreshing) cache.delete(key);
+      else cache.set(key, { result, expires: now() + ttlMs });
     }, () => {
       if (cache.get(key)?.pending === pending) cache.delete(key);
     });
@@ -294,7 +885,9 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
 
   async function search(session, params = new URLSearchParams()) {
     const selection = parseLicenseDirectoryQuery(params);
-    const index = await get(session);
+    const loaded = await load(session);
+    if (loaded.state === "building") return buildingResult(selection, loaded.progress);
+    const index = loaded.index;
     let candidateIds;
     if (!selection.query) {
       candidateIds = new Set(index.records.map(record => record.id));
@@ -317,12 +910,17 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     });
     const matches = queryMatches.filter(record => matchesFilters(record, selection)).sort((left, right) => (left.alias ?? "").localeCompare(right.alias ?? "") || left.id.localeCompare(right.id));
     const start = (selection.page - 1) * selection.pageSize;
+    // A snapshot that owes a refresh is still the complete index this answer is
+    // built from: the indicator beside it names the replacement's progress, not
+    // the coverage of the rows served here.
+    const coverage = { state: "complete", indexedCount: index.records.length, providerTotal: index.totalCount, indexedAt: index.indexedAt };
+    if (loaded.refreshing) coverage.indexing = loaded.refreshing;
     return {
       query: selection.query,
       licenses: matches.slice(start, start + selection.pageSize),
       pagination: pageInfo(selection.page, selection.pageSize, Math.max(0, Math.min(selection.pageSize, matches.length - start)), matches.length),
       counts: summarize(queryMatches),
-      coverage: { state: "complete", indexedCount: index.records.length, providerTotal: index.totalCount, indexedAt: index.indexedAt },
+      coverage,
     };
   }
 
@@ -341,7 +939,14 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     const key = sessionKey(session);
     cache.delete(key);
     groupCache.delete(key);
+    // A verified alias write is the one event that makes an index wrong on
+    // purpose rather than merely old, so the durable rows go with the in-memory
+    // ones: the next search rebuilds from the provider instead of serving the
+    // stored index for the rest of its TTL. The replacement a refresh may have
+    // started goes with them: it was read before the write that made it wrong.
+    store?.reset(key);
+    store?.reset(refreshSlot(key));
   }
 
-  return Object.freeze({ get, search, groups, invalidate });
+  return Object.freeze({ load, search, groups, invalidate });
 }

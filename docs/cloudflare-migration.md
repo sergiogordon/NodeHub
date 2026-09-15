@@ -31,6 +31,91 @@ the Cloudflare profile passes staging acceptance.
 | 12. Audit log | Done, all eleven events | `server/audit-log.mjs` (the rules) with `server/storage/audit-store.mjs` and `server/storage/d1-audit-store.mjs`; account, login, session-refresh, logout, subscription, fleet-scan start/completion, billing-delivery, metered message-assist and authorization-denied events, each written by the path that owns it (`server/bff.mjs`, `server/wallet-session.mjs`, `server/fleet-scan-service.mjs`), metadata bounded to an allowlisted set of scalars per event type, and a refused or failed write counted and logged instead of failing the request |
 | 13-14. Fleet-scan job, Durable Objects, R2 | Partial | `server/fleet-scan-service.mjs` runs the `/api/statistics/fleet-performance` scan as a bounded, account-scoped job — durable id, executor, start time and a six-field outcome — with the same response, envelope and error codes; the executor argument is the drop-in seam for a Queue/Workflow consumer. The job store is durable: `server/storage/d1-fleet-scan-store.mjs` writes the summary to `fleet_scan_jobs` (`migrations/0002_fleet_scan_jobs.sql`), the request boundary hydrates and flushes it with the other adapters, and `server/bff.mjs` selects it whenever the D1 binding is present. A Queue/Workflow executor, Durable Objects and R2 remain out of scope |
 
+## The license index could not be built on one invocation either
+
+The fleet scan was not the only read that exceeded one invocation. Search over
+the account-wide license inventory — the Licenses page, and the same index behind
+Tasks, Messages and the dispenser — was broken in production for the same reason,
+and the scan's fix did not cover it:
+
+```text
+provider_fetch_failed
+  path:    /functions/v1/licenses_get_licenses
+  message: Too many subrequests by single Worker invocation.
+request:   GET /api/licenses/search?q=Zina&page=1&pageSize=100
+wallTime:  12048
+```
+
+At 20 rows a page a 5,005-license index costs 251 reads plus membership. The
+scan's answer was to probe for the largest page the provider honors, so the same
+probe was tried here first, and the measurement retired the idea honestly: a
+1000-row page is refused outright by this endpoint and so is every larger one —
+the ladder asked for 1000, 500 and 250 and was refused three times
+(`{"probes":3,"probeHonored":false,"probeFellBack":true,"pageSize":100}`),
+landing back at the 100-row ceiling the request contract already knew about. At
+100 rows a page the index needs 51 reads, still past 50. Unlike the scan, this
+read has no large page to discover, and the deployment is on the Workers Free
+plan where the ceiling cannot be raised.
+
+So the index is now **durable and resumable** instead of one-shot.
+`migrations/0004_license_index.sql` adds `license_index_state` and
+`license_index_records`; `0005_license_index_chunk_ceiling.sql` restates the
+chunk-index ceiling for the chunk size the row limit actually allows. Both are
+applied to `development`, `staging` and `production`.
+`server/storage/d1-license-index-store.mjs` persists one account's progress and
+its projected records in 200-record chunks; a build spends at most its budget of
+provider reads per invocation, queues every page it read, and the client
+continues the build while the page is open. A complete, fresh index is served
+from D1 with **no upstream inventory read at all**, which is what makes search
+nearly instant rather than merely correct.
+
+One chunk is 200 records because 400 do not fit: a projected record serializes
+to 589 characters with every provider string absent and 1,039 with generous ones
+(a 100-character alias, 64-character ids, a 200-character flag reason), so 400
+records is 236 KiB to 416 KiB against the 256 KiB row ceiling while 200 records
+is 118 KiB to 208 KiB. The adapter's capacity check derives itself from that
+constant, so the code and the migration cannot drift apart.
+
+### The defect the deployment found
+
+The first deployed revision of the durable store wrote only whole chunks, while
+the state row counted every record the isolate held — including the trailing
+partial chunk. Production held exactly that disagreement:
+
+```text
+license_index_state   : indexed_count = 300, provider_total = 5005, complete = 0
+license_index_records : 0 rows
+```
+
+The read path refuses a state row its chunks do not back — correctly: that check
+is what stops a truncated row set from being served as an account's inventory.
+The writes were wrong, not the check. Because the check fired, every request
+dropped the row set and restarted the build from zero, so the index could never
+complete and the page never left "building". The flush now persists the trailing
+partial chunk with the state row that counts it, and a local reproduction of the
+production row set (one line returning the whole chunks without the trailing
+partial) fails without that change and resumes cleanly with it.
+
+### Measured on production, against the real 5,005-license account
+
+| Step | Result |
+| --- | --- |
+| First build, driven by the page | completes across invocations; `indexed 5005 / provider_total 5005, complete 1, 26 chunks` |
+| Alias search `Sunday` | `1 of 1 indexed licenses` in 1.3 s including the debounce and the round trip |
+| Last-four search `0355` | `3 of 3 indexed licenses` in **283 ms** — the search that used to take 15–20 s and then fail with a 502 |
+| Browsing with no query | `100 of 5,005 indexed licenses` served from the stored index, no upstream inventory read |
+
+The index is served whenever the store holds a complete snapshot. Past its TTL
+that snapshot is still served, with a refresh beside it ("Indexing N of 5,005
+licenses… The complete snapshot remains visible while it finishes."), and the
+replacement is built behind that answer over the next requests, replacing the
+snapshot only once it reaches the provider's own total. Only a snapshot past its
+six-hour maximum age, no snapshot at all, or a verified alias write asks the
+operator to wait, and a build in progress is reported as progress ("Indexing N of
+5,005 licenses…"), never as an empty or failed inventory. This is the worktree's
+behaviour: the deployed Worker still rebuilds in front of the search until the
+next deploy.
+
 Two configuration rules are load-bearing:
 
 - `assets.run_worker_first` must stay `true`. Without it the asset server answers
@@ -400,9 +485,12 @@ page, read in the same session:
 `last_24h 0`, `last_7d 376`, `last_30d 969` — so the observed-trend chart has a
 real point instead of the empty state it had been showing.
 
-This closes the last known functional gap between the Node profile and the
-Cloudflare profile. The paid-plan route is now an option rather than a
-requirement: it would shrink the scan further and unlock the Queue/Workflow
+That closed the scan's gap, but not every gap of that shape: the account-wide
+license index behind search had the same defect and needed a different fix,
+recorded under
+[the license index](#the-license-index-could-not-be-built-on-one-invocation-either).
+The paid-plan route is now an option rather than a
+requirement for the scan: it would shrink the scan further and unlock the Queue/Workflow
 consumer Phase 12 wants, but nothing depends on it any more.
 
 ### Cross-isolate visibility
@@ -648,18 +736,18 @@ is the last resort, not the first.
 
 ## Next
 
-1. Sign in on production with the real node-owning wallet. The acceptance harness
-   proves the whole path with a throwaway key, which lands on an empty account:
-   the remaining question is whether a *populated* Unetwork account's reads
-   come back through the same routes at the volume they really are, which is the
-   one thing a generated wallet cannot answer. `npm run cf:accept` is the same
-   harness with `ACCEPT_PRIVATE_KEY` set.
-2. A browser pass over the signed-in dashboard. Every route is proven to answer;
-   `scripts/browser-acceptance.mjs` now renders all thirteen of them against the
-   deployed origin with a real injected wallet. This is what found the Set-Cookie
-   defect below: the API checks passed because the harness parses cookies itself,
-   and only a browser has to actually store them. It signs out at the end, so it
-   leaves no live session behind.
+1. Sign in on production with the real node-owning wallet — **done, 2026-09-15.**
+   The operator's authenticated session renders the real account at its real
+   size: fleet 5,005, bound 3,358, leased 3,685, seven-day rewards $64.63,
+   earning licenses 0 / 376 / 969 for 24H / 7D / 30D, and all thirteen routes
+   answer from that populated account. `npm run cf:accept` against the same
+   deployment still passes 30/30, so the generated-wallet path is unaffected.
+2. A browser pass over the signed-in dashboard — **done.** All thirteen routes
+   were walked against the deployed origin in a signed-in browser. The three
+   that report unavailable data (Tasks allocations, account message counts,
+   account defaults) are the deliberately unverified upstream contracts, not
+   transport failures, and each one says so on the page. The pass is what found
+   the license-index restart defect above, which no API-level check could see.
 3. Choose the production domain, attach it to the `nodehub` Worker and update
    `UNETWORK_ALLOWED_ORIGINS` in the same change.
 4. Deferred `accounts` foreign keys — done. `migrations/0003_account_foreign_keys.sql`

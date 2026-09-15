@@ -69,7 +69,9 @@ export function DispenserWorkspace({ data, missing, pagination, historyContext }
   const [draftNotice, setDraftNotice] = useState(false);
   const search = useLicenseDirectorySearch({ query, page: searchPage, identity: historyContext?.identity, revision: historyContext?.revision, enabled: Boolean(historyContext?.identity && query.trim()), onUnauthorized: historyContext?.onUnauthorized });
   const searchActive = query.trim().length > 0;
-  const searchPending = searchActive && (!search || search.loading);
+  // A durable index answers with `coverage.state: "building"` while it is assembled
+  // across invocations, which is progress rather than an empty result set.
+  const searchPending = searchActive && (!search || search.loading || search.data?.coverage.state === "building");
   const searchUnavailable = searchActive && Boolean(search?.error && !search.data);
   const inventory = searchActive ? (search?.data?.licenses ?? []) : data.licenses ?? [];
   const filtered = useMemo(() => inventory.filter(license => [license.alias, license.id, license.deviceName, license.nodeId].map(normalized).some(value => !query.trim() || value.includes(query.trim().toLocaleLowerCase()))), [inventory, query]);
