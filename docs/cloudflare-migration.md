@@ -450,8 +450,10 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
 
 ## Resolved on the way
 
-Two defects were found by insisting on an end-to-end measurement rather than a
-plausible one, and both would have blocked the product rather than degraded it:
+Three defects were found by insisting on an end-to-end measurement rather than a
+plausible one. Two would have blocked the product rather than degraded it; the
+third shipped, because a deployed page that renders in the wrong font and logs a
+404 on every load still looks healthy in a curl.
 
 - **The upstream transport could not send a request at all** (see
   [The transport defect](#the-transport-defect)). Nothing the Worker does with
@@ -464,3 +466,16 @@ plausible one, and both would have blocked the product rather than degraded it:
   the working set is capped at 128 rows per isolate with eviction that skips
   any entry holding an unflushed write. Fail-closed behaviour is unchanged: a
   wrong secret or key version still fails, because nothing in the sample opens.
+- **The deployed type was never the type the design used.** `index.html` loaded
+  Geist from `fonts.googleapis.com`, and the static policy this runtime applies
+  is `style-src 'self'` — so the deployed page silently fell back to the system
+  stack while local `npm run dev` showed the intended face. The asset router
+  publishes `/` and `/assets/*` only, so the fix is not a `public/` file: the
+  faces moved to `src/fonts.css` + `src/assets/fonts/`, which Vite emits as
+  hashed `/assets/*.woff2`. The same run added the missing tab icon — every load
+  logged a `/favicon.ico` 404 — built from the paths in
+  `src/components/brand-mark.tsx` so the icon and the header cannot drift apart.
+  Both are proved in a browser rather than by status code: `document.fonts`
+  reports the faces loaded, and the measured text width for `"Geist", monospace`
+  (590px) differs from the fallback (653px), which is what "the face is actually
+  in use" looks like.
