@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createD1WalletSessionStore } from "./d1-session-store.mjs";
+import { WORKING_SET_CAP, createD1WalletSessionStore } from "./d1-session-store.mjs";
 
 const STORAGE_KEY = "7f".repeat(32);
 const WALLET = `0x${"ab".repeat(20)}`;
@@ -60,9 +60,16 @@ class FakeD1 {
   }
 
   select(sql, params = []) {
-    const live = (rows) => (sql.includes("expires_at > ?")
-      ? [...rows.values()].filter(row => Number(row.expires_at) > Number(params[0]))
-      : [...rows.values()]).map(row => ({ ...row }));
+    // Both filters D1 applies are applied here. A single-row select that returned
+    // the whole table would let the read path answer with somebody else's row and
+    // still pass, which is the one thing these tests exist to catch.
+    const byId = sql.includes("WHERE id = ?");
+    const id = byId ? params[0] : null;
+    const cutoff = Number(params[byId ? 1 : 0]);
+    const live = (rows) => [...rows.values()]
+      .filter(row => (sql.includes("expires_at > ?") ? Number(row.expires_at) > cutoff : true))
+      .filter(row => (byId ? row.id === id : true))
+      .map(row => ({ ...row }));
     if (sql.startsWith("SELECT") && sql.includes("auth_challenges")) return { results: live(this.tables.auth_challenges) };
     if (sql.startsWith("SELECT") && sql.includes("sessions")) return { results: live(this.tables.sessions) };
     throw new Error(`UNEXPECTED_SELECT: ${sql}`);
@@ -158,14 +165,18 @@ function storeOn(db, options = {}) {
   return createD1WalletSessionStore({ db, storageKey: STORAGE_KEY, now: () => 1_700_000_000_000, ...options });
 }
 
-test("hydrate reads the database once per isolate", async () => {
+test("hydrate reads one bounded key probe per isolate", async () => {
   const db = new FakeD1();
   const store = storeOn(db);
 
   await Promise.all([store.hydrate(), store.hydrate()]);
   await store.hydrate();
 
-  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 2);
+  const reads = db.statements.filter(sql => sql.startsWith("SELECT"));
+  assert.equal(reads.length, 2, "one probe per table, memoized for the isolate");
+  // A bounded sample is the whole point: the deployment's live set must not
+  // decide whether a fresh isolate can serve a request.
+  assert.ok(reads.every(sql => /LIMIT 3$/.test(sql)), `every hydrate read is capped: ${reads.join(" | ")}`);
 });
 
 test("a session written by one isolate is readable by a fresh isolate", async () => {
@@ -177,13 +188,17 @@ test("a session written by one isolate is readable by a fresh isolate", async ()
   writer.persist();
   await writer.flush();
 
-  // A new store object is what a Worker isolate recycle looks like.
+  // A new store object is what a Worker isolate recycle looks like. Its working
+  // set starts empty — hydrate no longer holds the live set — and the rows are
+  // still reachable one at a time, by the handle the cookie carries.
   const reader = storeOn(db);
   await reader.hydrate();
+  assert.equal(reader.sessions.size, 0);
+  assert.equal(reader.challenges.size, 0);
+  assert.deepEqual(await reader.loadSession(HANDLE), session());
+  assert.equal((await reader.loadChallenge(HANDLE)).message, challenge().message);
   assert.equal(reader.sessions.size, 1);
   assert.equal(reader.challenges.size, 1);
-  assert.deepEqual(reader.sessions.get(HANDLE), session());
-  assert.equal(reader.challenges.get(HANDLE).message, challenge().message);
 });
 
 test("provider tokens are not recoverable from the stored row", async () => {
@@ -222,7 +237,10 @@ test("a ciphertext moved to another row is scoped to that row instead of taking 
   db.tables.sessions.set(SECOND_HANDLE, { ...victim, encrypted_access_token: donor.encrypted_access_token });
   const afterMove = storeOn(db);
   await afterMove.hydrate();
-  assert.deepEqual([...afterMove.sessions.keys()], [HANDLE]);
+  // The bad row is scoped to itself: the isolate still hydrates, the readable
+  // session still loads, and the unreadable one is counted rather than thrown.
+  assert.equal(await afterMove.loadSession(SECOND_HANDLE), null);
+  assert.ok(await afterMove.loadSession(HANDLE), "the readable session still loads");
   assert.deepEqual(afterMove.unreadable(), { challenges: 0, sessions: 1, staleKeyVersion: 0 });
   // Left in place for investigation rather than deleted.
   assert.equal(db.tables.sessions.size, 2);
@@ -231,7 +249,8 @@ test("a ciphertext moved to another row is scoped to that row instead of taking 
   db.tables.sessions.set(SECOND_HANDLE, { ...victim, encrypted_access_token: victim.encrypted_refresh_token });
   const afterSwap = storeOn(db);
   await afterSwap.hydrate();
-  assert.deepEqual([...afterSwap.sessions.keys()], [HANDLE]);
+  assert.equal(await afterSwap.loadSession(SECOND_HANDLE), null);
+  assert.ok(await afterSwap.loadSession(HANDLE));
   assert.deepEqual(afterSwap.unreadable(), { challenges: 0, sessions: 1, staleKeyVersion: 0 });
 });
 
@@ -357,16 +376,77 @@ test("a transient read failure is retryable instead of poisoning the isolate", a
   assert.equal(store.sessions.size, 0);
 });
 
-test("a capacity overflow fails loudly instead of silently truncating the working set", async () => {
+test("a live set past the old cap no longer fails, and is not loaded", async () => {
   const db = new FakeD1();
+  const writer = storeOn(db);
+  await writer.hydrate();
+  const ids = [];
   for (let index = 0; index <= 256; index += 1) {
     const id = String(index).padStart(43, "0");
-    db.tables.auth_challenges.set(id, { id, expires_at: 1_800_000_000_000 });
+    ids.push(id);
+    writer.challenges.set(id, challenge({ message: `challenge ${index}` }));
+    writer.sessions.set(id, session({ accessToken: `access-${index}`, refreshToken: `refresh-${index}` }));
   }
-  const store = storeOn(db);
+  writer.persist();
+  // A delta that has not been written is not evictable, so the write path still
+  // holds — and writes — every record it created, well past the working-set cap.
+  assert.equal(writer.challenges.size, ids.length);
+  assert.equal(writer.sessions.size, ids.length);
+  await writer.flush();
 
-  await assert.rejects(store.hydrate(), /WALLET_SESSION_STORAGE_CAPACITY_EXCEEDED/);
-  await assert.rejects(store.hydrate(), /WALLET_SESSION_STORAGE_CAPACITY_EXCEEDED/);
+  // The old ceiling: a fresh isolate wide-selected the live set, and 257 live rows
+  // made its hydrate — and so every request it served — fail. A per-record read
+  // has no such ceiling, and pays nothing for rows nobody asked about.
+  const reader = storeOn(db);
+  await reader.hydrate();
+  assert.equal(reader.challenges.size, 0);
+  assert.equal(reader.sessions.size, 0);
+  assert.ok(await reader.loadChallenge(ids[0]));
+  assert.ok(await reader.loadSession(ids[ids.length - 1]));
+});
+
+test("the working set stays bounded, and never evicts an unflushed write", async () => {
+  const db = new FakeD1();
+  const ids = [];
+  for (let index = 0; index < WORKING_SET_CAP + 8; index += 1) ids.push(String(index).padStart(43, "0"));
+
+  const writer = storeOn(db);
+  await writer.hydrate();
+  for (const [index, id] of ids.entries()) writer.sessions.set(id, session({ accessToken: `access-${index}`, refreshToken: `refresh-${index}` }));
+  writer.persist();
+  await writer.flush();
+
+  // Reading every live handle back cannot make one isolate hold them all: a load
+  // is a cache entry, and the oldest clean entries go first.
+  const reader = storeOn(db);
+  await reader.hydrate();
+  for (const id of ids) assert.ok(await reader.loadSession(id));
+  assert.equal(reader.sessions.size, WORKING_SET_CAP, "the working set is capped");
+  assert.equal(reader.sessions.has(ids[0]), false, "the oldest load is the first to go");
+  assert.equal(reader.sessions.has(ids[ids.length - 1]), true);
+  // Eviction is this adapter's own bookkeeping: no row is deleted, and no
+  // statement is queued for one, so a row nobody asked about stays in the account.
+  assert.equal(db.tables.sessions.size, ids.length, "eviction never deletes a row");
+  const batchesBefore = db.batchCalls;
+  reader.persist();
+  await reader.flush();
+  assert.equal(db.batchCalls, batchesBefore, "eviction is not a write");
+
+  // An entry whose write has not landed is not a candidate: evicting it would
+  // discard the rotation it is carrying.
+  const rotating = storeOn(db);
+  await rotating.hydrate();
+  assert.ok(await rotating.loadSession(ids[0]));
+  rotating.sessions.get(ids[0]).accessToken = "rotated-token";
+  for (const id of ids.slice(1)) await rotating.loadSession(id);
+  assert.equal(rotating.sessions.size, WORKING_SET_CAP);
+  assert.equal(rotating.sessions.has(ids[0]), true, "a dirty entry is never evicted");
+  rotating.persist();
+  await rotating.flush();
+
+  const landed = storeOn(db);
+  await landed.hydrate();
+  assert.equal((await landed.loadSession(ids[0])).accessToken, "rotated-token");
 });
 
 test("expired rows are excluded from the working set and cleaned up", async () => {
@@ -382,8 +462,10 @@ test("expired rows are excluded from the working set and cleaned up", async () =
   // A later isolate's clock is past the challenge TTL.
   const later = createD1WalletSessionStore({ db, storageKey: STORAGE_KEY, now: () => 1_700_000_000_000 });
   await later.hydrate();
+  assert.equal(await later.loadChallenge(HANDLE), null, "an expired challenge cannot be read back");
+  assert.ok(await later.loadSession(HANDLE), "the live session still loads");
   assert.equal(later.challenges.size, 0);
-  assert.equal(later.sessions.size, 1, "the live session is still loaded");
+  assert.equal(later.sessions.size, 1);
   assert.equal(db.tables.auth_challenges.size, 0, "the expired challenge was purged");
 });
 
@@ -400,7 +482,8 @@ test("a rotation in progress is reported apart from unreadable rows", async () =
   db.tables.sessions.get(SECOND_HANDLE).key_version = 2;
   const rotated = storeOn(db);
   await rotated.hydrate();
-  assert.deepEqual([...rotated.sessions.keys()], [HANDLE]);
+  assert.equal(await rotated.loadSession(SECOND_HANDLE), null, "a stale row is not this deployment's session");
+  assert.ok(await rotated.loadSession(HANDLE));
   assert.deepEqual(rotated.unreadable(), { challenges: 0, sessions: 0, staleKeyVersion: 1 });
 
   // A deployment whose key version matches nothing is an operator error, not an
@@ -409,7 +492,7 @@ test("a rotation in progress is reported apart from unreadable rows", async () =
   await assert.rejects(storeOn(db).hydrate(), /WALLET_SESSION_STORAGE_KEY_VERSION_STALE/);
 });
 
-test("a hydrate that fails leaves no partially loaded working set", async () => {
+test("a failed key probe loads nothing, and does not poison the isolate", async () => {
   const db = new FakeD1();
   const store = storeOn(db);
   await store.hydrate();
@@ -418,9 +501,9 @@ test("a hydrate that fails leaves no partially loaded working set", async () => 
   store.persist();
   await store.flush();
 
-  // The challenge rows are all unreadable, so hydration must fail. The session
-  // row is readable, so a hydrate that published as it went would leave that
-  // session behind for a retry to trust.
+  // Every live challenge row is unreadable, which is the only sample there is, so
+  // the probe must fail rather than let the isolate serve requests it cannot read
+  // for. Nothing may be published on the way to that decision.
   db.tables.auth_challenges.set(HANDLE, { ...db.tables.auth_challenges.get(HANDLE), message: "v1.not-a-real-envelope" });
   const retrying = storeOn(db);
   await assert.rejects(retrying.hydrate(), /WALLET_SESSION_STORAGE_INVALID/);
@@ -431,8 +514,9 @@ test("a hydrate that fails leaves no partially loaded working set", async () => 
   // readable again: a failed hydrate must not poison the instance.
   db.tables.auth_challenges.clear();
   await retrying.hydrate();
-  assert.equal(retrying.sessions.size, 1);
   assert.equal(retrying.challenges.size, 0);
+  assert.ok(await retrying.loadSession(HANDLE));
+  assert.equal(retrying.sessions.size, 1);
 });
 
 test("a delta queued while a flush is in flight is not dropped", async () => {
@@ -485,6 +569,6 @@ test("a partially applied batch is reconciled by the retry", async () => {
   assert.equal(db.tables.sessions.size, 2);
   const reader = storeOn(db);
   await reader.hydrate();
-  assert.deepEqual([...reader.sessions.keys()].sort(), [HANDLE, SECOND_HANDLE].sort());
-  assert.equal(reader.sessions.get(SECOND_HANDLE).accessToken, "second-access");
+  assert.equal((await reader.loadSession(HANDLE)).accessToken, "access-token-value");
+  assert.equal((await reader.loadSession(SECOND_HANDLE)).accessToken, "second-access");
 });

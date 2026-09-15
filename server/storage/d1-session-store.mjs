@@ -2,12 +2,20 @@
  * D1-backed wallet session store.
  *
  * Contract: see `./contract.mjs`. The application layer keeps its synchronous
- * `challenges`/`sessions` Maps; this adapter owns the round trip to D1:
+ * `challenges`/`sessions` working sets; this adapter owns the round trip to D1:
  *
- *   hydrate()  read every challenge and session once per isolate
+ *   hydrate()  prove the storage key against a bounded sample, once per isolate
  *   persist()  compute the delta against D1 and queue it (no I/O)
  *   flush()    encrypt, write, and only then accept the delta as durable
- *   load*()    read one record back when a lookup misses the working set
+ *   load*()    read one record by primary key when a lookup misses
+ *
+ * Nothing here reads the deployment's whole live set. `hydrate()` used to, with a
+ * 256-record ceiling: the 257th live session (or live challenge) anywhere in the
+ * deployment made every fresh isolate fail its hydrate, and so fail every request
+ * that isolate would have served. Reads are per handle now, so the live set has
+ * no bearing on whether an isolate can serve a request, and the working set an
+ * isolate does keep is bounded independently of the deployment (see
+ * `WORKING_SET_CAP`).
  *
  * Two properties are load-bearing and are why `persist()` and `flush()` are
  * separate:
@@ -19,12 +27,18 @@
  *      advances after `db.batch()` resolves, so a failure leaves every affected
  *      record dirty and a later flush retries it.
  *
- * The working set is loaded once per isolate, which is what makes lookups
- * synchronous, and which also means a record written by another isolate stays
- * invisible here for this isolate's whole lifetime. `loadChallenge` and
- * `loadSession` close that gap at the one point it is observable: a miss. They
- * read that one row back, so a caller that missed re-reads the map afterwards
- * and answers from the record instead of from a stale negative.
+ * A record written by another isolate is invisible to this one until it is asked
+ * for. `loadChallenge` and `loadSession` close that gap at the one point it is
+ * observable: a miss. They read that one row back, so a caller that missed
+ * re-reads the map afterwards and answers from the record instead of from a
+ * stale negative.
+ *
+ * A delta is computed from the working set against the last baseline this
+ * isolate saw land, so a record this isolate never loaded is still an upsert:
+ * the statement is an `ON CONFLICT(id) DO UPDATE`, never an `UPDATE`, and it
+ * needs no prior read. The only thing that can become a `DELETE` is a record the
+ * application itself removed (see `WorkingSet`), which is why evicting a loaded
+ * row for memory pressure cannot revoke a session that is still in use.
  *
  * Provider tokens are encrypted with the Worker Secret before they reach D1,
  * and the ciphertext is bound to its own row and column, so a value copied from
@@ -33,8 +47,23 @@
  */
 import { deriveStorageKey, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
 
-const MAX_SESSIONS = 256;
-const MAX_CHALLENGES = 256;
+/**
+ * The most records one isolate keeps in memory, per working set.
+ *
+ * Lookups are served from these maps and a miss reads one row back, so this is a
+ * cache bound, not a correctness bound. It is deliberately below the 256-record
+ * creation cap in `server/wallet-session.mjs`: that guard refuses to create a
+ * record once an isolate holds 256 of them, and a full cache must never be
+ * mistaken for a reason to refuse a sign-in.
+ */
+const WORKING_SET_CAP = 128;
+/**
+ * How many live rows `hydrate()` decrypts to answer "is this the right storage
+ * key?". A wrong key makes every row fail to open, so a handful of rows is as
+ * much proof as the whole table, at a fixed cost per isolate instead of a cost
+ * that grows with the deployment.
+ */
+const KEY_PROBE_ROWS = 3;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_TOKEN_BYTES = 16 * 1024;
 const STATEMENTS_PER_BATCH = 100;
@@ -54,18 +83,17 @@ const SESSION_UPSERT = `INSERT INTO sessions (id, account_id, organization_id, u
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET account_id = excluded.account_id, organization_id = excluded.organization_id, unetwork_subject = excluded.unetwork_subject, wallet_address = excluded.wallet_address, chain_id = excluded.chain_id, origin = excluded.origin, key_version = excluded.key_version, encrypted_access_token = excluded.encrypted_access_token, encrypted_refresh_token = excluded.encrypted_refresh_token, access_expires_at = excluded.access_expires_at, expires_at = excluded.expires_at, updated_at = excluded.updated_at`;
 const SESSION_DELETE = "DELETE FROM sessions WHERE id = ?";
-// Expired rows are filtered before the cap is applied, and one row past the cap
-// is read so an overflowing live set is detected instead of silently truncated.
-// The session broker enforces these limits when it creates records, so
-// exceeding one means foreign or corrupted rows, not normal operation.
-const CHALLENGE_SELECT = `SELECT id, origin, wallet_address, chain_id, message, expires_at FROM auth_challenges WHERE expires_at > ? ORDER BY expires_at LIMIT ${MAX_CHALLENGES + 1}`;
-const SESSION_SELECT = `SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions WHERE expires_at > ? ORDER BY expires_at LIMIT ${MAX_SESSIONS + 1}`;
+// The key probe. Ordered by primary key, so the sample is spread across the table
+// rather than pinned to whichever rows happen to expire first, and bounded, so a
+// fresh isolate pays the same fixed cost whether the database holds ten rows or
+// ten million.
+const CHALLENGE_PROBE_SELECT = `SELECT id, origin, wallet_address, chain_id, message, expires_at FROM auth_challenges WHERE expires_at > ? ORDER BY id LIMIT ${KEY_PROBE_ROWS}`;
+const SESSION_PROBE_SELECT = `SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions WHERE expires_at > ? ORDER BY id LIMIT ${KEY_PROBE_ROWS}`;
 const CHALLENGE_PURGE = "DELETE FROM auth_challenges WHERE expires_at <= ?";
 const SESSION_PURGE = "DELETE FROM sessions WHERE expires_at <= ?";
-// The read-through counterparts of the two wide selects above. They apply the
-// same expiry filter, so a row the full hydrate would have excluded from the
-// working set cannot be surfaced by a load instead: an expired session stays
-// signed out, and an expired challenge stays unusable.
+// The read path. One row, by primary key, with the expiry filter applied in the
+// statement: an expired session stays signed out and an expired challenge stays
+// unusable no matter who asks for them.
 const CHALLENGE_SELECT_ONE = "SELECT id, origin, wallet_address, chain_id, message, expires_at FROM auth_challenges WHERE id = ? AND expires_at > ? LIMIT 1";
 const SESSION_SELECT_ONE = "SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions WHERE id = ? AND expires_at > ? LIMIT 1";
 
@@ -207,6 +235,43 @@ function chunk(statements, size) {
   return chunks;
 }
 
+/**
+ * The live working set.
+ *
+ * `delete()` is the application saying "this record is gone" — a logout, a
+ * consumed challenge, an entry past its TTL — and it is the only thing that may
+ * become a `DELETE` against D1. That is why it is recorded here instead of being
+ * inferred from "the baseline has an id the working set does not": with eviction
+ * in the picture, an absent id no longer means gone. A write that never lands
+ * leaves its record in `removed` (the batch that carries it is retried), and the
+ * record is dropped only once that `DELETE` has been written.
+ *
+ * Records leave the working set one at a time (`delete`, then `evict` for
+ * pressure); nothing in the application layer clears a whole set, and a `clear()`
+ * would not be a removal to write, since it is not a statement about any
+ * particular row.
+ */
+class WorkingSet extends Map {
+  constructor() {
+    super();
+    this.removed = new Set();
+  }
+
+  delete(id) {
+    this.removed.add(id);
+    return super.delete(id);
+  }
+
+  /**
+   * Drop a cached row for memory pressure. This is the adapter's own bookkeeping
+   * and deliberately records nothing: the row is still in D1, and the account
+   * still needs it.
+   */
+  evict(id) {
+    return super.delete(id);
+  }
+}
+
 export function createD1WalletSessionStore({ db, storageKey, now = Date.now, keyVersion = 1 } = {}) {
   if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("WALLET_SESSION_STORAGE_CONFIG_INVALID");
   if (storageKey === undefined || storageKey === null) throw new Error("WALLET_SESSION_STORAGE_CONFIG_INVALID");
@@ -214,8 +279,8 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw new Error("WALLET_SESSION_STORAGE_CONFIG_INVALID");
   if (!Number.isSafeInteger(keyVersion) || keyVersion <= 0) throw new Error("WALLET_SESSION_STORAGE_KEY_VERSION_INVALID");
 
-  const challenges = new Map();
-  const sessions = new Map();
+  const challenges = new WorkingSet();
+  const sessions = new WorkingSet();
   // What the adapter believes D1 currently holds. Only a completed write
   // advances it, so a failed write leaves the record dirty for the next flush.
   let acceptedChallenges = new Map();
@@ -223,8 +288,8 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   let pending = null;
   let pendingError = null;
   let hydration = null;
-  // Rows the last successful hydrate could not read. They are deliberately left
-  // in the database rather than deleted, so corruption stays investigable.
+  // Rows a read could not decrypt since the last hydrate. They are deliberately
+  // left in the database rather than deleted, so corruption stays investigable.
   let unreadable = { challenges: 0, sessions: 0, staleKeyVersion: 0 };
   const keys = new Map();
 
@@ -236,10 +301,10 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
 
   /**
    * Decode and validate one stored challenge row, or `null` when it cannot mean
-   * what it says. Sharing this between the full hydrate and the single-row
-   * read-through is what keeps a loaded record on exactly the same AAD binding
-   * and the same validation as a hydrated one; a second parsing path is how a
-   * ciphertext would end up accepted in one place and rejected in the other.
+   * what it says. Sharing this between the hydrate's key probe and the single-row
+   * read-through is what keeps the two on exactly the same AAD binding and the
+   * same validation; a second parsing path is how a ciphertext would end up
+   * accepted in one place and rejected in the other.
    */
   async function challengeFromRow(row, messageKey) {
     if (!HANDLE_PATTERN.test(String(row?.id ?? ""))) return null;
@@ -258,7 +323,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   /**
    * The session counterpart of `challengeFromRow`. A rotation in progress is not
    * corruption, so a row written by another key version is reported apart from a
-   * row that will not open at all — the same distinction hydrate makes.
+   * row that will not open at all — the same distinction the key probe makes.
    */
   async function sessionFromRow(row, accessKey, refreshKey) {
     if (!HANDLE_PATTERN.test(String(row?.id ?? ""))) return { record: null, stale: false };
@@ -287,9 +352,9 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   }
 
   /**
-   * Count a row the read-through could not read, exactly the way hydrate counts
-   * one, and report it with the same event shape. A load that returns `null` for
-   * a row that is demonstrably present must not look like a row that is absent.
+   * Count a row the read-through could not read, and report it. A load that
+   * returns `null` for a row that is demonstrably present must not look like a row
+   * that is absent — that is exactly the shape a wrong storage key takes.
    */
   function countUnreadable(fields) {
     unreadable = { ...unreadable, ...fields };
@@ -301,9 +366,9 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
    *
    * The row genuinely exists in D1, so it is not a change this isolate still has
    * to write. Without this, the next `persist()` would queue an upsert for a row
-   * that is already stored, and — because the baseline is what deletion is
-   * computed against — a later `delete` of that record would emit no statement at
-   * all, leaving the row in D1 after the browser had forgotten it.
+   * that is already stored, and a later `delete` of that record would emit no
+   * statement at all (`removals` only deletes a row the baseline knows about),
+   * leaving the row in D1 after the browser had forgotten it.
    *
    * A batch already queued needs the same entry: when it lands, its `accepted`
    * maps replace the live baseline, so an entry added only to the latter would be
@@ -332,11 +397,67 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
    * and put it back in the working set — undoing the consumption. That is a spent
    * challenge made replayable and a signed-out session that keeps working, in both
    * cases for a duplicate or concurrent request in the isolate that consumed it.
-   * The queued delta is the authority on what is already gone.
+   * Two records are the authority on what is already gone: the deletion riding a
+   * queued flush, and the one the working set recorded for the next one.
    */
   function queuedForDeletion(kind, id) {
+    const working = kind === "challenge" ? challenges : sessions;
     const deletes = kind === "challenge" ? pending?.deletedChallenges : pending?.deletedSessions;
-    return Array.isArray(deletes) && deletes.includes(id);
+    return working.removed.has(id) || (Array.isArray(deletes) && deletes.includes(id));
+  }
+
+  /**
+   * The rows the application removed from the working set and that this isolate
+   * still believes are in D1.
+   *
+   * Reading it off `removed` rather than comparing the baseline against the live
+   * map is what makes the delta independent of eviction: an evicted row is absent
+   * from the working set but was never removed by the application, so it is not a
+   * deletion and its row stays exactly where it is. A recorded deletion is kept
+   * until the batch carrying it is written, so a persist that rebuilds the delta
+   * after a failed flush still carries it instead of quietly dropping the
+   * revocation.
+   */
+  function removals(working, accepted) {
+    const deleted = [];
+    for (const id of working.removed) if (!working.has(id) && accepted.has(id)) deleted.push(id);
+    return deleted;
+  }
+
+  /**
+   * Keep the working set inside `WORKING_SET_CAP`, oldest load first.
+   *
+   * Only a clean entry can go: an entry whose accepted baseline differs from its
+   * live value has a delta that has not been written yet, and dropping it would
+   * discard that write. Eviction also drops the entry from the baseline and from
+   * any queued batch, because a baseline that still lists a row this isolate is
+   * no longer holding would keep a reference to a record nobody is caching.
+   * Nothing here records a removal, so evicting can never delete a D1 row.
+   *
+   * Insertion order is the eviction order, and a row that is written is never
+   * evicted before that write lands: the write itself promotes nothing, but a
+   * row created by the broker is dirty until its flush lands.
+   */
+  function evictExcess(working, accepted, queuedAccepted) {
+    const overflow = working.size - WORKING_SET_CAP;
+    if (overflow <= 0) return;
+    const encode = working === challenges ? challengeRecord : sessionRecord;
+    let evicted = 0;
+    for (const id of [...working.keys()]) {
+      if (evicted >= overflow) break;
+      let logical;
+      try {
+        logical = JSON.stringify(encode(id, working.get(id)));
+      } catch {
+        // Not encodable, so it cannot be shown to be clean. Treat it as dirty.
+        continue;
+      }
+      if (accepted.get(id) !== logical) continue;
+      working.evict(id);
+      accepted.delete(id);
+      queuedAccepted?.delete(id);
+      evicted += 1;
+    }
   }
 
   function buildPending() {
@@ -356,10 +477,8 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
       nextSessions.set(id, logical);
       if (acceptedSessions.get(id) !== logical) upsertSessions.push(record);
     }
-    const deletedChallenges = [];
-    for (const id of acceptedChallenges.keys()) if (!challenges.has(id)) deletedChallenges.push(id);
-    const deletedSessions = [];
-    for (const id of acceptedSessions.keys()) if (!sessions.has(id)) deletedSessions.push(id);
+    const deletedChallenges = removals(challenges, acceptedChallenges);
+    const deletedSessions = removals(sessions, acceptedSessions);
     return {
       upsertChallenges,
       upsertSessions,
@@ -373,6 +492,11 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     try {
       pending = buildPending();
       pendingError = null;
+      // The working set is bounded here rather than at the load site alone,
+      // because the broker creates records too: a burst of sign-ins in one
+      // isolate would otherwise grow the map until its writes landed.
+      evictExcess(challenges, acceptedChallenges, pending.accepted.challenges);
+      evictExcess(sessions, acceptedSessions, pending.accepted.sessions);
     } catch (error) {
       // Never throw at the mutation site: the caller has already changed the
       // working set, and the request boundary reports the failure. Keeping the
@@ -461,9 +585,24 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
       if (pending === batch) pending = null;
       acceptedChallenges = batch.accepted.challenges;
       acceptedSessions = batch.accepted.sessions;
+      // These deletions are in the database now, so the working set no longer has
+      // to remember that the records are gone. A deletion recorded while this
+      // flush was in flight is not in this batch, so it stays recorded for the
+      // next one: a failed or slow write can never drop a revocation.
+      for (const id of batch.deletedChallenges) challenges.removed.delete(id);
+      for (const id of batch.deletedSessions) sessions.removed.delete(id);
     }
   }
 
+  /**
+   * Prove this isolate can read this database, once per isolate.
+   *
+   * The evidence is a bounded sample of live rows, decoded by exactly the
+   * decoder a `load*` uses, so "hydrate thinks it can read" and "a request can
+   * read" cannot drift apart. Nothing is published to the working set: a hydrate
+   * that had to hold the live set is what capped the whole deployment at 256
+   * records.
+   */
   async function runHydrate() {
     unreadable = { challenges: 0, sessions: 0, staleKeyVersion: 0 };
     const [accessKey, refreshKey, messageKey] = await Promise.all([
@@ -474,57 +613,45 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     const cutoff = now();
     if (!Number.isFinite(cutoff) || cutoff <= 0) throw invalid();
     const [challengeResult, sessionResult] = await Promise.all([
-      // Expired rows are excluded before the cap is applied: without the
-      // filter, rows that expire while no write-path request touches an isolate
-      // would accumulate and eventually fail the cap on live traffic alone.
-      db.prepare(CHALLENGE_SELECT).bind(cutoff).all(),
-      db.prepare(SESSION_SELECT).bind(cutoff).all(),
+      // Expired rows are excluded in the statement, the same way the per-record
+      // reads exclude them, so a row that expires while no request touches it
+      // cannot be probed as if it were live.
+      db.prepare(CHALLENGE_PROBE_SELECT).bind(cutoff).all(),
+      db.prepare(SESSION_PROBE_SELECT).bind(cutoff).all(),
     ]);
-    const challengeRows = rowsOf(challengeResult);
-    const sessionRows = rowsOf(sessionResult);
-    if (challengeRows.length > MAX_CHALLENGES || sessionRows.length > MAX_SESSIONS) throw new Error("WALLET_SESSION_STORAGE_CAPACITY_EXCEEDED");
+    const challengeProbe = rowsOf(challengeResult).slice(0, KEY_PROBE_ROWS);
+    const sessionProbe = rowsOf(sessionResult).slice(0, KEY_PROBE_ROWS);
 
-    // Built into separate maps and published only after every check passes, so
-    // a hydrate that ends up failing leaves no partially loaded working set
-    // behind for the retry to build on.
-    const loadedChallenges = new Map();
-    const loadedSessions = new Map();
-    const nextChallenges = new Map();
-    for (const row of challengeRows) {
-      const record = await challengeFromRow(row, messageKey);
-      if (!record) { unreadable.challenges += 1; continue; }
-      loadedChallenges.set(row.id, workingChallenge(record));
-      nextChallenges.set(row.id, JSON.stringify(record));
-    }
-
-    const nextSessions = new Map();
-    for (const row of sessionRows) {
+    let unreadableChallenges = 0;
+    for (const row of challengeProbe) if (!(await challengeFromRow(row, messageKey))) unreadableChallenges += 1;
+    let unreadableSessions = 0;
+    let staleKeyVersion = 0;
+    for (const row of sessionProbe) {
       const { record, stale } = await sessionFromRow(row, accessKey, refreshKey);
-      if (stale) { unreadable.staleKeyVersion += 1; continue; }
-      if (!record) { unreadable.sessions += 1; continue; }
-      loadedSessions.set(row.id, workingSession(record));
-      nextSessions.set(row.id, JSON.stringify(record));
+      if (stale) staleKeyVersion += 1;
+      else if (!record) unreadableSessions += 1;
     }
 
-    // A wrong storage key makes every row unreadable. That must fail loudly
-    // instead of looking exactly like "this account has no sessions".
-    if (challengeRows.length > 0 && unreadable.challenges === challengeRows.length) throw invalid();
-    if (sessionRows.length > 0 && unreadable.sessions === sessionRows.length) throw invalid();
-    // The same shape from a key-version misconfiguration: every session is on
-    // a version this deployment cannot read. That is an operator error, not an
-    // empty account, so it fails with its own code.
-    if (sessionRows.length > 0 && unreadable.staleKeyVersion === sessionRows.length) throw new Error("WALLET_SESSION_STORAGE_KEY_VERSION_STALE");
+    // Fail closed when nothing in the sample opens. A wrong storage key makes
+    // every row unreadable, so every sample of a non-empty table is unreadable
+    // too: the same proof the whole-table read gave, at a fixed cost. Without it,
+    // a wrong key would look exactly like "this account has no sessions".
+    if (challengeProbe.length > 0 && unreadableChallenges === challengeProbe.length) throw invalid();
+    if (sessionProbe.length > 0 && unreadableSessions === sessionProbe.length) throw invalid();
+    // The same shape from a key-version misconfiguration: every session in the
+    // sample is on a version this deployment cannot read. That is an operator
+    // error, not an empty account, so it fails with its own code.
+    if (sessionProbe.length > 0 && staleKeyVersion === sessionProbe.length) throw new Error("WALLET_SESSION_STORAGE_KEY_VERSION_STALE");
 
-    challenges.clear();
-    sessions.clear();
-    for (const [id, value] of loadedChallenges) challenges.set(id, value);
-    for (const [id, value] of loadedSessions) sessions.set(id, value);
-
-    if (unreadable.challenges > 0 || unreadable.sessions > 0 || unreadable.staleKeyVersion > 0) {
-      // A scoped failure, not an isolate-wide outage: the unreadable rows are
-      // left in the database for investigation and simply excluded here, so one
-      // poisoned record cannot take down every other account's requests.
-      console.error(JSON.stringify({ event: "session_storage_rows_unreadable", ...unreadable }));
+    // A partially unreadable sample is a scoped failure, not an outage: the row is
+    // left where it is and the read-through counts it when a request touches it.
+    // Reported here so an operator sees a poisoned row before a user does.
+    if (unreadableChallenges > 0 || unreadableSessions > 0 || staleKeyVersion > 0) {
+      console.error(JSON.stringify({
+        event: "session_storage_key_probe",
+        sampled: { challenges: challengeProbe.length, sessions: sessionProbe.length },
+        unreadable: { challenges: unreadableChallenges, sessions: unreadableSessions, staleKeyVersion },
+      }));
     }
 
     // Best-effort cleanup of rows that are already past their TTL. A failure
@@ -536,9 +663,6 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
         db.prepare(SESSION_PURGE).bind(cutoff),
       ]);
     } catch { /* cleanup is opportunistic */ }
-
-    acceptedChallenges = nextChallenges;
-    acceptedSessions = nextSessions;
   }
 
   async function hydrate() {
@@ -559,19 +683,24 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
    *
    * This is the miss path, and it is the path that decides whether a sign-in
    * succeeds: the challenge is issued by whichever isolate answers the POST and
-   * presented to whichever isolate answers the verify, and a working set is only
-   * ever filled once per isolate. Answering a miss from the map alone turned a
-   * valid challenge into `SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID`.
+   * presented to whichever isolate answers the verify, and those are usually not
+   * the same isolate. Answering a miss from the map alone turned a valid
+   * challenge into `SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID`.
    *
    * Returns the working-set record, or `null` when D1 holds no live row for the
    * handle. A record already in the working set is returned untouched: it is
    * newer than the stored row by definition, and overwriting it would discard
-   * state this isolate is already mutating.
+   * state this isolate is already mutating. A loaded row is a cache entry, so it
+   * is taken into the working set and the oldest clean entries are evicted to keep
+   * that set inside its own bound.
    */
   async function loadChallenge(id) {
     if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return null;
     const current = challenges.get(id);
     if (current) return current;
+    // A deletion this isolate has recorded or queued is final: the row is still
+    // in D1 until the flush lands, and reading it back would make a spent
+    // challenge replayable.
     if (queuedForDeletion("challenge", id)) return null;
     const cutoff = now();
     if (!Number.isFinite(cutoff) || cutoff <= 0) throw invalid();
@@ -591,6 +720,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     const value = workingChallenge(record);
     challenges.set(id, value);
     acceptLoaded("challenge", id, value);
+    evictExcess(challenges, acceptedChallenges, pending?.accepted?.challenges);
     return value;
   }
 
@@ -600,7 +730,9 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
    * A miss here is not only a signed-out browser: `logout` has to see the row
    * before it can delete it, because the deletion it queues is computed against
    * the accepted baseline, and a session this isolate never loaded is not in that
-   * baseline — so the upstream session would have survived the sign-out.
+   * baseline — so the upstream session would have survived the sign-out. The same
+   * applies to a refresh: the rotated token is a delta on a row this isolate may
+   * never have held.
    */
   async function loadSession(id) {
     if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) return null;
@@ -627,10 +759,11 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     const value = workingSession(record);
     sessions.set(id, value);
     acceptLoaded("session", id, value);
+    evictExcess(sessions, acceptedSessions, pending?.accepted?.sessions);
     return value;
   }
 
   return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, unreadable: () => ({ ...unreadable }) });
 }
 
-export { MAX_CHALLENGES, MAX_SESSIONS };
+export { WORKING_SET_CAP };

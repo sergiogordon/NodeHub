@@ -8,6 +8,22 @@ import { assertSessionStore, assertTenantDirectory } from "./storage/contract.mj
 
 const CHALLENGE_TTL = 300000;
 const SESSION_TTL = 8 * 3600000;
+// The most records one isolate will create before refusing with a 429.
+//
+// This is no longer a deployment-wide bound. While the D1 store hydrated the
+// whole live set, `challenges.size` *was* the deployment's live set, so this
+// number capped the deployment at 256 live challenges and 256 live sessions. The
+// store now reads one record per handle and keeps its own per-isolate working set
+// at `WORKING_SET_CAP` (128, `server/storage/d1-session-store.mjs`), evicting the
+// oldest clean entries, so this check is no longer what bounds the deployment —
+// and it has to stay above that cap, or a full cache would refuse a sign-in for a
+// user who did nothing wrong.
+//
+// 256 is kept because it still means two things that do not depend on hydration:
+// it is the write cap the file-backed adapters enforce for the Node profile
+// (`MAX_SESSIONS`/`MAX_CHALLENGES` in `./wallet-session-store.mjs`), and as a
+// backstop it now reads "this isolate is holding 256 records whose writes have not
+// landed", which is storage backing up, not normal traffic.
 const CAPACITY = 256;
 const handle = () => randomBytes(32).toString("base64url");
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;

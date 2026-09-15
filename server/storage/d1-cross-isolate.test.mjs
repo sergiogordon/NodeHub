@@ -1,29 +1,32 @@
 /**
  * Cross-isolate proof for the D1 read-through.
  *
- * An isolate hydrates its working set once and then answers every lookup from
- * memory, so a record another isolate wrote stays invisible here for this
- * isolate's whole lifetime. On the deployed Worker that showed up as roughly two
- * sign-in attempts in five failing with `SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID`:
- * the isolate that verified the signature had hydrated before the challenge
- * existed, and answered "invalid" from an empty map.
+ * An isolate answers a lookup from memory and reads one row back when it misses,
+ * so a record another isolate wrote is reachable immediately — but only through
+ * that read. Reading every live row instead is what this suite also holds the
+ * store away from: a wide hydrate made the deployment's size decide whether any
+ * given isolate could serve a request at all.
  *
  * This suite reproduces that shape directly, over one real database file and two
  * connections — the way two Worker isolates share one D1 database:
  *
- *   - the second adapter hydrates before the first writes anything, so its
- *     working set is empty while the database is not;
+ *   - the second adapter hydrates before the first writes anything, and its
+ *     working set stays empty while the database is not;
  *   - a challenge the second isolate never loaded still reaches signature
  *     validation, through the real `/api/auth/verify` handler;
  *   - a session the second isolate never loaded resolves, together with the
  *     tenant it was provisioned into, through the real `/api/session` handler;
+ *   - a session the second isolate never held is rotated, rewritten and deleted
+ *     with the rows verified in the database after every step;
  *   - the read-through issues the single-row select and nothing else, and leaves
  *     no redundant write behind: the row it read is not a change to flush;
+ *   - more than 256 live sessions and challenges across several isolates do not
+ *     stop a brand-new isolate from hydrating, serving any of them, or serving a
+ *     fresh sign-in while holding only its own bounded working set;
  *   - a record whose deletion is still queued is not read back, so a spent
  *     challenge cannot be replayed and a signed-out session cannot be revived;
  *   - a handle that exists nowhere still returns `null` and still fails closed,
- *     an unreadable row is counted rather than thrown or reported absent, and a
- *     row set past the per-tenant cap fails the way the full hydrate fails.
+ *     and an unreadable row is counted rather than thrown or reported absent.
  *
  * `node:sqlite` is required; the suite skips itself when the runtime does not
  * provide it rather than failing for an unrelated reason.
@@ -63,16 +66,19 @@ const owner = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
 const handle = () => randomBytes(32).toString("base64url");
 const walletFor = (index) => `0x${index.toString(16).padStart(40, "0")}`;
 
-function upstreamFor(subject) {
+function upstreamFor(subject, { expiresIn = 3600, tokenSuffix = "" } = {}) {
+  const suffix = tokenSuffix ? `-${tokenSuffix}` : "";
   return async (url) => {
     const parsed = new URL(url);
     const identity = `web3:ethereum:${owner.address.toLowerCase()}`;
     if (parsed.searchParams.get("grant_type")) {
-      return Response.json({ access_token: `access-${subject}`, refresh_token: `refresh-${subject}`, expires_in: 3600, token_type: "bearer", user: { id: subject } });
+      return Response.json({ access_token: `access-${subject}${suffix}`, refresh_token: `refresh-${subject}${suffix}`, expires_in: expiresIn, token_type: "bearer", user: { id: subject } });
     }
     if (parsed.pathname.endsWith("/user")) {
       return Response.json({ id: subject, identities: [{ id: identity, provider: "web3", user_id: subject, identity_data: { sub: identity } }], user: { id: subject } });
     }
+    // Revocation, which the upstream answers without a body.
+    if (parsed.pathname.endsWith("/logout")) return Response.json({});
     throw new Error(`unexpected upstream call: ${url}`);
   };
 }
@@ -98,6 +104,27 @@ function openIsolates(name) {
     close() {
       first.close();
       second.close();
+    },
+  };
+}
+
+/**
+ * `count` independent connections over one database file, all schema-ready — the
+ * shape of a deployment whose live set is spread across several isolates, so no
+ * single isolate ever holds more than a slice of it.
+ */
+function openIsolateSet(name, count) {
+  const filePath = join(directory, `${name}.sqlite`);
+  const connections = [];
+  for (let index = 0; index < count; index += 1) {
+    const connection = createSqliteD1({ filePath });
+    if (index === 0) connection.exec(MIGRATION);
+    connections.push(connection);
+  }
+  return {
+    connections,
+    close() {
+      for (const connection of connections) connection.close();
     },
   };
 }
@@ -139,7 +166,7 @@ const envFor = (db) => ({
   DB: db,
 });
 
-const isolateFor = (db, subject = "subject-one") => createBffRequestHandler({ env: envFor(db), upstreamFetch: upstreamFor(subject) });
+const isolateFor = (db, subject = "subject-one", upstreamOptions) => createBffRequestHandler({ env: envFor(db), upstreamFetch: upstreamFor(subject, upstreamOptions) });
 
 async function issueChallenge(handler) {
   const response = await call(handler, "/api/auth/challenge", {
@@ -175,6 +202,36 @@ async function writeSession(db, id, accountId, organizationId) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(id, accountId, organizationId, "subject-one", owner.address.toLowerCase(), 8453, ORIGIN, 1, GARBAGE_ENVELOPE, GARBAGE_ENVELOPE, now + 3600000, now + 28800000, new Date(now).toISOString(), new Date(now).toISOString())
     .run();
+}
+
+/** One live challenge record, in the shape the broker stores. */
+function liveChallenge(overrides = {}) {
+  return {
+    origin: ORIGIN,
+    walletAddress: owner.address,
+    chainId: 8453,
+    message: `unitynodes.io wants you to sign in with your Ethereum account: ${handle()}`,
+    expires: Date.now() + 300000,
+    ...overrides,
+  };
+}
+
+/** One live session record, in the shape the broker stores. */
+function liveSession(overrides = {}) {
+  return {
+    accessToken: `access-${handle()}`,
+    refreshToken: `refresh-${handle()}`,
+    accessExpires: Date.now() + 3600000,
+    origin: ORIGIN,
+    subjectId: "subject-one",
+    walletAddress: owner.address,
+    chainId: 8453,
+    tenantId: null,
+    organizationId: null,
+    expires: Date.now() + 28800000,
+    refreshing: null,
+    ...overrides,
+  };
 }
 
 let directory = null;
@@ -256,6 +313,70 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
       assert.equal(data.accountId, account.id);
       assert.equal(data.walletAddress, owner.address);
       assert.equal(data.planId, "pilot");
+    } finally {
+      isolates.close();
+    }
+  });
+
+  it("rotates, rewrites and deletes a session the second isolate never hydrated", async () => {
+    const isolates = openIsolates("never-hydrated");
+    try {
+      // Isolate A signs in with an access token that is already nearly expired,
+      // which is what makes the next request rotate it.
+      const signer = isolateFor(isolates.first, "subject-one", { expiresIn: 1, tokenSuffix: "initial" });
+      const { verified } = await signIn(signer);
+      assert.equal(verified.status, 200, await verified.clone().text());
+      const cookie = verified.headers.getSetCookie()[0].split(";")[0];
+      const id = cookie.split("=")[1];
+
+      const stored = () => isolates.first
+        .prepare("SELECT encrypted_access_token AS access, access_expires_at AS accessExpires FROM sessions WHERE id = ?")
+        .bind(id)
+        .first();
+      const before = await stored();
+      assert.ok(before, "the sign-in wrote a durable session row");
+
+      // Isolate B never held that row. It reads it through, and the refresh it
+      // performs is a delta against a row that was never in its baseline, so the
+      // write has to be an upsert on the primary key.
+      const reader = isolateFor(isolates.second, "subject-one", { tokenSuffix: "rotated" });
+      const served = await call(reader, "/api/session", { headers: { origin: ORIGIN, cookie } });
+      assert.equal(served.status, 200, await served.clone().text());
+      assert.equal((await served.json()).data.authenticated, true);
+
+      const after = await stored();
+      assert.notEqual(after.access, before.access, "the rotation rewrote the row");
+      assert.ok(after.accessExpires > before.accessExpires, "and it replaced the stale access token");
+
+      // The row now decrypts to the rotated token, read back by an isolate that
+      // never saw either isolate's working set.
+      const replayed = createD1WalletSessionStore({ db: isolates.first, storageKey: STORAGE_KEY });
+      await replayed.hydrate();
+      assert.equal((await replayed.loadSession(id)).accessToken, "access-subject-one-rotated");
+
+      // A blind write: a store that never read this row at all still updates it,
+      // because the delta is an upsert and needs no prior read.
+      const blind = createD1WalletSessionStore({ db: isolates.second, storageKey: STORAGE_KEY });
+      await blind.hydrate();
+      assert.equal(blind.sessions.size, 0);
+      blind.sessions.set(id, { ...(await replayed.loadSession(id)), accessToken: "blind-write", refreshToken: "blind-write" });
+      blind.persist();
+      await blind.flush();
+      const reloaded = createD1WalletSessionStore({ db: isolates.first, storageKey: STORAGE_KEY });
+      await reloaded.hydrate();
+      assert.equal((await reloaded.loadSession(id)).accessToken, "blind-write");
+
+      // Sign-out from an isolate that never hydrated the row: the deletion has to
+      // reach D1 even though the row was never part of its baseline.
+      const revoker = isolateFor(isolates.second, "subject-one", { tokenSuffix: "revoked" });
+      const signedOut = await call(revoker, "/api/auth/logout", {
+        method: "POST",
+        headers: { origin: ORIGIN, "content-type": "application/json", cookie },
+        body: JSON.stringify({}),
+      });
+      assert.equal(signedOut.status, 200, await signedOut.clone().text());
+      const remaining = await isolates.first.prepare("SELECT count(*) AS n FROM sessions WHERE id = ?").bind(id).first();
+      assert.equal(remaining.n, 0, "the row is deleted, not only forgotten");
     } finally {
       isolates.close();
     }
@@ -385,7 +506,11 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
       // Consume both the way the broker does: remove from the working set and
       // queue the delta. The rows are still in D1, because nothing has flushed.
       reader.challenges.delete(challenge);
+      // The removal is final the moment it is recorded, before any persist: a
+      // duplicate request in this isolate must not read the row back.
+      assert.equal(await reader.loadChallenge(challenge), null);
       reader.sessions.delete(session);
+      assert.equal(await reader.loadSession(session), null);
       reader.persist();
       assert.equal((await isolates.first.prepare("SELECT count(*) AS n FROM auth_challenges").first()).n, 1);
 
@@ -518,6 +643,79 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
       // from them either.
       assert.equal(sessions.challenges.size, 0);
       assert.equal(sessions.sessions.size, 0);
+    } finally {
+      isolates.close();
+    }
+  });
+
+  it("hydrates and serves a live set past the old 256-record ceiling", async () => {
+    // The ceiling this change removes: a fresh isolate used to wide-select the
+    // deployment's whole live set, so the 257th live session (or challenge) made
+    // hydrate throw for every isolate that had not seen it — an availability
+    // ceiling, and the next thing to bite a growing user base.
+    const OLD_CEILING = 256;
+    const WRITERS = 3;
+    const PER_WRITER = 100;
+    const isolates = openIsolateSet("ceiling", WRITERS + 2); // + a fresh store, + a fresh BFF isolate
+    try {
+      const challenges = [];
+      const sessions = [];
+      for (let writer = 0; writer < WRITERS; writer += 1) {
+        const store = createD1WalletSessionStore({ db: isolates.connections[writer], storageKey: STORAGE_KEY });
+        await store.hydrate();
+        for (let index = 0; index < PER_WRITER; index += 1) {
+          const challenge = handle();
+          const session = handle();
+          challenges.push(challenge);
+          sessions.push(session);
+          store.challenges.set(challenge, liveChallenge());
+          store.sessions.set(session, liveSession());
+        }
+        store.persist();
+        await store.flush();
+      }
+      assert.equal(challenges.length, WRITERS * PER_WRITER);
+      assert.ok(challenges.length > OLD_CEILING, "the premise: past the ceiling this change removes");
+
+      const live = (table) => isolates.connections[0]
+        .prepare(`SELECT count(*) AS n FROM ${table} WHERE expires_at > ?`)
+        .bind(Date.now())
+        .first();
+      assert.equal((await live("auth_challenges")).n, challenges.length, "every challenge row is durable");
+      assert.equal((await live("sessions")).n, sessions.length, "every session row is durable");
+
+      // A brand-new isolate: a connection that has never written, and a store
+      // object that has never loaded a row. Its hydrate must succeed, and it must
+      // not have to hold the live set to do it.
+      const fresh = createD1WalletSessionStore({ db: isolates.connections[WRITERS], storageKey: STORAGE_KEY });
+      await fresh.hydrate();
+      assert.equal(fresh.challenges.size, 0, "hydrate is not a wide read any more");
+      assert.equal(fresh.sessions.size, 0);
+
+      // Ask it about every live handle. It has to answer for all of them, and it
+      // must not retain all of them: the working set stays at its own bound while
+      // the number of records it was asked about keeps growing.
+      for (const id of challenges) assert.ok(await fresh.loadChallenge(id), `challenge ${id} must load`);
+      for (const id of sessions) assert.ok(await fresh.loadSession(id), `session ${id} must load`);
+      assert.ok(fresh.challenges.size <= OLD_CEILING, `retained ${fresh.challenges.size} challenges`);
+      assert.ok(fresh.sessions.size <= OLD_CEILING, `retained ${fresh.sessions.size} sessions`);
+      assert.ok(fresh.sessions.size < sessions.length, `retained ${fresh.sessions.size} of ${sessions.length} sessions`);
+      assert.ok(fresh.challenges.size < challenges.length, `retained ${fresh.challenges.size} of ${challenges.length} challenges`);
+
+      // And the end-to-end case the ceiling broke: an isolate that has never seen
+      // the session still serves it, against a database that is already past the
+      // ceiling when it hydrates.
+      const { verified } = await signIn(isolateFor(isolates.connections[0]));
+      assert.equal(verified.status, 200, await verified.clone().text());
+      const cookie = verified.headers.getSetCookie()[0].split(";")[0];
+      assert.equal((await live("sessions")).n, sessions.length + 1);
+
+      const serving = isolateFor(isolates.connections[WRITERS + 1]);
+      const session = await call(serving, "/api/session", { headers: { origin: ORIGIN, cookie } });
+      assert.equal(session.status, 200, await session.clone().text());
+      const data = (await session.json()).data;
+      assert.equal(data.authenticated, true, "a session this isolate never loaded still authenticates");
+      assert.equal(data.walletAddress, owner.address);
     } finally {
       isolates.close();
     }
