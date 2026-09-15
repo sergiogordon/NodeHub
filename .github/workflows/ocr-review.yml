@@ -44,8 +44,12 @@ jobs:
       contents: read
       actions: read # read the most recent successful review for the range base
     steps:
+      # The default branch, always: this workflow reviews main and nothing
+      # else, and a manual dispatch from a feature ref must not check that
+      # ref's scripts out next to the review key.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
         with:
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           # Never leave a token in .git/config for the reviewed code to read.
           persist-credentials: false
@@ -76,14 +80,26 @@ jobs:
           case "$EVENT_NAME" in
             schedule)
               # Base is the head of the most recent successful run of this
-              # workflow, but only while it is still an ancestor of HEAD: a
-              # rewritten main invalidates it. The lookup is trigger-agnostic: a
-              # manual dispatch that reviewed a range is a real review of main,
-              # so its head is a legitimate base. The merge-base guard below
-              # refuses a base that is not an ancestor, and an ancestor base can
-              # only make a night review more than usual, never less, so the
-              # failure mode is over-reviewing rather than skipping.
-              previous="$(gh run list --workflow=ocr-review.yml --status=success --limit=1 --json headSha --jq '.[0].headSha' 2>/dev/null || true)"
+              # workflow that reviewed main, whatever triggered it, but only
+              # while it is still an ancestor of HEAD: a rewritten main
+              # invalidates it. `--branch main` pins the base to a review of
+              # main, so a manual dispatch of some other ref can never supply
+              # it. The merge-base guard below refuses a base that is not an
+              # ancestor, and an ancestor base can only make a night review
+              # more than usual, never less, so the failure mode is
+              # over-reviewing rather than skipping.
+              #
+              # A failing lookup is not a quiet night: swallowing the error
+              # would turn a broken token, a rate limit or a gh failure into an
+              # empty base, which silently falls back to the 24-hour window -
+              # or, when that window holds no commits either, into a green
+              # "nothing new on main".
+              gh_status=0
+              previous="$(gh run list --workflow=ocr-review.yml --branch main --status=success --limit=1 --json headSha --jq '.[0].headSha // ""')" || gh_status=$?
+              if [ "$gh_status" -ne 0 ]; then
+                echo "::error::The OCR base lookup failed: gh run list exited $gh_status. That is not a quiet night - check that the workflow token can read Actions runs (actions: read) and that the GitHub API is reachable, then re-run."
+                exit 1
+              fi
               base=""
               if [ -n "$previous" ] && git merge-base --is-ancestor "$previous" HEAD 2>/dev/null; then
                 base="$previous"
@@ -259,10 +275,11 @@ jobs:
     permissions:
       contents: write # repository_dispatch only (workflow_dispatch/repository_dispatch are the documented GITHUB_TOKEN exceptions)
     steps:
-      # Trusted ref only. No unreviewed ref can run code in this job.
+      # The default branch only. This job holds contents:write, so it must never
+      # execute a non-default-branch script, whatever ref the run came from.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Check trusted OCR scripts

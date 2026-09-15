@@ -1582,7 +1582,7 @@ test("ocr workflow keeps the fail-closed review architecture", () => {
   assert.match(notifySection, /if: always\(\) && needs\.review\.outputs\.reviewed == 'true'/);
   assert.match(notifySection, /contents: write/);
   // The notify job still checks out a trusted ref, never an untrusted one.
-  assert.match(notifySection, /ref: \$\{\{ github\.sha \}\}/);
+  assert.match(notifySection, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(notifySection, /persist-credentials: false/);
   assert.match(notifySection, /if \[ -f scripts\/ocr-ci-notify\.mjs \]; then/);
   assert.match(notifySection, /name: ocr-ci-review-\$\{\{ github\.run_id \}\}/);
@@ -1600,16 +1600,40 @@ test("ocr workflow resolves the nightly range from the previous successful run",
 
   // The job reads run history with the workflow token, so it holds actions:read.
   assert.match(reviewSection, /GH_TOKEN: \$\{\{ github\.token \}\}/);
-  // The base lookup is trigger-agnostic: any successful run of this workflow
-  // reviewed main, so any of them is a legitimate base. The event filter is
-  // what had to go; the success/limit filters are what keep the run honest.
+  // The base lookup is trigger-agnostic but branch-pinned: the last successful
+  // review OF MAIN, whatever triggered it. The event filter is what had to go;
+  // --branch main, --status=success and --limit=1 are what keep it honest.
   const lookup = (reviewSection.match(/gh run list[^\n]*/) ?? [""])[0];
   assert.match(lookup, /--workflow=ocr-review\.yml/);
   assert.doesNotMatch(lookup, /--event=/, "the base lookup must not filter by event");
+  assert.match(lookup, /--branch main/, "the base lookup must be pinned to main");
   assert.match(lookup, /--status=success/);
   assert.match(lookup, /--limit=1/);
-  assert.match(lookup, /--json headSha --jq '\.\[0\]\.headSha'/);
+  // The jq fallback keeps a zero-match repository on an empty string, not the
+  // literal `null`, which would resolve as a bogus base.
+  assert.match(lookup, /--json headSha --jq '\.\[0\]\.headSha \/\/ ""'/);
   assert.doesNotMatch(reviewSection, /--event=schedule/);
+
+  // A failing lookup fails the run instead of quietly falling back: the old
+  // `2>/dev/null || true` swallow is gone, the exit status is checked, and a
+  // non-zero exit reports an error and stops.
+  const scheduleBranch = reviewSection.slice(
+    reviewSection.indexOf("            schedule)"),
+    reviewSection.indexOf("            *)"),
+  );
+  assert.ok(scheduleBranch.length > 0, "the schedule branch should be found");
+  assert.doesNotMatch(scheduleBranch, /\|\| true/, "the lookup must not swallow its own failure");
+  // The probe's stderr is suppressed on purpose; the lookup's is not.
+  assert.doesNotMatch(lookup, /2>\/dev\/null/);
+  assert.match(scheduleBranch, /if \[ -n "\$previous" \] && git merge-base --is-ancestor "\$previous" HEAD 2>\/dev\/null; then/);
+  assert.match(scheduleBranch, /gh_status=\$\?/);
+  assert.match(scheduleBranch, /if \[ "\$gh_status" -ne 0 \]; then/);
+  assert.match(scheduleBranch, /::error::The OCR base lookup failed/);
+  assert.ok(
+    scheduleBranch.indexOf("::error::The OCR base lookup failed") <
+      scheduleBranch.indexOf("exit 1"),
+    "the lookup failure must exit non-zero after reporting the cause",
+  );
   // The previous head is accepted only while it is still an ancestor of HEAD.
   assert.match(reviewSection, /git merge-base --is-ancestor "\$previous" HEAD/);
   // Otherwise the base is the newest commit before the 24-hour window.
@@ -1741,4 +1765,29 @@ test("ocr workflow keeps the key inside the single review step", () => {
   const inStep = ocrStep.match(/OPENCODE_GO_API_KEY/g) ?? [];
   assert.ok(everywhere > 0, "the key name must appear");
   assert.equal(everywhere, inStep.length, "OPENCODE_GO_API_KEY must appear only inside the OCR step");
+});
+
+test("ocr workflow checks out the default branch in both jobs", () => {
+  const workflow = readOcrWorkflow();
+  const [reviewSection, notifySection] = splitOcrJobs(workflow);
+
+  // A manual dispatch can name any ref, so neither the job that holds the
+  // review key nor the job that holds contents:write may check that ref out.
+  for (const [jobName, section] of [["review", reviewSection], ["notify", notifySection]]) {
+    const checkout = section.indexOf("uses: actions/checkout@");
+    assert.notEqual(checkout, -1, `${jobName} should check out`);
+    const block = section.slice(checkout, checkout + 400);
+    assert.match(
+      block,
+      /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/,
+      `${jobName} must check out the default branch`,
+    );
+    assert.match(block, /persist-credentials: false/);
+  }
+  assert.equal(
+    (workflow.match(/ref: \$\{\{ github\.event\.repository\.default_branch \}\}/g) ?? []).length,
+    2,
+  );
+  assert.doesNotMatch(workflow, /ref: \$\{\{ github\.sha \}\}/, "no checkout may use a bare github.sha ref");
+  assert.doesNotMatch(workflow, /ref: \$\{\{ github\.event\.pull_request/);
 });

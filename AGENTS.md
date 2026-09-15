@@ -79,9 +79,11 @@ logs. Each nightly reviews everything that landed on `main` since the head of
 the most recent successful review of `main`, whichever trigger produced it, and
 a night when `main` has not moved makes no model call at all. The review job is
 `contents: read` plus `actions: read` with
-`persist-credentials: false`, and a separate notification job checks out the
-trusted ref and runs only that ref's scripts, holding `contents: write` for
-the optional dispatch. Default is advisory; set repo variable
+`persist-credentials: false`. Both jobs check out the repository's default
+branch, never the dispatched ref, so a `workflow_dispatch` from a feature ref
+never runs that ref's scripts next to the review key or the write token; the
+notification job holds `contents: write` for the optional dispatch. Default is
+advisory; set repo variable
 `OCR_MERGE_GATE=true` to fail on critical/high — the enforcement step runs
 after the artifact upload, so a failing gate still hands off. Skipped or
 zero-file reviews are explicit NOT REVIEWED failures
