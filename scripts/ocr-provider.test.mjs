@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -33,14 +34,30 @@ test("the router file is referenced by command, and the environment is the fallb
   const fromFile = resolveCredential({ env: {}, home });
   assert.equal(fromFile.source, ROUTER_KEY_PATH);
   assert.match(fromFile.apiKeyCmd, /^cat '.+opencode-go-api-key\.secret'$/);
-  assert.equal(fromFile.apiKey, undefined, "the key file must not be read into this process at all");
+  // `readKeyFile` reads the file to prove it is not empty, but the value never
+  // leaves the helper: the credential the caller gets is the command.
+  assert.equal(fromFile.apiKey, undefined, "the secret must not be part of the returned credential");
   const empty = tempHome(context);
   assert.deepEqual(resolveCredential({ env: { OPENCODE_GO_API_KEY: "  key-from-env  " }, home: empty }), {
-    apiKey: "key-from-env",
+    apiKeyCmd: "printenv OPENCODE_GO_API_KEY",
     source: "OPENCODE_GO_API_KEY",
-    persistsSecret: true,
   });
   assert.throws(() => resolveCredential({ env: { OPENCODE_GO_API_KEY: "   " }, home: tempHome(context) }), /No OpenCode Go API key found/);
+});
+
+test("the key command survives a home path a shell would otherwise split", (context) => {
+  // A home directory is an operator input, not a constant: spaces, quotes, a
+  // dollar sign and a newline are all legal in a path and all have to arrive at
+  // `cat` as one argument. The command is run by the shell the CLI uses, so the
+  // assertion is made against the real shell rather than against the string.
+  const base = mkdtempSync(join(tmpdir(), "ocr-provider-quote-"));
+  context.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, "home with 'quote' $dollar and\nnewline");
+  mkdirSync(join(home, ".codex", "codex-router"), { recursive: true });
+  writeFileSync(join(home, ".codex", "codex-router", "opencode-go-api-key.secret"), "key-value-123\n");
+
+  const { apiKeyCmd } = resolveCredential({ env: {}, home });
+  assert.equal(execFileSync("/bin/sh", ["-c", apiKeyCmd], { encoding: "utf8" }).trim(), "key-value-123");
 });
 
 test("configuring merges into the operator config instead of replacing it", (context) => {
@@ -59,13 +76,13 @@ test("configuring merges into the operator config instead of replacing it", (con
       null,
       2,
     )}\n`,
+    { mode: 0o600 },
   );
 
-  const { path: written, model, replacedProvider, persistsSecret } = configure({ env: {}, home });
+  const { path: written, model, replacedProvider } = configure({ env: {}, home });
   assert.equal(written, path);
   assert.equal(model, "deepseek-flash");
   assert.equal(replacedProvider, "deepseek", "the operator is told which default was displaced");
-  assert.equal(persistsSecret, false);
   const config = JSON.parse(readFileSync(path, "utf8"));
   assert.equal(config.provider, "opencode-go");
   assert.equal(config.custom_providers["opencode-go"].url, "https://opencode.ai/zen/go/v1");

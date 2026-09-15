@@ -32,17 +32,18 @@ function readKeyFile(fs, path) {
     return fs.readFileSync(path, "utf8").trim();
   } catch (error) {
     // An unreadable key file is not "no key": say which problem it is.
-    throw new Error(`could not read ${ROUTER_KEY_PATH}: ${error.code ?? error.message}`);
+    throw new Error(`could not read ${path}: ${error.code ?? error.message}`);
   }
 }
 
 /**
  * Prefer the credential that is already on disk over one in the environment.
  *
- * When the key comes from the router's file it is referenced by `api_key_cmd`,
- * so the secret itself never lands in the OCR config: the CLI runs the command
- * and keeps the value in memory. An environment-only key has nothing to point
- * at, so it is written inline and the caller is told that it was.
+ * Either way the credential is referenced by `api_key_cmd` rather than copied:
+ * the CLI runs the command and keeps the value in memory, so no key is ever
+ * written into the OCR config. An environment-only key is read with `printenv`
+ * at review time, which means it has to still be exported then — the summary
+ * says so.
  */
 export function resolveCredential({ env = process.env, home = homedir(), fs = { existsSync, readFileSync } } = {}) {
   const path = expandHome(ROUTER_KEY_PATH, home);
@@ -50,7 +51,7 @@ export function resolveCredential({ env = process.env, home = homedir(), fs = { 
     if (readKeyFile(fs, path)) return { apiKeyCmd: `cat ${shellQuote(path)}`, source: ROUTER_KEY_PATH };
   }
   const fromEnv = typeof env.OPENCODE_GO_API_KEY === "string" ? env.OPENCODE_GO_API_KEY.trim() : "";
-  if (fromEnv) return { apiKey: fromEnv, source: "OPENCODE_GO_API_KEY", persistsSecret: true };
+  if (fromEnv) return { apiKeyCmd: "printenv OPENCODE_GO_API_KEY", source: "OPENCODE_GO_API_KEY" };
   throw new Error(
     `No OpenCode Go API key found. Set OPENCODE_GO_API_KEY, or write the key to ${ROUTER_KEY_PATH}.`,
   );
@@ -110,9 +111,11 @@ export function configure({ env = process.env, home = homedir() } = {}) {
   const previous = readConfig(path, displayPath(path, home));
   const next = withOpenCodeGo(previous, credential);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  // Write beside the target and rename, so the live file is never briefly
-  // created with umask permissions before the chmod below lands and a failed
-  // write cannot truncate a working config.
+  // Write beside the target and rename. The staged file is created 0600 and a
+  // umask can only remove bits from that, so the config is never readable by
+  // anyone else at any point; the rename then publishes it whole, so a failed
+  // write cannot truncate a working config. The chmod is for the case a
+  // pre-existing file was looser than the new one.
   const staged = `${path}.tmp-${process.pid}`;
   writeFileSync(staged, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
   renameSync(staged, path);
@@ -120,27 +123,28 @@ export function configure({ env = process.env, home = homedir() } = {}) {
   return {
     path,
     source: credential.source,
-    persistsSecret: credential.persistsSecret === true,
     model: next.custom_providers[OCR_PROVIDER].model,
     replacedProvider: typeof previous.provider === "string" ? previous.provider : null,
   };
 }
 
 function displayPath(path, home) {
-  return path.startsWith(home) ? path.replace(home, "~") : path;
+  const prefix = home.endsWith("/") ? home : `${home}/`;
+  return path.startsWith(prefix) ? `~/${path.slice(prefix.length)}` : path;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(entry).href) {
   try {
-    const { path, source, model, persistsSecret, replacedProvider } = configure();
+    const { path, source, model, replacedProvider } = configure();
     console.log(`OpenCode Go is now the OCR provider in ${displayPath(path, homedir())}`);
     console.log(`key source: ${source} (value never printed)`);
     console.log(`model: ${model}`);
     if (replacedProvider && replacedProvider !== OCR_PROVIDER) {
       console.log(`note: the default provider was ${replacedProvider}; its settings were kept and can be restored with "ocr config set provider ${replacedProvider}"`);
     }
-    if (persistsSecret) {
-      console.log("note: the key came from the environment, so it was written into that config file; set it in a shell profile or point the router file at it to avoid that");
+    if (source === "OPENCODE_GO_API_KEY") {
+      console.log("note: that command reads the variable at review time, so keep it exported in the shell that runs ocr:review");
     }
   } catch (error) {
     console.error(error.message);

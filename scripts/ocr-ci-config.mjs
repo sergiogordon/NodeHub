@@ -69,7 +69,7 @@ export function configPathFor(home) {
 }
 
 export function writeOcrCiConfig(apiKey, home, { sessionId } = {}) {
-  if (!apiKey) throw new Error("OPENCODE_GO_API_KEY is required for OCR CI");
+  if (!(typeof apiKey === "string" && apiKey.trim())) throw new Error("OPENCODE_GO_API_KEY is required for OCR CI");
   if (!home) throw new Error("writeOcrCiConfig requires an isolated HOME directory");
   const dir = join(home, ".opencodereview");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
