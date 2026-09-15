@@ -22,7 +22,7 @@ jobs:
           import { writeFileSync } from 'node:fs';
           import { runBundleAudit } from './server/bundle-audit.mjs';
           const original = globalThis.fetch;
-          const terms = ['licenses_get_by_ids', 'licenses_get_licenses', 'messaging_conversation_get_for_lease', 'messaging_conversation_get', 'messaging_contact_eligibility_get', 'get_lease_id_by_license'];
+          const terms = ['getLicense(', 'getLicensesByIds(', 'getAllLicenseIds(', 'getConversation('];
           const captured = [];
           globalThis.fetch = async (...args) => {
             const response = await original(...args);
@@ -31,8 +31,8 @@ jobs:
               const source = await response.clone().text();
               for (const term of terms) {
                 let position = source.indexOf(term), count = 0;
-                while (position >= 0 && count++ < 8) {
-                  captured.push({ url, term, snippet: source.slice(Math.max(0, position - 600), position + 1800) });
+                while (position >= 0 && count++ < 16) {
+                  captured.push({ url, term, snippet: source.slice(Math.max(0, position - 500), position + 1200) });
                   position = source.indexOf(term, position + term.length);
                 }
               }
