@@ -14,6 +14,7 @@
  *   ACCEPT_RESUME=1 node scripts/cloudflare-acceptance.mjs  # the cookie still works
  *
  * Usage:
+ *   node scripts/cloudflare-acceptance.mjs https://staging.example  # target
  *   ACCEPT_BASE_URL=https://staging.example node scripts/...   # any origin
  *   ACCEPT_PRIVATE_KEY=0x... node scripts/...                  # reuse a wallet
  *   ACCEPT_STATE_FILE=/tmp/state.json node scripts/...         # resume location
@@ -24,13 +25,14 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { acceptanceBaseUrl, acceptanceStateFile } from "./acceptance-target.mjs";
 
-const BASE = (process.env.ACCEPT_BASE_URL ?? "https://nodehub.nodehub-uno.workers.dev").replace(/\/$/, "");
+const BASE = acceptanceBaseUrl(process.env.ACCEPT_BASE_URL, process.argv.slice(2)[0]);
 const ORIGIN = new URL(BASE).origin;
 const SECURE_ORIGIN = ORIGIN.startsWith("https:");
 const CHAIN_ID = Number(process.env.ACCEPT_CHAIN_ID ?? 8453);
 const TIMEOUT_MS = Number(process.env.ACCEPT_TIMEOUT_MS ?? 30000);
-const STATE_FILE = process.env.ACCEPT_STATE_FILE ?? `/tmp/nodehub-acceptance-${new URL(BASE).hostname}.json`;
+const STATE_FILE = acceptanceStateFile(BASE, process.env.ACCEPT_STATE_FILE);
 const RESUME = process.env.ACCEPT_RESUME === "1";
 
 const results = [];
