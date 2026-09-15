@@ -297,6 +297,69 @@ is not mistaken for an oversight.
   the write is suspended, so two overlapping requests in one isolate cannot drop
   each other's write.
 
+### The fleet scan cannot finish on one invocation
+
+This is the one place where the Cloudflare profile does not yet carry the
+product, and it was found by using it rather than by reasoning about it.
+
+An operator signed into production with their real wallet and asked for the
+earning-license counts. The request failed after about four seconds with a 502
+and the UI showed "We couldn't load this section" — correctly refusing to draw a
+guess. The Worker's own structured line named the cause:
+
+```text
+provider_fetch_failed
+  path:    /rest/v1/rpc/statistics_license_performance
+  message: Too many subrequests by single Worker invocation.
+```
+
+The arithmetic is unambiguous. `countEarningLicenses` reads the provider's
+25-row page, matching the provider's own table, and re-reads membership before
+and after, so a complete scan of an N-license fleet costs `N/25 + 2`
+subrequests. The operator's fleet is 5,005 licenses: **203 subrequests**. A
+Worker invocation gets **50** by default. The scan cannot reach the end of the
+second page block, let alone the fleet, and it fails closed rather than
+returning a partial count — which is the right failure, but it is still a
+failure.
+
+This is precisely the case the plan's Phase 12 anticipated ("Do not move this
+immediately unless synchronous Worker execution proves problematic"). It has now
+proven problematic, with a measurement rather than a hypothesis.
+
+There are exactly two ways out, and they are not equivalent:
+
+```text
+1. Workers Paid plan + "limits": { "subrequests": 1000 }
+   One line of config. 203 subrequests fits with headroom, and 1,000 also
+   covers the scan's own MAX_LICENSES of 10,000 (400 pages + 2 membership
+   reads). It is also the plan that unlocks the Queue/Workflow consumer the
+   same phase calls for, so the scan can eventually leave the request path
+   entirely. Cost: the Workers Paid subscription.
+
+2. Several invocations, on the current plan
+   Give the route an explicit page window and let the client walk the windows,
+   aggregating only when every window reports complete coverage. Each request
+   then spends its own 50-subrequest budget, so ~5 requests cover the fleet.
+   No new spend, but it is a real change to a path whose whole design is
+   "counts appear only when complete coverage is verified", and it moves the
+   scan's shape — which is the shape Phase 12 wants anyway, just reached from
+   the other direction.
+```
+
+The config route cannot be taken unilaterally even though it is one line: the
+API refuses any `limits` block on the Free plan —
+
+```text
+CPU limits are not supported for the Free plan. Switch to a paid plan …
+[code: 100328]
+```
+
+— so the ceiling is a plan decision, not a code decision, and it is the
+operator's to make. Until then this stands as the single known functional gap
+between the Node profile and the Cloudflare profile, and nothing pretends
+otherwise: the counts stay `—`, the chart says it will not draw a guessed
+trend, and the scan's own bounded-failure path is what reports it.
+
 ### Cross-isolate visibility
 
 `hydrate()` is memoized for the isolate's lifetime, and every lookup is a
@@ -587,7 +650,11 @@ is the last resort, not the first.
    landed; the fleet-scan pair names the tenant the scan ran for and carries the
    terminal status and elapsed time, never a payload, a license id or an
    upstream message.
-6. Fleet-scan job durability. Done for the store. `server/storage/d1-fleet-scan-store.mjs`
+6. **Fleet scan on a real fleet — open, and it needs a decision.** The store is
+   durable (see below) but the scan itself cannot finish on one invocation at
+   this fleet size on the current plan; see
+   [The fleet scan cannot finish on one invocation](#the-fleet-scan-cannot-finish-on-one-invocation).
+   Everything below is the durability half, which is done. `server/storage/d1-fleet-scan-store.mjs`
    writes the six-field summary — identity, account scope, executor, timestamps
    and a bounded outcome, never the payload — to `fleet_scan_jobs`
    (`migrations/0002_fleet_scan_jobs.sql`), and `server/bff.mjs` selects it

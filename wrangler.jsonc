@@ -4,6 +4,19 @@
   "main": "server/cloudflare-worker.mjs",
   "compatibility_date": "2026-09-14",
   "compatibility_flags": ["nodejs_compat"],
+  // A complete earning-license scan reads the provider's 25-row page once per
+  // page and re-reads membership before and after, so an N-license fleet costs
+  // N/25 + 2 subrequests in a single invocation. This deployment's ceiling is
+  // the Free-plan default of 50, measured: the operator's 5,005-license fleet
+  // aborted in production with "Too many subrequests by single Worker
+  // invocation" after roughly twelve pages. `limits.subrequests` is the knob,
+  // but the API refuses any `limits` block on the Free plan ("CPU limits are not
+  // supported for the Free plan", code 100328), so it cannot be set here. A
+  // Workers Paid plan allows up to 1,000, which covers the scan's own
+  // `MAX_LICENSES` of 10,000 (400 pages plus two membership reads) with
+  // headroom; without it the counts have to come from several invocations
+  // instead of one. See "The fleet scan cannot finish on one invocation" in
+  // docs/cloudflare-migration.md.
   "workers_dev": true,
   "preview_urls": true,
   "observability": {
