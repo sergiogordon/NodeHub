@@ -227,11 +227,15 @@ export function assertReportMatches(parsed, { expectedHeadSha } = {}) {
  *
  * Line breaks are flattened first: git permits newlines in filenames, so a
  * path like "evil\n## Injected" would otherwise close the code span and start
- * a new Markdown line (or a heading) in the rendered summary.
+ * a new Markdown line (or a heading) in the rendered summary. Plain `\r`/`\n`
+ * is not the whole class: git allows any byte but NUL and `/`, so the Unicode
+ * line and paragraph separators (U+2028/U+2029), NEL (U+0085), and the vertical
+ * tab and form feed controls are folded in the same pass. Only values that
+ * already carried a separator change; ordinary text renders exactly as before.
  */
 export function escapeMarkdownInline(value) {
   return String(value ?? "")
-    .replace(/[\r\n]+/g, " ")
+    .replace(/[\r\n\v\f\u2028\u2029\u0085]+/g, " ")
     .replace(/\s{2,}/g, " ")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

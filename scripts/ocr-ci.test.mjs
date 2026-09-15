@@ -392,6 +392,40 @@ test("escapeMarkdownInline flattens a filename that contains line breaks", () =>
   );
 });
 
+test("escapeMarkdownInline folds Unicode line and paragraph separators", () => {
+  // Git permits any byte but NUL and `/` in a filename, so a lone U+2028 or
+  // U+2029 (and NEL, vertical tab, form feed) can arrive where only `\r`/`\n`
+  // were expected and start a new Markdown line inside the code span.
+  const separators = ["\u2028", "\u2029", "\u0085", "\u000b", "\u000c"];
+  for (const separator of separators) {
+    const flattened = escapeMarkdownInline(`evil${separator}## Injected`);
+    assert.equal(flattened, "evil ## Injected", JSON.stringify(separator));
+    assert.ok(!flattened.includes(separator), `${JSON.stringify(separator)} must not survive`);
+  }
+
+  // Ordinary values are untouched: no separator means no change, including
+  // non-ASCII text that is not a terminator.
+  assert.equal(escapeMarkdownInline("plain path/to/file.mjs"), "plain path/to/file.mjs");
+  assert.equal(escapeMarkdownInline("caf\u00e9\u2014menu.md"), "caf\u00e9\u2014menu.md");
+
+  // The rendered summary is the real sink: a Unicode separator in a preview
+  // path cannot end its code span and open a heading on the next line.
+  const summary = buildNotApplicableSummary({
+    files: [{ path: "evil\u2028## Injected", status: "modified", excludeReason: "unsupported_ext", willReview: false }],
+    totalFiles: 1,
+    reviewableCount: 0,
+    excludedCount: 1,
+  });
+  assert.match(summary, /`evil ## Injected` - modified, excluded: `unsupported_ext`/);
+  assert.ok(
+    summary.split(/\r\n|[\n\r\v\f\u2028\u2029\u0085]/).every(line => !/^\s*#+\s*Injected/.test(line)),
+    "an injected Unicode separator must never render as a heading",
+  );
+  for (const separator of separators) {
+    assert.ok(!summary.includes(separator), `the summary must not carry ${JSON.stringify(separator)}`);
+  }
+});
+
 test("redactPreviewDiagnostic removes the key, masks sk- tokens, and stays bounded", () => {
   const realKey = "sk-live-not-a-real-key-000111";
   const embedded = redactPreviewDiagnostic(`failed with ${realKey} in it`, realKey);
@@ -929,6 +963,58 @@ test("a range whose only changes are out of scope exits 0 with a notice and no r
   );
 });
 
+test("a hosted run consumes the gate outputs and step summary from the Actions files", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-sinks-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  writePreviewStub(
+    dir,
+    JSON.stringify({
+      files: [
+        {
+          path: "docs/cloudflare-migration.md",
+          status: "modified",
+          will_review: false,
+          exclude_reason: "unsupported_ext",
+        },
+      ],
+      total_files: 1,
+      reviewable_count: 0,
+      excluded_count: 1,
+    }),
+  );
+
+  // The hosted workflow reads the outputs and the summary from these two files,
+  // not from the console fallback, so point the runner at temp files and assert
+  // what it really wrote. The files live under the per-test temp dir, so the
+  // after-hook removes them and nothing lands in the repository.
+  const outputPath = join(dir, "github-output.txt");
+  const summaryPath = join(dir, "github-step-summary.md");
+  const result = runReviewer(dir, { GITHUB_OUTPUT: outputPath, GITHUB_STEP_SUMMARY: summaryPath });
+  const stdout = `${result.stdout}${result.stderr}`;
+
+  assert.equal(result.status, 0, stdout);
+  assert.ok(existsSync(outputPath), "the runner must write GITHUB_OUTPUT");
+  const outputs = readFileSync(outputPath, "utf8");
+  assert.match(outputs, /^status=not_applicable$/m);
+  assert.match(outputs, /^gate=passed$/m);
+  assert.match(outputs, /^files_reviewed=0$/m);
+  assert.match(outputs, /^blocking=0$/m);
+  assert.match(outputs, /^partial=false$/m);
+  assert.doesNotMatch(
+    result.stdout,
+    /output status=/,
+    "with GITHUB_OUTPUT set the outputs go to the file, not the console fallback",
+  );
+
+  assert.ok(existsSync(summaryPath), "the runner must write GITHUB_STEP_SUMMARY");
+  const summary = readFileSync(summaryPath, "utf8");
+  assert.match(summary, /## Open Code Review \(CI\)/);
+  assert.match(summary, /every changed file in the resolved range is outside the review scope/);
+  assert.match(summary, /`docs\/cloudflare-migration\.md` - modified, excluded: `unsupported_ext`/);
+  assert.ok(result.stdout.endsWith(summary), "the step summary file must match the echoed summary");
+  assert.equal(existsSync(join(dir, "review-ran")), false, "the stub review must not run");
+});
+
 test("a preview counter of zero cannot stop a review whose file will be reviewed", (context) => {
   const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-negative-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -998,7 +1084,10 @@ test("a failing preview publishes neither the key nor unbounded stderr", (contex
     { mode: 0o755 },
   );
 
-  const result = runReviewer(dir);
+  // The step-summary file is the sink a hosted run publishes, so write it and
+  // assert the redaction reached the file rather than only stdout.
+  const summaryPath = join(dir, "github-step-summary.md");
+  const result = runReviewer(dir, { GITHUB_STEP_SUMMARY: summaryPath });
   const stdout = `${result.stdout}${result.stderr}`;
 
   assert.equal(result.status, 1, stdout);
@@ -1007,6 +1096,16 @@ test("a failing preview publishes neither the key nor unbounded stderr", (contex
   assert.match(stdout, /the OCR scope preview could not run \(exit status 3\)/);
   assert.doesNotMatch(stdout, /x{400}/, "raw stderr is truncated before it is published");
   assert.equal(existsSync(join(dir, "review-ran")), false, "the review must not run");
+
+  assert.ok(existsSync(summaryPath), "the failing run must still write GITHUB_STEP_SUMMARY");
+  const summary = readFileSync(summaryPath, "utf8");
+  assert.ok(!summary.includes("sk-test-not-real"), "the key must not reach the step summary file");
+  assert.ok(
+    !/\bsk-[A-Za-z0-9_-]{8,}/.test(summary),
+    "no sk- style token may reach the step summary file",
+  );
+  assert.match(summary, /\[REDACTED\]/);
+  assert.doesNotMatch(summary, /x{400}/, "the raw stderr must stay truncated in the file too");
 });
 
 test("notify isolates webhook failures and still prepares the PR comment", async (context) => {
