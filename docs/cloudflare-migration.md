@@ -411,11 +411,13 @@ src index.html vite.config.ts` returns exactly them and nothing else.
 `git merge-base --is-ancestor`.
 
 ```text
-main                       b8db201  the license-index fix (a883c72) and the
+deployed revision          b8db201  the license-index fix (a883c72) and the
                            challenge fix (dad2251) on top of 25866a9; 25866a9,
-                           eda7e45, 41419f5 and 6aca857 are all ancestors of it
+                           eda7e45, 41419f5 and 6aca857 are all ancestors of it.
+                           Commits to this file after it are documentation only
 runtime since 41419f5      a883c72, dad2251 and 25866a9 only
-workflows on main          Verify and Open Code Review both pass at a883c72
+workflows                  Verify and Open Code Review both pass on the push
+                           carrying this revision, and on the a883c72 push
 production worker version  d40408ab-211f-44f7-920f-edbf2cfefa5d
                            b7ba8105-d4cd-40f4-8c61-13e562e3a6b6 immediately before it
 staging worker version     e6f5ba82-3da5-4b8c-af36-78460e766440
