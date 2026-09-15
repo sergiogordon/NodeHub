@@ -163,10 +163,27 @@ test("provider transport does not follow redirects or forward tokens to the brid
   const calls = [];
   const request = createProviderHttp({ fetchImpl: async (url, options) => { calls.push({ url, options }); return Response.json([]); } });
   await request("/bridge/requests?owner=test", { bridge: true });
-  assert.equal(calls[0].options.redirect, "error");
+  // `redirect: "error"` was the original expression of this rule, but workerd
+  // refuses the value outright, which made every upstream call from the
+  // Cloudflare Worker fail. The rule is enforced on the response instead.
+  assert.equal(calls[0].options.redirect, "manual");
+  assert.notEqual(calls[0].options.redirect, "error");
   assert.equal(calls[0].options.headers.authorization, undefined);
   assert.equal(calls[0].options.headers.apikey, undefined);
   await assert.rejects(request("/bridge/requests", { bridge: true, accessToken: "test" }), { code: "BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN" });
+});
+
+test("a provider redirect is refused rather than followed", async () => {
+  const calls = [];
+  const request = createProviderHttp({
+    fetchImpl: async (url) => {
+      calls.push(url);
+      if (calls.length > 1) throw new Error("PROVIDER_REDIRECT_WAS_FOLLOWED");
+      return new Response(null, { status: 302, headers: { location: "https://evil.example/steal" } });
+    },
+  });
+  await assert.rejects(request("/auth/v1/token?grant_type=web3"), { code: "PROVIDER_REDIRECT_BLOCKED" });
+  assert.equal(calls.length, 1);
 });
 
 test("provider paths reject traversal, fragments, and encoded separators", async () => {
