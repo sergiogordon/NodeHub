@@ -14,3 +14,29 @@ test("hosted live mode requires HTTPS, durable encrypted stores and disabled dev
   assert.throws(() => assertProductionConfig({ ...env, NODEHUB_TENANT_STORE_PATH: env.NODEHUB_SESSION_STORE_PATH }, config), /PATH_COLLISION/);
   for (const flag of ["demoSessionEnabled", "localAuthEnabled", "messagingLiveAccepted", "liveMutationsAccepted"]) assert.throws(() => assertProductionConfig(env, { ...config, [flag]: true }), /FORBIDDEN/);
 });
+
+const d1 = { prepare() {}, batch() {} };
+const workerEnv = { NODE_ENV: "production", NODEHUB_DEPLOYMENT: "cloudflare-workers", NODEHUB_STORAGE_KEY: "d".repeat(64), DB: d1 };
+
+test("the Cloudflare deployment proves durable storage with a D1 binding plus the Worker Secret", () => {
+  assert.throws(() => assertProductionConfig({ ...workerEnv, DB: undefined }, config), /D1_BINDING_REQUIRED/);
+  assert.throws(() => assertProductionConfig({ ...workerEnv, DB: { prepare() {} } }, config), /D1_BINDING_REQUIRED/);
+  assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY: undefined }, config), /ENCRYPTED_STORAGE_REQUIRED/);
+  assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY: "e".repeat(63) }, config), /ENCRYPTED_STORAGE_REQUIRED/);
+  assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_DEPLOYMENT: "something-else" }, config), /LIVE_MODE_LOCAL_ONLY/);
+  assert.throws(() => assertProductionConfig(workerEnv, { ...config, allowedOrigins: ["http://app.nodehub.example"] }), /HTTPS_REQUIRED/);
+  assert.throws(() => assertProductionConfig(workerEnv, { ...config, demoSessionEnabled: true }), /FORBIDDEN/);
+  // A Worker must never be handed filesystem storage it cannot own, because a
+  // "successful" file write there is not durable.
+  for (const field of ["NODEHUB_SESSION_STORE_PATH", "NODEHUB_EARNING_HISTORY_PATH", "NODEHUB_TENANT_STORE_PATH"]) {
+    assert.throws(() => assertProductionConfig({ ...workerEnv, [field]: "/data/store.enc" }, config), /FILESYSTEM_STORAGE_FORBIDDEN/);
+  }
+});
+
+test("the Cloudflare deployment stays closed until every store access control depends on is durable", () => {
+  // A Worker can host the BFF correctly while the tenant directory and observed
+  // earning history are still per-isolate. Entitlements, usage counters, and
+  // billing replay protection do not survive that, so the shape is refused
+  // rather than deployed with a durable session and volatile authorization.
+  assert.throws(() => assertProductionConfig(workerEnv, config), /PRODUCTION_TENANT_STORE_NOT_DURABLE/);
+});

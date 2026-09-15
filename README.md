@@ -147,15 +147,30 @@ The Cloudflare profile runs the same BFF as a Worker, with the built React app
 served from static assets:
 
 ```bash
-npm run cf:dev       # wrangler dev -> http://localhost:8787
-npm run cf:dry-run   # bundle and list bindings without deploying
+npx wrangler d1 migrations apply nodehub-dev --local
+cp .dev.vars.example .dev.vars   # then replace the placeholder: openssl rand -hex 32
+npm run cf:dev                   # wrangler dev -> http://localhost:8787
+npm run cf:dry-run               # bundle and list bindings without deploying
 ```
 
 `wrangler.jsonc` declares the `ASSETS` binding, the `DB` D1 binding, and
 `development` / `staging` / `production` environments. `/api/*` runs through the
 BFF handler; everything else is served from `dist/` with the same CSP,
 `nosniff`, `referrer-policy`, `frame-options`, and cache rules the Node profile
-uses, and with no SPA fallback. The
+uses, and with no SPA fallback.
+
+Sessions are persisted in D1 when the `DB` binding is present, and provider
+tokens are encrypted with the `NODEHUB_STORAGE_KEY` Worker Secret before they
+are written. `wrangler dev` reads that secret from the gitignored `.dev.vars`.
+The request boundary hydrates the store before a handler and flushes it before
+the response, so a Worker isolate that is recycled after a sign-in does not lose
+the session the client was told about.
+
+Tenant and earning-history state are still on the Node adapters, so the
+Cloudflare deployment shape is **refused** for staging and production
+(`PRODUCTION_TENANT_STORE_NOT_DURABLE`) until those adapters exist: a durable
+session over per-isolate entitlements would be worse than no hosted profile at
+all. The
 [migration record](docs/cloudflare-migration.md) lists what is verified and which
 phases remain.
 

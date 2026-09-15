@@ -8,6 +8,8 @@ import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
 import { createProviderHttp, ProviderError } from "./provider-http.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
+import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
+import { createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
 import { createEncryptedFileTenantDirectory, createTenantDirectory } from "./tenant-directory.mjs";
@@ -61,7 +63,39 @@ function earningLicenseSnapshotStoreFromEnv(env) {
   return createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
 }
 
+/**
+ * A Cloudflare deployment is detected by the D1 binding, not by a hostname or
+ * a flag, because the binding is the thing that makes persistence durable. When
+ * it is present the file-backed adapters must not be selected: a Worker has no
+ * persistent filesystem, so a "successful" file write would be a lie.
+ */
+function d1DatabaseFromEnv(env) {
+  const db = env.DB;
+  if (db === undefined || db === null) return null;
+  if (typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("D1_BINDING_INVALID");
+  return db;
+}
+
+/**
+ * The Cloudflare profile keeps one Worker Secret and derives a per-purpose key
+ * from it, so the same 64-hex-character material the Node profile uses for
+ * `*_STORE_KEY` works here without a second secret format.
+ */
+function requireStorageKey(env) {
+  const value = env.NODEHUB_STORAGE_KEY;
+  if (typeof value !== "string" || !/^[a-f0-9]{64}$/i.test(value)) throw new Error("NODEHUB_STORAGE_KEY_REQUIRED");
+  return value;
+}
+
 function walletSessionStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) {
+    // Two durable targets in one environment is an ambiguity, not a preference
+    // order: an operator who set both would believe the filesystem is active
+    // while sessions actually land in D1.
+    if (env.NODEHUB_SESSION_STORE_PATH !== undefined || env.NODEHUB_SESSION_STORE_KEY !== undefined) throw new Error("SESSION_STORAGE_CONFIG_AMBIGUOUS");
+    return createD1WalletSessionStore({ db, storageKey: requireStorageKey(env) });
+  }
   const filePath = env.NODEHUB_SESSION_STORE_PATH;
   const encodedKey = env.NODEHUB_SESSION_STORE_KEY;
   if (filePath === undefined && encodedKey === undefined) return createWalletSessionStore();
@@ -559,7 +593,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const localAuthBroker = createLocalAuthBroker({ allowedOrigins: runtimeConfig.allowedOrigins });
   const providerRequest = createProviderHttp({ fetchImpl: upstreamFetch, timeoutMs: runtimeConfig.upstreamTimeoutMs, maxBytes: runtimeConfig.maxResponseBytes });
   const tenantDirectory = tenantDirectoryFromEnv(env);
-  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: walletSessionStoreFromEnv(env), tenantDirectory });
+  const sessionStore = walletSessionStoreFromEnv(env);
+  const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
+  // Durable adapters hydrate before the first read and flush before the
+  // response is written. Without both, a recycled Worker isolate would answer
+  // with a session or tenant state that was never actually persisted.
+  const storage = createStorageRegistry([sessionStore, earningHistoryStore]);
+  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, tenantDirectory });
   // Keep session inspection/logout usable when billing is inactive, while
   // enforcing access on every adapter, including messaging and command previews.
   const accountSessions = Object.freeze({
@@ -570,7 +610,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return session;
     },
   });
-  const liveData = createLiveData({ request: providerRequest, sessions: accountSessions, earningLicenseSnapshots: earningLicenseSnapshotStoreFromEnv(env) });
+  const liveData = createLiveData({ request: providerRequest, sessions: accountSessions, earningLicenseSnapshots: earningHistoryStore });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",
     walletAddress: DEMO_SESSION_WALLET_ADDRESS,
@@ -615,7 +655,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     source: "upstream",
   });
 
-  return async function bffRequestHandler(req, res) {
+  const handleRequest = async function bffRequestHandler(req, res) {
     const requestId = randomUUID();
     const requestOrigin = req.headers.origin;
     const demoSessionForRequest = runtimeConfig.demoSessionEnabled
@@ -914,6 +954,39 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
     // The safe default deliberately does not call account APIs.
     json(res, 503, unavailableResponse(url.pathname), requestId, allowedOrigin);
+  };
+
+  return async function durableBffRequestHandler(req, res) {
+    let failure = null;
+    try {
+      await storage.hydrate();
+    } catch (error) {
+      failure = error;
+    }
+    if (!failure) {
+      try {
+        await handleRequest(req, res);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    try {
+      // Always attempted, even when hydration or the handler failed, so a delta
+      // queued earlier in this isolate is never stranded.
+      await storage.flush();
+    } catch (error) {
+      failure ??= error;
+    }
+    if (!failure) return;
+    if (res.headersSent) {
+      // The response is already on the wire, so it cannot be replaced by a
+      // clean 500. The Worker bridge always buffers, so this is the Node
+      // profile's shape; the failure still has to be visible rather than
+      // silently reported as success.
+      console.error(JSON.stringify({ event: "durable_write_after_response", code: failure.code ?? failure.message ?? "unknown" }));
+      return;
+    }
+    throw failure;
   };
 }
 

@@ -35,6 +35,10 @@ The Cloudflare profile runs the same BFF as a Worker, with `dist/` served from
 the `ASSETS` binding (`server/cloudflare-worker.mjs`, `server/runtime/*`).
 
 - `npm run cf:dev` runs it under workerd; `npm run cf:dry-run` bundles and lists bindings without deploying.
+- D1 schema changes go in `migrations/` and are applied with `npx wrangler d1 migrations apply <db> --local|--remote`. Never edit an applied migration; add the next one.
+- Storage adapters live in `server/storage/`. The application layer is synchronous, so a durable adapter must implement `hydrate()`/`flush()` and the request boundary in `server/bff.mjs` owns calling them. A response must never be returned before a write it depends on has landed.
+- Encrypt with `server/storage/cloudflare-crypto.mjs`, never `node:crypto`: the Worker cannot import `node:fs`, and record identity must be authenticated as additional data so a ciphertext cannot be replayed into another row.
+- `NODEHUB_DEPLOYMENT=cloudflare-workers` makes `assertProductionConfig` require the D1 binding and the storage secret, and reject filesystem store paths outright.
 - The Node profile remains the deployed rollback. `npm run verify` must stay green after every runtime change.
 - Keep `assets.run_worker_first: true`. Without it the asset server answers `/` and `/assets/*` before the Worker, and the static security headers are never applied.
 - Never put secrets in `wrangler.jsonc`, `.env`, or the repository. Session keys, provider credentials, and the Stripe webhook secret belong in Worker Secrets.

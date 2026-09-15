@@ -16,7 +16,7 @@
     "dev:bff:demo": "BFF_MODE=fixture BFF_DEMO_SESSION=1 node server/index.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:bff": "node --test server/*.test.mjs",
+    "test:bff": "node --test server/*.test.mjs server/storage/*.test.mjs",
     "test:ci": "node --test scripts/*.test.mjs",
     "test": "npm run test:bff && npm run test:ci",
     "security:scan": "node server/secret-scan.mjs",
