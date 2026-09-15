@@ -1,0 +1,36 @@
+name: Isolated product test snapshot
+on:
+  push:
+    branches: [fix/messaging-directory-product-polish]
+    paths: [.github/workflows/local-test-snapshot.yml]
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Baseline verification
+        run: npm run verify > baseline-verification.log 2>&1
+        continue-on-error: true
+      - name: Package isolated test inputs
+        run: |
+          mkdir -p /tmp/nodehub-test-inputs
+          git archive --format=tar.gz HEAD > /tmp/nodehub-test-inputs/source.tar.gz
+          tar -czf /tmp/nodehub-test-inputs/dependencies.tar.gz node_modules
+          cp baseline-verification.log /tmp/nodehub-test-inputs/
+          git rev-parse HEAD > /tmp/nodehub-test-inputs/revision.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodehub-isolated-test-inputs
+          path: /tmp/nodehub-test-inputs/
+          retention-days: 1
+          if-no-files-found: error
