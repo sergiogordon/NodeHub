@@ -297,10 +297,11 @@ is not mistaken for an oversight.
   the write is suspended, so two overlapping requests in one isolate cannot drop
   each other's write.
 
-### The fleet scan cannot finish on one invocation
+### The fleet scan could not finish on one invocation, and now does
 
-This is the one place where the Cloudflare profile does not yet carry the
-product, and it was found by using it rather than by reasoning about it.
+This was the one place where the Cloudflare profile did not carry the product,
+and it was found by using it rather than by reasoning about it. The original
+measurement is kept below as written, because it is what the fix was aimed at.
 
 An operator signed into production with their real wallet and asked for the
 earning-license counts. The request failed after about four seconds with a 502
@@ -346,19 +347,63 @@ There are exactly two ways out, and they are not equivalent:
    the other direction.
 ```
 
-The config route cannot be taken unilaterally even though it is one line: the
-API refuses any `limits` block on the Free plan —
+#### The resolution: discover the page size instead of assuming it
+
+Both routes out listed above assumed the scan would keep asking for 25 rows at a
+time. It no longer does. `server/license-paging.mjs` probes the first page of a
+scan for a much larger window and keeps whichever size the provider proved it
+honors for that whole scan, so a scan never mixes page sizes. The first read
+stands alone because it *is* the measurement; every later round keeps the same
+four concurrent reads at that one size.
+
+The probe had to be admitted by the request contract, and that is where the real
+defect was hiding. `performanceRequest` validated its `take` through the shared
+`pagedRequest`, whose 100-row ceiling is correct for the captured paged routes
+and wrong for the one route whose page size is a variable. A 1000-row probe was
+therefore rejected by this repository's own code, fell back to 25 on every scan,
+and would have read as a working fix while changing nothing. The performance
+route now owns an explicit ceiling, and a test pins the probe size to it so the
+two cannot drift apart again.
+
+A probe the provider refuses still retries once at 25 and continues, so the
+degraded path is exactly the previous behaviour rather than a new failure, and
+an outage still surfaces as itself.
+
+Measured on production on 2026-09-15 against the operator's real 5,005-license
+fleet, read back from the Worker's own log line:
 
 ```text
-CPU limits are not supported for the Free plan. Switch to a paid plan …
-[code: 100328]
+{"event":"license_scan_pages","source":"statistics.license-performance",
+ "owned":5005,"pageSize":1000,"probeHonored":true,"probeFellBack":false}
 ```
 
-— so the ceiling is a plan decision, not a code decision, and it is the
-operator's to make. Until then this stands as the single known functional gap
-between the Node profile and the Cloudflare profile, and nothing pretends
-otherwise: the counts stay `—`, the chart says it will not draw a guessed
-trend, and the scan's own bounded-failure path is what reports it.
+The provider honors `pageLimit: 1000`, so a complete scan costs six pages plus
+the two membership reads — **8 subrequests instead of 203** — against the same
+50-subrequest ceiling that made it impossible. `/api/statistics/earning-licenses`
+answered `200` in 2.7 s where it had failed at about four seconds, and
+`/api/statistics/fleet-performance` returned all 5,005 rows through the same
+probe.
+
+The counts are the check that matters, because they are the part a wrong scan
+could quietly get wrong. NodeHub's numbers and the provider's own Statistics
+page, read in the same session:
+
+| Window | NodeHub | Provider portal |
+| --- | --- | --- |
+| 24H rewards | $0.00 | 0.00 |
+| 7D rewards | $69.40 | 69.39 |
+| 30D rewards | $400.39 | 400.38 |
+| Lifetime rewards | $3,330.24 | 3,330.24 |
+| Earning licenses 24H / 7D / 30D | 0 / 376 / 969 | not shown as counts |
+
+`earning_history` then recorded the observation itself — `total_licenses 5005`,
+`last_24h 0`, `last_7d 376`, `last_30d 969` — so the observed-trend chart has a
+real point instead of the empty state it had been showing.
+
+This closes the last known functional gap between the Node profile and the
+Cloudflare profile. The paid-plan route is now an option rather than a
+requirement: it would shrink the scan further and unlock the Queue/Workflow
+consumer Phase 12 wants, but nothing depends on it any more.
 
 ### Cross-isolate visibility
 
@@ -650,10 +695,11 @@ is the last resort, not the first.
    landed; the fleet-scan pair names the tenant the scan ran for and carries the
    terminal status and elapsed time, never a payload, a license id or an
    upstream message.
-6. **Fleet scan on a real fleet — open, and it needs a decision.** The store is
-   durable (see below) but the scan itself cannot finish on one invocation at
-   this fleet size on the current plan; see
-   [The fleet scan cannot finish on one invocation](#the-fleet-scan-cannot-finish-on-one-invocation).
+6. **Fleet scan on a real fleet — resolved.** The store is durable (see below)
+   and the scan finishes on one invocation at this fleet size on the current
+   plan, because it discovers the provider's real page size instead of assuming
+   25 rows; see
+   [The fleet scan could not finish on one invocation, and now does](#the-fleet-scan-could-not-finish-on-one-invocation-and-now-does).
    Everything below is the durability half, which is done. `server/storage/d1-fleet-scan-store.mjs`
    writes the six-field summary — identity, account scope, executor, timestamps
    and a bounded outcome, never the payload — to `fleet_scan_jobs`
