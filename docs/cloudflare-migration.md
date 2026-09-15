@@ -98,12 +98,41 @@ partial) fails without that change and resumes cleanly with it.
 
 ### Measured on production, against the real 5,005-license account
 
+The rows below record a build that completed. That run is history rather than
+the state of the index today: read again on 2026-09-15T13:00Z, the index is
+mid-rebuild, and the read-back is recorded under the table.
+
 | Step | Result |
 | --- | --- |
 | First build, driven by the page | completes across invocations; `indexed 5005 / provider_total 5005, complete 1, 26 chunks` |
 | Alias search `Sunday` | `1 of 1 indexed licenses` in 1.3 s including the debounce and the round trip |
 | Last-four search `0355` | `3 of 3 indexed licenses` in **283 ms** — the search that used to take 15–20 s and then fail with a 502 |
 | Browsing with no query | `100 of 5,005 indexed licenses` served from the stored index, no upstream inventory read |
+
+Read from `nodehub-production` D1 at 2026-09-15T13:00Z, the index is not
+complete:
+
+```text
+license_index_state    1 row (the operator's own account)
+  next_offset          2900
+  indexed_count        2900
+  provider_total       5005
+  complete             0
+  page_size            100
+  started_at           2026-09-15T10:28:22.820Z
+  indexed_at           null
+  updated_at           2026-09-15T10:28:48.582Z
+license_index_records  15 chunks, chunk_index 0..14 contiguous, 1,883,143 bytes total
+```
+
+The stored index currently covers 2,900 of the provider's 5,005 records,
+`complete` is 0, no `indexed_at` exists, and the last write was 10:28:48Z,
+before PR #7 merged at 11:37:30Z and before the redeploy at 12:16Z. The build
+is the designed resumable kind and is driven by the page, so it continues from
+2,900 on the next use rather than restarting, and the row's 15 contiguous
+chunks back its own `indexed_count`, which is what the read path requires
+before it trusts a row. It is neither stuck nor complete. D1 still holds no
+`:refresh` slot for the account.
 
 The index is served whenever the store holds a complete snapshot. Past its TTL
 that snapshot is still served, with a refresh beside it ("Indexing N of 5,005
@@ -114,8 +143,8 @@ six-hour maximum age, no snapshot at all, or a verified alias write asks the
 operator to wait, and a build in progress is reported as progress ("Indexing N of
 5,005 licenses…"), never as an empty or failed inventory. That is the deployed
 behaviour now, not only the worktree's: the durable index fix (PR #7) is
-deployed, so the deployed Worker serves the complete index rather than
-rebuilding in front of the search.
+deployed, so the deployed Worker resumes the stored build from where it left
+off rather than rebuilding in front of the search.
 
 Two configuration rules are load-bearing:
 
@@ -321,19 +350,25 @@ after the resume phase signs out.
 The work this file describes is on `main` now, not only on the branch it was
 built on: PR #7 merged at 2026-09-15T11:37:30Z as `6aca857` ("Merge pull request
 #7 from sergiogordon/codex/durable-license-index"), and PR #8 merged at
-2026-09-15T12:13:54Z, so `main` is `41419f5` ("Merge pull request #8 from
-sergiogordon/codex/acceptance-target"). `6aca857` is an ancestor of `main`,
-verified with `git merge-base --is-ancestor`.
+2026-09-15T12:13:54Z as `41419f5` ("Merge pull request #8 from
+sergiogordon/codex/acceptance-target"). `main` has moved past `41419f5` since,
+but no runtime code has changed with it: the last commit to touch runtime files
+is `95a9365`, and `git log --oneline 41419f5..HEAD -- server src index.html
+vite.config.ts` returns nothing, so the commits after `41419f5` are
+documentation and CI-harness only. `6aca857` is an ancestor of `main`, verified
+with `git merge-base --is-ancestor`.
 
 ```text
-main                       41419f5  Merge pull request #8 from sergiogordon/codex/acceptance-target
-                           PR #7 (6aca857) merged, an ancestor of main
+main                       eda7e45  6aca857 and 41419f5 both ancestors of it
+last runtime commit        95a9365  git log 41419f5..HEAD over runtime paths is empty
+workflows on main          Verify and Open Code Review both pass at eda7e45
 production worker version  7c404441-31fa-45b7-af7e-dafad7105fa3
                            d3788d21-e652-49d4-9c4d-7089e1864c94 immediately before it
 staging worker version     f29e7f57-6d0d-4afb-8112-0d0cfa76fe95
                            a7c18019-3926-4507-b22e-9434f2ebbfbc immediately before it
 served assets              assets/index-Bhj_o_3S.css   assets/index-D89do0Rr.js
-                           byte-identical to a local `npm run build` from 41419f5
+                           sha256-identical to a local `npm run build`, on both
+                           production and staging, not merely same-named
 public-origin acceptance   production 30/30, staging 30/30
 redeploy survival          production 12/12 and staging 12/12
 migrations                 no migrations to apply on development, staging and production
@@ -346,7 +381,9 @@ The delta `6aca857..41419f5` touches only four files and no runtime code:
 (new) — 247 insertions, 4 deletions. The served asset filenames are what makes
 the deployed bundle the `main` bundle rather than a near copy: Vite hashes
 content into the name, so a different byte produces a different name, and both
-names came back identical to a local build of `41419f5`. Public-origin
+names came back identical to a local build of `41419f5`; the served bytes were
+then compared by sha256 against that build, on production and staging alike, so
+the match is byte-for-byte rather than name-only. Public-origin
 acceptance is 30/30 on each target, one check more than the 29 recorded above,
 because the harness now also asserts that `/api/auth/verify` returns each cookie
 as its own `Set-Cookie` header, which is the shape a browser needs. The staging
@@ -401,6 +438,34 @@ generated wallet, because the exchange creates a first identity upstream and
 production D1 database therefore accumulates one throwaway tenant per run: 22 at
 the time of writing, one of which is the operator's own, and one of which came
 from the run that mistook staging for production.
+
+The Open Code Review lane had an edge case of its own. A docs-only push to
+`main` used to turn it red: push `0895bc5` changed one file,
+`docs/cloudflare-migration.md`, across the range `41419f5..0895bc5`, and the
+job failed as `NOT REVIEWED` with `OCR reviewed 0 files (status: skipped)` (run
+34968152981). The check was right that nothing was reviewed and wrong that
+anything was missing, because the range contained no code.
+
+PR #9 ("Stop failing a review over a range with no code in it", merged
+`eda7e45`) fixes it. `scripts/ocr-ci-review.mjs` now asks the CLI what it would
+review before spending a model call: `ocr review --preview` describes the same
+range, rule set and exclusions and makes no model call. A `reviewable_count`
+above 0 runs the review unchanged; 0 with changed files present exits 0 with a
+summary naming each skipped path and its reason and states plainly that this is
+not a clean verdict on code, writing no report; and 0 with no changed files
+stays a hard failure, where `OCR_ALLOW_EMPTY_REVIEW` is deliberately not
+consulted because the CLI never ran. A preview that cannot be read fails closed,
+and a file reporting `will_review: true` outranks a zero counter.
+
+Measured against the real CLI:
+
+```text
+41419f5..0895bc5  reviewable_count 0 of total_files 1   (docs only)
+6aca857..41419f5  reviewable_count 3 of total_files 4
+```
+
+On PR #9's final revision the review reported 0 critical, 0 high, 0 medium and
+1 low. `npm run test:ci` is 63 tests.
 
 ## D1 databases
 
