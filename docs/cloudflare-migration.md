@@ -29,7 +29,7 @@ the Cloudflare profile passes staging acceptance.
 | 10. Public auth acceptance | Partial | Challenge issuance, origin binding, cookie policy, deploy-survival and signature verification are verified on staging; the wallet-signed exchange still needs a real Unetwork account, because the upstream token exchange is not stubbable in a deployed Worker. Live staging also exposes a cross-isolate staleness defect — about 40% of sign-ins failed across five measured attempts — which the read-through described below fixes |
 | 11. Subscription persistence + Stripe webhook | Done | `server/billing-boundary.mjs` + `server/stripe-signature.mjs`, route in `server/bff.mjs`; 7 route tests and 12 signature tests, including replay, conflict and customer-mismatch paths |
 | 12. Audit log | Not started | No code yet |
-| 13-14. Fleet-scan job, Durable Objects, R2 | Not started | Explicitly out of scope until justified |
+| 13-14. Fleet-scan job, Durable Objects, R2 | Partial | `server/fleet-scan-service.mjs` runs the `/api/statistics/fleet-performance` scan as a bounded, account-scoped job — durable id, executor, start time and a six-field outcome — with the same response, envelope and error codes; the executor argument is the drop-in seam for a Queue/Workflow consumer. The job store is still per-isolate and in memory, and Durable Objects and R2 remain out of scope |
 
 Two configuration rules are load-bearing:
 
@@ -320,7 +320,14 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
    billing and authorization-denied events, with no token, signature or key in
    the metadata. The table exists in `0001_init.sql`; only the adapter and its
    wiring are missing.
-5. Fleet-scan job abstraction so a long scan is not one long HTTP request.
+5. Fleet-scan job durability. The abstraction exists and the route runs through
+   it (`server/fleet-scan-service.mjs`), but the job store is per-isolate and in
+   memory, so a job started in one isolate is invisible to a consumer in
+   another. The next step is a D1 job store plus a Queue or Workflow executor
+   behind the existing seam, which is what finally takes the scan out of the
+   request. Until then `MAX_FLEET_SCAN_JOBS` (4096 records, terminal jobs kept
+   for 15 minutes) is the ceiling at which a new scan is refused as
+   `FLEET_SCAN_CAPACITY` rather than silently dropped.
 6. Raise `MAX_SESSIONS` / `MAX_CHALLENGES` past 256, or move the session read
    path to per-account loads. Today a fresh isolate fails hydrate — and so every
    request it serves — once more than 256 sessions or live challenges exist

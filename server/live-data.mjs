@@ -8,6 +8,7 @@ import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses
 import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./earning-license-history.mjs";
 import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
 import { FLEET_PERFORMANCE_ROUTE, scanFleetPerformance } from "./fleet-performance.mjs";
+import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
@@ -61,7 +62,7 @@ function dailyTotals(rows) {
   return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, value]) => ({ date, amountMicros: String(value.amount), allocationCount: value.allocations }));
 }
 
-export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore() }) {
+export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore(), fleetScans = createFleetScanService() }) {
   assertEarningHistoryStore(earningLicenseSnapshots);
   const fleetCounts = new Map();
   const fleetPerformance = new Map();
@@ -156,13 +157,20 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       let cached = fleetPerformance.get(key);
       if (!cached || cached.expires < Date.now()) {
         if (fleetPerformance.size >= 32) fleetPerformance.delete(fleetPerformance.keys().next().value);
-        const pending = scanFleetPerformance({
-          readMembership: () => readSource("licenses.ids", session),
-          readPage: (offset, pageSize) => readSource("statistics.license-performance", session, { source: "statistics.license-performance", offset, pageSize }),
+        // The scan runs as a job scoped to this account, so the job id, the
+        // executor and a bounded outcome are recorded server-side instead of the
+        // whole scan existing only as this request's side effect. The answer,
+        // the cache window and every error code stay exactly as they were.
+        const job = fleetScans.start({
+          accountId: key,
+          scan: () => scanFleetPerformance({
+            readMembership: () => readSource("licenses.ids", session),
+            readPage: (offset, pageSize) => readSource("statistics.license-performance", session, { source: "statistics.license-performance", offset, pageSize }),
+          }),
         });
-        cached = { pending, expires: Date.now() + 120000 };
+        cached = { jobId: job.jobId, pending: job.result, expires: Date.now() + 120000 };
         fleetPerformance.set(key, cached);
-        pending.catch(() => { if (fleetPerformance.get(key) === cached) fleetPerformance.delete(key); });
+        cached.pending.catch(() => { if (fleetPerformance.get(key) === cached) fleetPerformance.delete(key); });
       }
       const data = await cached.pending;
       const currentSession = await sessions.requireSession(context);
