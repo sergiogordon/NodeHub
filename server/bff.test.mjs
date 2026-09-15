@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
-import { configFromEnv, createBffServer, normalizeAllowedOrigins } from "./bff.mjs";
+import { configFromEnv, createBffRequestHandler, createBffServer, normalizeAllowedOrigins } from "./bff.mjs";
+import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import {
   AUTH_CONTRACT_REQUIREMENTS,
   assertAuthContractReady,
@@ -235,6 +236,60 @@ describe("live message-assist metering validation", () => {
       assert.equal(response.status, 400, `limit=${limit} (status ${response.status} code ${body.error?.code})`);
       assert.equal(body.error.code, expected, `limit=${limit}`);
     }
+  });
+});
+
+describe("live sign-out reply", () => {
+  const account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
+  const origin = "http://localhost:5173";
+  const subject = "sign-out-subject";
+  const identity = () => ({ id: subject, identities: [{ id: `web3:ethereum:${account.address.toLowerCase()}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${account.address.toLowerCase()}` } }], user: { id: subject } });
+  const tokens = () => ({ access_token: "sign-out-access", refresh_token: "sign-out-refresh", expires_in: 3600, token_type: "bearer", user: { id: subject } });
+  const handler = createBffRequestHandler({
+    env: { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin },
+    upstreamFetch: async (url) => {
+      const parsed = new URL(url);
+      if (parsed.searchParams.get("grant_type")) return Response.json(tokens());
+      if (parsed.pathname.endsWith("/user")) return Response.json(identity());
+      if (parsed.pathname.endsWith("/logout")) return new Response(null, { status: 204 });
+      throw new Error(`unexpected upstream call: ${url}`);
+    },
+  });
+  const call = (pathname, init) => runNodeHandler(handler, new Request(`${origin}${pathname}`, init));
+
+  it("answers a sign-out with the anonymous view it answered before the account id existed", async () => {
+    const challengeResponse = await call("/api/auth/challenge", { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ address: account.address, chainId: 1 }) });
+    assert.equal(challengeResponse.status, 200);
+    const challenge = await challengeResponse.json();
+    const verifiedResponse = await call("/api/auth/verify", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", cookie: challengeResponse.headers.getSetCookie()[0].split(";")[0] },
+      body: JSON.stringify({ message: challenge.message, signature: await account.signMessage({ message: challenge.message }) }),
+    });
+    assert.equal(verifiedResponse.status, 200, await verifiedResponse.clone().text());
+    const sessionCookie = verifiedResponse.headers.getSetCookie()[0].split(";")[0];
+
+    const signedOut = await call("/api/auth/logout", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", cookie: sessionCookie },
+      body: JSON.stringify({}),
+    });
+    assert.equal(signedOut.status, 200, await signedOut.clone().text());
+    const { requestId, ...reply } = await signedOut.json();
+    assert.equal(typeof requestId, "string");
+    // The sign-out reply, field for field as it was before the broker result grew
+    // an `accountId`: the id scopes the audit row and is destructured back out
+    // before the body is written.
+    assert.deepEqual(reply, {
+      version: 1,
+      ok: true,
+      authenticated: false,
+      source: "unetwork",
+      walletAddress: null,
+      chainId: null,
+      expiresAt: null,
+      upstreamRevoked: true,
+    });
   });
 });
 

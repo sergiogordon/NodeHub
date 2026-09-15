@@ -21,7 +21,7 @@ the Cloudflare profile passes staging acceptance.
 | 3. Replace the Node HTTP boundary | Done | The Worker executes the same `createBffRequestHandler` the Node server runs; `server/cloudflare-runtime.test.mjs` covers the bridge contract |
 | 8. Static frontend hosting | Done | The Worker serves `dist/` through the `ASSETS` binding with the same CSP, `nosniff`, `referrer-policy`, `frame-options`, cache rules, and no SPA fallback as `static-site.mjs` |
 | 4. Storage interfaces | Done | `server/storage/contract.mjs` defines the `hydrate()`/`flush()` lifecycle and `createStorageRegistry`; the request boundary in `server/bff.mjs` awaits both around every handler |
-| 5. D1 schema | Done | `migrations/0001_init.sql`, 10 tables, applied to `nodehub-dev` (21 statements) |
+| 5. D1 schema | Done | `migrations/0001_init.sql`, 10 tables, applied to `nodehub-dev` (21 statements); `0002_fleet_scan_jobs.sql` adds the durable job table and `0003_account_foreign_keys.sql` adds the three deferred `accounts` references |
 | 6. D1 session store | Done | `server/storage/d1-session-store.mjs` + `server/storage/cloudflare-crypto.mjs`; 12 adapter tests and a live Worker round trip |
 | 7. D1 tenant store | Done | `server/storage/d1-tenant-store.mjs`; 16 adapter tests, plus a real-SQLite sign-in round trip |
 | 8. D1 earning-history store | Done | `server/storage/d1-earning-history-store.mjs`; 17 adapter tests, plus a real-SQLite record/hydrate round trip |
@@ -297,6 +297,114 @@ is not mistaken for an oversight.
   the write is suspended, so two overlapping requests in one isolate cannot drop
   each other's write.
 
+### The fleet scan could not finish on one invocation, and now does
+
+This was the one place where the Cloudflare profile did not carry the product,
+and it was found by using it rather than by reasoning about it. The original
+measurement is kept below as written, because it is what the fix was aimed at.
+
+An operator signed into production with their real wallet and asked for the
+earning-license counts. The request failed after about four seconds with a 502
+and the UI showed "We couldn't load this section" — correctly refusing to draw a
+guess. The Worker's own structured line named the cause:
+
+```text
+provider_fetch_failed
+  path:    /rest/v1/rpc/statistics_license_performance
+  message: Too many subrequests by single Worker invocation.
+```
+
+The arithmetic is unambiguous. `countEarningLicenses` reads the provider's
+25-row page, matching the provider's own table, and re-reads membership before
+and after, so a complete scan of an N-license fleet costs `N/25 + 2`
+subrequests. The operator's fleet is 5,005 licenses: **203 subrequests**. A
+Worker invocation gets **50** by default. The scan cannot reach the end of the
+second page block, let alone the fleet, and it fails closed rather than
+returning a partial count — which is the right failure, but it is still a
+failure.
+
+This is precisely the case the plan's Phase 12 anticipated ("Do not move this
+immediately unless synchronous Worker execution proves problematic"). It has now
+proven problematic, with a measurement rather than a hypothesis.
+
+There are exactly two ways out, and they are not equivalent:
+
+```text
+1. Workers Paid plan + "limits": { "subrequests": 1000 }
+   One line of config. 203 subrequests fits with headroom, and 1,000 also
+   covers the scan's own MAX_LICENSES of 10,000 (400 pages + 2 membership
+   reads). It is also the plan that unlocks the Queue/Workflow consumer the
+   same phase calls for, so the scan can eventually leave the request path
+   entirely. Cost: the Workers Paid subscription.
+
+2. Several invocations, on the current plan
+   Give the route an explicit page window and let the client walk the windows,
+   aggregating only when every window reports complete coverage. Each request
+   then spends its own 50-subrequest budget, so ~5 requests cover the fleet.
+   No new spend, but it is a real change to a path whose whole design is
+   "counts appear only when complete coverage is verified", and it moves the
+   scan's shape — which is the shape Phase 12 wants anyway, just reached from
+   the other direction.
+```
+
+#### The resolution: discover the page size instead of assuming it
+
+Both routes out listed above assumed the scan would keep asking for 25 rows at a
+time. It no longer does. `server/license-paging.mjs` probes the first page of a
+scan for a much larger window and keeps whichever size the provider proved it
+honors for that whole scan, so a scan never mixes page sizes. The first read
+stands alone because it *is* the measurement; every later round keeps the same
+four concurrent reads at that one size.
+
+The probe had to be admitted by the request contract, and that is where the real
+defect was hiding. `performanceRequest` validated its `take` through the shared
+`pagedRequest`, whose 100-row ceiling is correct for the captured paged routes
+and wrong for the one route whose page size is a variable. A 1000-row probe was
+therefore rejected by this repository's own code, fell back to 25 on every scan,
+and would have read as a working fix while changing nothing. The performance
+route now owns an explicit ceiling, and a test pins the probe size to it so the
+two cannot drift apart again.
+
+A probe the provider refuses still retries once at 25 and continues, so the
+degraded path is exactly the previous behaviour rather than a new failure, and
+an outage still surfaces as itself.
+
+Measured on production on 2026-09-15 against the operator's real 5,005-license
+fleet, read back from the Worker's own log line:
+
+```text
+{"event":"license_scan_pages","source":"statistics.license-performance",
+ "owned":5005,"pageSize":1000,"probeHonored":true,"probeFellBack":false}
+```
+
+The provider honors `pageLimit: 1000`, so a complete scan costs six pages plus
+the two membership reads — **8 subrequests instead of 203** — against the same
+50-subrequest ceiling that made it impossible. `/api/statistics/earning-licenses`
+answered `200` in 2.7 s where it had failed at about four seconds, and
+`/api/statistics/fleet-performance` returned all 5,005 rows through the same
+probe.
+
+The counts are the check that matters, because they are the part a wrong scan
+could quietly get wrong. NodeHub's numbers and the provider's own Statistics
+page, read in the same session:
+
+| Window | NodeHub | Provider portal |
+| --- | --- | --- |
+| 24H rewards | $0.00 | 0.00 |
+| 7D rewards | $69.40 | 69.39 |
+| 30D rewards | $400.39 | 400.38 |
+| Lifetime rewards | $3,330.24 | 3,330.24 |
+| Earning licenses 24H / 7D / 30D | 0 / 376 / 969 | not shown as counts |
+
+`earning_history` then recorded the observation itself — `total_licenses 5005`,
+`last_24h 0`, `last_7d 376`, `last_30d 969` — so the observed-trend chart has a
+real point instead of the empty state it had been showing.
+
+This closes the last known functional gap between the Node profile and the
+Cloudflare profile. The paid-plan route is now an option rather than a
+requirement: it would shrink the scan further and unlock the Queue/Workflow
+consumer Phase 12 wants, but nothing depends on it any more.
+
 ### Cross-isolate visibility
 
 `hydrate()` is memoized for the isolate's lifetime, and every lookup is a
@@ -428,6 +536,116 @@ together with the domain, or every request is refused as a foreign host.
 The Node profile is untouched and still passes its own suite, so it remains the
 rollback: `npm start` serves the same BFF from the file-backed stores.
 
+## Production operations
+
+The plan's production checklist has four items that are configuration and
+operational decisions rather than code. Each is recorded here with what was
+actually measured.
+
+### Logging, verified live
+
+`wrangler.jsonc` sets `observability.enabled`, so the Worker's request events go
+to Workers Logs. A tail against the running production script while issuing
+three requests returned this per request:
+
+```text
+scriptName        nodehub
+scriptVersion.id  55ebc113-1139-4324-aaaf-a1d5e35bcfa3
+scriptTags        cf:service=nodehub, cf:environment=production
+
+GET  /api/health                          outcome ok  status 200  wallTime 1 ms  cpuTime 0 ms
+GET  /api/licenses        (anonymous)     outcome ok  status 401
+POST /api/auth/challenge  (foreign Origin) outcome ok status 403
+
+logs []   exceptions []
+```
+
+The deployed version id is the one created at `2026-09-15T07:05:45Z`, which is
+37 seconds after HEAD `0a63ef2` was committed, so the tailed script is the
+reviewed artifact.
+
+Two operational details worth keeping:
+
+- The script is named `nodehub` in every environment; only the *variables*
+differ. `npx wrangler tail nodehub --env production` rewrites the name to
+`nodehub-production` and fails with "This Worker does not exist"; tail the script
+name, not the environment.
+- A healthy request path emits no application log line. `logs: []` above is the
+correct result, not a logging gap: the application writes structured lines only
+for security-relevant events (the audit
+trail) and for storage failures, and those are the lines worth alerting on. The
+platform supplies outcome, status, wall time, CPU time, colo, and the exception
+list for everything else.
+
+### Rate limiting, reviewed
+
+Three per-caller counters exist in the application and are unchanged by this
+migration:
+
+```text
+AUTH_RATE_LIMITED      15/minute per client id, at most 1024 tracked keys   server/wallet-session.mjs
+ALIAS_RATE_LIMITED     15/minute per session                                server/license-alias.mjs
+MESSAGING_RATE_LIMITED 15/minute per session                                server/license-messaging.mjs
+```
+
+Every one of them is an in-isolate `Map`, which has the same shape as the
+problem the session store had before it moved to read-through: the effective
+deployment-wide limit is 15 requests per minute *per live isolate*, and an
+isolate that has just started has an empty map. That is a real weakening, not a
+theoretical one, and it is recorded rather than papered over.
+
+The decision for this migration is to keep them as the cheap per-isolate guard
+and to add a Cloudflare rate limiting rule at the edge as the deployment-wide
+control before the product is opened to accounts other than the operator's. The
+edge rule belongs to the zone, not to this Worker's code, so it is deliberately
+not implemented here: moving the counters into D1 would add a write to every
+sign-in and every metered action, which is the kind of behavior change Phase 15
+tells this migration not to make. The counters stay as they are until an edge
+rule exists.
+
+### Backups, defined
+
+D1 Time Travel is enabled on the production database and answers with a live
+bookmark:
+
+```bash
+npx wrangler d1 time-travel info nodehub-production
+# bookmark 00000014-00000000-000050e7-e90754e4e601f2568062cdd7736b5379
+npx wrangler d1 time-travel restore nodehub-production --bookmark=<bookmark>
+```
+
+For an offline copy, `npx wrangler d1 export nodehub-production --remote --output=<file>`
+writes the schema and rows as SQL. Retention of the Time Travel window is a plan
+setting, so confirm the window in the dashboard before treating it as the only
+copy.
+
+The database is not the whole backup. `NODEHUB_STORAGE_KEY` is a Worker Secret
+and is not recoverable from D1, so a restored database read without the original
+key yields rows whose provider tokens and challenge messages cannot be
+decrypted. That is fail-closed by design — the affected sessions stop
+authenticating rather than leaking — but it means the key must be escrowed
+separately from the data, and a key restored from a different generation is an
+outage rather than a recovery. `docs/production-release.md` already states the
+rule for the Node profile (keep key backups separate from encrypted data
+backups); it applies here unchanged.
+
+### Rollback
+
+Three levels, cheapest first:
+
+```text
+1. Code    npx wrangler rollback --name nodehub        # previous Worker version
+2. Profile npm start                                   # the Node profile, file-backed stores
+3. Data    npx wrangler d1 time-travel restore ...     # bookmark restore, needs the matching key
+```
+
+Level 1 is what a bad deploy needs and it does not touch the database. Level 2
+is the reason the Node profile was kept: it serves the same BFF from the
+encrypted-file stores, so it is a genuine second implementation rather than a
+copy of the same failure. Level 3 restores state, and it is the only one of the
+three that can lose data — everything written after the bookmark is gone — so it
+is the last resort, not the first.
+
 ## Next
 
 1. Sign in on production with the real node-owning wallet. The acceptance harness
@@ -444,20 +662,45 @@ rollback: `npm start` serves the same BFF from the file-backed stores.
    leaves no live session behind.
 3. Choose the production domain, attach it to the `nodehub` Worker and update
    `UNETWORK_ALLOWED_ORIGINS` in the same change.
-4. `sessions.account_id` / `earning_history.account_id` foreign keys. The write
-   ordering is already correct (the tenant directory flushes first); this is the
-   schema guard, and it needs a table rebuild because SQLite cannot add a
-   constraint in place.
-5. Audit trail follow-ups: all eleven events Task 14 names are recorded, so the
-   only open item here is `logout`, which carries no account scope because the
-   sign-out view is anonymous by construction. The trail is also optional on the
-   Node profile (`NODEHUB_AUDIT_STORE_PATH` / `NODEHUB_AUDIT_STORE_KEY`), where it
-   stays in memory when unconfigured; the D1 adapter is what makes it durable in
-   the Worker. `session_refreshed` names the tenant a durable rotation extended
-   and is filed only when the rotation landed; the fleet-scan pair names the
-   tenant the scan ran for and carries the terminal status and elapsed time,
-   never a payload, a license id or an upstream message.
-6. Fleet-scan job durability. Done for the store. `server/storage/d1-fleet-scan-store.mjs`
+4. Deferred `accounts` foreign keys — done. `migrations/0003_account_foreign_keys.sql`
+   rebuilds `sessions`, `earning_history` and `audit_events` so each
+   `account_id` is a real `REFERENCES accounts (id) ON DELETE CASCADE`, keeping
+   every column, CHECK, primary key and index. `account_id` stays nullable: a
+   failed sign-in has no account to name, and a session can exist before tenant
+   binding. The write ordering makes it safe — the registry flushes the tenant
+   directory first, and the three tables measured zero orphan rows in production
+   before the rebuild. The rebuild is safe to run unattended because D1 applies
+   one migration file inside one transaction: a file that fails part-way rolls
+   back whole. That was measured, not assumed, by applying a two-file probe to a
+   throwaway remote database where the second file dropped a table, renamed a
+   scratch copy and then failed — afterwards the original table and its row were
+   still there, the scratch table was gone, and the failed file was unrecorded.
+   The file carries that evidence in its own header. A database that *does* hold
+   orphan rows refuses the migration and stays on the old schema, which is the
+   intended signal rather than a silent pass.
+5. Audit trail: all eleven events Task 14 names are recorded, and every event
+   that can name an account now does. `logout` was the last gap — it was filed
+   with `accountId: null` on the reasoning that the sign-out view is anonymous
+   by construction, but the broker already loads the session row back before it
+   revokes it, so the tenant was in hand and was simply being dropped. The
+   broker now returns it, the route destructures it out of the reply (the
+   sign-out body stays anonymous, asserted field-for-field) and files it on the
+   event. `login_failed` is the one deliberate exception: a rejected signature
+   proves no identity, so there is no account to name, and the column is
+   nullable for exactly that reason.
+   The trail is optional on the Node profile (`NODEHUB_AUDIT_STORE_PATH` /
+   `NODEHUB_AUDIT_STORE_KEY`), where it stays in memory when unconfigured; the
+   D1 adapter is what makes it durable in the Worker. `session_refreshed` names
+   the tenant a durable rotation extended and is filed only when the rotation
+   landed; the fleet-scan pair names the tenant the scan ran for and carries the
+   terminal status and elapsed time, never a payload, a license id or an
+   upstream message.
+6. **Fleet scan on a real fleet — resolved.** The store is durable (see below)
+   and the scan finishes on one invocation at this fleet size on the current
+   plan, because it discovers the provider's real page size instead of assuming
+   25 rows; see
+   [The fleet scan could not finish on one invocation, and now does](#the-fleet-scan-could-not-finish-on-one-invocation-and-now-does).
+   Everything below is the durability half, which is done. `server/storage/d1-fleet-scan-store.mjs`
    writes the six-field summary — identity, account scope, executor, timestamps
    and a bounded outcome, never the payload — to `fleet_scan_jobs`
    (`migrations/0002_fleet_scan_jobs.sql`), and `server/bff.mjs` selects it
