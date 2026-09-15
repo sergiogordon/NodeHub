@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   OCR_CI_MODEL,
+  OCR_PROVIDER,
   createIsolatedHome,
   removeIsolatedHome,
   writeOcrCiConfig,
@@ -134,7 +135,7 @@ function readScopePreview(args, home, secret) {
   }
 }
 
-const apiKey = envValue("DEEPSEEK_API_KEY");
+const apiKey = envValue("OPENCODE_GO_API_KEY");
 const commit = envValue("OCR_COMMIT");
 const from = envValue("OCR_FROM");
 const to = envValue("OCR_TO");
@@ -143,13 +144,13 @@ const mergeGate = envValue("OCR_MERGE_GATE") === "true";
 const allowEmptyReview = ["1", "true"].includes(envValue("OCR_ALLOW_EMPTY_REVIEW").toLowerCase());
 
 if (!apiKey) {
-  failRun("OCR review failed: DEEPSEEK_API_KEY is not configured for this run.");
+  failRun("OCR review failed: OPENCODE_GO_API_KEY is not configured for this run.");
 }
 
 let args;
 let previewArgs;
 try {
-  const range = { commit, from, to, model: OCR_CI_MODEL, exclude: EXCLUDE };
+  const range = { commit, from, to, model: OCR_CI_MODEL, provider: OCR_PROVIDER, exclude: EXCLUDE };
   args = buildReviewArgs({ ...range, reportPath: REPORT_PATH });
   previewArgs = buildPreviewArgs(range);
 } catch (error) {

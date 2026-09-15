@@ -129,8 +129,8 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          DEEPSEEK_API_KEY_VAR: ${{ vars.DEEPSEEK_API_KEY }}
+          OPENCODE_GO_API_KEY: ${{ secrets.OPENCODE_GO_API_KEY }}
+          OPENCODE_GO_API_KEY_VAR: ${{ vars.OPENCODE_GO_API_KEY }}
           OCR_MERGE_GATE: ${{ vars.OCR_MERGE_GATE || 'false' }}
           OCR_ALLOW_EMPTY_REVIEW: ${{ vars.OCR_ALLOW_EMPTY_REVIEW || '' }}
           OCR_ALLOW_VARIABLE_KEY: ${{ vars.OCR_ALLOW_VARIABLE_KEY || 'false' }}
@@ -145,28 +145,28 @@ jobs:
           # anyone with repository read access, so an API key must not be
           # accepted from that source by accident. This job is skipped for
           # fork pull requests, so the value never reaches untrusted code.
-          if [ -z "${DEEPSEEK_API_KEY}" ] && [ -n "${DEEPSEEK_API_KEY_VAR}" ]; then
+          if [ -z "${OPENCODE_GO_API_KEY}" ] && [ -n "${OPENCODE_GO_API_KEY_VAR}" ]; then
             if [ "${OCR_ALLOW_VARIABLE_KEY}" != "true" ]; then
               {
                 echo "## Open Code Review (CI)"
                 echo ""
-                echo "Failed - \`DEEPSEEK_API_KEY\` is present as a repository *variable*, which is readable by anyone with repository read access. Store it as an Actions secret instead, or set the repository variable \`OCR_ALLOW_VARIABLE_KEY=true\` to accept that exposure explicitly."
+                echo "Failed - \`OPENCODE_GO_API_KEY\` is present as a repository *variable*, which is readable by anyone with repository read access. Store it as an Actions secret instead, or set the repository variable \`OCR_ALLOW_VARIABLE_KEY=true\` to accept that exposure explicitly."
               } >> "$GITHUB_STEP_SUMMARY"
-              echo "::error::DEEPSEEK_API_KEY is a repository variable; set it as a secret, or opt in with OCR_ALLOW_VARIABLE_KEY=true."
+              echo "::error::OPENCODE_GO_API_KEY is a repository variable; set it as a secret, or opt in with OCR_ALLOW_VARIABLE_KEY=true."
               exit 1
             fi
-            echo "::add-mask::${DEEPSEEK_API_KEY_VAR}"
-            DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY_VAR}"
-            export DEEPSEEK_API_KEY
-            echo "::notice::Using repository variable DEEPSEEK_API_KEY, allowed by OCR_ALLOW_VARIABLE_KEY=true. Prefer an Actions secret for API keys."
+            echo "::add-mask::${OPENCODE_GO_API_KEY_VAR}"
+            OPENCODE_GO_API_KEY="${OPENCODE_GO_API_KEY_VAR}"
+            export OPENCODE_GO_API_KEY
+            echo "::notice::Using repository variable OPENCODE_GO_API_KEY, allowed by OCR_ALLOW_VARIABLE_KEY=true. Prefer an Actions secret for API keys."
           fi
-          if [ -z "${DEEPSEEK_API_KEY}" ]; then
+          if [ -z "${OPENCODE_GO_API_KEY}" ]; then
             {
               echo "## Open Code Review (CI)"
               echo ""
-              echo "Failed - set the Actions secret \`DEEPSEEK_API_KEY\` so OCR can run."
+              echo "Failed - set the Actions secret \`OPENCODE_GO_API_KEY\` so OCR can run."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::DEEPSEEK_API_KEY is not set."
+            echo "::error::OPENCODE_GO_API_KEY is not set."
             exit 1
           fi
           npm run ocr:ci

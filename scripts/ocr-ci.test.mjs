@@ -68,7 +68,7 @@ function reportFixture({
   const report = {
     status,
     session_id: "test-session",
-    llm: { provider: "deepseek", model: "deepseek-flash" },
+    llm: { provider: "opencode-go", model: "deepseek-flash" },
     summary: { files_reviewed: filesReviewed, comments: comments.length },
     comments,
     tool_calls: { total: 0, by_tool: {}, failure: 0, failure_by_tool: {}, failure_details: [] },
@@ -562,7 +562,7 @@ test("builds preview args that mirror the review range and drop the report", () 
   assert.equal(reviewPairs.get("--rule"), ".opencodereview/rule.json");
   assert.equal(reviewPairs.get("--background-file"), ".opencodereview/background.md");
   assert.equal(reviewPairs.get("--concurrency"), "4");
-  assert.equal(reviewPairs.get("--provider"), "deepseek");
+  assert.equal(reviewPairs.get("--provider"), "opencode-go");
   assert.equal(reviewPairs.get("--model"), "deepseek-flash");
   assert.equal(reviewPairs.get("--exclude"), "package-lock.json,**/*.png");
   assert.equal(reviewPairs.get("--from"), BASE_SHA);
@@ -740,9 +740,29 @@ test("isolated OCR config stays out of the operator HOME with 0600 permissions",
   assert.ok(configPath.startsWith(home));
   assert.notEqual(configPath, join(homedir(), ".opencodereview", "config.json"));
   assert.equal(statSync(configPath).mode & 0o777, 0o600);
-  assert.match(readFileSync(configPath, "utf8"), /deepseek-flash/);
+  // The provider is the OpenCode Go gate reached as a custom, OpenAI-compatible
+  // provider, and every request has to name a session or the gate refuses it.
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  assert.equal(config.provider, "opencode-go");
+  assert.equal(config.custom_providers["opencode-go"].url, "https://opencode.ai/zen/go/v1");
+  assert.equal(config.custom_providers["opencode-go"].protocol, "openai");
+  assert.equal(config.custom_providers["opencode-go"].model, "deepseek-flash");
+  assert.ok(config.custom_providers["opencode-go"].extra_headers["x-opencode-session"]);
+  assert.deepEqual(config.custom_providers["opencode-go"].extra_body, { thinking: { type: "disabled" } });
+  assert.equal(config.providers, undefined, "the run config must not carry a second provider");
   assert.throws(() => writeOcrCiConfig("key"), /isolated HOME/);
-  assert.throws(() => writeOcrCiConfig(""), /DEEPSEEK_API_KEY is required/);
+  assert.throws(() => writeOcrCiConfig(""), /OPENCODE_GO_API_KEY is required/);
+});
+
+test("two runs never share a routing session", (context) => {
+  const first = createIsolatedHome();
+  const second = createIsolatedHome();
+  context.after(() => removeIsolatedHome(first));
+  context.after(() => removeIsolatedHome(second));
+  const read = home => JSON.parse(readFileSync(writeOcrCiConfig("test-key-not-real", home), "utf8"));
+  const a = read(first).custom_providers["opencode-go"].extra_headers["x-opencode-session"];
+  const b = read(second).custom_providers["opencode-go"].extra_headers["x-opencode-session"];
+  assert.notEqual(a, b);
 });
 
 test("a pre-CLI setup failure still removes the run-scoped key directory", (context) => {
@@ -759,7 +779,7 @@ test("a pre-CLI setup failure still removes the run-scoped key directory", (cont
     encoding: "utf8",
     env: {
       ...process.env,
-      DEEPSEEK_API_KEY: "sk-test-not-real",
+      OPENCODE_GO_API_KEY: "sk-test-not-real",
       OCR_COMMIT: "HEAD",
       OCR_FROM: "",
       OCR_TO: "",
@@ -865,7 +885,7 @@ test("a CLI error is surfaced as status=error even when the run already fails", 
     encoding: "utf8",
     env: {
       ...process.env,
-      DEEPSEEK_API_KEY: "sk-test-not-real",
+      OPENCODE_GO_API_KEY: "sk-test-not-real",
       OCR_COMMIT: expected,
       OCR_FROM: "",
       OCR_TO: "",
@@ -906,7 +926,7 @@ function runReviewer(dir, env = {}) {
     encoding: "utf8",
     env: {
       ...process.env,
-      DEEPSEEK_API_KEY: "sk-test-not-real",
+      OPENCODE_GO_API_KEY: "sk-test-not-real",
       OCR_COMMIT: "",
       OCR_FROM: BASE_SHA,
       OCR_TO: HEAD_SHA,
@@ -1067,7 +1087,7 @@ test("a failing preview publishes neither the key nor unbounded stderr", (contex
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   // A stand-in CLI that answers the preview with a long, key-bearing stderr
   // dump and a non-zero exit. runReviewer hands it the same literal key as
-  // DEEPSEEK_API_KEY, so any leak would be visible in the assertions below.
+  // OPENCODE_GO_API_KEY, so any leak would be visible in the assertions below.
   mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
   writeFileSync(
     join(dir, "node_modules", ".bin", "ocr"),
@@ -1489,7 +1509,9 @@ test("ocr workflow keeps the security architecture in place", () => {
   // explicit opt-in, and the fallback must mask the value before exporting it.
   assert.match(reviewSection, /OCR_ALLOW_VARIABLE_KEY: \$\{\{ vars\.OCR_ALLOW_VARIABLE_KEY \|\| 'false' \}\}/);
   assert.match(reviewSection, /if \[ "\$\{OCR_ALLOW_VARIABLE_KEY\}" != "true" \]; then/);
-  assert.match(reviewSection, /add-mask::\$\{DEEPSEEK_API_KEY_VAR\}/);
+  assert.match(reviewSection, /add-mask::\$\{OPENCODE_GO_API_KEY_VAR\}/);
+  // The subscription is the only key the lane may accept.
+  assert.doesNotMatch(reviewSection, /DEEPSEEK/);
   assert.match(reviewSection, /uses: actions\/checkout@[0-9a-f]{40}/);
   assert.match(reviewSection, /uses: actions\/setup-node@[0-9a-f]{40}/);
   assert.doesNotMatch(reviewSection, /uses: actions\/[a-z-]+@v\d/);
@@ -1504,5 +1526,5 @@ test("ocr workflow keeps the security architecture in place", () => {
   assert.match(notifySection, /OCR_EXPECTED_HEAD_SHA: \$\{\{ needs\.review\.outputs\.expected_head \}\}/);
   assert.doesNotMatch(notifySection, /uses: actions\/[a-z-]+@v\d/);
 
-  assert.doesNotMatch(workflow, /secrets\.DEEPSEEK_API_KEY_VAR/);
+  assert.doesNotMatch(workflow, /DEEPSEEK/);
 });

@@ -1,0 +1,149 @@
+#!/usr/bin/env node
+/**
+ * Point the local OCR CLI at the OpenCode Go subscription.
+ *
+ * `npm run ocr:ci` writes its own throwaway HOME config and never touches this
+ * file. This is the local half: the CLI resolves its config from
+ * `$HOME/.opencodereview/config.json`, so that is where the provider has to be
+ * registered for `npm run ocr:review` to use the subscription.
+ *
+ * The key is read from `OPENCODE_GO_API_KEY` or, failing that, from the file the
+ * Codex router already keeps it in. It is written to a 0600 user-level config
+ * and is never printed: the summary reports where the key came from and nothing
+ * about its value.
+ *
+ *   node scripts/ocr-provider.mjs
+ */
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { OCR_PROVIDER, OCR_SESSION_HEADER, openCodeGoProvider } from "./ocr-ci-config.mjs";
+
+export const ROUTER_KEY_PATH = "~/.codex/codex-router/opencode-go-api-key.secret";
+export const OCR_CONFIG_PATH = "~/.opencodereview/config.json";
+
+function shellQuote(value) {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function readKeyFile(fs, path) {
+  try {
+    return fs.readFileSync(path, "utf8").trim();
+  } catch (error) {
+    // An unreadable key file is not "no key": say which problem it is.
+    throw new Error(`could not read ${ROUTER_KEY_PATH}: ${error.code ?? error.message}`);
+  }
+}
+
+/**
+ * Prefer the credential that is already on disk over one in the environment.
+ *
+ * When the key comes from the router's file it is referenced by `api_key_cmd`,
+ * so the secret itself never lands in the OCR config: the CLI runs the command
+ * and keeps the value in memory. An environment-only key has nothing to point
+ * at, so it is written inline and the caller is told that it was.
+ */
+export function resolveCredential({ env = process.env, home = homedir(), fs = { existsSync, readFileSync } } = {}) {
+  const path = expandHome(ROUTER_KEY_PATH, home);
+  if (fs.existsSync(path)) {
+    if (readKeyFile(fs, path)) return { apiKeyCmd: `cat ${shellQuote(path)}`, source: ROUTER_KEY_PATH };
+  }
+  const fromEnv = typeof env.OPENCODE_GO_API_KEY === "string" ? env.OPENCODE_GO_API_KEY.trim() : "";
+  if (fromEnv) return { apiKey: fromEnv, source: "OPENCODE_GO_API_KEY", persistsSecret: true };
+  throw new Error(
+    `No OpenCode Go API key found. Set OPENCODE_GO_API_KEY, or write the key to ${ROUTER_KEY_PATH}.`,
+  );
+}
+
+export function expandHome(path, home = homedir()) {
+  return path.startsWith("~/") ? join(home, path.slice(2)) : path;
+}
+
+/**
+ * Merge, never replace. The operator's config may hold other providers or
+ * settings this script has no business dropping, and switching back to one of
+ * them should stay a one-line change. Only the OpenCode Go entry itself is
+ * rewritten, so its session can be carried forward from the previous run
+ * rather than re-rolled on every invocation.
+ */
+export function withOpenCodeGo(config, { apiKey, apiKeyCmd, sessionId } = {}) {
+  const existing = config && typeof config === "object" ? config : {};
+  const custom = existing.custom_providers && typeof existing.custom_providers === "object" ? existing.custom_providers : {};
+  const provider = openCodeGoProvider({
+    apiKey,
+    apiKeyCmd,
+    // `openCodeGoProvider` re-rolls a blank session, so a carried-forward
+    // empty string cannot become an empty header.
+    sessionId: sessionId ?? custom[OCR_PROVIDER]?.extra_headers?.[OCR_SESSION_HEADER],
+  });
+  return {
+    ...existing,
+    provider: OCR_PROVIDER,
+    custom_providers: {
+      ...custom,
+      [OCR_PROVIDER]: provider,
+    },
+  };
+}
+
+function readConfig(path, label) {
+  if (!existsSync(path)) return {};
+  let raw;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    // A permissions or directory problem is not a malformed config, and saying
+    // so would send the operator looking in the wrong place.
+    throw new Error(`could not read ${label}: ${error.code ?? error.message}`);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`${label} is not valid JSON; fix or remove it, then run this again.`);
+  }
+}
+
+export function configure({ env = process.env, home = homedir() } = {}) {
+  const credential = resolveCredential({ env, home });
+  const path = expandHome(OCR_CONFIG_PATH, home);
+  const previous = readConfig(path, displayPath(path, home));
+  const next = withOpenCodeGo(previous, credential);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  // Write beside the target and rename, so the live file is never briefly
+  // created with umask permissions before the chmod below lands and a failed
+  // write cannot truncate a working config.
+  const staged = `${path}.tmp-${process.pid}`;
+  writeFileSync(staged, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+  renameSync(staged, path);
+  chmodSync(path, 0o600);
+  return {
+    path,
+    source: credential.source,
+    persistsSecret: credential.persistsSecret === true,
+    model: next.custom_providers[OCR_PROVIDER].model,
+    replacedProvider: typeof previous.provider === "string" ? previous.provider : null,
+  };
+}
+
+function displayPath(path, home) {
+  return path.startsWith(home) ? path.replace(home, "~") : path;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const { path, source, model, persistsSecret, replacedProvider } = configure();
+    console.log(`OpenCode Go is now the OCR provider in ${displayPath(path, homedir())}`);
+    console.log(`key source: ${source} (value never printed)`);
+    console.log(`model: ${model}`);
+    if (replacedProvider && replacedProvider !== OCR_PROVIDER) {
+      console.log(`note: the default provider was ${replacedProvider}; its settings were kept and can be restored with "ocr config set provider ${replacedProvider}"`);
+    }
+    if (persistsSecret) {
+      console.log("note: the key came from the environment, so it was written into that config file; set it in a shell profile or point the router file at it to avoid that");
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

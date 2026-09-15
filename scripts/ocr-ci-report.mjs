@@ -1,4 +1,5 @@
 import { appendFileSync, readFileSync } from "node:fs";
+import { OCR_PROVIDER } from "./ocr-ci-config.mjs";
 
 export const BLOCKING_SEVERITIES = new Set(["critical", "high"]);
 export const KNOWN_SEVERITIES = ["critical", "high", "medium", "low"];
@@ -507,7 +508,7 @@ export function sanitizeForCommandStream(text) {
  * list lives here once: the preview can then never disagree with the review it
  * is deciding whether to run.
  */
-function buildReviewBaseArgs({ commit, from, to, model, exclude, output }) {
+function buildReviewBaseArgs({ commit, from, to, model, exclude, output, provider = OCR_PROVIDER }) {
   if (!model) throw new Error("OCR review args require a model id");
   const args = [
     "review",
@@ -525,7 +526,7 @@ function buildReviewBaseArgs({ commit, from, to, model, exclude, output }) {
     "--concurrency",
     "4",
     "--provider",
-    "deepseek",
+    provider,
     "--model",
     model,
   );
@@ -536,8 +537,8 @@ function buildReviewBaseArgs({ commit, from, to, model, exclude, output }) {
   return args;
 }
 
-export function buildReviewArgs({ commit, from, to, model, reportPath = REPORT_PATH, exclude }) {
-  return buildReviewBaseArgs({ commit, from, to, model, exclude, output: reportPath });
+export function buildReviewArgs({ commit, from, to, model, reportPath = REPORT_PATH, exclude, provider }) {
+  return buildReviewBaseArgs({ commit, from, to, model, exclude, output: reportPath, provider });
 }
 
 /**
@@ -545,8 +546,8 @@ export function buildReviewArgs({ commit, from, to, model, reportPath = REPORT_P
  * `--preview`. The CLI answers with the file set it would review and makes no
  * model call, so this costs nothing and needs no key of its own.
  */
-export function buildPreviewArgs({ commit, from, to, model, exclude }) {
-  return [...buildReviewBaseArgs({ commit, from, to, model, exclude }), "--preview"];
+export function buildPreviewArgs({ commit, from, to, model, exclude, provider }) {
+  return [...buildReviewBaseArgs({ commit, from, to, model, exclude, provider }), "--preview"];
 }
 
 /** Single shape for every scope-preview result, so callers can rely on the keys. */
