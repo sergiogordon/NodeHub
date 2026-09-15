@@ -18,6 +18,7 @@ function fakeDb({ failReads = false } = {}) {
     prepare(sql) {
       const normalized = String(sql).replace(/\s+/g, " ").trim();
       const statement = {
+        sql: normalized,
         bind: () => statement,
         all: async () => {
           if (db.failReads > 0) {
@@ -31,7 +32,12 @@ function fakeDb({ failReads = false } = {}) {
       };
       return statement;
     },
-    batch: async () => [],
+    async batch(items) {
+      // The batches are the hydration writes (`d1-license-index-store`'s retention
+      // sweep), so they are recorded the way the reads are.
+      for (const item of items) statements.push(item.sql);
+      return [];
+    },
   };
   return db;
 }
@@ -97,10 +103,21 @@ test("a request hydrates the D1 store before the handler runs", async () => {
   // SELECTs, 1 earning-history SELECT and the fleet-scan store's 1 retained-set
   // SELECT.
   assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 10);
+  // The license-index adapter is registered too, and its hydrate is the one
+  // hydration phase that writes: the retention sweep that drops index rows whose
+  // window has closed.
+  const licenseSweep = [
+    "DELETE FROM license_index_records WHERE account_id IN (SELECT account_id FROM license_index_state WHERE updated_at <= ?)",
+    "DELETE FROM license_index_state WHERE updated_at <= ?",
+  ];
+  for (const statement of licenseSweep) assert.ok(db.statements.includes(statement), statement);
+  const licenseSweeps = () => db.statements.filter(sql => licenseSweep.includes(sql)).length;
+  assert.equal(licenseSweeps(), 2);
 
   // The memo holds for this isolate: a second request performs no new read.
   await handle(handler);
   assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 10);
+  assert.equal(licenseSweeps(), 2);
 });
 
 test("a hydration failure answers 500 and the next request retries instead of failing forever", async () => {

@@ -64,8 +64,16 @@ function pendingAllocationsRequest({ skip = 0, take = 20 } = {}) {
   return jsonRequest({ ...request, isCompleted: false });
 }
 
+// The license list is the second paged read whose page size is a variable
+// rather than a captured constant: the directory index probes for the largest
+// page the provider actually honors, so the shared 100-row `pagedRequest`
+// ceiling would silently cap that probe and waste it. The bound stays explicit
+// and finite; it only has to admit the directory's own probe size. The body and
+// the skip/take invariant are exactly the captured ones. Every other paged
+// route keeps the captured contract unchanged.
+export const MAX_LICENSE_LIST_PAGE_SIZE = 1000;
 function licenseListRequest({ skip = 0, take = 20 } = {}) {
-  pagedRequest({ skip, take });
+  if (!Number.isSafeInteger(skip) || skip < 0 || skip > 100000 || !Number.isSafeInteger(take) || take < 1 || take > MAX_LICENSE_LIST_PAGE_SIZE) throw new Error("UPSTREAM_PAGINATION_INVALID");
   if (skip % take !== 0) throw new Error("UPSTREAM_PAGINATION_INVALID");
   return jsonRequest({ role: "uno", page: skip / take + 1, pageSize: take, enabled: true, skip, take });
 }

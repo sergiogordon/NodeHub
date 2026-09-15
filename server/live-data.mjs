@@ -62,7 +62,7 @@ function dailyTotals(rows) {
   return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, value]) => ({ date, amountMicros: String(value.amount), allocationCount: value.allocations }));
 }
 
-export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore(), fleetScans = createFleetScanService() }) {
+export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore(), fleetScans = createFleetScanService(), licenseIndexStore = null }) {
   assertEarningHistoryStore(earningLicenseSnapshots);
   const fleetCounts = new Map();
   const fleetPerformance = new Map();
@@ -114,6 +114,9 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     readMembership: session => readSource("licenses.ids", session),
     readGroups: session => readSource("licenses.groups", session),
     projectLicense: projectLicenseRow,
+    // Durable only when the deployment has a store: without one the directory
+    // keeps building the index in process, exactly as it always has.
+    store: licenseIndexStore,
   });
 
   async function load(pathname, context, params) {

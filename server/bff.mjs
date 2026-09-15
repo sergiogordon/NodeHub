@@ -13,6 +13,7 @@ import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
 import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-history-store.mjs";
 import { createD1AuditStore } from "./storage/d1-audit-store.mjs";
 import { createD1FleetScanJobStore } from "./storage/d1-fleet-scan-store.mjs";
+import { createD1LicenseIndexStore } from "./storage/d1-license-index-store.mjs";
 import { createFleetScanJobStore, createFleetScanService } from "./fleet-scan-service.mjs";
 import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
@@ -113,6 +114,22 @@ function fleetScanJobStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) return createD1FleetScanJobStore({ db, storageKey: requireStorageKey(env) });
   return createFleetScanJobStore();
+}
+
+/**
+ * The account-wide license index.
+ *
+ * The Cloudflare profile gets the D1 adapter, so an index an earlier invocation
+ * half-built is resumed by the next one and a finished one is served without a
+ * single upstream inventory read while it is fresh. There is deliberately no
+ * in-memory or file-backed variant: the Node profile keeps the in-process build
+ * it has always had, and with no store the directory behaves exactly as it did
+ * before this adapter existed, including its fail-closed subrequest budget.
+ */
+function licenseIndexStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1LicenseIndexStore({ db, storageKey: requireStorageKey(env) });
+  return null;
 }
 
 /**
@@ -746,13 +763,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // in-memory store exposes no lifecycle to drive, so the Node profile is
   // unaffected.
   const fleetScanStore = fleetScanJobStoreFromEnv(env);
+  // Only the Cloudflare profile has one; `null` leaves the directory's in-process
+  // build exactly as it is on the Node profile.
+  const licenseIndexStore = licenseIndexStoreFromEnv(env);
   // Order matters: the tenant directory is flushed first so an account row
   // exists before any session references it. Every durable adapter is
   // registered here, and the registry only drives adapters that expose the
   // lifecycle, so the Node profile is unaffected.
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
-  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore]);
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore]);
   // Billing stays disabled unless the deployment supplies the Stripe endpoint
   // secret. Without it the boundary answers 503 rather than accepting an
   // unverified event, so a missing secret can never widen access.
@@ -810,6 +830,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // store behind the job record is now a function of the deployment, and the
     // same service files the scan's start and completion as audit events.
     fleetScans: createFleetScanService({ store: fleetScanStore, auditLog }),
+    // Likewise the directory: with no store it keeps its in-process build, and
+    // with the D1 adapter the index is resumed across invocations and served
+    // from the store while it is fresh.
+    licenseIndexStore,
   });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",

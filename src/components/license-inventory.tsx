@@ -15,6 +15,7 @@ import { Input } from "./ui/input";
 import { MetricStrip } from "./metric-strip";
 import { licenseRewardWindowToOperatorWindow, operatorWindowToLicenseRewardWindow, useOperatorContext } from "../lib/operator-context";
 import { useLicenseDirectoryGroups, useLicenseDirectorySearch } from "../lib/license-directory-search";
+import { licenseDirectoryProgressLabel, licenseDirectoryStatus } from "../lib/license-directory-status";
 import { LicenseDirectoryPagination } from "./license-directory-pagination";
 import { downloadCsv } from "../lib/csv";
 
@@ -141,9 +142,13 @@ export function LicenseInventory({ data, missing, performance = [], performanceU
   const groupSearchOpen = action === "group" || groupNotice;
   const directoryGroups = useLicenseDirectoryGroups({ query: groupQuery, identity: historyContext?.identity, revision: historyContext?.revision, enabled: groupSearchOpen && directoryEnabled, onUnauthorized: historyContext?.onUnauthorized });
   const searchActive = query.trim().length > 0;
-  const directoryReady = directoryEnabled && Boolean(search?.data);
-  const searchPending = directoryEnabled && !directoryReady && !search?.error;
-  const searchUnavailable = directoryEnabled && Boolean(search?.error && !search.data);
+  // One mapping decides what the index is doing, so a build in progress is never
+  // rendered as an unavailable index: a failed read with nothing on screen is the
+  // only state that earns the unavailable callout.
+  const directory = licenseDirectoryStatus(directoryEnabled, search);
+  const directoryReady = directory.phase === "ready";
+  const searchPending = directoryEnabled && (directory.phase === "idle" || directory.phase === "building");
+  const searchUnavailable = directory.phase === "unavailable";
   const groupSearchActive = groupQuery.trim().length > 0;
   const groupSearchPending = groupSearchOpen && directoryEnabled && (!directoryGroups || directoryGroups.loading);
   const groupSearchUnavailable = groupSearchOpen && groupSearchActive && Boolean(directoryGroups?.error && !directoryGroups.data);
@@ -202,10 +207,12 @@ export function LicenseInventory({ data, missing, performance = [], performanceU
     ];
   }, [data.summary?.boundLicensesCount, data.summary?.leasedLicensesCount, directoryReady, inventoryTotal, search?.data?.counts, searchActive]);
 
-  const querySearchPending = searchActive && searchPending;
-  const querySearchUnavailable = searchActive && searchUnavailable;
   const directoryTotal = search?.data?.pagination.totalCount;
   const directoryCoverage = search?.data?.coverage;
+  const indexing = directory.progress;
+  const indexingStatus = indexing ? licenseDirectoryProgressLabel(indexing, { snapshotOnScreen: directory.refreshing }) : null;
+  const querySearchPending = searchActive && searchPending && !indexing;
+  const querySearchUnavailable = searchActive && searchUnavailable;
   const accountSummary = !searchActive && directoryReady && search?.data?.counts
     ? { total: search.data.counts.all, bound: search.data.counts.bound, leased: search.data.counts.leased }
     : { total: data.summary?.totalLicensesCount, bound: data.summary?.boundLicensesCount, leased: data.summary?.leasedLicensesCount };
@@ -222,7 +229,7 @@ export function LicenseInventory({ data, missing, performance = [], performanceU
         {advancedOpen && <div className="license-advanced-filters" aria-label="Additional license filters"><label><input type="checkbox" checked={onlineOnly} onChange={event => { setOnlineOnly(event.target.checked); setSearchPage(1); }} />Online only</label><label><input type="checkbox" checked={attestedOnly} onChange={event => { setAttestedOnly(event.target.checked); setSearchPage(1); }} />Attested only</label><label><input type="checkbox" checked={inTransitOnly} onChange={event => { setInTransitOnly(event.target.checked); setSearchPage(1); }} />In transit only</label><span className="panel-note">Status and advanced filters are applied against the complete account index, while the table remains paginated for fast rendering.</span></div>}
         <div className="license-window-row"><span className="license-section-label">Reward window</span><div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>1D</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" disabled title="A 14-day license performance value was not returned">14D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" disabled title="A 90-day license performance value was not returned">90D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div><span className="panel-note">Rewards are provider-reported USD values; unavailable fields stay blank.</span></div>
         <div className="license-action-bar" aria-label="Selected license actions"><div className="license-selection-summary"><input ref={headerCheckbox} type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} aria-label="Select all visible licenses" /><span>{selectedIds.size ? `${selectedIds.size} selected` : "Select licenses"}</span>{selectedIds.size > 0 && <Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>Clear</Button>}</div><div className="license-bulk-actions"><Button className="license-action-button" variant="outline" size="sm" disabled={!selected} onClick={() => setAction("management")}><SlidersHorizontal size={14} aria-hidden="true" />Edit settings</Button><Button className="license-action-button" variant="outline" size="sm" disabled={!selected || selected?.isLeased !== true} onClick={() => setAction("management")}>Revoke lease</Button><Button className="license-action-button" variant="outline" size="sm" disabled={!selected} onClick={() => setAction("alias")}>Set alias</Button><Button className="license-action-button" variant="outline" size="sm" disabled={!selected || selected?.isLeased !== true} title={selected?.isLeased === true ? "Open the lease-scoped ULO conversation" : "Messaging is available only for an active lease"} onClick={() => setAction("messaging")}><MessageSquare size={14} aria-hidden="true" />Message ULO</Button><Button className="license-action-button" variant="outline" size="sm" disabled={!selected} onClick={() => setAction("diagnostics")}><Check size={14} aria-hidden="true" />Evaluate</Button><Button className="license-action-button" variant="outline" size="sm" disabled={!selected} onClick={() => setAction("group")}>Add to group</Button><Button className="license-action-button" variant="outline" size="sm" disabled title="Creating leases is not available until the provider write contract is verified">Create leases</Button></div></div>
-        {searchPending && <p role="status" className="loading-line mb-3">Building the complete account inventory index… The loaded provider page remains visible while it finishes.</p>}
+        {(indexingStatus || searchPending) && <p role="status" className="loading-line mb-3">{indexingStatus ?? "Building the complete account inventory index… The loaded provider page remains visible while it finishes."}</p>}
         {searchUnavailable && <p role="alert" className="state-callout mb-3 p-3 text-sm">{searchActive ? "The complete inventory search is unavailable right now. Try the search again after refreshing the account data." : "The complete inventory index is unavailable right now. Showing the loaded provider page; refresh to retry the account-wide index."}</p>}
         <div className="license-table-meta"><span>{directoryReady ? `${visibleInventory.length.toLocaleString()} of ${directoryTotal?.toLocaleString() ?? "—"} indexed licenses` : searchActive ? "Waiting for the account-wide inventory index…" : `${visibleInventory.length.toLocaleString()} of ${inventoryTotal?.toLocaleString() ?? inventory.length.toLocaleString()} licenses shown`}</span><span className="panel-note">{directoryReady ? `${directoryCoverage?.indexedCount?.toLocaleString() ?? "—"} licenses indexed · complete account snapshot` : searchPending ? `${inventoryTotal?.toLocaleString() ?? "—"} provider-reported licenses · index building` : searchUnavailable ? `${inventoryTotal?.toLocaleString() ?? "—"} provider-reported licenses · account-wide index unavailable` : performanceUnavailable ? "Per-license reward performance is unavailable for this page." : data.pagination?.totalCount != null ? `${data.pagination.totalCount.toLocaleString()} total reported by provider` : "Provider total unavailable"}</span></div>
         <p className="panel-note mb-3">Split is UNO / ULO from the license row. Pending values come from a complete account-scoped scan of provider allocations filtered to incomplete rewards; if that scan is unavailable, the account pending total remains on Rewards.</p>

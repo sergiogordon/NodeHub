@@ -27,7 +27,9 @@ function TargetPicker({ data, missing, loading, selectedId, onSelect, pagination
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const search = useLicenseDirectorySearch({ query, page: searchPage, leasedOnly, identity: historyContext?.identity, revision: historyContext?.revision, enabled: Boolean(historyContext?.identity && query.trim()), onUnauthorized: historyContext?.onUnauthorized });
   const searchActive = normalizedQuery.length > 0;
-  const searchPending = searchActive && (!search || search.loading);
+  // A durable index answers with `coverage.state: "building"` while it is assembled
+  // across invocations, which is progress rather than an empty result set.
+  const searchPending = searchActive && (!search || search.loading || search.data?.coverage.state === "building");
   const searchUnavailable = searchActive && Boolean(search?.error && !search.data);
   const inventory = searchActive ? (search?.data?.licenses ?? []) : data?.licenses ?? [];
   const matches = useMemo(() => inventory.filter(license => {
