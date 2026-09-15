@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -10,10 +10,16 @@ import {
 import {
   REPORT_PATH,
   assertReportMatches,
+  buildNotApplicableNotice,
+  buildNotApplicableSummary,
+  buildPreviewArgs,
   buildRunOutputs,
   buildReviewArgs,
   escapeCommandData,
+  evaluatePreviewScope,
   loadCiReport,
+  previewScopeFailure,
+  redactPreviewDiagnostic,
   sanitizeForCommandStream,
   summarizeRun,
   writeGithubOutputs,
@@ -41,7 +47,7 @@ function finish({ outputs = {}, summary = "", annotations = [], exitCode }) {
   process.exit(exitCode);
 }
 
-function failRun(message, detail) {
+function failRun(message, detail, status = "error") {
   const summary = [
     "## Open Code Review (CI)",
     "",
@@ -49,11 +55,83 @@ function failRun(message, detail) {
     ...(detail ? ["", "```", sanitizeForCommandStream(detail), "```"] : []),
   ].join("\n");
   finish({
-    outputs: buildRunOutputs({ status: "error", exitCode: 1 }),
+    outputs: buildRunOutputs({ status, exitCode: 1 }),
     summary,
     annotations: [`::error::${escapeCommandData(message)}`],
     exitCode: 1,
   });
+}
+
+/**
+ * Enumerate the review's file set before spending a model call on it.
+ *
+ * The preview is a dry run of the same range, so it answers "does this range
+ * contain anything to review?" without an LLM call of its own. Anything that
+ * prevents a trustworthy answer (the command failing, output that is not JSON,
+ * a payload that does not match the documented shape) is reported as a failure:
+ * a scope check that cannot be read must never be taken for "nothing to review".
+ */
+/**
+ * Read the preview payload from captured stdout.
+ *
+ * The strict parse comes first: bare JSON is what the CLI emits. A banner or a
+ * progress line ahead of the payload is tolerated by falling back to the first
+ * "{" through the last "}", and anything that still does not parse throws, so a
+ * parse failure can never fall through to "nothing to review".
+ */
+function parsePreviewJson(stdout) {
+  const text = String(stdout ?? "");
+  try {
+    return JSON.parse(text);
+  } catch (strictError) {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start === -1 || end <= start) throw strictError;
+    return JSON.parse(text.slice(start, end + 1));
+  }
+}
+
+/**
+ * One-line failure reason for a preview that could not be read. The child's
+ * stderr is attacker-influenced output that would land in the step summary, so
+ * it is quoted only through redactPreviewDiagnostic; the status or signal
+ * identifies the failure.
+ */
+function describePreviewFailure(result, secret) {
+  const how = typeof result.status === "number"
+    ? `exit status ${result.status}`
+    : result.signal
+      ? `signal ${result.signal}`
+      : "no exit status";
+  const detail = result.stderr || (result.error ? result.error.message : "") || result.stdout;
+  const excerpt = redactPreviewDiagnostic(detail, secret);
+  return `the OCR scope preview could not run (${how})${excerpt ? `: ${excerpt}` : ""}`;
+}
+
+function readScopePreview(args, home, secret) {
+  const result = spawnSync(join(process.cwd(), "node_modules/.bin/ocr"), args, {
+    encoding: "utf8",
+    // The preview makes no model call, so it is handed no credentials: only
+    // PATH (the CLI's `env node` shebang), the run-scoped HOME the CLI reads
+    // through os.homedir(), and OCR_NO_UPDATE, which skips the CLI's background
+    // update check (node_modules/@alibaba-group/open-code-review/bin/ocr.js:89).
+    env: { PATH: process.env.PATH ?? "", HOME: home, OCR_NO_UPDATE: "1" },
+    // A file list for a very large range can be big; the default 1MB pipe
+    // buffer would turn a long push into a spurious scope failure.
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  // stdout and stderr stay separate: stdout is the payload, and stderr is only
+  // ever read through the redacting, bounded excerpt below.
+  if (result.error || result.status !== 0 || typeof result.stdout !== "string") {
+    return previewScopeFailure(describePreviewFailure(result, secret));
+  }
+  try {
+    return evaluatePreviewScope(parsePreviewJson(result.stdout));
+  } catch (error) {
+    return previewScopeFailure(
+      `the OCR scope preview did not return JSON (${redactPreviewDiagnostic(error.message, secret)})`,
+    );
+  }
 }
 
 const apiKey = envValue("DEEPSEEK_API_KEY");
@@ -69,15 +147,11 @@ if (!apiKey) {
 }
 
 let args;
+let previewArgs;
 try {
-  args = buildReviewArgs({
-    commit,
-    from,
-    to,
-    model: OCR_CI_MODEL,
-    reportPath: REPORT_PATH,
-    exclude: EXCLUDE,
-  });
+  const range = { commit, from, to, model: OCR_CI_MODEL, exclude: EXCLUDE };
+  args = buildReviewArgs({ ...range, reportPath: REPORT_PATH });
+  previewArgs = buildPreviewArgs(range);
 } catch (error) {
   failRun("OCR review failed: could not resolve the review range.", error.message);
 }
@@ -85,19 +159,25 @@ try {
 let isolatedHome = null;
 let cliError = null;
 let setupError = null;
+let scope = null;
 try {
   isolatedHome = createIsolatedHome();
   writeOcrCiConfig(apiKey, isolatedHome);
   mkdirSync(".opencodereview/reports", { recursive: true });
   // Never let an earlier run's report stand in for this one.
   rmSync(REPORT_PATH, { force: true });
-  try {
-    execFileSync(join(process.cwd(), "node_modules/.bin/ocr"), args, {
-      stdio: "inherit",
-      env: { ...process.env, HOME: isolatedHome },
-    });
-  } catch (error) {
-    cliError = error;
+  // Scope first. Only a range that actually contains code reaches the review,
+  // and the preview itself makes no model call, so this cannot cost anything.
+  scope = readScopePreview(previewArgs, isolatedHome, apiKey);
+  if (scope.outcome === "review") {
+    try {
+      execFileSync(join(process.cwd(), "node_modules/.bin/ocr"), args, {
+        stdio: "inherit",
+        env: { ...process.env, HOME: isolatedHome },
+      });
+    } catch (error) {
+      cliError = error;
+    }
   }
 } catch (error) {
   // Record and re-raise after the finally block: failRun exits the process, and
@@ -109,6 +189,26 @@ try {
 
 if (setupError) {
   failRun("OCR review failed before the CLI could run.", setupError.message);
+}
+
+if (scope.outcome === "fail") {
+  if (scope.code === "empty_range") {
+    failRun(
+      "OCR review failed: NOT REVIEWED - the resolved range contains no changed files.",
+      "A range that resolves to zero changed files means the range itself is suspect. Nothing was reviewed and this is not a clean result. OCR_ALLOW_EMPTY_REVIEW does not apply here: the review CLI never ran, so there is no report for it to override.",
+      "not_reviewed",
+    );
+  }
+  failRun("OCR review failed: the review scope preview could not be trusted.", scope.reason);
+}
+
+if (scope.outcome === "not_applicable") {
+  finish({
+    outputs: buildRunOutputs({ status: "not_applicable", exitCode: 0 }),
+    summary: buildNotApplicableSummary(scope),
+    annotations: [`::notice::${escapeCommandData(buildNotApplicableNotice(scope))}`],
+    exitCode: 0,
+  });
 }
 
 if (!existsSync(REPORT_PATH)) {

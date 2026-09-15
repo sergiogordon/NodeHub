@@ -224,14 +224,53 @@ export function assertReportMatches(parsed, { expectedHeadSha } = {}) {
  * summary. Backticks, raw HTML, and image syntax must therefore not survive
  * the inline code span. Entities keep the visible text unchanged (`&lt;` still
  * reads as `<`) while removing the markup meaning.
+ *
+ * Line breaks are flattened first: git permits newlines in filenames, so a
+ * path like "evil\n## Injected" would otherwise close the code span and start
+ * a new Markdown line (or a heading) in the rendered summary. Plain `\r`/`\n`
+ * is not the whole class: git allows any byte but NUL and `/`, so the Unicode
+ * line and paragraph separators (U+2028/U+2029), NEL (U+0085), and the vertical
+ * tab and form feed controls are folded in the same pass. Only values that
+ * already carried a separator change; ordinary text renders exactly as before.
  */
 export function escapeMarkdownInline(value) {
   return String(value ?? "")
+    .replace(/[\r\n\v\f\u2028\u2029\u0085]+/g, " ")
+    .replace(/\s{2,}/g, " ")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/`/g, "'")
     .replace(/!\[/g, "!\\[");
+}
+
+/** Longest excerpt redactPreviewDiagnostic returns, elision marker included. */
+export const PREVIEW_DIAGNOSTIC_LIMIT = 300;
+const PREVIEW_DIAGNOSTIC_ELISION = " [...]";
+const PREVIEW_DIAGNOSTIC_REDACTED = "[REDACTED]";
+
+/**
+ * Turn captured child output into a single-line, safely publishable excerpt.
+ *
+ * The scope preview's stderr is attacker-influenced text (a replaced or
+ * corrupted CLI, a hostile rule file), and it reaches the step summary and the
+ * PR comment, so it is never published raw: the caller's secret is removed
+ * wherever it appears, `sk-` style tokens are masked even when the key is
+ * unknown, line breaks are flattened so the excerpt can never start a new
+ * Markdown line, and the result is capped at `limit` characters with a visible
+ * `" [...]"` marker when anything was dropped. Total: never throws.
+ */
+export function redactPreviewDiagnostic(text, secret, { limit = PREVIEW_DIAGNOSTIC_LIMIT } = {}) {
+  const value = String(text ?? "");
+  const key = typeof secret === "string" ? secret.trim() : "";
+  const literalRedacted = key ? value.split(key).join(PREVIEW_DIAGNOSTIC_REDACTED) : value;
+  const collapsed = literalRedacted
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, PREVIEW_DIAGNOSTIC_REDACTED)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (collapsed.length <= limit) return collapsed;
+  const keep = Math.max(0, limit - PREVIEW_DIAGNOSTIC_ELISION.length);
+  return `${collapsed.slice(0, keep).trimEnd()}${PREVIEW_DIAGNOSTIC_ELISION}`;
 }
 
 /** One rendered finding line for a Markdown body (PR comment or step summary). */
@@ -462,16 +501,23 @@ export function sanitizeForCommandStream(text) {
     .join("\n");
 }
 
-export function buildReviewArgs({ commit, from, to, model, reportPath = REPORT_PATH, exclude }) {
-  if (!model) throw new Error("buildReviewArgs requires a model id");
+/**
+ * Flags shared by the review and the pre-review scope preview. Both invocations
+ * must describe exactly the same range, rule set, and exclusions, so the flag
+ * list lives here once: the preview can then never disagree with the review it
+ * is deciding whether to run.
+ */
+function buildReviewBaseArgs({ commit, from, to, model, exclude, output }) {
+  if (!model) throw new Error("OCR review args require a model id");
   const args = [
     "review",
     "--format",
     "json",
     "--audience",
     "agent",
-    "--output",
-    reportPath,
+  ];
+  if (output) args.push("--output", output);
+  args.push(
     "--background-file",
     ".opencodereview/background.md",
     "--rule",
@@ -482,12 +528,161 @@ export function buildReviewArgs({ commit, from, to, model, reportPath = REPORT_P
     "deepseek",
     "--model",
     model,
-  ];
+  );
   if (exclude) args.push("--exclude", exclude);
   if (commit) args.push("--commit", commit);
   else if (from && to) args.push("--from", from, "--to", to);
   else throw new Error("Set OCR_COMMIT or both OCR_FROM and OCR_TO");
   return args;
+}
+
+export function buildReviewArgs({ commit, from, to, model, reportPath = REPORT_PATH, exclude }) {
+  return buildReviewBaseArgs({ commit, from, to, model, exclude, output: reportPath });
+}
+
+/**
+ * Args for the scope preview: the same review, minus the report, plus
+ * `--preview`. The CLI answers with the file set it would review and makes no
+ * model call, so this costs nothing and needs no key of its own.
+ */
+export function buildPreviewArgs({ commit, from, to, model, exclude }) {
+  return [...buildReviewBaseArgs({ commit, from, to, model, exclude }), "--preview"];
+}
+
+/** Single shape for every scope-preview result, so callers can rely on the keys. */
+function previewResult(outcome, code, extra = {}) {
+  return {
+    outcome,
+    code,
+    reason: null,
+    files: [],
+    totalFiles: null,
+    reviewableCount: null,
+    excludedCount: null,
+    ...extra,
+  };
+}
+
+/**
+ * Fail-closed result for a preview that cannot be read: the command failed, the
+ * output was not JSON, or the payload did not match the documented shape.
+ */
+export function previewScopeFailure(reason) {
+  return previewResult("fail", "invalid_preview", { reason });
+}
+
+/**
+ * Decide what a resolved range means before any review runs.
+ *
+ * Pure and total: every payload is either understood or reported as `fail`, so
+ * an unreadable preview can never be mistaken for "nothing to review".
+ *
+ * - `review`: the range has code in it; run the review exactly as before.
+ * - `not_applicable`: the range has changed files, but every one of them is
+ *   outside the review scope, so there is no code to review.
+ * - `fail`: the payload is malformed (`invalid_preview`) or the range resolved
+ *   to no changed files at all (`empty_range`).
+ *
+ * `code` carries that distinction for callers that report the failure
+ * differently; `outcome` is the only value the decision turns on.
+ */
+export function evaluatePreviewScope(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return previewScopeFailure("preview output must be a JSON object");
+  }
+  if (!Array.isArray(raw.files)) return previewScopeFailure("preview.files must be an array");
+  const counts = {};
+  for (const key of ["total_files", "reviewable_count", "excluded_count"]) {
+    if (!Number.isInteger(raw[key]) || raw[key] < 0) {
+      return previewScopeFailure(`preview.${key} must be an integer >= 0`);
+    }
+    counts[key] = raw[key];
+  }
+
+  const files = [];
+  for (const [index, entry] of raw.files.entries()) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return previewScopeFailure(`preview.files[${index}] must be an object`);
+    }
+    files.push({
+      path: typeof entry.path === "string" && entry.path ? entry.path : null,
+      status: typeof entry.status === "string" && entry.status ? entry.status : null,
+      excludeReason: typeof entry.exclude_reason === "string" && entry.exclude_reason ? entry.exclude_reason : null,
+      willReview: entry.will_review === true,
+    });
+  }
+
+  const { total_files: totalFiles, reviewable_count: reviewableCount, excluded_count: excludedCount } = counts;
+  const totals = { files, totalFiles, reviewableCount, excludedCount };
+
+  if (reviewableCount > 0) return previewResult("review", "review", totals);
+  // A resolved range with no changed files means range resolution is suspect,
+  // so it stays a hard failure whatever else the payload says.
+  if (totalFiles === 0) {
+    return previewResult("fail", "empty_range", {
+      ...totals,
+      reason: "the resolved range contains no changed files, so the range itself cannot be trusted",
+    });
+  }
+  // Defence in depth for the skip: a file that says it will be reviewed outranks
+  // a zero counter, so a miscounted preview can never turn code into a skip.
+  if (files.some(file => file.willReview)) {
+    return previewResult("review", "review", totals);
+  }
+  // The skip is the one decision a miscounted payload could turn into "nothing
+  // to review", so it is the one place the counters are cross-checked against
+  // the file list. Checked after the guards above: a range that already earns a
+  // review, or that resolved to no files at all, keeps its existing outcome.
+  if (files.length !== totalFiles) {
+    return previewScopeFailure(
+      `preview.files lists ${files.length} entries but preview.total_files is ${totalFiles}`,
+    );
+  }
+  if (reviewableCount + excludedCount !== totalFiles) {
+    return previewScopeFailure(
+      `preview.reviewable_count + preview.excluded_count must equal preview.total_files (${reviewableCount} + ${excludedCount} != ${totalFiles})`,
+    );
+  }
+  return previewResult("not_applicable", "not_applicable", totals);
+}
+
+/**
+ * Step summary for a range that resolved to changed files OCR would not review.
+ * The wording has to stay honest: an out-of-scope range is not a clean verdict
+ * on code, it is a verdict that there was no code to review.
+ */
+export function buildNotApplicableSummary({ files = [], totalFiles = 0, reviewableCount = 0, excludedCount = null } = {}) {
+  const lines = [
+    "## Open Code Review (CI)",
+    "",
+    "**No code was reviewed: every changed file in the resolved range is outside the review scope.**",
+    "",
+    `- Changed files in range: ${totalFiles}`,
+    `- Reviewable: ${reviewableCount}`,
+    `- Out of scope: ${excludedCount ?? files.length}`,
+    "",
+    "Changed files and why they were skipped:",
+    "",
+  ];
+  for (const file of files) {
+    const parts = [];
+    if (file.status) parts.push(escapeMarkdownInline(file.status));
+    parts.push(file.excludeReason ? `excluded: \`${escapeMarkdownInline(file.excludeReason)}\`` : "excluded");
+    lines.push(`- \`${escapeMarkdownInline(file.path ?? "(unknown path)")}\` - ${parts.join(", ")}`);
+  }
+  lines.push(
+    "",
+    "No code was reviewed because the range contained no reviewable code. This is **not** a clean verdict on code.",
+    "",
+    "No report file was written, so the notify handoff publishes nothing for this run.",
+  );
+  return lines.join("\n");
+}
+
+/** One-line `::notice::` body carrying the same meaning as the step summary. */
+export function buildNotApplicableNotice({ totalFiles = 0 } = {}) {
+  const changed = totalFiles === 1 ? "1 changed file" : `${totalFiles} changed files`;
+  return `Open Code Review (CI): no reviewable code in the resolved range (${changed}, all outside the review scope). No code was reviewed, so this is not a clean verdict on code.`;
 }
 
 /**

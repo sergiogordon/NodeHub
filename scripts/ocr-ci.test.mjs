@@ -7,15 +7,21 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  PREVIEW_DIAGNOSTIC_LIMIT,
   assertReportMatches,
   buildAgentPayload,
   buildDispatchPayload,
+  buildNotApplicableNotice,
+  buildNotApplicableSummary,
+  buildPreviewArgs,
   buildPrComment,
   buildReviewArgs,
   buildRunOutputs,
   escapeMarkdownInline,
+  evaluatePreviewScope,
   loadCiReport,
   parseCiReport,
+  redactPreviewDiagnostic,
   sanitizeForCommandStream,
   summarizeRun,
   workflowAnnotation,
@@ -361,6 +367,98 @@ test("escapes workflow command data and properties", () => {
   assert.equal(carriageReturn.split("\n").length, 1);
 });
 
+test("escapeMarkdownInline flattens a filename that contains line breaks", () => {
+  const flattened = escapeMarkdownInline("evil\n## Injected");
+  assert.equal(flattened, "evil ## Injected");
+  assert.ok(!flattened.includes("\n"), "a newline must not survive into an inline code span");
+
+  // CRLF and runs of spaces or tabs flatten the same way; single spaces stay.
+  assert.equal(escapeMarkdownInline("a\r\nb\t\tc  d"), "a b c d");
+  // Existing entity behaviour is unchanged.
+  assert.equal(escapeMarkdownInline("a`b<c>d&e"), "a'b&lt;c&gt;d&amp;e");
+
+  // The rendered summary is the real sink: a path from the preview JSON cannot
+  // end its code span and open a heading on the next line.
+  const summary = buildNotApplicableSummary({
+    files: [{ path: "evil\n## Injected", status: "modified", excludeReason: "unsupported_ext", willReview: false }],
+    totalFiles: 1,
+    reviewableCount: 0,
+    excludedCount: 1,
+  });
+  assert.match(summary, /`evil ## Injected` - modified, excluded: `unsupported_ext`/);
+  assert.ok(
+    summary.split("\n").every(line => !/^\s*#+\s*Injected/.test(line)),
+    "an injected path must never render as a heading",
+  );
+});
+
+test("escapeMarkdownInline folds Unicode line and paragraph separators", () => {
+  // Git permits any byte but NUL and `/` in a filename, so a lone U+2028 or
+  // U+2029 (and NEL, vertical tab, form feed) can arrive where only `\r`/`\n`
+  // were expected and start a new Markdown line inside the code span.
+  const separators = ["\u2028", "\u2029", "\u0085", "\u000b", "\u000c"];
+  for (const separator of separators) {
+    const flattened = escapeMarkdownInline(`evil${separator}## Injected`);
+    assert.equal(flattened, "evil ## Injected", JSON.stringify(separator));
+    assert.ok(!flattened.includes(separator), `${JSON.stringify(separator)} must not survive`);
+  }
+
+  // Ordinary values are untouched: no separator means no change, including
+  // non-ASCII text that is not a terminator.
+  assert.equal(escapeMarkdownInline("plain path/to/file.mjs"), "plain path/to/file.mjs");
+  assert.equal(escapeMarkdownInline("caf\u00e9\u2014menu.md"), "caf\u00e9\u2014menu.md");
+
+  // The rendered summary is the real sink: a Unicode separator in a preview
+  // path cannot end its code span and open a heading on the next line.
+  const summary = buildNotApplicableSummary({
+    files: [{ path: "evil\u2028## Injected", status: "modified", excludeReason: "unsupported_ext", willReview: false }],
+    totalFiles: 1,
+    reviewableCount: 0,
+    excludedCount: 1,
+  });
+  assert.match(summary, /`evil ## Injected` - modified, excluded: `unsupported_ext`/);
+  assert.ok(
+    summary.split(/\r\n|[\n\r\v\f\u2028\u2029\u0085]/).every(line => !/^\s*#+\s*Injected/.test(line)),
+    "an injected Unicode separator must never render as a heading",
+  );
+  for (const separator of separators) {
+    assert.ok(!summary.includes(separator), `the summary must not carry ${JSON.stringify(separator)}`);
+  }
+});
+
+test("redactPreviewDiagnostic removes the key, masks sk- tokens, and stays bounded", () => {
+  const realKey = "sk-live-not-a-real-key-000111";
+  const embedded = redactPreviewDiagnostic(`failed with ${realKey} in it`, realKey);
+  assert.equal(embedded, "failed with [REDACTED] in it");
+  assert.ok(!embedded.includes(realKey));
+
+  // A key the caller does not hold is still masked by shape.
+  assert.equal(redactPreviewDiagnostic("token sk-abcdefghijklmnop rejected", ""), "token [REDACTED] rejected");
+
+  // CR/LF and whitespace runs collapse to single spaces, and the text is trimmed.
+  assert.equal(redactPreviewDiagnostic("line one\r\nline two\n\n\tline three  ", realKey), "line one line two line three");
+
+  const short = redactPreviewDiagnostic("short text", realKey);
+  assert.equal(short, "short text");
+  assert.ok(!short.includes("[...]"), "no elision marker when nothing was dropped");
+
+  const long = redactPreviewDiagnostic("x".repeat(5000), realKey);
+  assert.ok(long.length <= PREVIEW_DIAGNOSTIC_LIMIT, `bounded excerpt, got ${long.length} characters`);
+  assert.ok(long.endsWith(" [...]"), "truncation must be visible");
+
+  // A long stderr body carrying the key must not hand the key back. The secret
+  // here is opaque, so this exercises the literal-key pass rather than /\bsk-/.
+  const opaqueSecret = "zzz-4f2a9c-token-77";
+  const tail = redactPreviewDiagnostic(`${"y".repeat(4000)} ${opaqueSecret}`, opaqueSecret);
+  assert.ok(!tail.includes(opaqueSecret), "a truncated excerpt must not leak the key");
+  assert.ok(tail.length <= PREVIEW_DIAGNOSTIC_LIMIT);
+
+  // Non-string input is coerced with String(...), never thrown on.
+  assert.equal(redactPreviewDiagnostic(undefined, realKey), "");
+  assert.equal(redactPreviewDiagnostic(null, undefined), "");
+  assert.equal(redactPreviewDiagnostic(42, realKey), "42");
+});
+
 test("guards stale reports by manifest head SHA", () => {
   const parsed = parseCiReport(reportFixture());
   assertReportMatches(parsed, { expectedHeadSha: HEAD_SHA });
@@ -428,6 +526,210 @@ test("builds review args for commit and range modes", () => {
   const rangeArgs = buildReviewArgs({ from: BASE_SHA, to: HEAD_SHA, model: "deepseek-flash" });
   assert.deepEqual(rangeArgs.slice(-4), ["--from", BASE_SHA, "--to", HEAD_SHA]);
   assert.throws(() => buildReviewArgs({ model: "deepseek-flash" }), /Set OCR_COMMIT or both OCR_FROM and OCR_TO/);
+});
+
+/** Every `--flag value` pair in an argv list. Only `--preview` is value-less. */
+function argPairs(args) {
+  const pairs = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (!args[index].startsWith("--")) continue;
+    pairs.push([args[index], args[index + 1] ?? null]);
+    index += 1;
+  }
+  return pairs;
+}
+
+test("builds preview args that mirror the review range and drop the report", () => {
+  const options = { from: BASE_SHA, to: HEAD_SHA, model: "deepseek-flash", exclude: "package-lock.json,**/*.png" };
+  const reportPath = ".opencodereview/reports/ci-review.json";
+  const review = buildReviewArgs({ ...options, reportPath });
+  const preview = buildPreviewArgs(options);
+
+  assert.ok(preview.includes("--preview"), "the scope check must be a preview");
+  assert.equal(preview[preview.length - 1], "--preview");
+  assert.ok(!preview.includes("--output"), "a preview writes no report");
+  assert.ok(!review.includes("--preview"), "the review itself is not a preview");
+
+  // Every flag the preview carries must carry the same value in the review, so
+  // the two invocations cannot describe different ranges or rule sets.
+  const reviewPairs = new Map(argPairs(review));
+  for (const [flag, value] of argPairs(preview)) {
+    if (flag === "--preview") continue;
+    assert.equal(reviewPairs.get(flag), value, `preview and review must agree on ${flag}`);
+    assert.notEqual(value, null, `${flag} must carry a value`);
+  }
+  assert.equal(reviewPairs.get("--output"), reportPath);
+  assert.equal(reviewPairs.get("--rule"), ".opencodereview/rule.json");
+  assert.equal(reviewPairs.get("--background-file"), ".opencodereview/background.md");
+  assert.equal(reviewPairs.get("--concurrency"), "4");
+  assert.equal(reviewPairs.get("--provider"), "deepseek");
+  assert.equal(reviewPairs.get("--model"), "deepseek-flash");
+  assert.equal(reviewPairs.get("--exclude"), "package-lock.json,**/*.png");
+  assert.equal(reviewPairs.get("--from"), BASE_SHA);
+  assert.equal(reviewPairs.get("--to"), HEAD_SHA);
+
+  // Commit xor range is carried exactly the way the review carries it.
+  const commitPreview = buildPreviewArgs({ commit: "abc123", model: "deepseek-flash" });
+  assert.deepEqual(commitPreview.slice(-3), ["--commit", "abc123", "--preview"]);
+  assert.throws(() => buildPreviewArgs({ model: "deepseek-flash" }), /Set OCR_COMMIT or both OCR_FROM and OCR_TO/);
+  assert.throws(() => buildPreviewArgs({ from: BASE_SHA, to: HEAD_SHA }), /require a model id/);
+});
+
+test("preview scope decides review, not-applicable, and fail from the resolved range", () => {
+  const reviewable = evaluatePreviewScope({
+    files: [
+      { path: "scripts/a.mjs", status: "modified", will_review: true },
+      { path: "docs/x.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" },
+    ],
+    total_files: 2,
+    reviewable_count: 1,
+    excluded_count: 1,
+  });
+  assert.equal(reviewable.outcome, "review");
+  assert.equal(reviewable.reviewableCount, 1);
+
+  const docsOnly = evaluatePreviewScope({
+    files: [
+      { path: "docs/cloudflare-migration.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" },
+    ],
+    total_files: 1,
+    total_insertions: 45,
+    total_deletions: 21,
+    reviewable_count: 0,
+    excluded_count: 1,
+  });
+  assert.equal(docsOnly.outcome, "not_applicable");
+  assert.equal(docsOnly.files.length, 1);
+  assert.equal(docsOnly.files[0].excludeReason, "unsupported_ext");
+  assert.equal(docsOnly.totalFiles, 1);
+
+  // A range that resolved to nothing is suspect, never "nothing to review".
+  const emptyRange = evaluatePreviewScope({ files: [], total_files: 0, reviewable_count: 0, excluded_count: 0 });
+  assert.equal(emptyRange.outcome, "fail");
+  assert.equal(emptyRange.code, "empty_range");
+
+  const malformed = [
+    ["null", null],
+    ["array payload", []],
+    ["string payload", "files: []"],
+    ["number payload", 7],
+    ["missing files", { total_files: 1, reviewable_count: 0, excluded_count: 0 }],
+    ["files not an array", { files: {}, total_files: 1, reviewable_count: 0, excluded_count: 0 }],
+    ["missing total_files", { files: [], reviewable_count: 0, excluded_count: 0 }],
+    ["missing reviewable_count", { files: [], total_files: 1, excluded_count: 0 }],
+    ["missing excluded_count", { files: [], total_files: 1, reviewable_count: 0 }],
+    ["string count", { files: [], total_files: "1", reviewable_count: 0, excluded_count: 0 }],
+    ["fractional count", { files: [], total_files: 1.5, reviewable_count: 0, excluded_count: 0 }],
+    ["negative count", { files: [], total_files: 1, reviewable_count: -1, excluded_count: 0 }],
+    ["NaN count", { files: [], total_files: Number.NaN, reviewable_count: 0, excluded_count: 0 }],
+    ["null file entry", { files: [null], total_files: 1, reviewable_count: 0, excluded_count: 0 }],
+  ];
+  for (const [label, payload] of malformed) {
+    const scope = evaluatePreviewScope(payload);
+    assert.equal(scope.outcome, "fail", label);
+    assert.equal(scope.code, "invalid_preview", label);
+    assert.ok(scope.reason, `${label}: a failure must explain itself`);
+  }
+});
+
+test("a preview claiming reviewable files is never read as not-applicable", () => {
+  // Negative control: whatever the counters say, a file that will be reviewed
+  // keeps the range in scope, so no miscount can skip a review that has code.
+  const lyingCounts = evaluatePreviewScope({
+    files: [{ path: "scripts/a.mjs", status: "modified", will_review: true }],
+    total_files: 1,
+    reviewable_count: 0,
+    excluded_count: 0,
+  });
+  assert.equal(lyingCounts.outcome, "review");
+  assert.notEqual(lyingCounts.outcome, "not_applicable");
+
+  const mixed = evaluatePreviewScope({
+    files: [
+      { path: "docs/x.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" },
+      { path: "scripts/b.mjs", status: "added", will_review: true },
+    ],
+    total_files: 2,
+    reviewable_count: 0,
+    excluded_count: 2,
+  });
+  assert.equal(mixed.outcome, "review");
+});
+
+test("preview scope fails closed when the counters disagree with the file list", () => {
+  // files.length < total_files: the file list is truncated relative to the count.
+  const truncated = evaluatePreviewScope({
+    files: [{ path: "docs/x.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" }],
+    total_files: 2,
+    reviewable_count: 0,
+    excluded_count: 2,
+  });
+  assert.equal(truncated.outcome, "fail");
+  assert.equal(truncated.code, "invalid_preview");
+  assert.match(truncated.reason, /preview\.files lists 1 entries but preview\.total_files is 2/);
+
+  // Counters that do not add up to total_files.
+  const miscounted = evaluatePreviewScope({
+    files: [
+      { path: "docs/x.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" },
+      { path: "docs/y.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" },
+    ],
+    total_files: 2,
+    reviewable_count: 0,
+    excluded_count: 0,
+  });
+  assert.equal(miscounted.outcome, "fail");
+  assert.equal(miscounted.code, "invalid_preview");
+  assert.match(miscounted.reason, /must equal preview\.total_files/);
+
+  // Negative control: counters that add up and still carry a will_review file
+  // reach the review, so the cross-check can never turn code into a skip.
+  const consistentWithCode = evaluatePreviewScope({
+    files: [{ path: "scripts/a.mjs", status: "added", will_review: true }],
+    total_files: 1,
+    reviewable_count: 0,
+    excluded_count: 1,
+  });
+  assert.equal(consistentWithCode.outcome, "review");
+  assert.notEqual(consistentWithCode.outcome, "not_applicable");
+});
+
+test("the out-of-scope summary names every excluded path and refuses to read as clean", () => {
+  const scope = evaluatePreviewScope({
+    files: [
+      { path: "docs/cloudflare-migration.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" },
+      { path: "design/logo.png", status: "modified", will_review: false, exclude_reason: "excluded_path" },
+    ],
+    total_files: 2,
+    reviewable_count: 0,
+    excluded_count: 2,
+  });
+  assert.equal(scope.outcome, "not_applicable");
+
+  const summary = buildNotApplicableSummary(scope);
+  assert.match(summary, /^## Open Code Review \(CI\)/);
+  assert.match(summary, /every changed file in the resolved range is outside the review scope/);
+  assert.match(summary, /`docs\/cloudflare-migration\.md` - modified, excluded: `unsupported_ext`/);
+  assert.match(summary, /`design\/logo\.png` - modified, excluded: `excluded_path`/);
+  assert.match(summary, /is \*\*not\*\* a clean verdict on code/);
+  assert.doesNotMatch(summary, /No critical or high findings/);
+
+  const notice = buildNotApplicableNotice(scope);
+  assert.equal(notice.split("\n").length, 1);
+  assert.match(notice, /no reviewable code in the resolved range \(2 changed files/);
+  assert.match(notice, /not a clean verdict on code/);
+
+  // Paths and reasons come from the CLI, so they cannot break out of the span.
+  const hostile = buildNotApplicableSummary(
+    evaluatePreviewScope({
+      files: [{ path: "docs/`a`</b>.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" }],
+      total_files: 1,
+      reviewable_count: 0,
+      excluded_count: 1,
+    }),
+  );
+  assert.match(hostile, /docs\/'a'&lt;\/b&gt;\.md/);
+  assert.ok(!hostile.includes("<"), "raw HTML must not survive into the rendered summary");
 });
 
 test("isolated OCR config stays out of the operator HOME with 0600 permissions", (context) => {
@@ -546,9 +848,15 @@ test("a CLI error is surfaced as status=error even when the run already fails", 
     },
   };
   mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  const previewPayload = JSON.stringify({
+    files: [{ path: "a.mjs", status: "modified", will_review: true }],
+    total_files: 1,
+    reviewable_count: 1,
+    excluded_count: 0,
+  });
   writeFileSync(
     join(dir, "node_modules", ".bin", "ocr"),
-    `#!/bin/bash\nmkdir -p .opencodereview/reports\nprintf '%s' '${JSON.stringify(report)}' > .opencodereview/reports/ci-review.json\nexit 1\n`,
+    `#!/bin/bash\nif [[ " $* " == *" --preview "* ]]; then printf '%s' '${previewPayload}'; exit 0; fi\nmkdir -p .opencodereview/reports\nprintf '%s' '${JSON.stringify(report)}' > .opencodereview/reports/ci-review.json\nexit 1\n`,
     { mode: 0o755 },
   );
 
@@ -575,6 +883,229 @@ test("a CLI error is surfaced as status=error even when the run already fails", 
   assert.match(stdout, /CLI ERROR/);
   assert.match(stdout, /OCR review incomplete|PARTIAL REVIEW/);
   assert.notEqual(result.stdout.match(/output status=(\w+)/)?.[1], "partial");
+});
+
+/**
+ * A stand-in OCR CLI: it answers `--preview` with the given payload and leaves
+ * a marker behind if the real review is ever invoked.
+ */
+function writePreviewStub(dir, previewText) {
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  const script = [
+    "#!/bin/bash",
+    `if [[ " $* " == *" --preview "* ]]; then printf '%s' '${previewText}'; exit 0; fi`,
+    "touch review-ran",
+    "exit 0",
+  ].join("\n");
+  writeFileSync(join(dir, "node_modules", ".bin", "ocr"), `${script}\n`, { mode: 0o755 });
+}
+
+function runReviewer(dir, env = {}) {
+  return spawnSync(process.execPath, [fileURLToPath(new URL("./ocr-ci-review.mjs", import.meta.url))], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      DEEPSEEK_API_KEY: "sk-test-not-real",
+      OCR_COMMIT: "",
+      OCR_FROM: BASE_SHA,
+      OCR_TO: HEAD_SHA,
+      OCR_EXPECTED_HEAD: HEAD_SHA,
+      // Blanking these keeps assertions on stdout deterministic under Actions,
+      // where the real step env points them at per-step files.
+      GITHUB_OUTPUT: "",
+      GITHUB_STEP_SUMMARY: "",
+      ...env,
+    },
+  });
+}
+
+test("a range whose only changes are out of scope exits 0 with a notice and no report", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-scope-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  writePreviewStub(
+    dir,
+    JSON.stringify({
+      files: [
+        {
+          path: "docs/cloudflare-migration.md",
+          status: "modified",
+          insertions: 45,
+          deletions: 21,
+          will_review: false,
+          exclude_reason: "unsupported_ext",
+        },
+      ],
+      total_insertions: 45,
+      total_deletions: 21,
+      total_files: 1,
+      reviewable_count: 0,
+      excluded_count: 1,
+    }),
+  );
+
+  const result = runReviewer(dir);
+  const stdout = `${result.stdout}${result.stderr}`;
+
+  assert.equal(result.status, 0, stdout);
+  assert.match(result.stdout, /::notice::Open Code Review \(CI\): no reviewable code in the resolved range/);
+  assert.match(result.stdout, /## Open Code Review \(CI\)/);
+  assert.match(stdout, /every changed file in the resolved range is outside the review scope/);
+  assert.match(stdout, /`docs\/cloudflare-migration\.md` - modified, excluded: `unsupported_ext`/);
+  assert.match(stdout, /is \*\*not\*\* a clean verdict on code/);
+  assert.match(result.stdout, /output status=not_applicable/);
+  assert.match(result.stdout, /output gate=passed/);
+  assert.equal(existsSync(join(dir, "review-ran")), false, "no review may run when nothing is reviewable");
+  assert.equal(
+    existsSync(join(dir, ".opencodereview", "reports", "ci-review.json")),
+    false,
+    "the not-applicable path must not leave a report for the notify lane to publish",
+  );
+});
+
+test("a hosted run consumes the gate outputs and step summary from the Actions files", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-sinks-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  writePreviewStub(
+    dir,
+    JSON.stringify({
+      files: [
+        {
+          path: "docs/cloudflare-migration.md",
+          status: "modified",
+          will_review: false,
+          exclude_reason: "unsupported_ext",
+        },
+      ],
+      total_files: 1,
+      reviewable_count: 0,
+      excluded_count: 1,
+    }),
+  );
+
+  // The hosted workflow reads the outputs and the summary from these two files,
+  // not from the console fallback, so point the runner at temp files and assert
+  // what it really wrote. The files live under the per-test temp dir, so the
+  // after-hook removes them and nothing lands in the repository.
+  const outputPath = join(dir, "github-output.txt");
+  const summaryPath = join(dir, "github-step-summary.md");
+  const result = runReviewer(dir, { GITHUB_OUTPUT: outputPath, GITHUB_STEP_SUMMARY: summaryPath });
+  const stdout = `${result.stdout}${result.stderr}`;
+
+  assert.equal(result.status, 0, stdout);
+  assert.ok(existsSync(outputPath), "the runner must write GITHUB_OUTPUT");
+  const outputs = readFileSync(outputPath, "utf8");
+  assert.match(outputs, /^status=not_applicable$/m);
+  assert.match(outputs, /^gate=passed$/m);
+  assert.match(outputs, /^files_reviewed=0$/m);
+  assert.match(outputs, /^blocking=0$/m);
+  assert.match(outputs, /^partial=false$/m);
+  assert.doesNotMatch(
+    result.stdout,
+    /output status=/,
+    "with GITHUB_OUTPUT set the outputs go to the file, not the console fallback",
+  );
+
+  assert.ok(existsSync(summaryPath), "the runner must write GITHUB_STEP_SUMMARY");
+  const summary = readFileSync(summaryPath, "utf8");
+  assert.match(summary, /## Open Code Review \(CI\)/);
+  assert.match(summary, /every changed file in the resolved range is outside the review scope/);
+  assert.match(summary, /`docs\/cloudflare-migration\.md` - modified, excluded: `unsupported_ext`/);
+  assert.ok(result.stdout.endsWith(summary), "the step summary file must match the echoed summary");
+  assert.equal(existsSync(join(dir, "review-ran")), false, "the stub review must not run");
+});
+
+test("a preview counter of zero cannot stop a review whose file will be reviewed", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-negative-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The counters say "nothing to review" while the file list says otherwise.
+  writePreviewStub(
+    dir,
+    JSON.stringify({
+      files: [{ path: "scripts/a.mjs", status: "modified", will_review: true }],
+      total_files: 1,
+      reviewable_count: 0,
+      excluded_count: 0,
+    }),
+  );
+
+  const result = runReviewer(dir);
+  const stdout = `${result.stdout}${result.stderr}`;
+
+  assert.ok(existsSync(join(dir, "review-ran")), `the review must still run: ${stdout}`);
+  assert.doesNotMatch(result.stdout, /output status=not_applicable/, stdout);
+  // The stub writes no report, so the run then fails closed on the missing report.
+  assert.equal(result.status, 1, stdout);
+  assert.match(stdout, /produced no report file/);
+});
+
+test("an unreadable or empty preview fails closed and never reaches the review", (context) => {
+  const cases = [
+    ["not-json", "not json at all", /scope preview did not return JSON/],
+    ["missing-counts", JSON.stringify({ files: [] }), /preview\.total_files must be an integer >= 0/],
+    ["no-files", JSON.stringify({ files: [], total_files: 0, reviewable_count: 0, excluded_count: 0 }), /NOT REVIEWED/],
+  ];
+
+  for (const [label, payload, expected] of cases) {
+    const dir = mkdtempSync(join(tmpdir(), `ocr-ci-runner-${label}-`));
+    context.after(() => rmSync(dir, { recursive: true, force: true }));
+    writePreviewStub(dir, payload);
+
+    const result = runReviewer(dir);
+    const stdout = `${result.stdout}${result.stderr}`;
+
+    assert.equal(result.status, 1, `${label}: ${stdout}`);
+    assert.match(result.stdout, /^::error::/m, label);
+    assert.match(stdout, expected, label);
+    assert.match(result.stdout, /output gate=failed/, label);
+    assert.equal(existsSync(join(dir, "review-ran")), false, `${label}: the review must not run`);
+  }
+});
+
+test("a failing preview publishes neither the key nor unbounded stderr", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-stderr-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A stand-in CLI that answers the preview with a long, key-bearing stderr
+  // dump and a non-zero exit. runReviewer hands it the same literal key as
+  // DEEPSEEK_API_KEY, so any leak would be visible in the assertions below.
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(
+    join(dir, "node_modules", ".bin", "ocr"),
+    [
+      "#!/bin/bash",
+      'if [[ " $* " == *" --preview "* ]]; then',
+      "  printf 'boom sk-test-not-real\\n' >&2",
+      "  printf '%s\\n' \"$(printf 'x%.0s' {1..4000})\" >&2",
+      "  exit 3",
+      "fi",
+      "touch review-ran",
+      "exit 0",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  // The step-summary file is the sink a hosted run publishes, so write it and
+  // assert the redaction reached the file rather than only stdout.
+  const summaryPath = join(dir, "github-step-summary.md");
+  const result = runReviewer(dir, { GITHUB_STEP_SUMMARY: summaryPath });
+  const stdout = `${result.stdout}${result.stderr}`;
+
+  assert.equal(result.status, 1, stdout);
+  assert.doesNotMatch(stdout, /sk-test-not-real/, "the key must never reach published output");
+  assert.match(stdout, /\[REDACTED\]/);
+  assert.match(stdout, /the OCR scope preview could not run \(exit status 3\)/);
+  assert.doesNotMatch(stdout, /x{400}/, "raw stderr is truncated before it is published");
+  assert.equal(existsSync(join(dir, "review-ran")), false, "the review must not run");
+
+  assert.ok(existsSync(summaryPath), "the failing run must still write GITHUB_STEP_SUMMARY");
+  const summary = readFileSync(summaryPath, "utf8");
+  assert.ok(!summary.includes("sk-test-not-real"), "the key must not reach the step summary file");
+  assert.ok(
+    !/\bsk-[A-Za-z0-9_-]{8,}/.test(summary),
+    "no sk- style token may reach the step summary file",
+  );
+  assert.match(summary, /\[REDACTED\]/);
+  assert.doesNotMatch(summary, /x{400}/, "the raw stderr must stay truncated in the file too");
 });
 
 test("notify isolates webhook failures and still prepares the PR comment", async (context) => {
