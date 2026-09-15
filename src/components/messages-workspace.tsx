@@ -26,20 +26,27 @@ function TargetPicker({ data, missing, loading, selectedId, onSelect, pagination
   const pending = searchActive ? !search || search.loading || search.data?.coverage.state === "building" : loading;
   const error = searchActive ? search?.error : missing.includes("licenses.list") ? "The license list could not load. Search by alias or license ID to find an operator directly." : null;
   const matches = searchActive ? search?.data?.licenses ?? [] : (data?.licenses ?? []).filter(license => license.isLeased === true);
+  // A partial read returns rows plus a non-empty `missing` list. Rendering that
+  // as "no matches" would present an outage as a definite empty result.
+  const incomplete = Boolean(searchActive && !error && (search?.partial || (search?.missing?.length ?? 0) > 0));
+  // Enter only auto-selects when the account-wide result really is unique; one
+  // row on a page of a larger result set is not a unique match.
+  const isUniqueMatch = matches.length === 1 && (search?.data?.pagination.totalCount ?? matches.length) <= 1;
   const clear = () => { setQuery(""); setSearchPage(1); searchInput.current?.focus(); };
   return <Card className="message-target-panel">
     <CardHeader><CardTitle>Operators</CardTitle><p className="panel-note mt-1">Find a leased license by alias or ID.</p></CardHeader>
     <CardContent>
       <div className="message-target-controls">
-        <label className="message-search-field"><span className="sr-only">Search all licenses by alias or ID</span><Input ref={searchInput} name="license-search" autoComplete="off" aria-label="Search all licenses by alias or ID" aria-controls="message-target-results" type="search" maxLength={120} placeholder="Alias or license ID" value={query} onChange={event => { setQuery(event.target.value); setSearchPage(1); }} onKeyDown={event => { if (event.key === "Escape" && query) { event.preventDefault(); clear(); } if (event.key === "Enter" && !event.nativeEvent.isComposing && !pending && !error && matches.length === 1) { event.preventDefault(); onSelect(matches[0]); } }} /><Search size={15} aria-hidden="true" /></label>
+        <label className="message-search-field"><span className="sr-only">Search all licenses by alias or ID</span><Input ref={searchInput} name="license-search" autoComplete="off" aria-label="Search all licenses by alias or ID" aria-controls="message-target-results" type="search" maxLength={120} placeholder="Alias or license ID" value={query} onChange={event => { setQuery(event.target.value); setSearchPage(1); }} onKeyDown={event => { if (event.key === "Escape" && query) { event.preventDefault(); clear(); } if (event.key === "Enter" && !event.nativeEvent.isComposing && !pending && !error && isUniqueMatch) { event.preventDefault(); onSelect(matches[0]); } }} /><Search size={15} aria-hidden="true" /></label>
         {query && <Button size="icon" variant="ghost" aria-label="Clear license search" onClick={clear}><X size={15} aria-hidden="true" /></Button>}
       </div>
-      <p className="message-result-status" role="status" aria-live="polite">{pending ? "Finding operators…" : searchActive ? `${search?.data?.pagination.totalCount?.toLocaleString() ?? matches.length} matching ${matches.length === 1 ? "license" : "licenses"}` : `${matches.length} leased licenses on this page`}</p>
+      <p className="message-result-status" role="status" aria-live="polite">{searchActive && pending ? "Finding operators…" : searchActive ? `${search?.data?.pagination.totalCount?.toLocaleString() ?? matches.length} matching ${matches.length === 1 ? "license" : "licenses"}` : pending ? "Loading this page…" : `${matches.length} leased licenses on this page`}</p>
       {error && <div className="message-target-empty" role="alert"><p>{error}</p>{searchActive && <Button size="sm" variant="outline" onClick={() => setRetry(value => value + 1)}>Retry search</Button>}</div>}
+      {!pending && !error && incomplete && matches.length > 0 && <p className="message-result-status" role="status">Some results could not be loaded, so this list may be incomplete.</p>}
       <div id="message-target-results" className="message-target-list" aria-busy={pending}>
         {matches.map(license => <button key={license.id} type="button" className={`message-target-row ${selectedId === license.id ? "is-selected" : ""}`} aria-pressed={selectedId === license.id} onClick={() => onSelect(license)}><span className="message-target-copy"><strong>{license.alias || "Unnamed license"}</strong><span title={license.id}>{shortId(license.id)}</span></span><ChevronRight size={16} aria-hidden="true" /></button>)}
       </div>
-      {!pending && !error && matches.length === 0 && <div className="message-target-empty"><p>{searchActive ? `No leased licenses match “${query.trim()}”. Try a shorter alias or part of the ID.` : "No leased licenses on this page. Search your full inventory above, or try the next page."}</p>{query && <Button variant="ghost" size="sm" onClick={clear}>Clear search</Button>}</div>}
+      {!pending && !error && matches.length === 0 && <div className="message-target-empty"><p>{searchActive ? (incomplete ? `Search did not return every result, so “${query.trim()}” may still match. Retry the search.` : `No leased licenses match “${query.trim()}”. Try a shorter alias or part of the ID.`) : "No leased licenses on this page. Search your full inventory above, or try the next page."}</p>{searchActive && incomplete && <Button size="sm" variant="outline" onClick={() => setRetry(value => value + 1)}>Retry search</Button>}{query && <Button variant="ghost" size="sm" onClick={clear}>Clear search</Button>}</div>}
       {searchActive ? <LicenseDirectoryPagination label="Messaging license search" info={search?.data?.pagination} loading={pending} onChange={setSearchPage} /> : pagination}
     </CardContent>
   </Card>;

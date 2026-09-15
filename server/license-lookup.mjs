@@ -10,7 +10,14 @@ export function supportsDirectLookup(selection) {
 export function createLicenseLookup({ readPage, readIdentities, projectLicense, now = Date.now, ttlMs = 30_000, maxEntries = 64 }) {
   const cache = new Map();
   const memberships = new Map();
-  const accountKey = session => JSON.stringify([session.tenantId ?? null, session.subjectId, session.walletAddress.toLowerCase()]);
+  // Mirror the directory's session guard: a session without a validated wallet
+  // is a signed-out request, not a 500 from calling toLowerCase on nothing.
+  function accountKey(session) {
+    if (!session || typeof session.subjectId !== "string" || !session.subjectId || typeof session.walletAddress !== "string" || !session.walletAddress) {
+      throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    }
+    return JSON.stringify([session.tenantId ?? null, session.subjectId, session.walletAddress.toLowerCase()]);
+  }
 
   // Captured `licenses.list` rows do not carry the bound/leased flags: they are
   // joined from the account's validated identity list by exact license ID, the

@@ -109,6 +109,11 @@ try:
             navigate(page, "messages")
             expect(page.get_by_role("button", name="Operator Alpha", exact=False)).to_be_visible()
             check(f"{width}: account summary failure does not block messaging")
+            # A failed account read must surface as a failure, not as a silently
+            # successful empty summary.
+            expect(page.get_by_text("Account-level signals are unavailable right now", exact=False)).to_be_visible()
+            expect(page.get_by_role("button", name="Retry account summary")).to_be_visible()
+            check(f"{width}: account summary failure is surfaced with a retry")
             search = page.get_by_role("searchbox", name="Search all licenses by alias or ID")
             search.fill("Alpha")
             # Enter only selects when the directory search has settled on exactly one
@@ -164,8 +169,10 @@ try:
             page.get_by_role("button", name="Retry search").click()
             expect(page.get_by_role("button", name="Operator Alpha", exact=False)).to_be_visible()
             check(f"{width}: failed search can retry in place")
-            posts = page.evaluate("window.__product.calls.filter(call=>call.method==='POST').map(call=>call.path)")
-            check(f"{width}: no sends or other writes", all(path == "/api/licenses/messaging/send/preview" for path in posts))
+            # Inspect every non-GET, not just POST: a PUT/PATCH/DELETE would
+            # otherwise pass this guard silently.
+            writes = page.evaluate("window.__product.calls.filter(call=>call.method && call.method!=='GET').map(call=>call.method+' '+call.path)")
+            check(f"{width}: no sends or other writes", all(entry == "POST /api/licenses/messaging/send/preview" for entry in writes))
             context.close()
         check("No uncaught JavaScript errors", not report["errors"])
         browser.close()
