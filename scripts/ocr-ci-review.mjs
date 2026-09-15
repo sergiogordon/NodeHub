@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -19,6 +19,7 @@ import {
   evaluatePreviewScope,
   loadCiReport,
   previewScopeFailure,
+  redactPreviewDiagnostic,
   sanitizeForCommandStream,
   summarizeRun,
   writeGithubOutputs,
@@ -70,23 +71,66 @@ function failRun(message, detail, status = "error") {
  * a payload that does not match the documented shape) is reported as a failure:
  * a scope check that cannot be read must never be taken for "nothing to review".
  */
-function readScopePreview(args, home) {
-  let stdout;
+/**
+ * Read the preview payload from captured stdout.
+ *
+ * The strict parse comes first: bare JSON is what the CLI emits. A banner or a
+ * progress line ahead of the payload is tolerated by falling back to the first
+ * "{" through the last "}", and anything that still does not parse throws, so a
+ * parse failure can never fall through to "nothing to review".
+ */
+function parsePreviewJson(stdout) {
+  const text = String(stdout ?? "");
   try {
-    stdout = execFileSync(join(process.cwd(), "node_modules/.bin/ocr"), args, {
-      encoding: "utf8",
-      env: { ...process.env, HOME: home },
-      // A file list for a very large range can be big; the default 1MB pipe
-      // buffer would turn a long push into a spurious scope failure.
-      maxBuffer: 16 * 1024 * 1024,
-    });
-  } catch (error) {
-    return previewScopeFailure(`the OCR scope preview could not run (${error.message})`);
+    return JSON.parse(text);
+  } catch (strictError) {
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start === -1 || end <= start) throw strictError;
+    return JSON.parse(text.slice(start, end + 1));
+  }
+}
+
+/**
+ * One-line failure reason for a preview that could not be read. The child's
+ * stderr is attacker-influenced output that would land in the step summary, so
+ * it is quoted only through redactPreviewDiagnostic; the status or signal
+ * identifies the failure.
+ */
+function describePreviewFailure(result, secret) {
+  const how = typeof result.status === "number"
+    ? `exit status ${result.status}`
+    : result.signal
+      ? `signal ${result.signal}`
+      : "no exit status";
+  const detail = result.stderr || (result.error ? result.error.message : "") || result.stdout;
+  const excerpt = redactPreviewDiagnostic(detail, secret);
+  return `the OCR scope preview could not run (${how})${excerpt ? `: ${excerpt}` : ""}`;
+}
+
+function readScopePreview(args, home, secret) {
+  const result = spawnSync(join(process.cwd(), "node_modules/.bin/ocr"), args, {
+    encoding: "utf8",
+    // The preview makes no model call, so it is handed no credentials: only
+    // PATH (the CLI's `env node` shebang), the run-scoped HOME the CLI reads
+    // through os.homedir(), and OCR_NO_UPDATE, which skips the CLI's background
+    // update check (node_modules/@alibaba-group/open-code-review/bin/ocr.js:89).
+    env: { PATH: process.env.PATH ?? "", HOME: home, OCR_NO_UPDATE: "1" },
+    // A file list for a very large range can be big; the default 1MB pipe
+    // buffer would turn a long push into a spurious scope failure.
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  // stdout and stderr stay separate: stdout is the payload, and stderr is only
+  // ever read through the redacting, bounded excerpt below.
+  if (result.error || result.status !== 0 || typeof result.stdout !== "string") {
+    return previewScopeFailure(describePreviewFailure(result, secret));
   }
   try {
-    return evaluatePreviewScope(JSON.parse(stdout));
+    return evaluatePreviewScope(parsePreviewJson(result.stdout));
   } catch (error) {
-    return previewScopeFailure(`the OCR scope preview did not return JSON (${error.message})`);
+    return previewScopeFailure(
+      `the OCR scope preview did not return JSON (${redactPreviewDiagnostic(error.message, secret)})`,
+    );
   }
 }
 
@@ -124,7 +168,7 @@ try {
   rmSync(REPORT_PATH, { force: true });
   // Scope first. Only a range that actually contains code reaches the review,
   // and the preview itself makes no model call, so this cannot cost anything.
-  scope = readScopePreview(previewArgs, isolatedHome);
+  scope = readScopePreview(previewArgs, isolatedHome, apiKey);
   if (scope.outcome === "review") {
     try {
       execFileSync(join(process.cwd(), "node_modules/.bin/ocr"), args, {

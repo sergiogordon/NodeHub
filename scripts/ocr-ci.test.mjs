@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  PREVIEW_DIAGNOSTIC_LIMIT,
   assertReportMatches,
   buildAgentPayload,
   buildDispatchPayload,
@@ -20,6 +21,7 @@ import {
   evaluatePreviewScope,
   loadCiReport,
   parseCiReport,
+  redactPreviewDiagnostic,
   sanitizeForCommandStream,
   summarizeRun,
   workflowAnnotation,
@@ -365,6 +367,64 @@ test("escapes workflow command data and properties", () => {
   assert.equal(carriageReturn.split("\n").length, 1);
 });
 
+test("escapeMarkdownInline flattens a filename that contains line breaks", () => {
+  const flattened = escapeMarkdownInline("evil\n## Injected");
+  assert.equal(flattened, "evil ## Injected");
+  assert.ok(!flattened.includes("\n"), "a newline must not survive into an inline code span");
+
+  // CRLF and runs of spaces or tabs flatten the same way; single spaces stay.
+  assert.equal(escapeMarkdownInline("a\r\nb\t\tc  d"), "a b c d");
+  // Existing entity behaviour is unchanged.
+  assert.equal(escapeMarkdownInline("a`b<c>d&e"), "a'b&lt;c&gt;d&amp;e");
+
+  // The rendered summary is the real sink: a path from the preview JSON cannot
+  // end its code span and open a heading on the next line.
+  const summary = buildNotApplicableSummary({
+    files: [{ path: "evil\n## Injected", status: "modified", excludeReason: "unsupported_ext", willReview: false }],
+    totalFiles: 1,
+    reviewableCount: 0,
+    excludedCount: 1,
+  });
+  assert.match(summary, /`evil ## Injected` - modified, excluded: `unsupported_ext`/);
+  assert.ok(
+    summary.split("\n").every(line => !/^\s*#+\s*Injected/.test(line)),
+    "an injected path must never render as a heading",
+  );
+});
+
+test("redactPreviewDiagnostic removes the key, masks sk- tokens, and stays bounded", () => {
+  const realKey = "sk-live-not-a-real-key-000111";
+  const embedded = redactPreviewDiagnostic(`failed with ${realKey} in it`, realKey);
+  assert.equal(embedded, "failed with [REDACTED] in it");
+  assert.ok(!embedded.includes(realKey));
+
+  // A key the caller does not hold is still masked by shape.
+  assert.equal(redactPreviewDiagnostic("token sk-abcdefghijklmnop rejected", ""), "token [REDACTED] rejected");
+
+  // CR/LF and whitespace runs collapse to single spaces, and the text is trimmed.
+  assert.equal(redactPreviewDiagnostic("line one\r\nline two\n\n\tline three  ", realKey), "line one line two line three");
+
+  const short = redactPreviewDiagnostic("short text", realKey);
+  assert.equal(short, "short text");
+  assert.ok(!short.includes("[...]"), "no elision marker when nothing was dropped");
+
+  const long = redactPreviewDiagnostic("x".repeat(5000), realKey);
+  assert.ok(long.length <= PREVIEW_DIAGNOSTIC_LIMIT, `bounded excerpt, got ${long.length} characters`);
+  assert.ok(long.endsWith(" [...]"), "truncation must be visible");
+
+  // A long stderr body carrying the key must not hand the key back. The secret
+  // here is opaque, so this exercises the literal-key pass rather than /\bsk-/.
+  const opaqueSecret = "zzz-4f2a9c-token-77";
+  const tail = redactPreviewDiagnostic(`${"y".repeat(4000)} ${opaqueSecret}`, opaqueSecret);
+  assert.ok(!tail.includes(opaqueSecret), "a truncated excerpt must not leak the key");
+  assert.ok(tail.length <= PREVIEW_DIAGNOSTIC_LIMIT);
+
+  // Non-string input is coerced with String(...), never thrown on.
+  assert.equal(redactPreviewDiagnostic(undefined, realKey), "");
+  assert.equal(redactPreviewDiagnostic(null, undefined), "");
+  assert.equal(redactPreviewDiagnostic(42, realKey), "42");
+});
+
 test("guards stale reports by manifest head SHA", () => {
   const parsed = parseCiReport(reportFixture());
   assertReportMatches(parsed, { expectedHeadSha: HEAD_SHA });
@@ -560,6 +620,44 @@ test("a preview claiming reviewable files is never read as not-applicable", () =
     excluded_count: 2,
   });
   assert.equal(mixed.outcome, "review");
+});
+
+test("preview scope fails closed when the counters disagree with the file list", () => {
+  // files.length < total_files: the file list is truncated relative to the count.
+  const truncated = evaluatePreviewScope({
+    files: [{ path: "docs/x.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" }],
+    total_files: 2,
+    reviewable_count: 0,
+    excluded_count: 2,
+  });
+  assert.equal(truncated.outcome, "fail");
+  assert.equal(truncated.code, "invalid_preview");
+  assert.match(truncated.reason, /preview\.files lists 1 entries but preview\.total_files is 2/);
+
+  // Counters that do not add up to total_files.
+  const miscounted = evaluatePreviewScope({
+    files: [
+      { path: "docs/x.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" },
+      { path: "docs/y.md", status: "modified", will_review: false, exclude_reason: "unsupported_ext" },
+    ],
+    total_files: 2,
+    reviewable_count: 0,
+    excluded_count: 0,
+  });
+  assert.equal(miscounted.outcome, "fail");
+  assert.equal(miscounted.code, "invalid_preview");
+  assert.match(miscounted.reason, /must equal preview\.total_files/);
+
+  // Negative control: counters that add up and still carry a will_review file
+  // reach the review, so the cross-check can never turn code into a skip.
+  const consistentWithCode = evaluatePreviewScope({
+    files: [{ path: "scripts/a.mjs", status: "added", will_review: true }],
+    total_files: 1,
+    reviewable_count: 0,
+    excluded_count: 1,
+  });
+  assert.equal(consistentWithCode.outcome, "review");
+  assert.notEqual(consistentWithCode.outcome, "not_applicable");
 });
 
 test("the out-of-scope summary names every excluded path and refuses to read as clean", () => {
@@ -876,6 +974,39 @@ test("an unreadable or empty preview fails closed and never reaches the review",
     assert.match(result.stdout, /output gate=failed/, label);
     assert.equal(existsSync(join(dir, "review-ran")), false, `${label}: the review must not run`);
   }
+});
+
+test("a failing preview publishes neither the key nor unbounded stderr", (context) => {
+  const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-stderr-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A stand-in CLI that answers the preview with a long, key-bearing stderr
+  // dump and a non-zero exit. runReviewer hands it the same literal key as
+  // DEEPSEEK_API_KEY, so any leak would be visible in the assertions below.
+  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(
+    join(dir, "node_modules", ".bin", "ocr"),
+    [
+      "#!/bin/bash",
+      'if [[ " $* " == *" --preview "* ]]; then',
+      "  printf 'boom sk-test-not-real\\n' >&2",
+      "  printf '%s\\n' \"$(printf 'x%.0s' {1..4000})\" >&2",
+      "  exit 3",
+      "fi",
+      "touch review-ran",
+      "exit 0",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  const result = runReviewer(dir);
+  const stdout = `${result.stdout}${result.stderr}`;
+
+  assert.equal(result.status, 1, stdout);
+  assert.doesNotMatch(stdout, /sk-test-not-real/, "the key must never reach published output");
+  assert.match(stdout, /\[REDACTED\]/);
+  assert.match(stdout, /the OCR scope preview could not run \(exit status 3\)/);
+  assert.doesNotMatch(stdout, /x{400}/, "raw stderr is truncated before it is published");
+  assert.equal(existsSync(join(dir, "review-ran")), false, "the review must not run");
 });
 
 test("notify isolates webhook failures and still prepares the PR comment", async (context) => {

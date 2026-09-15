@@ -224,14 +224,49 @@ export function assertReportMatches(parsed, { expectedHeadSha } = {}) {
  * summary. Backticks, raw HTML, and image syntax must therefore not survive
  * the inline code span. Entities keep the visible text unchanged (`&lt;` still
  * reads as `<`) while removing the markup meaning.
+ *
+ * Line breaks are flattened first: git permits newlines in filenames, so a
+ * path like "evil\n## Injected" would otherwise close the code span and start
+ * a new Markdown line (or a heading) in the rendered summary.
  */
 export function escapeMarkdownInline(value) {
   return String(value ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s{2,}/g, " ")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/`/g, "'")
     .replace(/!\[/g, "!\\[");
+}
+
+/** Longest excerpt redactPreviewDiagnostic returns, elision marker included. */
+export const PREVIEW_DIAGNOSTIC_LIMIT = 300;
+const PREVIEW_DIAGNOSTIC_ELISION = " [...]";
+const PREVIEW_DIAGNOSTIC_REDACTED = "[REDACTED]";
+
+/**
+ * Turn captured child output into a single-line, safely publishable excerpt.
+ *
+ * The scope preview's stderr is attacker-influenced text (a replaced or
+ * corrupted CLI, a hostile rule file), and it reaches the step summary and the
+ * PR comment, so it is never published raw: the caller's secret is removed
+ * wherever it appears, `sk-` style tokens are masked even when the key is
+ * unknown, line breaks are flattened so the excerpt can never start a new
+ * Markdown line, and the result is capped at `limit` characters with a visible
+ * `" [...]"` marker when anything was dropped. Total: never throws.
+ */
+export function redactPreviewDiagnostic(text, secret, { limit = PREVIEW_DIAGNOSTIC_LIMIT } = {}) {
+  const value = String(text ?? "");
+  const key = typeof secret === "string" ? secret.trim() : "";
+  const literalRedacted = key ? value.split(key).join(PREVIEW_DIAGNOSTIC_REDACTED) : value;
+  const collapsed = literalRedacted
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, PREVIEW_DIAGNOSTIC_REDACTED)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (collapsed.length <= limit) return collapsed;
+  const keep = Math.max(0, limit - PREVIEW_DIAGNOSTIC_ELISION.length);
+  return `${collapsed.slice(0, keep).trimEnd()}${PREVIEW_DIAGNOSTIC_ELISION}`;
 }
 
 /** One rendered finding line for a Markdown body (PR comment or step summary). */
@@ -589,6 +624,20 @@ export function evaluatePreviewScope(raw) {
   // a zero counter, so a miscounted preview can never turn code into a skip.
   if (files.some(file => file.willReview)) {
     return previewResult("review", "review", totals);
+  }
+  // The skip is the one decision a miscounted payload could turn into "nothing
+  // to review", so it is the one place the counters are cross-checked against
+  // the file list. Checked after the guards above: a range that already earns a
+  // review, or that resolved to no files at all, keeps its existing outcome.
+  if (files.length !== totalFiles) {
+    return previewScopeFailure(
+      `preview.files lists ${files.length} entries but preview.total_files is ${totalFiles}`,
+    );
+  }
+  if (reviewableCount + excludedCount !== totalFiles) {
+    return previewScopeFailure(
+      `preview.reviewable_count + preview.excluded_count must equal preview.total_files (${reviewableCount} + ${excludedCount} != ${totalFiles})`,
+    );
   }
   return previewResult("not_applicable", "not_applicable", totals);
 }
