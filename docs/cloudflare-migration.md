@@ -399,24 +399,29 @@ The work this file describes is on `main` now, not only on the branch it was
 built on: PR #7 merged at 2026-09-15T11:37:30Z as `6aca857` ("Merge pull request
 #7 from sergiogordon/codex/durable-license-index"), and PR #8 merged at
 2026-09-15T12:13:54Z as `41419f5` ("Merge pull request #8 from
-sergiogordon/codex/acceptance-target"). `main` has moved past `41419f5` since,
-but no runtime code has changed with it: the last commit to touch runtime files
-is `95a9365`, and `git log --oneline 41419f5..HEAD -- server src index.html
-vite.config.ts` returns nothing, so the commits after `41419f5` are
-documentation and CI-harness only. `6aca857` is an ancestor of `main`, verified
-with `git merge-base --is-ancestor`.
+sergiogordon/codex/acceptance-target"). Two commits landed on top of those, both
+pushed straight to `main` rather than through a pull request: `25866a9` ("Serve
+NodeHub from manage.unetworknodes.io") at 2026-09-15T13:43:26Z, and `a883c72`
+("Complete an empty fleet's license index instead of failing closed") at
+2026-09-15T13:56:34Z. Those two are the whole runtime delta since `41419f5`:
+`git log --oneline 41419f5..HEAD -- server src index.html vite.config.ts`
+returns exactly them and nothing else. `6aca857`, `41419f5` and `eda7e45` are
+ancestors of `main`, verified with `git merge-base --is-ancestor`.
 
 ```text
-main                       eda7e45  6aca857 and 41419f5 both ancestors of it
-last runtime commit        95a9365  git log 41419f5..HEAD over runtime paths is empty
-workflows on main          Verify and Open Code Review both pass at eda7e45
-production worker version  7c404441-31fa-45b7-af7e-dafad7105fa3
-                           d3788d21-e652-49d4-9c4d-7089e1864c94 immediately before it
-staging worker version     f29e7f57-6d0d-4afb-8112-0d0cfa76fe95
-                           a7c18019-3926-4507-b22e-9434f2ebbfbc immediately before it
+main                       a883c72  2026-09-15T13:56:34Z; 25866a9, eda7e45,
+                           41419f5 and 6aca857 are all ancestors of it
+runtime since 41419f5      a883c72 and 25866a9 only - the license-index fix
+                           and the custom-domain origin, nothing else
+workflows on main          Verify and Open Code Review both pass at a883c72
+production worker version  25121d93-8442-4155-bcbb-84b442a12b3c
+                           edb040cb-5b42-4f54-a27f-b166112ed7f7 immediately before it
+staging worker version     dbac77ba-b710-4a5c-a048-d59c98c385be
+                           d7687740-a233-47a0-9a90-bc2c8e3a1990 immediately before it
 served assets              assets/index-Bhj_o_3S.css   assets/index-D89do0Rr.js
-                           sha256-identical to a local `npm run build`, on both
-                           production and staging, not merely same-named
+                           unchanged from the previous deploy, because the delta
+                           is server-side only; still sha256-identical to a
+                           local `npm run build`
 public-origin acceptance   production 30/30, staging 30/30
 redeploy survival          production 12/12 and staging 12/12
 migrations                 no migrations to apply on development, staging and production
@@ -1203,6 +1208,35 @@ whole checklist is kept here so its status reads item by item.
    `DELETE` is not emitted and the replaced row lives out its own five-minute
    TTL. Reads filter on `expires_at > ?`, so it is unreachable for a new
    challenge, but making it exact needs a read on the challenge-creation path.
+
+   **Fixed 2026-09-15** without a read. Deliberately, the fix is not on the
+   read path: `challenge()` tells the store outright that the handle is gone,
+   and only a store that computes its delta from records it has seen needs to
+   hear it — `server/storage/contract.mjs` documents an optional, synchronous
+   `revokeChallenge(handle)`, the file and in-memory stores implement it as the
+   `Map.delete` they were already doing, and the D1 adapter queues
+   `DELETE FROM auth_challenges WHERE id = ?` for a handle it never loaded.
+   The revoke is recorded separately from a working-set removal, because a
+   removal of a row this isolate never had is not in its delta; the set is
+   bounded at the adapter's own working-set cap, where dropping the oldest is
+   not a correctness loss (the row keeps its five-minute TTL and the browser
+   revokes the handle again on its next replacement), and `flush()` clears an
+   entry only once the batch carrying it lands, so a failed write cannot drop a
+   revocation.
+
+   Three properties were checked rather than assumed, and each has a test:
+   a refusal can no longer mutate anything (the `AUTH_CAPACITY` guard measures
+   the size the request would leave behind, so a browser replacing a challenge
+   it already holds is still admitted, and it throws before any mutation);
+   a handle the working set holds again — the persist-failure rollback — is
+   withdrawn from both the removal and the revocation sets, so a live record
+   cannot be deleted when memory pressure later evicts it; and the store is
+   told before the local delete, so a store that refuses leaves the working set
+   exactly as it found it. Ten tests cover the cross-isolate replacement, the
+   absent-row no-op, a revoked-then-restored handle, exact-once retry after a
+   failed flush, the bound, the refusing store, and the unchanged capacity
+   refusal. `npm run verify` is green at 669 tests (606 BFF plus 63 CI) with
+   lint, `tsc --noEmit`, the Vite build and the four audits.
 8. The license search answers a permanent `503 LICENSE_DIRECTORY_INCOMPLETE` for
    an account that owns no licenses. Found on 2026-09-15 by walking the new
    production origin in a browser: the Licenses page search fired
@@ -1231,6 +1265,36 @@ whole checklist is kept here so its status reads item by item.
    relaxes a deliberate fail-closed check: the same guard is what stops a
    provider that transiently answers an empty first page from being laundered
    into a complete empty index for an account that owns thousands of licenses.
+
+   **Fixed 2026-09-15** in `a883c72`, and the relaxations are narrow enough to
+   state in one breath. `walkDurable` treats an empty first page as terminal
+   only inside its first-probe branch, and only when the provider's own total
+   agrees there is nothing to walk, so a zero-row page at any later offset still
+   raises `LICENSE_DIRECTORY_INCOMPLETE`. The D1 store accepts a zero-record
+   append, and completes a zero-count slot, only when that slot's own state says
+   the provider total is zero — omitted, `null` and non-zero totals stay
+   refused — which is what keeps a transient empty page from becoming a
+   finished index of an account that owns thousands. `refreshBehind` can now
+   promote a zero-record replacement for an account that emptied out, which is
+   the one path the fix newly makes reachable.
+
+   Measured live on `https://manage.unetworknodes.io` after the redeploy, with a
+   throwaway wallet that owns nothing:
+
+   ```text
+   GET /api/licenses/search?q=&page=1&pageSize=100   200
+     {"state":"complete","indexedCount":0,"providerTotal":0,...}
+   repeat, warm                                     121ms, then 27ms and 27ms
+   /api/licenses?page=1                             200, totalCount null
+   /api/licenses/groups                             200, complete
+   operator's index in license_index_state           complete 1, indexed_count
+                                                     5005, provider_total 5005
+   ```
+
+   The same request was a permanent `503` before. `npm run verify` is green at
+   `a883c72` (657 tests: 594 BFF plus 63 CI, then lint, `tsc --noEmit`, the Vite
+   build and the four audits), and the pre-production OCR diff review of the
+   four changed files reported 0 findings.
 
 ## Resolved on the way
 
