@@ -1,8 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowRight, Bell, CheckCircle2, ChevronRight, Clock3, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Settings2, Sparkles, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ChevronRight, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { getMessageAssistBatch, type AccountStatus, type LicensesOverview, type MessageAssistBatch, type MessageAssistItem } from "../lib/bff-client";
-import { formatDate, formatTimestampUtc } from "../lib/reward-format";
-import { operatorContextHref } from "../lib/operator-context";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import type { HistoryContext } from "./license-history";
 import { LicenseMessaging } from "./license-messaging";
@@ -10,8 +8,6 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
-import { MetricStrip } from "./metric-strip";
-import { WorkspaceActions } from "./workspace-actions";
 import { useLicenseDirectorySearch } from "../lib/license-directory-search";
 import { LicenseDirectoryPagination } from "./license-directory-pagination";
 
@@ -23,34 +19,28 @@ const shortId = (value: string) => value.length > 20 ? `${value.slice(0, 9)}…$
 function TargetPicker({ data, missing, loading, selectedId, onSelect, pagination, historyContext }: { data?: LicensesOverview | null; missing: string[]; loading: boolean; selectedId: string | null; onSelect: (license: License) => void; pagination?: ReactNode; historyContext?: HistoryContext }) {
   const [query, setQuery] = useState("");
   const [searchPage, setSearchPage] = useState(1);
-  const [leasedOnly, setLeasedOnly] = useState(true);
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const search = useLicenseDirectorySearch({ query, page: searchPage, leasedOnly, identity: historyContext?.identity, revision: historyContext?.revision, enabled: Boolean(historyContext?.identity && query.trim()), onUnauthorized: historyContext?.onUnauthorized });
-  const searchActive = normalizedQuery.length > 0;
-  // A durable index answers with `coverage.state: "building"` while it is assembled
-  // across invocations, which is progress rather than an empty result set.
-  const searchPending = searchActive && (!search || search.loading || search.data?.coverage.state === "building");
-  const searchUnavailable = searchActive && Boolean(search?.error && !search.data);
-  const inventory = searchActive ? (search?.data?.licenses ?? []) : data?.licenses ?? [];
-  const matches = useMemo(() => inventory.filter(license => {
-    if (!searchActive && leasedOnly && license.isLeased !== true) return false;
-    if (!normalizedQuery) return true;
-    return [license.alias, license.id, license.nodeId, license.deviceName].some(value => value?.toLocaleLowerCase().includes(normalizedQuery));
-  }), [inventory, leasedOnly, normalizedQuery, searchActive]);
-  useEffect(() => { setSearchPage(1); }, [leasedOnly, normalizedQuery]);
-  const visibleMatches = searchActive ? matches : matches.slice(0, 12);
+  const [retry, setRetry] = useState(0);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchActive = query.trim().length > 0;
+  const search = useLicenseDirectorySearch({ query, page: searchPage, pageSize: 20, leasedOnly: true, identity: historyContext?.identity, revision: (historyContext?.revision ?? 0) + retry, enabled: Boolean(historyContext?.identity && searchActive), onUnauthorized: historyContext?.onUnauthorized });
+  const pending = searchActive ? !search || search.loading || search.data?.coverage.state === "building" : loading;
+  const error = searchActive ? search?.error : missing.includes("licenses.list") ? "The license list could not load. Search by alias or license ID to find an operator directly." : null;
+  const matches = searchActive ? search?.data?.licenses ?? [] : (data?.licenses ?? []).filter(license => license.isLeased === true);
+  const clear = () => { setQuery(""); setSearchPage(1); searchInput.current?.focus(); };
   return <Card className="message-target-panel">
-    <CardHeader className="message-panel-header"><div><CardTitle>Find a license to message</CardTitle><p className="panel-note mt-1">Choose an active lease to open its verified ULO conversation without leaving this workspace.</p></div><Badge variant={loading || searchPending ? "muted" : "info"}>{loading ? "Loading inventory" : searchPending ? "Searching all licenses" : searchActive ? `${search?.data?.pagination.totalCount?.toLocaleString() ?? 0} matches` : `${matches.length.toLocaleString()} shown`}</Badge></CardHeader>
+    <CardHeader><CardTitle>Operators</CardTitle><p className="panel-note mt-1">Find a leased license by alias or ID.</p></CardHeader>
     <CardContent>
       <div className="message-target-controls">
-        <label className="message-search-field"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input name="license-search" autoComplete="off" aria-label="Search all licenses by alias, ID, node, or device" type="search" placeholder="Search all licenses by alias or last 4" value={query} onChange={event => { setQuery(event.target.value); setSearchPage(1); }} /><Search size={15} aria-hidden="true" /></label>
-        <Button size="sm" variant={leasedOnly ? "default" : "outline"} aria-pressed={leasedOnly} onClick={() => setLeasedOnly(value => !value)}><LockKeyhole size={14} aria-hidden="true" />{leasedOnly ? "Leased only" : "All returned"}</Button>
-        {query && <Button size="icon" variant="ghost" aria-label="Clear license search" onClick={() => setQuery("")}><X size={15} aria-hidden="true" /></Button>}
+        <label className="message-search-field"><span className="sr-only">Search all licenses by alias or ID</span><Input ref={searchInput} name="license-search" autoComplete="off" aria-label="Search all licenses by alias or ID" aria-controls="message-target-results" type="search" maxLength={120} placeholder="Alias or license ID" value={query} onChange={event => { setQuery(event.target.value); setSearchPage(1); }} onKeyDown={event => { if (event.key === "Escape" && query) { event.preventDefault(); clear(); } if (event.key === "Enter" && !event.nativeEvent.isComposing && !pending && !error && matches.length === 1) { event.preventDefault(); onSelect(matches[0]); } }} /><Search size={15} aria-hidden="true" /></label>
+        {query && <Button size="icon" variant="ghost" aria-label="Clear license search" onClick={clear}><X size={15} aria-hidden="true" /></Button>}
       </div>
-      {loading && !searchActive ? <p role="status" className="loading-line">Loading the returned license page…</p> : searchPending ? <p role="status" className="loading-line">Searching the complete provider-reported inventory…</p> : searchUnavailable ? <div className="message-target-empty" role="status"><LockKeyhole size={17} aria-hidden="true" /><p>The complete license search is temporarily unavailable. Clear the query to browse the loaded page.</p></div> : missing.includes("licenses.list") || !data ? <div className="message-target-empty" role="status"><LockKeyhole size={17} aria-hidden="true" /><p>License inventory is unavailable, so NodeHub cannot safely select a messaging target.</p></div> : matches.length ? <div className="message-target-list" aria-label={searchActive ? "Complete inventory license targets" : "Returned license targets"}>{visibleMatches.map(license => <button key={license.id} type="button" className={`message-target-row ${selectedId === license.id ? "is-selected" : ""}`} aria-pressed={selectedId === license.id} onClick={() => onSelect(license)}><span className="message-target-copy"><strong>{license.alias || "Unnamed license"}</strong><span>{shortId(license.id)}{license.deviceName ? ` · ${license.deviceName}` : ""}</span></span><span className="message-target-facts"><Badge variant={license.isLeased === true ? "success" : "muted"}>{license.isLeased === true ? "Leased" : "Not leased"}</Badge><span>Ends {formatDate(license.leaseTo)}</span><ChevronRight size={15} aria-hidden="true" /></span></button>)}</div> : <div className="message-target-empty" role="status"><MessageSquare size={17} aria-hidden="true" /><p>{inventory.length ? `No ${searchActive ? "indexed" : "returned"} license matches this target filter.` : "No licenses were returned for this account."}</p></div>}
-      {!searchActive && matches.length > 12 && <p className="panel-note mt-3">Showing the first 12 matches on this returned page. Search by alias or the last 4 characters to query the complete inventory.</p>}
-      {searchActive ? <LicenseDirectoryPagination label="Messaging license search" info={search?.data?.pagination} loading={Boolean(search?.loading)} onChange={setSearchPage} /> : pagination}
-      <p className="message-target-boundary">Typing a query searches the complete account-scoped provider inventory through NodeHub’s server index. Results stay paginated in the browser for fast rendering.</p>
+      <p className="message-result-status" role="status" aria-live="polite">{pending ? "Finding operators…" : searchActive ? `${search?.data?.pagination.totalCount?.toLocaleString() ?? matches.length} matching ${matches.length === 1 ? "license" : "licenses"}` : `${matches.length} leased licenses on this page`}</p>
+      {error && <div className="message-target-empty" role="alert"><p>{error}</p>{searchActive && <Button size="sm" variant="outline" onClick={() => setRetry(value => value + 1)}>Retry search</Button>}</div>}
+      <div id="message-target-results" className="message-target-list" aria-busy={pending}>
+        {matches.map(license => <button key={license.id} type="button" className={`message-target-row ${selectedId === license.id ? "is-selected" : ""}`} aria-pressed={selectedId === license.id} onClick={() => onSelect(license)}><span className="message-target-copy"><strong>{license.alias || "Unnamed license"}</strong><span title={license.id}>{shortId(license.id)}</span></span><ChevronRight size={16} aria-hidden="true" /></button>)}
+      </div>
+      {!pending && !error && matches.length === 0 && <div className="message-target-empty"><p>{searchActive ? `No leased licenses match “${query.trim()}”. Try a shorter alias or part of the ID.` : "No leased licenses on this page. Search your full inventory above, or try the next page."}</p>{query && <Button variant="ghost" size="sm" onClick={clear}>Clear search</Button>}</div>}
+      {searchActive ? <LicenseDirectoryPagination label="Messaging license search" info={search?.data?.pagination} loading={pending} onChange={setSearchPage} /> : pagination}
     </CardContent>
   </Card>;
 }
@@ -111,38 +101,42 @@ function MessageAssistQueue({ data, missing, loading, identity, revision, onUnau
   </Card>;
 }
 
-export function MessagesWorkspace({ data, missing, licenses, licensesMissing = [], licensesLoading = false, targetPagination, historyContext }: { data: AccountStatus; missing: string[]; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
-  const messaging = data.messaging;
-  const unavailable = missing.includes("messaging.conversations") || !messaging;
-  const preference = data.optedIn == null ? "—" : data.optedIn ? "Enabled" : "Not enabled";
+export function MessagesWorkspace({ data, missing, licenses, licensesMissing = [], licensesLoading = false, targetPagination, historyContext }: { data?: AccountStatus | null; missing: string[]; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
   const [selectedTarget, setSelectedTarget] = useState<License | null>(null);
   const [autoAssistTargetId, setAutoAssistTargetId] = useState<string | null>(null);
+  const conversationHeading = useRef<HTMLHeadingElement>(null);
+  const selectedIdentity = useRef(historyContext?.identity);
   useEffect(() => {
-    const current = selectedTarget && licenses?.licenses?.find(license => license.id === selectedTarget.id);
-    if (selectedTarget && selectedTarget.isLeased !== true && current?.isLeased !== true) { setSelectedTarget(null); setAutoAssistTargetId(null); }
-  }, [licenses, selectedTarget]);
-  const selectTarget = (license: License, autoAssist = false) => { setSelectedTarget({ ...license, preparedRevision: historyContext?.revision }); setAutoAssistTargetId(autoAssist ? license.id : null); };
-  return <div className="space-y-5">
-    <MetricStrip label="Messaging summary" items={[
-      { label: "Conversations", value: unavailable ? "—" : count(messaging?.conversationCount), details: [unavailable ? "Not returned" : "Account summary"] },
-      { label: "Unread", value: unavailable ? "—" : count(messaging?.unreadCount), details: ["Conversation counts only"] },
-      { label: "Last activity", value: unavailable ? "—" : formatTimestampUtc(messaging?.lastMessageAt), details: ["Provider timestamp"] },
-      { label: "Messaging preference", value: preference, details: ["Opt-in state"] },
-    ]} />
-
-    <div className="messages-grid">
-      <Card className="message-center-panel"><CardHeader className="message-panel-header"><div><CardTitle>Message operations</CardTitle><p className="panel-note mt-1">Account counts provide orientation; a selected active lease provides the safe target boundary for conversation content.</p></div><Badge variant={unavailable ? "muted" : "info"}>{unavailable ? "Unavailable" : "Account counts"}</Badge></CardHeader><CardContent>
-        <div className="message-empty-state" role={unavailable ? "status" : "note"}><span className="message-empty-icon" aria-hidden="true"><MessageSquare size={22} /></span><div><h3>{unavailable ? "Message counts are unavailable" : "Choose a license to open its conversation"}</h3><p id="messages-content-boundary">{unavailable ? "The provider did not return conversation summaries for this account. NodeHub will not fill the inbox with placeholders." : "The account summary does not safely identify individual conversations. Use the target finder below to open a verified lease-scoped conversation."}</p></div></div>
-        <div className="message-action-row"><Button variant="outline" disabled title="The account-wide conversation list is not in the verified projection" aria-describedby="messages-content-boundary"><MessageSquare size={14} aria-hidden="true" />Open account inbox</Button><Button variant="outline" disabled title="A lease-scoped mark-read contract is not verified" aria-describedby="messages-content-boundary"><Bell size={14} aria-hidden="true" />Mark as read</Button><a className="section-link" href="#/licenses">Open full inventory <ArrowRight size={14} aria-hidden="true" /></a></div>
-      </CardContent></Card>
-      <Card className="message-status-panel"><CardHeader><CardTitle>Messaging status</CardTitle><p className="panel-note mt-1">The account signals NodeHub can safely display today.</p></CardHeader><CardContent><dl className="message-status-list"><div><dt><CheckCircle2 size={15} aria-hidden="true" />Unread count</dt><dd>{unavailable ? "Not reported" : count(messaging?.unreadCount)}</dd></div><div><dt><Clock3 size={15} aria-hidden="true" />Last activity</dt><dd>{unavailable ? "Not reported" : formatTimestampUtc(messaging?.lastMessageAt)}</dd></div><div><dt><Settings2 size={15} aria-hidden="true" />Opt-in preference</dt><dd>{preference}</dd></div></dl><p className="panel-note mt-5 border-t border-[var(--border-soft)] pt-4">Opt-in state is a provider read. Changing it remains disabled until mutation authorization and readback are verified.</p></CardContent></Card>
+    if (selectedIdentity.current !== historyContext?.identity) {
+      selectedIdentity.current = historyContext?.identity;
+      setSelectedTarget(null);
+      setAutoAssistTargetId(null);
+    }
+  }, [historyContext?.identity]);
+  const selectTarget = (license: License, autoAssist = false) => {
+    setSelectedTarget({ ...license, preparedRevision: historyContext?.revision });
+    setAutoAssistTargetId(autoAssist ? license.id : null);
+    window.requestAnimationFrame(() => conversationHeading.current?.focus({ preventScroll: true }));
+  };
+  const closeConversation = () => {
+    setSelectedTarget(null); setAutoAssistTargetId(null);
+    window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[name="license-search"]')?.focus());
+  };
+  return <div className="messages-workspace">
+    <div className="message-context-line">
+      <p>Private conversations with your operators. Every send starts with your review.</p>
+      {data?.optedIn === false && <Badge variant="warning">Messaging opt-in required</Badge>}
+      {data?.messaging && !missing.includes("messaging.conversations") && <span>{count(data.messaging.unreadCount)} unread conversations</span>}
     </div>
-
-    {historyContext && <MessageAssistQueue data={licenses} missing={licensesMissing} loading={licensesLoading} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onSelect={selectTarget} />}
-    <TargetPicker data={licenses} missing={licensesMissing} loading={licensesLoading} selectedId={selectedTarget?.id ?? null} onSelect={selectTarget} pagination={targetPagination} historyContext={historyContext} />
-    {selectedTarget && historyContext && <section className="message-target-workspace" aria-label="Selected license messaging"><div className="message-target-workspace-header"><div><p className="metric-label">Selected target</p><h2>{selectedTarget.alias || "Unnamed license"}</h2><p className="panel-note">{shortId(selectedTarget.id)} · active lease verified by the server before messaging reads and sends.</p></div><div className="message-target-workspace-actions"><a className="section-link" href={operatorContextHref("#/licenses", { licenseId: selectedTarget.id })}>Open full license workspace <ArrowRight size={14} aria-hidden="true" /></a><Button variant="ghost" size="sm" onClick={() => { setSelectedTarget(null); setAutoAssistTargetId(null); }}>Choose another</Button></div></div><LicenseMessaging licenseId={selectedTarget.id} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedRevision === historyContext.revision ? selectedTarget.preparedAssist : undefined} autoAssist={autoAssistTargetId === selectedTarget.id} {...historyContext} /></section>}
-
-    <div className="coverage-callout" role="note"><LockKeyhole size={16} aria-hidden="true" /><div><strong>Account inbox remains separate from license messaging</strong><p>NodeHub can safely read and, when locally enabled, send against one active lease at a time. The account-wide conversation list and message-level mutations remain gated until their pagination, subject binding, and post-write contracts are verified.</p></div></div>
-    <WorkspaceActions title="Messaging actions" description="Keep account communication connected to the surrounding operator workflow." actions={[{ label: "Open license inventory", href: "#/licenses", detail: "Search the returned page and choose a leased license to view its conversation." }, { label: "Review security state", href: "#/security", detail: "Inspect verification and account-level session signals." }, { label: "Review messaging preference", href: "#/settings", detail: "Keep preference review near the rest of the account settings." }]} />
+    <div className={`message-workbench ${selectedTarget ? "has-conversation" : ""}`}>
+      <TargetPicker data={licenses} missing={licensesMissing} loading={licensesLoading} selectedId={selectedTarget?.id ?? null} onSelect={selectTarget} pagination={targetPagination} historyContext={historyContext} />
+      <section className="message-target-workspace" aria-label="Selected license messaging">
+        {selectedTarget && historyContext ? <>
+          <div className="message-target-workspace-header"><div><Button className="message-back-button" variant="ghost" size="sm" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Operators</Button><h2 ref={conversationHeading} tabIndex={-1}>{selectedTarget.alias || "Unnamed license"}</h2><p className="panel-note">{shortId(selectedTarget.id)}</p></div><Button variant="ghost" size="icon" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div>
+          <LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}`} licenseId={selectedTarget.id} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedRevision === historyContext.revision ? selectedTarget.preparedAssist : undefined} autoAssist={autoAssistTargetId === selectedTarget.id} {...historyContext} />
+        </> : <div className="message-start-state"><MessageSquare size={32} aria-hidden="true" /><h2>Your next conversation starts here</h2><p>Search for an operator’s license, then select it to read or write a message.</p><span>Drafts stay in this browser. Nothing sends automatically.</span></div>}
+      </section>
+    </div>
+    {historyContext && <details className="message-batch-disclosure"><summary><Sparkles size={15} aria-hidden="true" />Prepare replies for this inventory page<span>Optional · review each draft</span></summary><MessageAssistQueue data={licenses} missing={licensesMissing} loading={licensesLoading} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onSelect={selectTarget} /></details>}
   </div>;
 }

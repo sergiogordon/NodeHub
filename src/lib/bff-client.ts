@@ -283,6 +283,7 @@ export type LicenseRecord = {
 export type LicenseDirectoryCoverage =
   | {
     state: "complete";
+    strategy?: "provider-query";
     indexedCount: number | null;
     providerTotal: number | null;
     indexedAt: string;
@@ -292,7 +293,7 @@ export type LicenseDirectoryCoverage =
   | { state: "building"; indexedCount: number; providerTotal: number | null; indexedAt: null };
 export type LicenseDirectoryStatus = "all" | "reporting" | "leased" | "bound" | "flagged" | "transit";
 export type LicenseDirectoryFilters = { status?: LicenseDirectoryStatus; attestedOnly?: boolean; onlineOnly?: boolean; inTransitOnly?: boolean };
-export type LicenseDirectoryCounts = { all: number; reporting: number; leased: number; bound: number; flagged: number; transit: number };
+export type LicenseDirectoryCounts = Record<"all" | "reporting" | "leased" | "bound" | "flagged" | "transit", number | null>;
 export type LicenseDirectorySearch = { source: "synthetic-fixture" | "upstream"; query: string; licenses: LicenseRecord[]; pagination: PageInfo; counts: LicenseDirectoryCounts; coverage: LicenseDirectoryCoverage; fetchedAt: string };
 export type LicenseDirectoryGroups = { source: "synthetic-fixture" | "upstream"; query: string; groups: LicenseGroup[]; coverage: LicenseDirectoryCoverage; fetchedAt: string };
 

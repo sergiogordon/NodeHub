@@ -72,10 +72,22 @@ function pendingAllocationsRequest({ skip = 0, take = 20 } = {}) {
 // the skip/take invariant are exactly the captured ones. Every other paged
 // route keeps the captured contract unchanged.
 export const MAX_LICENSE_LIST_PAGE_SIZE = 1000;
-function licenseListRequest({ skip = 0, take = 20 } = {}) {
+function licenseListRequest({ skip = 0, take = 20, licenseId, search, isLeased, isBound } = {}) {
+  // Exact single-license shape used by the public portal's getLicense method.
+  // The selected record is still checked against membership and owner wallet.
+  if (licenseId !== undefined) {
+    if (typeof licenseId !== "string" || !/^[A-Za-z0-9_-]{1,180}$/.test(licenseId)) throw new Error("UPSTREAM_LICENSE_SELECTOR_INVALID");
+    return jsonRequest({ role: "uno", licenseId, skip: 0, take: 1 });
+  }
+  if (search !== undefined && (typeof search !== "string" || !search.trim() || search.length > 120 || /[\u0000-\u001F\u007F]/.test(search))) throw new Error("UPSTREAM_SEARCH_INVALID");
+  for (const value of [isLeased, isBound]) if (value !== undefined && typeof value !== "boolean") throw new Error("UPSTREAM_FILTER_INVALID");
   if (!Number.isSafeInteger(skip) || skip < 0 || skip > 100000 || !Number.isSafeInteger(take) || take < 1 || take > MAX_LICENSE_LIST_PAGE_SIZE) throw new Error("UPSTREAM_PAGINATION_INVALID");
   if (skip % take !== 0) throw new Error("UPSTREAM_PAGINATION_INVALID");
-  return jsonRequest({ role: "uno", page: skip / take + 1, pageSize: take, enabled: true, skip, take });
+  return jsonRequest({ role: "uno", page: skip / take + 1, pageSize: take, enabled: true, skip, take,
+    ...(search !== undefined ? { search: search.trim() } : {}),
+    ...(isLeased !== undefined ? { isLeased } : {}),
+    ...(isBound !== undefined ? { isBound } : {}),
+  });
 }
 
 // The performance table is the one paged read whose page size is a variable

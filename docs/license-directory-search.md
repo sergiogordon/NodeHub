@@ -1,5 +1,25 @@
 # Account-wide license and group search
 
+## Interactive lookup
+
+Nonempty alias/ID queries without advanced inventory filters now use a separate
+provider-filtered lookup in `server/license-lookup.mjs`. Each lookup fetches at
+most 20 rows from `licenses_get_licenses` using the portal-observed `search`,
+`isLeased`, and `isBound` fields. It does not build the fleet index. The short-lived
+cache and in-flight requests are keyed by tenant, authenticated subject, wallet,
+and query. Failed requests are not cached; alias writes invalidate both paths.
+Filtered responses do not prove global facet totals, so unavailable counts are
+null. Provider latency and filter behavior still require live acceptance.
+
+Selected license details are reread by exact `licenseId`, not their former
+inventory page. Fresh membership, explicit owner wallet, active lease, and
+conversation checks remain required.
+
+## Full inventory and advanced filters
+
+The index behavior below applies to browsing and queries with advanced filters,
+not to the interactive lookup described above.
+
 NodeHub keeps table rendering paginated, but a license query is no longer
 limited to the currently visible provider page. A first account-wide browse or
 query for an authenticated account builds a short-lived server-side directory from the

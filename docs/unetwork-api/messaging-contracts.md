@@ -46,9 +46,12 @@ NodeHub exposes the following same-origin routes in live loopback mode:
 - `POST /api/licenses/messaging/send/confirm` accepts exactly
   `{ confirmationId }` and consumes the review before the final checks.
 
-Before any read or write, the server fetches fresh license membership and the
-selected page, requires an explicit owner wallet equal to the authenticated
-wallet, requires an active lease, and cross-checks the lease, conversation,
+Before any read or write, the server fetches fresh license membership and then
+rereads exactly the selected license using `{ role: "uno", licenseId, skip: 0,
+take: 1 }`. This matches the public portal client observed on 2026-09-15 and
+avoids treating a changed inventory page as a missing license. The server requires
+an explicit owner wallet equal to the authenticated wallet, requires an active
+lease, and cross-checks the lease, conversation,
 eligibility, and authenticated Unetwork subject. The public projection keeps
 only the selected license, lease dates, eligibility state, timestamps, and
 message bodies. Upstream lease IDs, participant IDs, and bearer tokens never
