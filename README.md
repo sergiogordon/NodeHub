@@ -143,6 +143,8 @@ By default OCR is **advisory**: a nightly run reports its findings and stays gre
 
 **Agent loop:** the webhook payload and the handoff artifact carry the reviewed range, session id, and findings JSON (`ci-agent-payload.json` artifact). Optional `repository_dispatch` (`OCR_AGENT_REPOSITORY_DISPATCH=true` → `.github/workflows/ocr-agent-handoff.yml`) uses the workflow token, which can start workflows for that event type, and carries a compact payload because GitHub caps `client_payload` at 10 top-level properties and 64KB; the handoff workflow must exist on `main` to receive it. The notify lane binds every report to a revision, so local `npm run ocr:notify` runs need `OCR_EXPECTED_HEAD_SHA` set to the reviewed 40-character commit; without it nothing is loaded, published, or sent. Your agent fixes items and lands them on `main`; the review of that range arrives the following night, and a manual `workflow_dispatch` with `from` and `to` is how to force a range review sooner. Whichever trigger produced the most recent successful review supplies the base for the next one.
 
+That agent is the operator-side Codex automation **Nightly OCR auto-fix**, described in `docs/nightly-autofix.md`. It runs on the same OpenCode Go model as the detector, works the newest review, verifies its own change, and opens one pull request per reviewed run — merging only when the gates in that doc pass.
+
 ## Hosting on Cloudflare
 
 The Cloudflare profile runs the same BFF as a Worker, with the built React app
