@@ -1601,12 +1601,16 @@ test("ocr workflow resolves the nightly range from the previous successful run",
   // The job reads run history with the workflow token, so it holds actions:read.
   assert.match(reviewSection, /GH_TOKEN: \$\{\{ github\.token \}\}/);
   // The base lookup is trigger-agnostic but branch-pinned: the last successful
-  // review OF MAIN, whatever triggered it. The event filter is what had to go;
-  // --branch main, --status=success and --limit=1 are what keep it honest.
+  // review OF THE DEFAULT BRANCH, whatever triggered it. The event filter is
+  // what had to go; --branch, --status=success and --limit=1 keep it honest.
   const lookup = (reviewSection.match(/gh run list[^\n]*/) ?? [""])[0];
   assert.match(lookup, /--workflow=ocr-review\.yml/);
   assert.doesNotMatch(lookup, /--event=/, "the base lookup must not filter by event");
-  assert.match(lookup, /--branch main/, "the base lookup must be pinned to main");
+  // The branch comes from the same source as the checkout ref, so a renamed
+  // default branch cannot leave the lookup matching nothing.
+  assert.match(lookup, /--branch "\$DEFAULT_BRANCH"/, "the base lookup must use the DEFAULT_BRANCH variable");
+  assert.doesNotMatch(lookup, /--branch main/, "the base lookup must not hardcode a branch name");
+  assert.doesNotMatch(lookup, /--branch \w/, "the base lookup must not inline a branch literal");
   assert.match(lookup, /--status=success/);
   assert.match(lookup, /--limit=1/);
   // The jq fallback keeps a zero-match repository on an empty string, not the
@@ -1666,6 +1670,9 @@ test("ocr workflow resolves the nightly range from the previous successful run",
   assert.equal((rangeStep.match(/^ {12}(?:\w+|\*)\)$/gm) ?? []).length, 2);
   assert.match(rangeStep, /^ {12}schedule\)$/m);
   assert.match(rangeStep, /^ {12}\*\)$/m);
+  // The branch is declared in this step's env and read by the lookup, so both
+  // the checkout ref and the lookup follow the repository default branch.
+  assert.match(rangeStep, /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
 });
 
 test("ocr workflow skips every paid step when there is nothing new", () => {

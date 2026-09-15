@@ -64,6 +64,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_FROM: ${{ inputs.from }}
           INPUT_TO: ${{ inputs.to }}
@@ -80,14 +81,15 @@ jobs:
           case "$EVENT_NAME" in
             schedule)
               # Base is the head of the most recent successful run of this
-              # workflow that reviewed main, whatever triggered it, but only
-              # while it is still an ancestor of HEAD: a rewritten main
-              # invalidates it. `--branch main` pins the base to a review of
-              # main, so a manual dispatch of some other ref can never supply
-              # it. The merge-base guard below refuses a base that is not an
-              # ancestor, and an ancestor base can only make a night review
-              # more than usual, never less, so the failure mode is
-              # over-reviewing rather than skipping.
+              # workflow that reviewed the default branch, whatever triggered
+              # it, but only while it is still an ancestor of HEAD: a rewritten
+              # history invalidates it. The lookup is pinned to DEFAULT_BRANCH -
+              # the same branch this job checks out - so a manual dispatch of
+              # some other ref can never supply the base, and a renamed default
+              # branch keeps both halves in sync. The merge-base guard below
+              # refuses a base that is not an ancestor, and an ancestor base can
+              # only make a night review more than usual, never less, so the
+              # failure mode is over-reviewing rather than skipping.
               #
               # A failing lookup is not a quiet night: swallowing the error
               # would turn a broken token, a rate limit or a gh failure into an
@@ -95,7 +97,7 @@ jobs:
               # or, when that window holds no commits either, into a green
               # "nothing new on main".
               gh_status=0
-              previous="$(gh run list --workflow=ocr-review.yml --branch main --status=success --limit=1 --json headSha --jq '.[0].headSha // ""')" || gh_status=$?
+              previous="$(gh run list --workflow=ocr-review.yml --branch "$DEFAULT_BRANCH" --status=success --limit=1 --json headSha --jq '.[0].headSha // ""')" || gh_status=$?
               if [ "$gh_status" -ne 0 ]; then
                 echo "::error::The OCR base lookup failed: gh run list exited $gh_status. That is not a quiet night - check that the workflow token can read Actions runs (actions: read) and that the GitHub API is reachable, then re-run."
                 exit 1
