@@ -98,6 +98,16 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --env production --message "${GITHUB_SHA}"
 
+      # A successful upload only proves Cloudflare accepted the version. It
+      # cannot see a missing binding, a bad route or an asset-routing
+      # regression, all of which serve a broken site from a green run. This
+      # reads the production origin back, read-only, and fails the publish when
+      # the customer-facing origin does not answer.
+      - name: Smoke the production origin
+        env:
+          SMOKE_BASE_URL: https://manage.unetworknodes.io
+        run: npm run cf:smoke
+
       # D1 migrations are deliberately not applied here. A schema change is a
       # data decision, not a build artifact, and the runbook applies it as its
       # own reviewed step:
