@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomBytes } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
-import { assertWalletIdentity, createWalletSessions } from "./wallet-session.mjs";
+import { WALLET_SESSION_CAPACITY, assertWalletIdentity, createWalletSessions } from "./wallet-session.mjs";
 import { parseSiweMessage } from "viem/siwe";
 import { createProviderHttp, ProviderError, assertProviderPath } from "./provider-http.mjs";
 import { createBffServer } from "./bff.mjs";
@@ -14,6 +14,9 @@ import { createEncryptedFileWalletSessionStore } from "./wallet-session-store.mj
 import { createEncryptedFileTenantDirectory } from "./tenant-directory.mjs";
 
 const origin = "http://localhost:5173";
+// The width of the opaque cookie handle every challenge is keyed by; a shorter or
+// longer value is rejected as SESSION_COOKIE_INVALID before any test could pass.
+const HANDLE_WIDTH = 43;
 const account = privateKeyToAccount(`0x${randomBytes(32).toString("hex")}`);
 const subject = "test-wallet-subject";
 const identity = () => ({ id: subject, identities: [{ id: `web3:ethereum:${account.address.toLowerCase()}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${account.address.toLowerCase()}` } }] });
@@ -38,6 +41,152 @@ test("provider-audience SIWE retains the explicit NodeHub origin, nonce and boun
   assert.equal(+message.expirationTime - +message.issuedAt, 300000);
   assert.equal(message.chainId, 1);
   assert.ok(first.message.includes(`\n${account.address.toLowerCase()}\n`));
+});
+
+test("a new challenge replaces the previous handle for the same browser", async () => {
+  const revoked = [];
+  const challenges = new Map();
+  const store = { challenges, sessions: new Map(), persist: () => {}, revokeChallenge: id => { revoked.push(id); challenges.delete(id); } };
+  const broker = createWalletSessions({ origins: [origin], request: async () => null, store });
+
+  const first = broker.challenge({ origin, address: account.address, chainId: 1 });
+  const firstHandle = cookieHeader(first).split("=")[1];
+  const second = broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: cookieHeader(first) });
+  const secondHandle = cookieHeader(second).split("=")[1];
+
+  assert.notEqual(secondHandle, firstHandle);
+  assert.equal(challenges.has(firstHandle), false);
+  assert.equal(challenges.has(secondHandle), true);
+  // The store that can say a handle is gone is told exactly once, about exactly
+  // the handle being replaced.
+  assert.deepEqual(revoked, [firstHandle]);
+  await assert.rejects(
+    broker.verify({ origin, cookieHeader: cookieHeader(first), message: first.message, signature: "0x" }),
+    { code: "SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID" },
+  );
+});
+
+test("a store with no revokeChallenge still replaces the previous handle locally", async () => {
+  const challenges = new Map();
+  const store = { challenges, sessions: new Map(), persist: () => {} };
+  const broker = createWalletSessions({ origins: [origin], request: async () => null, store });
+
+  const first = broker.challenge({ origin, address: account.address, chainId: 1 });
+  const firstHandle = cookieHeader(first).split("=")[1];
+  const second = broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: cookieHeader(first) });
+  const secondHandle = cookieHeader(second).split("=")[1];
+
+  assert.notEqual(secondHandle, firstHandle);
+  assert.equal(challenges.has(firstHandle), false);
+  assert.equal(challenges.has(secondHandle), true);
+  await assert.rejects(
+    broker.verify({ origin, cookieHeader: cookieHeader(first), message: first.message, signature: "0x" }),
+    { code: "SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID" },
+  );
+});
+
+test("a store may omit revokeChallenge, but anything else under that name is a wiring error", () => {
+  const shape = extra => ({ challenges: new Map(), sessions: new Map(), persist: () => {}, ...extra });
+  assert.doesNotThrow(() => createWalletSessions({ origins: [origin], request: async () => null, store: shape({}) }));
+  for (const value of [{}, null, "revoke", 1]) {
+    assert.throws(
+      () => createWalletSessions({ origins: [origin], request: async () => null, store: shape({ revokeChallenge: value }) }),
+      /WALLET_SESSION_STORE_INVALID/,
+      `revokeChallenge: ${JSON.stringify(value)}`,
+    );
+  }
+});
+
+test("a store that refuses the revocation leaves the working set as it found it and fails the sign-in", () => {
+  const challenges = new Map();
+  const live = "d".repeat(HANDLE_WIDTH);
+  const held = { origin, walletAddress: account.address, chainId: 1, message: "challenge this browser already holds", expires: Date.now() + 300000 };
+  challenges.set(live, held);
+  let persists = 0;
+  const store = {
+    challenges,
+    sessions: new Map(),
+    persist: () => { persists += 1; },
+    // The D1 adapter validates the handle before it records anything, so a refusal
+    // is a throw with the handle still untouched.
+    revokeChallenge: () => { throw new Error("WALLET_SESSION_STORAGE_INVALID"); },
+  };
+  const broker = createWalletSessions({ origins: [origin], request: async () => null, store });
+
+  assert.throws(
+    () => broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${live}` }),
+    /WALLET_SESSION_STORAGE_INVALID/,
+  );
+  assert.equal(challenges.size, 1, "no challenge was issued");
+  assert.equal(challenges.get(live), held, "the presented handle is still the live one");
+  assert.equal(persists, 0, "nothing was persisted");
+});
+
+const capacityTime = 1_700_000_000_000;
+const heldHandle = "c".repeat(HANDLE_WIDTH);
+const heldChallenge = { origin, walletAddress: account.address, chainId: 1, message: "challenge this browser already holds", expires: capacityTime + 300000 };
+
+/**
+ * A working set of `size` live challenges, optionally including the handle this
+ * request presents. `revoked` is the same shape the in-memory store implements:
+ * the handle is dropped locally and the caller persists.
+ */
+function capacityStore(size = WALLET_SESSION_CAPACITY, { withHeld = false, revoked = null } = {}) {
+  const challenges = new Map();
+  if (withHeld) challenges.set(heldHandle, heldChallenge);
+  for (let index = 0; challenges.size < size; index += 1) {
+    challenges.set(String(index).padStart(HANDLE_WIDTH, "0"), { origin, walletAddress: account.address, chainId: 1, message: `challenge ${index}`, expires: capacityTime + 300000 });
+  }
+  let persists = 0;
+  const store = {
+    challenges,
+    sessions: new Map(),
+    persist: () => { persists += 1; },
+    ...(revoked ? { revokeChallenge: id => { revoked.push(id); challenges.delete(id); } } : {}),
+  };
+  const broker = createWalletSessions({ origins: [origin], now: () => capacityTime, request: async () => null, store });
+  return { challenges, broker, persists: () => persists };
+}
+
+test("a full working set still admits a replacement, because it frees the handle it replaces", () => {
+  const revoked = [];
+  const { challenges, broker } = capacityStore(WALLET_SESSION_CAPACITY, { withHeld: true, revoked });
+
+  const replaced = broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` });
+  const replacement = cookieHeader(replaced).split("=")[1];
+  assert.notEqual(replacement, heldHandle);
+  assert.equal(challenges.has(heldHandle), false, "the replacement frees the handle it replaced");
+  assert.equal(challenges.has(replacement), true);
+  assert.equal(challenges.size, WALLET_SESSION_CAPACITY, "one handle out, one handle in");
+  assert.deepEqual(revoked, [heldHandle], "the store that can revoke is told about the replaced handle");
+});
+
+test("a capacity refusal never destroys the handle the caller presented", () => {
+  const revoked = [];
+  const { challenges, broker, persists } = capacityStore(WALLET_SESSION_CAPACITY + 1, { withHeld: true, revoked });
+
+  assert.throws(
+    () => broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` }),
+    { code: "AUTH_CAPACITY", status: 429 },
+  );
+  assert.equal(challenges.size, WALLET_SESSION_CAPACITY + 1, "the refused request left the working set exactly as it found it");
+  assert.equal(challenges.get(heldHandle), heldChallenge, "the presented handle is still there, unchanged");
+  assert.deepEqual(revoked, [], "a refusal revokes nothing");
+  assert.equal(persists(), 0, "a refusal writes nothing");
+});
+
+test("a full working set refuses a new challenge before storing anything", () => {
+  const revoked = [];
+  const { challenges, broker, persists } = capacityStore(WALLET_SESSION_CAPACITY, { revoked });
+
+  assert.throws(
+    () => broker.challenge({ origin, address: account.address, chainId: 1, cookieHeader: `nodehub_challenge=${heldHandle}` }),
+    { code: "AUTH_CAPACITY", status: 429 },
+  );
+  assert.equal(challenges.size, WALLET_SESSION_CAPACITY);
+  assert.equal(challenges.has(heldHandle), false);
+  assert.deepEqual(revoked, []);
+  assert.equal(persists(), 0);
 });
 
 test("optional encrypted session storage survives restart without exposing tokens", async () => {
@@ -156,8 +305,8 @@ test("sign-out returns the account the removed session belonged to, and null whe
   const broker = createWalletSessions({ origins: [origin], request: async () => null, store });
   const tenantId = `acct_${"1".repeat(32)}`;
   const session = extra => ({ origin, accessToken: "test-access", refreshToken: "test-refresh", expires: Date.now() + 60000, refreshing: null, subjectId: subject, walletAddress: account.address, chainId: 1, ...extra });
-  const bound = "b".repeat(43);
-  const unbound = "c".repeat(43);
+  const bound = "b".repeat(HANDLE_WIDTH);
+  const unbound = "c".repeat(HANDLE_WIDTH);
   store.sessions.set(bound, session({ tenantId }));
   store.sessions.set(unbound, session({}));
 

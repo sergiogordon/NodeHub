@@ -115,8 +115,25 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new ProviderError("WALLET_CHAIN_INVALID", 400);
     const old = readCookie(origin, "challenge", cookieHeader);
     const oldChallenge = old ? challenges.get(old) : undefined;
-    if (old) challenges.delete(old);
-    if (challenges.size >= CAPACITY) throw new ProviderError("AUTH_CAPACITY", 429);
+    // A replacement frees the handle it replaces, so the refusal is measured on
+    // the size this request would leave behind rather than the size it arrived
+    // with: a browser replacing a challenge this isolate already holds is still
+    // admitted, and a refusal happens before anything is mutated.
+    const held = old && challenges.has(old) ? 1 : 0;
+    if (challenges.size - held >= CAPACITY) throw new ProviderError("AUTH_CAPACITY", 429);
+    if (old) {
+      // The handle being replaced was issued by whichever isolate answered the
+      // previous POST, so this isolate usually never loaded the row: a local
+      // delete alone leaves the replaced challenge in D1 until its own TTL. A
+      // store that can say "this handle is gone" is told so explicitly; the
+      // in-memory and file stores persist the whole state and are exact without it.
+      //
+      // The store is told first: if it refuses, nothing has been mutated and the
+      // handle is still the live one. The D1 adapter revokes the handle from its
+      // own working set as part of this call.
+      if (typeof store.revokeChallenge === "function") store.revokeChallenge(old);
+      challenges.delete(old);
+    }
     const id = handle();
     const issuedAt = now();
     const expires = issuedAt + CHALLENGE_TTL;
@@ -288,3 +305,8 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
 
   return Object.freeze({ challenge, verify, requireSession, session, logout });
 }
+
+// The per-isolate creation bound, exported alongside the file store's
+// `MAX_CHALLENGES`/`MAX_SESSIONS`. It is a deployment constant, not a per-call
+// option, so the callers that reason about it share the one definition.
+export { CAPACITY as WALLET_SESSION_CAPACITY };

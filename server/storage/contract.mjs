@@ -17,6 +17,27 @@
  * awaits them around the handler so a response is never returned before its
  * state change is durable.
  *
+ * One method is optional, and only a durable adapter needs it:
+ *
+ *   revokeChallenge(handle)   the application says this challenge handle is gone
+ *                             even though this store never held the row
+ *
+ * `challenges.delete()` is the application saying a record is gone, and for the
+ * in-memory and file adapters that is already exact: `persist()` writes the whole
+ * state. A database adapter computes its delta against the records it has seen,
+ * so a handle it never loaded is not in that delta, and replacing a cookie-bound
+ * challenge — which is normally issued by another isolate — would leave the
+ * replaced row behind. `revokeChallenge()` queues that deletion unconditionally;
+ * a store without the method keeps the old behaviour.
+ *
+ * `revokeChallenge(handle)` is synchronous, like every other mutation on this
+ * interface. It records the revocation in the adapter's own working state and
+ * returns; `flush()` is what owns making it durable, the same way
+ * `challenges.delete()` owns no write of its own and the request boundary's
+ * `flush()` owns it. It must not return a promise: the caller is a sign-in that
+ * has already decided to replace the handle, and a store that needs I/O at that
+ * moment belongs in `flush()` instead.
+ *
  * A store that reports a durable write **must** have completed it by the time
  * `flush()` resolves. Reporting success early is a correctness bug, not a
  * performance trade-off: a Worker isolate can be recycled at any point after
@@ -30,9 +51,16 @@ export const STORE_KIND_D1 = "d1";
 /**
  * The session store is consumed through `store.challenges` and
  * `store.sessions`; both are keyed by the opaque cookie handle.
+ *
+ * `revokeChallenge` is optional, and is the one member that may be absent: a
+ * store that implements it must implement it synchronously. A store that carries
+ * something else under that name is a wiring error, not a store without it.
  */
 export function assertSessionStore(store) {
   if (!store || !(store.challenges instanceof Map) || !(store.sessions instanceof Map) || typeof store.persist !== "function") {
+    throw new Error("WALLET_SESSION_STORE_INVALID");
+  }
+  if (store.revokeChallenge !== undefined && typeof store.revokeChallenge !== "function") {
     throw new Error("WALLET_SESSION_STORE_INVALID");
   }
   return store;

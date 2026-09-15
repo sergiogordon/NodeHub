@@ -284,6 +284,178 @@ test("removing a session deletes the row", async () => {
   assert.equal(reader.sessions.size, 0);
 });
 
+function deleteStatements(db) {
+  return db.statements.filter(sql => sql === "DELETE FROM auth_challenges WHERE id = ?");
+}
+
+test("replacing a challenge deletes the row an isolate never loaded", async () => {
+  const db = new FakeD1();
+  const writer = storeOn(db);
+  await writer.hydrate();
+  writer.challenges.set(HANDLE, challenge());
+  writer.persist();
+  await writer.flush();
+  assert.equal(db.tables.auth_challenges.has(HANDLE), true);
+
+  // The replacement is normally answered by a different isolate than the one
+  // that issued the handle, so the row is nowhere in this working set.
+  const replacer = storeOn(db);
+  await replacer.hydrate();
+  assert.equal(replacer.challenges.has(HANDLE), false);
+  replacer.challenges.delete(HANDLE);
+  replacer.revokeChallenge(HANDLE);
+  replacer.challenges.set(SECOND_HANDLE, challenge({ message: "replacement" }));
+  replacer.persist();
+  await replacer.flush();
+
+  assert.equal(db.tables.auth_challenges.has(HANDLE), false, "the replaced row is not left for its TTL");
+  assert.equal(db.tables.auth_challenges.has(SECOND_HANDLE), true);
+  assert.equal(await replacer.loadChallenge(HANDLE), null);
+
+  const fresh = storeOn(db);
+  await fresh.hydrate();
+  assert.equal(await fresh.loadChallenge(HANDLE), null);
+});
+
+test("revoking a handle that has no row is a no-op", async () => {
+  const db = new FakeD1();
+  const writer = storeOn(db);
+  await writer.hydrate();
+  writer.challenges.set(HANDLE, challenge());
+  writer.persist();
+  await writer.flush();
+  const before = [...db.tables.auth_challenges.keys()].sort();
+
+  const store = storeOn(db);
+  await store.hydrate();
+  store.revokeChallenge(SECOND_HANDLE);
+  store.persist();
+  await store.flush();
+
+  assert.deepEqual([...db.tables.auth_challenges.keys()].sort(), before);
+  const reader = storeOn(db);
+  await reader.hydrate();
+  assert.equal((await reader.loadChallenge(HANDLE)).message, challenge().message);
+  // The statement reaches D1 either way: the no-op is the SQL matching no row,
+  // not a deletion this adapter failed to queue.
+  assert.equal(deleteStatements(db).length, 1);
+});
+
+test("a revocation a failed flush did not write is retried, and applied exactly once", async () => {
+  const db = new FakeD1();
+  const writer = storeOn(db);
+  await writer.hydrate();
+  writer.challenges.set(HANDLE, challenge());
+  writer.persist();
+  await writer.flush();
+  assert.equal(deleteStatements(db).length, 0);
+
+  const replacer = storeOn(db);
+  await replacer.hydrate();
+  replacer.revokeChallenge(HANDLE);
+  replacer.persist();
+  db.failWrites = 1;
+  await assert.rejects(replacer.flush(), /SESSION_STORAGE_UNAVAILABLE/);
+
+  // The write did not land, so the row is still there and no delete was sent.
+  assert.equal(db.tables.auth_challenges.has(HANDLE), true);
+  assert.equal(deleteStatements(db).length, 0);
+  // A read-through must not put the row back while the revocation is queued: the
+  // working set would then hold the record the delete is still meant to remove.
+  assert.equal(await replacer.loadChallenge(HANDLE), null);
+
+  await replacer.flush();
+  assert.equal(db.tables.auth_challenges.has(HANDLE), false);
+  assert.equal(deleteStatements(db).length, 1);
+
+  // The revocation is dropped once its batch lands, so the next persist re-sends
+  // nothing.
+  replacer.persist();
+  await replacer.flush();
+  assert.equal(deleteStatements(db).length, 1);
+});
+
+test("a revoked handle the working set puts back is not deleted", async () => {
+  const db = new FakeD1();
+  const writer = storeOn(db);
+  await writer.hydrate();
+  writer.challenges.set(HANDLE, challenge());
+  writer.persist();
+  await writer.flush();
+
+  const broker = storeOn(db);
+  await broker.hydrate();
+  const previous = await broker.loadChallenge(HANDLE);
+  assert.ok(previous);
+  // The rollback `challenge()` runs when the persist fails: the replacement is
+  // dropped and the handle it replaced is put back.
+  broker.challenges.delete(HANDLE);
+  broker.revokeChallenge(HANDLE);
+  broker.challenges.set(HANDLE, previous);
+  broker.persist();
+  await broker.flush();
+
+  assert.equal(db.tables.auth_challenges.has(HANDLE), true, "a record the application put back is live");
+  assert.equal(deleteStatements(db).length, 0);
+  assert.deepEqual(await broker.loadChallenge(HANDLE), previous);
+
+  const fresh = storeOn(db);
+  await fresh.hydrate();
+  assert.equal((await fresh.loadChallenge(HANDLE)).message, challenge().message);
+
+  // And the revocation cannot come back to life later. The restored record is a
+  // cache entry that memory pressure may drop, and dropping it must leave the row
+  // exactly where it is rather than applying the delete a request later.
+  broker.challenges.evict(HANDLE);
+  broker.persist();
+  await broker.flush();
+  assert.equal(db.tables.auth_challenges.has(HANDLE), true, "eviction is not a revocation");
+  assert.equal(deleteStatements(db).length, 0);
+  assert.equal((await broker.loadChallenge(HANDLE)).message, challenge().message);
+});
+
+test("the revoked-handle set is bounded, and falling off it costs only the row's own TTL", async () => {
+  const db = new FakeD1();
+  const ids = [];
+  for (let index = 0; index < WORKING_SET_CAP + 8; index += 1) ids.push(String(index).padStart(43, "0"));
+
+  const writer = storeOn(db);
+  await writer.hydrate();
+  for (const [index, id] of ids.entries()) writer.challenges.set(id, challenge({ message: `challenge ${index}` }));
+  writer.persist();
+  await writer.flush();
+  assert.equal(db.tables.auth_challenges.size, ids.length);
+
+  // A sustained failing flush is the one way the revoked set can grow: every
+  // replacement adds a handle and nothing clears one until a batch lands.
+  const replacer = storeOn(db);
+  await replacer.hydrate();
+  for (const id of ids) {
+    replacer.revokeChallenge(id);
+    replacer.persist();
+    db.failWrites = 1;
+    await assert.rejects(replacer.flush(), /SESSION_STORAGE_UNAVAILABLE/);
+  }
+
+  // The queue is the last `WORKING_SET_CAP` handles, not every handle ever
+  // revoked: the oldest entries were dropped rather than accumulated. The oldest
+  // row is left to its own TTL and the newest revocation still lands.
+  await replacer.flush();
+  assert.equal(deleteStatements(db).length, WORKING_SET_CAP, "the queue is capped at the working-set bound");
+  assert.equal(db.tables.auth_challenges.has(ids[0]), true, "a dropped handle keeps its own five-minute TTL");
+  assert.equal(db.tables.auth_challenges.has(ids.at(-1)), false, "the newest revocation still reaches D1");
+  assert.equal(db.tables.auth_challenges.size, ids.length - WORKING_SET_CAP);
+
+  // And the bound is never a reason to refuse a sign-in: a challenge issued at it
+  // still lands, and nothing about the dropped handles is re-sent.
+  const issued = "9".repeat(43);
+  replacer.challenges.set(issued, challenge({ message: "issued at the bound" }));
+  replacer.persist();
+  await replacer.flush();
+  assert.equal(db.tables.auth_challenges.has(issued), true);
+  assert.equal(deleteStatements(db).length, WORKING_SET_CAP, "a landed revocation is not re-sent");
+});
+
 test("a read-only request performs no write", async () => {
   const db = new FakeD1();
   const store = storeOn(db);

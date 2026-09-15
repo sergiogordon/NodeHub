@@ -36,9 +36,12 @@
  * A delta is computed from the working set against the last baseline this
  * isolate saw land, so a record this isolate never loaded is still an upsert:
  * the statement is an `ON CONFLICT(id) DO UPDATE`, never an `UPDATE`, and it
- * needs no prior read. The only thing that can become a `DELETE` is a record the
- * application itself removed (see `WorkingSet`), which is why evicting a loaded
- * row for memory pressure cannot revoke a session that is still in use.
+ * needs no prior read. Two things can become a `DELETE`: a record the application
+ * itself removed (see `WorkingSet`), and a challenge handle the application
+ * revoked outright (`revokeChallenge`), which is how a row written by another
+ * isolate is deleted without this one reading it back. Both are the application
+ * saying a particular record is gone, which is why evicting a loaded row for
+ * memory pressure cannot revoke a session that is still in use.
  *
  * Provider tokens are encrypted with the Worker Secret before they reach D1,
  * and the ciphertext is bound to its own row and column, so a value copied from
@@ -55,6 +58,11 @@ import { deriveStorageKey, openString, parseStorageKey, sealString } from "./clo
  * creation cap in `server/wallet-session.mjs`: that guard refuses to create a
  * record once an isolate holds 256 of them, and a full cache must never be
  * mistaken for a reason to refuse a sign-in.
+ *
+ * The set of revoked handles whose deletion has not landed yet is bounded by the
+ * same number (`revokeChallenge`): it is per-isolate memory of the same kind, and
+ * an entry that falls off that bound costs a row nothing beyond the TTL it would
+ * have had before the revocation existed.
  */
 const WORKING_SET_CAP = 128;
 /**
@@ -288,6 +296,12 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   let pending = null;
   let pendingError = null;
   let hydration = null;
+  // Handles the application explicitly revoked, whether or not this isolate
+  // ever loaded the row: `challenges.delete()` only records a removal, and a
+  // removal of a row this isolate never saw is not in its delta. An entry here
+  // is a statement about the database, not about the working set, so it is
+  // carried until the batch that deletes it has landed.
+  const revokedChallenges = new Set();
   // Rows a read could not decrypt since the last hydrate. They are deliberately
   // left in the database rather than deleted, so corruption stays investigable.
   let unreadable = { challenges: 0, sessions: 0, staleKeyVersion: 0 };
@@ -403,12 +417,14 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   function queuedForDeletion(kind, id) {
     const working = kind === "challenge" ? challenges : sessions;
     const deletes = kind === "challenge" ? pending?.deletedChallenges : pending?.deletedSessions;
-    return working.removed.has(id) || (Array.isArray(deletes) && deletes.includes(id));
+    return working.removed.has(id) || (kind === "challenge" && revokedChallenges.has(id)) || (Array.isArray(deletes) && deletes.includes(id));
   }
 
   /**
-   * The rows the application removed from the working set and that this isolate
-   * still believes are in D1.
+   * The rows the application says are gone and that this isolate still believes
+   * are in D1. There are two sources: a removal the application recorded for a
+   * record this isolate had, and a revocation the application stated outright for
+   * one it never loaded.
    *
    * Reading it off `removed` rather than comparing the baseline against the live
    * map is what makes the delta independent of eviction: an evicted row is absent
@@ -417,11 +433,43 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
    * until the batch carrying it is written, so a persist that rebuilds the delta
    * after a failed flush still carries it instead of quietly dropping the
    * revocation.
+   *
+   * A revoked handle the working set currently holds is not a deletion: the
+   * application put that record back (the rollback after a failed persist), and a
+   * live record must not be deleted.
    */
-  function removals(working, accepted) {
+  function removals(working, accepted, revoked = []) {
     const deleted = [];
     for (const id of working.removed) if (!working.has(id) && accepted.has(id)) deleted.push(id);
+    for (const id of revoked) if (!working.has(id) && !deleted.includes(id)) deleted.push(id);
     return deleted;
+  }
+
+  /**
+   * Record that the application has revoked this challenge handle outright.
+   *
+   * `challenges.delete()` is enough when this isolate had the row: the removal is
+   * a delta against the accepted baseline. A handle issued by another isolate was
+   * never loaded here, so there is no baseline entry for it and the removal would
+   * emit no `DELETE` — the row would outlive the browser's cookie until its own
+   * TTL. This records the statement about the database separately, so the delete
+   * is computed even though the working set never held the row.
+   *
+   * The set is bounded at `WORKING_SET_CAP`, oldest first, because a sustained
+   * failing flush is the one way it can grow: nothing clears an entry until the
+   * batch carrying it lands, or until the working set holds the handle again.
+   * Dropping the oldest is not a correctness loss. The row it named keeps its own
+   * five-minute TTL, the browser holding that cookie revokes the handle again on
+   * its next replacement, and a flush that lands clears the set long before the
+   * bound is reachable — clearing on landing is still the normal path. The bound
+   * is never a reason to refuse a sign-in: it is this adapter's own memory.
+   */
+  function revokeChallenge(id) {
+    if (typeof id !== "string" || !HANDLE_PATTERN.test(id)) throw invalid();
+    challenges.delete(id);
+    revokedChallenges.add(id);
+    // A Set iterates in insertion order, so the first entry is the oldest.
+    while (revokedChallenges.size > WORKING_SET_CAP) revokedChallenges.delete(revokedChallenges.values().next().value);
   }
 
   /**
@@ -460,6 +508,32 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     }
   }
 
+  /**
+   * Withdraw the removals and revocations recorded for handles the working set
+   * holds again.
+   *
+   * A handle back in the working set is a handle that is not gone: the application
+   * put the record back (the rollback `challenge()` runs when its persist fails
+   * does exactly that), so a removal or a revocation recorded for it is withdrawn
+   * before the next delta is computed. Left in place, either one would delete a
+   * live row the moment memory pressure evicted that record.
+   *
+   * This is the adapter's own bookkeeping, not a statement about D1, so it runs
+   * ahead of every delta and never becomes a statement of its own. It is the one
+   * mutation outside `flush()`, which is what lets `buildPending()` stay a read.
+   */
+  function withdrawRestoredHandles() {
+    for (const id of challenges.removed) if (challenges.has(id)) challenges.removed.delete(id);
+    for (const id of revokedChallenges) if (challenges.has(id)) revokedChallenges.delete(id);
+    for (const id of sessions.removed) if (sessions.has(id)) sessions.removed.delete(id);
+  }
+
+  /**
+   * The delta the working set currently implies: what has to be upserted, what has
+   * to be deleted, and the baseline this isolate would hold once that write lands.
+   * A pure read of the working set and the accepted baseline, so the same state
+   * always encodes to the same batch.
+   */
   function buildPending() {
     const nextChallenges = new Map();
     const nextSessions = new Map();
@@ -477,7 +551,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
       nextSessions.set(id, logical);
       if (acceptedSessions.get(id) !== logical) upsertSessions.push(record);
     }
-    const deletedChallenges = removals(challenges, acceptedChallenges);
+    const deletedChallenges = removals(challenges, acceptedChallenges, revokedChallenges);
     const deletedSessions = removals(sessions, acceptedSessions);
     return {
       upsertChallenges,
@@ -490,6 +564,9 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
 
   function persist() {
     try {
+      // The one step that mutates bookkeeping outside `flush()`, run ahead of the
+      // delta so `buildPending()` stays a pure read of the working set.
+      withdrawRestoredHandles();
       pending = buildPending();
       pendingError = null;
       // The working set is bounded here rather than at the load site alone,
@@ -588,8 +665,10 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
       // These deletions are in the database now, so the working set no longer has
       // to remember that the records are gone. A deletion recorded while this
       // flush was in flight is not in this batch, so it stays recorded for the
-      // next one: a failed or slow write can never drop a revocation.
-      for (const id of batch.deletedChallenges) challenges.removed.delete(id);
+      // next one: a failed or slow write can never drop a revocation. An explicit
+      // revocation is cleared the same way, so a handle whose delete has landed is
+      // not re-sent by the next persist.
+      for (const id of batch.deletedChallenges) { challenges.removed.delete(id); revokedChallenges.delete(id); }
       for (const id of batch.deletedSessions) sessions.removed.delete(id);
     }
   }
@@ -763,7 +842,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     return value;
   }
 
-  return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, unreadable: () => ({ ...unreadable }) });
+  return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, revokeChallenge, unreadable: () => ({ ...unreadable }) });
 }
 
 export { WORKING_SET_CAP };
