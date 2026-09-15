@@ -399,25 +399,27 @@ The work this file describes is on `main` now, not only on the branch it was
 built on: PR #7 merged at 2026-09-15T11:37:30Z as `6aca857` ("Merge pull request
 #7 from sergiogordon/codex/durable-license-index"), and PR #8 merged at
 2026-09-15T12:13:54Z as `41419f5` ("Merge pull request #8 from
-sergiogordon/codex/acceptance-target"). Two commits landed on top of those, both
+sergiogordon/codex/acceptance-target"). Three commits landed on top of those,
 pushed straight to `main` rather than through a pull request: `25866a9` ("Serve
-NodeHub from manage.unetworknodes.io") at 2026-09-15T13:43:26Z, and `a883c72`
+NodeHub from manage.unetworknodes.io") at 2026-09-15T13:43:26Z, `a883c72`
 ("Complete an empty fleet's license index instead of failing closed") at
-2026-09-15T13:56:34Z. Those two are the whole runtime delta since `41419f5`:
-`git log --oneline 41419f5..HEAD -- server src index.html vite.config.ts`
-returns exactly them and nothing else. `6aca857`, `41419f5` and `eda7e45` are
-ancestors of `main`, verified with `git merge-base --is-ancestor`.
+2026-09-15T13:56:34Z, and `dad2251` ("Revoke a replaced challenge handle in the
+database, not only in the working set") later the same day. Those three are the
+whole runtime delta since `41419f5`: `git log --oneline 41419f5..HEAD -- server
+src index.html vite.config.ts` returns exactly them and nothing else.
+`6aca857`, `41419f5` and `eda7e45` are ancestors of `main`, verified with
+`git merge-base --is-ancestor`.
 
 ```text
-main                       a883c72  2026-09-15T13:56:34Z; 25866a9, eda7e45,
-                           41419f5 and 6aca857 are all ancestors of it
-runtime since 41419f5      a883c72 and 25866a9 only - the license-index fix
-                           and the custom-domain origin, nothing else
+main                       b8db201  the license-index fix (a883c72) and the
+                           challenge fix (dad2251) on top of 25866a9; 25866a9,
+                           eda7e45, 41419f5 and 6aca857 are all ancestors of it
+runtime since 41419f5      a883c72, dad2251 and 25866a9 only
 workflows on main          Verify and Open Code Review both pass at a883c72
-production worker version  25121d93-8442-4155-bcbb-84b442a12b3c
-                           edb040cb-5b42-4f54-a27f-b166112ed7f7 immediately before it
-staging worker version     dbac77ba-b710-4a5c-a048-d59c98c385be
-                           d7687740-a233-47a0-9a90-bc2c8e3a1990 immediately before it
+production worker version  d40408ab-211f-44f7-920f-edbf2cfefa5d
+                           b7ba8105-d4cd-40f4-8c61-13e562e3a6b6 immediately before it
+staging worker version     e6f5ba82-3da5-4b8c-af36-78460e766440
+                           462d09b7-111c-4c77-b9ba-15263a363be0 immediately before it
 served assets              assets/index-Bhj_o_3S.css   assets/index-D89do0Rr.js
                            unchanged from the previous deploy, because the delta
                            is server-side only; still sha256-identical to a
