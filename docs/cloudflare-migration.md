@@ -315,6 +315,73 @@ earning_history                   observed rows for the signed-in wallets
 `auth_challenges` at zero is the consumption persisting; the session row is gone
 after the resume phase signs out.
 
+### Merged to `main`, redeployed, and re-verified
+
+The work this file describes is on `main` now, not only on the branch it was
+built on: PR #7 merged, so `main` is `6aca857` ("Merge pull request #7 from
+sergiogordon/codex/durable-license-index"), and production deploys from that
+commit and serves it.
+
+```text
+main                       6aca857  Merge pull request #7 from sergiogordon/codex/durable-license-index
+production worker version  a3a7619b
+served assets              assets/index-Bhj_o_3S.css   assets/index-D89do0Rr.js
+                           byte-identical to a local `npm run build` from 6aca857
+staging worker version     08850358 first, 9893ca92 for the verified run
+public-origin acceptance   production 30/30, staging 30/30 from 9893ca92
+redeploy survival          production 12/12
+```
+
+The served asset filenames are what makes the deployed bundle the `main` bundle
+rather than a near copy: Vite hashes content into the name, so a different byte
+produces a different name, and both names came back identical to a local build
+of `6aca857`. Public-origin acceptance is 30/30 on each target, one check more
+than the 29 recorded above, because the harness now also asserts that
+`/api/auth/verify` returns each cookie as its own `Set-Cookie` header, which is
+the shape a browser needs. The staging figure is from a run whose printed header
+named `https://nodehub-staging.nodehub-uno.workers.dev` and whose session file
+was named for that hostname; the production figure is from the production runs
+described below.
+
+A staging claim stood in this file before it was earned, and the harness is why.
+The script resolved its target from `ACCEPT_BASE_URL` alone and never read
+`process.argv`, so `npm run cf:accept -- https://nodehub-staging.nodehub-uno.workers.dev`
+deployed nothing different and drove production: the run this file first
+recorded as "staging 30/30" was a second production acceptance, and it
+provisioned its tenant in the production database. Nothing about the resume-file
+naming was wrong — the file was named for the host the run actually reached —
+which is exactly why the run looked like a staging run that wrote a production
+file. The target was the defect, not its name. The script now resolves the
+target as `ACCEPT_BASE_URL`, then a positional argument, then the production
+origin, with `scripts/cloudflare-acceptance.test.mjs` covering those three cases
+and the trailing-slash rule; the staging line above is from the run after that
+fix, against the version id the staging deploy printed.
+
+The redeploy-survival phase is 12/12 on production, and that is the only phase
+that proves the thing it is named for: a fresh sign-in saved its cookie, a new
+Worker version was deployed underneath it, and the resume then found the session
+still authenticated with every account read still answering. The logout that
+ends the phase revoked the session upstream and left the next `GET /api/session`
+anonymous.
+
+An earlier attempt at that same check reported eight `401 SIGN_IN_REQUIRED`
+failures, and the honest reading of it is narrower than "the session was lost".
+What is proven is that a fresh session survives a redeploy and that a cookie
+which has been signed out is refused. The file that attempt replayed had been
+written before an aborted run whose resume phase ends by signing out, so the
+cookie it carried was already revoked upstream; the abort's internal timing is
+not something these runs establish, and nothing here claims to know it. The
+harness keeps one resume file per target hostname
+(`/tmp/nodehub-acceptance-<hostname>.json`, or `ACCEPT_STATE_FILE`), so a replay
+can only be wrong about the session, never about which target it belongs to.
+
+Each acceptance run against production provisions a real account for its
+generated wallet, because the exchange creates a first identity upstream and
+`accounts` is then written by the sign-in path every other tenant uses. The
+production D1 database therefore accumulates one throwaway tenant per run: 22 at
+the time of writing, one of which is the operator's own, and one of which came
+from the run that mistook staging for production.
+
 ## D1 databases
 
 | Environment | Database | ID |
