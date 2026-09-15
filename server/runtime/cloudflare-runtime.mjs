@@ -13,6 +13,7 @@
  * execute one tested request path.
  */
 import { configFromEnv, createBffRequestHandler } from "../bff.mjs";
+import { contentSecurityPolicy } from "../static-policy.mjs";
 import { clientAddressOf, runNodeHandler } from "./http-bridge.mjs";
 import { HSTS_MAX_AGE, INTERNAL_ERROR_BODY } from "./node-runtime.mjs";
 
@@ -52,10 +53,7 @@ async function sha256Base64(value) {
   return btoa(binary);
 }
 
-export function contentSecurityPolicy(scriptHashes) {
-  const scripts = scriptHashes.length ? ` 'self' ${scriptHashes.join(" ")}` : " 'self'";
-  return `default-src 'self'; script-src${scripts}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`;
-}
+export { contentSecurityPolicy };
 
 /**
  * Static hosting over the `assets` binding. Only the built entry document and

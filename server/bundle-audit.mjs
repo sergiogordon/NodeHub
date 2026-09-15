@@ -38,7 +38,13 @@ function discoverAssetUrls(source, baseUrl) {
   return unique(candidates.map((candidate) => resolveAsset(candidate, baseUrl)).filter(Boolean));
 }
 
-async function fetchText(url, { timeoutMs = 20_000 } = {}) {
+// The portal's build stopped being many small chunks and became one multi-
+// megabyte entry bundle, so a 20s budget is no longer enough on a slow path:
+// the same fetch measured 3.5s to 41s from one workstation, which turned this
+// audit into a coin flip rather than a contract check. The budget is now sized
+// for the response instead of the median case; it still fails closed, because
+// a timeout is a failure and the body ceiling is unchanged.
+async function fetchText(url, { timeoutMs = 90_000 } = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {

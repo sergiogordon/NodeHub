@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, sep, extname } from "node:path";
+import { contentSecurityPolicy } from "./static-policy.mjs";
 
 export function createStaticSite(directory) {
   const root = realpathSync(directory);
@@ -13,7 +14,7 @@ export function createStaticSite(directory) {
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("referrer-policy", "no-referrer");
     res.setHeader("x-frame-options", "DENY");
-    res.setHeader("content-security-policy", `default-src 'self'; script-src 'self' ${hashes.join(" ")}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
+    res.setHeader("content-security-policy", contentSecurityPolicy(hashes));
     if (!["GET", "HEAD"].includes(req.method)) { res.writeHead(405, { allow: "GET, HEAD" }); res.end(); return; }
     let pathname;
     try { pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname); }

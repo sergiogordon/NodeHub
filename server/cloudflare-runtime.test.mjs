@@ -117,7 +117,7 @@ test("static hosting serves the entry document and build assets with no SPA fall
   assert.equal(index.headers.get("content-type"), "text/html; charset=utf-8");
   assert.equal(index.headers.get("cache-control"), "no-store");
   assert.equal(index.headers.get("x-frame-options"), "DENY");
-  assert.match(index.headers.get("content-security-policy"), /^default-src 'self'; script-src 'self' 'sha256-[A-Za-z0-9+/=]+'; /);
+  assert.match(index.headers.get("content-security-policy"), /^default-src 'self'; script-src 'self' 'sha256-[A-Za-z0-9+/=]+' https:\/\/static\.cloudflareinsights\.com; /);
   assert.match(await index.text(), /boot\(\)/);
 
   assert.equal((await runtime.fetch(new Request(`${ORIGIN}/index.html`))).status, 200);

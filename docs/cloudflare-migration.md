@@ -906,32 +906,85 @@ and both are reversible:
 - `min_tls_version: 1.2`, raised from Cloudflare's default of `1.0`. Nothing in
   this deployment speaks to the zone below that.
 
-### The item the zone introduced that is still open
+### The bare domain lands on NodeHub
+
+The zone's apex and `www` answered nothing at first, because a `custom_domain`
+route only creates the hostname it names. They now redirect to the production
+origin, so the domain the operator bought is usable as a whole rather than only
+at the one subdomain the app answers on:
+
+```text
+unetworknodes.io        proxied AAAA 100::   -> 301 -> https://manage.unetworknodes.io/<path>?<query>
+www.unetworknodes.io    proxied AAAA 100::   -> 301 -> https://manage.unetworknodes.io/<path>?<query>
+```
+
+This is a zone-level dynamic redirect rule
+(`http_request_dynamic_redirect`, one rule, `preserve_query_string: true`,
+status `301`) rather than a Worker route, and that choice is the point. The
+runtime treats the first allowlisted origin as canonical and answers `421` to
+every other host, so a Worker route on the apex would make the apex refuse.
+A redirect rule is evaluated in the zone, before the Worker is invoked, so the
+single-origin rule is untouched: the Worker still sees exactly one hostname.
+
+Measured 2026-09-15, immediately after the rule was created:
+
+```text
+https://unetworknodes.io/                    301 -> https://manage.unetworknodes.io/
+https://unetworknodes.io/api/health?probe=1  301 -> .../api/health?probe=1
+https://www.unetworknodes.io/nodes?tab=all   301 -> .../nodes?tab=all
+http://unetworknodes.io/                     301 -> https://manage.unetworknodes.io/
+following the apex redirect end to end        200 at https://manage.unetworknodes.io/api/health
+manage / staging / workers.dev               200 / 200 / 421, unchanged
+```
+
+TLS needed nothing: the apex is covered by the custom domain's certificate
+(`unetworknodes.io`, `manage.unetworknodes.io`, `*.manage.unetworknodes.io`) and
+`www` by the zone's universal certificate (`unetworknodes.io`,
+`*.unetworknodes.io`), both issued by Google Trust Services.
+
+### The Web Analytics beacon, and the policy that now names it
 
 Cloudflare injects its Web Analytics beacon
 (`https://static.cloudflareinsights.com/beacon.min.js`) into the HTML document
-at the edge, and the static policy this app ships is `script-src 'self'`. The
-two cannot both hold: the browser refuses the script, so every page load logs a
-CSP violation and makes one failed third-party request, and the analytics the
-beacon exists to collect is never sent.
+at the edge, after this Worker has already answered, and the static policy this
+app shipped was `script-src 'self'`. The two could not both hold: the browser
+refused the script, so every page load logged a CSP violation and made one
+failed third-party request, and the analytics the beacon exists to collect was
+never sent. Measured on 2026-09-15: the beacon appeared in 12 of 12
+browser-shaped responses from each origin.
 
-Measured on 2026-09-15: the beacon appeared in 12 of 12 browser-shaped responses
-from `manage.unetworknodes.io`. `Cache-Control: no-transform` on the document
-was tried as a fix and rejected — it suppressed the injection in only 6 of 12
-responses from staging, which is not a fix, and it was reverted rather than
-shipped as one. The injection is controlled by the account's Web Analytics setup
-for the zone rather than by a zone setting this deployment can reach: the API
-token can read every zone setting (`rum` is already `off`) and the account-level
-`/rum/site_info` endpoints answer `Unable to authenticate request`, so the
-beacon cannot be switched off from this repository's tooling.
+The operator turned Web Analytics on for the zone, which settles the product
+decision: the beacon stays. The policy was therefore narrowed around it rather
+than the injection argued away. Both profiles now build the document policy in
+one place, `server/static-policy.mjs`, which names exactly two remote origins —
+the beacon script and the endpoint the beacon posts to, the latter read out of
+`beacon.min.js` itself. Everything else is still refused: `server/static-policy.test.mjs`
+asserts the policy against its literal string with and without inline hashes,
+and asserts that no wildcard, no `'unsafe-eval'`, no `http://` and no other
+remote origin appears anywhere in it. Two copies of a security header is how
+the Node and Worker hosts stop agreeing, so removing the duplication was part
+of the change rather than a tidy-up.
 
-Two ways to close it, and the choice is a product decision rather than a
-mechanical one: turn the zone's automatic Web Analytics off in the Cloudflare
-dashboard, which keeps the policy exactly as written and drops the beacon; or
-add `https://static.cloudflareinsights.com` to `script-src`, which keeps the
-beacon and widens the policy. The first is what this deployment recommends,
-because the policy is asserted in tests and the app makes no other third-party
-request.
+Measured in a real browser on both origins after deploying the change:
+
+```text
+GET  https://static.cloudflareinsights.com/beacon.min.js  200
+POST /cdn-cgi/rum                                         204
+console messages                                          0
+failed requests                                           0
+cf:accept                                                 30/30, then 12/12 after a redeploy, on both origins
+```
+
+Routes that were tried first and do not work, recorded so the next agent does
+not spend the same time: `Cache-Control: no-transform` on the document
+suppressed the injection in only 6 of 12 responses; every zone setting is
+readable to this token and `rum` is already `off`; the `http_config_settings`
+phase refuses `web_analytics` as an unknown field and refuses `disable_apps` as
+both a string (deprecated) and an object (wrong type); the RUM
+`/rum/site_info` endpoints answer `Unable to authenticate request`, because the
+token carries no Web Analytics scope; and the beacon is only skipped for
+documents Cloudflare cannot parse as HTML, which is not a state this app could
+ship.
 
 ## Production operations
 
@@ -1162,8 +1215,8 @@ whole checklist is kept here so its status reads item by item.
     earlier reading of this item ("the account owns no zones, `total_count: 0`")
     was true when it was taken; the `unetworknodes.io` zone now exists in this
     account and both hostnames serve the Worker over a valid certificate. See
-    [Custom domains](#custom-domains) for the measurements, the zone settings
-    and the one item the zone introduced that is still open.
+    [Custom domains](#custom-domains) for the measurements, the zone settings,
+    the apex redirect and the Web Analytics settlement.
 11. Rate limiting reviewed — **partly closed on 2026-09-15: an edge rule now
     exists.** The zone that made edge rate limiting possible is the same zone
     the custom domains use, and it carries one `http_ratelimit` rule on
@@ -1201,10 +1254,10 @@ whole checklist is kept here so its status reads item by item.
    `UNETWORK_ALLOWED_ORIGINS` in the same change — **done, 2026-09-15.**
    Production is `https://manage.unetworknodes.io` and staging is
    `https://staging.unetworknodes.io`; both pass 30/30 and then 12/12 after a
-   redeploy, and both custom domains, the zone settings and the one open item
-   they introduced are recorded under [Custom domains](#custom-domains). This
-   closes the last of the plan's twelve production-checklist items that was
-   waiting on a domain, apart from the Web Analytics decision above.
+   redeploy, and both custom domains, the apex redirect, the zone settings and
+   the Web Analytics settlement are recorded under
+   [Custom domains](#custom-domains). This closes the last of the plan's twelve
+   production-checklist items that was waiting on a domain.
 4. Deferred `accounts` foreign keys — done. `migrations/0003_account_foreign_keys.sql`
    rebuilds `sessions`, `earning_history` and `audit_events` so each
    `account_id` is a real `REFERENCES accounts (id) ON DELETE CASCADE`, keeping
@@ -1412,3 +1465,21 @@ a 404 on every load still looks healthy in a curl.
   reports the faces loaded, and the measured text width for `"Geist", monospace`
   (590px) differs from the fallback (653px), which is what "the face is actually
   in use" looks like.
+
+### The verify gate went red on a healthy tree, because upstream changed shape
+
+Not a product defect, but it blocked the gate that guards one, so it is recorded
+with the same standard. `server/bundle-audit.mjs` fetches the portal's entry
+page and walks its assets to prove every `rpc()` and `functions.invoke()`
+literal the bundle names is in the recorded route registry, and it gave each
+fetch 20 seconds. The portal rebuilt from many small chunks into one 4.4 MB
+entry bundle, and the same fetch then measured 3.5s to 41s from this
+workstation, so the audit failed closed on a timeout rather than on a contract
+difference: `assetsScanned: 0, complete: false, assetFetchFailures: 1` is the
+entry bundle timing out, not a missing route.
+
+The budget is 90 seconds now, sized for the response instead of the median case.
+The 12 MB body ceiling and every other check are unchanged, and the run right
+after the change returned what the audit had returned before the portal moved —
+85 assets, 90 RPC literals, 26 function literals, no missing route — which is
+the evidence that the failure was the budget and not the contract.
