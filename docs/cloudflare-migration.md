@@ -23,10 +23,13 @@ the Cloudflare profile passes staging acceptance.
 | 4. Storage interfaces | Done | `server/storage/contract.mjs` defines the `hydrate()`/`flush()` lifecycle and `createStorageRegistry`; the request boundary in `server/bff.mjs` awaits both around every handler |
 | 5. D1 schema | Done | `migrations/0001_init.sql`, 10 tables, applied to `nodehub-dev` (21 statements) |
 | 6. D1 session store | Done | `server/storage/d1-session-store.mjs` + `server/storage/cloudflare-crypto.mjs`; 12 adapter tests and a live Worker round trip |
-| 7. D1 tenant store | Not started | The tenant directory is still the Node file/in-memory store, so `accounts`/`organizations`/`subscriptions` stay empty in D1 |
-| 8. D1 earning-history store | Not started | Observed scans still use the Node file/in-memory snapshot store |
-| 9-10. Public auth acceptance, subscription persistence, Stripe webhook | Not started | The Cloudflare deployment shape is accepted by `assertProductionConfig`, but no public-origin acceptance run has happened and the disabled mutation registry is unchanged |
-| 11-14. Audit log, fleet-scan job, Durable Objects, R2 | Not started | No code yet; Durable Objects and R2 remain explicitly out of scope until justified |
+| 7. D1 tenant store | Done | `server/storage/d1-tenant-store.mjs`; 16 adapter tests, plus a real-SQLite sign-in round trip |
+| 8. D1 earning-history store | Done | `server/storage/d1-earning-history-store.mjs`; 17 adapter tests, plus a real-SQLite record/hydrate round trip |
+| 9. Public-origin hosting | Done for staging | Deployed as `nodehub-staging`; the public HTTPS origin issues an encrypted, `__Host-`-prefixed, `Secure`/`HttpOnly`/`SameSite=Strict` challenge and rejects a foreign origin |
+| 10. Public auth acceptance | Partial | Challenge issuance, origin binding, cookie policy, deploy-survival and signature verification are verified on staging; the wallet-signed exchange still needs a real Unetwork account, because the upstream token exchange is not stubbable in a deployed Worker |
+| 11. Subscription persistence + Stripe webhook | Done | `server/billing-boundary.mjs` + `server/stripe-signature.mjs`, route in `server/bff.mjs`; 7 route tests and 12 signature tests, including replay, conflict and customer-mismatch paths |
+| 12. Audit log | Not started | No code yet |
+| 13-14. Fleet-scan job, Durable Objects, R2 | Not started | Explicitly out of scope until justified |
 
 Two configuration rules are load-bearing:
 
@@ -76,6 +79,51 @@ decrypt the challenge message from D1 and match it byte for byte before it could
 reach signature recovery; a challenge that had not been hydrated would have
 failed earlier with `SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID`. The row count going
 to zero shows the consumed challenge was deleted through the same flush.
+
+### The whole store set against a real database
+
+`server/storage/d1-sqlite-integration.test.mjs` runs the committed migration and
+the real adapters against a real SQLite engine behind a D1-shaped API
+(`server/storage/d1-sqlite-shim.mjs`), because a hand-written fake proves
+behaviour but not SQL. It signs in through the real BFF with a real signature and
+then reads the database directly:
+
+```text
+migrations/0001_init.sql applied            -> 10 tables; duplicate subject rejected by
+                                              UNIQUE, mixed-case wallet rejected by CHECK
+sign-in                                     -> accounts, organizations, members,
+                                              subscriptions and sessions rows written
+sessions.encrypted_access_token             -> "v1.<iv>.<ciphertext>", no plaintext token
+auth_challenges after the exchange          -> 0 rows, deleted before the 200
+adapters rebuilt over the same database      -> the same cookie still authenticates
+second identity                              -> its own account id, never the first
+usage_counters after a metered consume       -> the row appears and /api/session reports it
+earning_history record + fresh hydrate       -> observed days round-trip; the gap day is absent
+```
+
+### Deployed staging acceptance
+
+`npx wrangler deploy --env staging` published `nodehub-staging` at
+`https://nodehub-staging.nodehub-uno.workers.dev` with the `nodehub-staging` D1
+database (21 migration statements applied remotely) and a staging-only
+`NODEHUB_STORAGE_KEY` Worker Secret.
+
+```text
+GET /                       200  text/html, CSP, HSTS, x-frame-options, no-store
+GET /api/health             200  {"status":"ok","mode":"live"}
+GET /api/session            200  {"authenticated":false} (anonymous)
+POST /api/auth/challenge   403  CORS_ORIGIN_NOT_ALLOWED  (foreign Origin)
+POST /api/auth/challenge   200  __Host-nodehub_challenge; Path=/; HttpOnly;
+                                SameSite=Strict; Max-Age=300; Secure
+  D1 SELECT auth_challenges 1 row, message stored as "v1.<iv>.<ciphertext>"
+  SIWE statement            "unitynodes.io wants you to sign in ..." (provider audience)
+POST /api/auth/verify      400  WALLET_SIGNATURE_INVALID   (bogus signature)
+  -> the challenge had to be decrypted out of D1 to reach ECDSA recovery
+```
+
+That is the public-origin proof for everything except the wallet-signed
+exchange, which requires a real Unetwork account: the upstream token exchange is
+not stubbable in a deployed Worker, so a throwaway key cannot complete it.
 
 ## D1 databases
 
@@ -149,9 +197,30 @@ earning history are both database-backed. This is deliberate: a Worker can host
 the BFF correctly while `authorize()` and `runMetered()` still read per-isolate
 state, and deploying that would produce a durable sign-in over volatile
 entitlements. The gate is code, not an environment variable, so it cannot be
-configured away. Staging and production deployments therefore fail with
-`PRODUCTION_TENANT_STORE_NOT_DURABLE` until the next phase flips the flag in the
-change that makes it true.
+configured away.
+
+Both flags are now `true` because both adapters exist, and
+`server/production-config.test.mjs` asserts the flags and the acceptance
+together, so pulling an adapter back off D1 fails a test instead of silently
+reopening a hosting shape whose entitlements do not survive an isolate recycle.
+
+### Never hand-write tenant rows
+
+Both tenant adapters fail closed when the `accounts` table yields rows it cannot
+assemble into a complete tenant: an account whose organization or owner
+membership is missing makes every request that needs the directory fail rather
+than silently drop the account and provision a replacement. That is the correct
+trade-off, and it means a manually inserted row outside the adapter is an
+outage, not a shortcut.
+
+### Two writers, one subject
+
+Two simultaneous sign-ins for the same subject cannot create two accounts. The
+identity rows are inserted with plain `INSERT`, so the
+`accounts_subject_unique` index rejects the loser, the losing request fails with
+`TENANT_DIRECTORY_BINDING_CONFLICT`, its hydration memo is dropped, and the next
+request re-reads the winner and converges. The database, not the application, is
+what makes the binding unique.
 
 ## Running it
 
@@ -175,14 +244,17 @@ open another.
 
 ## Next
 
-1. D1 tenant store: move `accounts`, `organizations`, `organization_members`,
-   `subscriptions`, `usage_counters`, and `billing_events` off the encrypted
-   file, with transaction-safe provisioning so simultaneous authentication
-   cannot create duplicate bindings.
-2. D1 earning-history store, preserving observed-only semantics and the
-   provider-native versus NodeHub-observed distinction.
-3. Add the deferred `sessions.account_id` / `earning_history.account_id`
-   references once the tenant store owns the write ordering.
-4. Public-origin authentication acceptance on `nodehub-staging` using the
-   separate staging database and secret.
-5. Billing webhook verification, plan entitlements, and the audit trail.
+1. Wallet-signed acceptance on staging: complete one real sign-in against a
+   populated Unetwork account, then confirm the `accounts`/`sessions` rows it
+   writes and a restart that keeps it signed in.
+2. `sessions.account_id` / `earning_history.account_id` foreign keys. The write
+   ordering is already correct (the tenant directory flushes first); this is the
+   schema guard, and it needs a table rebuild because SQLite cannot add a
+   constraint in place.
+3. Audit trail (`audit_events`): account, login, refresh, logout, subscription,
+   billing and authorization-denied events, with no token, signature or key in
+   the metadata.
+4. Fleet-scan job abstraction so a long scan is not one long HTTP request.
+5. A custom staging/production domain to replace the workers.dev hostname, then
+   the production cutover in `wrangler.jsonc` (`"name": "nodehub"`) with the Node
+   profile kept as the rollback.

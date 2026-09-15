@@ -166,13 +166,13 @@ The request boundary hydrates the store before a handler and flushes it before
 the response, so a Worker isolate that is recycled after a sign-in does not lose
 the session the client was told about.
 
-Tenant and earning-history state are still on the Node adapters, so the
-Cloudflare deployment shape is **refused** for staging and production
-(`PRODUCTION_TENANT_STORE_NOT_DURABLE`) until those adapters exist: a durable
-session over per-isolate entitlements would be worse than no hosted profile at
-all. The
-[migration record](docs/cloudflare-migration.md) lists what is verified and which
-phases remain.
+Tenant state (accounts, organizations, memberships, subscriptions, usage
+counters) and observed earning history are persisted in D1 as well, so the
+`cloudflare-workers` deployment shape is accepted: entitlements and usage no
+longer depend on an isolate staying alive. `server/storage/readiness.mjs` is the
+gate that decides this, and it flips back if an adapter is ever pulled off D1.
+The [migration record](docs/cloudflare-migration.md) lists what is verified, the
+staging acceptance results, and which phases remain.
 
 ## Performance measurement
 

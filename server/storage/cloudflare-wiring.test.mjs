@@ -93,11 +93,13 @@ test("a request hydrates the D1 store before the handler runs", async () => {
 
   const first = await handle(handler);
   assert.equal(first.status, 200);
-  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 2);
+  // One hydrate covers all three durable adapters: 6 tenant SELECTs, 2 session
+  // SELECTs and 1 earning-history SELECT.
+  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 9);
 
   // The memo holds for this isolate: a second request performs no new read.
   await handle(handler);
-  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 2);
+  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 9);
 });
 
 test("a hydration failure answers 500 and the next request retries instead of failing forever", async () => {
@@ -113,7 +115,7 @@ test("a hydration failure answers 500 and the next request retries instead of fa
   assert.equal(recovered.status, 200);
 });
 
-test("the deployed staging shape is refused while entitlement state is per-isolate", () => {
+test("the deployed staging shape is accepted now that entitlement state is durable", () => {
   // This is the exact environment `wrangler.jsonc` declares for `--env staging`.
   const env = {
     NODE_ENV: "production",
@@ -124,7 +126,20 @@ test("the deployed staging shape is refused while entitlement state is per-isola
     NODEHUB_STORAGE_KEY: STORAGE_KEY,
   };
 
-  assert.throws(() => createBffRequestHandler({ env }), /PRODUCTION_TENANT_STORE_NOT_DURABLE/);
+  assert.equal(typeof createBffRequestHandler({ env }), "function");
+});
+
+test("a named Cloudflare deployment without the D1 binding is still refused", () => {
+  // Durability is the thing being proven, not the environment name.
+  const env = {
+    NODE_ENV: "production",
+    NODEHUB_DEPLOYMENT: "cloudflare-workers",
+    BFF_MODE: "live",
+    UNETWORK_ALLOWED_ORIGINS: "https://staging.nodehub.example",
+    NODEHUB_STORAGE_KEY: STORAGE_KEY,
+  };
+
+  assert.throws(() => createBffRequestHandler({ env }), /PRODUCTION_D1_BINDING_REQUIRED/);
 });
 
 test("a write that does not land answers 500 on the Worker path instead of confirming it", async () => {

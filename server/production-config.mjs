@@ -16,7 +16,14 @@ function isLoopback(hostname) {
  * the Cloudflare shape proves it with a D1 binding plus the Worker Secret that
  * encrypts provider tokens before they reach that database.
  */
-export function assertProductionConfig(env, config) {
+/**
+ * `durableStores` is the only seam here, and it can only ever deny: the
+ * readiness constants still decide, and the gate is called on every
+ * `cloudflare-workers` check regardless of what is passed. It exists so a test
+ * can prove this shape is refused while a store is not durable, which is what
+ * keeps the gate from being removed without a failing test.
+ */
+export function assertProductionConfig(env, config, { durableStores = {} } = {}) {
   const deployment = env.NODEHUB_DEPLOYMENT;
   if (deployment !== NODE_DEPLOYMENT && deployment !== CLOUDFLARE_DEPLOYMENT) throw new Error("LIVE_MODE_LOCAL_ONLY");
   if (env.NODE_ENV !== "production" || config.mode !== "live") throw new Error("PRODUCTION_MODE_REQUIRED");
@@ -45,7 +52,7 @@ export function assertProductionConfig(env, config) {
     // The runtime can be correct while the deployment still is not. Until the
     // tenant directory and observed earning history are durable, the state that
     // access control depends on does not survive an isolate recycle.
-    assertDurableStoresForPublicHosting();
+    assertDurableStoresForPublicHosting(durableStores);
   } else {
     for (const [path, key] of [
       [env.NODEHUB_SESSION_STORE_PATH, env.NODEHUB_SESSION_STORE_KEY],

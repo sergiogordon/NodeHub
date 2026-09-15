@@ -43,7 +43,11 @@
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
-        "UNETWORK_ALLOWED_ORIGINS": "https://staging.nodehub.example"
+        // The Worker host check uses the first allowlist entry as the canonical
+        // origin, so this must be the URL the staging Worker is actually served
+        // from. Until a custom staging domain exists, that is the workers.dev
+        // hostname of this environment.
+        "UNETWORK_ALLOWED_ORIGINS": "https://nodehub-staging.nodehub-uno.workers.dev"
       },
       "assets": {
         "directory": "./dist",

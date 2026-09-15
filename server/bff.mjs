@@ -9,6 +9,8 @@ import { createProviderHttp, ProviderError } from "./provider-http.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
+import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
+import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-history-store.mjs";
 import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
@@ -20,6 +22,9 @@ import { MESSAGING_CONFIRM_ROUTE, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE,
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
+import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
+import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
+import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
 // development origins available; external origins still require a configured
@@ -44,6 +49,10 @@ const LOCAL_AUTH_ROUTES = Object.freeze({
   "/api/dev-auth/logout": Object.freeze({ method: "POST", originRequired: true }),
 });
 const LOCAL_AUTH_MAX_BODY_BYTES = 16 * 1024;
+// Stripe caps a webhook payload well below `BILLING_MAX_BODY_BYTES`; the bound is
+// shared with the verifier and the boundary so the route cannot accept a body the
+// signature check would later refuse (or the reverse). The comment on the shared
+// constant carries the reasoning.
 
 // A live route is not enabled by method alone. The adapter also requires a
 // response validator so a provider-side shape change cannot silently become
@@ -54,6 +63,8 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
 });
 
 function earningLicenseSnapshotStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1EarningLicenseSnapshotStore({ db, storageKey: requireStorageKey(env) });
   const filePath = env.NODEHUB_EARNING_HISTORY_PATH;
   const encodedKey = env.NODEHUB_EARNING_HISTORY_KEY;
   if (filePath === undefined && encodedKey === undefined) return createEarningLicenseSnapshotStore();
@@ -117,6 +128,8 @@ function walletSessionStoreFromEnv(env) {
 }
 
 function tenantDirectoryFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1TenantDirectory({ db, storageKey: requireStorageKey(env) });
   const filePath = env.NODEHUB_TENANT_STORE_PATH;
   const encodedKey = env.NODEHUB_TENANT_STORE_KEY;
   if (filePath === undefined && encodedKey === undefined) return createTenantDirectory();
@@ -538,6 +551,32 @@ async function readJsonBody(req, maxBytes) {
   return body;
 }
 
+/**
+ * The billing webhook signs the exact bytes Stripe sent, so it cannot be read
+ * through `readJsonBody`: re-serializing the parsed object would produce a
+ * different MAC. This returns the raw text and leaves signature verification
+ * to the billing boundary.
+ */
+async function readRawBody(req, maxBytes) {
+  // The early check is an optimisation; the byte counter below is the
+  // enforcement. A missing, duplicated or malformed header therefore skips the
+  // early exit rather than being read as a length of zero.
+  const declared = req.headers["content-length"];
+  if (typeof declared === "string" && /^\d{1,15}$/.test(declared.trim()) && Number(declared.trim()) > maxBytes) {
+    throw new ProviderError("BILLING_BODY_TOO_LARGE", 413);
+  }
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buffer.byteLength;
+    if (totalBytes > maxBytes) throw new ProviderError("BILLING_BODY_TOO_LARGE", 413);
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) throw new ProviderError("BILLING_BODY_INVALID", 400);
+  return Buffer.concat(chunks, totalBytes).toString("utf8");
+}
+
 export function normalizeAllowedOrigins(origins) {
   if (!Array.isArray(origins) || origins.length === 0) {
     throw new Error("BFF_ORIGIN_ALLOWLIST_INVALID");
@@ -614,11 +653,20 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   assertTenantDirectory(tenantDirectory);
   const sessionStore = walletSessionStoreFromEnv(env);
   const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
-  // Every durable adapter is registered here, including ones that have no
-  // database implementation yet: the registry only drives adapters that expose
-  // the lifecycle, so registering the tenant directory now means it is covered
-  // the moment its D1 adapter lands rather than needing a second edit.
-  const storage = createStorageRegistry([sessionStore, tenantDirectory, earningHistoryStore]);
+  // Order matters: the tenant directory is flushed first so an account row
+  // exists before any session references it. Every durable adapter is
+  // registered here, and the registry only drives adapters that expose the
+  // lifecycle, so the Node profile is unaffected.
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore]);
+  // Billing stays disabled unless the deployment supplies the Stripe endpoint
+  // secret. Without it the boundary answers 503 rather than accepting an
+  // unverified event, so a missing secret can never widen access.
+  const billingWebhook = createBillingWebhookBoundary({
+    tenantDirectory,
+    verifySignature: typeof env.STRIPE_WEBHOOK_SECRET === "string" && env.STRIPE_WEBHOOK_SECRET.length > 0
+      ? createStripeSignatureVerifier({ secret: env.STRIPE_WEBHOOK_SECRET })
+      : undefined,
+  });
   const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, tenantDirectory });
   // Keep session inspection/logout usable when billing is inactive, while
   // enforcing access on every adapter, including messaging and command previews.
@@ -745,6 +793,32 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         return;
       }
       json(res, 200, healthResponse(runtimeConfig.mode), requestId, allowedOrigin);
+      return;
+    }
+
+    // Stripe calls this server-to-server, so it carries no Origin and is
+    // deliberately outside the browser origin allowlist path. Authority is the
+    // signature, not an origin: an unverified body is rejected before it can
+    // change a subscription.
+    if (url.pathname === BILLING_WEBHOOK_ROUTE) {
+      if (req.method !== "POST") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      if (runtimeConfig.mode !== "live") {
+        json(res, 503, errorBody("LIVE_MODE_REQUIRED"), requestId, allowedOrigin);
+        return;
+      }
+      try {
+        const rawBody = await readRawBody(req, BILLING_MAX_BODY_BYTES);
+        const result = await billingWebhook.receive({ rawBody, signature: req.headers["stripe-signature"] });
+        // A delivery acknowledgement, not a read of the tenant: the caller
+        // supplied the account id, so echoing it back would put a tenant
+        // identifier in a response body for no operational gain.
+        json(res, 200, { version: 1, route: BILLING_WEBHOOK_ROUTE, state: "ok", data: { state: result.state, eventId: result.eventId } }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_WEBHOOK_FAILED"), requestId, allowedOrigin);
+      }
       return;
     }
 
