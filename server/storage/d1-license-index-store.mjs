@@ -130,12 +130,28 @@ const CHUNK_DELETE = "DELETE FROM license_index_records WHERE account_id = ?";
 const SWEEP_RECORDS = "DELETE FROM license_index_records WHERE account_id IN (SELECT account_id FROM license_index_state WHERE updated_at <= ?)";
 const SWEEP_STATE = "DELETE FROM license_index_state WHERE updated_at <= ?";
 
+/**
+ * Every failure this store raises carries its code as a property, not only as the
+ * message, because the code is what the caller branches on: the directory decides
+ * whether a failed durable build must drop the rows it already appended by testing
+ * `FAIL_CLOSED_INDEX_CODES.has(error.code)`, and its refresh log names `error.code`
+ * beside the counts. A plain `Error` reads as `undefined` there, which is how a
+ * capacity refusal raised mid-build leaves a durable prefix behind that every later
+ * attempt resumes from and fails against the same way. The message is kept
+ * identical, so anything already matching on the text still matches.
+ */
+function storageError(code, options) {
+  const error = new Error(code, options);
+  error.code = code;
+  return error;
+}
+
 function invalid() {
-  return new Error("LICENSE_INDEX_STORAGE_INVALID");
+  return storageError("LICENSE_INDEX_STORAGE_INVALID");
 }
 
 function capacity() {
-  return new Error("LICENSE_INDEX_STORAGE_CAPACITY");
+  return storageError("LICENSE_INDEX_STORAGE_CAPACITY");
 }
 
 function assertString(value, pattern) {
@@ -275,17 +291,17 @@ export function createD1LicenseIndexStore({
   maxAgeMs = MAX_INDEX_AGE_MS,
   maxLoadedAccounts = MAX_LOADED_ACCOUNTS,
 } = {}) {
-  if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
+  if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
   // Optional, and checked anyway so the option that feeds the session adapter
   // cannot quietly carry malformed material into this one. Nothing here is
   // encrypted, so the key is never used after it is validated.
   if (storageKey !== undefined && storageKey !== null) {
     const rawKey = typeof storageKey === "string" ? parseStorageKey(storageKey) : storageKey;
-    if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw new Error("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
+    if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
   }
-  if (!Number.isSafeInteger(maxRecords) || maxRecords < RECORDS_PER_CHUNK || maxRecords > LICENSE_INDEX_MAX_RECORDS) throw new Error("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
-  if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 60_000) throw new Error("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
-  if (!Number.isSafeInteger(maxLoadedAccounts) || maxLoadedAccounts < 1 || maxLoadedAccounts > 64) throw new Error("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
+  if (!Number.isSafeInteger(maxRecords) || maxRecords < RECORDS_PER_CHUNK || maxRecords > LICENSE_INDEX_MAX_RECORDS) throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
+  if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 60_000) throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
+  if (!Number.isSafeInteger(maxLoadedAccounts) || maxLoadedAccounts < 1 || maxLoadedAccounts > 64) throw storageError("LICENSE_INDEX_STORAGE_CONFIG_INVALID");
 
   const maxChunks = Math.ceil(maxRecords / RECORDS_PER_CHUNK);
   // One entry per account this isolate has touched. `chunks` holds the packed
@@ -598,7 +614,7 @@ export function createD1LicenseIndexStore({
       for (const group of chunk(statements, STATEMENTS_PER_BATCH)) await db.batch(group);
     } catch (error) {
       entry.dirty = true;
-      throw new Error("LICENSE_INDEX_STORAGE_UNAVAILABLE", { cause: error });
+      throw storageError("LICENSE_INDEX_STORAGE_UNAVAILABLE", { cause: error });
     }
     entry.reset = false;
     counters.written += rows.length;

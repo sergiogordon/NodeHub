@@ -464,6 +464,57 @@ test("a durable build that fails a completeness check clears the stored rows so 
   assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
 });
 
+test("a durable build that fails on a storage error clears the rows it appended so the next attempt starts clean", async () => {
+  const store = memoryStore();
+  const rows = makeRows("a");
+  const calls = [];
+  // The store takes the first page and then refuses the next one, which is the
+  // shape a capacity refusal takes mid-build: the pages before it are already
+  // durable, and the prefix it leaves is one no later attempt can extend.
+  let refusing = true;
+  let appendsTaken = 0;
+  const failingStore = {
+    ...store,
+    append(accountId, delta) {
+      appendsTaken += 1;
+      if (refusing && appendsTaken > 1) throw Object.assign(new Error("LICENSE_INDEX_STORAGE_CAPACITY"), { code: "LICENSE_INDEX_STORAGE_CAPACITY" });
+      return store.append(accountId, delta);
+    },
+  };
+  const directory = createLicenseDirectory({
+    readPage: async (_session, { offset, pageSize }) => {
+      calls.push(offset);
+      return rows.slice(offset, offset + pageSize);
+    },
+    readMembership: async () => rows,
+    readGroups: async () => [],
+    projectLicense: row => ({ id: row.id, alias: row.alias }),
+    store: failingStore,
+    subrequestBudget: 200,
+    log: () => {},
+  });
+  await assert.rejects(directory.search(ownerA, new URLSearchParams()), error => error.code === "LICENSE_INDEX_STORAGE_CAPACITY");
+  // The page the store took before the refusal is not left behind: the storage
+  // code is in the fail-closed set for exactly this reason, and a prefix no
+  // later attempt can extend is not a row set to resume from.
+  assert.ok(store.calls.some(call => call.kind === "append"));
+  assert.ok(store.calls.some(call => call.kind === "reset" && call.accountId === keyOf(ownerA)));
+  assert.equal(store.rows.has(keyOf(ownerA)), false);
+  assert.equal(store.calls.some(call => call.kind === "complete"), false);
+
+  // The next attempt starts from an empty store rather than the poisoned prefix,
+  // and reaches the provider's own total instead of failing the same way again.
+  refusing = false;
+  appendsTaken = 0;
+  calls.length = 0;
+  const retried = await directory.search(ownerA, new URLSearchParams());
+  assert.equal(retried.coverage.state, "complete");
+  assert.equal(retried.coverage.indexedCount, 5_005);
+  assert.equal(retried.coverage.providerTotal, 5_005);
+  assert.equal(calls[0], 0);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+});
+
 test("a durable build that stops on budget keeps the progress it made", async () => {
   const store = memoryStore();
   const datasets = { a: makeRows("a"), b: makeRows("b") };
@@ -674,6 +725,69 @@ test("a refresh that cannot finish leaves the complete snapshot answering", asyn
   assert.ok(failure);
   assert.deepEqual(Object.keys(failure).sort(), ["code", "event", "indexed", "owned", "source"]);
   assert.equal(/0x|serg|node-|subject-|wallet/i.test(JSON.stringify(failure)), false);
+  // The snapshot is still the account's complete index afterwards, and the next
+  // request can still replace it.
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+  assert.equal(store.rows.get(keyOf(ownerA)).records.length, 5_005);
+});
+
+test("a refresh that fails on a storage error logs that code rather than unknown", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  clock += 2_000;
+
+  const logs = [];
+  // The store takes the replacement's first page and then refuses the next one,
+  // which is the shape a capacity refusal takes mid-refresh: the rows before it
+  // are durable in the replacement's own slot. The refusal carries the code beside
+  // its message, the way `d1-license-index-store.mjs` now raises it, because a
+  // bare `Error` is what made this path log "unknown" and keep the prefix.
+  let refusing = true;
+  let appendsTaken = 0;
+  const failingStore = {
+    ...store,
+    append(accountId, delta) {
+      appendsTaken += 1;
+      if (refusing && appendsTaken > 1) throw Object.assign(new Error("LICENSE_INDEX_STORAGE_CAPACITY"), { code: "LICENSE_INDEX_STORAGE_CAPACITY" });
+      return store.append(accountId, delta);
+    },
+  };
+  const directory = createLicenseDirectory({
+    readPage: async (_session, { offset, pageSize }) => datasets.a.slice(offset, offset + pageSize),
+    readMembership: async () => datasets.a,
+    readGroups: async () => [],
+    projectLicense: (row, identity) => ({ id: row.id, alias: identity?.alias ?? row.alias }),
+    store: failingStore,
+    now,
+    ttlMs: 1_000,
+    log: line => logs.push(line),
+  });
+  const armed = await directory.search(ownerA, new URLSearchParams());
+  // The refresh is the next request, and it fails. The search is still an answer:
+  // the snapshot is complete, the rows are its rows, and the failure is visible as
+  // itself - a code and two counts, never an account or a license.
+  const answered = await directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  assert.equal(armed.coverage.state, "complete");
+  // The first request only arms the replacement; the one after it runs the walk
+  // into the store refusal, so the progress beside the snapshot is that walk's.
+  assert.deepEqual(armed.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  assert.equal(answered.coverage.state, "complete");
+  assert.equal(answered.coverage.indexedCount, 5_005);
+  assert.equal(answered.licenses[0].alias, "a-Serg-work");
+  assert.deepEqual(answered.coverage.indexing, { indexedCount: 2_000, providerTotal: 5_005 });
+  const failure = logs.map(line => JSON.parse(line)).find(line => line.event === "license_directory_refresh_failed");
+  assert.ok(failure);
+  assert.deepEqual(Object.keys(failure).sort(), ["code", "event", "indexed", "owned", "source"]);
+  assert.equal(failure.code, "LICENSE_INDEX_STORAGE_CAPACITY");
+  assert.equal(failure.indexed, 2_000);
+  assert.equal(failure.owned, 5_005);
+  assert.equal(/0x|serg|node-|subject-|wallet/i.test(JSON.stringify(failure)), false);
+  // The half-built replacement is dropped rather than left as the prefix the next
+  // refresh resumes from and fails against the same way.
+  assert.equal(store.rows.has(`${keyOf(ownerA)}:refresh`), false);
   // The snapshot is still the account's complete index afterwards, and the next
   // request can still replace it.
   assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);

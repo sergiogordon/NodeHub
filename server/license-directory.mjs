@@ -47,14 +47,23 @@ const MAX_RECORDS = 250_000;
 // started: every page it already appended is durable, and the next attempt would
 // resume from that same prefix and fail the same way instead of retrying cleanly.
 // The durable path drops the account's rows on the way out so the next attempt
-// starts from an empty store. The budget path is deliberately absent: a build that
-// merely ran out of budget returns normally, and that progress is the point of
-// the store.
+// starts from an empty store. The storage failures that can be raised *inside* a
+// build are here for that same poisoned-prefix reason: a refusal raised while
+// appending a page lands after the pages before it are durable, so the prefix it
+// leaves is one no later attempt can get past. What is deliberately absent:
+// the budget path, because a build that merely ran out of budget returns
+// normally and that progress is the point of the store; storage-unavailable,
+// because a refused D1 write keeps its queued delta and is retried by the next
+// flush with the same idempotent upserts, so dropping the account's rows would
+// throw away progress a retry recovers; and construction-time config failures,
+// which are raised before the store exists and so can never strand a prefix.
 const FAIL_CLOSED_INDEX_CODES = new Set([
   "LICENSE_DIRECTORY_INCOMPLETE",
   "LICENSE_DIRECTORY_TOO_LARGE",
   "LICENSE_DIRECTORY_PAGE_INVALID",
   "LICENSE_DIRECTORY_PROJECTION_INVALID",
+  "LICENSE_INDEX_STORAGE_INVALID",
+  "LICENSE_INDEX_STORAGE_CAPACITY",
 ]);
 const MAX_GROUPS = 10_000;
 const MAX_CONCURRENCY = 4;

@@ -17,7 +17,9 @@
  *     all, and one past its TTL is rebuilt rather than served;
  *   - one account's index is never served to another;
  *   - the ceilings are loud: too many records is a capacity failure, and a row
- *     set that cannot be read is dropped rather than served.
+ *     set that cannot be read is dropped rather than served. Every refusal carries
+ *     its code as a property as well as its message, because the directory's
+ *     fail-closed reset branches on `error.code` rather than on the text.
  *
  * `node:sqlite` is required; the suite skips itself when the runtime does not
  * provide it rather than failing for an unrelated reason.
@@ -503,6 +505,50 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
       () => small.append(accountKey(ownerB), { records: Array.from({ length: RECORDS_PER_CHUNK + 1 }, (_, index) => record(index, "b")), pageSize: 100, providerTotal: 401 }),
       { message: "LICENSE_INDEX_STORAGE_CAPACITY" },
     );
+  });
+
+  it("raises every storage failure with the code as a property, not only in the message", async () => {
+    const db = database();
+    // The message is what this suite matched on before, and the property is what
+    // `server/license-directory.mjs` branches on: its fail-closed reset tests
+    // `error.code`, and its refresh log names `error.code` beside the counts. A
+    // code that lives only in the message reads as `undefined` there, which is how
+    // a mid-build refusal leaves a durable prefix no later attempt can get past.
+    const assertCoded = (code, expectedCause) => error => {
+      assert.equal(error.message, code);
+      assert.equal(error.code, code);
+      if (expectedCause !== undefined) assert.equal(error.cause, expectedCause);
+      return true;
+    };
+
+    // Invalid, driven through the public API: a build that has not reached the
+    // provider's total cannot be completed.
+    const store = storeOver(db);
+    await store.load(accountKey(ownerA));
+    store.append(accountKey(ownerA), { records: [record(0)], pageSize: 100, providerTotal: 5_005, startedAt: STAMP, updatedAt: STAMP });
+    assert.throws(
+      () => store.complete(accountKey(ownerA), { indexedAt: STAMP, updatedAt: STAMP }),
+      assertCoded("LICENSE_INDEX_STORAGE_INVALID"),
+    );
+
+    // Capacity, driven through the public API: the record set past the store's own
+    // ceiling, which is the refusal a durable build reaches mid-walk.
+    const small = storeOver(db, { maxRecords: RECORDS_PER_CHUNK });
+    await small.load(accountKey(ownerB));
+    assert.throws(
+      () => small.append(accountKey(ownerB), { records: Array.from({ length: RECORDS_PER_CHUNK + 1 }, (_, index) => record(index, "b")), pageSize: 100, providerTotal: 401 }),
+      assertCoded("LICENSE_INDEX_STORAGE_CAPACITY"),
+    );
+
+    // Unavailable, driven through the public API: the write itself failing. The
+    // cause is kept, because the caller surfaces its own error rather than this
+    // one, and whoever reads the log needs to know what D1 refused.
+    const refusal = new Error("D1_WRITE_REFUSED");
+    const unwritable = { prepare: sql => db.prepare(sql), batch: async () => { throw refusal; } };
+    const offline = storeOver(unwritable);
+    await offline.load(accountKey(ownerB));
+    offline.append(accountKey(ownerB), { records: [record(0, "b")], pageSize: 100, providerTotal: 1, startedAt: STAMP, updatedAt: STAMP });
+    await assert.rejects(offline.flush(), assertCoded("LICENSE_INDEX_STORAGE_UNAVAILABLE", refusal));
   });
 
   it("drops an unreadable row set instead of serving it, and sweeps rows past the retention window", async () => {
