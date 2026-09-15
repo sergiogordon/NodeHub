@@ -20,8 +20,8 @@ test("production static handler isolates build assets and hashes inline bootstra
   assert.equal(index.status, 200);
   assert.equal(index.headers.get("cache-control"), "no-store");
   const policy = index.headers.get("content-security-policy");
-  assert.match(policy, /script-src 'self' 'sha256-[A-Za-z0-9+/=]+' https:\/\/static\.cloudflareinsights\.com;/);
-  assert.match(policy, /connect-src 'self' https:\/\/cloudflareinsights\.com;/);
+  assert.match(policy, /script-src 'self' 'sha256-[A-Za-z0-9+/=]+' https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js/);
+  assert.match(policy, /connect-src 'self' https:\/\/cloudflareinsights\.com\/cdn-cgi\/rum;/);
   for (const path of ["/private.env", "/assets/missing.js", "/assets/../private.env", "/assets/app.js.map"]) assert.equal((await fetch(url + path)).status, 404, path);
   assert.equal((await fetch(url, { method: "POST" })).status, 405);
   const asset = await fetch(url + "/assets/app-test.js");

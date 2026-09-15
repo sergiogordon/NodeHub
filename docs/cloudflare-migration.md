@@ -956,14 +956,20 @@ browser-shaped responses from each origin.
 The operator turned Web Analytics on for the zone, which settles the product
 decision: the beacon stays. The policy was therefore narrowed around it rather
 than the injection argued away. Both profiles now build the document policy in
-one place, `server/static-policy.mjs`, which names exactly two remote origins —
-the beacon script and the endpoint the beacon posts to, the latter read out of
-`beacon.min.js` itself. Everything else is still refused: `server/static-policy.test.mjs`
-asserts the policy against its literal string with and without inline hashes,
-and asserts that no wildcard, no `'unsafe-eval'`, no `http://` and no other
-remote origin appears anywhere in it. Two copies of a security header is how
-the Node and Worker hosts stop agreeing, so removing the duplication was part
-of the change rather than a tidy-up.
+one place, `server/static-policy.mjs`, and it names three remote sources, not an
+origin: the beacon's unversioned path, the versioned path the edge actually
+injects (`/beacon.min.js/v31edd6d…`, which a trailing slash covers as a prefix
+because CSP matches a path exactly otherwise), and the `/cdn-cgi/rum` endpoint
+the beacon posts to, read out of `beacon.min.js` itself. Authorising the CDN
+origin instead would have allowed any script on it, which is the thing the
+allowance exists to avoid.
+
+Everything else is still refused: `server/static-policy.test.mjs` asserts the
+policy against its literal string with and without inline hashes, asserts the
+exact list of remote sources, and asserts that no wildcard, no `'unsafe-eval'`,
+no `http://` and no bare third-party origin appears anywhere in it. Two copies
+of a security header is how the Node and Worker hosts stop agreeing, so removing
+the duplication was part of the change rather than a tidy-up.
 
 Measured in a real browser on both origins after deploying the change:
 

@@ -14,17 +14,24 @@
  * still refused, which is the property the hashes and `'self'` exist to keep.
  */
 
-export const WEB_ANALYTICS_SCRIPT_ORIGIN = "https://static.cloudflareinsights.com";
-export const WEB_ANALYTICS_CONNECT_ORIGIN = "https://cloudflareinsights.com";
+export const WEB_ANALYTICS_SCRIPT_SOURCES = Object.freeze([
+  // The unversioned path the beacon documents, and the versioned path the edge
+  // actually injects (`/beacon.min.js/v31edd6d…`). CSP matches a path exactly
+  // unless it ends in `/`, in which case it is a prefix, so the pair covers
+  // both spellings without authorising the rest of the CDN origin.
+  "https://static.cloudflareinsights.com/beacon.min.js",
+  "https://static.cloudflareinsights.com/beacon.min.js/",
+]);
+export const WEB_ANALYTICS_CONNECT_SOURCE = "https://cloudflareinsights.com/cdn-cgi/rum";
 
 export function contentSecurityPolicy(scriptHashes = []) {
-  const scripts = ["'self'", ...scriptHashes, WEB_ANALYTICS_SCRIPT_ORIGIN].join(" ");
+  const scripts = ["'self'", ...scriptHashes, ...WEB_ANALYTICS_SCRIPT_SOURCES].join(" ");
   return [
     "default-src 'self'",
     `script-src ${scripts}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
-    `connect-src 'self' ${WEB_ANALYTICS_CONNECT_ORIGIN}`,
+    `connect-src 'self' ${WEB_ANALYTICS_CONNECT_SOURCE}`,
     "object-src 'none'",
     "base-uri 'none'",
     "frame-ancestors 'none'",
