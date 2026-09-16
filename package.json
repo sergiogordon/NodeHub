@@ -31,6 +31,7 @@
     "ocr:review": "mkdir -p .opencodereview/reports && ocr review --format json --audience agent --provider opencode-go --model deepseek-flash --output .opencodereview/reports/workspace-review.json --background-file .opencodereview/background.md",
     "ocr:ci": "node scripts/ocr-ci-review.mjs",
     "ocr:notify": "node scripts/ocr-ci-notify.mjs",
+    "review:range": "node scripts/nightly-review-range.mjs",
     "perf:benchmark": "node server/performance-benchmark.mjs",
     "cf:dev": "wrangler dev",
     "cf:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry-run",

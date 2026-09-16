@@ -1,13 +1,17 @@
 name: Open Code Review
 
 # Two jobs, deliberately:
-#   review - runs the nightly review with contents:read and no git credentials.
+#   review - runs a diff review with contents:read and no git credentials.
 #   notify - runs trusted default-branch scripts with the write scope needed for
 #            the optional repository_dispatch handoff.
-# The nightly trigger is the operator-side Codex automation "Nightly OCR
-# auto-fix", which dispatches this workflow with range=auto. There is no GitHub
-# cron any more: GitHub's scheduler dropped the scheduled event. The auto arm is
-# kept so a fallback cron can be re-added as a one-line change.
+# This workflow is no longer the nightly review path. The nightly review is the
+# operator-side Codex automation "Nightly OCR auto-fix", which runs the review
+# in the Codex lane on gpt-5.6-luna through the operator's subscription and
+# needs no provider key at all. This workflow is the fallback for a night when
+# that machine was off, and the ad-hoc path for a second opinion; dispatch it
+# with range=auto for either. There is no GitHub cron any more: GitHub's
+# scheduler dropped the scheduled event. The auto arm is kept so a fallback
+# cron can be re-added as a one-line change.
 # It reviews what landed on main since the head of the most recent successful
 # review of main, whichever trigger produced it, and makes no model call at all
 # on a night when main has not moved.

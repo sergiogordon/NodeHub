@@ -47,12 +47,16 @@ the `ASSETS` binding (`server/cloudflare-worker.mjs`, `server/runtime/*`).
 
 ## Pre-production code review
 
-Open Code Review runs nightly through the operator-side Codex automation
-"Nightly OCR auto-fix", which dispatches `.github/workflows/ocr-review.yml` with
-`range=auto` (GitHub's own scheduler dropped the event, so no cron is relied
-on), reviewing everything that landed on `main` since the head of the most
-recent successful review of `main`, whichever trigger produced it; when `main`
-has not moved it makes no model call at all. There is no pre-push requirement:
+Open Code Review runs nightly at 2 AM through the operator-side Codex automation
+"Nightly OCR auto-fix", which runs in the Codex lane instead of dispatching the
+GitHub workflow: detection and fixes both run on `gpt-5.6-luna` through the
+operator's Codex subscription, with no provider API key. The lane resolves its
+range with `npm run review:range` against `origin/main` and
+`.opencodereview/last-reviewed.json`, takes the authoritative file set and rules
+from `ocr delegate preview` and `ocr delegate rule`, and records what it covered
+with `npm run review:range -- --mark-reviewed <sha>`; when `main` has not moved
+it resolves to `mode=none` and makes no model call at all. There is no pre-push
+requirement:
 `npm run ocr:review` is no
 longer a required step before a production push. The commands below stay
 available for ad-hoc use when you want review sooner than the next nightly run.
@@ -65,12 +69,12 @@ from `OPENCODE_GO_API_KEY` or the Codex router's key file:
 - `npm run ocr:scan` — full-file scan of the project
 - `npm run ocr:review` — staged/unstaged/untracked diff review
 
-Project rules live in `.opencodereview/rule.json`. The local working checklist is `alibaba-findings.md` (gitignored): daily agents must read it, work `fix-now`/`open` items, run `npm run ocr:review` on the diff, then `npx ocr session compare` against the baseline session id in that file. Do not full-scan to see what is already done. Do not treat a green `npm run verify` as a substitute for this review.
+Project rules live in `.opencodereview/rule.json`. The operator-side nightly run is the routine OCR review gate. Do not run `npm run ocr:review`, `npx ocr session compare`, or a full scan automatically after each task, merge, or push. Use the local commands only for an explicitly requested ad-hoc review or to investigate a production-blocking finding before the next nightly run. Do not full-scan merely to see what is already done; `npm run verify` remains the normal implementation gate and nightly OCR remains a separate review lane.
 
-CI runs the same diff review via `npm run ocr:ci` in
-`.github/workflows/ocr-review.yml`, dispatched nightly by the operator-side
-Codex automation "Nightly OCR auto-fix" with `range=auto` and otherwise on
-manual dispatch, pinned to OpenCode Go
+CI still runs the same diff review via `npm run ocr:ci` in
+`.github/workflows/ocr-review.yml`, but it is no longer the nightly path. It is
+the fallback for a night when this machine was off and the second-opinion
+review, run on manual dispatch with `range=auto`, pinned to OpenCode Go
 (`https://opencode.ai/zen/go/v1`, OpenAI-compatible) with model
 **`deepseek-flash`** (V4.1 Flash) and `OPENCODE_GO_API_KEY` as an Actions
 secret. GitHub's scheduler dropped the scheduled event, so no cron is relied on.
@@ -80,9 +84,9 @@ lane sends a fresh one; a request without it fails with
 `MissingSessionID`. A same-name repository variable is only accepted when repo
 variable `OCR_ALLOW_VARIABLE_KEY=true` is set, because repository variables are
 readable by anyone with repository read access; either source is masked in
-logs. Each nightly reviews everything that landed on `main` since the head of
+logs. Each CI run reviews everything that landed on `main` since the head of
 the most recent successful review of `main`, whichever trigger produced it, and
-a night when `main` has not moved makes no model call at all. The review job is
+a run when `main` has not moved makes no model call at all. The review job is
 `contents: read` plus `actions: read` with
 `persist-credentials: false`. Both jobs check out the repository's default
 branch, never the dispatched ref, so a `workflow_dispatch` from a feature ref
@@ -103,5 +107,6 @@ loads nothing, publishes nothing, and sends nothing.
 
 Findings from that review are also worked automatically by an operator-side
 Codex automation named "Nightly OCR auto-fix". The lane follows
-`docs/nightly-autofix.md` and may merge its own fixes after the gates in that
-doc pass. The local `ocr:*` commands stay available for ad-hoc use.
+`docs/nightly-autofix.md` and runs on `gpt-5.6-luna` for both detection and
+fixes. It may merge its own fixes after the gates in that doc pass. The local
+`ocr:*` commands stay available for ad-hoc use.

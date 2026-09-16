@@ -1,33 +1,38 @@
 # Nightly OCR auto-fix
 
 This doc defines the Nightly OCR auto-fix lane. The lane runs outside this
-repository as a Codex automation named "Nightly OCR auto-fix". It reads the
-nightly review report and ships corrections through the gates below.
+repository as a Codex automation named "Nightly OCR auto-fix". It runs the
+nightly review and ships corrections through the gates below.
 
-Both halves of the review loop run on OpenCode Go with `deepseek-v4.1-flash`:
-the detector is the `ocr-review.yml` workflow
-(`--provider opencode-go --model deepseek-flash`), and the fixer is a Codex
-task that inherits the model selected for the task that owns the automation.
-A fix run costs roughly $0.2-1 at Go rates, because almost all of its input is
-billed as cached reads.
+Both halves of the review loop run on `gpt-5.6-luna` through the operator's
+Codex subscription: the detector is the lane's own review, and the fixer is the
+same lane. There is no provider API key in that path, which is why the review no
+longer runs in GitHub Actions, and a review night costs nothing extra on the
+plan. A very large range is still token-heavy even on a generous plan.
 
 ## What it watches
 
-The lane fires the review itself: it dispatches
-`.github/workflows/ocr-review.yml` with `range=auto`, waits for that run, and
-then works the report from that run's `ocr-ci-review-<run_id>` artifact.
-Because the base is resolved at run time, a lane that fires late still reviews
-everything the missed nights would have.
+The lane runs the review itself, in this order:
 
-GitHub's scheduler dropped the scheduled event, which is why the trigger lives
-in the automation instead of a `schedule:` block. The workflow keeps its `auto`
-resolution so a fallback cron can be re-added as a one-line change.
+1. It resolves its range with `npm run review:range`, which compares
+   `origin/main` against the last reviewed head recorded in
+   `.opencodereview/last-reviewed.json`.
+2. It stops with no model call when that command reports `mode=none`, which is
+   what a night with no new commits looks like.
+3. It takes the authoritative file set from `ocr delegate preview` and the
+   resolved rules from `ocr delegate rule`, using the same exclude list the npm
+   scripts use, so exclusions stay the tool's policy rather than a judgement
+   call.
+4. It reviews those files on `gpt-5.6-luna`, in parallel subagents per file
+   group, in a fresh context rather than the context that wrote any fix.
+5. Once the review is done, including when it found nothing, it records the
+   reviewed head with `npm run review:range -- --mark-reviewed <sha>`.
 
 ## Gates that stop it
 
-The lane stops before any edit when the report is partial or not reviewed, when
-the report holds zero findings, or when a `codex/ocr-fix-<run_id>` branch
-already exists for that run. A stopped run makes no edits and opens no pull
+The lane stops before any edit when its review is partial or unreadable, when
+the review holds zero findings, or when a `codex/ocr-fix-<date>` branch already
+exists for that night. A stopped run makes no edits and opens no pull
 request.
 
 ## What it may edit
@@ -39,13 +44,13 @@ finding.
 
 ## Verification gate
 
-Before it ships, the lane runs `npm run verify` and an OCR review of its own
-diff. Both must show no critical or high findings. The lane retries once, then
-stops and reports.
+Before it ships, the lane runs `npm run verify` and a fresh review of its own
+diff on `gpt-5.6-luna`. Both must show no critical or high findings. The lane
+retries once, then stops and reports.
 
 ## Ship path
 
-The lane works on a `codex/ocr-fix-<run_id>` branch and opens one pull request
+The lane works on a `codex/ocr-fix-<date>` branch and opens one pull request
 against `main`. It squash-merges only after that pull request's Verify run
 passes. The first run stops after opening the pull request, so the shape of the
 lane can be seen once before it starts merging unattended; every run after that
@@ -76,3 +81,12 @@ branch and one pull request.
 Pause or delete the Codex automation named "Nightly OCR auto-fix". The local
 `npm run ocr:preview` and `npm run ocr:review` commands remain available for
 ad-hoc use.
+
+## Fallback when this machine was off
+
+`gh workflow run ocr-review.yml --repo sergiogordon/unetwork-uno-dashboard
+--ref main -f range=auto` still reviews everything since the last successful
+review of the default branch on OpenCode Go `deepseek-flash` in CI. It is the
+way to cover a stretch when this machine is off, or to get a second opinion,
+and its findings land in the run summary and the `ocr-ci-review-<run_id>`
+artifact.
