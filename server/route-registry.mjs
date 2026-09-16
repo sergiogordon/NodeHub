@@ -105,6 +105,20 @@ export const APP_READ_ROUTES = Object.freeze({
       "licenses.uno-summary",
     ]),
   }),
+  // The complete inventory: the account's whole indexed row set, its groups, and
+  // the two provider-reported account reads that sit beside it. The index itself
+  // comes from the same `licenses.list` pages search uses; this route exists so
+  // the client can hold one complete snapshot instead of re-reading the provider
+  // for every page, filter, and sort.
+  "/api/licenses/inventory": Object.freeze({
+    sources: Object.freeze([
+      "licenses.activation-credits",
+      "licenses.groups",
+      "licenses.ids",
+      "licenses.list",
+      "licenses.uno-summary",
+    ]),
+  }),
   "/api/licenses/pending-rewards": Object.freeze({ sources: Object.freeze(["licenses.ids", "rewards.pending-allocations"]) }),
   "/api/bridge": Object.freeze({
     sources: Object.freeze(["bridge.config", "bridge.transit-assets", "bridge.requests"]),

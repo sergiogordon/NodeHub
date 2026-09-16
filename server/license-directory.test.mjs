@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
-import { createLicenseDirectory, LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS, LICENSE_DIRECTORY_SUBREQUEST_BUDGET, PROBE_PAGE_SIZE, PROBE_PAGE_SIZES, parseLicenseDirectoryGroupsQuery, parseLicenseDirectoryQuery } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS, LICENSE_DIRECTORY_SUBREQUEST_BUDGET, PROBE_PAGE_SIZE, PROBE_PAGE_SIZES, parseLicenseDirectoryGroupsQuery, parseLicenseDirectoryQuery, parseLicenseInventoryQuery } from "./license-directory.mjs";
 import { getAuthenticatedReadContract } from "./read-contracts.mjs";
 
 const ownerA = { subjectId: "subject-a", walletAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
@@ -1049,4 +1049,134 @@ test("a verified alias write drops the stored index with the in-memory one", asy
   directory.invalidate(ownerA);
   assert.equal(store.rows.has(keyOf(ownerA)), false);
   assert.equal(store.rows.has(`${keyOf(ownerA)}:refresh`), false);
+});
+
+test("the inventory route accepts only its guarded rebuild parameter", () => {
+  assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams()), { refresh: false });
+  assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams("refresh=1")), { refresh: true });
+  // Every other spelling is refused rather than read as the rebuild: a route that
+  // spends the account-wide provider read is not something `refresh=true`,
+  // `refresh=0`, a repeated parameter, or an unknown one gets to trigger.
+  for (const query of ["refresh=true", "refresh=0", "refresh=", "refresh=1&refresh=1", "page=1", "q=x", "status=leased", "owner=other"]) {
+    assert.throws(() => parseLicenseInventoryQuery(new URLSearchParams(query)), error => error.status === 400 && error.code === "LICENSE_DIRECTORY_QUERY_INVALID", query);
+  }
+});
+
+test("the inventory snapshot answers the whole fleet at once, and the next read reuses it", async () => {
+  const calls = [];
+  const { directory } = directoryFor({ a: makeRows("a"), b: makeRows("b") }, calls);
+  const first = await directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(first.state, "ready");
+  assert.equal(first.coverage.state, "complete");
+  assert.equal(first.coverage.indexedCount, 5_005);
+  assert.equal(first.coverage.providerTotal, 5_005);
+  assert.equal(typeof first.coverage.indexedAt, "string");
+  assert.equal("indexing" in first.coverage, false);
+  // The whole account, not one page: every row the build indexed is in this one
+  // answer, which is what lets the client stop re-reading the provider.
+  assert.equal(first.licenses.length, 5_005);
+  assert.equal(new Set(first.licenses.map(record => record.id)).size, 5_005);
+  assert.ok(first.licenses.some(record => record.alias === "a-Serg-work"));
+  assert.equal(first.groups.length, 250);
+  assert.deepEqual(first.counts, { all: 5_005, reporting: 0, leased: 2_503, bound: 1_669, flagged: 52, transit: 0 });
+
+  const readsAfterBuild = calls.length;
+  const second = await directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(second.licenses.length, 5_005);
+  assert.equal(calls.length, readsAfterBuild);
+});
+
+test("an explicit refresh queues behind an account-wide build already in flight", async () => {
+  const calls = [];
+  const { directory } = directoryFor({ a: makeRows("a"), b: makeRows("b") }, calls);
+  // Start the ordinary build and immediately ask for the explicit rebuild before
+  // the first provider page can settle. The forced walk must wait for the normal
+  // one rather than running in parallel, then still honor the explicit rebuild.
+  const ordinary = directory.snapshot(ownerA, new URLSearchParams());
+  const forced = directory.snapshot(ownerA, new URLSearchParams("refresh=1"));
+  const [first, second] = await Promise.all([ordinary, forced]);
+  assert.equal(first.coverage.state, "complete");
+  assert.equal(second.coverage.state, "complete");
+  assert.equal(first.licenses.length, 5_005);
+  assert.equal(second.licenses.length, 5_005);
+  assert.equal(calls.length, 2 * Math.ceil(5_005 / PROBE_PAGE_SIZE));
+});
+
+test("an unfinished inventory build answers honest progress and no rows", async () => {
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  const first = directoryFor(datasets, [], { store, subrequestBudget: 14 });
+  const partial = await first.directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(partial.state, "building");
+  // A build in progress claims no rows. The caller keeps whatever complete
+  // snapshot it already had on screen rather than showing an empty fleet.
+  assert.deepEqual(partial.licenses, []);
+  assert.deepEqual(partial.counts, { all: 0, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 });
+  assert.deepEqual(partial.coverage, { state: "building", indexedCount: 1_000, providerTotal: 5_005, indexedAt: null });
+  assert.equal(partial.groups.length, 250);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, false);
+
+  // The next isolate resumes where this one stopped and answers the whole fleet.
+  const second = directoryFor(datasets, [], { store });
+  const done = await second.directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(done.state, "ready");
+  assert.equal(done.coverage.state, "complete");
+  assert.equal(done.coverage.indexedCount, 5_005);
+  assert.equal(done.licenses.length, 5_005);
+  assert.equal(done.licenses.find(record => record.alias === "a-Serg-work").id, datasets.a[4_459].id);
+});
+
+test("refresh=1 rebuilds an inventory snapshot that is still inside its TTL", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  const built = await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(built.coverage.state, "complete");
+  const renamed = { ...datasets.a[4_459], alias: "a-renamed" };
+
+  // The provider renames one license. Inside the TTL an ordinary read still
+  // answers from the snapshot, and spends nothing: that is the whole point of a
+  // cached catalog.
+  clock += 500;
+  datasets.a = datasets.a.map((row, index) => (index === 4_459 ? renamed : row));
+  const calls = [];
+  const warm = directoryFor(datasets, calls, { store, now, ttlMs: 1_000 });
+  const served = await warm.directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(served.licenses[4_459].alias, "a-Serg-work");
+  assert.deepEqual(calls, []);
+
+  // The explicit rebuild is the one read allowed to ignore the TTL, and it
+  // replaces the stored rows rather than adding a second copy of the account.
+  const forced = await warm.directory.snapshot(ownerA, new URLSearchParams({ refresh: "1" }));
+  assert.equal(forced.coverage.state, "complete");
+  assert.equal(forced.coverage.indexedCount, 5_005);
+  assert.equal("indexing" in forced.coverage, false);
+  assert.equal(forced.licenses[4_459].alias, "a-renamed");
+  assert.ok(calls.length > 0);
+  assert.equal(store.rows.get(keyOf(ownerA)).records.length, 5_005);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.updatedAt, new Date(clock).toISOString());
+  assert.equal(store.rows.has(`${keyOf(ownerA)}:refresh`), false);
+
+  // The rebuilt snapshot is what the next ordinary read answers with.
+  const after = await warm.directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(after.licenses[4_459].alias, "a-renamed");
+  assert.equal(after.coverage.indexedAt, new Date(clock).toISOString());
+});
+
+test("the inventory snapshot is account-scoped", async () => {
+  const calls = [];
+  const { directory } = directoryFor({ a: makeRows("a"), b: makeRows("b") }, calls);
+  const a = await directory.snapshot(ownerA, new URLSearchParams());
+  const b = await directory.snapshot(ownerB, new URLSearchParams());
+  assert.equal(a.licenses.length, 5_005);
+  assert.equal(b.licenses.length, 5_005);
+  // No row and no group crosses accounts, and the second read rebuilt from the
+  // second account's pages rather than serving the first account's index.
+  assert.ok(a.licenses.every(record => record.alias.startsWith("a-")));
+  assert.ok(b.licenses.every(record => record.alias.startsWith("b-")));
+  assert.ok(a.groups.every(group => group.id.startsWith("subject-a")));
+  assert.ok(b.groups.every(group => group.id.startsWith("subject-b")));
+  assert.ok(calls.some(call => call.subjectId === ownerB.subjectId));
 });

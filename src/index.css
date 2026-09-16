@@ -59,6 +59,8 @@
   --status-online-ink: #0a7d45;
   --status-online-soft: #e2f5ea;
   --status-offline: #d23b3b;
+  /* One cap for the whole shell. Raising it here widens every dashboard page. */
+  --shell-content-max: 1840px;
   --sidebar: #eef1ec;
   --nav-selected: #131a15;
   --nav-selected-ink: #eafff2;
@@ -117,6 +119,55 @@
   --chart-secondary: #5cec9e;
   --chart-bar-top: #6fefa8;
   --chart-bar-bottom: #23a563;
+}
+
+/* Per-user accent. `theme.ts` writes one bundle per theme on the root element
+   and sets data-user-accent; these blocks resolve the live tokens from the
+   bundle that matches the active theme. Two rules rather than one because a
+   single custom property cannot branch on data-theme. Fallbacks keep the
+   default green if the attribute is present before a bundle lands. */
+:root[data-user-accent] {
+  --accent: var(--accent-light-accent, #0b8f4e);
+  --accent-hover: var(--accent-light-accent-hover, #0a7d45);
+  --accent-strong: var(--accent-light-accent-strong, #087f43);
+  --accent-soft: var(--accent-light-accent-soft, #e2f5ea);
+  --accent-ink: var(--accent-light-accent-ink, #ffffff);
+  --button-bg: var(--accent-light-button-bg, #087f43);
+  --blue: var(--accent-light-blue, #087f43);
+  --blue-soft: var(--accent-light-blue-soft, #e2f5ea);
+  --focus: var(--accent-light-focus, #0b8f4e);
+  --status-online: var(--accent-light-status-online, #0b8f4e);
+  --status-online-ink: var(--accent-light-status-online-ink, #0a7d45);
+  --status-online-soft: var(--accent-light-status-online-soft, #e2f5ea);
+  --nav-selected: var(--accent-light-nav-selected, #131a15);
+  --nav-selected-ink: var(--accent-light-nav-selected-ink, #eafff2);
+  --chart-line: var(--accent-light-chart-line, #0b8f4e);
+  --chart-fill: var(--accent-light-chart-fill, #cdeeda);
+  --chart-secondary: var(--accent-light-chart-secondary, #0a7d45);
+  --chart-bar-top: var(--accent-light-chart-bar-top, #5fce93);
+  --chart-bar-bottom: var(--accent-light-chart-bar-bottom, #0b8f4e);
+}
+
+:root[data-user-accent][data-theme="dark"] {
+  --accent: var(--accent-dark-accent, #3fe08a);
+  --accent-hover: var(--accent-dark-accent-hover, #5cec9e);
+  --accent-strong: var(--accent-dark-accent-strong, #5cec9e);
+  --accent-soft: var(--accent-dark-accent-soft, #0c2418);
+  --accent-ink: var(--accent-dark-accent-ink, #04140b);
+  --button-bg: var(--accent-dark-button-bg, #3fe08a);
+  --blue: var(--accent-dark-blue, #3fe08a);
+  --blue-soft: var(--accent-dark-blue-soft, #0c2418);
+  --focus: var(--accent-dark-focus, #3fe08a);
+  --status-online: var(--accent-dark-status-online, #3fe08a);
+  --status-online-ink: var(--accent-dark-status-online-ink, #5cec9e);
+  --status-online-soft: var(--accent-dark-status-online-soft, #0c2418);
+  --nav-selected: var(--accent-dark-nav-selected, #0e2a1b);
+  --nav-selected-ink: var(--accent-dark-nav-selected-ink, #7df3b0);
+  --chart-line: var(--accent-dark-chart-line, #3fe08a);
+  --chart-fill: var(--accent-dark-chart-fill, #0c2418);
+  --chart-secondary: var(--accent-dark-chart-secondary, #5cec9e);
+  --chart-bar-top: var(--accent-dark-chart-bar-top, #6fefa8);
+  --chart-bar-bottom: var(--accent-dark-chart-bar-bottom, #23a563);
 }
 
 .activity-cell,
@@ -260,7 +311,7 @@ select { color-scheme: inherit; }
 }
 .topbar-wallet { color: var(--text-subtle); font-size: 11px; font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
 .topbar .status-badge { flex-shrink: 0; white-space: nowrap; }
-.main-content { width: 100%; max-width: 1360px; }
+.main-content { width: 100%; max-width: var(--shell-content-max); }
 .page-intro { animation: fade-up 380ms ease both; }
 .page-heading {
   color: var(--text-strong);
@@ -817,7 +868,14 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 
 /* Dense operator workspaces: keep the controls close to the data they affect. */
 .license-ops-panel { overflow: hidden; }
-.license-workbench-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, .4fr); gap: 16px; align-items: start; }
+.license-workbench-layout { display: grid; grid-template-columns: minmax(1336px, 1fr) minmax(320px, .28fr); gap: 16px; align-items: start; }
+/* The inspector only earns a column when the inventory can keep its full
+   width beside it; below that it stacks so the table is never the panel that
+   gets squeezed. */
+@media (max-width: 2047px) {
+  .license-workbench-layout { grid-template-columns: minmax(0, 1fr); }
+  .license-inspector { position: static; top: auto; }
+}
 .license-inspector { position: sticky; top: 80px; overflow: hidden; }
 .license-inspector-header { display: flex; flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .license-inspector-kicker { color: var(--accent-strong); font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
@@ -875,11 +933,16 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-action-button { min-height: 32px !important; min-width: 0 !important; padding: 0 10px !important; font-size: 11px !important; }
 .license-table-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 17px 0 10px; color: var(--text-muted); font-size: 12px; }
 .license-table-scroll-note { margin: 0 0 8px; color: var(--text-subtle); font-size: 10px; }
-.license-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-inset); }
+/* The inventory is its own scroll region: the page stays put while the table
+   takes the vertical and horizontal overflow, and `overscroll-behavior` keeps
+   a wheel gesture inside the frame at its ends. */
+.license-table-wrap { max-height: min(72dvh, 760px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-inset); }
 .license-table-wrap:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-.license-grid { display: grid; grid-template-columns: 38px minmax(208px, 1.55fr) 124px 100px 110px 122px 100px 176px 120px 44px; min-width: 1170px; align-items: stretch; }
+.license-grid { display: grid; grid-template-columns: 40px minmax(232px, 1.6fr) 152px 106px 122px 130px 118px 208px 138px 46px; min-width: 1292px; align-items: stretch; }
 .license-table-head { position: sticky; top: 0; z-index: 1; min-height: 38px; align-items: center; border-bottom: 1px solid var(--border); background: var(--surface-raised); color: var(--text-subtle); font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
-.license-row { min-height: 76px; border-bottom: 1px solid var(--border-soft); background: var(--surface); transition: background-color 150ms ease; }
+/* Rows render lazily but keep their measured height, so five thousand of them
+   stay scrollable without the scrollbar shifting on every paint. */
+.license-row { min-height: 76px; border-bottom: 1px solid var(--border-soft); background: var(--surface); content-visibility: auto; contain-intrinsic-size: 0 76px; transition: background-color 150ms ease; }
 .license-row:last-child { border-bottom: 0; }
 .license-row:hover, .license-row.is-selected { background: var(--surface-hover); }
 .license-cell { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 10px 9px; font-size: 12px; }
@@ -958,6 +1021,22 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .settings-guardrail-grid strong, .settings-guardrail-grid span { display: block; }
 .settings-guardrail-grid strong { color: var(--text-strong); font-size: 12px; }
 .settings-guardrail-grid span { margin-top: 5px; color: var(--text-subtle); font-size: 11px; line-height: 1.45; }
+.accent-settings-panel { overflow: hidden; border-color: color-mix(in srgb, var(--accent) 24%, var(--border)); }
+.accent-settings-header { flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.accent-settings-heading { display: flex; min-width: 0; align-items: flex-start; gap: 11px; }
+.accent-settings-icon { display: inline-flex; width: 32px; height: 32px; flex: 0 0 32px; align-items: center; justify-content: center; border-radius: 9px; background: var(--accent-soft); color: var(--accent-strong); }
+.accent-preview { display: inline-block; width: 38px; height: 38px; flex: 0 0 38px; border: 3px solid var(--surface); border-radius: 11px; box-shadow: 0 0 0 1px var(--border-strong), 0 5px 14px color-mix(in srgb, var(--accent) 24%, transparent); }
+.accent-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, .36fr); gap: 24px; align-items: start; }
+.accent-palette { display: grid; grid-template-columns: repeat(5, minmax(0, 40px)); gap: 10px; margin-top: 14px; }
+.accent-swatch { display: inline-flex; width: 40px; height: 40px; align-items: center; justify-content: center; border: 2px solid transparent; border-radius: 50%; color: #ffffff; cursor: pointer; box-shadow: 0 1px 3px rgb(0 0 0 / 18%); transition: transform 150ms ease, box-shadow 150ms ease; }
+.accent-swatch:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgb(0 0 0 / 20%); }
+.accent-swatch.is-selected { border-color: var(--surface); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent), 0 4px 10px color-mix(in srgb, var(--accent) 24%, transparent); }
+.accent-custom-control { display: grid; gap: 9px; border-left: 1px solid var(--border-soft); padding-left: 20px; }
+.accent-color-input-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-subtle); font-size: 11px; font-weight: 600; }
+.accent-color-input-label strong { color: var(--text-strong); font-family: var(--font-mono); font-size: 11px; font-weight: 500; }
+.accent-color-input { width: 100%; min-height: 44px; padding: 4px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-inset); cursor: pointer; }
+.accent-color-input:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); }
+.accent-selected-copy { color: var(--text-subtle); font-size: 11px; line-height: 1.4; }
 
 @media (max-width: 767px) {
   .license-ops-header { flex-direction: column; }
@@ -974,6 +1053,9 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .settings-workspace-header > svg { display: none; }
   .settings-workspace-grid, .settings-guardrail-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-review-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .accent-settings-header { flex-direction: column; }
+  .accent-settings-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .accent-custom-control { border-top: 1px solid var(--border-soft); border-left: 0; padding-top: 16px; padding-left: 0; }
 }
 
 /* Secondary workspaces: one visual grammar for insight, task, distribution,
@@ -1179,8 +1261,6 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 
 @media (max-width: 1100px) {
   .insights-grid, .messages-grid, .incentives-hero-grid { grid-template-columns: minmax(0, 1fr); }
-  .license-workbench-layout { grid-template-columns: minmax(0, 1fr); }
-  .license-inspector { position: static; }
 }
 @media (max-width: 900px) {
   .operator-context-bar { grid-template-columns: minmax(0, 1fr) auto; }

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { getLicenseDirectoryGroups, getLicenseDirectorySearch, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch } from "./bff-client";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
 import { LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS, licenseDirectoryStatus, mergeLicenseDirectoryRead } from "./license-directory-status";
 import { startResourceRead, type Resource } from "./resource-state";
 
@@ -18,6 +18,164 @@ type SearchOptions = {
 // An account-wide index can span several provider reads. Poll at a bounded rate
 // until the build completes or the per-query attempt budget is spent.
 const INDEX_BUILD_POLL_MS = 1200;
+
+// The account catalog changes on the order of a month, while uptime, stage and
+// pending rewards move constantly. The browser therefore keeps the catalog for a
+// week and lets the live overlay carry everything that actually moves. The cache
+// is in memory only: account-scoped license records are never written to
+// localStorage or sessionStorage, so closing the tab drops them.
+export const LICENSE_INVENTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+// One account-wide snapshot build can span several provider reads. Poll at a
+// bounded rate until it completes, or until this attempt budget is spent.
+const INVENTORY_BUILD_POLL_MS = 1500;
+export const LICENSE_INVENTORY_BUILD_MAX_ATTEMPTS = 40;
+
+export type LicenseInventoryPhase = "idle" | "building" | "ready" | "unavailable";
+
+export type LicenseInventoryStatus = {
+  phase: LicenseInventoryPhase;
+  /** How far a build has got, while it runs or while it refreshes a snapshot. */
+  progress: { indexedCount: number; providerTotal: number | null } | null;
+  /** A complete snapshot is on screen and a newer build is running behind it. */
+  refreshing: boolean;
+};
+
+const IDLE_INVENTORY_STATUS: LicenseInventoryStatus = Object.freeze({ phase: "idle", progress: null, refreshing: false });
+
+type LicenseInventoryCacheEntry = {
+  data: LicenseInventorySnapshot;
+  storedAt: number;
+  // A complete row set can still have an optional companion read (groups,
+  // summary, or credits) marked partial. Keep that status beside the cached
+  // data so reusing the week-old catalog never presents the companion fields as
+  // freshly confirmed.
+  partial: boolean;
+  missing: string[];
+};
+
+// Keyed by authenticated identity, exactly like every other account-scoped read:
+// a different wallet never sees the previous account's rows.
+const inventoryCache = new Map<string, LicenseInventoryCacheEntry>();
+// Every invalidation advances a per-identity generation. A request that started
+// before an alias write, logout, or explicit refresh must not repopulate the
+// cache with the snapshot it was supposed to replace after that write settles.
+const inventoryCacheGeneration = new Map<string, number>();
+let inventoryCacheEpoch = 0;
+const inventoryCacheKey = (identity: string) => `${identity}:license-inventory`;
+const currentInventoryCacheGeneration = (key: string) => inventoryCacheEpoch + (inventoryCacheGeneration.get(key) ?? 0);
+
+/** The cached catalog for one account, or null once it is past its seven days. */
+export function readLicenseInventoryCache(identity: string, now = Date.now()): LicenseInventoryCacheEntry | null {
+  const key = inventoryCacheKey(identity);
+  const entry = inventoryCache.get(key);
+  if (!entry) return null;
+  if (now - entry.storedAt > LICENSE_INVENTORY_CACHE_TTL_MS) {
+    inventoryCache.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+/**
+ * Drop the cached catalog. A confirmed alias write changes the one part of the
+ * table that is otherwise static, so its snapshot is no longer the account's
+ * catalog; an explicit rebuild replaces the entry instead of dropping it, so the
+ * snapshot on screen stays visible while the new one is built.
+ */
+export function invalidateLicenseInventory(identity?: string) {
+  if (identity === undefined) {
+    inventoryCache.clear();
+    inventoryCacheGeneration.clear();
+    // A global clear is used only as an account/session boundary, but any
+    // request already in flight still needs to observe that boundary. The epoch
+    // handles keys that were not in the map when the request began.
+    inventoryCacheEpoch += 1;
+    return;
+  }
+  const key = inventoryCacheKey(identity);
+  inventoryCache.delete(key);
+  inventoryCacheGeneration.set(key, (inventoryCacheGeneration.get(key) ?? 0) + 1);
+}
+
+/** The four states the inventory can be in, read the same way by every surface. */
+export function licenseInventoryStatus(enabled: boolean, resource: Pick<Resource<LicenseInventorySnapshot>, "data" | "error"> | null): LicenseInventoryStatus {
+  if (!enabled) return IDLE_INVENTORY_STATUS;
+  const coverage = resource?.data?.coverage;
+  if (coverage?.state === "complete") {
+    const progress = coverage.indexing ?? null;
+    return { phase: "ready", progress, refreshing: progress !== null };
+  }
+  if (coverage?.state === "building") {
+    return { phase: "building", progress: { indexedCount: coverage.indexedCount, providerTotal: coverage.providerTotal }, refreshing: false };
+  }
+  return resource?.error ? { phase: "unavailable", progress: null, refreshing: false } : IDLE_INVENTORY_STATUS;
+}
+
+/** The honest progress line for a build, naming the rows already on screen. */
+export function licenseInventoryProgressLabel(progress: { indexedCount: number; providerTotal: number | null }, { snapshotOnScreen }: { snapshotOnScreen: boolean }): string {
+  const total = progress.providerTotal === null ? "" : ` of ${progress.providerTotal.toLocaleString()}`;
+  const visible = snapshotOnScreen
+    ? "The complete snapshot remains visible while it finishes."
+    : "The loaded records remain visible while it finishes.";
+  return `Indexing ${progress.indexedCount.toLocaleString()}${total} licenses… ${visible}`;
+}
+
+/**
+ * Fold one inventory read into what is already on screen for the same key.
+ *
+ * A read still in flight keeps the table that is already there, and a newer build
+ * behind a complete snapshot keeps the snapshot's rows while reporting the build
+ * as progress. A failed poll attempt inside a running build keeps the build's own
+ * progress instead of replacing it with an empty read, but only while another
+ * attempt is still coming: on the last attempt no poll remains that could find a
+ * healthy answer, so the failure stands as the failure it is.
+ */
+export function mergeLicenseInventoryRead(
+  previous: Resource<LicenseInventorySnapshot> | null,
+  value: Resource<LicenseInventorySnapshot>,
+  key: string,
+  { attemptsExhausted = false }: { attemptsExhausted?: boolean } = {},
+): Resource<LicenseInventorySnapshot> {
+  const carried = previous && previous.identity === key ? previous : null;
+  if (value.loading) return carried ? { ...carried, loading: true } : value;
+  const before = carried?.data ?? null;
+  const next = value.data;
+  const rebuildingCoverage = next?.coverage.state === "building"
+    ? { indexedCount: next.coverage.indexedCount, providerTotal: next.coverage.providerTotal }
+    : next?.coverage.state === "complete" && next.coverage.indexing
+      ? next.coverage.indexing
+      : null;
+  if (next && rebuildingCoverage && before?.coverage.state === "complete") {
+    return {
+      ...value,
+      data: {
+        ...next,
+        licenses: before.licenses,
+        summary: before.summary,
+        groups: before.groups,
+        activationCredits: before.activationCredits,
+        groupsError: before.groupsError,
+        providerTotal: before.providerTotal,
+        indexedAt: before.indexedAt,
+        counts: before.counts,
+        coverage: { ...before.coverage, indexing: rebuildingCoverage },
+      },
+    };
+  }
+  if (!next && value.error && before?.coverage.state === "building") return attemptsExhausted ? value : { ...value, data: before };
+  // A forced rebuild can fail after a complete catalog was already on screen.
+  // Keep that known-good snapshot with the error attached so operators can
+  // continue filtering and inspecting it instead of mistaking a transient
+  // refresh failure for an empty account.
+  if (!next && value.error && before?.coverage.state === "complete") {
+    // A terminal refresh failure must leave the known-good catalog ready for a
+    // retry, not carry the in-flight `coverage.indexing` marker forever.
+    const { indexing: _indexing, ...stableCoverage } = before.coverage;
+    return { ...value, data: { ...before, coverage: stableCoverage } };
+  }
+  return value;
+}
 
 export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, leasedOnly = false, identity = "signed-out", revision = 0, enabled = true, filters = {}, onUnauthorized }: SearchOptions) {
   const normalizedQuery = query.trim();
@@ -53,7 +211,8 @@ export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, lea
         // that failed mid-build: the build continues in another isolate, so the
         // next attempt is what finishes it rather than a retry of a broken read.
         if (cancelled || value.loading || attempts >= LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS) return;
-        if (licenseDirectoryStatus(true, onScreen).phase !== "building") return;
+        const currentStatus = licenseDirectoryStatus(true, onScreen);
+        if (currentStatus.phase !== "building" && !currentStatus.refreshing) return;
         timer = window.setTimeout(read, INDEX_BUILD_POLL_MS);
       }, onUnauthorized);
     };
@@ -86,4 +245,119 @@ export function useLicenseDirectoryGroups({ query = "", identity = "signed-out",
     };
   }, [enabled, key, normalizedQuery, onUnauthorized]);
   return enabled && result?.identity === key ? result : null;
+}
+
+export type LicenseInventoryHandle = {
+  resource: Resource<LicenseInventorySnapshot> | null;
+  /** Rebuild the catalog: invalidate the cached rows and re-read with refresh=1. */
+  refresh: () => void;
+};
+
+/**
+ * The account's complete license catalog, cached in memory for seven days.
+ *
+ * Two things are deliberate here. First, the cache is keyed by authenticated
+ * identity and never by the dashboard revision, so the main Refresh keeps its
+ * meaning: it re-reads the live uptime, stage and reward data and leaves the
+ * catalog alone. Second, a cached catalog answers the read outright, so
+ * revisiting Licenses does not pay for the index again; only `refresh()` asks the
+ * server to reindex, and even then the snapshot on screen stays visible while the
+ * replacement is built.
+ */
+export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauthorized }: { identity: string; enabled?: boolean; onUnauthorized?: () => void }): LicenseInventoryHandle {
+  const key = inventoryCacheKey(identity);
+  const [token, setToken] = useState(0);
+  const [result, setResult] = useState<Resource<LicenseInventorySnapshot> | null>(null);
+  const resultRef = useRef<Resource<LicenseInventorySnapshot> | null>(null);
+  // Keep the one-shot rebuild marker tied to the account key. A refresh and an
+  // account switch can be batched into one render; a bare boolean could then
+  // spend the old account's rebuild on the newly signed-in account.
+  const forceNext = useRef<string | null>(null);
+  const refresh = useCallback(() => {
+    forceNext.current = inventoryCacheKey(identity);
+    // Remove the cached catalog immediately so a subsequent mount cannot treat
+    // it as the current seven-day answer. `resultRef` below carries the previous
+    // complete rows through the in-flight rebuild for continuity.
+    invalidateLicenseInventory(identity);
+    setToken(current => current + 1);
+  }, [identity]);
+  useEffect(() => {
+    if (!enabled) {
+      // A refresh queued immediately before leaving the Licenses tab must not
+      // leak into the next account/tab lifecycle as an unrequested rebuild.
+      if (forceNext.current === key) forceNext.current = null;
+      setResult(null);
+      return;
+    }
+    if (forceNext.current !== null && forceNext.current !== key) forceNext.current = null;
+    const forced = forceNext.current === key;
+    const cached = readLicenseInventoryCache(identity);
+    const requestGeneration = currentInventoryCacheGeneration(key);
+    let stop: (() => void) | undefined;
+    let timer: number | undefined;
+    let attempts = 0;
+    let cancelled = false;
+    // What is on screen for this key, kept beside the state so the poll below can
+    // ask the same status mapping the inventory asks whether a build is running.
+    // A forced refresh invalidates the module cache before this effect runs, so
+    // keep the last complete resource in a ref as the visual hand-off. It is
+    // still replaced only by a complete, freshly indexed response.
+    const carried = resultRef.current?.identity === key && resultRef.current.data ? resultRef.current : null;
+    // A carried result is only trusted as the visual hand-off for an explicit
+    // refresh. If an alias write or the seven-day TTL invalidated the module
+    // cache, a normal remount must read the new catalog rather than resurrecting
+    // the stale ref; the forced path is the one place where keeping those rows
+    // visible while the replacement builds is intentional.
+    let onScreen: Resource<LicenseInventorySnapshot> | null = forced
+      ? carried
+      : cached
+        ? { identity: key, data: cached.data, loading: false, error: null, partial: cached.partial, missing: cached.missing }
+        : null;
+    if (onScreen) {
+      resultRef.current = onScreen;
+      setResult(onScreen);
+    }
+    const exhausted = () => attempts >= LICENSE_INVENTORY_BUILD_MAX_ATTEMPTS;
+    const publish = (value: Resource<LicenseInventorySnapshot>) => {
+      // Consume the marker once the resource read settles. The loading
+      // publication is synchronous, so retaining it through that first callback
+      // lets a StrictMode/remount restart an explicitly requested refresh if the
+      // request is aborted before it reaches the server.
+      if (forced && !value.loading && forceNext.current === key) forceNext.current = null;
+      onScreen = mergeLicenseInventoryRead(onScreen, value, key, { attemptsExhausted: exhausted() });
+      resultRef.current = onScreen;
+      setResult(onScreen);
+    };
+    const read = () => {
+      attempts += 1;
+      // Only the first attempt of a rebuild asks the server to reindex; the polls
+      // that follow a resumable build read the progress the build already made.
+      const rebuild = forced && attempts === 1;
+      stop = startResourceRead(key, signal => getLicenseInventorySnapshot(rebuild, undefined, signal), value => {
+        // Cache a complete, non-indexing row set for seven days even when an
+        // optional companion read was partial. The partial/missing markers ride
+        // with the cache entry, so a remounted tab can reuse the expensive
+        // catalog without pretending that a failed summary/group/credit read
+        // was fresh. An indexing response is deliberately never cached: it
+        // must keep polling until the replacement is complete.
+        if (value.data?.coverage.state === "complete" && !value.data.coverage.indexing && !value.error && currentInventoryCacheGeneration(key) === requestGeneration) inventoryCache.set(key, { data: value.data, storedAt: Date.now(), partial: value.partial, missing: value.missing.slice() });
+        publish(value);
+        if (cancelled || value.loading || exhausted()) return;
+        const currentStatus = licenseInventoryStatus(true, onScreen);
+        if (currentStatus.phase !== "building" && !currentStatus.refreshing) return;
+        timer = window.setTimeout(read, INVENTORY_BUILD_POLL_MS);
+      }, onUnauthorized);
+    };
+    // A cached catalog answers the read on its own; only a rebuild asks again.
+    if (forced || !onScreen) read();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      stop?.();
+      // Keep an unsettled marker through a normal effect cleanup so a remount can
+      // retry the explicit refresh. The next effect clears it when the account
+      // key differs, and the disabled branch clears it when the page is left.
+    };
+  }, [enabled, identity, key, onUnauthorized, token]);
+  return { resource: enabled && result?.identity === key ? result : null, refresh };
 }

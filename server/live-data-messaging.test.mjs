@@ -8,8 +8,9 @@ const licenseId = "owned-license";
 const leaseCode = "lease-code";
 const leaseDetails = { endAt: "2027-09-01T12:00:00.000Z", startAt: "2026-09-01T12:00:00.000Z", leaseCode, sharePercentage: 45, minUptimePercentage: 60 };
 const membership = { id: licenseId, alias: null, attested: null, isBound: true, isLeased: true };
-// Captured licenses.list rows carry leaseId and no leaseFrom/leaseTo dates.
-const licenseRow = { id: licenseId, alias: "Synthetic license", ownerWalletAddress: wallet, isBound: true, isLeased: true, leaseId: leaseCode };
+// The live licenses.list row identifies its lessee, while the lease code is
+// resolved separately by get_lease_id_by_license.
+const licenseRow = { id: licenseId, alias: "Synthetic license", ownerWalletAddress: wallet, nodeId: "node-1", leaseUserId: "ulo-user", leaseTo: "2027-09-01T12:00:00.000Z" };
 const eligibilityRow = { isEligible: true, reason: "OK", activeLeaseId: leaseCode, conversationId: "conversation-1", unoUserId: "uno-user", uloUserId: "ulo-user", unoOptedIn: true, uloOptedIn: true };
 const conversation = { id: "conversation-1", leaseId: leaseCode, unoUserId: "uno-user", uloUserId: "ulo-user", createdAt: "2026-09-01T12:00:00.000Z", updatedAt: "2026-09-10T12:00:00.000Z", unoBlockedAt: null, uloBlockedAt: null, unoLastReadAt: null, uloLastReadAt: null };
 const emptyConversation = Object.fromEntries(["id", "leaseId", "unoUserId", "uloUserId", "createdAt", "updatedAt", "unoBlockedAt", "uloBlockedAt", "unoLastReadAt", "uloLastReadAt"].map(field => [field, null]));
@@ -30,7 +31,7 @@ function adapter({ license = licenseRow, eligibility = [eligibilityRow], convers
 
 const readTarget = options => adapter(options).readOwnedMessagingTarget(session, { licenseId, page: 1 });
 
-test("messaging target binds the ownership-checked license row to the lease by leaseId", async () => {
+test("messaging target binds a real license row to its lease through eligibility", async () => {
   const target = await readTarget();
   assert.equal(target.leaseId, leaseCode);
   assert.equal(target.leaseStartAt, leaseDetails.startAt);
@@ -40,10 +41,14 @@ test("messaging target binds the ownership-checked license row to the lease by l
   assert.equal(target.eligibility.activeLeaseId, leaseCode);
 });
 
-test("a licenses.list row naming a different lease or no lease fails closed", async () => {
+test("a conflicting optional lease or ULO identity fails closed", async () => {
   await assert.rejects(readTarget({ license: { ...licenseRow, leaseId: "other-lease" } }), { code: "MESSAGING_LEASE_MISMATCH", status: 502 });
-  const { leaseId: _omittedLeaseId, ...unboundRow } = licenseRow;
-  await assert.rejects(readTarget({ license: unboundRow }), { code: "MESSAGING_LEASE_MISMATCH", status: 502 });
+  await assert.rejects(readTarget({ license: { ...licenseRow, leaseUserId: "other-ulo" } }), { code: "MESSAGING_LEASE_MISMATCH", status: 502 });
+});
+
+test("a row that publishes the matching lease code remains accepted", async () => {
+  const target = await readTarget({ license: { ...licenseRow, leaseId: leaseCode } });
+  assert.equal(target.leaseId, leaseCode);
 });
 
 test("eligibility naming a different lease or no lease fails closed", async () => {

@@ -1,6 +1,8 @@
 import { RotateCcw, SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AccountStatus, WalletSettings } from "../lib/bff-client";
+import { DEFAULT_ACCENT } from "../lib/theme";
+import { AccentColorSettings } from "./accent-color-settings";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Switch } from "./ui/switch";
@@ -37,7 +39,7 @@ function settingRows(settings: WalletSettings): Array<[string, string]> {
   ];
 }
 
-export function SettingsWorkspace({ data, missing }: { data: AccountStatus; missing: string[] }) {
+export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAccentColorChange = () => {}, onAccentColorReset = () => {} }: { data: AccountStatus; missing: string[]; accent?: string; onAccentColorChange?: (value: string) => void; onAccentColorReset?: () => void }) {
   const current = useMemo(() => draftFromSettings(data.wallet), [data.wallet]);
   const [draft, setDraft] = useState<SettingsDraft | null>(current);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -56,6 +58,7 @@ export function SettingsWorkspace({ data, missing }: { data: AccountStatus; miss
   };
 
   return <div className="space-y-5">
+    <AccentColorSettings value={accent} onChange={onAccentColorChange} onReset={onAccentColorReset} />
     <Card className="settings-workspace">
       <CardHeader className="settings-workspace-header">
         <div>

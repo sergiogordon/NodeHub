@@ -8,6 +8,7 @@ import { DASHBOARD_PAGES, type DashboardPage } from "../lib/navigation";
 import type { ConnectionPresentation } from "../lib/connection-state";
 import { operatorContextHref, useOperatorContext, type OperatorContext } from "../lib/operator-context";
 import { OperatorContextBar } from "./operator-context-bar";
+import type { Theme } from "../lib/theme";
 
 const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, Dispenser: PackageOpen, Messages: MessageSquare, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
@@ -40,10 +41,12 @@ type ShellProps = {
   onRefresh: () => Promise<void>;
   demoMode: boolean;
   lastUpdated: Date | null;
+  theme?: Theme;
+  onToggleTheme?: () => void;
   children: ReactNode;
 };
 
-export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, lastUpdated, children }: ShellProps) {
+export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, lastUpdated, theme, onToggleTheme, children }: ShellProps) {
   const { context } = useOperatorContext();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -125,12 +128,12 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
             {demoMode && <span className="status-badge status-badge-demo" title="This dashboard is using synthetic fixture data"><CircleDot size={13} aria-hidden="true" />Demo data</span>}
             <span className="hidden text-xs text-[var(--text-subtle)] xl:inline">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Awaiting update"}</span>
             <span className="hidden items-center gap-1.5 text-xs text-[var(--text-subtle)] lg:flex"><span className={"status-dot " + (demoMode || authenticated ? "status-dot-live" : "status-dot-warning")} aria-hidden="true" />{demoMode ? "Local fixture" : authenticated ? "Unetwork" : "Awaiting sign-in"}</span>
-            <ThemeToggle /><div className="min-w-0 text-right">
+            {theme && onToggleTheme ? <ThemeToggle theme={theme} onToggle={onToggleTheme} /> : <ThemeToggle />}<div className="min-w-0 text-right">
               <ConnectionStatus state={connection} className="text-xs font-semibold" />
               <p className="topbar-wallet mt-1 max-w-64">{walletLabel}</p>
             </div>{authenticated ? <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label={demoMode ? "Exit demo session" : "Sign out of Unetwork"}><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">{demoMode ? "Exit demo" : "Sign out"}</span></Button> : <Button size="sm" onClick={onConnect} disabled={busy} aria-label="Connect wallet"><WalletCards size={15} aria-hidden="true" /><span className="hidden sm:inline">Connect wallet</span></Button>}</div>
         </header>
-        <main id="main-content" className="main-content mx-auto max-w-[1360px] p-5 md:p-8">
+        <main id="main-content" className="main-content mx-auto p-5 md:p-8">
           <div className="page-intro mb-6 flex items-start justify-between gap-4">
             <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className="page-heading">{active}</h1><p className="page-description mt-2">{page.description}</p></div>
             <div className="page-actions shrink-0 text-right"><Button variant="outline" size="sm" onClick={refresh} disabled={loading || busy || refreshing} aria-label={authenticated ? "Refresh account" : "Check connection"}>

@@ -3,6 +3,10 @@ import { MAX_LICENSE_LIST_PAGE_SIZE } from "./read-contracts.mjs";
 
 export const LICENSE_DIRECTORY_SEARCH_ROUTE = "/api/licenses/search";
 export const LICENSE_DIRECTORY_GROUPS_ROUTE = "/api/licenses/groups";
+// The complete-inventory route. Unlike search it is not a paged view of the
+// index: it answers the whole projected row set once, so the client can hold one
+// snapshot and filter locally instead of re-reading the provider per page.
+export const LICENSE_INVENTORY_ROUTE = "/api/licenses/inventory";
 
 // The first read of every build asks for the largest page the request contract
 // admits; every later read reuses whatever size that probe proved the provider
@@ -147,6 +151,22 @@ export function parseLicenseDirectoryQuery(params = new URLSearchParams()) {
 export function parseLicenseDirectoryGroupsQuery(params = new URLSearchParams()) {
   assertAllowedKeys(params, ["q"]);
   return Object.freeze({ query: parseQueryValue(singleParam(params, "q")) });
+}
+
+/**
+ * The inventory route's only parameter is the guarded rebuild.
+ *
+ * An empty query is the normal read: the account's stored snapshot, or a build
+ * already in flight. `refresh=1` is the explicit, operator-initiated rebuild -
+ * the one request allowed to spend the account-wide provider read while a
+ * complete snapshot is still fresh - so it is the one value accepted here, and no
+ * other spelling is quietly treated as it.
+ */
+export function parseLicenseInventoryQuery(params = new URLSearchParams()) {
+  assertAllowedKeys(params, ["refresh"]);
+  const refresh = singleParam(params, "refresh");
+  if (refresh !== undefined && refresh !== "1") throw new ProviderError("LICENSE_DIRECTORY_QUERY_INVALID", 400);
+  return Object.freeze({ refresh: refresh === "1" });
 }
 
 function sessionKey(session) {
@@ -377,10 +397,10 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * indexed and the progress that implies, and answers with that progress when the
    * budget runs out, so the next invocation continues instead of starting over.
    */
-  async function buildDurable(session, key) {
+  async function buildDurable(session, key, { refresh = false } = {}) {
     const state = { pageSize: null, probeHonored: false, probeFellBack: false, probes: 0, pages: 0, owned: null, indexed: 0, complete: false, spent: 0 };
     try {
-      const result = await indexInventoryDurable(session, key, state);
+      const result = await indexInventoryDurable(session, key, state, refresh);
       state.owned = result.totalCount;
       state.indexed = result.indexedCount;
       state.complete = result.complete;
@@ -447,7 +467,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    *   - a snapshot past the maximum age is not served as current, and its rows go
    *     with the refresh that could never finish it.
    */
-  async function indexInventoryDurable(session, key, state) {
+  async function indexInventoryDurable(session, key, state, refresh = false) {
     const persisted = await store.load(key);
     if (persisted?.state.complete === true) {
       const age = now() - Date.parse(persisted.state.indexedAt);
@@ -456,8 +476,11 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
         state.pageSize = persisted.state.pageSize;
         state.owned = index.totalCount;
         state.indexed = index.records.length;
-        if (age <= ttlMs) return Object.freeze({ complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null });
-        return await serveSnapshotAndRefresh(session, key, state, persisted, index);
+        // A rebuild the operator asked for skips the freshness shortcut: the
+        // whole point of `refresh=1` is to replace a snapshot that is still
+        // inside its TTL.
+        if (!refresh && age <= ttlMs) return Object.freeze({ complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null });
+        return await serveSnapshotAndRefresh(session, key, state, persisted, index, refresh);
       }
       // Past the maximum age the snapshot is not served as current, whatever else
       // happens: the rows go, and the refresh built against those rows goes with
@@ -486,8 +509,12 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * would come back, one request later, wherever the operator's next search
    * happened to land.
    */
-  async function serveSnapshotAndRefresh(session, key, state, persisted, index) {
-    if (persisted.state.updatedAt === persisted.state.indexedAt) {
+  async function serveSnapshotAndRefresh(session, key, state, persisted, index, force = false) {
+    // The stamp-only first answer exists to keep a dusty snapshot from making the
+    // operator's search wait for a provider. A forced refresh has already asked
+    // for that wait, so it builds the replacement in this invocation instead of
+    // spending this one on the stamp and the next one on the work.
+    if (!force && persisted.state.updatedAt === persisted.state.indexedAt) {
       store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: new Date(now()).toISOString() });
       return Object.freeze({
         complete: true,
@@ -879,30 +906,112 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * with a refresh indicator when that snapshot is old enough to be replaced - or
    * the honest progress of a build that has not finished.
    */
-  async function load(session) {
+  async function load(session, { refresh = false } = {}) {
     const key = sessionKey(session);
     const cached = cache.get(key);
-    if (cached?.result && cached.expires > now()) return touch(cache, key, cached).result;
-    if (cached?.pending) return cached.pending;
-    if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
-    const pending = store
-      ? buildDurable(session, key)
-      : build(session).then(index => ({ state: "ready", index }));
-    cache.set(key, { pending });
-    pending.then(result => {
-      if (cache.get(key)?.pending !== pending) return;
-      // A build that is still running is deliberately not cached: the next
-      // request must continue it, and caching progress would replay a stale
-      // answer until the TTL closed.
-      // A served snapshot that owes a refresh is not cached either: the next
-      // request is the one that replaces it, and a cached answer would hold that
-      // replacement back for a whole TTL while the index stayed old.
-      if (result.state === "building" || result.refreshing) cache.delete(key);
-      else cache.set(key, { result, expires: now() + ttlMs });
-    }, () => {
-      if (cache.get(key)?.pending === pending) cache.delete(key);
-    });
-    return pending;
+    // A forced rebuild skips the warm answer: replacing it is what it was asked
+    // for. A forced request that meets a normal build already in flight queues
+    // one forced walk behind it rather than starting a second walk in parallel;
+    // the queued promise is shared by any other forced callers.
+    if (!refresh && cached?.result && cached.expires > now()) return touch(cache, key, cached).result;
+    const startBuild = (forced) => {
+      if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
+      const pending = store
+        ? buildDurable(session, key, { refresh: forced })
+        : build(session).then(index => ({ state: "ready", index }));
+      cache.set(key, { pending, refresh: forced });
+      pending.then(result => {
+        if (cache.get(key)?.pending !== pending) return;
+        // A build that is still running is deliberately not cached: the next
+        // request must continue it, and caching progress would replay a stale
+        // answer until the TTL closed.
+        // A served snapshot that owes a refresh is not cached either: the next
+        // request is the one that replaces it, and a cached answer would hold that
+        // replacement back for a whole TTL while the index stayed old.
+        if (result.state === "building" || result.refreshing) cache.delete(key);
+        else cache.set(key, { result, expires: now() + ttlMs });
+      }, () => {
+        if (cache.get(key)?.pending === pending) cache.delete(key);
+      });
+      return pending;
+    };
+    if (cached?.pending) {
+      if (!refresh || cached.refresh === true) return cached.pending;
+      const queued = cached.pending.then(() => startBuild(true), () => startBuild(true));
+      cache.set(key, { pending: queued, refresh: true });
+      return queued;
+    }
+    return startBuild(refresh);
+  }
+
+  /**
+   * The account's whole projected inventory, in the shape the inventory route
+   * serves it: every row the index holds, the group list beside it, the facet
+   * counts those rows imply, and the coverage that says how far the build got.
+   *
+   * This is the one read that answers with the complete row set instead of a
+   * page, because it exists so the client can hold the fleet once and filter
+   * locally rather than the provider being walked again on every interaction.
+   * A build that has not finished answers with honest progress and no rows: the
+   * caller keeps whatever complete snapshot it already has on screen, which is
+   * the same rule the search route's building envelope follows.
+   */
+  async function snapshot(session, params = new URLSearchParams()) {
+    const { refresh } = parseLicenseInventoryQuery(params);
+    // Groups are part of the static catalog returned by this route. An explicit
+    // inventory rebuild should re-read them too, while the client continues to
+    // show its previous complete snapshot until the new response is ready.
+    if (refresh) {
+      const key = sessionKey(session);
+      // Join an already-running group read just as the index path joins its
+      // refresh promise. A second forced request must refresh a completed cache,
+      // but it must not discard an in-flight read and spend that provider call a
+      // second time for the same account.
+      if (!groupCache.get(key)?.pending) groupCache.delete(key);
+    }
+    const loaded = await load(session, { refresh });
+    let groupIndex = null;
+    let groupsError = null;
+    try {
+      groupIndex = await getGroups(session);
+    } catch (error) {
+      // A group read is an optional companion to the account index. Keep an
+      // honest build/complete row answer when that companion is unavailable,
+      // but never turn an ownership/session failure into a partial answer.
+      if (error?.status === 401) throw error;
+      groupsError = error;
+    }
+    if (loaded.state === "building") {
+      return {
+        state: "building",
+        licenses: [],
+        groups: groupIndex?.groups ?? [],
+        ...(groupsError ? { groupsError: groupsError.code ?? "PROVIDER_READ_FAILED" } : {}),
+        counts: { all: 0, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 },
+        coverage: { state: "building", indexedCount: loaded.progress.indexedCount, providerTotal: loaded.progress.providerTotal, indexedAt: null },
+      };
+    }
+    const index = loaded.index;
+    return {
+      // A row-complete index with an unavailable companion is still useful, but
+      // it is not a fully ready catalog. Keep that distinction in the directory
+      // result itself as well as the route's per-source status so a direct
+      // caller cannot mistake an empty group list for a successful group read.
+      state: groupsError ? "partial" : "ready",
+      licenses: index.records,
+      groups: groupIndex?.groups ?? [],
+      ...(groupsError ? { groupsError: groupsError.code ?? "PROVIDER_READ_FAILED" } : {}),
+      counts: summarize(index.records),
+      coverage: {
+        state: "complete",
+        indexedCount: index.records.length,
+        providerTotal: index.totalCount,
+        indexedAt: index.indexedAt,
+        // A snapshot served while its replacement is underway names that
+        // replacement's progress, exactly as the search route's coverage does.
+        ...(loaded.refreshing ? { indexing: loaded.refreshing } : {}),
+      },
+    };
   }
 
   async function search(session, params = new URLSearchParams()) {
@@ -970,5 +1079,5 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     store?.reset(refreshSlot(key));
   }
 
-  return Object.freeze({ load, search, groups, invalidate });
+  return Object.freeze({ load, snapshot, search, groups, invalidate });
 }

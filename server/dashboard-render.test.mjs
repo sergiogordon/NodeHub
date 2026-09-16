@@ -37,6 +37,15 @@ globalThis.__NODEHUB_SYNC_COMPONENTS__ = {
 const views = compiled.exports;
 const render = (view, props) => renderToStaticMarkup(createElement(views[view], props));
 
+// The Licenses page renders one complete cached catalog plus a live overlay, so
+// every synthetic render here has to hand it both halves and a snapshot phase.
+const inventoryProps = ({ licenses = [], groups = [], providerTotal = licenses.length, indexedAt = null, data, loading = false, error = null, phase = "ready", progress = null, refreshing = false, ...rest } = {}) => ({
+  snapshot: { data: data === undefined ? { licenses, groups, providerTotal, indexedAt } : data, loading, error },
+  snapshotStatus: { phase, progress, refreshing },
+  onRefreshInventory() {},
+  ...rest,
+});
+
 test("connected-wallet UI shows two explicit steps and one sign-in action", () => {
   const state = connectionPresentation({ authenticated: false, walletReady: true, checking: false, busy: false });
   const header = render("ConnectionStatus", { state });
@@ -257,7 +266,7 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.match(editable, /Review only/);
   assert.doesNotMatch(editable, /Confirm alias change|Alias saved/); // no write or success before user interaction
   assert.match(readFileSync(new URL("../src/components/license-alias-editor.tsx", import.meta.url), "utf8"), /Live save unavailable/);
-  const inventory = render("Licenses", { data: { summary: null, licenses: [license], groups: [] }, missing: [] });
+  const inventory = render("LicenseInventory", inventoryProps({ licenses: [license] }));
   assert.match(inventory, /Open license My device/);
   assert.match(inventory, /role="table"/);
   assert.equal((inventory.match(/role="columnheader"/g) ?? []).length, 10);
@@ -269,6 +278,51 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.match(leased, />Messages</);
   const messaging = render("LicenseMessaging", { licenseId: license.id, page: 1, licenseAlias: license.alias, identity: "test-account", revision: 0, onUnauthorized() {} });
   assert.match(messaging, /Loading license messaging/);
+});
+
+test("the complete license inventory renders every snapshot row and takes stage from the live overlay", () => {
+  const rows = Array.from({ length: 12 }, (_, index) => ({ id: `license-${index}`, alias: `Inventory ${index}`, isBound: true, isLeased: false, validationLastSuccessAt: "2026-09-14T04:00:00.000Z" }));
+  const live = [
+    { licenseId: "license-0", leased: true, bound: true, flagged: false, uptime7d: 0.5, ups24hMicros: 1000000, ups7dMicros: 7000000, ups30dMicros: 13000000, upsAllMicros: 20000000 },
+    { licenseId: "license-1", leased: false, bound: true, flagged: true, uptime7d: 0.25, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0 },
+  ];
+  const ready = render("LicenseInventory", inventoryProps({ licenses: rows, indexedAt: "2026-09-14T04:00:00.000Z", performance: live }));
+  // Every catalog row is on screen, with the header row counted for assistive tech.
+  assert.equal((ready.match(/role="row"/g) ?? []).length, rows.length + 1);
+  assert.match(ready, /aria-rowcount="13"/);
+  assert.match(ready, /aria-colcount="10"/);
+  assert.match(ready, /aria-rowindex="13"/);
+  assert.doesNotMatch(ready, /aria-busy/);
+  assert.match(ready, /12 of 12 licenses shown/);
+  assert.match(ready, /Select all 12 licenses matching the current filters/);
+  assert.match(ready, /The inventory scrolls inside its own frame/);
+  assert.doesNotMatch(ready, /aria-label="Licenses pagination"/);
+  // Live leased/flagged values, not the snapshot's, drive counts and badges.
+  assert.match(ready, /Leased<span class="license-chip-count">1<\/span>/);
+  assert.match(ready, /Flagged<span class="license-chip-count">1<\/span>/);
+  assert.match(ready, />Flagged</);
+  // Uptime and last check-in keep telling the reader where they came from.
+  assert.match(ready, /50\.00%/);
+  assert.match(ready, />snapshot</);
+  assert.match(ready, /Last check-in \(snapshot\)/);
+  const building = render("LicenseInventory", inventoryProps({ licenses: rows, phase: "building", refreshing: true, progress: { indexedCount: 40, providerTotal: 5005 } }));
+  assert.match(building, /aria-busy="true"/);
+  assert.match(building, /Indexing 40 of 5,005 licenses/);
+  assert.equal((building.match(/role="row"/g) ?? []).length, rows.length + 1);
+  // A failed rebuild behind a complete snapshot keeps the snapshot; only a read
+  // that left nothing behind it may say the inventory is unavailable.
+  const stale = render("LicenseInventory", inventoryProps({ licenses: rows, phase: "ready", error: "Nope" }));
+  assert.equal((stale.match(/role="row"/g) ?? []).length, rows.length + 1);
+  assert.match(stale, /Showing the previous complete snapshot/);
+  for (const [props, expected] of [
+    [inventoryProps({ data: null, phase: "unavailable", error: "Nope" }), /unavailable right now/],
+    [inventoryProps({ data: null, phase: "building" }), /Loading the complete account inventory/],
+  ]) {
+    const html = render("Licenses", props);
+    assert.match(html, expected);
+    assert.doesNotMatch(html, /No licenses returned/);
+    assert.doesNotMatch(html, /NaN|undefined|Invalid Date/);
+  }
 });
 
 test("license workspace reports lease details and never turns missing booleans into facts", () => {
@@ -492,8 +546,18 @@ test("every account page renders its populated read projection", () => {
   }
   const nodes = render("Nodes", { missing: [], data: { fleetSummary: [{ boundLicenses: 2, availableToLease: 1, ups7dMicros: 7000000 }], daily: summary.daily, licensePerformance: [{ alias: "Test license", nodeId: "test-node-1", bound: true, ups24hMicros: 1000000, ups7dMicros: 7000000, upsAllMicros: 12000000 }] } });
   assert.match(nodes, /Fleet performance/); assert.match(nodes, /Test license/); assert.match(nodes, /12\.00/);
-  const licenses = render("Licenses", { missing: [], data: { summary: { totalLicensesCount: 3, activeLicensesCount: 2, boundLicensesCount: 2 }, activationCredits: 4, licenses: [{ id: "test-license", alias: "Test inventory", isBound: true, isLeased: false, attested: true }], groups: [{ name: "Test group", licenseCount: 3 }] } });
+  const licenses = render("LicenseInventory", inventoryProps({
+    licenses: [
+      { id: "test-license", alias: "Test inventory", isBound: true, isLeased: false, attested: true },
+      { id: "test-license-2", alias: "Test inventory two", isBound: true, isLeased: true },
+      { id: "test-license-3", alias: "Test inventory three", isLeased: false },
+    ],
+    groups: [{ name: "Test group", licenseCount: 3 }],
+    providerTotal: 3,
+    indexedAt: today + "T12:00:00.000Z",
+  }));
   assert.match(licenses, /Test inventory/); assert.match(licenses, /Test group/); assert.match(licenses, /Search all 3 licenses by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
+  assert.match(licenses, /Refresh inventory/); assert.match(licenses, /Last check-in \(snapshot\)/); assert.match(licenses, /Snapshot captured/);
   const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
   assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/);
   const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };
@@ -509,7 +573,7 @@ test("empty account pages do not fabricate activity or balances", () => {
   const pages = [
     ["Rewards", { data: summary, missing: [] }, /No payouts returned/],
     ["Nodes", { data: { fleetSummary: [], daily: [], licensePerformance: [] }, missing: [] }, /No fleet performance records returned/],
-    ["Licenses", { data: { summary: null, activationCredits: null, licenses: [], groups: [] }, missing: [] }, /No licenses returned/],
+    ["LicenseInventory", inventoryProps({ licenses: [] }), /No licenses returned/],
     ["Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 0, requests: [] } }, /No bridge requests returned/],
     ["Account", { data: { kyc: null, wallet: null, messaging: null }, settings: false }, /No verification status returned/],
     ["Account", { data: { wallet: null }, settings: true }, /Lease preferences/],
@@ -620,7 +684,10 @@ test("a current unauthorized account read clears data and invalidates displayed 
   assert.match(states.at(-1).error, /session has ended/);
   assert.equal(invalidations, 1);
   assert.match(source, /setSession\(signedOutSession\);\s+setAuthErrorCode\(null\)/);
-  assert.equal((source.match(/revision, expireSession\)/g) ?? []).length, 6);
+  // Every account-scoped resource read binds the revision and the session
+  // invalidation. Keep the exact count so a newly added read or a dropped
+  // binding both require an intentional test update.
+  assert.equal((source.match(/revision, expireSession\)/g) ?? []).length, 7);
   assert.match(source, /<History[^>]*onUnauthorized=\{expireSession\}/);
 });
 

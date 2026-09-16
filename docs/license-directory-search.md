@@ -32,12 +32,15 @@ conversation checks remain required.
 The index behavior below applies to browsing and queries with advanced filters,
 not to the interactive lookup described above.
 
-NodeHub keeps table rendering paginated, but a license query is no longer
-limited to the currently visible provider page. A first account-wide browse or
-query for an authenticated account builds a short-lived server-side directory from the
-verified `licenses.list` pages, using `take=100` with a maximum concurrency of
-four. The provider-reported total is reconciled before the index is marked
-complete; missing, duplicate, substituted, or drifting pages fail closed.
+The Licenses workspace requests an authenticated inventory snapshot. The server
+builds that snapshot from the verified `licenses.list` pages, probing the
+largest contract-supported page first and adapting to the provider's effective
+page cap (falling back to the captured 100-row size) with a maximum concurrency
+of four. It reconciles the provider-reported total before marking the snapshot
+complete. Missing, duplicate, substituted, or drifting pages fail closed. A
+durable directory can answer with `building` progress while the next bounded
+invocation resumes the walk; no partial prefix is presented as a complete
+account inventory.
 
 The directory is keyed by the authenticated subject and wallet. The browser
 can send only a bounded query, page, page size, leased-only flag, and
@@ -48,11 +51,13 @@ reason lookups. Results stay capped at 100 rows per browser response, with a
 source page recorded at the existing 20-row detail boundary so a selected
 result can be re-read safely by the existing ownership checks.
 
-The Licenses inventory warms the directory on authenticated browse, so its
-headline totals and status facets are account-wide even before a query is
-entered. Nodes, Dispenser, and Messages warm it when a query is entered; their
-default views stay on the already-loaded provider page to avoid an unnecessary
-full scan. Every query still searches the complete account index.
+The Licenses inventory renders every record in the complete snapshot. Search,
+status filters, sorting, selection, and CSV export all run locally across the
+full loaded set; there is no Licenses-table pagination. The browser keeps the
+last complete snapshot visible while a resumable build or an explicit refresh
+is in progress. Nodes, Dispenser, and Messages retain their existing paged or
+query-specific behavior and still use the directory when their surfaces need
+it.
 
 The following surfaces use the directory:
 
@@ -61,11 +66,39 @@ The following surfaces use the directory:
 - Dispenser inventory
 - Messages license target picker
 
-The search response includes account-wide counts for all, reporting, leased,
-bound, flagged, and in-transit records. Status and advanced inventory filters
-are applied server-side before pagination, so a filtered page is not silently
-limited to the currently rendered rows. The browser still receives at most 100
-records at a time.
+The snapshot response includes the projected licenses, account-wide summary,
+groups, activation-credit balance, `providerTotal`, and `indexedAt`. Its
+coverage state is explicit, so the client can distinguish a complete snapshot
+from a resumable build. Search responses for the other workspaces continue to
+include account-wide counts for all, reporting, leased, bound, flagged, and
+in-transit records and remain capped at 100 records per browser response.
+
+### Snapshot route
+
+`GET /api/licenses/inventory` answers the complete inventory. It is
+authenticated and account-scoped exactly like the search route: the account is
+the session's own subject and wallet, the client cannot name one, and the
+session is resolved again after the account-wide read so a build that outlives
+its session is refused rather than answered.
+
+The only accepted parameter is `refresh=1`, the guarded rebuild the **Refresh
+inventory** action sends. Every other value - `refresh=true`, `refresh=0`, a
+repeated parameter, or any unknown key - is a `400`
+`LICENSE_DIRECTORY_QUERY_INVALID` before the provider is read. An ordinary
+request with no parameter is the cheap read: the stored snapshot, or a build
+already in flight. On the durable path `refresh=1` skips the freshness shortcut
+even while the snapshot is inside its TTL and rebuilds the replacement slot, so
+a snapshot serving the answer is never dropped while its replacement is built.
+
+The response's `licenses` array is the whole projected row set rather than one
+page, `counts` is the facet summary of those rows, and `coverage` is the same
+shape the search route publishes: `complete` with `indexedCount`,
+`providerTotal`, `indexedAt`, and an `indexing` progress object when a
+replacement is underway, or `building` with `indexedAt: null` and an empty
+`licenses` array. The provider-reported summary and activation-credit balance
+are read beside the index; if either fails, the envelope is `partial` with that
+source marked `error` and the complete rows are still returned, because a
+missing auxiliary read is not an empty fleet.
 
 The indexer first requests the largest supported page. If the provider returns
 the observed 20-row boundary instead, NodeHub adapts to that effective page
@@ -77,10 +110,18 @@ provider group catalog. Opening or filtering groups does not trigger a 5,005-
 license scan. Group actions remain read-only until the provider write contract
 and post-write behavior are verified.
 
-The current cache is process-local with a 120-second TTL and bounded account
-capacity. That keeps repeated searches fast on a warm BFF while avoiding
-persisting provider license data by default. A multi-instance deployment
-should replace this cache with an encrypted, tenant-scoped shared snapshot or
-cache; the same completeness, subject binding, and fail-closed rules must be
-preserved. A verified alias write invalidates the account directory after its
-single provider attempt so a subsequent search rebuilds from fresh data.
+The browser keeps one complete snapshot per authenticated identity in memory
+for seven days. It deliberately does not use `localStorage` or
+`sessionStorage` for account-scoped license records. Dashboard Refresh only
+reloads volatile performance and pending-reward overlays; **Refresh inventory**
+is the explicit action that invalidates the static snapshot and starts a guarded
+rebuild. A confirmed alias write also invalidates the snapshot. The BFF keeps
+the existing short server-side directory deduplication and durable resumable
+index; the client cache is the layer that prevents an ordinary refresh from
+re-downloading the catalog.
+
+Uptime, reward windows, leased/bound/flagged stage state, and pending rewards
+are joined by license ID from the complete fleet-performance and pending-reward
+reads. Alias, node/device metadata, split, lease dates, attestation, and last
+check-in remain snapshot fields. The table labels last check-in as snapshot data
+so its possible seven-day age is visible to operators.

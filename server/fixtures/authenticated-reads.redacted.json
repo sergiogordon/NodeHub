@@ -73,7 +73,8 @@
         "flagged": false,
         "ownerId": "fixture-owner",
         "nodeId": "fixture-node-1",
-        "leaseId": "fixture-lease-code",
+        "leaseUserId": "fixture-ulo-user-1",
+        "leaseTo": "2027-09-01T12:00:00.000Z",
         "createdAt": "2026-09-01T12:00:00.000Z",
         "updatedAt": "2026-09-01T12:00:00.000Z",
         "totalCount": 1

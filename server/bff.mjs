@@ -25,9 +25,10 @@ import { ALIAS_COMMAND_CONTRACT, ALIAS_ROUTES, createAliasCommands } from "./lic
 import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
 import { MESSAGING_CONFIRM_ROUTE, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE, MESSAGING_ROUTES, createLicenseMessaging, normalizeMessageBody, parseMessagingQuery } from "./license-messaging.mjs";
+import { MESSAGING_BROADCAST_AUDIENCE_ROUTE, MESSAGING_BROADCAST_CONFIRM_ROUTE, MESSAGING_BROADCAST_PREVIEW_ROUTE, MESSAGING_BROADCAST_ROUTES, createMessagingBroadcast } from "./license-broadcast.mjs";
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
-import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
@@ -871,6 +872,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
     readMessagingConversation: liveData.readMessagingConversation,
   });
+  // The broadcast adapter owns audience selection, the preview binding and the
+  // fail-closed confirm. It is given no request function at all: until a provider
+  // broadcast command is captured there is nothing here that could write, so the
+  // refusal is structural rather than a flag.
+  const messagingBroadcast = createMessagingBroadcast({
+    sessions: accountSessions,
+    readMessagingOptIn: liveData.readMessagingOptIn,
+    readLicenseIdentities: liveData.readLicenseIdentities,
+    readMessagingEligibility: liveData.readMessagingEligibility,
+  });
+  const fixtureMessagingBroadcast = createMessagingBroadcast({
+    sessions: { requireSession: async () => fixtureSession },
+    readMessagingOptIn: async () => authenticatedFixture.messagingOptIn,
+    readLicenseIdentities: async () => authenticatedFixture.licenses.ids,
+    readMessagingEligibility: async () => authenticatedFixture.messagingDetail.eligibility,
+  });
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
@@ -1200,6 +1217,55 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (MESSAGING_BROADCAST_ROUTES.has(url.pathname)) {
+      // Same origin, method, and content-type gates as the single-license
+      // messaging routes, because these are account-scoped messaging reads and
+      // commands rather than general application reads.
+      if (runtimeConfig.mode === "fixture") {
+        try {
+          if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+          if (url.pathname === MESSAGING_BROADCAST_AUDIENCE_ROUTE) {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            const result = await fixtureMessagingBroadcast.audience({}, url.searchParams);
+            json(res, 200, { ...result, data: { ...result.data, source: "synthetic-fixture" } }, requestId, allowedOrigin);
+          } else {
+            if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+            if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_BROADCAST_REQUEST_INVALID", 400);
+            const body = await readJsonBody(req, 16 * 1024);
+            const result = url.pathname === MESSAGING_BROADCAST_PREVIEW_ROUTE
+              ? await fixtureMessagingBroadcast.preview({}, body)
+              : await fixtureMessagingBroadcast.confirm({}, body);
+            json(res, 200, result, requestId, allowedOrigin);
+          }
+        } catch (error) {
+          json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_BROADCAST_REQUEST_FAILED"), requestId, allowedOrigin);
+        }
+        return;
+      }
+      try {
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (url.pathname === MESSAGING_BROADCAST_AUDIENCE_ROUTE) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          json(res, 200, await messagingBroadcast.audience(sessionContext, url.searchParams), requestId, allowedOrigin);
+        } else {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_BROADCAST_REQUEST_INVALID", 400);
+          const body = await readJsonBody(req, 16 * 1024);
+          const result = url.pathname === MESSAGING_BROADCAST_PREVIEW_ROUTE
+            ? await messagingBroadcast.preview(sessionContext, body)
+            : await messagingBroadcast.confirm(sessionContext, body);
+          json(res, 200, result, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_BROADCAST_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     const appRoute = APP_READ_ROUTES[url.pathname];
     if (!appRoute) {
       json(res, 404, errorBody("APP_ROUTE_NOT_FOUND"), requestId, allowedOrigin);
@@ -1221,6 +1287,41 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(url.pathname)) {
           json(res, 503, unavailableResponse(url.pathname, "real_account_required"), requestId, allowedOrigin);
+        } else if (url.pathname === LICENSE_INVENTORY_ROUTE) {
+          // The fixture answers the same complete-inventory shape the live route
+          // does, from the fixture directory, so the client's cache and layout can
+          // be exercised without a provider.
+          assertObservedRouteShape("licenses.uno-summary", authenticatedFixture.licenses.summary);
+          assertObservedRouteShape("licenses.activation-credits", authenticatedFixture.licenses.activationCredits);
+          const snapshot = await fixtureLicenseDirectory.snapshot(fixtureSession, url.searchParams);
+          const building = snapshot.coverage.state === "building";
+          const refreshing = snapshot.coverage.state === "complete" && snapshot.coverage.indexing !== undefined;
+          const complete = !building && !refreshing && !snapshot.groupsError;
+          const sources = fixtureSourceStatus(url.pathname).map((source) => {
+            if (source.id === "licenses.groups" && snapshot.groupsError) return { ...source, state: "error", code: snapshot.groupsError };
+            if (building && ["licenses.groups", "licenses.ids", "licenses.list"].includes(source.id)) return { ...source, state: "unavailable", code: "LICENSE_INVENTORY_BUILDING" };
+            return source;
+          });
+          json(res, 200, {
+            version: 1,
+            route: url.pathname,
+            state: complete ? "ok" : "partial",
+            ...(complete ? {} : { reason: building ? "license_inventory_building" : refreshing ? "inventory_refreshing" : "some_sources_unavailable" }),
+            data: {
+              source: "synthetic-fixture",
+              licenses: snapshot.licenses,
+              summary: authenticatedFixture.licenses.summary[0] ?? null,
+              groups: snapshot.groups,
+              groupsError: snapshot.groupsError ?? null,
+              activationCredits: authenticatedFixture.licenses.activationCredits,
+              providerTotal: snapshot.coverage.providerTotal,
+              indexedAt: snapshot.coverage.indexedAt,
+              coverage: { ...snapshot.coverage, metadataComplete: complete },
+              counts: snapshot.counts,
+              fetchedAt: new Date().toISOString(),
+            },
+            sources,
+          }, requestId, allowedOrigin);
         } else if ([LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_DIRECTORY_GROUPS_ROUTE].includes(url.pathname)) {
           const data = url.pathname === LICENSE_DIRECTORY_SEARCH_ROUTE
             ? await fixtureLicenseDirectory.search(fixtureSession, url.searchParams)

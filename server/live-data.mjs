@@ -10,7 +10,7 @@ import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicense
 import { FLEET_PERFORMANCE_ROUTE, scanFleetPerformance } from "./fleet-performance.mjs";
 import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
-import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
@@ -142,6 +142,76 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       const currentSession = await sessions.requireSession(context);
       if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: [{ id: "licenses.groups", state: "ok" }] });
+    }
+    if (pathname === LICENSE_INVENTORY_ROUTE) {
+      // The complete inventory. The rows come from the account's own index, so
+      // this answer is the whole fleet rather than one provider page, and a
+      // client that holds it never has to re-walk the provider to filter or sort.
+      // `refresh=1` is the explicit rebuild the operator asks for; the directory
+      // parses the query before it reads anything, so an unknown parameter cannot
+      // reach the provider.
+      const snapshot = await licenseDirectory.snapshot(session, params);
+      // The provider-reported summary and activation-credit balance are account
+      // reads beside the index rather than part of it, so each one fails on its
+      // own without discarding a complete row set the client can still use. A
+      // read that lost the session is not that: it is rethrown below.
+      const readOptional = async (id) => {
+        try { return { state: "ok", data: await readSource(id, session) }; }
+        catch (error) {
+          if (error.status === 401) throw error;
+          return { state: "error", code: error.code ?? "PROVIDER_READ_FAILED" };
+        }
+      };
+      // While the durable index is still building (or a replacement is running
+      // behind a complete snapshot), do not spend a provider read on the small
+      // side totals on every progress poll. The client carries the previous
+      // complete summary/credit values along with the previous rows and will
+      // receive fresh side reads once the new catalog is complete.
+      const sideReadsNeeded = snapshot.coverage.state === "complete" && !snapshot.coverage.indexing;
+      const pendingCode = snapshot.coverage.state === "building" ? "LICENSE_INVENTORY_BUILDING" : "LICENSE_INVENTORY_REFRESHING";
+      const [summary, activationCredits] = sideReadsNeeded
+        ? await Promise.all([readOptional("licenses.uno-summary"), readOptional("licenses.activation-credits")])
+        : [{ state: "unavailable", code: pendingCode }, { state: "unavailable", code: pendingCode }];
+      // The account-wide read can outlive the session that authorized it, so the
+      // session is resolved again before anything from it is answered.
+      const currentSession = await sessions.requireSession(context);
+      if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      const building = snapshot.coverage.state === "building";
+      const refreshing = snapshot.coverage.state === "complete" && snapshot.coverage.indexing !== undefined;
+      const groupSource = snapshot.groupsError
+        ? { state: "error", code: snapshot.groupsError }
+        : building
+          ? { state: "unavailable", code: "LICENSE_INVENTORY_BUILDING" }
+          : { state: "ok" };
+      const sources = [
+        { id: "licenses.activation-credits", state: activationCredits.state, ...(activationCredits.code ? { code: activationCredits.code } : {}) },
+        { id: "licenses.groups", ...groupSource },
+        { id: "licenses.ids", state: building ? "unavailable" : "ok", ...(building ? { code: "LICENSE_INVENTORY_BUILDING" } : {}) },
+        { id: "licenses.list", state: building ? "unavailable" : "ok", ...(building ? { code: "LICENSE_INVENTORY_BUILDING" } : {}) },
+        { id: "licenses.uno-summary", state: summary.state, ...(summary.code ? { code: summary.code } : {}) },
+      ];
+      const complete = !building && !refreshing && groupSource.state === "ok" && summary.state === "ok" && activationCredits.state === "ok";
+      // `coverage.state` describes the row index itself. Keep companion-read
+      // freshness explicit too, so a complete row set with a missing summary,
+      // credit, or group read cannot be mistaken for a fully fresh catalog.
+      const coverage = { ...snapshot.coverage, metadataComplete: complete };
+      const data = {
+        source: "upstream",
+        licenses: snapshot.licenses,
+        summary: summary.state === "ok" ? summary.data?.[0] ?? null : null,
+        groups: snapshot.groups,
+        groupsError: snapshot.groupsError ?? null,
+        activationCredits: activationCredits.state === "ok" ? activationCredits.data : null,
+        // The index's own totals, repeated at the top level because they are what
+        // the client's progress copy and refresh affordance read.
+        providerTotal: snapshot.coverage.providerTotal,
+        indexedAt: snapshot.coverage.indexedAt,
+        coverage,
+        counts: snapshot.counts,
+        fetchedAt: new Date().toISOString(),
+      };
+      const reason = complete ? undefined : building ? "license_inventory_building" : refreshing ? "inventory_refreshing" : "some_sources_unavailable";
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: complete ? "ok" : "partial", reason, data, sources });
     }
     if (pathname === EARNING_LICENSES_ROUTE) {
       if (params && [...params.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
@@ -324,10 +394,15 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
 
     const lease = await readSource("lease.id-by-license", session, undefined, { licenseId });
     if (!lease) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
-    // Bind the ownership-checked license row to the lease payload by lease
-    // identity. Captured rows carry leaseId; a row without it fails closed
-    // instead of being matched on optional publication dates.
-    if (typeof row.leaseId !== "string" || !row.leaseId || row.leaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
+    // Bind the ownership-checked license row to the lease payload when the
+    // provider publishes a comparable lease identity. The live portal's
+    // license rows derive the leased state from `nodeId` + `leaseUserId` and
+    // resolve the lease code separately through `get_lease_id_by_license`, so
+    // requiring a `leaseId` column here rejects every real lease. A present,
+    // conflicting value still fails closed; an absent value is bound by the
+    // eligibility record below, which is the provider's authoritative
+    // statement of which lease this license is currently under.
+    if (typeof row.leaseId === "string" && row.leaseId && row.leaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
 
     const [conversation, eligibilityRows] = await Promise.all([
       readSource("messaging.conversation-for-lease", session, undefined, { leaseId: lease.leaseCode }),
@@ -341,6 +416,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       throw new ProviderError("MESSAGING_ELIGIBILITY_UNAVAILABLE", 502);
     }
     if (typeof eligibility.unoUserId !== "string" || !eligibility.unoUserId || eligibility.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    // If both provider surfaces publish the ULO identity, they must agree.
+    // This keeps an ownership-checked row from being messaged through a lease
+    // belonging to a different ULO while accepting the live row shape above.
+    if (typeof row.leaseUserId === "string" && row.leaseUserId && typeof eligibility.uloUserId === "string" && eligibility.uloUserId && row.leaseUserId !== eligibility.uloUserId) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
     if (conversation && conversation.leaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
     if (conversation && conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     if (conversation && eligibility.conversationId && conversation.id !== eligibility.conversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
@@ -401,5 +480,23 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return body;
   }
 
-  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
+  // The broadcast audience is assembled from three account reads that already
+  // exist and are already schema-validated: the account-wide messaging opt-in,
+  // the complete license identity list (the only source that carries the
+  // bound/leased flags), and the per-license messaging eligibility record. The
+  // selection policy lives in the broadcast adapter; these stay reads.
+  async function readLicenseIdentities(session) {
+    const identities = await readSource("licenses.ids", session);
+    return identities.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased }));
+  }
+
+  async function readMessagingOptIn(session) {
+    return readSource("messaging.opt-in", session);
+  }
+
+  async function readMessagingEligibility(session, licenseId) {
+    return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
+  }
+
+  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, readLicenseIdentities, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
 }

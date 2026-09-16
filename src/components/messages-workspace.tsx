@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronRight, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, FileText, LoaderCircle, LockKeyhole, Megaphone, MessageSquare, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { getMessageAssistBatch, type AccountStatus, type LicensesOverview, type MessageAssistBatch, type MessageAssistItem } from "../lib/bff-client";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import type { HistoryContext } from "./license-history";
 import { LicenseMessaging } from "./license-messaging";
+import { MessageBroadcastPanel } from "./messages-broadcast";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -111,6 +112,7 @@ function MessageAssistQueue({ data, missing, loading, identity, revision, onUnau
 export function MessagesWorkspace({ data, missing, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading = false, targetPagination, historyContext }: { data?: AccountStatus | null; missing: string[]; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
   const [selectedTarget, setSelectedTarget] = useState<License | null>(null);
   const [autoAssistTargetId, setAutoAssistTargetId] = useState<string | null>(null);
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
   const conversationHeading = useRef<HTMLHeadingElement>(null);
   const selectedIdentity = useRef(historyContext?.identity);
   useEffect(() => {
@@ -118,9 +120,11 @@ export function MessagesWorkspace({ data, missing, accountError, onRetryAccount,
       selectedIdentity.current = historyContext?.identity;
       setSelectedTarget(null);
       setAutoAssistTargetId(null);
+      setBroadcastOpen(false);
     }
   }, [historyContext?.identity]);
   const selectTarget = (license: License, autoAssist = false) => {
+    setBroadcastOpen(false);
     setSelectedTarget({ ...license, preparedRevision: historyContext?.revision });
     setAutoAssistTargetId(autoAssist ? license.id : null);
     window.requestAnimationFrame(() => conversationHeading.current?.focus({ preventScroll: true }));
@@ -129,20 +133,25 @@ export function MessagesWorkspace({ data, missing, accountError, onRetryAccount,
     setSelectedTarget(null); setAutoAssistTargetId(null);
     window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[name="license-search"]')?.focus());
   };
+  const closeBroadcast = () => {
+    setBroadcastOpen(false);
+    window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-message-broadcast-toggle="true"]')?.focus({ preventScroll: true }));
+  };
   return <div className="messages-workspace">
     <div className="message-context-line">
       <p>Private conversations with your operators. Every send starts with your review.</p>
       {data?.optedIn === false && <Badge variant="warning">Messaging opt-in required</Badge>}
       {data?.messaging && !missing.includes("messaging.conversations") && <span>{count(data.messaging.unreadCount)} unread conversations</span>}
+      {historyContext && <Button data-message-broadcast-toggle="true" size="sm" variant={broadcastOpen ? "default" : "outline"} aria-pressed={broadcastOpen} onClick={() => broadcastOpen ? closeBroadcast() : setBroadcastOpen(true)}><Megaphone size={14} aria-hidden="true" />Broadcast to ULOs</Button>}
     </div>
     {accountError && <div className="message-context-line" role="status">
       <p>Account-level signals are unavailable right now. Operator search and conversations below are unaffected.</p>
       {onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry account summary</Button>}
     </div>}
-    <div className={`message-workbench ${selectedTarget ? "has-conversation" : ""}`}>
+    <div className={`message-workbench ${broadcastOpen ? "has-broadcast" : selectedTarget ? "has-conversation" : ""}`}>
       <TargetPicker data={licenses} missing={licensesMissing} loading={licensesLoading} selectedId={selectedTarget?.id ?? null} onSelect={selectTarget} pagination={targetPagination} historyContext={historyContext} />
       <section className="message-target-workspace" aria-label="Selected license messaging">
-        {selectedTarget && historyContext ? <>
+        {historyContext && broadcastOpen ? <MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={closeBroadcast} /> : selectedTarget && historyContext ? <>
           <div className="message-target-workspace-header"><div><Button className="message-back-button" variant="ghost" size="sm" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Operators</Button><h2 ref={conversationHeading} tabIndex={-1}>{selectedTarget.alias || "Unnamed license"}</h2><p className="panel-note">{shortId(selectedTarget.id)}</p></div><Button variant="ghost" size="icon" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div>
           <LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}`} licenseId={selectedTarget.id} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedRevision === historyContext.revision ? selectedTarget.preparedAssist : undefined} autoAssist={autoAssistTargetId === selectedTarget.id} {...historyContext} />
         </> : <div className="message-start-state"><MessageSquare size={32} aria-hidden="true" /><h2>Your next conversation starts here</h2><p>Search for an operator’s license, then select it to read or write a message.</p><span>Drafts stay in this browser. Nothing sends automatically.</span></div>}
