@@ -13,9 +13,15 @@ billed as cached reads.
 
 ## What it watches
 
-The lane watches the newest successful review of `main` produced by
-`.github/workflows/ocr-review.yml` — in practice the scheduled run at 07:00 UTC
-— and the `ocr-ci-review-<run_id>` artifact that run uploads.
+The lane fires the review itself: it dispatches
+`.github/workflows/ocr-review.yml` with `range=auto`, waits for that run, and
+then works the report from that run's `ocr-ci-review-<run_id>` artifact.
+Because the base is resolved at run time, a lane that fires late still reviews
+everything the missed nights would have.
+
+GitHub's scheduler dropped the scheduled event, which is why the trigger lives
+in the automation instead of a `schedule:` block. The workflow keeps its `auto`
+resolution so a fallback cron can be re-added as a one-line change.
 
 ## Gates that stop it
 

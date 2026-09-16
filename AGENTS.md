@@ -47,11 +47,13 @@ the `ASSETS` binding (`server/cloudflare-worker.mjs`, `server/runtime/*`).
 
 ## Pre-production code review
 
-Open Code Review runs nightly on `main` through CI (see
-`.github/workflows/ocr-review.yml`), reviewing everything that landed on `main`
-since the head of the most recent successful review of `main`, whichever
-trigger produced it; a night when `main` has not moved makes no model call at
-all. There is no pre-push requirement: `npm run ocr:review` is no
+Open Code Review runs nightly through the operator-side Codex automation
+"Nightly OCR auto-fix", which dispatches `.github/workflows/ocr-review.yml` with
+`range=auto` (GitHub's own scheduler dropped the event, so no cron is relied
+on), reviewing everything that landed on `main` since the head of the most
+recent successful review of `main`, whichever trigger produced it; when `main`
+has not moved it makes no model call at all. There is no pre-push requirement:
+`npm run ocr:review` is no
 longer a required step before a production push. The commands below stay
 available for ad-hoc use when you want review sooner than the next nightly run.
 They use the configured OpenCode Go provider, and one-time local setup
@@ -66,14 +68,17 @@ from `OPENCODE_GO_API_KEY` or the Codex router's key file:
 Project rules live in `.opencodereview/rule.json`. The local working checklist is `alibaba-findings.md` (gitignored): daily agents must read it, work `fix-now`/`open` items, run `npm run ocr:review` on the diff, then `npx ocr session compare` against the baseline session id in that file. Do not full-scan to see what is already done. Do not treat a green `npm run verify` as a substitute for this review.
 
 CI runs the same diff review via `npm run ocr:ci` in
-`.github/workflows/ocr-review.yml` nightly on `main` at 07:00 UTC and on
+`.github/workflows/ocr-review.yml`, dispatched nightly by the operator-side
+Codex automation "Nightly OCR auto-fix" with `range=auto` and otherwise on
 manual dispatch, pinned to OpenCode Go
 (`https://opencode.ai/zen/go/v1`, OpenAI-compatible) with model
 **`deepseek-flash`** (V4.1 Flash) and `OPENCODE_GO_API_KEY` as an Actions
-secret. The endpoint routes by an `x-opencode-session` header, so every lane
-sends a fresh one; a request without it fails with `MissingSessionID`. A
-same-name repository variable is only accepted when repo variable
-`OCR_ALLOW_VARIABLE_KEY=true` is set, because repository variables are
+secret. GitHub's scheduler dropped the scheduled event, so no cron is relied on.
+A manual `workflow_dispatch` with `range=auto` is the way to force the same
+review by hand. The endpoint routes by an `x-opencode-session` header, so every
+lane sends a fresh one; a request without it fails with
+`MissingSessionID`. A same-name repository variable is only accepted when repo
+variable `OCR_ALLOW_VARIABLE_KEY=true` is set, because repository variables are
 readable by anyone with repository read access; either source is masked in
 logs. Each nightly reviews everything that landed on `main` since the head of
 the most recent successful review of `main`, whichever trigger produced it, and
@@ -88,7 +93,8 @@ advisory; set repo variable
 after the artifact upload, so a failing gate still hands off. Skipped or
 zero-file reviews are explicit NOT REVIEWED failures
 (`OCR_ALLOW_EMPTY_REVIEW=1` to allow), partial reports always fail, and manual
-dispatch reviews the dispatched commit unless `from` and `to` inputs are set.
+dispatch reviews the dispatched commit unless `range=auto` is passed, or
+`from` and `to` select an explicit range.
 Agent handoff: `npm run ocr:notify` after a local CI report, or rely on the CI
 webhook (`OCR_AGENT_WEBHOOK_URL`, optional `OCR_AGENT_REPOSITORY_DISPATCH`).
 The notify lane always binds the report to a revision: set

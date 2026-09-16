@@ -1501,19 +1501,27 @@ function splitOcrJobs(workflow) {
   return [reviewSection, notifySection];
 }
 
-test("ocr workflow runs nightly and on manual dispatch only", () => {
+test("ocr workflow has no cron and only a workflow_dispatch trigger", () => {
   const workflow = readOcrWorkflow();
   const triggerBlock = workflow.slice(0, workflow.indexOf("\npermissions:"));
   assert.ok(triggerBlock.length > 0, "the trigger block must precede the workflow permissions");
 
   assert.match(triggerBlock, /^on:\n/m);
-  assert.match(triggerBlock, /^ {2}schedule:\n/m);
-  assert.match(triggerBlock, /^ {4}- cron: "0 7 \* \* \*"$/m);
   assert.match(triggerBlock, /^ {2}workflow_dispatch:\n/m);
+  // GitHub's scheduler dropped the scheduled event, so the nightly trigger is
+  // an operator-side dispatch with range=auto; no cron remains in the file.
+  assert.doesNotMatch(triggerBlock, /^ {2}schedule:\n/m);
+  assert.doesNotMatch(triggerBlock, /cron:/);
   // No per-pull-request and no per-push review remains.
   assert.doesNotMatch(triggerBlock, /pull_request:/);
   assert.doesNotMatch(triggerBlock, /push:/);
   assert.doesNotMatch(triggerBlock, /branches:/);
+
+  // `range=auto` is the run-time base resolution the nightly automation sends.
+  assert.match(
+    triggerBlock,
+    /^ {6}range:\n {8}description: "Set to 'auto' to review everything since the last successful review of the default branch"\n {8}required: false\n {8}default: ""$/m,
+  );
 
   // The manual-dispatch inputs stay byte-for-byte as they were.
   assert.ok(
@@ -1595,7 +1603,7 @@ test("ocr workflow keeps the fail-closed review architecture", () => {
   assert.doesNotMatch(workflow, /DEEPSEEK/);
 });
 
-test("ocr workflow resolves the nightly range from the previous successful run", () => {
+test("ocr workflow resolves the auto base from the previous successful run", () => {
   const [reviewSection] = splitOcrJobs(readOcrWorkflow());
 
   // The job reads run history with the workflow token, so it holds actions:read.
@@ -1621,21 +1629,21 @@ test("ocr workflow resolves the nightly range from the previous successful run",
   // A failing lookup fails the run instead of quietly falling back: the old
   // `2>/dev/null || true` swallow is gone, the exit status is checked, and a
   // non-zero exit reports an error and stops.
-  const scheduleBranch = reviewSection.slice(
-    reviewSection.indexOf("            schedule)"),
-    reviewSection.indexOf("            *)"),
+  const autoBranch = reviewSection.slice(
+    reviewSection.indexOf("            auto)"),
+    reviewSection.indexOf("            manual)"),
   );
-  assert.ok(scheduleBranch.length > 0, "the schedule branch should be found");
-  assert.doesNotMatch(scheduleBranch, /\|\| true/, "the lookup must not swallow its own failure");
+  assert.ok(autoBranch.length > 0, "the auto branch should be found");
+  assert.doesNotMatch(autoBranch, /\|\| true/, "the lookup must not swallow its own failure");
   // The probe's stderr is suppressed on purpose; the lookup's is not.
   assert.doesNotMatch(lookup, /2>\/dev\/null/);
-  assert.match(scheduleBranch, /if \[ -n "\$previous" \] && git merge-base --is-ancestor "\$previous" HEAD 2>\/dev\/null; then/);
-  assert.match(scheduleBranch, /gh_status=\$\?/);
-  assert.match(scheduleBranch, /if \[ "\$gh_status" -ne 0 \]; then/);
-  assert.match(scheduleBranch, /::error::The OCR base lookup failed/);
+  assert.match(autoBranch, /if \[ -n "\$previous" \] && git merge-base --is-ancestor "\$previous" HEAD 2>\/dev\/null; then/);
+  assert.match(autoBranch, /gh_status=\$\?/);
+  assert.match(autoBranch, /if \[ "\$gh_status" -ne 0 \]; then/);
+  assert.match(autoBranch, /::error::The OCR base lookup failed/);
   assert.ok(
-    scheduleBranch.indexOf("::error::The OCR base lookup failed") <
-      scheduleBranch.indexOf("exit 1"),
+    autoBranch.indexOf("::error::The OCR base lookup failed") <
+      autoBranch.indexOf("exit 1"),
     "the lookup failure must exit non-zero after reporting the cause",
   );
   // The previous head is accepted only while it is still an ancestor of HEAD.
@@ -1656,7 +1664,8 @@ test("ocr workflow resolves the nightly range from the previous successful run",
   // The manual-dispatch fallback is untouched.
   assert.match(reviewSection, /Manual dispatch without inputs reviews the dispatched commit/);
 
-  // The step handles exactly two shapes: the nightly schedule and the manual
+  // The step handles exactly two resolution shapes: the auto base resolution
+  // (the nightly trigger, or a dispatch that passes range=auto) and the manual
   // catch-all. The dead pull-request and push plumbing is gone.
   const rangeStep = reviewSection.slice(
     reviewSection.indexOf("name: Resolve review range"),
@@ -1668,11 +1677,32 @@ test("ocr workflow resolves the nightly range from the previous successful run",
   assert.doesNotMatch(rangeStep, /PR_[A-Z_]+/);
   assert.doesNotMatch(rangeStep, /PUSH_BEFORE/);
   assert.equal((rangeStep.match(/^ {12}(?:\w+|\*)\)$/gm) ?? []).length, 2);
-  assert.match(rangeStep, /^ {12}schedule\)$/m);
-  assert.match(rangeStep, /^ {12}\*\)$/m);
+  assert.match(rangeStep, /^ {12}auto\)$/m);
+  assert.match(rangeStep, /^ {12}manual\)$/m);
   // The branch is declared in this step's env and read by the lookup, so both
   // the checkout ref and the lookup follow the repository default branch.
   assert.match(rangeStep, /DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+
+  // The range input is opt-in and fail-closed: the step reads it from the
+  // dispatch inputs, selects auto for either the schedule event or range=auto,
+  // and stops on any other non-empty value instead of falling through to manual.
+  assert.match(rangeStep, /INPUT_RANGE: \$\{\{ inputs\.range \}\}/);
+  assert.match(
+    rangeStep,
+    /if \[ "\$EVENT_NAME" = "schedule" \] \|\| \[ "\$INPUT_RANGE" = "auto" \]; then\n {12}resolution=auto\n {10}else\n {12}resolution=manual\n {10}fi/,
+  );
+  assert.match(rangeStep, /case "\$resolution" in/);
+  assert.doesNotMatch(rangeStep, /case "\$EVENT_NAME" in/);
+  const rangeGuard = rangeStep.slice(
+    rangeStep.indexOf('if [ -n "$INPUT_RANGE" ]'),
+    rangeStep.indexOf('case "$resolution" in'),
+  );
+  assert.ok(rangeGuard.length > 0, "the range guard should be found");
+  assert.match(rangeGuard, /::error::Unknown range input/);
+  assert.ok(
+    rangeGuard.indexOf("::error::Unknown range input") < rangeGuard.indexOf("exit 1"),
+    "an unknown range input must exit non-zero after reporting the cause",
+  );
 });
 
 test("ocr workflow skips every paid step when there is nothing new", () => {

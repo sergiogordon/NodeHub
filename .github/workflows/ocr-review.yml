@@ -4,14 +4,15 @@ name: Open Code Review
 #   review - runs the nightly review with contents:read and no git credentials.
 #   notify - runs trusted default-branch scripts with the write scope needed for
 #            the optional repository_dispatch handoff.
-# The workflow runs nightly on main (07:00 UTC) and by manual dispatch only.
+# The nightly trigger is the operator-side Codex automation "Nightly OCR
+# auto-fix", which dispatches this workflow with range=auto. There is no GitHub
+# cron any more: GitHub's scheduler dropped the scheduled event. The auto arm is
+# kept so a fallback cron can be re-added as a one-line change.
 # It reviews what landed on main since the head of the most recent successful
 # review of main, whichever trigger produced it, and makes no model call at all
 # on a night when main has not moved.
 
 on:
-  schedule:
-    - cron: "0 7 * * *"
   workflow_dispatch:
     inputs:
       from:
@@ -20,6 +21,10 @@ on:
         default: ""
       to:
         description: "Optional head ref or SHA for a range review (requires from)"
+        required: false
+        default: ""
+      range:
+        description: "Set to 'auto' to review everything since the last successful review of the default branch"
         required: false
         default: ""
 
@@ -69,6 +74,7 @@ jobs:
           INPUT_FROM: ${{ inputs.from }}
           INPUT_TO: ${{ inputs.to }}
           HEAD_SHA: ${{ github.sha }}
+          INPUT_RANGE: ${{ inputs.range }}
         run: |
           set -euo pipefail
           mode=""
@@ -76,10 +82,23 @@ jobs:
           range_to=""
           commit=""
           reason=""
-          # Exactly two shapes: the nightly schedule, and the catch-all manual
-          # dispatch (from/to inputs, or the dispatched commit).
-          case "$EVENT_NAME" in
-            schedule)
+          # Two shapes of base resolution:
+          #   auto   - the nightly trigger, or a dispatch that passes range=auto.
+          #            Either way the base is derived here, at run time, so a late
+          #            dispatch reviews everything the missed nights would have.
+          #   manual - a dispatch with from/to, or a dispatch with neither.
+          # An unrecognised value is refused rather than quietly treated as manual.
+          if [ -n "$INPUT_RANGE" ] && [ "$INPUT_RANGE" != "auto" ]; then
+            echo "::error::Unknown range input '$INPUT_RANGE'. Use range=auto, or from and to, or neither."
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$INPUT_RANGE" = "auto" ]; then
+            resolution=auto
+          else
+            resolution=manual
+          fi
+          case "$resolution" in
+            auto)
               # Base is the head of the most recent successful run of this
               # workflow that reviewed the default branch, whatever triggered
               # it, but only while it is still an ancestor of HEAD: a rewritten
@@ -129,7 +148,7 @@ jobs:
                 range_to="$HEAD_SHA"
               fi
               ;;
-            *)
+            manual)
               if [ -n "$INPUT_FROM" ] && [ -n "$INPUT_TO" ]; then
                 mode=range
                 range_from="$INPUT_FROM"
