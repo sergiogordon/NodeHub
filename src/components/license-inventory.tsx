@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowRight, Download, PackageOpen, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import type { LicenseGroup, LicensePendingRewards, LicenseRecord, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
@@ -6,9 +6,6 @@ import { formatRelativeTime, maskIdentifier, useLicenseIdsMasked } from "../lib/
 import { licensePassEligibility } from "../lib/license-pass";
 import { formatUptime } from "../lib/uptime-format";
 import type { HistoryContext } from "./license-history";
-import { LicenseAliasEditor } from "./license-alias-editor";
-import { LicenseManagement } from "./license-management";
-import { LicenseMessaging } from "./license-messaging";
 import { LicenseInspector, type LicenseEvaluationState } from "./license-inspector";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -24,7 +21,6 @@ type Performance = StatisticsOverview["licensePerformance"][number];
 type StatusFilter = "all" | "reporting" | "available" | "unassigned" | "leased" | "bound" | "flagged" | "transit";
 type SortKey = "alias" | "uptime" | "rewards" | "leaseEnd";
 type RewardWindow = "24h" | "7d" | "30d" | "all";
-type ActionKind = "alias" | "management" | "messaging";
 
 /**
  * The complete account catalog one snapshot read returns: every projected
@@ -101,39 +97,6 @@ function statusTone(label: string): "success" | "warning" | "info" | "muted" {
   return "muted";
 }
 
-function ActionDialog({ title, description, onClose, children }: { title: string; description?: string; onClose: () => void; children: ReactNode }) {
-  const dialogRef = useRef<HTMLElement>(null);
-  const titleId = useId();
-  const descriptionId = useId();
-  const onCloseRef = useRef(onClose);
-  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
-  useEffect(() => {
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const controls = () => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], summary, textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]') ?? []).filter(element => element.getClientRects().length > 0);
-    controls()[0]?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
-      if (event.key !== "Tab") return;
-      const elements = controls(), first = elements[0], last = elements.at(-1);
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.removeEventListener("keydown", onKeyDown); document.body.style.overflow = previousOverflow; previousFocus?.focus(); };
-  }, []);
-  return <div className="action-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <section ref={dialogRef} className="action-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined}>
-      <header className="action-dialog-header">
-        <div className="min-w-0"><h2 id={titleId} className="text-base font-semibold text-[var(--text-strong)]">{title}</h2>{description && <p id={descriptionId} className="mt-1 text-xs leading-5 text-[var(--text-muted)]">{description}</p>}</div>
-        <Button variant="ghost" size="icon" aria-label="Close action dialog" onClick={onClose}><X size={18} aria-hidden="true" /></Button>
-      </header>
-      <div className="action-dialog-body">{children}</div>
-    </section>
-  </div>;
-}
-
 function FilterChip({ active, label, count: value, onClick }: { active: boolean; label: string; count: number | null; onClick: () => void }) {
   return <button type="button" className={`license-filter-chip${active ? " is-active" : ""}`} aria-pressed={active} onClick={onClick}><span className="license-chip-dot" aria-hidden="true" />{label}<span className="license-chip-count">{value == null ? "—" : value.toLocaleString()}</span></button>;
 }
@@ -171,7 +134,12 @@ const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, se
   </div>;
 });
 
-export function LicenseInventory({ snapshot, snapshotStatus, performance = [], performanceUnavailable = performance.length === 0, performanceLoading = false, pendingRewards, pendingRewardsUnavailable = false, historyContext, identity, initialSelectedIds = [], onPrepareDistribution, onRefreshInventory, onOpen, onVisibleRowsChange, onAliasSaved }: {
+// The inspector is being reduced alongside this list. Keep this boundary
+// narrow while the parent still ships the legacy inspector declaration.
+type FocusedInspectorProps = { license: License; performance?: Performance; masked?: boolean; onOpen: () => void };
+const FocusedLicenseInspector = LicenseInspector as unknown as (props: FocusedInspectorProps) => ReturnType<typeof LicenseInspector>;
+
+export function LicenseInventory({ snapshot, snapshotStatus, performance = [], performanceUnavailable = performance.length === 0, performanceLoading = false, identity, initialSelectedIds = [], onPrepareDistribution, onRefreshInventory, onOpen, onVisibleRowsChange }: {
   /** The complete account catalog, cached client-side for seven days. */
   snapshot: { data: LicenseInventorySnapshotView | null; loading: boolean; error?: string | null; partial?: boolean } | null;
   /** What the snapshot read is doing right now, so a build is never rendered as failure. */
@@ -180,8 +148,10 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
   performance?: StatisticsOverview["licensePerformance"];
   performanceUnavailable?: boolean;
   performanceLoading?: boolean;
+  /** Legacy parent wiring retained for compatibility; focused inspection no longer owns pending data. */
   pendingRewards?: LicensePendingRewards | null;
   pendingRewardsUnavailable?: boolean;
+  /** Legacy parent wiring retained for compatibility; actions now live in the full workspace. */
   historyContext?: HistoryContext;
   /** Account identity that owns the ID-masking preference. Defaults to the history context. */
   identity?: string;
@@ -202,11 +172,11 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
   onEvaluate?: (license: License) => void;
   /** Keeps the detail pager aligned with the filtered/sorted inventory. */
   onVisibleRowsChange?: (rows: License[]) => void;
+  /** Legacy parent wiring retained for compatibility. */
   onAliasSaved?: (licenseId: string, alias: string) => void;
 }) {
   const { context, updateContext } = useOperatorContext();
-  const { masked, setMasked } = useLicenseIdsMasked(identity ?? historyContext?.identity ?? "anonymous");
-  const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
+  const { masked, setMasked } = useLicenseIdsMasked(identity ?? "anonymous");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => context.status as StatusFilter);
   const [sortBy, setSortBy] = useState<SortKey>("alias");
@@ -216,7 +186,6 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
   // step when the handoff or the catalog changes afterwards.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(initialSelectedIds));
   const [focusedLicenseId, setFocusedLicenseId] = useState<string | null>(null);
-  const [action, setAction] = useState<ActionKind | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const headerCheckbox = useRef<HTMLInputElement>(null);
   const scrollNoteId = useId();
@@ -236,17 +205,15 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
   const snapshotLoading = snapshotData == null && !snapshotUnavailable;
   const progressLabel = progress ? licenseInventoryProgressLabel(progress, { snapshotOnScreen: Boolean(snapshotData) }) : null;
 
-  // The catalog is the cached half of every row; alias edits and the live
-  // overlay fold in on top of it, so a badge, a count, a sort, or an action
-  // gate reads the fresher provider value whenever one was returned.
+  // The catalog is the cached half of every row; the live overlay folds in on
+  // top of it so a badge, a count, or a sort reads the fresher provider value
+  // whenever one was returned.
   const performanceByLicense = useMemo(() => new Map(performance.filter(row => row.licenseId).map(row => [row.licenseId!, row])), [performance]);
   const inventory = useMemo(() => (snapshotData?.licenses ?? []).map(row => {
     const live = performanceByLicense.get(row.id);
-    const alias = Object.hasOwn(verifiedAliases, row.id) ? verifiedAliases[row.id] : row.alias;
-    const next = alias === row.alias ? row : { ...row, alias };
-    if (!live) return next;
-    return { ...next, isLeased: live.leased ?? next.isLeased, isBound: live.bound ?? next.isBound, flagged: live.flagged ?? next.flagged };
-  }), [performanceByLicense, snapshotData?.licenses, verifiedAliases]);
+    if (!live) return row;
+    return { ...row, isLeased: live.leased ?? row.isLeased, isBound: live.bound ?? row.isBound, flagged: live.flagged ?? row.flagged };
+  }), [performanceByLicense, snapshotData?.licenses]);
   // Typing has to feel immediate, so the filter runs on the deferred query
   // while the keystroke itself stays synchronous.
   const deferredQuery = useDeferredValue(query);
@@ -322,9 +289,8 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
     if (value === "all" || value === "reporting" || value === "leased" || value === "bound" || value === "flagged" || value === "transit") updateContext({ status: value });
   };
   const changeRewardWindow = (value: RewardWindow) => { setRewardWindow(value); const nextWindow = licenseRewardWindowToOperatorWindow(value); if (nextWindow) updateContext({ window: nextWindow }); };
-  const focusLicense = useCallback((license: License) => { setFocusedLicenseId(license.id); setAction(null); }, []);
+  const focusLicense = useCallback((license: License) => { setFocusedLicenseId(license.id); }, []);
   const clearFilters = () => { setQuery(""); changeStatusFilter("all"); };
-  const handleAliasSaved = (alias: string) => { if (!focusedLicense) return; setVerifiedAliases(current => ({ ...current, [focusedLicense.id]: alias })); onAliasSaved?.(focusedLicense.id, alias); };
   const exportCsv = () => {
     const headers = ["license_id", "alias", "status", "uptime_7d", "reward_window", "reward", "is_bound", "is_leased", "is_online", "flagged", "last_checkin_snapshot", "lease_end"];
     const values = visibleInventory.map(row => {
@@ -365,7 +331,6 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
   const chipCountByKey = useMemo(() => new Map(chipCounts.map(([key, , value]) => [key, value])), [chipCounts]);
 
   const searchPlaceholder = inventory.length ? `Search all ${inventory.length.toLocaleString()} licenses by alias or last 4` : "Search licenses by alias or last 4";
-  const actionPage = focusedLicense?.sourcePage ?? 1;
   const tableBusy = snapshotLoading || rebuilding || searchPending || performanceLoading;
   const liveSummaryDetail = performanceUnavailable ? "Snapshot data" : performanceLoading ? "Waiting for live refresh" : "Live refresh";
   const liveFreshnessDetail = performanceUnavailable
@@ -422,8 +387,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
         {!visibleInventory.length && <div id={emptyStateId} className="license-empty-state" role="status" aria-live="polite">{emptyMessage}</div>}
       </CardContent>
     </Card>
-    {focusedLicense ? <LicenseInspector license={focusedLicense} performance={focusedPerformance} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} masked={masked} onOpen={() => onOpen(focusedLicense)} onAction={kind => setAction(kind)} /> : <Card className="license-inspector license-inspector-empty"><CardHeader><CardTitle>Quick inspector</CardTitle></CardHeader><CardContent><div className="license-inspector-empty-copy"><SlidersHorizontal size={17} aria-hidden="true" /><p>Click a license identity to inspect its key facts and review actions beside the inventory.</p></div></CardContent></Card>}
+    {focusedLicense ? <FocusedLicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} onOpen={() => onOpen(focusedLicense)} /> : <Card className="license-inspector license-inspector-empty"><CardHeader><CardTitle>Quick inspector</CardTitle></CardHeader><CardContent><div className="license-inspector-empty-copy"><SlidersHorizontal size={17} aria-hidden="true" /><p>Click a license identity to inspect its key facts and review actions beside the inventory.</p></div></CardContent></Card>}
     </div>
-    {action && focusedLicense && <ActionDialog title={action === "alias" ? "Set license alias" : action === "management" ? "Review license settings and lease actions" : "Message the ULO for this license"} description={`${focusedLicense.alias || "Unnamed License"} · ${maskIdentifier(focusedLicense.id, masked, 8, 6)}. Review the current account-scoped record before any action.`} onClose={() => setAction(null)}>{action === "alias" && historyContext ? <LicenseAliasEditor licenseId={focusedLicense.id} currentAlias={focusedLicense.alias ?? ""} page={actionPage} onSaved={handleAliasSaved} onUnauthorized={historyContext.onUnauthorized} /> : action === "management" && historyContext ? <LicenseManagement licenseId={focusedLicense.id} page={actionPage} reportedUptime={focusedPerformance?.uptime7d ?? focusedLicense.uptime} {...historyContext} /> : action === "messaging" && historyContext && focusedLicense.isLeased === true ? <LicenseMessaging licenseId={focusedLicense.id} page={actionPage} licenseAlias={focusedLicense.alias} {...historyContext} /> : <p className="panel-note">This action is unavailable until account context is loaded.</p>}</ActionDialog>}
   </div>;
 }
