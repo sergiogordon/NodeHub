@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { getLicenseManagement, type LicenseManagementData } from "../lib/bff-client";
 import { LeaseActionError, confirmLeaseAction, leaseActionErrorMessage, previewLeaseAction, type LeaseActionPreview } from "../lib/lease-actions";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatDate, formatTimestampUtc } from "../lib/reward-format";
+import { maskIdentifier } from "../lib/license-display";
 import { formatLeaseRemaining } from "../lib/lease-display";
 import { formatUptime, formatUptimeCompliance } from "../lib/uptime-format";
 import { Button } from "./ui/button";
@@ -19,7 +20,7 @@ const extensionDurations = Array.from({ length: 12 }, (_, index) => index + 1);
 type ReviewAction = "end" | "extend" | "request" | "settings";
 
 function ActionPreview({ review, preview, busy, confirmed, onConfirmed, onConfirm }: { review: ReviewAction; preview: LeaseActionPreview; busy: boolean; confirmed: boolean; onConfirmed: (value: boolean) => void; onConfirm: () => void }) {
-  let rows: Array<[string, string]> = [["License", preview.licenseId]];
+  let rows: Array<[string, string]> = [["License", maskIdentifier(preview.licenseId, true, 8, 6)]];
   if (review === "end") {
     rows = rows.concat([
       ["Current state", preview.before.isLeased == null ? "Not reported" : preview.before.isLeased ? "Leased" : "Not leased"],
@@ -115,15 +116,19 @@ function ManagementActions({ licenseId, page, isLeased, lease, settings, onUnaut
 export function LicenseManagement({ licenseId, page, identity, revision, onUnauthorized, reportedUptime }: HistoryContext & { licenseId: string; page: number; reportedUptime?: number | null }) {
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<Resource<LicenseManagementData> | null>(null);
-  const key = [identity, licenseId, page, revision, retry].join(":");
-  useEffect(() => startResourceRead(key, signal => getLicenseManagement(licenseId, page, undefined, signal), setResult, onUnauthorized), [key, licenseId, page, onUnauthorized]);
-  const current = result?.identity === key ? result : null;
+  const readIdentity = [identity, licenseId, page, revision].join(":");
+  const resultRef = useRef<Resource<LicenseManagementData> | null>(null);
+  resultRef.current = result;
+  useEffect(() => startResourceRead(readIdentity, signal => getLicenseManagement(licenseId, page, undefined, signal), value => { resultRef.current = value; setResult(value); }, onUnauthorized, { previous: resultRef.current }), [readIdentity, retry, licenseId, page, onUnauthorized]);
+  const current = result?.identity === readIdentity ? result : null;
   const data = current?.data;
-  if (!current || current.loading) return <Card><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading lease details…</CardContent></Card>;
+  if (!current || (current.loading && !data)) return <Card aria-busy="true"><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]" role="status"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading lease details…</CardContent></Card>;
   if (current.error && !data) return <Card className="state-callout"><CardHeader><CardTitle>Lease details</CardTitle></CardHeader><CardContent><p role="alert" className="text-sm">{current.error}</p><Button className="mt-4" variant="outline" size="sm" onClick={() => setRetry(number => number + 1)}>Retry lease details</Button></CardContent></Card>;
   const lease = data?.lease;
   const settings = data?.settings;
-  return <section id="license-management" aria-label="License lease management" className="space-y-4">
+  return <section id="license-management" aria-label="License lease management" className="license-management-panel space-y-4">
+    {current.refreshing && <p role="status" className="state-callout p-3 text-sm">Refreshing lease details. The last verified snapshot remains visible until the new read lands.</p>}
+    {current.refreshError && <div role="alert" className="state-callout p-3 text-sm"><span>{current.refreshError}</span><Button className="ml-3" variant="outline" size="sm" disabled={current.loading} onClick={() => setRetry(number => number + 1)}>Retry lease details</Button></div>}
     {(current.partial || current.error) && <p role="status" className="state-callout p-3 text-sm">Some lease details are unavailable. NodeHub is showing only the records that were returned.</p>}
     <div className="grid gap-5 xl:grid-cols-2">
       <Facts title="Current lease" rows={[["Status", data?.isLeased == null ? "Not reported" : data.isLeased ? "Leased" : "Not leased"], ["Lease start", formatDate(lease?.startAt)], ["Lease end", formatDate(lease?.endAt)], ["Time remaining", lease ? formatLeaseRemaining(lease.endAt) : "Not reported"], ["Reward share", lease ? `${lease.sharePercentage.toFixed(2)}%` : "Not reported"], ["Reported uptime", formatUptime(reportedUptime)], ["Required uptime", lease ? `${lease.minUptimePercentage.toFixed(2)}%` : "Not reported"], ["Uptime status", lease ? formatUptimeCompliance(reportedUptime, lease.minUptimePercentage) : "No active requirement"]]} />

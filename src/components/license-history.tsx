@@ -3,6 +3,7 @@ import { LoaderCircle } from "lucide-react";
 import { getLicenseHistory, type LicenseHistoryData } from "../lib/bff-client";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatDate, formatRewardsUsd as formatRewards } from "../lib/reward-format";
+import { maskIdentifier } from "../lib/license-display";
 import { formatRatioPercent, formatUptime } from "../lib/uptime-format";
 import { uptimeGeometry } from "../lib/uptime-series";
 import { CHART_END_X, CHART_START_X } from "../lib/chart-layout";
@@ -87,29 +88,37 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
   const [opened, setOpened] = useState(initiallyOpened);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (initiallyOpened) { panel.current?.focus({ preventScroll: true }); panel.current?.scrollIntoView({ block: "start" }); }
-  }, [initiallyOpened]);
+    if (initiallyOpened && !compact) { panel.current?.focus({ preventScroll: true }); panel.current?.scrollIntoView({ block: "start" }); }
+  }, [compact, initiallyOpened]);
   const [days, setDays] = useState(30);
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<Resource<LicenseHistoryData> | null>(null);
   const [previousData, setPreviousData] = useState<LicenseHistoryData | null>(null);
-  const key = [identity, licenseId, days, revision, retry].join(":");
-  const contentKey = [identity, licenseId, days, revision].join(":");
+  const readIdentity = [identity, licenseId, days, revision].join(":");
+  const resultRef = useRef<Resource<LicenseHistoryData> | null>(null);
+  resultRef.current = result;
+  const contentKey = readIdentity;
   useEffect(() => {
     if (!opened) { setResult(null); setPreviousData(null); return; }
-    return startResourceRead(key, signal => getLicenseHistory(licenseId, days, undefined, signal), value => {
+    return startResourceRead(readIdentity, signal => getLicenseHistory(licenseId, days, undefined, signal), value => {
       setResult(value);
       if (value.data) setPreviousData(value.data);
-    }, onUnauthorized);
-  }, [opened, key, licenseId, days, onUnauthorized]);
-  const current = result?.identity === key ? result : null;
+      resultRef.current = value;
+    }, onUnauthorized, { previous: resultRef.current });
+  }, [opened, readIdentity, retry, licenseId, days, onUnauthorized]);
+  const current = result?.identity === readIdentity ? result : null;
   const previousMatchesSelection = previousData?.licenseId === licenseId && previousData.days === days;
+  const shownData = current?.data ?? (previousMatchesSelection ? previousData : null);
+  const refreshing = current?.refreshing === true || (current?.loading === true && shownData !== null);
   return <section ref={panel} tabIndex={-1} className="history-panel whitespace-normal rounded-xl border border-[var(--border)] p-4 sm:p-6" aria-label="License reward and uptime history">
-    {!compact && <><p className="mb-3 break-all text-sm font-semibold">License {licenseId}</p>
+    {!compact && <><p className="mb-3 break-all text-sm font-semibold">License {maskIdentifier(licenseId, true, 8, 6)}</p>
     <Button variant="outline" size="sm" onClick={() => setOpened(value => !value)} aria-expanded={opened}>{opened ? "Hide history" : "View reward & uptime history"}</Button></>}
     {opened && <div className="mt-4 space-y-4">
       <div className="flex flex-wrap items-center gap-3"><label className="chart-control-label"><span>History period</span><select aria-label="License history period" className="ui-select" value={days} onChange={event => setDays(Number(event.target.value))}>{[1, 7, 30, 90, 365].map(value => <option key={value} value={value}>{value === 1 ? "1 day (UTC)" : `Last ${value} days`}</option>)}</select></label><Button variant="ghost" size="sm" disabled={current?.loading} onClick={() => setRetry(value => value + 1)}>Refresh history</Button></div>
-      {!current || current.loading ? previousMatchesSelection && previousData ? <div aria-busy="true"><LicenseHistoryContent key={contentKey} data={previousData} distribution={distribution} pending={pending} /><p role="status" className="mt-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p></div> : <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p> : current.error ? <p role="alert" className="state-callout p-4 text-sm">{current.error}</p> : current.data ? <div><LicenseHistoryContent key={contentKey} data={current.data} distribution={distribution} pending={pending} /></div> : null}
+      {!current || (!shownData && current.loading) ? <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p>
+        : current.error && !shownData ? <div role="alert" className="state-callout p-4 text-sm"><p>{current.error}</p><Button className="mt-3" variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry history</Button></div>
+          : shownData ? <div>{refreshing && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p>}{current?.refreshError && <div role="alert" className="state-callout mb-3 p-3 text-sm"><span>{current.refreshError}</span><Button className="ml-3" variant="outline" size="sm" disabled={current.loading} onClick={() => setRetry(value => value + 1)}>Retry history</Button></div>}<LicenseHistoryContent key={contentKey} data={shownData} distribution={distribution} pending={pending} /></div>
+            : current?.error ? <div role="alert" className="state-callout p-4 text-sm"><p>{current.error}</p><Button className="mt-3" variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry history</Button></div> : null}
     </div>}
   </section>;
 }

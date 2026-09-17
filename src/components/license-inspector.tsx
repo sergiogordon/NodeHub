@@ -1,6 +1,7 @@
 import { ArrowRight, ArrowUpRight, Check, Clipboard } from "lucide-react";
 import { useEffect, useState } from "react";
 import { operatorContextHref } from "../lib/operator-context";
+import { createLicenseRouteRef } from "../lib/navigation";
 import type { LicensesOverview, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatRelativeTime, maskIdentifier } from "../lib/license-display";
@@ -39,16 +40,17 @@ export type LicenseEvaluationState = {
   detail?: string | null;
 };
 
-export function LicenseInspector({ license, performance, masked = false, onOpen }: {
+export function LicenseInspector({ license, performance, masked = false, identity = "anonymous", onOpen }: {
   license: License;
   performance?: Performance;
   masked?: boolean;
+  identity?: string;
   onOpen: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const currentStage = stage(license, performance);
-  const maskedId = maskIdentifier(license.id, masked, 8, 6);
+  const maskedId = maskIdentifier(license.id, masked || license.id.length > 20, 8, 6);
   const uptime = performance?.uptime7d ?? license.uptime;
   const uptimeValue = displayValue(formatUptime(uptime));
   const uptimeSource = performance?.uptime7d != null ? "live" : license.uptime != null ? "snapshot" : "not returned";
@@ -103,8 +105,8 @@ export function LicenseInspector({ license, performance, masked = false, onOpen 
         <Button size="sm" onClick={onOpen} aria-label="Open full workspace"><ArrowRight size={14} aria-hidden="true" />Open full workspace</Button>
       </div>
       <div className="license-inspector-links">
-        <a className="section-link" href={operatorContextHref("#/rewards", { licenseId: license.id })}>View rewards <ArrowUpRight size={14} aria-hidden="true" /></a>
-        <a className="section-link" href={operatorContextHref("#/trends", { licenseId: license.id })}>View trends <ArrowUpRight size={14} aria-hidden="true" /></a>
+        <a className="section-link" href={operatorContextHref("#/rewards", { licenseId: createLicenseRouteRef(identity, license.id) })}>View rewards <ArrowUpRight size={14} aria-hidden="true" /></a>
+        <a className="section-link" href={operatorContextHref("#/trends", { licenseId: createLicenseRouteRef(identity, license.id) })}>View trends <ArrowUpRight size={14} aria-hidden="true" /></a>
         <Button className="license-copy-button" variant="ghost" size="sm" onClick={() => void copyId()} disabled={typeof navigator === "undefined" || !navigator.clipboard?.writeText} aria-label={copied ? "License ID copied" : "Copy license ID"}><Clipboard size={14} aria-hidden="true" />{copied ? "Copied" : "Copy ID"}{copied && <Check size={14} aria-hidden="true" />}</Button>
       </div>
       <p className="license-inspector-note">{freshnessNote}</p>

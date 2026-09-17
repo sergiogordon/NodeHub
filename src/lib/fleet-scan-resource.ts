@@ -81,10 +81,10 @@ export function useFleetPerformanceScan(identity: string | null | undefined, rev
   const retained = lastCompleteKeyRef.current === scopeKey ? lastCompleteRef.current : null;
   const data = retained ?? (current && !current.loading && current.error === null && !current.partial && isCompleteFleetScan(current.data) ? current.data : null);
   const refresh = useCallback(() => {
-    if (current?.loading) return;
+    if (!scoped || current?.loading) return;
     setRequestedScope(scopeKey);
     setRequest(value => value + 1);
-  }, [current?.loading, scopeKey]);
+  }, [current?.loading, scopeKey, scoped]);
   const cancel = useCallback(() => {
     if (!current?.loading) return;
     cancelRef.current?.();
@@ -92,5 +92,5 @@ export function useFleetPerformanceScan(identity: string | null | undefined, rev
     setResource(value => value && value.identity === scopeKey ? { ...value, loading: false, refreshing: false, refreshError: "The full-fleet analysis was cancelled. The last complete result remains available." } : value);
   }, [current?.loading, scopeKey]);
 
-  return useMemo(() => ({ resource: current, data, requested: request > 0 && requestedScope === scopeKey, refresh, cancel }), [cancel, current, data, refresh, request, requestedScope, scopeKey]);
+  return useMemo(() => ({ resource: current, data, requested: scoped && request > 0 && requestedScope === scopeKey, refresh, cancel }), [cancel, current, data, refresh, request, requestedScope, scopeKey, scoped]);
 }

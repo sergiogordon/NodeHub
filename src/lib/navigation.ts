@@ -38,6 +38,24 @@ export const INSIGHTS_VIEWS = ["overview", "network"] as const;
 export type InsightsView = typeof INSIGHTS_VIEWS[number];
 export const INSIGHTS_PERIODS = ["7D", "30D", "90D", "All"] as const;
 export type InsightsPeriod = typeof INSIGHTS_PERIODS[number];
+export const LICENSE_DETAIL_SECTIONS = ["overview", "history", "messages", "identifiers"] as const;
+export type LicenseDetailSection = typeof LICENSE_DETAIL_SECTIONS[number];
+export const LICENSE_SORT_KEYS = ["alias", "uptime", "rewards", "leaseEnd"] as const;
+export type LicenseSortKey = typeof LICENSE_SORT_KEYS[number];
+
+export type LicenseViewState = {
+  query: string;
+  sortBy: LicenseSortKey;
+  detailTab: LicenseDetailSection | null;
+};
+
+export const DEFAULT_LICENSE_VIEW_STATE: LicenseViewState = Object.freeze({ query: "", sortBy: "alias", detailTab: null });
+const LICENSE_VIEW_QUERY_KEYS = ["license_q", "license_sort", "license_tab"] as const;
+const LICENSE_QUERY_MAX_LENGTH = 120;
+const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/;
+const LICENSE_ROUTE_REF_PREFIX = "lr_";
+const LICENSE_ROUTE_REF_STORAGE_PREFIX = "nodehub:license-route-ref:v1:";
+const licenseRouteRefMemory = new Map<string, Record<string, string>>();
 const LEGACY_NETWORK_ROUTE = "#/network-incentives";
 const LEGACY_DISPENSER_ROUTE = "#/dispenser";
 const INSIGHTS_ROUTE = "#/insights";
@@ -48,6 +66,126 @@ function splitHash(hash: string) {
   return question < 0 ? { route: hash, query: "" } : { route: hash.slice(0, question), query: hash.slice(question + 1) };
 }
 function readHash() { return typeof window === "undefined" ? "" : window.location.hash; }
+
+function readSearch() { return typeof window === "undefined" ? "" : window.location.search; }
+
+function stableRouteScope(value: string) {
+  let hash = 2166136261;
+  for (const character of value) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function routeRefStorage(identity: string) {
+  const scope = stableRouteScope(identity.toLocaleLowerCase());
+  if (typeof window === "undefined") return null;
+  try { return window.sessionStorage; } catch { return null; }
+}
+
+function readRouteRefMap(identity: string) {
+  const scope = stableRouteScope(identity.toLocaleLowerCase());
+  const stored = routeRefStorage(identity);
+  if (stored) {
+    try {
+      const parsed = JSON.parse(stored.getItem(`${LICENSE_ROUTE_REF_STORAGE_PREFIX}${scope}`) ?? "{}");
+      if (parsed && typeof parsed === "object") return parsed as Record<string, string>;
+    } catch { /* fall through to the in-memory map */ }
+  }
+  return licenseRouteRefMemory.get(scope) ?? {};
+}
+
+function writeRouteRefMap(identity: string, map: Record<string, string>) {
+  const scope = stableRouteScope(identity.toLocaleLowerCase());
+  licenseRouteRefMemory.set(scope, map);
+  const stored = routeRefStorage(identity);
+  try { stored?.setItem(`${LICENSE_ROUTE_REF_STORAGE_PREFIX}${scope}`, JSON.stringify(map)); } catch { /* best effort; the memory map still protects this session */ }
+}
+
+function newRouteRef() {
+  const random = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().replaceAll("-", "")
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  return `${LICENSE_ROUTE_REF_PREFIX}${random}`;
+}
+
+/** Create an account-scoped opaque reference for a generated license link. */
+export function createLicenseRouteRef(identity: string, licenseId: string) {
+  if (!identity || identity === "anonymous" || !licenseId) return licenseId;
+  const map = readRouteRefMap(identity);
+  const existing = Object.entries(map).find(([, value]) => value === licenseId)?.[0];
+  if (existing) return existing;
+  const reference = newRouteRef();
+  const entries = Object.entries({ ...map, [reference]: licenseId }).slice(-64);
+  writeRouteRefMap(identity, Object.fromEntries(entries));
+  return reference;
+}
+
+/** Resolve a route reference without accepting an unknown token as an ID. */
+export function resolveLicenseRouteRef(identity: string, value: string | null | undefined) {
+  if (!value) return null;
+  if (!value.startsWith(LICENSE_ROUTE_REF_PREFIX)) return value;
+  return readRouteRefMap(identity)[value] ?? null;
+}
+
+function singleSearchValue(params: URLSearchParams, key: string) {
+  return params.getAll(key).length === 1 ? params.get(key) : null;
+}
+
+function normalizeLicenseQuery(value: string | null) {
+  if (value === null || CONTROL_CHARACTERS.test(value)) return DEFAULT_LICENSE_VIEW_STATE.query;
+  const normalized = value.trim();
+  return normalized.length <= LICENSE_QUERY_MAX_LENGTH ? normalized : DEFAULT_LICENSE_VIEW_STATE.query;
+}
+
+function isLicenseSortKey(value: string | null): value is LicenseSortKey {
+  return value != null && (LICENSE_SORT_KEYS as readonly string[]).includes(value);
+}
+
+function isLicenseDetailSection(value: string | null): value is LicenseDetailSection {
+  return value != null && (LICENSE_DETAIL_SECTIONS as readonly string[]).includes(value);
+}
+
+/**
+ * License inventory/detail state lives in the document query so a reload or a
+ * browser back/forward traversal can restore the operator's view. The hash
+ * remains owned by operator-context; keeping these keys in `location.search`
+ * avoids teaching that shared validator about license-only UI state.
+ */
+export function parseLicenseViewState(search = readSearch()): LicenseViewState {
+  const params = new URLSearchParams(search);
+  const query = singleSearchValue(params, "license_q");
+  const sort = singleSearchValue(params, "license_sort");
+  const tab = singleSearchValue(params, "license_tab");
+  return {
+    query: normalizeLicenseQuery(query),
+    sortBy: isLicenseSortKey(sort) ? sort : DEFAULT_LICENSE_VIEW_STATE.sortBy,
+    detailTab: isLicenseDetailSection(tab) ? tab : DEFAULT_LICENSE_VIEW_STATE.detailTab,
+  };
+}
+
+function writeLicenseSearch(state: LicenseViewState, search: string) {
+  const params = new URLSearchParams(search);
+  for (const key of LICENSE_VIEW_QUERY_KEYS) params.delete(key);
+  const query = normalizeLicenseQuery(state.query);
+  const sort = isLicenseSortKey(state.sortBy) ? state.sortBy : DEFAULT_LICENSE_VIEW_STATE.sortBy;
+  if (query) params.set("license_q", query);
+  if (sort !== DEFAULT_LICENSE_VIEW_STATE.sortBy) params.set("license_sort", sort);
+  if (isLicenseDetailSection(state.detailTab) && state.detailTab !== "overview") params.set("license_tab", state.detailTab);
+  const next = params.toString();
+  return next ? `?${next}` : "";
+}
+
+/** Replace only the license view keys, preserving unrelated browser query state. */
+export function replaceLicenseViewState(patch: Partial<LicenseViewState>) {
+  if (typeof window === "undefined") return;
+  const current = parseLicenseViewState(window.location.search);
+  const next = { ...current, ...patch };
+  const search = writeLicenseSearch(next, window.location.search);
+  const url = `${window.location.pathname}${search}${window.location.hash}`;
+  window.history.replaceState(window.history.state, "", url);
+}
 
 export function canonicalizeLegacyHash(hash: string) {
   const { route, query } = splitHash(hash);

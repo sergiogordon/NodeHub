@@ -379,10 +379,26 @@ test("license workspace separates concise operational facts from technical IDs a
   const license = { id: "owned-full-license-identifier", alias: "My device", nodeId: "owned-full-node-identifier", isOnline: false, isBound: true, isLeased: false, uptime: 0.975, flagged: false, deviceName: "Phone", activationStartAt: null };
   const detail = render("LicenseDetail", { license, onBack() {} });
   for (const text of ["Back to inventory", "My device", "Offline", "97.50%", "Lease &amp; activation", "Device &amp; validation", "Identifiers", "Rewards &amp; uptime"]) assert.ok(detail.includes(text), text);
+  assert.match(detail, /role="tablist"/);
+  assert.equal((detail.match(/role="tab"/g) ?? []).length, 4);
+  assert.equal((detail.match(/role="tabpanel"/g) ?? []).length, 4);
+  assert.match(detail, /aria-selected="true"/);
+  assert.match(detail, /aria-controls="license-detail-panel-overview"/);
+  assert.doesNotMatch(detail, /aria-pressed="true"/);
+  assert.match(detail, /Lease management/);
+  assert.match(detail, /Workspace actions/);
+  assert.match(detail, /owned-fu…tifier/);
   assert.doesNotMatch(detail, /owned-full-node-identifier|<details|Loading license history/);
+  const detailSource = readFileSync(new URL("../src/components/license-detail.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(detailSource, /window\.addEventListener\(["']keydown/);
+  assert.match(detailSource, /role="tab"/);
+  assert.match(detailSource, /Masked display/);
   const editable = render("LicenseDetail", { license, onBack() {}, onAliasSaved() {}, historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} } });
   assert.match(editable, /Edit alias/);
   assert.match(editable, /Review only/);
+  assert.match(editable, /license-alias-inline/);
+  assert.doesNotMatch(editable, /license=owned-full-license-identifier/);
+  assert.match(editable, /license=lr_[A-Za-z0-9]+/);
   assert.doesNotMatch(editable, /Confirm alias change|Alias saved/); // no write or success before user interaction
   assert.match(readFileSync(new URL("../src/components/license-alias-editor.tsx", import.meta.url), "utf8"), /Live save unavailable/);
   const inventory = render("LicenseInventory", inventoryProps({ licenses: [license] }));
@@ -474,6 +490,22 @@ test("the complete license inventory renders every snapshot row and takes stage 
   }
 });
 
+test("large license inventories mount a bounded virtual window", () => {
+  const rows = Array.from({ length: 5005 }, (_, index) => ({
+    id: `license-${index}`,
+    alias: `Inventory ${index}`,
+    isBound: index % 2 === 0,
+    isLeased: index % 3 === 0,
+    validationLastSuccessAt: "2026-09-14T04:00:00.000Z",
+  }));
+  const html = render("LicenseInventory", inventoryProps({ licenses: rows, indexedAt: "2026-09-14T04:00:00.000Z" }));
+  assert.match(html, /data-virtualized="true"/);
+  assert.match(html, /aria-rowcount="5006"/);
+  assert.match(html, /5,005 of 5,005 licenses shown/);
+  const mountedRows = html.match(/role="row"/g) ?? [];
+  assert.ok(mountedRows.length < 60, `virtualized render mounted ${mountedRows.length} rows`);
+});
+
 test("Licenses hands an account-scoped selection to License Pass without a second catalog read", () => {
   const inventorySource = readFileSync(new URL("../src/components/license-inventory.tsx", import.meta.url), "utf8");
   // The handoff lives in App state, is keyed by identity, and never survives a
@@ -488,6 +520,15 @@ test("Licenses hands an account-scoped selection to License Pass without a secon
   assert.ok(!source.includes('["License Pass", "Messages"].includes(active)'));
   assert.ok(source.includes("initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution}"));
   assert.ok(source.includes("handoff={handoff} onRemoveLicenseId={removeHandoffLicense}"));
+  assert.ok(source.includes("const fleet = useFleetPerformanceScan("));
+  assert.ok(source.includes("const pendingRewardsReady = useDeferredRouteRead(pendingRewardsActive)"));
+  assert.ok(source.includes("useResource(pendingRewardsReady, pendingLicenseRewardsLoader"));
+  assert.doesNotMatch(source, /const fleetLoader = useCallback/);
+  assert.ok(source.includes("licenseWorkingState"));
+  assert.ok(source.includes("parseLicenseViewState"));
+  assert.ok(source.includes("replaceLicenseViewState"));
+  assert.match(inventorySource, /LICENSE_VIRTUALIZATION_THRESHOLD/);
+  assert.match(inventorySource, /useInventoryVirtualWindow/);
   // The preparation path states the boundary it keeps: a local draft only.
   assert.ok(inventorySource.includes("No provider request is sent and no lease is created"));
   assert.ok(inventorySource.includes("Prepare distribution"));
@@ -617,6 +658,8 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   ] };
   const scannedInsights = render("InsightsWorkspace", { summary, summaryMissing: [], statistics, identity: "test-account", revision: 0, onUnauthorized() {}, scan: { resource: { identity: "test-account:0:fleet-performance", data: completeScan, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] }, data: completeScan, requested: true, refresh() {}, cancel() {} } });
   for (const label of ["Top contributors", "Needs investigation", "Alpha", "Gamma", "latest complete ownership-checked scan"]) assert.match(scannedInsights, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(scannedInsights, /href="#\/nodes\?license=license-[abc]/);
+  assert.match(scannedInsights, /href="#\/nodes\?license=lr_[A-Za-z0-9]+/);
   assert.doesNotMatch(scannedInsights, /Current returned performance page only/);
 
   const taskData = { source: "upstream", allocations: [{ id: "allocation-1", type: "node_reward", taskKey: "telemetry", description: "Telemetry", createdAt: today, amountMicros: "1200000", completedAt: today + "T12:00:00.000Z", availableAt: null }], pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false } };

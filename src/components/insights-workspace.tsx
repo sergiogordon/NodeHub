@@ -9,13 +9,14 @@ import { formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, pars
 import { formatUptime } from "../lib/uptime-format";
 import { operatorContextHref, useOperatorContext } from "../lib/operator-context";
 import { buildInsightsHash, parseInsightsState, type InsightsPeriod, type InsightsView } from "../lib/navigation";
+import { createLicenseRouteRef } from "../lib/navigation";
 import { NetworkIncentivesDetail } from "./network-incentives-workspace";
 import { sourceLabel } from "../lib/source-labels";
 import { buildInsightsAnalysis, type InsightFinding } from "../lib/insights-findings";
 import type { RewardPeriodComparison, ScanEntry } from "../lib/insights-periods";
 import type { DashboardSummary, EarningLicenseCounts, StatisticsOverview } from "../lib/bff-client";
 import type { EarningLicenseSnapshot } from "../lib/earning-license-series";
-import { useFleetPerformanceScan, type FleetScanResource } from "../lib/fleet-scan-resource";
+import type { FleetScanResource } from "../lib/fleet-scan-resource";
 import type { EarningsRange } from "../lib/earnings-series";
 
 type InsightsProps = {
@@ -35,6 +36,7 @@ type InsightsProps = {
 
 const PERIODS = ["7D", "30D", "90D", "All"] as const;
 const noop = () => {};
+const EMPTY_SCAN: FleetScanResource = { resource: null, data: null, requested: false, refresh: noop, cancel: noop };
 
 function latestRewardDate(daily: DashboardSummary["daily"]) {
   let latest: number | null = null;
@@ -89,15 +91,18 @@ function FindingsSection({ findings }: { findings: InsightFinding[] }) {
   </section>;
 }
 
-function EntryLink({ entry }: { entry: ScanEntry }) {
-  return <a className="insight-entry-row" href={operatorContextHref("#/nodes", { licenseId: entry.licenseId })}>
+function EntryLink({ entry, identity = "anonymous" }: { entry: ScanEntry; identity?: string }) {
+  const label = entry.label === entry.licenseId
+    ? entry.licenseId.length > 4 ? `${entry.licenseId.slice(0, 2)}…${entry.licenseId.slice(-2)}` : "Unnamed license"
+    : entry.label;
+  return <a className="insight-entry-row" href={operatorContextHref("#/nodes", { licenseId: createLicenseRouteRef(identity, entry.licenseId) })}>
     <span className="insight-entry-rank" aria-hidden="true" />
-    <span className="min-w-0"><strong>{entry.label}</strong><small>{entry.uptime === null ? "Uptime unavailable" : `${formatUptime(entry.uptime)} 7D uptime`}</small></span>
+    <span className="min-w-0"><strong>{label}</strong><small>{entry.uptime === null ? "Uptime unavailable" : `${formatUptime(entry.uptime)} 7D uptime`}</small></span>
     <b>{formatRewards(entry.rewardsMicros)}</b><ArrowUpRight size={14} aria-hidden="true" />
   </a>;
 }
 
-function CompleteScanHighlights({ scan }: { scan: NonNullable<ReturnType<typeof buildInsightsAnalysis>["scan"]> }) {
+function CompleteScanHighlights({ scan, identity = "anonymous" }: { scan: NonNullable<ReturnType<typeof buildInsightsAnalysis>["scan"]>; identity?: string }) {
   const top = scan.rankings?.topRewards.slice(0, 5) ?? [];
   const seen = new Set<string>();
   const exceptions = (scan.exceptions?.entries ?? []).filter(entry => {
@@ -108,8 +113,8 @@ function CompleteScanHighlights({ scan }: { scan: NonNullable<ReturnType<typeof 
   return <Card className="insights-scan-highlights">
     <CardHeader><div className="insights-section-heading"><div><CardTitle>Whole-fleet findings</CardTitle><p className="panel-note mt-1">Top contributors and exceptions from the latest complete ownership-checked scan.</p></div>{scan.observedAt && <span className="insights-freshness">Received {formatTimestampUtc(scan.observedAt)} UTC</span>}</div></CardHeader>
     <CardContent><div className="insights-highlight-grid">
-      <div><h3>Top contributors</h3>{top.length ? <div className="insight-entry-list">{top.map(entry => <EntryLink key={entry.licenseId} entry={entry} />)}</div> : <p className="panel-note mt-3">No usable 7D reward rows were returned.</p>}</div>
-      <div><h3>Needs investigation</h3>{exceptions.length ? <div className="insight-entry-list">{exceptions.map(entry => <EntryLink key={`${entry.kind}:${entry.licenseId}`} entry={{ licenseId: entry.licenseId, label: entry.label, rewardsMicros: entry.rewardsMicros ?? 0n, uptime: entry.uptime }} />)}</div> : <p className="panel-note mt-3">No flagged, leased-unbound, low-uptime, or zero-reward exceptions were returned.</p>}</div>
+      <div><h3>Top contributors</h3>{top.length ? <div className="insight-entry-list">{top.map(entry => <EntryLink key={entry.licenseId} entry={entry} identity={identity} />)}</div> : <p className="panel-note mt-3">No usable 7D reward rows were returned.</p>}</div>
+      <div><h3>Needs investigation</h3>{exceptions.length ? <div className="insight-entry-list">{exceptions.map(entry => <EntryLink key={`${entry.kind}:${entry.licenseId}`} entry={{ licenseId: entry.licenseId, label: entry.label, rewardsMicros: entry.rewardsMicros ?? 0n, uptime: entry.uptime }} identity={identity} />)}</div> : <p className="panel-note mt-3">No flagged, leased-unbound, low-uptime, or zero-reward exceptions were returned.</p>}</div>
     </div><p className="panel-note mt-4 border-t border-[var(--border-soft)] pt-4">{scan.scannedLicenses < 5 ? "Reward concentration is not reported for scans with fewer than five licenses." : scan.concentration?.topShareRatio === null || scan.concentration?.topShareRatio === undefined ? "Reward concentration is unavailable because one or more 7D reward values were not returned." : `The top ${scan.concentration.topCount} licenses account for ${(scan.concentration.topShareRatio * 100).toFixed(1)}% of scanned 7D rewards.`}</p></CardContent>
   </Card>;
 }
@@ -124,9 +129,8 @@ function DataQuality({ summary, summaryMissing, statistics, statisticsMissing, s
   </details>;
 }
 
-export function InsightsWorkspace({ summary, summaryMissing, statistics, statisticsMissing = [], statisticsLoading = false, earningCounts, earningHistory: _earningHistory = [], identity = "insights", revision = 0, onUnauthorized = noop, scan, view = "overview" }: InsightsProps) {
-  const localScan = useFleetPerformanceScan(identity, revision, onUnauthorized);
-  const fleetScan = scan ?? localScan;
+export function InsightsWorkspace({ summary, summaryMissing, statistics, statisticsMissing = [], statisticsLoading = false, earningCounts, earningHistory: _earningHistory = [], scan, identity = "anonymous", view = "overview" }: InsightsProps) {
+  const fleetScan = scan ?? EMPTY_SCAN;
   const { context } = useOperatorContext();
   const [period, setPeriod] = useState<InsightsPeriod>(() => parseInsightsState().period);
   useEffect(() => {
@@ -168,7 +172,7 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
     <FindingsSection findings={analysis.findings} />
     <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} range={period} onRangeChange={next => { if (next !== "1D") selectPeriod(next); }} analysisMode />
 
-    <section className="insights-fleet-section" aria-labelledby="insights-fleet-title"><div className="insights-section-heading"><div><h2 id="insights-fleet-title">Fleet evidence</h2><p className="panel-note">Insights reads the latest scan when one exists. Start or refresh a complete scan from Nodes.</p></div></div>{analysis.scan?.complete ? <CompleteScanHighlights scan={analysis.scan} /> : <Card className="insights-scan-handoff"><CardHeader><CardTitle>Current snapshot only</CardTitle><p className="panel-note mt-1">The rows here are page-scoped, so whole-fleet rankings and exception counts stay withheld until an ownership-checked scan completes.</p></CardHeader><CardContent><a className="section-link" href={operatorContextHref("#/nodes")}>Open Nodes to run full fleet analysis <ArrowUpRight size={14} aria-hidden="true" /></a></CardContent></Card>}</section>
+    <section className="insights-fleet-section" aria-labelledby="insights-fleet-title"><div className="insights-section-heading"><div><h2 id="insights-fleet-title">Fleet evidence</h2><p className="panel-note">Insights reads the latest scan when one exists. Start or refresh a complete scan from Nodes.</p></div></div>{analysis.scan?.complete ? <CompleteScanHighlights scan={analysis.scan} identity={identity} /> : <Card className="insights-scan-handoff"><CardHeader><CardTitle>Current snapshot only</CardTitle><p className="panel-note mt-1">The rows here are page-scoped, so whole-fleet rankings and exception counts stay withheld until an ownership-checked scan completes.</p></CardHeader><CardContent><a className="section-link" href={operatorContextHref("#/nodes")}>Open Nodes to run full fleet analysis <ArrowUpRight size={14} aria-hidden="true" /></a></CardContent></Card>}</section>
 
     <RewardAnalytics daily={summary.daily} compact />
     <DataQuality summary={summary} summaryMissing={summaryMissing} statistics={statistics} statisticsMissing={statisticsMissing} scan={fleetScan} endsAt={endsAt} />

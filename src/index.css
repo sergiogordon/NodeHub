@@ -950,6 +950,9 @@ body:has(.mobile-navigation[open]) { overflow: hidden; }
 .badge-warning { background: var(--warning-soft); color: var(--warning); }
 .badge-muted { background: var(--surface-inset); color: var(--text-muted); }
 .badge-info { background: var(--blue-soft); color: var(--blue); }
+/* Keep small informational badges on the accessible side of the light-theme
+   contrast threshold even after a user accent is rounded to a CSS hex token. */
+:root:not([data-theme="dark"]) .badge-info { color: color-mix(in srgb, var(--blue) 94%, #000 6%); }
 .status-badge::before {
   width: 6px;
   height: 6px;
@@ -1043,6 +1046,8 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
    takes the vertical and horizontal overflow, and `overscroll-behavior` keeps
    a wheel gesture inside the frame at its ends. */
 .license-table-wrap { max-height: min(72dvh, 760px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-inset); }
+.license-table-wrap.is-virtualized .license-row { min-height: 76px; height: 76px; }
+.license-virtual-spacer { min-width: 900px; pointer-events: none; }
 .license-table-wrap:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .license-grid { display: grid; grid-template-columns: 40px minmax(240px, 1.6fr) 140px 128px 122px 132px 172px 84px; min-width: 1058px; align-items: stretch; }
 .license-table-head { position: sticky; top: 0; z-index: 1; min-height: 38px; align-items: center; border-bottom: 1px solid var(--border); background: var(--surface-raised); color: var(--text-subtle); font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
@@ -1672,7 +1677,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-detail-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 7px; }
 .license-detail-title { min-width: 0; color: var(--text-strong); font-size: 22px; font-weight: 600; line-height: 1.2; }
 .license-detail-subtitle { margin-top: 8px; color: var(--text-muted); font-size: 13px; }
-.license-detail-sep { margin: 0 2px; color: var(--border-strong); }
+.license-detail-sep { display: inline-block; width: 3px; height: 3px; margin: 0 5px; border-radius: 50%; background: var(--border-strong); vertical-align: middle; }
 .license-detail-id { color: var(--text-subtle); font-family: var(--font-mono); font-size: 12px; }
 .license-detail-groups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .license-detail-group { border: 1px solid var(--border-soft); border-radius: 999px; background: var(--surface-inset); color: var(--text-muted); padding: 3px 9px; font-size: 11px; }
@@ -1762,4 +1767,56 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-bulk-actions .ui-button { flex: 1 1 auto; }
   .license-inspector { position: static; top: auto; }
   .license-inspector-actions .ui-button:first-child { flex-basis: 100%; }
+}
+
+/* PR #10 license detail workspace: keep identity, state, and tab content
+   readable as one operational surface instead of a stack of unrelated cards. */
+.license-detail-identity { display: flex; min-width: 0; align-items: flex-start; gap: 11px; }
+.license-detail-identity > .status-dot { flex: 0 0 7px; margin-top: 11px; }
+.license-detail-state-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.license-detail-state-grid > div { display: grid; min-width: 0; gap: 4px; padding: 12px 14px; }
+.license-detail-state-grid > div + div { border-left: 1px solid var(--border-soft); }
+.license-detail-state-grid strong { overflow: hidden; color: var(--text-strong); font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.license-detail-state-grid small { overflow: hidden; color: var(--text-subtle); font-size: 10px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.license-detail-metrics .stat-rail-item { padding: 14px 16px 15px; }
+.license-detail-metrics .stat-rail-value { margin-top: 7px; font-size: 20px; }
+.license-detail-metrics .stat-rail-details { margin-top: 7px; font-size: 10px; }
+.license-detail-tabs { align-items: stretch; gap: 0; }
+.license-detail-tabs button[role="tab"] { min-height: 42px; padding-inline: 14px; }
+.license-detail-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); background: transparent; color: var(--text-strong); }
+.license-detail-tabs button[aria-selected="false"] { border-bottom-color: transparent; }
+.license-detail-tabs button[aria-selected="true"]:focus-visible { outline-offset: -3px; }
+.license-detail-tabpanel { min-width: 0; scroll-margin-top: 5rem; }
+.license-detail-tabpanel:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 8px; }
+.license-detail-panel-heading, .license-detail-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.license-detail-panel-heading h3, .license-detail-section-heading h3 { color: var(--text-strong); font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.license-detail-panel-heading p, .license-detail-section-heading p { margin-top: 4px; max-width: 760px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.license-detail-panel-marker { flex: 0 0 auto; color: var(--text-subtle); font-family: var(--font-mono); font-size: 10px; letter-spacing: .05em; text-transform: uppercase; }
+.license-detail-lease-workflow { display: grid; gap: 14px; border-top: 1px solid var(--border); padding-top: 16px; }
+.license-detail-facts-panel .ui-panel-header { padding-bottom: 12px; }
+.license-detail-facts-panel .ui-panel-content { padding-bottom: 18px; }
+.license-alias-inline { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.license-alias-inline-value { overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.license-alias-inline-open { display: grid; align-items: start; gap: 10px; border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--accent-soft) 36%, var(--surface)); padding: 13px 14px; }
+.license-alias-inline-open .license-alias-inline-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.license-alias-inline-open .license-alias-review { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 12px; }
+.license-alias-inline-open > :not(.license-alias-inline-heading) { min-width: 0; }
+.license-alias-review { min-width: 0; }
+.license-management-panel { min-width: 0; }
+.license-identifiers-panel .ui-panel-content { padding-bottom: 20px; }
+
+@media (max-width: 767px) {
+  .license-detail-state-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .license-detail-state-grid > div:nth-child(odd) { border-left: 0; }
+  .license-detail-state-grid > div:nth-child(n + 3) { border-top: 1px solid var(--border-soft); }
+  .license-detail-panel-heading, .license-detail-section-heading { flex-direction: column; gap: 8px; }
+  .license-detail-panel-marker { align-self: flex-start; }
+  .license-detail-tabs { overflow-x: visible; flex-wrap: wrap; }
+  .license-detail-tabs button[role="tab"] { flex: 0 0 auto; }
+}
+
+@media (max-width: 430px) {
+  .license-detail-state-grid > div { padding: 10px 11px; }
+  .license-detail-state-grid strong { font-size: 12px; }
+  .license-detail-metrics .stat-rail-item { padding-inline: 13px; }
 }

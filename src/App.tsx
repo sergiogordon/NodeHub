@@ -8,13 +8,13 @@ import { DataTable } from "./components/data-table";
 import { MetricStrip } from "./components/metric-strip";
 import { formatDate as dateLabel, formatRewardsUsd as reward, formatTimestampUtc } from "./lib/reward-format";
 import { RewardValuationNote } from "./components/reward-valuation-note";
-import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getFleetPerformanceScan, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts, type LicenseInventorySnapshot, type LicenseRecord } from "./lib/bff-client";
+import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts, type LicenseInventorySnapshot, type LicenseRecord } from "./lib/bff-client";
 import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection, WalletRequestCancelled } from "./lib/wallet";
 import { getAccountSession, signIn, signOut, signedOutSession, SignInError, type AccountSession } from "./lib/session";
 import { connectionPresentation } from "./lib/connection-state";
 import { ConnectAccountCard } from "./components/account-connection";
 import { clearResourceCache, startResourceRead, type Resource } from "./lib/resource-state";
-import { parseInsightsState, useDashboardPage } from "./lib/navigation";
+import { createLicenseRouteRef, parseInsightsState, parseLicenseViewState, replaceLicenseViewState, resolveLicenseRouteRef, useDashboardPage } from "./lib/navigation";
 import { DashboardShell } from "./components/dashboard-shell";
 import type { HistoryContext } from "./components/license-history";
 import type { LicenseEvaluationState } from "./components/license-inspector";
@@ -27,7 +27,7 @@ import { useLicenseIdsMasked } from "./lib/license-display";
 import { licenseNavigation } from "./lib/license-navigation";
 import type { LicensePassHandoff } from "./lib/license-pass";
 import { DAILY_ALLOCATIONS_SURFACES, DailyAllocationsProvider } from "./components/daily-allocations-provider";
-import { useFleetPerformanceScan } from "./lib/fleet-scan-resource";
+import { useFleetPerformanceScan, type FleetScanResource } from "./lib/fleet-scan-resource";
 import { NodesWorkspace } from "./components/nodes-workspace";
 
 // Keep secondary workspaces out of the initial dashboard chunk. The overview
@@ -159,6 +159,33 @@ function useResource<T>(enabled: boolean, loader: (signal?: AbortSignal) => Prom
   }, [enabled, loader, identity, revision, onUnauthorized, options.cacheKey, options.scopeKey]);
   return enabled && result.identity === identity ? result : empty;
 }
+
+/**
+ * Expensive secondary reads should not compete with the first route paint. The
+ * fallback timer keeps this deterministic in browsers without idle callbacks,
+ * while still cancelling the read when the operator leaves the route first.
+ */
+function useDeferredRouteRead(enabled: boolean, delayMs = 200) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!enabled) {
+      setReady(false);
+      return;
+    }
+    let cancelled = false;
+    const activate = () => { if (!cancelled) setReady(true); };
+    const idleId = typeof window !== "undefined" && "requestIdleCallback" in window
+      ? window.requestIdleCallback(activate, { timeout: delayMs * 2 })
+      : null;
+    const timer = window.setTimeout(activate, delayMs);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (idleId !== null && "cancelIdleCallback" in window) window.cancelIdleCallback(idleId);
+    };
+  }, [delayMs, enabled]);
+  return enabled && ready;
+}
 function Surface<T>({ value, children, onRetry, loadingFallback }: { value: Resource<T>; children: (data: T, missing: string[]) => ReactNode; onRetry?: () => Promise<void>; loadingFallback?: ReactNode }) {
   if (value.loading && !value.data) return loadingFallback ?? <p role="status" className="loading-line flex items-center gap-3 text-sm"><LoaderCircle className="animate-spin" size={16} aria-hidden="true" />Loading your account…</p>;
   if (value.error && !value.data) return <Card role="alert" className="state-callout"><CardContent className="p-6 text-sm"><p>{value.error}</p>{onRetry && <Button className="mt-4" variant="outline" size="sm" onClick={() => void onRetry()}><RefreshCw size={14} aria-hidden="true" />Retry account read</Button>}</CardContent></Card>;
@@ -191,26 +218,48 @@ function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] 
     <a href={operatorContextHref("#/trends")} className="section-link">Compare reward history over time<ArrowRight size={15} aria-hidden="true" /></a>
   </>;
 }
-function Licenses({ snapshot, snapshotStatus, onRefreshInventory, performance, performanceUnavailable, performanceLoading = false, pendingRewards, pendingRewardsUnavailable, historyContext, initialSelectedIds = [], onPrepareDistribution }: { snapshot: Resource<LicenseInventorySnapshot> | null; snapshotStatus: LicenseInventoryStatus; onRefreshInventory: () => void; performance?: StatisticsOverview["licensePerformance"]; performanceUnavailable?: boolean; performanceLoading?: boolean; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean; historyContext?: HistoryContext; initialSelectedIds?: string[]; onPrepareDistribution?: (licenseIds: string[]) => void }) {
+function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisabled = false, pendingRewards, pendingRewardsUnavailable, historyContext, initialSelectedIds = [], onPrepareDistribution, workingState, onWorkingStateChange }: { snapshot: Resource<LicenseInventorySnapshot> | null; snapshotStatus: LicenseInventoryStatus; onRefreshInventory: () => void; scan?: FleetScanResource; scanDisabled?: boolean; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean; historyContext?: HistoryContext; initialSelectedIds?: string[]; onPrepareDistribution?: (licenseIds: string[]) => void; workingState?: import("./components/license-inventory").LicenseInventoryWorkingState; onWorkingStateChange?: (patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => void }) {
   const { context, updateContext } = useOperatorContext();
-  const [selectedLicense, setSelectedLicense] = useState<string | null>(context.licenseId);
+  const routeIdentity = historyContext?.identity ?? "anonymous";
+  const routeLicenseId = resolveLicenseRouteRef(routeIdentity, context.licenseId);
+  const [selectedLicense, setSelectedLicense] = useState<string | null>(routeLicenseId);
   const [selectedRecord, setSelectedRecord] = useState<LicenseRecord | null>(null);
   const [evaluationByLicense, setEvaluationByLicense] = useState<Record<string, LicenseEvaluationState>>({});
   const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
   const [navigationRows, setNavigationRows] = useState<LicenseRecord[] | null>(null);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
   const rows = snapshot?.data?.licenses;
   const inventory = useMemo(() => rows?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row), [rows, verifiedAliases]);
   const selected = selectedRecord?.id === selectedLicense ? selectedRecord : inventory?.find(row => row.id === selectedLicense);
-  const performanceByLicense = useMemo(() => new Map((performance ?? []).filter(row => row.licenseId).map(row => [row.licenseId!, row])), [performance]);
+  const performance = scan?.data?.rows ?? [];
+  const performanceByLicense = useMemo(() => new Map(performance.filter(row => row.licenseId).map(row => [row.licenseId!, row])), [performance]);
   const selectedPerformance = selected ? performanceByLicense.get(selected.id) : undefined;
   const navigation = useMemo(() => licenseNavigation(navigationRows ?? inventory ?? [], selectedLicense, { preserveOrder: true }), [inventory, navigationRows, selectedLicense]);
   const { masked } = useLicenseIdsMasked(historyContext?.identity ?? "anonymous");
+  const previousRouteLicense = useRef<string | null>(routeLicenseId);
   useEffect(() => {
-    setSelectedLicense(context.licenseId);
-    setSelectedRecord(current => current?.id === context.licenseId ? current : context.licenseId ? inventory?.find(row => row.id === context.licenseId) ?? null : null);
-  }, [context.licenseId, inventory]);
-  const openLicense = useCallback((license: LicenseRecord) => { setSelectedLicense(license.id); setSelectedRecord(license); updateContext({ licenseId: license.id }); }, [updateContext]);
-  const backToInventory = useCallback(() => { setSelectedLicense(null); setSelectedRecord(null); updateContext({ licenseId: null }); }, [updateContext]);
+    setSelectedLicense(routeLicenseId);
+    setSelectedRecord(current => current?.id === routeLicenseId ? current : routeLicenseId ? inventory?.find(row => row.id === routeLicenseId) ?? null : null);
+    if (previousRouteLicense.current && !routeLicenseId) window.setTimeout(() => openerRef.current?.focus(), 0);
+    previousRouteLicense.current = routeLicenseId;
+    if (context.licenseId && routeLicenseId) {
+      const reference = createLicenseRouteRef(routeIdentity, routeLicenseId);
+      if (reference !== context.licenseId) updateContext({ licenseId: reference });
+    }
+  }, [context.licenseId, inventory, routeIdentity, routeLicenseId, updateContext]);
+  const openLicense = useCallback((license: LicenseRecord, opener?: HTMLButtonElement) => {
+    if (routeLicenseId && routeLicenseId !== license.id) replaceLicenseViewState({ detailTab: null });
+    setSelectedLicense(license.id);
+    setSelectedRecord(license);
+    updateContext({ licenseId: createLicenseRouteRef(routeIdentity, license.id) });
+    if (opener) openerRef.current = opener;
+  }, [routeIdentity, routeLicenseId, updateContext]);
+  const backToInventory = useCallback(() => {
+    setSelectedLicense(null);
+    setSelectedRecord(null);
+    updateContext({ licenseId: null });
+    window.setTimeout(() => openerRef.current?.focus(), 0);
+  }, [updateContext]);
   const evaluateLicense = useCallback((license: LicenseRecord) => {
     // No provider evaluation route has passed the capture gate yet. Keep the
     // result ephemeral and explicit so the UI cannot imply that cached uptime
@@ -241,7 +290,7 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, performance, p
   };
   return <div className="license-route">
     <div hidden={Boolean(selected)} aria-hidden={selected ? true : undefined}>
-      <LazyLicenseInventory snapshot={snapshot} snapshotStatus={snapshotStatus} onRefreshInventory={onRefreshInventory} performance={performance} performanceUnavailable={performanceUnavailable} performanceLoading={performanceLoading} identity={historyContext?.identity} verifiedAliases={verifiedAliases} initialSelectedIds={initialSelectedIds} onPrepareDistribution={onPrepareDistribution} onOpen={openLicense} onVisibleRowsChange={rememberVisibleRows} />
+      <LazyLicenseInventory snapshot={snapshot} snapshotStatus={snapshotStatus} onRefreshInventory={onRefreshInventory} scan={scan} scanDisabled={scanDisabled} identity={historyContext?.identity} verifiedAliases={verifiedAliases} initialSelectedIds={initialSelectedIds} onPrepareDistribution={onPrepareDistribution} onOpen={openLicense} onVisibleRowsChange={rememberVisibleRows} workingState={workingState} onWorkingStateChange={onWorkingStateChange} />
     </div>
     {selected && <LazyLicenseDetail key={selected.id} license={selected} onBack={backToInventory} historyContext={historyContext} inventoryPage={selected.sourcePage ?? 1} onAliasSaved={(alias: string) => rememberAlias(selected.id, alias)} position={navigation.position} total={navigation.total} onPrevious={navigation.previous ? goPrevious : undefined} onNext={navigation.next ? goNext : undefined} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} performance={selectedPerformance} groups={selectedPerformance?.groups} masked={masked} evaluation={evaluationByLicense[selected.id]} onEvaluate={evaluateLicense} />}
   </div>;
@@ -384,6 +433,7 @@ export function App() {
   // snapshot hook stays enabled across both routes instead of being rebuilt.
   const inventoryActive = licensesActive || licensePassActive;
   const pendingRewardsActive = authenticated && ["Licenses", "Nodes"].includes(active);
+  const pendingRewardsReady = useDeferredRouteRead(pendingRewardsActive);
   const theme = useTheme(identity);
   // The distribution handoff is account-scoped app state. Keying it on the
   // session, not only the address, means a sign-out, a session expiry, or a
@@ -391,6 +441,10 @@ export function App() {
   // previous session's selection. It intentionally does not survive a reload.
   const sessionKey = `${session.authenticated ? (session.demo ? "demo" : "live") : "out"}:${identity}:${session.chainId ?? ""}`;
   const [handoffState, setHandoffState] = useState<DistributionHandoff>(() => ({ identity, sessionKey, licenseIds: [] }));
+  const [licenseWorkingState, setLicenseWorkingState] = useState<import("./components/license-inventory").LicenseInventoryWorkingState>(() => {
+    const view = parseLicenseViewState();
+    return { query: view.query, sortBy: view.sortBy, selectedIds: [] };
+  });
   // `handoff` is derived, so even before the reset effect commits, a handoff
   // from another identity or session is resolved as empty rather than presented
   // against the signed-in catalog.
@@ -399,6 +453,7 @@ export function App() {
   // made there survive going back to Licenses and returning.
   const updateHandoffSelection = useCallback((licenseIds: string[]) => {
     setHandoffState({ identity, sessionKey, licenseIds: Array.from(new Set(licenseIds)) });
+    setLicenseWorkingState(current => ({ ...current, selectedIds: Array.from(new Set(licenseIds)) }));
   }, [identity, sessionKey]);
   const prepareDistribution = useCallback((licenseIds: string[]) => {
     updateHandoffSelection(licenseIds);
@@ -406,6 +461,7 @@ export function App() {
   }, [updateHandoffSelection]);
   const removeHandoffLicense = useCallback((licenseId: string) => {
     setHandoffState(current => ({ identity, sessionKey, licenseIds: (current.identity === identity && current.sessionKey === sessionKey ? current.licenseIds : []).filter(id => id !== licenseId) }));
+    setLicenseWorkingState(current => ({ ...current, selectedIds: current.selectedIds.filter(id => id !== licenseId) }));
   }, [identity, sessionKey]);
   // Drop the stored selection as soon as the session changes, so nothing lingers
   // in memory behind the derived value above.
@@ -430,26 +486,34 @@ export function App() {
   const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
   const licenseLoader = useCallback((signal?: AbortSignal) => getLicensesOverview(licensePage, undefined, signal), [licensePage]);
   const pendingLicenseRewardsLoader = useCallback((signal?: AbortSignal) => getLicensePendingRewards(undefined, signal), []);
-  const fleetLoader = useCallback((signal?: AbortSignal) => getFleetPerformanceScan(undefined, signal), []);
   const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(nodePage, undefined, signal), [nodePage]);
-  useEffect(() => { setLicensePage(1); setNodePage(1); setEarningCounts(null); }, [identity]);
+  useEffect(() => {
+    setLicensePage(1);
+    setNodePage(1);
+    setEarningCounts(null);
+    const view = parseLicenseViewState();
+    setLicenseWorkingState({ query: view.query, sortBy: view.sortBy, selectedIds: [] });
+  }, [sessionKey]);
+  const updateLicenseWorkingState = useCallback((patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => {
+    setLicenseWorkingState(current => {
+      const next = { ...current, ...patch };
+      replaceLicenseViewState({ query: next.query, sortBy: next.sortBy });
+      return next;
+    });
+  }, []);
   const summary = useResource(authenticated && ["Overview", "Rewards", "Trends", "Insights", "Tasks"].includes(active) && !(active === "Insights" && insightsState.view === "network"), loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
   // Licenses no longer reads the 20-row provider page: its catalog comes from the
   // cached snapshot and its live columns from the complete fleet scan below.
   // License Pass now reuses the complete inventory snapshot, so the 20-row
   // paginated catalog is only read for the Messages license-target picker.
   const licenses = useResource(authenticated && active === "Messages", licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession, { cacheKey: `licenses:${identity}:${licensePage}`, scopeKey: sessionKey });
-  const pendingLicenseRewards = useResource(pendingRewardsActive, pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession, { cacheKey: `pending-rewards:${identity}`, scopeKey: sessionKey });
-  // The fixture BFF intentionally has no live fleet scan. Keep demo sessions
-  // deterministic and let the Licenses surface state that its live overlay is
-  // unavailable without making a request that can only return 503.
-  const fleet = useResource(licensesActive && !session.demo, fleetLoader, identity + ":fleet-performance", revision, expireSession, { cacheKey: `fleet:${identity}`, scopeKey: sessionKey });
+  const pendingLicenseRewards = useResource(pendingRewardsReady, pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession, { cacheKey: `pending-rewards:${identity}`, scopeKey: sessionKey });
+  // One account-scoped, on-demand scan is shared by Licenses, Nodes, Insights,
+  // and Trends. Keeping it above route changes retains a completed result while
+  // avoiding a full-fleet request merely because a route mounted.
+  const fleet = useFleetPerformanceScan(authenticated && !session.demo ? identity : "signed-out", revision, expireSession);
   const inventory = useLicenseInventorySnapshot({ identity, enabled: inventoryActive, onUnauthorized: expireSession });
   const nodes = useResource(authenticated && ["Overview", "Nodes", "Trends", "Insights"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession, { cacheKey: `nodes:${identity}:${nodePage}`, scopeKey: sessionKey });
-  // Insights and Trends share one on-demand complete-fleet scan. The hook stays
-  // above route changes so a successful result is not discarded or restarted
-  // when the operator moves between analysis views.
-  const fleetAnalysis = useFleetPerformanceScan(authenticated ? identity : "signed-out", revision, expireSession);
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession, { cacheKey: `bridge:${identity}`, scopeKey: sessionKey });
   const account = useResource(authenticated && ["Security", "Settings", "Messages", "License Pass"].includes(active), loadAccount, identity, revision, expireSession, { cacheKey: `account:${identity}`, scopeKey: sessionKey });
   // The bridge reference is only needed to decorate the signed-out wallet
@@ -523,9 +587,7 @@ export function App() {
     try { setSession(await getAccountSession()); setRevision(v => v + 1); }
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
-  const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || fleet.loading || nodes.loading || bridge.loading || account.loading || taskLoading;
-  const fleetReadFailed = session.demo || fleet.error != null || fleet.partial;
-  const fleetReadLoading = !fleetReadFailed && (fleet.loading || fleet.data == null);
+  const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || fleet.resource?.loading === true || nodes.loading || bridge.loading || account.loading || taskLoading;
   return <DashboardShell active={active} connection={connection} walletLabel={session.demo ? "Demo wallet · Local chain" : wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} theme={theme.theme} onToggleTheme={theme.toggle} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
     {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <DailyAllocationsProvider key={"account-content:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} enabled={DAILY_ALLOCATIONS_SURFACES.has(active) && !(active === "Insights" && insightsState.view === "network")}><Suspense fallback={<WorkspaceLoading />}>
@@ -533,11 +595,11 @@ export function App() {
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary} onRetry={refresh} loadingFallback={active === "Overview" ? <OverviewLoading /> : undefined}>{(data, missing) => active === "Overview" ? <LazyOverview data={data} missing={missing} demo={session.demo === true} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} statisticsError={nodes.error} statisticsRefreshError={nodes.refreshError} dataUpdatedAt={summary.updatedAt} statisticsUpdatedAt={nodes.updatedAt} onRetry={refresh} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
-      </> : active === "Licenses" ? <Licenses snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(licensesActive, inventory.resource)} onRefreshInventory={inventory.refresh} performance={fleet.data && !fleetReadFailed ? fleet.data.rows : undefined} performanceUnavailable={fleetReadFailed} performanceLoading={fleetReadLoading} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
-      : active === "Nodes" ? <Nodes data={nodes.data} missing={nodes.missing} loading={nodes.loading} error={nodes.error} refreshError={nodes.refreshError} page={nodePage} pageInfo={nodes.data?.pagination} onPageChange={setNodePage} scan={fleetAnalysis} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} /> : active === "Trends" ? <>
-        <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <Surface value={nodes} onRetry={refresh}>{(statisticsData) => <LazyTrends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} scan={fleetAnalysis} earningCounts={earningCounts} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
+      </> : active === "Licenses" ? <Licenses snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(licensesActive, inventory.resource)} onRefreshInventory={inventory.refresh} scan={fleet} scanDisabled={session.demo === true} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution} workingState={licenseWorkingState} onWorkingStateChange={updateLicenseWorkingState} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
+      : active === "Nodes" ? <Nodes data={nodes.data} missing={nodes.missing} loading={nodes.loading} error={nodes.error} refreshError={nodes.refreshError} page={nodePage} pageInfo={nodes.data?.pagination} onPageChange={setNodePage} scan={fleet} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} /> : active === "Trends" ? <>
+        <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <Surface value={nodes} onRetry={refresh}>{(statisticsData) => <LazyTrends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} scan={fleet} earningCounts={earningCounts} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
       </> : active === "Insights" && insightsState.view === "network" ? <LazyNetworkIncentivesDetail statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} />
-      : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <LazyInsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} scan={fleetAnalysis} identity={identity} revision={revision} onUnauthorized={expireSession} view="overview" />}</Surface>
+      : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <LazyInsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} scan={fleet} identity={identity} revision={revision} onUnauthorized={expireSession} view="overview" />}</Surface>
       : active === "Tasks" ? <LazyTasksWorkspace identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} accountPendingMicros={summary.data?.pendingMicros ?? null} accountPendingFetchedAt={summary.data?.fetchedAt ?? summary.receivedAt ?? null} accountPendingLoading={summary.loading} accountPendingError={summary.error ?? summary.refreshError ?? (summary.missing.includes("rewards.allocations-summary") ? "Account pending reward summary unavailable" : null)} accountPendingPartial={summary.partial} />
       : active === "License Pass" ? <LazyDispenserWorkspace snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(inventoryActive, inventory.resource)} handoff={handoff} onRemoveLicenseId={removeHandoffLicense} terms={account.data?.wallet ?? null} missing={inventory.resource?.missing ?? []} historyContext={{ identity, revision, onUnauthorized: expireSession }} onSelectionChange={updateHandoffSelection} />
       : active === "Messages" ? <LazyMessagesWorkspace data={account.data} missing={account.missing} accountError={account.error} onRetryAccount={refresh} licenses={licenses.data} licensesMissing={licenses.error ? [...licenses.missing, "licenses.list"] : licenses.missing} licensesLoading={licenses.loading} targetPagination={<Pagination label="Messaging license targets" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
