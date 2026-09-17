@@ -81,7 +81,7 @@ type SendState =
   | { phase: "idle" }
   | { phase: "sending" }
   | { phase: "sent"; result: LicenseBroadcastResult }
-  | { phase: "unconfirmed"; result: LicenseBroadcastResult };
+  | { phase: "unconfirmed"; result?: LicenseBroadcastResult };
 
 export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onClose }: { identity: string; revision: number; onUnauthorized: () => void; onClose: () => void }) {
   const [audience, setAudience] = useState<LicenseBroadcastAudienceId>(LICENSE_BROADCAST_AUDIENCES[0].id);
@@ -189,7 +189,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
       if (value.state === "verified") { setSend({ phase: "sent", result: value }); setDraft(""); }
       else setSend({ phase: "unconfirmed", result: value });
     } catch (error) {
-      if (!controller.signal.aborted) { setSend({ phase: "idle" }); setNotice(errorText(error)); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); }
+      if (!controller.signal.aborted) { setSend({ phase: "unconfirmed" }); setNotice("The broadcast result could not be confirmed. Do not retry automatically; refresh account message history and verify what was delivered."); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); }
     } finally {
       if (request.current === controller) request.current = null;
       if (!controller.signal.aborted) setBusy(false);

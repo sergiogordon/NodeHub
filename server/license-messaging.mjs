@@ -19,6 +19,9 @@ export const MESSAGING_COMMAND_CONTRACT = Object.freeze({
   readbackRequired: true,
   liveAccepted: false,
 });
+// Provider idempotency for an ambiguous send is not yet accepted in source
+// control. Until it is, no runtime flag may enable this write path.
+export const MESSAGING_IDEMPOTENCY_ACCEPTED = false;
 
 const TTL_MS = 120000;
 const MAX_PREVIEWS = 256;
@@ -146,7 +149,7 @@ function sentMessageFromConversation(conversation, { body, beforeIds, responseMe
   return messages.find((message) => belongsToConversation(message, conversation.conversation?.id) && !beforeIds.has(message.id) && message.body === body && message.senderUserId === subjectId) ?? null;
 }
 
-export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, readMessagingConversation, request, now = Date.now, liveAccepted = MESSAGING_COMMAND_CONTRACT.liveAccepted }) {
+export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, readMessagingConversation, request, now = Date.now, liveAccepted = MESSAGING_COMMAND_CONTRACT.liveAccepted, idempotencyAccepted = MESSAGING_IDEMPOTENCY_ACCEPTED }) {
   const previews = new Map();
   const busy = new Set();
   const limits = new WeakMap();
@@ -215,7 +218,7 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
 
   async function confirm(context, body) {
     const session = await currentSession(context);
-    if (liveAccepted !== true) throw new ProviderError("LIVE_MESSAGING_NOT_ACCEPTED", 503);
+    if (liveAccepted !== true || idempotencyAccepted !== true) throw new ProviderError("LIVE_MESSAGING_NOT_ACCEPTED", 503);
     exact(body, ["confirmationId"]);
     if (typeof body.confirmationId !== "string" || !CONFIRMATION_ID.test(body.confirmationId)) throw new ProviderError("MESSAGING_CONFIRMATION_INVALID", 400);
     const previewValue = previews.get(body.confirmationId);

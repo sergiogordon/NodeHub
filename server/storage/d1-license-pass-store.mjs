@@ -19,12 +19,12 @@
  * `createStorageRegistry`; the routes construct it directly with the `DB`
  * binding.
  *
- * The atomic claim is the reason the deviation is worth it. `reservePoolEntry()`
- * is a single conditional `UPDATE` - the row is chosen inside the same statement
- * that changes it - so two simultaneous visitors cannot reserve one pool entry:
- * a database serializes its writers, and the second statement observes no row
- * matching `state = 'available'`. An in-memory working set would have to
- * reintroduce that ordering by hand.
+ * The atomic claim is the reason the deviation is worth it. `claimReservation()`
+ * batches the single conditional pool `UPDATE` - the row is chosen inside the
+ * same statement that changes it - with the reservation and queued-job inserts.
+ * Two simultaneous claims therefore cannot reserve one pool entry, and a
+ * process cannot die between the pool write and its durable record. An in-memory
+ * working set would have to reintroduce that ordering by hand.
  *
  * Encryption
  * ----------
@@ -183,6 +183,7 @@ WHERE tenant_id = ? AND state = 'available' AND lease_state = 'not_leased' AND e
 // minted for this one claim and is not held by any other row, so exactly the
 // claimed row can match: nothing else can hold that id.
 const POOL_CLAIM_READBACK = `SELECT entry_id, license_id, alias, lease_state FROM license_pass_pool WHERE tenant_id = ? AND reservation_id = ? LIMIT 1`;
+const POOL_RESERVATION_READBACK = "SELECT tenant_id, entry_id, reserved_until, state FROM license_pass_pool WHERE reservation_id = ? LIMIT 1";
 // Both transitions out of `reserved` carry the reservation id as well as the
 // entry id, so a stale caller cannot free or assign a row a different
 // reservation now holds.
@@ -192,6 +193,33 @@ WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserve
 const POOL_ASSIGN = `UPDATE license_pass_pool
 SET state = 'assigned', reservation_id = NULL, reserved_until = NULL, updated_at = ?
 WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved'`;
+// The reservation transition is guarded by the matching pool row. In a D1
+// batch a zero-change statement is not an error, so this predicate keeps a
+// stale caller from assigning the reservation while the pool has already been
+// expired or retired.
+const RESERVATION_ASSIGN = `UPDATE license_pass_reservations
+SET state = 'assigned', lease_code = ?, updated_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND state = 'reserved' AND EXISTS (
+  SELECT 1 FROM license_pass_pool
+  WHERE license_pass_pool.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_pool.entry_id = license_pass_reservations.entry_id
+    AND license_pass_pool.reservation_id = license_pass_reservations.reservation_id
+    AND license_pass_pool.state = 'reserved'
+)`;
+// The second half of assignment is likewise conditional on the first half's
+// state. The two statements run in one transaction, so either both rows settle
+// or both remain reserved; an already-assigned reservation can also heal a
+// pool row left held by a response-loss recovery.
+const POOL_ASSIGN_AFTER_RESERVATION = `UPDATE license_pass_pool
+SET state = 'assigned', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved' AND EXISTS (
+  SELECT 1 FROM license_pass_reservations
+  WHERE license_pass_reservations.tenant_id = license_pass_pool.tenant_id
+    AND license_pass_reservations.entry_id = license_pass_pool.entry_id
+    AND license_pass_reservations.reservation_id = license_pass_pool.reservation_id
+    AND license_pass_reservations.state = 'assigned'
+)`;
+const POOL_ENTRY_READBACK = "SELECT state, reservation_id, reserved_until FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ? LIMIT 1";
 // The only transition that takes an entry out of rotation while a reservation
 // still holds it. It is used when a provider lease creation came back ambiguous,
 // so the license is never handed to a second visitor even though the first
@@ -204,7 +232,36 @@ WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserve
 // free the entry that reservation is still holding.
 const POOL_UNLOCK = `UPDATE license_pass_pool
 SET state = 'available', reservation_id = NULL, reserved_until = NULL, updated_at = ?
-WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved' AND reserved_until = ? AND reserved_until <= ? AND EXISTS (
+  SELECT 1 FROM license_pass_reservations
+  WHERE license_pass_reservations.tenant_id = license_pass_pool.tenant_id
+    AND license_pass_reservations.reservation_id = license_pass_pool.reservation_id
+    AND license_pass_reservations.state = 'expired'
+    AND license_pass_reservations.expires_at = ?
+)`;
+// A process can die after the claim update and before the reservation batch. The
+// deadline bounds that orphan's hold. Only a genuinely missing reservation row
+// is recoverable; terminal rows remain disabled/held because a provider write may
+// have committed before the local response was lost.
+const POOL_UNLOCK_ORPHANED = `UPDATE license_pass_pool
+SET state = 'available', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE state = 'reserved' AND reserved_until <= ?
+  AND NOT EXISTS (
+    SELECT 1 FROM license_pass_reservations
+    WHERE license_pass_reservations.tenant_id = license_pass_pool.tenant_id
+      AND license_pass_reservations.reservation_id = license_pass_pool.reservation_id
+  )`;
+const POOL_RENEW = `UPDATE license_pass_pool
+SET reserved_until = ?, updated_at = ?
+WHERE reservation_id = ? AND state = 'reserved' AND reserved_until = ? AND reserved_until > ? AND EXISTS (
+  SELECT 1 FROM license_pass_reservations
+  WHERE license_pass_reservations.tenant_id = license_pass_pool.tenant_id
+    AND license_pass_reservations.entry_id = license_pass_pool.entry_id
+    AND license_pass_reservations.reservation_id = license_pass_pool.reservation_id
+    AND license_pass_reservations.state = 'reserved'
+    AND license_pass_reservations.expires_at = ?
+    AND license_pass_reservations.expires_at > ?
+)`;
 
 const RESERVATION_SELECT_ONE = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE reservation_id = ? LIMIT 1`;
 // The tenant behind one reservation id. `updateReservation` is keyed on the id
@@ -219,9 +276,31 @@ const RESERVATION_SELECT_TENANT = `SELECT ${RESERVATION_COLUMNS} FROM license_pa
 // leads with `state`; the bound is deliberate, see `expireReservations()`.
 const RESERVATION_SELECT_EXPIRED = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE state = 'reserved' AND expires_at <= ? ORDER BY expires_at, reservation_id LIMIT ?`;
 const RESERVATION_INSERT = `INSERT INTO license_pass_reservations (${RESERVATION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+// Claim plus reservation/job persistence is one D1 batch. The INSERT ... SELECT
+// statements derive the chosen entry from the row the conditional claim just
+// marked, so a process cannot die between reserving and recording the pass.
+const RESERVATION_INSERT_FROM_CLAIM = `INSERT INTO license_pass_reservations (${RESERVATION_COLUMNS})
+SELECT tenant_id, ?, ?, entry_id, license_id, alias, ?, 'reserved', NULL, ?, ?, ?
+FROM license_pass_pool
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
+const JOB_INSERT_FROM_CLAIM = `INSERT INTO license_pass_jobs (${JOB_COLUMNS})
+SELECT tenant_id, ?, reservation_id, 'provider_generation', 'queued', NULL, ?, ?
+FROM license_pass_reservations
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
+const RESERVATION_RENEW = `UPDATE license_pass_reservations
+SET expires_at = ?, updated_at = ?
+WHERE reservation_id = ? AND state = 'reserved' AND expires_at = ? AND expires_at > ? AND EXISTS (
+  SELECT 1 FROM license_pass_pool
+  WHERE license_pass_pool.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_pool.entry_id = license_pass_reservations.entry_id
+    AND license_pass_pool.reservation_id = license_pass_reservations.reservation_id
+    AND license_pass_pool.state = 'reserved'
+    AND license_pass_pool.reserved_until = ?
+    AND license_pass_pool.reserved_until > ?
+)`;
 const RESERVATION_EXPIRE = `UPDATE license_pass_reservations
 SET state = 'expired', lease_code = NULL, updated_at = ?
-WHERE reservation_id = ? AND state = 'reserved'`;
+WHERE reservation_id = ? AND state = 'reserved' AND expires_at = ? AND expires_at <= ?`;
 // Only a `reserved` pass can be settled, so a sweep that expires it first wins:
 // this statement then matches nothing and the caller's re-read learns which way
 // it went instead of this write resurrecting an expired reservation.
@@ -478,6 +557,24 @@ function jobValues(job) {
   ];
 }
 
+function claimValues(reservation, job) {
+  const pass = assertObject(reservation);
+  const work = assertObject(job);
+  const tenantId = assertPattern(pass.tenantId, TENANT_ID);
+  const reservationId = assertPattern(pass.reservationId, RESERVATION_ID);
+  const widgetId = assertPattern(pass.widgetId, WIDGET_ID);
+  const claimHash = assertPattern(pass.claimHash, HEX_64);
+  if (pass.state !== "reserved" || pass.leaseCode !== null) throw invalid();
+  const createdAt = stamp(pass.createdAt);
+  const expiresAt = stamp(pass.expiresAt);
+  const updatedAt = stamp(pass.updatedAt);
+  if (work.tenantId !== tenantId || work.reservationId !== reservationId || work.status !== "queued" || work.reason !== null) throw invalid();
+  const jobId = assertPattern(work.jobId, JOB_ID);
+  if (work.licenseId !== undefined) assertPattern(work.licenseId, LICENSE_ID);
+  if (stamp(work.createdAt) !== createdAt || stamp(work.updatedAt) !== updatedAt) throw invalid();
+  return { tenantId, reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, jobId };
+}
+
 export function createD1LicensePassStore({ db, storageKey } = {}) {
   if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw invalid();
   // The Worker Secret is validated here and, when present, feeds exactly one
@@ -667,6 +764,39 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     };
   }
 
+  async function claimReservation({ reservation, job } = {}) {
+    const values = claimValues(reservation, job);
+    const { tenantId, reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, jobId } = values;
+    try {
+      await db.batch([
+        db.prepare(POOL_CLAIM).bind(reservationId, expiresAt, updatedAt, tenantId, tenantId),
+        db.prepare(RESERVATION_INSERT_FROM_CLAIM).bind(reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, tenantId, reservationId),
+        db.prepare(JOB_INSERT_FROM_CLAIM).bind(jobId, createdAt, updatedAt, tenantId, reservationId),
+      ]);
+    } catch (error) {
+      // A duplicate claim hash is the one expected constraint conflict. The
+      // transaction rolls the temporary pool claim back before this read.
+      const existing = await readReservationByClaim({ widgetId, claimHash });
+      if (existing) return { reserved: false, entry: null, existing };
+      throw error;
+    }
+    const row = await db.prepare(POOL_CLAIM_READBACK).bind(tenantId, reservationId).first();
+    if (!row) {
+      const existing = await readReservationByClaim({ widgetId, claimHash });
+      return { reserved: false, entry: null, existing };
+    }
+    return {
+      reserved: true,
+      entry: {
+        entryId: assertPattern(row.entry_id, ENTRY_ID),
+        licenseId: assertPattern(row.license_id, LICENSE_ID),
+        alias: maybeText(row.alias, ALIAS),
+        leaseState: assertState(row.lease_state, LEASE_STATES),
+      },
+      existing: null,
+    };
+  }
+
   async function releasePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
     const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
     return changesOf(await db.prepare(POOL_RELEASE).bind(...values).run()) === 1;
@@ -675,6 +805,26 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
   async function assignPoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
     const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
     return changesOf(await db.prepare(POOL_ASSIGN).bind(...values).run()) === 1;
+  }
+
+  async function assignReservation({ tenantId, entryId, reservationId, leaseCode, updatedAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const entry = assertPattern(entryId, ENTRY_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const code = assertPattern(leaseCode, LEASE_CODE);
+    const updated = stamp(updatedAt);
+    const owner = await db.prepare(RESERVATION_SELECT_TENANT_BY_ID).bind(id).first();
+    if (!owner || owner.tenant_id !== tenant) return false;
+    const envelope = await encryptReservationLeaseCode(tenant, id, code);
+    // Both conditional transitions are one transaction, so an expiry sweep
+    // cannot win between the reservation and pool settlement writes.
+    await db.batch([
+      db.prepare(RESERVATION_ASSIGN).bind(envelope, updated, tenant, id, entry),
+      db.prepare(POOL_ASSIGN_AFTER_RESERVATION).bind(updated, tenant, entry, id),
+    ]);
+    const reservation = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
+    const pool = await db.prepare(POOL_ENTRY_READBACK).bind(tenant, entry).first();
+    return reservation?.state === "assigned" && pool?.state === "assigned";
   }
 
   async function retirePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
@@ -742,13 +892,38 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     const rows = rowsOf(result).map((row) => ({
       tenantId: assertPattern(row?.tenant_id, TENANT_ID),
       reservationId: assertPattern(row?.reservation_id, RESERVATION_ID),
+      expiresAt: stamp(row?.expires_at),
     }));
-    if (rows.length === 0) return 0;
-    await db.batch(rows.flatMap((row) => [
-      db.prepare(RESERVATION_EXPIRE).bind(now, row.reservationId),
-      db.prepare(POOL_UNLOCK).bind(now, row.tenantId, row.reservationId),
+    if (rows.length > 0) await db.batch(rows.flatMap((row) => [
+      db.prepare(RESERVATION_EXPIRE).bind(now, row.reservationId, row.expiresAt, now),
+      db.prepare(POOL_UNLOCK).bind(now, row.tenantId, row.reservationId, row.expiresAt, now, row.expiresAt),
     ]));
+    // Keep the orphan recovery outside the 500-row expiry batch: D1 permits at
+    // most 1,000 statements per batch, and each expired reservation already
+    // consumes two of those statements.
+    await db.prepare(POOL_UNLOCK_ORPHANED).bind(now, now).run();
     return rows.length;
+  }
+
+  async function renewReservation({ reservationId, expectedExpiresAt, expiresAt, updatedAt } = {}) {
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const expected = stamp(expectedExpiresAt);
+    const expires = stamp(expiresAt);
+    const updated = stamp(updatedAt);
+    if (expected <= updated || expires <= updated || expires <= expected) throw invalid();
+    await db.batch([
+      db.prepare(RESERVATION_RENEW).bind(expires, updated, id, expected, updated, expected, updated),
+      // The reservation statement runs first in the transaction. The pool
+      // guard therefore observes its new deadline, while the outer predicates
+      // still require the old deadline as the compare-and-set value.
+      db.prepare(POOL_RENEW).bind(expires, updated, id, expected, updated, expires, updated),
+    ]);
+    const reservation = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
+    const pool = await db.prepare(POOL_RESERVATION_READBACK).bind(id).first();
+    return reservation?.state === "reserved"
+      && reservation.expires_at === expires
+      && pool?.state === "reserved"
+      && pool.reserved_until === expires;
   }
 
   async function updateReservation({ reservationId, state, leaseCode, updatedAt } = {}) {
@@ -792,14 +967,17 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     addPoolEntries,
     disablePoolEntry,
     reservePoolEntry,
+    claimReservation,
     releasePoolEntry,
     assignPoolEntry,
+    assignReservation,
     retirePoolEntry,
     readReservationById,
     readReservationByClaim,
     listReservations,
     insertReservation,
     expireReservations,
+    renewReservation,
     updateReservation,
     updateJob,
     listJobs,
