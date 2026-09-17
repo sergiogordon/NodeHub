@@ -80,8 +80,7 @@ function spyStore({ onRecord = null } = {}) {
 
 describe("audit boundary", () => {
   it("audits exactly the documented events and nothing else", () => {
-    // Task 14's list, in its order: the eleven events this deployment writes and
-    // the only ones it accepts.
+    // The deployment's complete event list, in its stable order.
     assert.deepEqual(AUDIT_EVENT_TYPES, [
       "account_created",
       "login_success",
@@ -94,6 +93,11 @@ describe("audit boundary", () => {
       "message_assist_used",
       "billing_event_processed",
       "authorization_denied",
+      "license_pass_published",
+      "license_pass_pool_updated",
+      "license_pass_generation_refused",
+      "license_pass_generation_completed",
+      "license_pass_claimed",
     ]);
     // A name nobody writes is still refused, so the list above is a boundary and
     // not just a description.

@@ -140,8 +140,9 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     assert.deepEqual(names, [
       "accounts", "audit_events", "auth_challenges", "billing_events",
       "earning_history", "fleet_scan_jobs", "license_index_records",
-      "license_index_state", "organization_members", "organizations",
-      "sessions", "subscriptions", "usage_counters",
+      "license_index_state", "license_pass_configs", "license_pass_jobs",
+      "license_pass_pool", "license_pass_reservations", "organization_members",
+      "organizations", "sessions", "subscriptions", "usage_counters",
     ]);
 
     const insertAccount = (id, subject, wallet) => schemaDb

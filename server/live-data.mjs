@@ -7,9 +7,10 @@ import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistor
 import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses.mjs";
 import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./earning-license-history.mjs";
 import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
-import { FLEET_PERFORMANCE_ROUTE, scanFleetPerformance } from "./fleet-performance.mjs";
+import { FLEET_PERFORMANCE_ROUTE, projectPerformanceGroups, scanFleetPerformance } from "./fleet-performance.mjs";
 import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
+import { DAILY_ALLOCATIONS_ROUTE, parseDailyAllocationsQuery, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
@@ -39,7 +40,7 @@ function projectLicenseRow(row, identity) {
 const payouts = data => data == null ? null : normalizeRewardsWithdrawals(data).map(r => ({ date: r.createdAt, amountMicros: micros(r.amountMicros), source: "Rewards withdrawal", status: r.completedAt ? "Completed" : r.failedAt ? "Failed" : "Pending" }));
 // Opt-in local diagnostics report field TYPES only, never account values,
 // wallet/license identifiers, response bodies, signatures, or credentials.
-function reportShape(id, data) {
+function reportShape(id, data, validationCode) {
   if (process.env.NODEHUB_SCHEMA_DIAGNOSTICS !== "1") return;
   const fields = {};
   for (const row of (Array.isArray(data) ? data : [data]).slice(0, 10000)) {
@@ -50,7 +51,26 @@ function reportShape(id, data) {
       (fields[key] ??= new Set()).add(type);
     }
   }
-  console.warn(JSON.stringify({ event: "upstream-field-types", source: id, fields: Object.fromEntries(Object.entries(fields).map(([key, types]) => [key, [...types]])) }));
+  const safeCode = typeof validationCode === "string" && /^[A-Z0-9_]{1,96}$/.test(validationCode) ? validationCode : undefined;
+  console.warn(JSON.stringify({ event: "upstream-field-types", source: id, fields: Object.fromEntries(Object.entries(fields).map(([key, types]) => [key, [...types]])), ...(safeCode ? { validationCode: safeCode } : {}) }));
+}
+// Group membership is optional decoration on statistics rows. Keep strict
+// validation for the ownership-checked fleet scan, but let a malformed group
+// decoration degrade to unavailable metadata so core metrics remain readable.
+function projectStatisticsGroups(groups, onDegraded) {
+  if (groups === undefined || groups === null) {
+    onDegraded?.("METADATA_UNAVAILABLE");
+    return null;
+  }
+  try { return projectPerformanceGroups(groups); }
+  catch (error) {
+    onDegraded?.("PROVIDER_SCHEMA_INVALID");
+    if (process.env.NODEHUB_SCHEMA_DIAGNOSTICS === "1") {
+      const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,96}$/.test(error.code) ? error.code : "PROVIDER_SCHEMA_INVALID";
+      console.warn(JSON.stringify({ event: "statistics-group-projection", source: "statistics.license-performance", code }));
+    }
+    return null;
+  }
 }
 function dailyTotals(rows) {
   if (rows == null) return null;
@@ -64,7 +84,7 @@ function dailyTotals(rows) {
   return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([date, value]) => ({ date, amountMicros: String(value.amount), allocationCount: value.allocations }));
 }
 
-export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore(), fleetScans = createFleetScanService(), licenseIndexStore = null }) {
+export function createLiveData({ request, sessions, earningLicenseSnapshots = createEarningLicenseSnapshotStore(), fleetScans = createFleetScanService(), licenseIndexStore = null, licenseDirectorySubrequestBudget } = {}) {
   assertEarningHistoryStore(earningLicenseSnapshots);
   const fleetCounts = new Map();
   const fleetPerformance = new Map();
@@ -97,7 +117,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     try {
       const validated = contract.validate(data);
       if (id === "messaging.conversation-for-lease") data = validated;
-    } catch { reportShape(id, data); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
+    } catch (error) { reportShape(id, data, error?.message); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
     if (pagination?.source === id && data.length > pagination.pageSize) throw new ProviderError("PROVIDER_PAGE_SIZE_INVALID");
     // Defense in depth for payloads with explicit owner columns. Missing owner
     // fields fail closed — a row without the binding is not treated as a match.
@@ -119,6 +139,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     // Durable only when the deployment has a store: without one the directory
     // keeps building the index in process, exactly as it always has.
     store: licenseIndexStore,
+    ...(licenseDirectorySubrequestBudget === undefined ? {} : { subrequestBudget: licenseDirectorySubrequestBudget }),
   });
 
   const licenseLookup = createLicenseLookup({
@@ -277,6 +298,27 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase() || currentSession.subjectId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "rewards.pending-allocations", state: "ok" }] });
     }
+    if (pathname === DAILY_ALLOCATIONS_ROUTE) {
+      // The scan is answered one bounded batch at a time, because a lifetime
+      // account is more provider reads than one invocation may make. The cursor
+      // is the whole state: nothing is cached between batches, so one account
+      // can never be handed another's window. The query parser refuses anything
+      // but the four cursor fields before a single provider read happens.
+      const cursor = parseDailyAllocationsQuery(params);
+      // The subject and wallet scope is what the anchor binds the walk to, so a
+      // cursor minted for one account cannot be replayed against another.
+      const key = earningSnapshotSessionKey(session);
+      const { data } = await readDailyAllocationBatch({
+        readPage: (offset, pageSize) => readSource("rewards.allocations", session, { source: "rewards.allocations", offset, pageSize }),
+        subjectScope: key,
+        cursor,
+      });
+      // The batch can outlive the session that authorized it, so the session is
+      // resolved again before anything derived from it is answered.
+      const currentSession = await sessions.requireSession(context);
+      if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "rewards.allocations", state: "ok" }] });
+    }
     if (pathname === LICENSE_HISTORY_ROUTE) {
       const range = parseLicenseHistoryQuery(params);
       // Membership is fetched afresh with this session's token before the
@@ -328,6 +370,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     const successes = entries.filter(e => e.state === "ok" && e.id !== "bridge.config").length;
     if (!successes) return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "unavailable", reason: "account_sources_unavailable", data: null, sources });
     let data;
+    let statisticsGroupsDegraded = false;
+    let statisticsGroupsError = null;
     if (pathname === "/api/dashboard/summary") {
       const allocations = d("rewards.allocations-summary")?.[0];
       data = {
@@ -350,7 +394,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       data = {
         incentivesByHour: d("statistics.incentives-by-hour") ?? [], withdrawalsSummary: d("statistics.withdrawals-summary") ?? [], fleetSummary: d("statistics.fleet-summary") ?? [],
         licenseDaily: [], daily: dailyTotals(d("rewards.daily-statistics")) ?? [],
-        licensePerformance: (d("statistics.license-performance") ?? []).map(({ licenseId, alias, nodeId, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros }) => ({ licenseId, alias, nodeId, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros })),
+        licensePerformance: (d("statistics.license-performance") ?? []).map(({ licenseId, alias, nodeId, groups, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros }) => ({ licenseId, alias, nodeId, groups: projectStatisticsGroups(groups, code => { statisticsGroupsDegraded = true; statisticsGroupsError ??= code; }), leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros })),
       };
     } else if (pathname === "/api/account/status") {
       data = { kyc: d("kyc.status") === undefined ? null : normalizeKycStatus(d("kyc.status")), wallet: d("wallet.settings") === undefined ? null : normalizeWalletSettings(d("wallet.settings")), messaging: d("messaging.conversations") === undefined ? null : normalizeMessagingSummary(d("messaging.conversations")), optedIn: d("messaging.opt-in") ?? null };
@@ -364,7 +408,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       // taskMetadata stay inside the server-side read projection.
       data = { allocations: (d("rewards.allocations") ?? []).map(({ id, type, description, taskKey, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, description, taskKey, createdAt, amountMicros: micros(amountMicros), completedAt, availableAt })) };
     } else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
-    return assertAppEnvelope(pathname, { version: 1, route: pathname, state: entries.every(e => e.state === "ok") ? "ok" : "partial", reason: entries.some(e => e.state !== "ok") ? "some_sources_unavailable" : undefined, data: { ...data, ...(pagination ? { pagination: pageMetadata(pagination, d(pagination.source)) } : {}), source: "upstream", fetchedAt: new Date().toISOString() }, sources });
+    const outputSources = sources;
+    const outputData = { ...data, ...(pagination ? { pagination: pageMetadata(pagination, d(pagination.source)) } : {}), source: "upstream", fetchedAt: new Date().toISOString(), ...(statisticsGroupsDegraded ? { licensePerformanceGroupsError: statisticsGroupsError ?? "METADATA_UNAVAILABLE" } : {}) };
+    const partial = statisticsGroupsDegraded || outputSources.some(source => source.state !== "ok");
+    return assertAppEnvelope(pathname, { version: 1, route: pathname, state: partial ? "partial" : "ok", reason: partial ? (statisticsGroupsDegraded ? "some_statistics_metadata_unavailable" : "some_sources_unavailable") : undefined, data: outputData, sources: outputSources });
   }
   async function readOwnedLicenseRow(session, licenseId) {
     const identities = await readSource("licenses.ids", session);
@@ -490,6 +537,33 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return identities.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased }));
   }
 
+  /**
+   * Account-scoped rows for License Pass pool admission and post-write
+   * readback. The identity read supplies the bound/leased booleans; the
+   * selected list row supplies the provider's lease id and owner binding. A
+   * pass must never use the paged dashboard projection as a readback because
+   * that projection intentionally omits lease credentials and ownership facts.
+   */
+  async function readLicensePassTargets(session, licenseIds) {
+    if (!Array.isArray(licenseIds) || licenseIds.length === 0 || licenseIds.length > 25) throw new ProviderError("LICENSE_PASS_TARGET_INVALID", 400);
+    const identities = new Map((await readSource("licenses.ids", session)).map(row => [row.id, row]));
+    const targets = [];
+    for (const licenseId of [...new Set(licenseIds)]) {
+      const identity = identities.get(licenseId);
+      if (!identity) continue;
+      const { row } = await readOwnedLicenseRow(session, licenseId);
+      targets.push({
+        id: row.id,
+        alias: row.alias ?? identity.alias ?? null,
+        isBound: identity.isBound ?? row.isBound ?? null,
+        isLeased: identity.isLeased ?? row.isLeased ?? null,
+        leaseId: row.leaseId ?? null,
+        ownerWalletAddress: row.ownerWalletAddress ?? null,
+      });
+    }
+    return targets;
+  }
+
   async function readMessagingOptIn(session) {
     return readSource("messaging.opt-in", session);
   }
@@ -498,5 +572,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, readLicenseIdentities, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
+  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, readLicenseIdentities, readLicensePassTargets, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
 }

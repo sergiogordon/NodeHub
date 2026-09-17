@@ -40,6 +40,7 @@ import {
   assertWalletSettings,
   assertWithdrawalsSummary,
 } from "./schemas.mjs";
+import { isRequestableLicenseLeaseState } from "./license-pass-provider.mjs";
 
 const JSON_HEADERS = Object.freeze({ "content-type": "application/json" });
 
@@ -64,6 +65,25 @@ function pendingAllocationsRequest({ skip = 0, take = 20 } = {}) {
   return jsonRequest({ ...request, isCompleted: false });
 }
 
+// The rewards allocation table is the one paged read that two callers share at
+// two different sizes: the public dashboard history walks it at the captured 20
+// rows per page, and the daily-allocation scan probes for the largest page the
+// provider honors (U-Dash, the reference client, pages it at 500). The bound
+// stays explicit and finite; it only has to admit that scan's probe size. Every
+// other paged route keeps the captured 100-row ceiling from `pagedRequest`.
+export const MAX_ALLOCATION_PAGE_SIZE = 500;
+// The daily-allocation walk reads the account's whole retained history, so it
+// legitimately goes past the public pagination ceiling that `read-query` still
+// enforces on `?page=`. Two callers reach for it: the whole-scan aggregate,
+// whose 420-read budget at its probe size is the furthest offset it can ask for,
+// and the batched live route, which caps its own walk at 200000 rows and never
+// reads past that offset. This bound admits both with room for one probe.
+export const MAX_ALLOCATION_SKIP = 210000;
+function rewardsAllocationsRequest({ skip = 0, take = 20 } = {}) {
+  if (!Number.isSafeInteger(skip) || skip < 0 || skip > MAX_ALLOCATION_SKIP || !Number.isSafeInteger(take) || take < 1 || take > MAX_ALLOCATION_PAGE_SIZE) throw new Error("UPSTREAM_PAGINATION_INVALID");
+  return jsonRequest({ skip, take });
+}
+
 // The license list is the second paged read whose page size is a variable
 // rather than a captured constant: the directory index probes for the largest
 // page the provider actually honors, so the shared 100-row `pagedRequest`
@@ -72,7 +92,7 @@ function pendingAllocationsRequest({ skip = 0, take = 20 } = {}) {
 // the skip/take invariant are exactly the captured ones. Every other paged
 // route keeps the captured contract unchanged.
 export const MAX_LICENSE_LIST_PAGE_SIZE = 1000;
-function licenseListRequest({ skip = 0, take = 20, licenseId, search, isLeased, isBound } = {}) {
+function licenseListRequest({ skip = 0, take = 20, licenseId, search, isLeased, isBound, leaseState } = {}) {
   // Exact single-license shape used by the public portal's getLicense method.
   // The selected record is still checked against membership and owner wallet.
   if (licenseId !== undefined) {
@@ -81,13 +101,27 @@ function licenseListRequest({ skip = 0, take = 20, licenseId, search, isLeased, 
   }
   if (search !== undefined && (typeof search !== "string" || !search.trim() || search.length > 120 || /[\u0000-\u001F\u007F]/.test(search))) throw new Error("UPSTREAM_SEARCH_INVALID");
   for (const value of [isLeased, isBound]) if (value !== undefined && typeof value !== "boolean") throw new Error("UPSTREAM_FILTER_INVALID");
+  // The portal's own Lease filter. It is sent under the observed camelCase body
+  // key, and only the vocabulary the provider publishes is accepted.
+  if (leaseState !== undefined && !isRequestableLicenseLeaseState(leaseState)) throw new Error("UPSTREAM_LEASE_STATE_INVALID");
   if (!Number.isSafeInteger(skip) || skip < 0 || skip > 100000 || !Number.isSafeInteger(take) || take < 1 || take > MAX_LICENSE_LIST_PAGE_SIZE) throw new Error("UPSTREAM_PAGINATION_INVALID");
   if (skip % take !== 0) throw new Error("UPSTREAM_PAGINATION_INVALID");
   return jsonRequest({ role: "uno", page: skip / take + 1, pageSize: take, enabled: true, skip, take,
     ...(search !== undefined ? { search: search.trim() } : {}),
     ...(isLeased !== undefined ? { isLeased } : {}),
     ...(isBound !== undefined ? { isBound } : {}),
+    ...(leaseState !== undefined ? { leaseState } : {}),
   });
+}
+
+// The whole-account id list is the one lease-filtered read the portal sends
+// through a different contract: licenses_get_all_ids names its lease filter in
+// snake_case. The captured body is empty, so nothing is added unless a caller
+// explicitly asks for a lease state.
+function licenseIdsRequest({ leaseState } = {}) {
+  if (leaseState === undefined) return emptyRequest();
+  if (!isRequestableLicenseLeaseState(leaseState)) throw new Error("UPSTREAM_LEASE_STATE_INVALID");
+  return jsonRequest({ p_lease_state: leaseState });
 }
 
 // The performance table is the one paged read whose page size is a variable
@@ -175,7 +209,7 @@ function bridgeTransitRequest({ owner } = {}) {
  */
 export const AUTHENTICATED_READ_CONTRACTS = Object.freeze({
   "rewards.balance": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertRewardsBalance }),
-  "rewards.allocations": Object.freeze({ method: "POST", readOnly: true, buildRequest: pagedRequest, validate: assertRewardsAllocations }),
+  "rewards.allocations": Object.freeze({ method: "POST", readOnly: true, buildRequest: rewardsAllocationsRequest, validate: assertRewardsAllocations }),
   "rewards.pending-allocations": Object.freeze({ method: "POST", readOnly: true, buildRequest: pendingAllocationsRequest, validate: assertRewardsAllocations }),
   "rewards.allocations-summary": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertRewardsAllocationsSummary }),
   "rewards.withdrawals": Object.freeze({ method: "POST", readOnly: true, buildRequest: pagedRequest, validate: assertRewardsWithdrawals }),
@@ -191,7 +225,7 @@ export const AUTHENTICATED_READ_CONTRACTS = Object.freeze({
   "licenses.groups": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertLicenseGroups }),
   "licenses.list": Object.freeze({ method: "POST", readOnly: true, buildRequest: licenseListRequest, validate: assertLicenseList }),
   "licenses.settings": Object.freeze({ method: "POST", readOnly: true, buildRequest: licenseIdRequest, validate: assertLicenseSettings }),
-  "licenses.ids": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertLicenseIds }),
+  "licenses.ids": Object.freeze({ method: "POST", readOnly: true, buildRequest: licenseIdsRequest, validate: assertLicenseIds }),
   "licenses.activation-credits": Object.freeze({ method: "POST", readOnly: true, buildRequest: emptyRequest, validate: assertScalarNumber }),
   "licenses.activation-credit-transactions": Object.freeze({ method: "POST", readOnly: true, buildRequest: pagedRequest, validate: assertActivationCreditTransactionsEmpty }),
   "licenses.ban-list": Object.freeze({ method: "POST", readOnly: true, buildRequest: () => jsonRequest({ p_page: 1, p_page_size: 20, p_sort_order: "desc" }), validate: assertLicenseBanListEmpty }),

@@ -166,6 +166,30 @@ test("adapts when the provider caps the probe at the observed 20-row boundary", 
   assert.equal(calls.at(-1).offset, 5_000);
 });
 
+test("Node-sized budget completes a 5,005-row inventory when provider cap is 100", async () => {
+  const rows = makeRows("node");
+  const calls = [];
+  const directory = createLicenseDirectory({
+    readPage: async (_session, { offset, pageSize }) => {
+      calls.push({ offset, pageSize });
+      if (pageSize > 100) throw new Error("page size refused");
+      return rows.slice(offset, offset + Math.min(pageSize, 100));
+    },
+    readMembership: async () => rows.map(({ id, alias, isLeased, isBound }) => ({ id, alias, isLeased, isBound })),
+    readGroups: async () => [],
+    projectLicense: row => ({ id: row.id, alias: row.alias }),
+    subrequestBudget: 100,
+    log: () => {},
+  });
+  const result = await directory.search(ownerA, new URLSearchParams({ page: "1", pageSize: "100" }));
+  assert.equal(result.coverage.state, "complete");
+  assert.equal(result.coverage.indexedCount, 5_005);
+  assert.equal(result.coverage.providerTotal, 5_005);
+  assert.equal(result.pagination.totalCount, 5_005);
+  assert.equal(calls.at(-1).offset, 5_000);
+  assert.ok(calls.length <= 100);
+});
+
 test("every refused candidate falls back to the captured size and still completes when the fleet fits", async () => {
   const rows = makeRows("a", 300);
   const calls = [];

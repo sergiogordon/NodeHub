@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ProviderError } from "./provider-http.mjs";
-import { buildMessageAssist, classifyUloMessage, createMessageAssist, parseMessageAssistBatchQuery, runAssistBatch } from "./message-assist.mjs";
+import {
+  MESSAGE_ASSIST_ESCALATION_DESTINATION,
+  MESSAGE_ASSIST_ESCALATION_FACTS,
+  buildMessageAssist,
+  classifyUloMessage,
+  createMessageAssist,
+  parseMessageAssistBatchQuery,
+  runAssistBatch,
+} from "./message-assist.mjs";
 
 const target = Object.freeze({
   licenseId: "license-1",
@@ -78,6 +86,69 @@ describe("message assist policy", () => {
       assert.equal(result.risk, "review", body);
       assert.match(result.limitations[0], /human review|No draft/);
     }
+  });
+
+  it("classifies official-support triggers as escalation before the generic branches", () => {
+    const triggers = [
+      ["My uptime looks fine but I am missing rewards this week", "ESCALATE_MISSING_REWARDS"],
+      ["I did not receive my rewards for the last period", "ESCALATE_MISSING_REWARDS"],
+      ["The reward amount is incorrect for my license", "ESCALATE_INCORRECT_REWARDS"],
+      ["My withdrawal has been pending for 3 days", "ESCALATE_FAILED_WITHDRAWAL"],
+      ["My payout failed last week", "ESCALATE_FAILED_WITHDRAWAL"],
+      ["The attestation keeps failing on my phone", "ESCALATE_ATTESTATION_BINDING"],
+      ["Binding loop on my node, it never completes", "ESCALATE_ATTESTATION_BINDING"],
+      ["I cannot log in to the app", "ESCALATE_LOGIN_ACCESS"],
+      ["I am locked out of my account", "ESCALATE_LOGIN_ACCESS"],
+      ["My license disappeared from the list", "ESCALATE_UNEXPECTED_LICENSE_BEHAVIOR"],
+      ["The app crashes every time I open the rewards tab", "ESCALATE_APP_BUG"],
+      ["Reproducible app bug on Android", "ESCALATE_APP_BUG"],
+    ];
+    for (const [body, reasonCode] of triggers) {
+      const classification = classifyUloMessage(body);
+      assert.equal(classification.intent, "escalation", body);
+      assert.equal(classification.reasonCode, reasonCode, body);
+      assert.equal(classification.risk, "review", body);
+    }
+    // Ordinary reward questions still reach the assist branch.
+    assert.equal(classifyUloMessage("The latest reward allocation looks different").intent, "rewards");
+    assert.equal(classifyUloMessage("Can you explain this week’s reward allocation?").intent, "rewards");
+  });
+
+  it("returns escalation metadata with no draft and no invented facts", () => {
+    const result = buildMessageAssist({ target, conversation: conversation("My uptime is fine but I am missing rewards this week"), subjectId: "uno-1", now: () => Date.parse("2026-09-13T12:00:00.000Z") });
+    assert.equal(result.state, "escalation");
+    assert.equal(result.intent, "escalation");
+    assert.equal(result.risk, "review");
+    assert.equal(result.draft, null);
+    assert.equal(result.reasonCode, "ESCALATE_MISSING_REWARDS");
+    assert.equal(result.escalation.recommended, true);
+    assert.equal(result.escalation.destination, MESSAGE_ASSIST_ESCALATION_DESTINATION);
+    assert.equal(result.escalation.reasonCode, result.reasonCode);
+    assert.equal(MESSAGE_ASSIST_ESCALATION_DESTINATION, "support@unetwork.io");
+    assert.equal(result.escalation.verifiedFacts.length > 0, true);
+    assert.equal(result.escalation.verifiedFacts.length <= 5, true);
+    for (const fact of result.escalation.verifiedFacts) {
+      assert.deepEqual(Object.keys(fact).sort(), ["label", "value"]);
+      assert.match(fact.label, /\S/);
+      assert.match(fact.value, /\S/);
+    }
+    assert.equal(result.escalation.requestedFacts.length > 0, true);
+    for (const fact of result.escalation.requestedFacts) assert.equal(MESSAGE_ASSIST_ESCALATION_FACTS.includes(fact), true, fact);
+    assert.match(result.summary, /support@unetwork\.io/);
+    assert.match(result.limitations.join(" "), /no escalation has been sent/i);
+    assert.match(result.limitations.join(" "), /human decision/i);
+    // The verified facts are provider reads; the requested facts stay keys.
+    assert.deepEqual(result.escalation.verifiedFacts, result.evidence.map(({ label, value }) => ({ label, value })));
+    assert.doesNotMatch(JSON.stringify(result), /does not include a verified per-license reward amount/);
+  });
+
+  it("keeps reward drafts non-guaranteed and free of invented amounts", () => {
+    const result = buildMessageAssist({ target, conversation: conversation("Can you explain this week's reward allocation?"), subjectId: "uno-1" });
+    assert.equal(result.state, "ready");
+    assert.match(result.draft, /does not include a verified per-license reward amount/);
+    assert.match(result.draft, /can vary based on uptime, task availability, location, carrier, device eligibility/);
+    assert.match(result.draft, /cannot be guaranteed/);
+    assert.doesNotMatch(result.draft, /\$[0-9]|[0-9]+\.?[0-9]* UP/);
   });
 
   it("does not draft when there is no inbound message or when the operator spoke last", () => {

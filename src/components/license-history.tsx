@@ -11,7 +11,8 @@ import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { LicensePerformanceChart } from "./license-performance-chart";
-import { ActivityList } from "./activity-list";
+import { ActivityList, type ActivityPendingSummary, type ActivityShare } from "./activity-list";
+import { shareLabel, type LicenseDistribution } from "../lib/license-share";
 import { buildLicenseAnalytics, buildLicenseWindowAnalytics, type LicenseAnalytics } from "../lib/license-analytics";
 
 export type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
@@ -30,8 +31,9 @@ export function UptimeTrend({ data }: { data: LicenseHistoryData }) {
   </CardContent></Card>;
 }
 
-export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
+export function LicenseHistoryContent({ data, distribution, pending }: { data: LicenseHistoryData; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null }) {
   const [page, setPage] = useState(1);
+  const [share, setShare] = useState<ActivityShare>("uno");
   const maxPage = Math.max(1, Math.ceil(data.daily.length / 25));
   const selectedPage = Math.min(page, maxPage);
   const taskDays = new Map<string, number>();
@@ -43,7 +45,7 @@ export function LicenseHistoryContent({ data }: { data: LicenseHistoryData }) {
     <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", analytics.totalRewardsMicros === null ? "—" : formatRewards(analytics.totalRewardsMicros)], ["Days with earnings", analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(analytics.averageUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
     <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days are excluded, not assumed to be zero.</p>
     {!data.daily.length ? <Card className="history-empty-state" role="status"><CardContent className="p-5"><p className="metric-label">History unavailable</p><h3 className="mt-2 text-base font-semibold text-[var(--text-strong)]">No reward or uptime records returned for this period.</h3><p className="panel-note mt-2">No daily records returned for this license in this period. NodeHub keeps the empty state compact and will show the full drilldown when Unetwork returns daily history.</p></CardContent></Card> : <>
-      <Card className="table-panel"><CardHeader><CardTitle>Activity</CardTitle><p className="panel-note">Returned UTC days for this license. Days without earnings stay visible as gaps in the record.</p></CardHeader><CardContent><ActivityList days={data.daily} empty="No daily records returned for this license in this period." /></CardContent></Card>
+      <Card className="table-panel"><CardHeader><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Activity</CardTitle><p className="panel-note">Returned UTC days for this license. Days without earnings stay visible as gaps in the record.</p></div>{distribution && <div className="license-window-tabs" role="group" aria-label="Earnings share view"><button type="button" aria-pressed={share === "uno"} onClick={() => setShare("uno")} title={shareLabel("uno", distribution)}>UNO</button><button type="button" aria-pressed={share === "ulo"} onClick={() => setShare("ulo")} title={shareLabel("ulo", distribution)}>ULO</button></div>}</div></CardHeader><CardContent><ActivityList days={data.daily} empty="No daily records returned for this license in this period." share={share} distribution={distribution} pending={pending} /></CardContent></Card>
       <Card className="table-panel" aria-label="License window comparison"><CardHeader><CardTitle>Window comparison</CardTitle><p className="panel-note">Exact reward and uptime summaries from returned daily records. A longer comparison stays unavailable until that period is loaded.</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-3">{windows.map(window => <div key={window.label} className="metric-inset rounded-xl border border-[var(--border)] p-4"><dt className="metric-label">{window.label}</dt><dd className="metric-value mt-2 text-xl">{window.analytics?.totalRewardsMicros === null || !window.analytics ? "—" : formatRewards(window.analytics.totalRewardsMicros)}</dd><dd className="panel-note mt-2">{!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning days · ${formatUptime(window.analytics.averageUptime)} avg uptime`}</dd></div>)}</dl></CardContent></Card>
       <PerformanceAnalytics analytics={analytics} />
       <LicensePerformanceChart data={data} />
@@ -81,7 +83,7 @@ function PerformanceAnalytics({ analytics }: { analytics: LicenseAnalytics }) {
   </Card>;
 }
 
-export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, initiallyOpened = false, compact = false }: HistoryContext & { licenseId: string; initiallyOpened?: boolean; compact?: boolean }) {
+export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, initiallyOpened = false, compact = false, distribution, pending }: HistoryContext & { licenseId: string; initiallyOpened?: boolean; compact?: boolean; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null }) {
   const [opened, setOpened] = useState(initiallyOpened);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -107,7 +109,7 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
     <Button variant="outline" size="sm" onClick={() => setOpened(value => !value)} aria-expanded={opened}>{opened ? "Hide history" : "View reward & uptime history"}</Button></>}
     {opened && <div className="mt-4 space-y-4">
       <div className="flex flex-wrap items-center gap-3"><label className="chart-control-label"><span>History period</span><select aria-label="License history period" className="ui-select" value={days} onChange={event => setDays(Number(event.target.value))}>{[1, 7, 30, 90, 365].map(value => <option key={value} value={value}>{value === 1 ? "1 day (UTC)" : `Last ${value} days`}</option>)}</select></label><Button variant="ghost" size="sm" disabled={current?.loading} onClick={() => setRetry(value => value + 1)}>Refresh history</Button></div>
-      {!current || current.loading ? previousMatchesSelection && previousData ? <div aria-busy="true"><LicenseHistoryContent key={contentKey} data={previousData} /><p role="status" className="mt-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p></div> : <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p> : current.error ? <p role="alert" className="state-callout p-4 text-sm">{current.error}</p> : current.data ? <div><LicenseHistoryContent key={contentKey} data={current.data} /></div> : null}
+      {!current || current.loading ? previousMatchesSelection && previousData ? <div aria-busy="true"><LicenseHistoryContent key={contentKey} data={previousData} distribution={distribution} pending={pending} /><p role="status" className="mt-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p></div> : <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p> : current.error ? <p role="alert" className="state-callout p-4 text-sm">{current.error}</p> : current.data ? <div><LicenseHistoryContent key={contentKey} data={current.data} distribution={distribution} pending={pending} /></div> : null}
     </div>}
   </section>;
 }

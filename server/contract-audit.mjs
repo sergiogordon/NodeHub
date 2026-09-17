@@ -14,6 +14,7 @@ import { SESSION_READ_IDS } from "./live-data.mjs";
 import { ALIAS_COMMAND_CONTRACT } from "./license-alias.mjs";
 import { MESSAGING_COMMAND_CONTRACT } from "./license-messaging.mjs";
 import { LEASE_WRITE_COMMANDS } from "./lease-actions.mjs";
+import { LICENSE_PASS_WRITE_COMMANDS } from "./license-pass-provider.mjs";
 
 const ENABLED_FIXTURES = Object.freeze({
   "bridge.config": Object.freeze({
@@ -167,11 +168,20 @@ export function runContractAudit() {
     if (source?.path !== command.path || source?.method !== command.method || source?.safety !== "write-unknown") addError(errors, "LEASE_COMMAND_CONTRACT_INVALID", command.id);
     if (!command.confirmationRequired || !command.readbackRequired || command.liveAccepted !== false) addError(errors, "LEASE_COMMAND_GATE_INVALID", command.id);
   }
+  for (const command of LICENSE_PASS_WRITE_COMMANDS) {
+    const source = SOURCE_ONLY_UPSTREAM_ROUTES[command.id];
+    if (source?.path !== command.path || source?.method !== command.method || source?.safety !== "write-unknown") addError(errors, "LICENSE_PASS_COMMAND_CONTRACT_INVALID", command.id);
+    if (!command.confirmationRequired || !command.readbackRequired || command.liveAccepted !== false) addError(errors, "LICENSE_PASS_COMMAND_GATE_INVALID", command.id);
+  }
   for (const id of SESSION_READ_IDS) {
     const contract = AUTHENTICATED_READ_CONTRACTS[id];
     if (!contract || contract.readOnly !== true || !Object.hasOwn(AUTHENTICATED_FIXTURE_BODIES, id)) addError(errors, "SESSION_READ_CONTRACT_MISSING", id);
     if (sourceOnlyIds.has(id) || OBSERVED_UPSTREAM_ROUTES[id]?.safety === "write-unknown") addError(errors, "SESSION_READ_UNSAFE", id);
   }
+  const sessionWriteCommands = [...new Map([
+    ...LEASE_WRITE_COMMANDS,
+    ...LICENSE_PASS_WRITE_COMMANDS,
+  ].map(command => [command.id, { id: command.id, liveAccepted: command.liveAccepted }])).values()];
   return Object.freeze({
     ok: errors.length === 0,
     errors: Object.freeze(errors),
@@ -180,7 +190,7 @@ export function runContractAudit() {
     sessionReadCount: SESSION_READ_IDS.length,
     sessionWriteCommands: Object.freeze([
       { id: ALIAS_COMMAND_CONTRACT.id, liveAccepted: ALIAS_COMMAND_CONTRACT.liveAccepted },
-      ...LEASE_WRITE_COMMANDS.map(command => ({ id: command.id, liveAccepted: command.liveAccepted })),
+      ...sessionWriteCommands,
     ]),
     sourceOnlyRouteCount: sourceOnlyIds.size,
     authenticatedContractCount: Object.keys(OBSERVED_UPSTREAM_ROUTES).filter((routeId) => !enabledRoutes.includes(routeId)).length,

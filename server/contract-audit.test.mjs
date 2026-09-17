@@ -29,6 +29,7 @@ describe("contract registry audit", () => {
       { id: "lease.extension.cancel", liveAccepted: false },
       { id: "licenses.save-settings", liveAccepted: false },
       { id: "licenses.delete-settings", liveAccepted: false },
+      { id: "licenses.create-lease", liveAccepted: false },
     ]);
   });
 });

@@ -83,7 +83,7 @@ Queue/Workflow executor, Durable Objects and R2 remain out of scope.
 
 The fleet scan was not the only read that exceeded one invocation. Search over
 the account-wide license inventory — the Licenses page, and the same index behind
-Tasks, Messages and the dispenser — was broken in production for the same reason,
+Tasks, Messages and License Pass — was broken in production for the same reason,
 and the scan's fix did not cover it:
 
 ```text
@@ -116,6 +116,18 @@ provider reads per invocation, queues every page it read, and the client
 continues the build while the page is open. A complete, fresh index is served
 from D1 with **no upstream inventory read at all**, which is what makes search
 nearly instant rather than merely correct.
+
+### License Pass schema status
+
+`migrations/0006_license_pass.sql` is present in the release worktree but is
+not applied to the remote databases yet. A read-only preflight on 2026-09-17
+reported that migration as pending for both `nodehub-staging` and
+`nodehub-production`; migrations 0001 through 0005 are already applied. The
+deploy workflow deliberately does not apply D1 migrations. License Pass routes
+construct their D1 store directly, so the migration must be reviewed and
+applied separately to both databases before those routes are expected to serve
+successfully. Until then, the existing deployed Worker remains the source of
+truth for the currently served route set.
 
 One chunk is 200 records because 400 do not fit: a projected record serializes
 to 589 characters with every provider string absent and 1,039 with generous ones
@@ -1309,9 +1321,11 @@ whole checklist is kept here so its status reads item by item.
 
 1. Production D1 created — **done.** `nodehub-production`,
    `a271f28f-f14a-4ad4-996a-5da42b46418f`.
-2. D1 migrations applied — **done.** `npx wrangler d1 migrations list
-   nodehub-production --remote --env production` reports "No migrations to
-   apply!".
+2. D1 migrations applied — **done through 0005; 0006 pending.** A read-only
+   `npx wrangler d1 migrations list nodehub-production --remote --env
+   production` (and the equivalent staging command) currently reports
+   `0006_license_pass.sql` pending. Applying that schema is a separate reviewed
+   release step; the deploy workflow does not apply it.
 3. Worker secrets configured — **done.** `NODEHUB_STORAGE_KEY` is present as a
    Worker Secret in both the staging and production environments (`npx wrangler
    secret list`); one entry per environment, and the values are not readable.

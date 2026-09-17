@@ -39,7 +39,7 @@
  * allowed to carry. Frozen and exported so the tests, the adapters and this
  * file's documentation can be read against one list.
  *
- * All eleven events Task 14 names are here, and each one is written by the code
+ * All events this deployment writes are here, and each one is written by the code
  * path that owns the fact rather than by a caller that can only guess at it:
  * `server/bff.mjs` writes the eight request events, `server/wallet-session.mjs`
  * writes `session_refreshed` when a rotation lands, and
@@ -64,6 +64,11 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   message_assist_used: Object.freeze(["route", "quantity"]),
   billing_event_processed: Object.freeze(["eventId", "state"]),
   authorization_denied: Object.freeze(["capability", "reason"]),
+  license_pass_published: Object.freeze(["state"]),
+  license_pass_pool_updated: Object.freeze(["route", "quantity"]),
+  license_pass_generation_refused: Object.freeze(["reason"]),
+  license_pass_generation_completed: Object.freeze(["state"]),
+  license_pass_claimed: Object.freeze(["state"]),
 });
 
 export const AUDIT_EVENT_TYPES = Object.freeze(Object.keys(AUDIT_METADATA_FIELDS));

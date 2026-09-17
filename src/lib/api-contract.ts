@@ -352,7 +352,7 @@ export const observedEndpoints = [
     safety: "read-observed",
     payload: "unknown",
     requestShape: "{ sort: 'ups_all', dir: 'desc', ungrouped: false, pageLimit: 25, pageOffset: 0 } (search/groupId optional in source)",
-    responseShape: "Array<{ licenseId, alias, nodeId, groups, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros, totalCount }> (alias may be null)",
+    responseShape: "Array<{ licenseId, alias, nodeId, groups, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros, totalCount }> (alias may be null; group entries carry unverified nested membership and are projected to stable { id, name, licenseCount } references)",
   },
   {
     id: "statistics.license-daily",

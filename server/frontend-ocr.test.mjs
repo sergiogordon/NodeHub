@@ -77,7 +77,7 @@ test("attention center reports a clear state only after the statistics read sett
     statistics: { licensePerformance: [] },
     statisticsMissing: [],
   }));
-  assert.match(clear, /No attention items from the current reads/);
+  assert.match(clear, /All clear/);
   assert.doesNotMatch(clear, /Checking current fleet signals/);
 
   const items = attention.buildAttentionItems({ summary, summaryMissing: ["licenses.list"], summaryMissingLabels: ["License inventory"] });

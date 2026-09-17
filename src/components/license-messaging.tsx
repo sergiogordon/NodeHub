@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, FileText, Info, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
-import { confirmLicenseMessage, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistItem } from "../lib/bff-client";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, FileText, Info, LifeBuoy, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
+import { confirmLicenseMessage, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
 import { formatDate, formatTimestampUtc } from "../lib/reward-format";
 import { clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
+import { operatorContextHref } from "../lib/operator-context";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import type { HistoryContext } from "./license-history";
 import { Badge } from "./ui/badge";
@@ -27,6 +28,10 @@ function errorText(error: unknown) {
   return licenseMessagingErrorMessage(error instanceof LicenseMessagingError ? error.code : "MESSAGING_REQUEST_FAILED");
 }
 
+function shortLicenseId(value: string) {
+  return value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
+}
+
 function assistIntentLabel(intent: MessageAssistItem["intent"]) {
   return {
     uptime_status: "Uptime & status",
@@ -35,7 +40,8 @@ function assistIntentLabel(intent: MessageAssistItem["intent"]) {
     lease: "Lease context",
     general: "General follow-up",
     sensitive_request: "Sensitive request",
-  }[intent];
+    escalation: "Official support",
+  }[intent] ?? "Follow-up";
 }
 
 function assistStateLabel(state: MessageAssistItem["state"]) {
@@ -44,22 +50,89 @@ function assistStateLabel(state: MessageAssistItem["state"]) {
     hold: "Review required",
     unavailable: "Context unavailable",
     no_action: "No reply needed",
-  }[state];
+    escalation: "Escalation recommended",
+  }[state] ?? "Review required";
 }
 
-function MessageAssistPanel({ resource, onRefresh, onUseDraft }: { resource: Resource<MessageAssistItem>; onRefresh: () => void; onUseDraft: (draft: string) => void }) {
-  if (resource.loading) return <section className="message-assist-panel" aria-label="Verified-context draft" aria-busy="true"><div className="message-assist-loading"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /><span>Preparing a draft from the verified lease and conversation context…</span></div></section>;
+const CONFIDENCE_LABELS: Record<MessageAssistItem["confidence"], string> = { high: "High confidence", medium: "Medium confidence", none: "No confidence" };
+const LATEST_FROM_LABELS: Record<MessageAssistItem["context"]["latestFrom"], string> = { ulo: "the ULO", you: "you", none: "no messages" };
+
+const ESCALATION_FACT_REQUESTS: Record<MessageAssistEscalationFact, string> = {
+  account_email: "the email address on the Unetwork account",
+  license_id: "the license ID",
+  device_or_app_version: "the device and app version",
+  country_or_carrier: "the country and carrier",
+  issue_start: "the date the issue started",
+  steps_attempted: "the steps already attempted",
+  screenshot_or_transaction_reference: "a screenshot or transaction reference",
+};
+
+function escalationFactLabel(fact: MessageAssistEscalationFact) {
+  return ESCALATION_FACT_REQUESTS[fact];
+}
+
+// The ULO owns the Unetwork account, so the escalation note is addressed to
+// them and asks them to contact official support. It never claims NodeHub sent
+// anything on their behalf.
+function escalationDraft(context: { alias: string; licenseId: string }, escalation: MessageAssistEscalation) {
+  const requested = escalation.requestedFacts.map(escalationFactLabel);
+  const verified = escalation.verifiedFacts.length > 0
+    ? `On our side we can see: ${escalation.verifiedFacts.map(fact => `${fact.label}: ${fact.value}`).join("; ")}.\n\n`
+    : "";
+  const include = requested.length > 0 ? `When you write to them, please include:\n${requested.map(fact => `- ${fact}`).join("\n")}\n\n` : "";
+  return `Hi, thanks for the detail on ${context.alias} (${context.licenseId}).\n\n`
+    + "This looks like something Unetwork's own support team needs to check, because the account records sit on their side and I can't correct them from here.\n\n"
+    + verified
+    + include
+    + `Please send it to ${escalation.destination}, with the date you first noticed it and anything you have already tried. `
+    + "I'll keep tracking this license from my side. Nothing has been sent to Unetwork yet.";
+}
+
+function EscalationPanel({ assist, context, escalation, onDraft }: {
+  assist: MessageAssistItem;
+  context: { alias: string; licenseId: string };
+  escalation: MessageAssistEscalation;
+  onDraft: (draft: string) => void;
+}) {
+  return <section className="message-assist-escalation grid gap-3" aria-label="Escalation recommended">
+    <div className="message-assist-heading"><span className="message-assist-icon" aria-hidden="true"><LifeBuoy size={17} /></span><div><div className="message-assist-title-row"><h3>Escalation recommended</h3><Badge variant="warning">Official support</Badge></div><p>{assist.summary || "This conversation needs Unetwork's own support team before a reply is safe."}</p></div></div>
+    {escalation.verifiedFacts.length > 0 && <div className="message-assist-evidence"><div className="message-assist-section-label">Verified from this account</div><dl>{escalation.verifiedFacts.map(fact => <div key={`${fact.label}:${fact.value}`}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}</dl></div>}
+    {escalation.requestedFacts.length > 0 && <div className="message-assist-evidence"><div className="message-assist-section-label">Ask the ULO to include</div><ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] leading-5 text-[var(--text-muted)]">{escalation.requestedFacts.map(fact => <li key={fact}>{escalationFactLabel(fact)}</li>)}</ul></div>}
+    <div className="message-assist-actions"><Button size="sm" variant="outline" onClick={() => onDraft(escalationDraft(context, escalation))}><FileText size={14} aria-hidden="true" />Draft the escalation note</Button></div>
+    <p className="message-assist-boundary">NodeHub has not contacted Unetwork and cannot send on your behalf. This opens an editable draft addressed to {escalation.destination}; you review and send it yourself.</p>
+  </section>;
+}
+
+function MessageAssistPanel({ resource, context, onRefresh, onUseDraft, onDraftEscalation }: {
+  resource: Resource<MessageAssistItem>;
+  context: { alias: string; licenseId: string };
+  onRefresh: () => void;
+  onUseDraft: (draft: string) => void;
+  onDraftEscalation: (draft: string) => void;
+}) {
+  if (resource.loading && !resource.data) return <section className="message-assist-panel" aria-label="Verified-context draft" aria-busy="true"><div className="message-assist-loading"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /><span>Preparing a draft from the verified lease and conversation context…</span></div></section>;
   if (resource.error && !resource.data) return <section className="message-assist-panel message-assist-panel-error" aria-label="Verified-context draft"><div className="message-assist-heading"><AlertTriangle size={17} aria-hidden="true" /><div><h3>Draft context needs attention</h3><p>{resource.error}</p></div></div><Button size="sm" variant="outline" onClick={onRefresh}><RefreshCw size={14} aria-hidden="true" />Retry context read</Button></section>;
   const assist = resource.data;
   if (!assist) return null;
+  const escalation = assist.escalation?.recommended ? assist.escalation : null;
+  const escalated = assist.state === "escalation" || Boolean(escalation);
   const ready = assist.state === "ready" && Boolean(assist.draft);
   const hold = assist.state === "hold";
-  return <section className={`message-assist-panel ${ready ? "is-ready" : hold ? "is-hold" : "is-neutral"}`} aria-label="Verified-context draft">
-    <div className="message-assist-heading"><span className="message-assist-icon" aria-hidden="true">{ready ? <Sparkles size={17} /> : hold ? <AlertTriangle size={17} /> : <Info size={17} />}</span><div><div className="message-assist-title-row"><h3>{ready ? "Suggested reply" : assistStateLabel(assist.state)}</h3><Badge variant={ready ? "success" : hold ? "warning" : "muted"}>{ready ? assistIntentLabel(assist.intent) : assistStateLabel(assist.state)}</Badge></div><p>{assist.summary}</p></div></div>
+  return <section className={`message-assist-panel ${ready ? "is-ready" : hold || escalated ? "is-hold" : "is-neutral"}`} aria-label="Verified-context draft">
+    {resource.refreshing && <p role="status" className="message-assist-loading"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" /><span>Refreshing the draft context…</span></p>}
+    {resource.refreshError && <p role="alert" className="message-assist-limitations">{resource.refreshError}</p>}
+    {!escalated && <div className="message-assist-heading"><span className="message-assist-icon" aria-hidden="true">{ready ? <Sparkles size={17} /> : hold ? <AlertTriangle size={17} /> : <Info size={17} />}</span><div><div className="message-assist-title-row"><h3>{ready ? "Suggested reply" : assistStateLabel(assist.state)}</h3><Badge variant={ready ? "success" : hold ? "warning" : "muted"}>{ready ? assistIntentLabel(assist.intent) : assistStateLabel(assist.state)}</Badge></div><p>{assist.summary}</p></div></div>}
     {ready && <blockquote className="message-assist-draft" data-message-assist-draft="true">{assist.draft}</blockquote>}
-    <div className="message-assist-evidence"><div className="message-assist-section-label">Verified context used</div><dl>{assist.evidence.map(item => <div key={`${item.label}:${item.value}`}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl></div>
-    {assist.limitations.length > 0 && <p className="message-assist-limitations">{assist.limitations[0]}</p>}
-    <div className="message-assist-actions">{ready && assist.draft && <Button size="sm" onClick={() => onUseDraft(assist.draft!)}><FileText size={14} aria-hidden="true" />Use this draft</Button>}<Button size="sm" variant="outline" onClick={onRefresh}><RefreshCw size={14} aria-hidden="true" />Refresh context</Button></div>
+    {escalated && <EscalationPanel assist={assist} context={context} escalation={escalation ?? { recommended: true, destination: "support@unetwork.io", reasonCode: assist.reasonCode ?? "ESCALATION_RECOMMENDED", verifiedFacts: [], requestedFacts: [] }} onDraft={onDraftEscalation} />}
+    <div className="text-[11px] font-semibold text-[var(--text-muted)]"><details className="message-assist-why">
+      <summary>Why this suggestion</summary>
+      <div className="mt-3 grid gap-3">
+        <p className="message-assist-limitations">{CONFIDENCE_LABELS[assist.confidence]}{assist.reasonCode ? ` · Reason code ${assist.reasonCode}` : ""} · considered {assist.context.consideredMessageCount.toLocaleString()} of {assist.context.returnedMessageCount.toLocaleString()} returned messages, latest from {LATEST_FROM_LABELS[assist.context.latestFrom]}</p>
+        <div className="message-assist-evidence"><div className="message-assist-section-label">Verified context used</div><dl>{assist.evidence.map(item => <div key={`${item.label}:${item.value}`}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl></div>
+        {assist.limitations.length > 0 && <div><div className="message-assist-section-label">Limitations</div><ul className="mt-2 list-disc space-y-1 pl-4 text-[10px] leading-5 text-[var(--text-subtle)]">{assist.limitations.map(limitation => <li key={limitation}>{limitation}</li>)}</ul></div>}
+      </div>
+    </details></div>
+    <div className="message-assist-actions">{ready && assist.draft && <Button size="sm" onClick={() => onUseDraft(assist.draft!)}><FileText size={14} aria-hidden="true" />Use this draft</Button>}<Button size="sm" variant="outline" disabled={resource.refreshing} onClick={onRefresh}><RefreshCw size={14} aria-hidden="true" />Refresh context</Button></div>
     <p className="message-assist-boundary">This is a draft only. Edit it in the composer, then review the exact message before sending. NodeHub never sends automatically.</p>
   </section>;
 }
@@ -126,8 +199,8 @@ function MessageReview({ preview, draft, busy, confirmed, onConfirmed, onConfirm
       <label className="message-confirm-label"><input aria-label="Confirm exact message" type="checkbox" checked={confirmed} onChange={event => onConfirmed(event.target.checked)} /><span>I confirm this exact message will be sent to the ULO for this license. NodeHub will make one upstream request and verify the result.</span></label>
       <div className="message-review-actions"><Button disabled={busy || !confirmed} onClick={onConfirm}>{busy ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}{busy ? "Sending and verifying…" : "Confirm and send"}</Button><Button variant="ghost" disabled={busy} onClick={onBack}>Back to editing</Button></div>
     </> : <>
-      <p className="message-gated-note">Sending is not enabled in this deployment. Nothing has been sent. You can return to editing your draft. Contact your NodeHub administrator to enable messaging.</p>
-      <div className="message-review-actions"><Button variant="outline" disabled>Live send unavailable</Button><Button variant="ghost" disabled={busy} onClick={onBack}>Back to editing</Button></div>
+      <p role="note" className="message-gated-note"><strong>Sending is not enabled in this deployment.</strong> Nothing was sent because the provider write and readback contract is not verified.</p>
+      <div className="message-review-actions"><Button variant="ghost" disabled={busy} onClick={onBack}>Back to editing</Button></div>
     </>}
   </section>;
 }
@@ -185,16 +258,22 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
   const [assistResult, setAssistResult] = useState<Resource<MessageAssistItem> | null>(null);
   const [assistApplied, setAssistApplied] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  const key = [identity, licenseId, page, revision, retry].join(":");
+  // The read identity stays stable across a manual refresh so `startResourceRead`
+  // can hand back the last good snapshot while it revalidates and keep it on
+  // screen if the refresh fails. `retry` only re-triggers the effect.
+  const readIdentity = [identity, licenseId, page, revision].join(":");
   const draftKey = `${identity}:${licenseId}`;
-  const assistKey = [identity, licenseId, page, revision, assistRetry].join(":");
-  const displayedAssist: Resource<MessageAssistItem> | null = assistRequested ? assistResult : preparedAssist?.licenseId === licenseId ? { identity: assistKey, data: preparedAssist, loading: false, error: null, partial: false, missing: [] } : null;
+  const resultRef = useRef<Resource<LicenseMessagingData> | null>(null);
+  resultRef.current = result;
+  const assistRef = useRef<Resource<MessageAssistItem> | null>(null);
+  assistRef.current = assistResult;
+  const displayedAssist: Resource<MessageAssistItem> | null = assistRequested ? assistResult : preparedAssist?.licenseId === licenseId ? { identity: readIdentity, data: preparedAssist, loading: false, error: null, partial: false, missing: [] } : null;
 
-  useEffect(() => startResourceRead(key, signal => getLicenseMessaging(licenseId, page, undefined, signal), setResult, onUnauthorized), [key, licenseId, page, onUnauthorized]);
+  useEffect(() => startResourceRead(readIdentity, signal => getLicenseMessaging(licenseId, page, undefined, signal), setResult, onUnauthorized, { previous: resultRef.current }), [readIdentity, retry, licenseId, page, onUnauthorized]);
   useEffect(() => {
     if (!assistRequested) return;
-    return startResourceRead(assistKey, signal => getLicenseMessageAssist(licenseId, page, undefined, signal), setAssistResult, onUnauthorized);
-  }, [assistKey, assistRequested, licenseId, page, onUnauthorized]);
+    return startResourceRead(readIdentity, signal => getLicenseMessageAssist(licenseId, page, undefined, signal), setAssistResult, onUnauthorized, { previous: assistRef.current });
+  }, [readIdentity, assistRetry, assistRequested, licenseId, page, onUnauthorized]);
   useEffect(() => {
     setDraftHydratedKey("");
     setDraft(readMessageDraft(identity, licenseId));
@@ -224,16 +303,21 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
     if (queued) writeMessageDraft(queued.identity, queued.licenseId, queued.value);
   }, [draftKey]);
 
-  const current = result?.identity === key ? result : null;
-  if (!current || current.loading) return <Card aria-busy="true"><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license messaging…</CardContent></Card>;
+  const current = result?.identity === readIdentity ? result : null;
+  if (!current || (current.loading && !current.data)) return <Card aria-busy="true"><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license messaging…</CardContent></Card>;
   if (current.error && !current.data) return <Card className="state-callout"><CardHeader><CardTitle>Messages with ULO</CardTitle></CardHeader><CardContent><p role="alert" className="text-sm">{current.error}</p>{current.errorCode && <details className="message-diagnostics"><summary>Diagnostic details</summary><code>{current.errorCode}</code>{current.requestId && <p>Request: <code>{current.requestId}</code></p>}</details>}<Button className="mt-4" variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}><RefreshCw size={14} aria-hidden="true" />Try again</Button></CardContent></Card>;
   const data = current.data;
   if (!data) return null;
   const conversation = data.conversation;
   const eligible = data.eligibility.isEligible && !uncertain;
-  const templateContext = { alias: licenseAlias?.trim() || "this license", licenseId, leaseEnd: formatDate(data.lease.endAt) };
-  const requestAssist = () => { if (busy) return; setAssistRequested(true); setAssistRetry(value => value + 1); setAssistResult(null); };
+  const archived = conversation?.isArchived === true;
+  const displayAlias = licenseAlias?.trim() || data.alias || "this license";
+  const refreshConversation = () => { if (busy) return; setRetry(value => value + 1); };
+  const templateContext = { alias: displayAlias, licenseId, leaseEnd: formatDate(data.lease.endAt) };
+  // A refresh keeps the last draft context on screen while it revalidates.
+  const requestAssist = () => { if (busy) return; setAssistRequested(true); setAssistRetry(value => value + 1); };
   const useAssistDraft = (value: string) => { setDraft(value); setAssistApplied(true); setDraftStatus("idle"); setNotice("Verified-context draft copied into the composer. Edit it before review."); };
+  const useEscalationDraft = (value: string) => { setDraft(value); setAssistApplied(true); setDraftStatus("idle"); setNotice("Escalation note opened as an editable draft in the composer. NodeHub has not contacted Unetwork: review it, add anything you know, and send it yourself."); };
   const sendPreview = async () => {
     if (busy || !draft.trim()) return;
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice(""); setPreview(null); setConfirmed(false);
@@ -254,12 +338,16 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
   };
 
   return <Card aria-label={`Messages for ${licenseAlias || licenseId}`}>
-    <CardHeader className="flex-row items-start justify-between gap-3"><div><CardTitle className="flex items-center gap-2"><MessageSquare size={17} aria-hidden="true" />Messages with ULO</CardTitle><p className="panel-note mt-1">A lease-scoped conversation for {licenseAlias || "this license"}. NodeHub keeps the conversation inside this dashboard.</p></div><div className="flex items-center gap-2"><Badge variant={eligible ? "success" : "warning"}>{eligible ? "Eligible" : reasonLabel(data.eligibility.reason)}</Badge><Button variant="ghost" size="icon" aria-label="Refresh license messages" disabled={busy} onClick={() => setRetry(value => value + 1)}><RefreshCw size={15} aria-hidden="true" /></Button></div></CardHeader>
+    <CardHeader className="flex-row items-start justify-between gap-3"><div><CardTitle className="flex items-center gap-2"><MessageSquare size={17} aria-hidden="true" />Messages with ULO</CardTitle><p className="panel-note mt-1">A lease-scoped conversation for {displayAlias} <span className="font-mono" title={licenseId}>{shortLicenseId(licenseId)}</span>. NodeHub keeps the conversation inside this dashboard.</p></div><div className="flex flex-wrap items-center gap-2">{archived && <Badge variant="muted">Archived</Badge>}<Badge variant={eligible ? "success" : "warning"}>{eligible ? "Eligible" : reasonLabel(data.eligibility.reason)}</Badge><Button variant="ghost" size="icon" aria-label="Refresh license messages" disabled={busy || current.refreshing} aria-busy={current.refreshing} onClick={refreshConversation}><RefreshCw size={15} aria-hidden="true" /></Button></div></CardHeader>
     <CardContent className="space-y-4">
+      {current.refreshing && !current.refreshError && <p role="status" className="state-callout p-3 text-sm">Refreshing this conversation. The last verified snapshot stays on screen until the new read lands.</p>}
+      {current.refreshError && <div role="alert" className="state-callout state-callout-refresh p-3 text-sm"><span>{current.refreshError}</span><Button variant="outline" size="sm" disabled={current.refreshing} onClick={refreshConversation}><RefreshCw size={14} aria-hidden="true" />Refresh conversation</Button></div>}
       {current.partial && <p role="status" className="state-callout p-3 text-sm">Some messaging records were unavailable. NodeHub is showing only the records it could verify.</p>}
-      <dl className="grid gap-3 sm:grid-cols-4"><div><dt className="metric-label">License</dt><dd className="mt-1 break-all font-mono text-xs text-[var(--text-strong)]">{licenseId}</dd></div><div><dt className="metric-label">Lease ends</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{formatDate(data.lease.endAt)}</dd></div><div><dt className="metric-label">Conversation</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{conversation ? `${conversation.messages.length.toLocaleString()} returned` : "Not started"}</dd></div><div><dt className="metric-label">Last update</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{formatTimestampUtc(conversation?.updatedAt)}</dd></div></dl>
+      <dl className="grid gap-3 sm:grid-cols-3 xl:grid-cols-6"><div><dt className="metric-label">Operator</dt><dd className="mt-1 break-all text-sm font-medium text-[var(--text-strong)]">{displayAlias}</dd></div><div><dt className="metric-label">License</dt><dd className="mt-1 break-all font-mono text-xs text-[var(--text-strong)]" title={licenseId}>{shortLicenseId(licenseId)}</dd></div><div><dt className="metric-label">Messaging</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{eligible ? "Eligible" : reasonLabel(data.eligibility.reason)}</dd></div><div><dt className="metric-label">Lease ends</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{formatDate(data.lease.endAt)}</dd></div><div><dt className="metric-label">Conversation</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{conversation ? `${conversation.messages.length.toLocaleString()} returned` : "Not started"}{conversation?.unreadCount == null ? "" : conversation.unreadCount > 0 ? ` · ${conversation.unreadCount.toLocaleString()} unread` : " · none unread"}</dd></div><div><dt className="metric-label">Last update</dt><dd className="mt-1 text-sm font-medium text-[var(--text-strong)]">{formatTimestampUtc(conversation?.updatedAt)}</dd></div></dl>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs"><span className="metric-label">Quick links</span><a className="section-link" href={operatorContextHref("#/licenses", { licenseId })}>License detail <ArrowUpRight size={14} aria-hidden="true" /></a><a className="section-link" href={operatorContextHref("#/nodes", { licenseId })}>Node performance <ArrowUpRight size={14} aria-hidden="true" /></a><a className="section-link" href={operatorContextHref("#/trends", { licenseId })}>Reward history <ArrowUpRight size={14} aria-hidden="true" /></a></div>
+      {archived && <p role="status" className="state-callout p-3 text-sm">Unetwork reports this conversation as archived. The returned history stays readable here; refresh before replying to confirm the thread is still open.</p>}
       {conversation ? <MessageList conversation={conversation} query={messageQuery} unreadOnly={unreadOnly} onQueryChange={setMessageQuery} onUnreadOnlyChange={setUnreadOnly} /> : <div className="flex items-start gap-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-inset)] p-5 text-sm"><LockKeyhole size={18} className="mt-0.5 shrink-0 text-[var(--text-subtle)]" aria-hidden="true" /><p className="leading-6 text-[var(--text-muted)]">No conversation has been returned for this active lease yet. If eligibility remains positive, the provider can create the lease conversation when the first message is accepted.</p></div>}
-      {eligible && !preview && !busy && displayedAssist && <MessageAssistPanel resource={displayedAssist} onRefresh={requestAssist} onUseDraft={useAssistDraft} />}
+      {eligible && !preview && !busy && displayedAssist && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} onRefresh={requestAssist} onUseDraft={useAssistDraft} onDraftEscalation={useEscalationDraft} />}
       {!eligible ? <div className="flex items-start gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-inset)] p-4 text-sm"><LockKeyhole size={17} className="mt-0.5 shrink-0 text-[var(--text-subtle)]" aria-hidden="true" /><div><p className="font-medium text-[var(--text-strong)]">Messaging is unavailable for this license</p><p className="mt-1 leading-5 text-[var(--text-muted)]">{uncertain ? "The last provider result needs inspection before another send." : `${reasonLabel(data.eligibility.reason)}. NodeHub will not attempt a message request.`}</p></div></div> : preview ? <MessageReview preview={preview} draft={draft} busy={busy} confirmed={confirmed} onConfirmed={setConfirmed} onConfirm={() => void sendConfirmed()} onBack={() => { setPreview(null); setConfirmed(false); }} /> : <div className="message-composer"><div className="message-composer-heading"><div><label className="block text-sm font-medium text-[var(--text-strong)]" htmlFor={`license-message-${licenseId}`}>New message</label><p className="panel-note mt-1">Your message goes only to this operator.</p></div><div className="message-composer-heading-actions">{assistApplied && <span className="message-draft-status">Draft loaded · edit before review</span>}<Button type="button" variant="outline" size="sm" disabled={busy} onClick={requestAssist}><Sparkles size={14} aria-hidden="true" />{assistRequested ? "Refresh draft context" : "Suggest a reply"}</Button>{draftStatus === "saved" && <span className="message-draft-status">Draft saved locally</span>}</div></div><TemplateTools identity={identity} draft={draft} templates={templates} onTemplatesChange={setTemplates} onInsert={template => { setDraft(renderMessageTemplate(template.body, templateContext)); setDraftStatus("idle"); setNotice(""); }} onNotice={setNotice} /><textarea id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write a message to the ULO…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void sendPreview(); } }} value={draft} onChange={event => { setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} /><div className="message-composer-footer"><p id={`license-message-help-${licenseId}`} className="panel-note">{draft.length.toLocaleString()}/5,000 · Ctrl/⌘ + Enter to review</p><Button size="sm" disabled={busy || !draft.trim() || uncertain} onClick={() => void sendPreview()}>{busy ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}{busy ? "Preparing review…" : "Review message"}</Button></div></div>}
       {uncertain && <Button variant="outline" size="sm" disabled={busy} onClick={() => { setUncertain(false); setNotice(""); setRetry(value => value + 1); }}><CheckCircle2 size={14} aria-hidden="true" />Refresh and check current conversation</Button>}
       {notice && <p role="status" className="rounded-lg border border-[var(--border)] p-3 text-sm leading-5 text-[var(--text-muted)]">{notice}</p>}

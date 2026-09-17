@@ -82,8 +82,46 @@ than an external model. It recognizes uptime/status, maintenance, rewards,
 lease, and general follow-up intents. Credential, payment, account-control,
 lease-change, flagged-license, and unavailable-context cases produce an
 explicit hold or unavailable result with no draft. Reward amounts and
-provider timelines are never inferred. The result includes bounded evidence,
-limitations, confidence, and the reason a draft was or was not produced.
+provider timelines are never inferred. Reward drafts carry a non-guaranteed
+variance statement (uptime, task availability, location, carrier, device
+eligibility, successful completion, client demand, review, and network
+adjustments) and never state a specific amount. The result includes bounded
+evidence, limitations, confidence, and the reason a draft was or was not
+produced.
+
+### Escalation state
+
+Account-specific problems that CCV does not own are reported with the explicit
+`state: "escalation"` and `intent: "escalation"`, never as a reassuring normal
+reply. The recognized official-support triggers and their reason codes are:
+
+| Trigger | Reason code |
+| --- | --- |
+| Missing rewards | `ESCALATE_MISSING_REWARDS` |
+| Incorrect or short rewards | `ESCALATE_INCORRECT_REWARDS` |
+| Failed or pending withdrawal | `ESCALATE_FAILED_WITHDRAWAL` |
+| Attestation/binding loop | `ESCALATE_ATTESTATION_BINDING` |
+| Login or access failure | `ESCALATE_LOGIN_ACCESS` |
+| Unexpected license behavior | `ESCALATE_UNEXPECTED_LICENSE_BEHAVIOR` |
+| Reproducible app bug | `ESCALATE_APP_BUG` |
+
+An escalation result always has `draft: null`; NodeHub does not compose an
+outbound reply for it. It carries an `escalation` payload with
+`recommended: true`, `destination: "support@unetwork.io"`, the same
+`reasonCode`, `verifiedFacts` (label/value pairs projected from the same
+bounded provider evidence the assist item already exposes), and
+`requestedFacts` drawn from the fixed vocabulary `account_email`,
+`license_id`, `device_or_app_version`, `country_or_carrier`, `issue_start`,
+`steps_attempted`, and `screenshot_or_transaction_reference`. `verifiedFacts`
+is what NodeHub actually read from the provider; `requestedFacts` is what only
+the operator or ULO can supply. A field NodeHub cannot retrieve is never
+invented.
+
+The UI composes an editable escalation template from that payload. The
+limitations state that no escalation has been sent and that sending it is a
+human decision, so an operator must not claim an escalation was filed until
+they send one. Credential and payment-request messages still hold before
+escalation, and every existing guard, hold, and bound is unchanged.
 
 Batch preparation deduplicates license IDs, caps work at 12 items, and runs at
 most three target reads concurrently. Each target is revalidated server-side

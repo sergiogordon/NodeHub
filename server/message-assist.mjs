@@ -6,6 +6,22 @@ export const MESSAGE_ASSIST_DRAFT_ROUTE = "/api/licenses/messaging/assist/draft"
 export const MESSAGE_ASSIST_BATCH_ROUTE = "/api/licenses/messaging/assist/batch";
 export const MESSAGE_ASSIST_ROUTES = new Set([MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_BATCH_ROUTE]);
 
+// Account-specific problems that CCV does not own belong to official Unetwork
+// support. The assist layer never answers them as if CCV controlled rewards,
+// withdrawals, attestation, or the app; it recommends escalation, shows the
+// operator the verified facts NodeHub actually holds, and lists the facts only
+// the ULO can supply. NodeHub never sends an escalation itself.
+export const MESSAGE_ASSIST_ESCALATION_DESTINATION = "support@unetwork.io";
+export const MESSAGE_ASSIST_ESCALATION_FACTS = Object.freeze([
+  "account_email",
+  "license_id",
+  "device_or_app_version",
+  "country_or_carrier",
+  "issue_start",
+  "steps_attempted",
+  "screenshot_or_transaction_reference",
+]);
+
 // The first assistant is intentionally provider-agnostic and deterministic.
 // A future model can sit behind this contract after a model provider, prompt
 // boundary, retention policy, and evaluation set are accepted. Until then,
@@ -26,6 +42,22 @@ const MAX_CONTEXT_MESSAGES = MESSAGE_ASSIST_CONTRACT.maxContextMessages;
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const SAFE_CODE = /^[A-Z0-9_]{1,80}$/;
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+// "didn't" and "did not" are both accepted; the portal text is free-form.
+const NOT = "(?: ?n[’']?t| not)";
+const REWARD_NOUN = "(?:rewards?|earnings?|allocations?|incentives?|commissions?|payouts?|(?:reward|incentive|commission|payout|earning) amounts?)";
+const MISSING_REWARDS_CUE = `(?:missing|missed|did${NOT} (?:get|receive|arrive)|never (?:got|received|arrived)|not (?:received|credited|arrived)|have${NOT} (?:received|got|been credited)|has${NOT} (?:received|got|been credited)|stopped|no (?:longer )?(?:rewards?|earnings?|allocations?|incentives?|commissions?|payouts?))`;
+const INCORRECT_REWARDS_CUE = `(?:incorrect|wrong|inaccurate|miscalculat\\w*|not correct|too low|lower than (?:expected|before|usual)|less than (?:expected|before|usual)|short(?:ed)?|do(?:es)?${NOT} match|not match(?:ing)?)`;
+const WITHDRAWAL_NOUN = "(?:withdraw(?:al|als)?|payouts?|payments?|funds?|transfers?|cash ?outs?)";
+const WITHDRAWAL_ISSUE = `(?:fail(?:ed|s|ure)?|pending|stuck|on hold|not (?:arrived|received|processed|credited)|never (?:arrived|received|processed|credited)|have${NOT} (?:arrived|been processed|been credited|gone through)|has${NOT} (?:arrived|been processed|been credited|gone through)|rejected|delayed|error|did${NOT} (?:arrive|process|go through)|repeatedly fail\\w*)`;
+const ATTESTATION_NOUN = "(?:attest(?:ation|ed)?|bind(?:ing|er)?|rebind(?:ing)?|unbind(?:ing)?|bound)";
+const ATTESTATION_ISSUE = `(?:issue|problem|fail(?:ed|ure|s)?|stuck|loop(?:ing|ed)?|repeat(?:ed|ing|edly)?|keeps? (?:fail\\w*|revert\\w*|loop\\w*)|error|cannot|can${NOT}|unable|not (?:working|completing|going through)|wo${NOT} (?:complete|bind|attest))`;
+const LOGIN_ACTION = "(?:log ?in|logging in|sign ?in|signing in|log ?out|sign ?out|locked out|access (?:my )?account|access the (?:app|portal|dashboard)|open the app|use the app|reset (?:my )?password|password)";
+const LOGIN_ISSUE = `(?:cannot|can${NOT}|unable to|fail(?:ed|ing|s|ure)? (?:to )?|not able to|problem|issue|error|keeps? (?:logging|signing) (?:me )?out|logged out|loop(?:ing|s)?|stuck)`;
+const UNEXPECTED_LICENSE_CUE = `(?:unexpected|weird|strange|odd|surprising|disappear(?:ed|s|ing)?|vanish(?:ed|es)?|missing|deleted|removed|dropped|went missing|not (?:showing|appearing|recognized|working|listed)|do(?:es)?${NOT} (?:show|appear|work|match)|broken)`;
+const LICENSE_NOUN = "(?:licen[cs]es?|uids?|nodes?|leases?)";
+const BUG_CUE = "(?:bug|bugs|buggy|crash(?:es|ed|ing)?|glitch(?:es|y)?|freeze(?:s|zing)?|frozen|blank screen|white screen|error message|app (?:closes|closing|shuts down|hangs)|stuck on (?:loading|the splash)|not (?:opening|loading))";
+const REPRODUCIBLE_CUE = "(?:every ?time|reproduc\\w*|reliably|always|consistently|repeatedly|again and again|on every|each time|steps to reproduce)";
 
 function currentTime(now) {
   const value = typeof now === "function" ? now() : now;
@@ -65,6 +97,61 @@ function parsePage(value, code) {
   return value;
 }
 
+function bothOrders(first, second, gap = 48) {
+  return new RegExp(`(?:${first})[\\s\\S]{0,${gap}}(?:${second})|(?:${second})[\\s\\S]{0,${gap}}(?:${first})`);
+}
+
+// The trigger table is ordered: the first match wins, so a message that names
+// both a missing reward and a generic app complaint is reported as the more
+// specific, more actionable escalation. Every entry stays inside the bounded
+// `MESSAGE_ASSIST_ESCALATION_FACTS` vocabulary.
+const ESCALATION_TRIGGERS = Object.freeze([
+  {
+    reasonCode: "ESCALATE_MISSING_REWARDS",
+    facts: ["license_id", "account_email", "issue_start", "steps_attempted", "screenshot_or_transaction_reference"],
+    pattern: bothOrders(MISSING_REWARDS_CUE, REWARD_NOUN),
+  },
+  {
+    reasonCode: "ESCALATE_INCORRECT_REWARDS",
+    facts: ["license_id", "account_email", "issue_start", "steps_attempted", "screenshot_or_transaction_reference"],
+    pattern: bothOrders(INCORRECT_REWARDS_CUE, REWARD_NOUN),
+  },
+  {
+    reasonCode: "ESCALATE_FAILED_WITHDRAWAL",
+    facts: ["license_id", "account_email", "device_or_app_version", "issue_start", "steps_attempted", "screenshot_or_transaction_reference"],
+    pattern: bothOrders(WITHDRAWAL_NOUN, WITHDRAWAL_ISSUE, 40),
+  },
+  {
+    reasonCode: "ESCALATE_ATTESTATION_BINDING",
+    facts: ["license_id", "account_email", "device_or_app_version", "issue_start", "steps_attempted", "screenshot_or_transaction_reference"],
+    pattern: bothOrders(ATTESTATION_NOUN, ATTESTATION_ISSUE, 44),
+  },
+  {
+    reasonCode: "ESCALATE_LOGIN_ACCESS",
+    facts: ["license_id", "account_email", "device_or_app_version", "country_or_carrier", "issue_start", "steps_attempted"],
+    pattern: new RegExp(`${bothOrders(LOGIN_ISSUE, LOGIN_ACTION, 44).source}|\\blocked out\\b`),
+  },
+  {
+    reasonCode: "ESCALATE_UNEXPECTED_LICENSE_BEHAVIOR",
+    facts: ["license_id", "account_email", "device_or_app_version", "issue_start", "steps_attempted", "screenshot_or_transaction_reference"],
+    pattern: bothOrders(LICENSE_NOUN, UNEXPECTED_LICENSE_CUE, 40),
+  },
+  {
+    reasonCode: "ESCALATE_APP_BUG",
+    facts: ["license_id", "device_or_app_version", "country_or_carrier", "issue_start", "steps_attempted", "screenshot_or_transaction_reference"],
+    pattern: new RegExp(`(?:${BUG_CUE})[\\s\\S]{0,60}(?:${REPRODUCIBLE_CUE})|(?:${REPRODUCIBLE_CUE})[\\s\\S]{0,60}(?:${BUG_CUE})|reproducible (?:app )?bug`),
+  },
+]);
+
+function escalationTrigger(lower) {
+  return ESCALATION_TRIGGERS.find((trigger) => trigger.pattern.test(lower)) ?? null;
+}
+
+function orderedEscalationFacts(facts) {
+  const requested = new Set(Array.isArray(facts) ? facts : []);
+  return MESSAGE_ASSIST_ESCALATION_FACTS.filter((key) => requested.has(key));
+}
+
 export function parseMessageAssistBatchQuery(params = new URLSearchParams()) {
   if (!(params instanceof URLSearchParams)) throw new ProviderError("MESSAGE_ASSIST_QUERY_INVALID", 400);
   for (const key of params.keys()) {
@@ -89,6 +176,16 @@ export function classifyUloMessage(body) {
   if (/\b(seed phrase|secret phrase|private key|password|passcode|one[- ]time password|\botp\b|2fa|verification code|api key|access token|login code)\b/i.test(lower)) {
     return { intent: "sensitive_request", risk: "review", confidence: "none", reasonCode: "SENSITIVE_CREDENTIAL_REQUEST" };
   }
+
+  // Official-support triggers are recognized before the generic payment and
+  // platform branches so an account-specific problem is escalated rather than
+  // answered as if CCV could resolve it. Escalation is still a review state:
+  // no automatic reply is produced for it.
+  const escalation = escalationTrigger(lower);
+  if (escalation) {
+    return { intent: "escalation", risk: "review", confidence: "none", reasonCode: escalation.reasonCode, facts: escalation.facts };
+  }
+
   if (/\b(withdraw(?:al)?|payout|payment|bank|refund|send funds|transfer funds|wallet address|change wallet|compensation)\b/i.test(lower)) {
     return { intent: "sensitive_request", risk: "review", confidence: "none", reasonCode: "ACCOUNT_OR_PAYMENT_REQUEST" };
   }
@@ -189,12 +286,14 @@ function evidenceFor(target, eligibility, latest, contextCount) {
   return evidence.slice(0, 5);
 }
 
-function commonLimitations(contextCount) {
+function commonLimitations(contextCount, { hasDraft = true } = {}) {
   return [
     "Generated by NodeHub's deterministic policy engine; no external model was used.",
     `Only the latest returned ULO message and up to ${MAX_CONTEXT_MESSAGES} recent messages were considered (${contextCount.toLocaleString()} included).`,
     "Reward amounts, provider timelines, and account changes are never inferred from a message.",
-    "Edit the draft and complete the exact review step before any send attempt.",
+    hasDraft
+      ? "Edit the draft and complete the exact review step before any send attempt."
+      : "Compose and send any escalation yourself; NodeHub does not send it.",
   ];
 }
 
@@ -261,6 +360,44 @@ function unavailableResult({ target, source, reasonCode, summary, conversation, 
   };
 }
 
+// Escalation is deliberately not a draft. NodeHub states only what it has
+// actually verified from provider reads, lists the facts the operator still
+// needs from the ULO, and points at the official destination. The operator
+// composes and sends anything from there; no escalation is sent here.
+function escalationResult({ target, source, classification, conversation, latest, now, contextCount }) {
+  const evidence = evidenceFor(target, target.eligibility, latest, contextCount);
+  const verifiedFacts = evidence.map((entry) => ({ label: entry.label, value: entry.value }));
+  return {
+    source,
+    engine: MESSAGE_ASSIST_CONTRACT.engine,
+    state: "escalation",
+    licenseId: safeLicenseId(target.licenseId),
+    alias: displayAlias(target.alias),
+    intent: "escalation",
+    risk: "review",
+    confidence: "none",
+    summary: `Escalation to official Unetwork support (${MESSAGE_ASSIST_ESCALATION_DESTINATION}) is recommended for this account-specific issue. NodeHub did not prepare an automatic reply.`,
+    draft: null,
+    reasonCode: classification.reasonCode,
+    escalation: {
+      recommended: true,
+      destination: MESSAGE_ASSIST_ESCALATION_DESTINATION,
+      reasonCode: classification.reasonCode,
+      verifiedFacts,
+      requestedFacts: orderedEscalationFacts(classification.facts),
+    },
+    evidence,
+    limitations: [
+      "No automatic reply was generated. Escalation is a human decision: review the conversation and the verified facts before contacting official Unetwork support.",
+      "NodeHub has not contacted Unetwork support and no escalation has been sent on your behalf.",
+      ...commonLimitations(contextCount, { hasDraft: false }),
+    ],
+    latestMessageAt: latest?.sentAt ?? conversation?.updatedAt ?? null,
+    context: { returnedMessageCount: conversation?.messages?.length ?? 0, consideredMessageCount: contextCount, latestFrom: latest ? (latest.isMine ? "you" : "ulo") : "none" },
+    fetchedAt: new Date(currentTime(now)).toISOString(),
+  };
+}
+
 function draftBody(target, classification) {
   const alias = displayAlias(target.alias);
   const leaseEnd = displayDate(target.leaseEndAt);
@@ -272,7 +409,7 @@ function draftBody(target, classification) {
     case "maintenance":
       return `Thanks for the maintenance update for ${alias}. Please confirm the expected start and end times and whether reporting should be interrupted.${leaseWindow} I’ll keep the lease record unchanged while I review the provider status.`;
     case "rewards":
-      return `Thanks for the rewards update for ${alias}. NodeHub can confirm the active lease.${leaseEnd ? ` The current lease window is reported through ${leaseEnd} UTC.` : " The lease end date was not returned."} This message context does not include a verified per-license reward amount, so I won’t guess. Please share the reward period or exact record you are referring to and I’ll reconcile it against the provider data.`;
+      return `Thanks for the rewards update for ${alias}. NodeHub can confirm the active lease.${leaseEnd ? ` The current lease window is reported through ${leaseEnd} UTC.` : " The lease end date was not returned."} This message context does not include a verified per-license reward amount, so I won’t guess. Please share the reward period or exact record you are referring to and I’ll reconcile it against the provider data. Reward amounts can vary based on uptime, task availability, location, carrier, device eligibility, successful completion, client demand, review, and network adjustments, and a specific amount cannot be guaranteed.`;
     case "lease":
       return `Thanks for the lease update for ${alias}. NodeHub currently reports the active lease.${leaseEnd ? ` The current lease window ends ${leaseEnd} UTC.` : " The lease end date was not returned."} Please confirm the exact proposed dates and terms; I will review any change in NodeHub rather than treating this message as authorization.`;
     default:
@@ -311,6 +448,9 @@ export function buildMessageAssist({ target, conversation = null, source = "upst
   }
 
   const classification = classifyUloMessage(latest.body);
+  if (classification.intent === "escalation") {
+    return escalationResult({ target, source, classification, conversation: normalized, latest, now, contextCount });
+  }
   if (classification.risk === "review") {
     return holdResult({ target, source, classification, summary: "The latest ULO message touches an account, payment, credential, or lease-change decision. Review it manually before replying.", conversation: normalized, latest, now, contextCount });
   }

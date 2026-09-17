@@ -55,16 +55,22 @@ The Licenses inventory renders every record in the complete snapshot. Search,
 status filters, sorting, selection, and CSV export all run locally across the
 full loaded set; there is no Licenses-table pagination. The browser keeps the
 last complete snapshot visible while a resumable build or an explicit refresh
-is in progress. Nodes, Dispenser, and Messages retain their existing paged or
-query-specific behavior and still use the directory when their surfaces need
-it.
+is in progress. Nodes keeps the provider's current returned page as its default
+scope, uses the directory only for an explicit alias/ID/node/device search, and
+offers its own on-demand ownership-checked full-fleet scan. License Pass reads
+the same complete snapshot as Licenses and no longer loads the 20-row paginated
+catalog; it falls back to the directory search only when no snapshot is
+available. Messages is inbox-first: the directory search is the primary way to
+find an operator by alias or license ID, and the provider's current returned
+page is demoted behind a "Browse leased operators" disclosure as a fallback
+when the operator would rather page through the account.
 
 The following surfaces use the directory:
 
 - Licenses inventory
 - Nodes fleet performance
-- Dispenser inventory
-- Messages license target picker
+- License Pass inventory
+- Messages inbox search (the paged picker is a browse fallback)
 
 The snapshot response includes the projected licenses, account-wide summary,
 groups, activation-credit balance, `providerTotal`, and `indexedAt`. Its
@@ -119,6 +125,15 @@ rebuild. A confirmed alias write also invalidates the snapshot. The BFF keeps
 the existing short server-side directory deduplication and durable resumable
 index; the client cache is the layer that prevents an ordinary refresh from
 re-downloading the catalog.
+
+The Licenses selection is a **Prepare distribution** handoff: the chosen license
+IDs, tagged with the identity that prepared them, live in dashboard app state
+and are re-checked against the current snapshot when License Pass opens. The
+handoff is deliberately in-memory, so it does not survive a full reload and a
+different account never inherits another account's selection; opening License
+Pass directly still works through its own search. Because License Pass reuses
+the snapshot, the paginated `licenses` catalog read now mounts only for
+Messages.
 
 Uptime, reward windows, leased/bound/flagged stage state, and pending rewards
 are joined by license ID from the complete fleet-performance and pending-reward

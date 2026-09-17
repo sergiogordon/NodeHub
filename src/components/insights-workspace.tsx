@@ -1,16 +1,22 @@
-import { Activity, ArrowUpRight, Database, Gauge, Layers3, ScanSearch } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowUpRight, CheckCircle2, CircleAlert, TrendingDown, TrendingUp } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
+import { Button } from "./ui/button";
 import { MetricStrip } from "./metric-strip";
 import { Trend } from "./earnings-trend";
 import { RewardAnalytics } from "./reward-analytics";
-import { PerformanceHighlights } from "./performance-highlights";
-import { WorkspaceActions } from "./workspace-actions";
-import { formatRewardsUsd as formatRewards, formatTimestampUtc } from "../lib/reward-format";
+import { formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, parseMicros, utcDay } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
+import { operatorContextHref, useOperatorContext } from "../lib/operator-context";
+import { buildInsightsHash, parseInsightsState, type InsightsPeriod, type InsightsView } from "../lib/navigation";
+import { NetworkIncentivesDetail } from "./network-incentives-workspace";
+import { sourceLabel } from "../lib/source-labels";
+import { buildInsightsAnalysis, type InsightFinding } from "../lib/insights-findings";
+import type { RewardPeriodComparison, ScanEntry } from "../lib/insights-periods";
 import type { DashboardSummary, EarningLicenseCounts, StatisticsOverview } from "../lib/bff-client";
 import type { EarningLicenseSnapshot } from "../lib/earning-license-series";
-
-const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
+import { useFleetPerformanceScan, type FleetScanResource } from "../lib/fleet-scan-resource";
+import type { EarningsRange } from "../lib/earnings-series";
 
 type InsightsProps = {
   summary: DashboardSummary;
@@ -20,68 +26,151 @@ type InsightsProps = {
   statisticsLoading?: boolean;
   earningCounts?: EarningLicenseCounts | null;
   earningHistory?: EarningLicenseSnapshot[];
+  identity?: string;
+  revision?: number;
+  onUnauthorized?: () => void;
+  scan?: FleetScanResource;
+  view?: InsightsView;
 };
 
-function SignalRow({ icon, label, value, detail }: { icon: React.ReactNode; label: string; value: React.ReactNode; detail: string }) {
-  return <div className="insight-signal-row">
-    <span className="insight-signal-icon" aria-hidden="true">{icon}</span>
-    <span className="min-w-0"><strong>{label}</strong><span>{detail}</span></span>
-    <b>{value}</b>
-  </div>;
+const PERIODS = ["7D", "30D", "90D", "All"] as const;
+const noop = () => {};
+
+function latestRewardDate(daily: DashboardSummary["daily"]) {
+  let latest: number | null = null;
+  for (const row of daily ?? []) {
+    const day = utcDay(row.date);
+    if (day !== null && (latest === null || day > latest)) latest = day;
+  }
+  return latest === null ? new Date().toISOString().slice(0, 10) : new Date(latest).toISOString().slice(0, 10);
 }
 
-function AttributionBoundary() {
-  return <Card className="insight-boundary">
-    <CardHeader><CardTitle>Attribution boundary</CardTitle><p className="panel-note">Signals NodeHub can and cannot claim from the current provider reads.</p></CardHeader>
-    <CardContent>
-      <div className="insight-boundary-list">
-        <div className="insight-boundary-item is-available"><span aria-hidden="true">✓</span><span><strong>Rewards by UTC day</strong><small>Returned daily records stay aligned with the provider’s calendar-day field.</small></span></div>
-        <div className="insight-boundary-item is-available"><span aria-hidden="true">✓</span><span><strong>Per-license performance</strong><small>Returned rows can be searched, ranked, and opened for history.</small></span></div>
-        <div className="insight-boundary-item"><span aria-hidden="true">—</span><span><strong>OS and device-family mix</strong><small>Not in the verified NodeHub contract, so no attribution chart is invented.</small></span></div>
-        <div className="insight-boundary-item"><span aria-hidden="true">—</span><span><strong>Whole-fleet rankings</strong><small>Require the complete ownership-checked scan, not one paged response.</small></span></div>
-      </div>
-    </CardContent>
+function averageUptime(rows: StatisticsOverview["licensePerformance"] | undefined) {
+  const values = (rows ?? []).map(row => row.uptime7d).filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1);
+  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+}
+
+function periodReason(comparison: RewardPeriodComparison | null, period: EarningsRange) {
+  if (!comparison) return period === "All" ? "A lifetime period has no equal prior window." : "This period is not available from the returned reward records.";
+  if (comparison.availability === "prior-empty") return "Prior period totalled $0.00; percentage change is undefined.";
+  if (comparison.availability === "current-incomplete") return "Current period is not fully covered by returned UTC-day records.";
+  if (comparison.availability === "prior-incomplete") return "Prior comparable period is not fully covered by returned UTC-day records.";
+  if (comparison.availability === "invalid-anchor") return "The reward history has no valid UTC-day anchor.";
+  return "No comparable period was returned.";
+}
+
+function changeValue(comparison: RewardPeriodComparison | null, period: EarningsRange) {
+  if (!comparison || !comparison.comparable || comparison.deltaMicros === null) return <span>Unavailable</span>;
+  if (comparison.deltaPercent === null) return <span>{formatRewards(comparison.deltaMicros)} <small className="insights-metric-note">difference</small></span>;
+  const positive = comparison.deltaPercent >= 0;
+  const percent = `${(Math.abs(comparison.deltaPercent) * 100).toFixed(1)}%`;
+  return <span className={`insights-change ${positive ? "is-positive" : "is-negative"}`} aria-label={`${positive ? "Up" : "Down"} ${percent} versus prior ${period}`}>
+    {positive ? <TrendingUp size={16} aria-hidden="true" /> : <TrendingDown size={16} aria-hidden="true" />} {positive ? "Up" : "Down"} {percent}
+  </span>;
+}
+
+function FindingRow({ finding }: { finding: InsightFinding }) {
+  const Icon = finding.severity === "watch" ? CircleAlert : CheckCircle2;
+  return <article className={`insight-finding insight-finding-${finding.severity}`}>
+    <span className="insight-finding-icon" aria-hidden="true"><Icon size={16} /></span>
+    <div className="min-w-0 flex-1">
+      <div className="insight-finding-heading"><h3>{finding.title}</h3><span className="insight-finding-scope">{finding.severity === "watch" ? "Review" : "Context"}</span></div>
+      <p>{finding.detail}</p>
+      <span className="insight-finding-evidence">Evidence: {finding.kind === "scan-coverage-withheld" ? "current returned performance page" : finding.scope === "scan" ? "complete fleet scan" : "returned UTC-day rewards"}</span>
+    </div>
+    {finding.href && <a className="section-link insight-finding-link" href={operatorContextHref(finding.href)} aria-label={`${finding.title}: open supporting workspace`}>Open supporting view <ArrowUpRight size={14} aria-hidden="true" /></a>}
+  </article>;
+}
+
+function FindingsSection({ findings }: { findings: InsightFinding[] }) {
+  return <section className="insights-findings" aria-labelledby="insights-findings-title">
+    <div className="insights-section-heading"><div><h2 id="insights-findings-title">What changed</h2><p className="panel-note">A short list of conclusions supported by the returned evidence.</p></div><span className="insights-section-count">{findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"}` : "No material change"}</span></div>
+    {findings.length ? <div className="insight-finding-list">{findings.map(finding => <FindingRow key={`${finding.kind}:${finding.title}`} finding={finding} />)}</div> : <div className="insights-empty-findings"><p>No evidence-backed change or fleet exception is ready to call out for this period.</p><p className="panel-note">Try a complete scan when you need whole-fleet rankings; missing values are never interpreted as zero.</p></div>}
+  </section>;
+}
+
+function EntryLink({ entry }: { entry: ScanEntry }) {
+  return <a className="insight-entry-row" href={operatorContextHref("#/nodes", { licenseId: entry.licenseId })}>
+    <span className="insight-entry-rank" aria-hidden="true" />
+    <span className="min-w-0"><strong>{entry.label}</strong><small>{entry.uptime === null ? "Uptime unavailable" : `${formatUptime(entry.uptime)} 7D uptime`}</small></span>
+    <b>{formatRewards(entry.rewardsMicros)}</b><ArrowUpRight size={14} aria-hidden="true" />
+  </a>;
+}
+
+function CompleteScanHighlights({ scan }: { scan: NonNullable<ReturnType<typeof buildInsightsAnalysis>["scan"]> }) {
+  const top = scan.rankings?.topRewards.slice(0, 5) ?? [];
+  const seen = new Set<string>();
+  const exceptions = (scan.exceptions?.entries ?? []).filter(entry => {
+    if (seen.has(entry.licenseId)) return false;
+    seen.add(entry.licenseId);
+    return true;
+  }).slice(0, 5);
+  return <Card className="insights-scan-highlights">
+    <CardHeader><div className="insights-section-heading"><div><CardTitle>Whole-fleet findings</CardTitle><p className="panel-note mt-1">Top contributors and exceptions from the latest complete ownership-checked scan.</p></div>{scan.observedAt && <span className="insights-freshness">Received {formatTimestampUtc(scan.observedAt)} UTC</span>}</div></CardHeader>
+    <CardContent><div className="insights-highlight-grid">
+      <div><h3>Top contributors</h3>{top.length ? <div className="insight-entry-list">{top.map(entry => <EntryLink key={entry.licenseId} entry={entry} />)}</div> : <p className="panel-note mt-3">No usable 7D reward rows were returned.</p>}</div>
+      <div><h3>Needs investigation</h3>{exceptions.length ? <div className="insight-entry-list">{exceptions.map(entry => <EntryLink key={`${entry.kind}:${entry.licenseId}`} entry={{ licenseId: entry.licenseId, label: entry.label, rewardsMicros: entry.rewardsMicros ?? 0n, uptime: entry.uptime }} />)}</div> : <p className="panel-note mt-3">No flagged, leased-unbound, low-uptime, or zero-reward exceptions were returned.</p>}</div>
+    </div><p className="panel-note mt-4 border-t border-[var(--border-soft)] pt-4">{scan.scannedLicenses < 5 ? "Reward concentration is not reported for scans with fewer than five licenses." : scan.concentration?.topShareRatio === null || scan.concentration?.topShareRatio === undefined ? "Reward concentration is unavailable because one or more 7D reward values were not returned." : `The top ${scan.concentration.topCount} licenses account for ${(scan.concentration.topShareRatio * 100).toFixed(1)}% of scanned 7D rewards.`}</p></CardContent>
   </Card>;
 }
 
-export function InsightsWorkspace({ summary, summaryMissing, statistics, statisticsMissing = [], statisticsLoading = false, earningCounts, earningHistory = [] }: InsightsProps) {
-  const fleet = statistics?.fleetSummary[0];
-  const performanceUnavailable = statisticsLoading || !statistics || statisticsMissing.includes("statistics.license-performance");
-  const historyLabel = earningHistory.length ? `${earningHistory.length.toLocaleString()} observations` : "None recorded";
-  return <div className="space-y-5">
-    <MetricStrip label="Insights summary" items={[
-      { label: "Today’s rewards", value: formatRewards(summary.rewardWindows?.todayMicros), details: ["Provider UTC-day total"] },
-      { label: "Last 7 days", value: formatRewards(summary.rewardWindows?.last7DaysMicros), details: ["Account reward window"] },
-      { label: "Earning licenses", value: earningCounts ? count(earningCounts.last24h) : "On demand", details: [earningCounts ? `7D ${count(earningCounts.last7Days)} · 30D ${count(earningCounts.last30Days)}` : "Run a complete scan below"] },
-      { label: "Average uptime", value: formatUptime(fleet?.avgUptime), details: [statisticsLoading ? "Loading fleet snapshot" : "Current returned snapshot"] },
-    ]} />
+function DataQuality({ summary, summaryMissing, statistics, statisticsMissing, scan, endsAt }: { summary: DashboardSummary; summaryMissing: string[]; statistics?: StatisticsOverview; statisticsMissing: string[]; scan: FleetScanResource; endsAt: string }) {
+  const missing = Array.from(new Set([...summaryMissing, ...statisticsMissing]));
+  const rewardStatus = summaryMissing.includes("rewards.daily-statistics") ? "unavailable" : summary.daily.length ? `through ${formatDate(endsAt)} UTC` : "no records returned";
+  const fleetStatus = scan.data ? `complete · received ${formatTimestampUtc(scan.data.fetchedAt)} UTC${scan.data.metadataCoverage?.groups === "partial" ? " · group labels unavailable" : ""}` : scan.resource?.loading ? "refreshing" : statistics ? "current snapshot only" : "not run";
+  return <details className="insights-data-quality">
+    <summary><span className="insights-data-quality-title">Data quality</span><span className="insights-data-quality-summary">Rewards {rewardStatus} · Fleet scan {fleetStatus} · Missing sources {missing.length ? missing.length : "none"}</span></summary>
+    <div className="insights-data-quality-body"><dl><div><dt>Reward history</dt><dd>{summaryMissing.includes("rewards.daily-statistics") ? "The daily reward read is unavailable; period comparisons stay withheld." : `Provider UTC-day records ${rewardStatus}. Missing days are not treated as zero.`}</dd></div><div><dt>Fleet evidence</dt><dd>{scan.data ? `Whole-fleet findings use the complete ownership-checked scan shown above.${scan.data.metadataCoverage?.groups === "partial" ? " Group labels are unavailable for some rows; core metrics remain usable." : ""}` : statistics ? "Current performance rows are page-scoped and cannot support fleet-wide rankings. Run full analysis when needed." : "No current fleet snapshot is available."}</dd></div><div><dt>Scan observations</dt><dd>Earning-license observations are discrete NodeHub scan results, not a provider-native daily history and are never interpolated between reads.</dd></div>{missing.length > 0 && <div><dt>Unavailable</dt><dd><ul>{missing.map(source => <li key={source}>{sourceLabel(source)}</li>)}</ul></dd></div>}</dl></div>
+  </details>;
+}
 
-    <div className="insights-grid">
-      <div className="insights-primary">
-        <Trend daily={summary.daily} earningHistory={earningHistory} unavailable={summaryMissing.includes("rewards.daily-statistics")} />
-        <RewardAnalytics daily={summary.daily} />
-      </div>
-      <div className="insights-secondary">
-        <Card className="insight-signal-panel">
-          <CardHeader><CardTitle>Signal coverage</CardTitle><p className="panel-note">A quick read on what the loaded account data supports.</p></CardHeader>
-          <CardContent><div className="insight-signal-list">
-            <SignalRow icon={<Activity size={15} />} label="Daily reward records" value={summary.daily.length.toLocaleString()} detail="Returned UTC-day rows" />
-            <SignalRow icon={<Gauge size={15} />} label="Performance rows" value={performanceUnavailable ? "—" : count(statistics?.licensePerformance.length)} detail={statisticsLoading ? "Loading current page" : "Current page only"} />
-            <SignalRow icon={<ScanSearch size={15} />} label="Scan observations" value={historyLabel} detail={earningCounts ? `Latest ${formatTimestampUtc(earningCounts.fetchedAt)}` : "Complete scan history"} />
-            <SignalRow icon={<Database size={15} />} label="Upstream reads" value={statistics ? "Loaded" : "—"} detail={statistics ? "Summary + statistics" : "Statistics unavailable"} />
-          </div></CardContent>
-        </Card>
-        <AttributionBoundary />
-      </div>
-    </div>
+export function InsightsWorkspace({ summary, summaryMissing, statistics, statisticsMissing = [], statisticsLoading = false, earningCounts, earningHistory: _earningHistory = [], identity = "insights", revision = 0, onUnauthorized = noop, scan, view = "overview" }: InsightsProps) {
+  const localScan = useFleetPerformanceScan(identity, revision, onUnauthorized);
+  const fleetScan = scan ?? localScan;
+  const { context } = useOperatorContext();
+  const [period, setPeriod] = useState<InsightsPeriod>(() => parseInsightsState().period);
+  useEffect(() => {
+    const sync = () => {
+      const next = parseInsightsState();
+      if (next.view === view) setPeriod(next.period);
+    };
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, [view]);
+  const selectPeriod = (next: InsightsPeriod) => {
+    setPeriod(next);
+    window.location.hash = buildInsightsHash({ view, period: next, context });
+  };
+  if (view === "network") return <NetworkIncentivesDetail statistics={statistics} statisticsMissing={statisticsMissing} statisticsLoading={statisticsLoading} />;
+  const endsAt = useMemo(() => latestRewardDate(summary.daily), [summary.daily]);
+  const analysis = useMemo(() => buildInsightsAnalysis({
+    daily: summary.daily,
+    endsAt,
+    accountObservedAt: summary.fetchedAt ?? statistics?.fetchedAt ?? null,
+    scan: fleetScan.data ? { rows: fleetScan.data.rows, complete: true, totalLicenses: fleetScan.data.totalLicenses, observedAt: fleetScan.data.fetchedAt } : statistics ? { rows: statistics.licensePerformance, complete: false, totalLicenses: statistics.fleetSummary?.[0]?.totalLicenses, observedAt: statistics.fetchedAt } : null,
+  }), [endsAt, fleetScan.data, statistics, summary.daily, summary.fetchedAt]);
+  const comparison = analysis.comparisons.find(entry => entry.key === period) ?? null;
+  const scannedUptime = averageUptime(fleetScan.data?.rows);
+  const currentFleetUptime = statistics?.fleetSummary?.[0]?.avgUptime;
+  const fleetUptime = scannedUptime ?? (typeof currentFleetUptime === "number" ? currentFleetUptime : null);
+  const fleetUptimeDetail = scannedUptime === null ? (statisticsLoading ? "Current snapshot loading" : "Current returned snapshot only") : "Complete scan · average 7D uptime";
+  const earningLicenses = fleetScan.data ? analysis.scan?.concentration?.earningLicenses : earningCounts?.last7Days ?? null;
+  const earningDetail = fleetScan.data ? `Complete scan · received ${formatTimestampUtc(fleetScan.data.fetchedAt)} UTC` : earningCounts ? `Complete count · received ${formatTimestampUtc(earningCounts.fetchedAt)} UTC` : "Run full analysis to count the fleet";
+  const providerSevenDayRewards = parseMicros(summary.rewardWindows?.last7DaysMicros);
+  const currentRewards = comparison?.currentMicros ?? (period === "7D" ? providerSevenDayRewards : null);
+  const periodDetail = comparison?.current && comparison.prior ? `${comparison.current.startDate}–${comparison.current.endDate} vs ${comparison.prior.startDate}–${comparison.prior.endDate} UTC` : providerSevenDayRewards !== null && period === "7D" ? "Provider 7D window · prior comparison unavailable" : periodReason(comparison, period);
+  return <div className="insights-workspace space-y-5">
+    <section className="insights-summary" aria-labelledby="insights-summary-title">
+      <div className="insights-summary-heading"><div><h2 id="insights-summary-title">Analysis summary</h2><p className="panel-note">Start with the selected period, then follow the evidence into the fleet.</p></div><div role="group" aria-label="Analysis period" className="insights-periods">{PERIODS.map(value => <Button key={value} size="sm" variant={period === value ? "outline" : "ghost"} aria-pressed={period === value} onClick={() => selectPeriod(value)}>{value}</Button>)}</div></div>
+      <MetricStrip label="Analysis summary metrics" className="insights-summary-metrics" items={[{ label: `Rewards · ${period}`, value: formatRewards(currentRewards), details: [periodDetail] }, { label: `Change vs prior ${period}`, value: changeValue(comparison, period), details: [comparison?.comparable ? `Current ${formatRewards(comparison.currentMicros)} · prior ${formatRewards(comparison.priorMicros)}` : periodReason(comparison, period)] }, { label: "Earning licenses", value: earningLicenses === null || earningLicenses === undefined ? "—" : earningLicenses.toLocaleString(), details: [earningDetail] }, { label: "Fleet health signal", value: formatUptime(fleetUptime), details: [fleetUptimeDetail] }]} />
+    </section>
 
-    {statistics ? <PerformanceHighlights performance={statistics.licensePerformance} complete={false} /> : <Card role={statisticsLoading ? "status" : "alert"} className="table-panel"><CardHeader><CardTitle>Fleet comparisons</CardTitle></CardHeader><CardContent><p className="py-8 text-sm text-[var(--text-muted)]">{statisticsLoading ? "Fleet performance is loading…" : "Fleet performance is unavailable for this view."}</p></CardContent></Card>}
+    <FindingsSection findings={analysis.findings} />
+    <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} range={period} onRangeChange={next => { if (next !== "1D") selectPeriod(next); }} analysisMode />
 
-    <WorkspaceActions title="Insight actions" description="Move from a signal to the account-scoped workspace that can explain it." actions={[
-      { label: "Inspect earning licenses", href: "#/trends", detail: "Run a complete scan and record real earning-license observations.", icon: <ScanSearch size={15} aria-hidden="true" /> },
-      { label: "Open node performance", href: "#/nodes", detail: "Search returned rows and open per-license reward and uptime history.", icon: <Gauge size={15} aria-hidden="true" /> },
-      { label: "Review allocations by task", href: "#/tasks", detail: "Inspect provider task labels on the loaded allocation page.", icon: <Layers3 size={15} aria-hidden="true" /> },
-      { label: "Compare network incentives", href: "#/network-incentives", detail: "Review UTC-hour incentives and account payout summaries.", icon: <ArrowUpRight size={15} aria-hidden="true" /> },
-    ]} />
+    <section className="insights-fleet-section" aria-labelledby="insights-fleet-title"><div className="insights-section-heading"><div><h2 id="insights-fleet-title">Fleet evidence</h2><p className="panel-note">Insights reads the latest scan when one exists. Start or refresh a complete scan from Nodes.</p></div></div>{analysis.scan?.complete ? <CompleteScanHighlights scan={analysis.scan} /> : <Card className="insights-scan-handoff"><CardHeader><CardTitle>Current snapshot only</CardTitle><p className="panel-note mt-1">The rows here are page-scoped, so whole-fleet rankings and exception counts stay withheld until an ownership-checked scan completes.</p></CardHeader><CardContent><a className="section-link" href={operatorContextHref("#/nodes")}>Open Nodes to run full fleet analysis <ArrowUpRight size={14} aria-hidden="true" /></a></CardContent></Card>}</section>
+
+    <RewardAnalytics daily={summary.daily} compact />
+    <DataQuality summary={summary} summaryMissing={summaryMissing} statistics={statistics} statisticsMissing={statisticsMissing} scan={fleetScan} endsAt={endsAt} />
   </div>;
 }

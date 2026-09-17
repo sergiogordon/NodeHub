@@ -1,8 +1,26 @@
+import { createDailyAllocationScan, parseDailyAllocationBatch, parseDailyAllocations, type DailyAllocations } from "./daily-allocations.ts";
 import type { EarningLicenseSnapshot } from "./earning-license-series";
 
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
 const MAX_READ_TIMEOUT_MS = 120000;
+// One allocation scan is a walk, not a single read: the provider's own page cap
+// means a large account needs many bounded batches. These two bounds are the
+// whole cost model. `DAILY_ALLOCATION_SCAN_MS` is ONE global deadline for the
+// entire walk — computed once, inherited by every batch and by the single
+// allowed retry, so a retried walk can never spend more than 15 minutes in
+// total. The batch ceiling only stops a pathological walk whose offsets stop
+// making progress; it is deliberately far above the ~1000 batches a 200k-row
+// account needs when the provider clamps pages to 25 rows and the route batches
+// eight pages per request. Neither bound ever shortens the report: exhausting
+// either one fails the read so the chart falls back, rather than publishing a
+// partial series.
+const DAILY_ALLOCATION_SCAN_MS = 900000;
+const DAILY_ALLOCATION_BATCH_LIMIT = 10000;
+// Retrying is only ever worth it when the server rejected the walk itself rather
+// than the data: the read instant aged out, drifted, or a head changed under a
+// stateless continuation. Everything else is a failed read.
+const DAILY_ALLOCATION_RETRY_CODES = new Set(["DAILY_ALLOCATIONS_ASOF_STALE", "DAILY_ALLOCATIONS_ASOF_FUTURE", "DAILY_ALLOCATIONS_DRIFT"]);
 
 export type SourceStatus = {
   id: string;
@@ -44,11 +62,28 @@ export type RewardsHistory = {
   allocations?: RewardAllocation[];
 };
 
+export type LicensePendingUnlock = {
+  amountMicros: string;
+  allocationCount: number;
+  // "unknown" means the provider did not report a verifiable availability
+  // timestamp for every pending allocation, so no date or locked amount is
+  // claimed.
+  unlockState: "scheduled" | "none" | "unknown";
+  nextUnlockAt: string | null;
+  nextUnlockAmountMicros: string | null;
+  /** Null until the provider exposes an explicit lock-state contract. */
+  lockedMicros: string | null;
+};
+
 export type LicensePendingRewards = {
   source: "upstream" | "synthetic-fixture";
   coverage: "complete";
   allocationCount: number;
   pendingByLicense: Record<string, string>;
+  pendingUnlocks?: {
+    observedAt: string;
+    byLicense: Record<string, LicensePendingUnlock>;
+  };
   fetchedAt?: string;
 };
 
@@ -106,9 +141,26 @@ export type LicenseMessagingData = {
   fetchedAt: string;
 };
 
-export type MessageAssistState = "ready" | "hold" | "unavailable" | "no_action";
-export type MessageAssistIntent = "uptime_status" | "maintenance" | "rewards" | "lease" | "general" | "sensitive_request";
+export type MessageAssistState = "ready" | "hold" | "unavailable" | "no_action" | "escalation";
+export type MessageAssistIntent = "uptime_status" | "maintenance" | "rewards" | "lease" | "general" | "sensitive_request" | "escalation";
 export type MessageAssistEvidence = { label: string; value: string; source: string };
+/** Facts only the ULO can supply; NodeHub never invents a value for these. */
+export type MessageAssistEscalationFact =
+  | "account_email"
+  | "license_id"
+  | "device_or_app_version"
+  | "country_or_carrier"
+  | "issue_start"
+  | "steps_attempted"
+  | "screenshot_or_transaction_reference";
+export type MessageAssistEscalation = {
+  recommended: true;
+  destination: "support@unetwork.io";
+  reasonCode: string;
+  /** Provider-verified facts only, projected from the same bounded evidence set. */
+  verifiedFacts: Array<{ label: string; value: string }>;
+  requestedFacts: MessageAssistEscalationFact[];
+};
 export type MessageAssistItem = {
   source: "upstream" | "synthetic-fixture";
   engine: "nodehub-policy-v1";
@@ -121,6 +173,8 @@ export type MessageAssistItem = {
   summary: string;
   draft: string | null;
   reasonCode?: string;
+  /** Present only when `state` is "escalation"; no draft is generated for it. */
+  escalation?: MessageAssistEscalation;
   evidence: MessageAssistEvidence[];
   limitations: string[];
   latestMessageAt: string | null;
@@ -151,6 +205,7 @@ export type FleetPerformanceScan = {
   startedAt: string;
   fetchedAt: string;
   rows: Array<StatisticsOverview["licensePerformance"][number]>;
+  metadataCoverage?: { groups: "complete" | "partial"; code?: string };
 };
 
 export function getEarningLicenseCounts(fetcher?: typeof fetch, signal?: AbortSignal) {
@@ -159,6 +214,91 @@ export function getEarningLicenseCounts(fetcher?: typeof fetch, signal?: AbortSi
 
 export function getFleetPerformanceScan(fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<FleetPerformanceScan>("/api/statistics/fleet-performance", fetcher, signal, 110000);
+}
+
+/**
+ * Per-UTC-day allocation totals, pending split, and unique earning-license
+ * counts for the account.
+ *
+ * The provider charges a page limit per request, so a lifetime scan is returned
+ * as bounded batches rather than one payload. This walker follows the route's
+ * own `nextOffset` until the scan reports itself complete, then publishes the
+ * merged report and nothing else: a failed, drifting, duplicated, or timed-out
+ * walk is an error the caller falls back from, never a short series drawn as if
+ * it were the whole account. A fixture account may still answer the finished
+ * report in one shot, and that shape is accepted unchanged.
+ */
+export async function getDailyAllocations(fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<ReadEnvelope<DailyAllocations>> {
+  const path = "/api/rewards/daily-allocations";
+  // One deadline for the head read, every batch, and the single retry.
+  const deadline = Date.now() + DAILY_ALLOCATION_SCAN_MS;
+  // Each request gets the rest of the scan budget, capped by the per-request
+  // ceiling. An exhausted budget throws before any fetch is issued, so a spent
+  // walk can never buy time with a degenerate minimum timeout.
+  const budget = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new BffClientError("DAILY_ALLOCATIONS_TIMEOUT", 504);
+    return Math.min(MAX_READ_TIMEOUT_MS, remaining);
+  };
+  // A batch is only usable when the envelope itself is fully healthy. A batch
+  // body inside a partial or degraded envelope would otherwise be merged and
+  // then republished under the opening envelope's `ok` state, which would hide a
+  // source that stopped answering mid-walk.
+  const batchEnvelopeOk = (envelope: ReadEnvelope<unknown>) => envelope.state === "ok" && envelope.sources.every(source => source.state === "ok");
+  const walk = async () => {
+    const opening = await readEnvelope<unknown>(path, fetcher, signal, budget());
+    // A gated or disabled read is a structured unavailable envelope: keep it, so
+    // the dashboard falls back to the provider's daily statistics.
+    if (opening.data === null) return opening as ReadEnvelope<DailyAllocations>;
+    // A finished report in a partial envelope stays the caller's fallback: it is
+    // not walking batches, so it cannot hide a mid-walk source loss.
+    const whole = parseDailyAllocations(opening.data);
+    if (whole) return { ...opening, data: whole };
+    if (!batchEnvelopeOk(opening)) throw new BffClientError("DAILY_ALLOCATIONS_INCOMPLETE", 503, opening.requestId);
+    // The scan is merged as it arrives, so a repeated or drifting batch stops
+    // the walk before another request instead of being validated at the end.
+    const scan = createDailyAllocationScan();
+    let requestId = opening.requestId;
+    let raw = opening.data;
+    for (let batches = 0; ; batches += 1) {
+      const page = parseDailyAllocationBatch(raw);
+      if (!page || !scan.accept(page)) throw new BffClientError("DAILY_ALLOCATIONS_INVALID", 502, requestId);
+      if (page.coverage.state === "complete") break;
+      // The offset has to advance every batch, so this ceiling only ever stops a
+      // pathological walk. The scan budget (checked in `budget`) and the 200k
+      // row ceiling in the accumulator are the real limits.
+      if (batches + 1 >= DAILY_ALLOCATION_BATCH_LIMIT) throw new BffClientError("DAILY_ALLOCATIONS_TOO_LARGE", 504, requestId);
+      const query = new URLSearchParams({
+        offset: String(page.coverage.nextOffset),
+        anchor: page.coverage.anchor,
+        asOf: page.coverage.fetchedAt,
+        pageSize: String(page.coverage.pageSize),
+      });
+      const next = await readEnvelope<unknown>(`${path}?${query.toString()}`, fetcher, signal, budget());
+      // Losing a batch mid-walk, or only getting a degraded envelope for it, is
+      // an incomplete scan rather than a partial account.
+      if (next.data === null || !batchEnvelopeOk(next)) throw new BffClientError("DAILY_ALLOCATIONS_INCOMPLETE", 503, next.requestId);
+      requestId = next.requestId;
+      raw = next.data;
+    }
+    const merged = scan.finish();
+    if (!merged) throw new BffClientError("DAILY_ALLOCATIONS_INVALID", 502, requestId);
+    return { ...opening, data: merged } as ReadEnvelope<DailyAllocations>;
+  };
+  try {
+    return await walk();
+  } catch (error) {
+    // The route serves a stale or future read instant, or a head that moved under
+    // a stateless continuation, as its own error code. One fresh head read
+    // restarts the walk with a new anchor — but only while that retry still fits
+    // inside the single global deadline and the caller has not cancelled. A
+    // second failure, or any other code, means the chart falls back to the
+    // provider's daily statistics with nothing published.
+    if (error instanceof BffClientError && DAILY_ALLOCATION_RETRY_CODES.has(error.code) && !signal?.aborted && Date.now() < deadline) {
+      return await walk();
+    }
+    throw error;
+  }
 }
 
 export function getLicenseHistory(licenseId: string, days = 30, fetcher?: typeof fetch, signal?: AbortSignal) {
@@ -173,10 +313,13 @@ export function getLicenseMessaging(licenseId: string, page: number, fetcher?: t
   return readEnvelope<LicenseMessagingData>(`/api/licenses/messaging?licenseId=${encodeURIComponent(licenseId)}&page=${page}`, fetcher, signal);
 }
 
-const MESSAGE_ASSIST_STATES = new Set<MessageAssistState>(["ready", "hold", "unavailable", "no_action"]);
-const MESSAGE_ASSIST_INTENTS = new Set<MessageAssistIntent>(["uptime_status", "maintenance", "rewards", "lease", "general", "sensitive_request"]);
+const MESSAGE_ASSIST_STATES = new Set<MessageAssistState>(["ready", "hold", "unavailable", "no_action", "escalation"]);
+const MESSAGE_ASSIST_INTENTS = new Set<MessageAssistIntent>(["uptime_status", "maintenance", "rewards", "lease", "general", "sensitive_request", "escalation"]);
 const MESSAGE_ASSIST_CONFIDENCE = new Set<MessageAssistItem["confidence"]>(["high", "medium", "none"]);
 const MESSAGE_ASSIST_SOURCES = new Set<MessageAssistItem["source"]>(["upstream", "synthetic-fixture"]);
+const MESSAGE_ASSIST_ESCALATION_DESTINATION = "support@unetwork.io";
+const MESSAGE_ASSIST_ESCALATION_FACTS = new Set<MessageAssistEscalationFact>(["account_email", "license_id", "device_or_app_version", "country_or_carrier", "issue_start", "steps_attempted", "screenshot_or_transaction_reference"]);
+const MESSAGE_ASSIST_SAFE_CODE = /^[A-Z0-9_]{1,80}$/;
 const MESSAGE_ASSIST_CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -191,6 +334,21 @@ function validMessageAssistString(value: unknown, maxLength = 5000) {
   return typeof value === "string" && value.length > 0 && value.length <= maxLength && !MESSAGE_ASSIST_CONTROL_CHARACTERS.test(value);
 }
 
+// Escalation is the one assist result that must never carry a draft: the
+// operator composes the message that goes to official support. The payload is
+// therefore validated as a unit with the item it belongs to, so a state of
+// "escalation" without metadata, or metadata without that state, fails closed.
+function validMessageAssistEscalation(value: unknown) {
+  if (!isRecord(value) || value.recommended !== true || value.destination !== MESSAGE_ASSIST_ESCALATION_DESTINATION) return false;
+  if (typeof value.reasonCode !== "string" || !MESSAGE_ASSIST_SAFE_CODE.test(value.reasonCode)) return false;
+  const verifiedFacts = Array.isArray(value.verifiedFacts) ? value.verifiedFacts : null;
+  if (!verifiedFacts || verifiedFacts.length > 5) return false;
+  if (verifiedFacts.some(fact => !isRecord(fact) || !validMessageAssistString(fact.label, 80) || !validMessageAssistString(fact.value, 240))) return false;
+  const requestedFacts = Array.isArray(value.requestedFacts) ? value.requestedFacts : null;
+  if (!requestedFacts || requestedFacts.length < 1 || requestedFacts.length > MESSAGE_ASSIST_ESCALATION_FACTS.size) return false;
+  return requestedFacts.every(fact => typeof fact === "string" && MESSAGE_ASSIST_ESCALATION_FACTS.has(fact as MessageAssistEscalationFact));
+}
+
 function validateMessageAssistItem(value: unknown): MessageAssistItem {
   if (!isRecord(value)) throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
   const context = isRecord(value.context) ? value.context : null;
@@ -199,6 +357,11 @@ function validateMessageAssistItem(value: unknown): MessageAssistItem {
   const returnedMessageCount = context && Number.isSafeInteger(context.returnedMessageCount) ? context.returnedMessageCount as number : null;
   const consideredMessageCount = context && Number.isSafeInteger(context.consideredMessageCount) ? context.consideredMessageCount as number : null;
   if (!MESSAGE_ASSIST_SOURCES.has(value.source as MessageAssistItem["source"]) || value.engine !== "nodehub-policy-v1" || !MESSAGE_ASSIST_STATES.has(value.state as MessageAssistState) || typeof value.licenseId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.licenseId) || (value.alias !== null && !validMessageAssistString(value.alias, 120)) || !MESSAGE_ASSIST_INTENTS.has(value.intent as MessageAssistIntent) || (value.risk !== "assist" && value.risk !== "review") || !MESSAGE_ASSIST_CONFIDENCE.has(value.confidence as MessageAssistItem["confidence"]) || !validMessageAssistString(value.summary, 500) || (value.draft !== null && !validMessageAssistString(value.draft)) || (value.reasonCode !== undefined && (typeof value.reasonCode !== "string" || !/^[A-Z0-9_]{1,80}$/.test(value.reasonCode))) || !evidence || evidence.length > 5 || evidence.some(entry => !isRecord(entry) || !validMessageAssistString(entry.label, 80) || !validMessageAssistString(entry.value, 240) || !validMessageAssistString(entry.source, 80)) || !limitations || limitations.length > 12 || limitations.some(entry => !validMessageAssistString(entry, 300)) || !validMessageAssistTime(value.latestMessageAt) || !context || returnedMessageCount === null || returnedMessageCount < 0 || consideredMessageCount === null || consideredMessageCount < 0 || !["ulo", "you", "none"].includes(context.latestFrom as string) || !validMessageAssistTime(value.fetchedAt)) {
+    throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
+  }
+  if (value.escalation === undefined) {
+    if (value.state === "escalation") throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
+  } else if (value.state !== "escalation" || value.intent !== "escalation" || value.draft !== null || !validMessageAssistEscalation(value.escalation)) {
     throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
   }
   return value as MessageAssistItem;
@@ -270,6 +433,17 @@ export type BridgeRequest = {
 };
 
 export type LicenseGroup = { id?: string; name?: string; licenseCount: number };
+
+/**
+ * A sanitized group reference attached to a fleet-performance row.  The
+ * provider may omit the group column entirely, so `null` means unavailable
+ * while an empty array means the provider reported no groups.
+ */
+export type LicensePerformanceGroup = {
+  id: string | null;
+  name: string | null;
+  licenseCount: number | null;
+};
 
 export type LicenseRecord = {
   id: string; alias?: string | null; isBound?: boolean | null; isLeased?: boolean | null; flagged?: boolean | null; attested?: boolean | null;
@@ -389,6 +563,10 @@ export type AccountStatus = {
 };
 
 export type StatisticsOverview = {
+  /** Provider observation time for the returned statistics snapshot. */
+  fetchedAt?: string;
+  /** Optional group metadata may be unavailable while numeric metrics remain usable. */
+  licensePerformanceGroupsError?: string;
   pagination?: PageInfo;
   source: "synthetic-fixture" | "upstream";
   incentivesByHour: Array<{ hourUtc: number; sumMicros: number; allocationCount: number }>;
@@ -422,6 +600,7 @@ export type StatisticsOverview = {
     licenseId?: string;
     nodeId?: string;
     alias?: string | null;
+    groups?: LicensePerformanceGroup[] | null;
     leased: boolean;
     bound: boolean;
     flagged: boolean;
@@ -442,6 +621,8 @@ export type DashboardWithdrawal = {
 
 export type DashboardSummary = {
   source: "synthetic-fixture" | "upstream";
+  /** Provider observation time for the returned account summary. */
+  fetchedAt?: string;
   token: { symbol: string | null; decimals: number | null };
   balanceMicros: string | null;
   pendingMicros: string | null;
