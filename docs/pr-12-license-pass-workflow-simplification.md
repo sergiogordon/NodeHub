@@ -1,409 +1,331 @@
-# PR #12 Agent Plan: License Pass Workflow Simplification
+# PR #12 Agent Plan: License Pass Pool Configuration
 
 ## Objective
 
-Turn License Pass from a dense safety/specification screen into a clear three-step operator workflow:
+Rebuild License Pass as the UNO control plane for an automated public license dispenser.
 
-1. Choose licenses
-2. Confirm pass details
-3. Prepare the pass
+The operator should configure which licenses are eligible to be handed out, confirm the lease terms those licenses will use, and publish a dispenser configuration that a website hero/button can call later.
 
-The page should make the intended job obvious within seconds while preserving every current correctness boundary around account scope, lease state, assignment state, flagged state, and missing provider data.
+The user-facing public artifact is a **lease code**, never a license ID.
 
 The guiding rule:
 
-> Make the safe path obvious. Hide explanation until it is needed.
+> The UNO manages the pool. The public requester never chooses or sees the underlying license.
 
-This PR is UX and interaction architecture. Do not add provider publishing behavior that does not exist.
+PR #15 is a prerequisite. The verified provider contract in `docs/provider-lease-code-contract.md` is authoritative for lease creation behavior.
 
 ---
 
-## Current problems
+## Verified provider contract this PR must respect
 
-The current page has strong validation but too much primary-screen explanation:
+From PR #15 discovery:
 
-- Four summary metrics before the workflow
-- A two-line freshness block
-- A large eligibility-rules callout
-- A separate handoff card
-- A full inventory browser
-- A separate pass builder card
-- A local-draft confirmation block
-- A dedicated publishing-unavailable section
-- Generic workspace actions at the bottom
+- Lease-code creation is license-scoped.
+- The selected license ID is sent directly to the provider RPC.
+- Creation is ordered:
+  1. `licenses_save_license_settings`
+  2. `licenses_create_license_lease`
+  3. authoritative readback through `get_lease_id_by_license`
+- The readback returns the lease code and observed lease terms.
+- The generated lease exists before any ULO/device claim.
+- The generation request has no recipient email, wallet, or device field.
+- Lease codes are bearer credentials and must not appear in logs, analytics, URLs, or error text.
+- The provider does not expose a verified idempotency/reservation contract.
+- Ambiguous create outcomes must be resolved by one readback, not by retrying the create write.
 
-The operator has to read several paragraphs before reaching the actual task.
-
-The page also repeats the same facts in multiple places: pass readiness, snapshot freshness, provider boundaries, selection counts, and publishing availability.
+Do not reinterpret or weaken these rules.
 
 ---
 
 # Product model
 
-License Pass should answer:
+License Pass is not primarily a manual one-time handoff builder.
 
-- Which licenses can I pass to a new device?
-- Which licenses have I selected?
-- What terms will the recipient inherit?
-- How will the pass be delivered?
-- What happens when I prepare it?
+It is the UNO configuration surface for this future public flow:
 
-It should not make the operator think about inventory-index internals, provider route discovery, or implementation contracts unless a problem requires that detail.
+`Visitor clicks Request License -> NodeHub chooses one eligible license -> NodeHub creates a provider lease/code for that license -> NodeHub returns only the lease code`
+
+The UNO-facing page therefore owns:
+
+- Which licenses are in the dispenser pool
+- Which licenses are excluded and why
+- Which lease terms will be applied when a license is issued
+- Whether public requests are enabled
+- What embed/public endpoint configuration exists
+- Operational pool health
+
+It does **not** ask the UNO to manually pick a specific license for every public requester.
 
 ---
 
 # Scope
 
-## 1. Replace the current page stack with a step-based workspace
+## 1. Replace manual-pass language with pool language
 
-Use three visible stages.
+Update user-facing concepts:
 
-### Step 1: Select licenses
+- `License Pass` remains the feature name.
+- `Pass-ready` becomes `Available for pool` where the operator is configuring inventory.
+- `Selected` means `Included in pool` when editing the dispenser pool.
+- `Prepare pass` is removed from the primary workflow.
+- `Pass label` becomes a dispenser/public experience label only if that value is actually needed by the public configuration.
+- `Delivery format` should mean how the public request experience is exposed, not how a preselected license is delivered.
 
-Primary content:
-
-- Search
-- Pass-ready filter/view
-- Selected count
-- License rows
-- Clear selection
-
-Secondary content:
-
-- Show unavailable licenses
-- Why a license is unavailable
-- Data freshness
-
-When arriving from Licenses with a handoff, selected rows should already be visible at the top and the operator should not need to process a second large 'Handed off from Licenses' card before continuing.
-
-A compact banner is enough:
-
-`12 licenses brought over from Licenses · 11 ready · 1 needs review`
-
-If all are ready, keep this even quieter.
-
-### Step 2: Pass details
-
-Show only after at least one license is selected, or keep visually subdued until selection exists.
-
-Include:
-
-- Pass label
-- Delivery format
-- Provider-reported lease defaults
-- Selected-license summary
-
-Do not repeat every selected row here. Show count plus a compact expandable list when needed.
-
-### Step 3: Prepare
-
-One clear action:
-
-`Prepare pass`
-
-Before the action is enabled, tell the operator exactly what remains:
-
-- Select at least one license
-- Remove unavailable selections
-- Add a label
-- Wait for revalidation if required
-
-Avoid a long status sentence that changes through many branches. Use short checklist-style requirements or one concise blocker at a time.
+Avoid using `draft`, `handoff`, or `distribution` for the core public dispenser model.
 
 ---
 
-## 2. Simplify the top summary
+## 2. Build a clear pool configuration workflow
 
-Replace the four-metric strip with a smaller workflow summary.
+The page should be structured around three operator tasks:
 
-Preferred information:
+### A. Pool inventory
 
-- Pass-ready licenses
-- Selected licenses
-- Optional unavailable count when it materially matters
+Show the licenses that can safely participate in automated allocation.
 
-Do not dedicate a primary metric to `Publishing: Not available`. That is implementation status, not an operator metric.
+Default view:
 
-Do not repeat leased-license count unless it directly helps this workflow.
+- Available for pool
+- In pool
+- Needs review / unavailable
 
----
+Eligibility remains fail-closed. A license cannot be placed into the pool when the freshest trustworthy state says it is:
 
-## 3. Collapse freshness and rules into one disclosure
+- leased
+- bound/assigned
+- awaiting claim / existing generated lease
+- flagged
+- in transit
+- unknown/unverified
 
-Replace the current freshness block plus the large 'What makes a license pass-ready' callout with one compact disclosure:
+Do not treat missing provider fields as availability.
 
-`Eligibility & data quality`
+### B. Lease terms
 
-Collapsed state example:
-
-`Eligibility checked against complete inventory · live state current`
-
-Expanded content may explain:
-
-- Must be unleased
-- Must be unassigned
-- Must not be flagged
-- Must not be in transit
-- Missing state is treated as unavailable
-- Snapshot timestamp
-- Live-overlay timestamp/status
-
-Do not expose provider-contract language in the collapsed state.
-
----
-
-## 4. Redesign inventory rows for scan speed
-
-The current rows show:
-
-- Checkbox
-- Identity
-- Eligibility badge
-- Eligibility sentence
-- Last check-in
-- Lease end
-
-For pass-ready rows, this is too much.
-
-Preferred compact row:
-
-- Checkbox
-- Alias + short ID
-- Device state
-- Eligibility badge
-- Optional one-line reason only when unavailable
-
-For ready rows, do not repeat a sentence equivalent to 'No lease and no device' on every row.
-
-For unavailable rows, show the reason inline.
-
-Examples:
-
-- Assigned to Pixel 9
-- Existing lease through Sep 30
-- Flagged by provider
-- Lease state not reported
-
-Hide long provider wording behind details/tooltips when needed.
-
----
-
-## 5. Default to pass-ready licenses
-
-The primary list should emphasize licenses that can actually be used for this workflow.
-
-Preferred behavior:
-
-- Default view: Pass-ready
-- Secondary toggle/filter: All licenses
-- If coming from a handoff containing an unavailable license, keep that selected unavailable row visible so the operator can remove it.
-
-Do not use 'Show flagged licenses' as the primary secondary control. Flagged is only one reason a license can be unavailable.
-
-Use a more general concept such as:
-
-- Pass-ready
-- All licenses
-
-or
-
-- Ready
-- Needs review
-
----
-
-## 6. Improve handoff behavior
-
-Keep the existing identity and revalidation protections.
-
-Change only presentation.
-
-Requirements:
-
-- Handoff selection appears directly in the main selection model.
-- Selected handed-off rows sort first.
-- Any license that changed state is visibly marked.
-- One-click removal remains available.
-- Do not make the operator clear the handoff and then rediscover licenses.
-- Returning to Licenses must preserve the modified selection as it does today.
-
-If a handoff belongs to another account, show one compact error state and drop it.
-
----
-
-## 7. Simplify delivery format selection
-
-Keep Public link and Embed as the two formats if both remain part of intended product direction.
-
-Use a compact segmented/radio control.
-
-The current keyboard behavior is good and must remain accessible.
-
-Do not present these as usable publishing modes yet. They are draft format choices only until an issuing route exists.
-
-Copy should make that distinction once, not in multiple places.
-
----
-
-## 8. Rework provider defaults
-
-The provider default terms are important because the operator needs to understand what a future pass would inherit.
-
-Present them as one compact summary:
+Show the exact terms that will be applied when NodeHub issues a lease code:
 
 - ULO share
 - Duration
 - Minimum uptime
-- Marketplace visibility
+- Marketplace visibility/default-setting behavior
 
-If all four are returned, use a compact 2x2 facts layout.
+The provider flow writes per-license settings immediately before lease creation. The UI must make that clear without exposing RPC details.
 
-If some values are missing, keep `Not reported` behavior.
+If the product chooses one global dispenser term set, make it explicit that these terms will be written to the selected license immediately before issuing its code.
 
-Do not let missing values silently become defaults.
+Do not imply existing active leases can be rewritten.
 
-Add one contextual link to Settings when the operator needs to review account defaults.
+### C. Public dispenser configuration
 
-Remove generic WorkspaceActions at the bottom.
+Configure the request experience that will eventually be placed on a UNO website.
 
----
+Expected concepts:
 
-## 9. Replace 'Prepare local draft' language
+- Dispenser name/label
+- Enabled/disabled state
+- Hosted request URL and/or embed integration when implemented in PR #13
+- Optional allowed-origin configuration for embeds
+- Pool size and current availability
 
-User-facing primary action should be simpler:
-
-`Prepare pass`
-
-The resulting state can say:
-
-`Pass prepared locally`
-
-Secondary text should then explain:
-
-- No provider request was sent
-- No lease was created
-- No public link exists yet
-
-Do not put 'local' in every button/heading. It reads like an internal implementation detail.
+Do not generate fake public URLs or embed snippets in this PR unless the actual public route from PR #13 exists on the branch.
 
 ---
 
-## 10. Replace the large publishing-unavailable section
+## 3. Make pool membership explicit and durable
 
-Publishing unavailability still needs to be truthful, but it should not consume a full product section when there is no action to take.
+Pool membership must be NodeHub-owned configuration, separate from provider lease state.
 
-After a pass is prepared, show a compact next-state panel:
+Requirements:
 
-`Issuing is not available yet`
+- Persist the set/rules in D1 or the existing tenant configuration layer.
+- Scope it to the authenticated UNO/account/tenant.
+- Never infer pool membership merely because a license is currently unleased.
+- Removing a license from the pool must not mutate the provider lease by itself.
+- A license whose provider state changes must automatically become non-allocatable even if it remains configured in the pool.
+- The UI should distinguish `Configured in pool` from `Currently allocatable`.
 
-Then explain briefly that NodeHub has not verified a provider issuing route, so no link/embed/code can be produced.
-
-Before a draft exists, this information should be secondary and not dominate the workflow.
-
-Do not render disabled Copy/Publish controls for nonexistent data.
+This distinction matters because availability can change after configuration.
 
 ---
 
-# Accessibility
+## 4. Support explicit pool strategies
+
+Prefer a simple initial model:
+
+- Include selected eligible licenses in this dispenser pool.
+
+If the current product architecture benefits from a rule-based pool, it may additionally support an `all currently eligible licenses` mode, but only if the semantics are unambiguous and tested.
+
+Do not create hidden automatic membership rules.
+
+The operator must always be able to understand which licenses can be issued by the dispenser.
+
+---
+
+## 5. Redesign inventory rows for pool management
+
+Primary row information:
+
+- Alias + masked ID for the UNO only
+- Pool membership
+- Current eligibility
+- Assignment/lease state
+- Optional short reason when unavailable
+
+Do not put license IDs into any public preview or public configuration object.
+
+For eligible rows, keep the presentation compact.
+
+For unavailable rows, explain exactly why they cannot currently be allocated.
+
+---
+
+## 6. Reuse Licenses inventory and live state
+
+License Pass must reuse the complete account inventory and shared live fleet/provider state already established by the Licenses work.
+
+Do not trigger a separate full-account scan solely because the operator opens License Pass.
+
+Pool configuration should remain responsive with thousands of licenses.
+
+Use the same virtualization/windowing patterns already established on Licenses where applicable.
+
+---
+
+## 7. Replace old handoff behavior
+
+The Licenses -> License Pass handoff can still be useful as an admin shortcut:
+
+- select licenses in Licenses
+- choose `Add to License Pass pool`
+- arrive at License Pass with those licenses preselected for pool configuration
+
+But this is an **admin configuration shortcut**, not the public issuing model.
+
+Requirements:
+
+- preserve account/session scoping
+- revalidate handed-off IDs
+- clearly identify any row that is no longer eligible
+- allow one-click removal
+- never issue a lease code merely because the UNO navigated here
+
+---
+
+## 8. Remove obsolete local-draft UX
+
+Delete or retire UI whose purpose was to create a browser-only pass draft:
+
+- `Prepare local draft`
+- local draft success callout
+- local draft staleness based on label/format
+- selected-license pass artifact pretending to be the eventual public result
+- large `Publishing unavailable` section based on the former unknown provider contract
+
+PR #15 has now verified a narrow internal issuing adapter. The product should move toward the actual dispenser architecture instead of preserving the old placeholder model.
+
+---
+
+## 9. Keep lease-code secrets out of this page
+
+This admin configuration page should not normally display generated lease codes.
+
+Codes are created only in response to an actual issuance/request flow.
+
+If later admin diagnostics expose a code, that must be a separate trusted/restricted flow with explicit security review.
+
+No code may appear in:
+
+- DOM attributes unrelated to the response display
+- query strings
+- analytics
+- logs
+- error messages
+- client persistence
+
+---
+
+# Accessibility and responsive behavior
 
 Verify:
 
-- Step headings have a logical hierarchy
-- Delivery format retains proper radio semantics and keyboard navigation
-- Checkbox labels include meaningful license identity
-- Unavailable reasons are not communicated by color alone
-- Selected count changes use a quiet live region
-- Handoff warnings are announced once, not repeatedly
-- Hidden unavailable rows do not create confusing screen-reader counts
-- Focus moves sensibly after removing a selected license
-- 200% zoom remains usable
-- Mobile controls have 44px touch targets where practical
-
----
-
-# Responsive behavior
-
-## Desktop
-
-Use a two-column layout only if it materially helps:
-
-- Left: selection list
-- Right: pass details / preparation summary
-
-Do not create two competing scroll containers.
-
-## Tablet
-
-Stack selection first, details second.
-
-## Mobile
-
-Use compact license cards rather than a squeezed desktop row.
-
-Selected licenses should remain obvious without forcing horizontal scrolling.
+- pool membership controls have meaningful accessible names
+- eligibility is not communicated by color alone
+- bulk add/remove operations announce their result
+- keyboard selection remains usable with virtualization
+- focus remains stable when eligibility changes
+- mobile supports pool review without horizontal table dependence
+- 200% zoom works
+- dark/light/custom accent contrast remains acceptable
 
 ---
 
 # Edge states
 
-Test explicitly:
+Test at minimum:
 
-1. Direct open with no handoff
-2. Handoff with one ready license
-3. Handoff with many ready licenses
-4. Handoff where one license became leased
-5. Handoff where one license became bound
-6. Handoff where one license became flagged
-7. Handoff containing an ID missing from the latest complete snapshot
-8. Handoff from another account
-9. Inventory still building
-10. Inventory unavailable
-11. Live overlay loading
-12. Live overlay unavailable
-13. Search with no results
-14. Search with thousands of results
-15. No pass-ready licenses
-16. One pass-ready license
-17. Thousands of pass-ready licenses
-18. Missing provider defaults
-19. Some provider defaults missing
-20. Selection changed after draft preparation
-21. Delivery format changed after draft preparation
-22. Label changed after draft preparation
-23. Light mode
-24. Dark mode
-25. Mobile
-26. Keyboard-only use
-27. Screen-reader navigation
+1. No pool configured
+2. Pool with one eligible license
+3. Pool with thousands of eligible licenses
+4. Configured pool member becomes leased externally
+5. Configured pool member becomes bound
+6. Configured pool member becomes flagged
+7. Configured pool member receives an existing generated lease/code
+8. Inventory building
+9. Inventory unavailable with prior pool config present
+10. Live overlay unavailable
+11. Foreign-account handoff
+12. Handoff with stale/ineligible rows
+13. Missing provider terms
+14. Partial provider terms
+15. Account switch/sign-out
+16. Mobile
+17. Keyboard-only
 
 ---
 
 # Implementation order
 
-1. Baseline screenshots and interaction inventory
-2. Remove redundant summary/freshness/rules/publishing blocks
-3. Introduce step-based layout
-4. Simplify row presentation
-5. Integrate handoff into primary selection UI
-6. Rework builder copy and blockers
-7. Compact provider-default display
-8. Responsive pass
-9. Accessibility pass
-10. Regression against Licenses handoff behavior
+1. Read `docs/provider-lease-code-contract.md` completely.
+2. Remove obsolete local-draft concepts.
+3. Define durable account-scoped pool configuration model.
+4. Build pool inventory UI.
+5. Add provider-term configuration/summary.
+6. Rework Licenses handoff into `add to pool` semantics.
+7. Add large-account virtualization/reuse.
+8. Add public-dispenser configuration shell for PR #13.
+9. Accessibility/responsive pass.
+10. Regression tests.
 
 ---
 
 # Likely files
 
-Inspect before editing:
-
 - `src/components/dispenser-workspace.tsx`
 - `src/lib/license-pass.ts`
-- `src/index.css`
 - `src/App.tsx`
-- relevant License Pass tests
+- D1/schema or tenant-config modules for pool membership
+- shared inventory/fleet resources
+- `src/index.css`
+- tests
+- `docs/provider-lease-code-contract.md`
 
-Do not broaden this PR into provider write routes, new server endpoints, or lease creation.
+---
+
+# Non-goals
+
+PR #12 does not expose a public unauthenticated request endpoint.
+
+Do not yet:
+
+- return a lease code to a public visitor
+- create leases from the admin configuration screen
+- implement claim/bind detection
+- invent code expiration
+- invent provider idempotency
+- expose license IDs publicly
+
+Those belong to PR #13/#14.
 
 ---
 
@@ -411,11 +333,11 @@ Do not broaden this PR into provider write routes, new server endpoints, or leas
 
 PR #12 is complete when:
 
-- A first-time operator can understand the workflow without reading a wall of explanation.
-- The safe path from selection to prepared pass is visually obvious.
-- Handoff from Licenses feels like continuity, not a second workflow.
-- Ready rows are compact and easy to scan.
-- Unavailable rows explain exactly why they cannot be passed.
-- Provider defaults remain truthful.
-- No new issuing/publishing behavior is implied.
-- Existing account-scope and revalidation protections remain intact.
+- License Pass clearly functions as the UNO's dispenser-pool configuration page.
+- Pool membership is durable and account scoped.
+- Pool membership and current allocatability are visibly distinct.
+- Ineligible licenses cannot be accidentally treated as allocatable.
+- Provider lease terms are represented accurately.
+- Old browser-only pass-draft UX is gone.
+- No lease code is generated from normal admin configuration interactions.
+- The page is ready for PR #13 to attach the actual public `Request License` issuance flow.
