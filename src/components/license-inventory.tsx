@@ -1,5 +1,5 @@
 import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowRight, Download, PackageOpen, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
+import { ArrowRight, Download, PackageOpen, RefreshCw, Search, X } from "lucide-react";
 import type { LicenseGroup, LicensePendingRewards, LicenseRecord, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatRelativeTime, maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
@@ -387,7 +387,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
         {!visibleInventory.length && <div id={emptyStateId} className="license-empty-state" role="status" aria-live="polite">{emptyMessage}</div>}
       </CardContent>
     </Card>
-    {focusedLicense ? <FocusedLicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} onOpen={() => onOpen(focusedLicense)} /> : <Card className="license-inspector license-inspector-empty"><CardHeader><CardTitle>Quick inspector</CardTitle></CardHeader><CardContent><div className="license-inspector-empty-copy"><SlidersHorizontal size={17} aria-hidden="true" /><p>Click a license identity to inspect its key facts and review actions beside the inventory.</p></div></CardContent></Card>}
+    {focusedLicense && <FocusedLicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} onOpen={() => onOpen(focusedLicense)} />}
     </div>
   </div>;
 }
