@@ -119,15 +119,15 @@ nearly instant rather than merely correct.
 
 ### License Pass schema status
 
-`migrations/0006_license_pass.sql` is present in the release worktree but is
-not applied to the remote databases yet. A read-only preflight on 2026-09-17
-reported that migration as pending for both `nodehub-staging` and
-`nodehub-production`; migrations 0001 through 0005 are already applied. The
-deploy workflow deliberately does not apply D1 migrations. License Pass routes
-construct their D1 store directly, so the migration must be reviewed and
-applied separately to both databases before those routes are expected to serve
-successfully. Until then, the existing deployed Worker remains the source of
-truth for the currently served route set.
+`migrations/0006_license_pass.sql` is applied to both remote databases. The
+reviewed run on 2026-09-17 applied it to `nodehub-staging` at 03:19:52Z and to
+`nodehub-production` at 03:20:43Z; read-back at 03:20:18Z and 03:21:03Z found no
+pending migrations, all four License Pass tables and seven indexes in each
+database, and HTTPS health responses at both origins. The deploy workflow
+deliberately does not apply D1 migrations, so future schema changes remain a
+separate reviewed step. License Pass routes now have the schema they expect;
+the Worker still needs its normal staged publish before those routes are
+customer-facing.
 
 One chunk is 200 records because 400 do not fit: a projected record serializes
 to 589 characters with every provider string absent and 1,039 with generous ones
@@ -1321,11 +1321,12 @@ whole checklist is kept here so its status reads item by item.
 
 1. Production D1 created — **done.** `nodehub-production`,
    `a271f28f-f14a-4ad4-996a-5da42b46418f`.
-2. D1 migrations applied — **done through 0005; 0006 pending.** A read-only
+2. D1 migrations applied — **done through 0006.** Read-only
    `npx wrangler d1 migrations list nodehub-production --remote --env
-   production` (and the equivalent staging command) currently reports
-   `0006_license_pass.sql` pending. Applying that schema is a separate reviewed
-   release step; the deploy workflow does not apply it.
+   production` and the equivalent staging command report no migrations to
+   apply after the reviewed 0006 run. The deploy workflow does not apply
+   migrations; a future schema change remains a separate reviewed release
+   step.
 3. Worker secrets configured — **done.** `NODEHUB_STORAGE_KEY` is present as a
    Worker Secret in both the staging and production environments (`npx wrangler
    secret list`); one entry per environment, and the values are not readable.
