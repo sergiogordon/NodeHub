@@ -41,6 +41,7 @@ test("whole-fleet performance scan returns every owned row with safe fields", as
   assert.deepEqual(result.rows[0], {
     licenseId: "license-0", nodeId: "node-0", alias: null, leased: true, bound: true,
     flagged: false, uptime7d: null, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0,
+    groups: null,
   });
   assert.doesNotMatch(JSON.stringify(result), /totalCount/);
 });
@@ -67,8 +68,9 @@ test("whole-fleet performance scan walks a large fleet at what the provider serv
   assert.equal(requests[0], 1000);
   assert.deepEqual([...new Set(requests.slice(1))], [25]);
   assert.equal(result.source, "upstream"); assert.equal(result.coverage, "complete"); assert.equal(result.totalLicenses, fleetSize);
+  assert.deepEqual(result.metadataCoverage, { groups: "partial", code: "METADATA_UNAVAILABLE" });
   assert.equal(result.rows.length, fleetSize);
-  assert.deepEqual(result.rows.at(-1), { licenseId: "license-5004", nodeId: "node-5004", alias: null, leased: false, bound: true, flagged: false, uptime7d: 0.5, ups24hMicros: 5004, ups7dMicros: 5004, ups30dMicros: 5004, upsAllMicros: 5004 });
+  assert.deepEqual(result.rows.at(-1), { licenseId: "license-5004", nodeId: "node-5004", alias: null, leased: false, bound: true, flagged: false, uptime7d: 0.5, ups24hMicros: 5004, ups7dMicros: 5004, ups30dMicros: 5004, upsAllMicros: 5004, groups: null });
   assert.equal(JSON.stringify(result).includes("totalCount"), false);
   const lines = scanLogs.slice(before);
   assert.equal(lines.length, 1);
@@ -97,6 +99,70 @@ test("empty ownership returns a complete empty scan without a performance read",
   const result = await scanFleetPerformance({ readMembership: async () => [], readPage: async () => assert.fail("unexpected performance read") });
   assert.equal(result.totalLicenses, 0);
   assert.deepEqual(result.rows, []);
+});
+
+test("performance rows reduce provider group membership to stable references", async () => {
+  const grouped = [{
+    ...rows[0],
+    totalCount: 1,
+    groups: [
+      // The provider's group entries are not a captured schema, so a real entry
+      // may carry nested license rows, owner columns, and unrelated keys. None
+      // of that may survive the projection.
+      {
+        id: "group-1",
+        name: "Primary nodes",
+        licenseCount: 12,
+        licenseIds: ["private-license"],
+        licenses: [{ id: "private-license", ownerWalletAddress: "0x" + "b".repeat(40) }],
+        createdAt: "2026-09-01T00:00:00.000Z",
+      },
+      { id: "group-2", name: "Backup", count: 3, unexpected: { nested: true } },
+      { name: "Name only" },
+    ],
+  }];
+  const result = await scanFleetPerformance({
+    readMembership: async () => grouped.map(row => ({ id: row.licenseId })),
+    readPage: async (offset, take) => grouped.slice(offset, offset + take),
+  });
+  assert.deepEqual(result.rows[0].groups, [
+    { id: "group-1", name: "Primary nodes", licenseCount: 12 },
+    { id: "group-2", name: "Backup", licenseCount: 3 },
+    { id: null, name: "Name only", licenseCount: null },
+  ]);
+  assert.equal(JSON.stringify(result).includes("private-license"), false);
+  assert.equal(JSON.stringify(result).includes("ownerWalletAddress"), false);
+  assert.equal(JSON.stringify(result).includes("unexpected"), false);
+});
+
+test("an empty group list stays empty while a row without the column stays unavailable", async () => {
+  const empty = { ...rows[0], licenseId: "license-empty", totalCount: 2, groups: [] };
+  const unavailable = { ...rows[0], licenseId: "license-unavailable", totalCount: 2 };
+  delete unavailable.groups;
+  const result = await scanFleetPerformance({
+    readMembership: async () => [empty, unavailable].map(row => ({ id: row.licenseId })),
+    readPage: async (offset, take) => [empty, unavailable].slice(offset, offset + take),
+  });
+  assert.deepEqual(result.rows[0].groups, []);
+  // No membership is invented for the row the provider did not describe.
+  assert.equal(result.rows[1].groups, null);
+  assert.deepEqual(result.metadataCoverage, { groups: "partial", code: "METADATA_UNAVAILABLE" });
+});
+
+test("malformed or unbounded optional group metadata stays unavailable", async () => {
+  for (const groups of [
+    "group-1",
+    [null],
+    [{ id: 5, name: "Numeric id" }],
+    [{ id: "group-1", name: "Negative count", licenseCount: -1 }],
+    [{ id: "group-1", name: "Fractional count", licenseCount: 1.5 }],
+    [{ licenseCount: 3 }],
+    Array.from({ length: 129 }, (_, index) => ({ id: `group-${index}` })),
+  ]) {
+    const result = await scanFleetPerformance(setup({ readPage: async (offset, take) => rows.slice(offset, offset + take).map(row => ({ ...row, groups })) }));
+    assert.equal(result.rows[0].groups, null);
+    assert.deepEqual(result.metadataCoverage, { groups: "partial", code: groups === null || groups === undefined ? "METADATA_UNAVAILABLE" : "PROVIDER_SCHEMA_INVALID" });
+  }
 });
 
 test("whole-fleet performance scan is bounded", async () => {

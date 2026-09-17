@@ -1,42 +1,63 @@
-/* Messaging owns one decision: choose an operator, then review a message. */
+/* Messaging owns one decision at a time: triage the inbox, review one
+   conversation, or prepare one broadcast. Those are exclusive modes. */
 .messages-workspace {
   --message-gap: 1rem;
   --message-small-gap: .5rem;
   --message-panel-padding: 1.25rem;
-  --message-rail-width: 19rem;
-  --message-min-height: 28rem;
   display: grid;
   gap: var(--message-gap);
   min-width: 0;
 }
 .message-context-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--message-small-gap); color: var(--text-muted); font-size: .875rem; }
 .message-context-line > p { flex: 1; min-width: 0; }
-.message-workbench { display: grid; grid-template-columns: minmax(15rem, var(--message-rail-width)) minmax(0, 1fr); gap: var(--message-gap); align-items: start; }
-.message-workbench > * { min-width: 0; }
-.message-workbench .message-target-controls { flex-wrap: nowrap; }
-.message-workbench .message-target-controls .message-search-field { flex: 1; min-width: 0; }
-.message-result-status { margin-top: var(--message-small-gap); color: var(--text-muted); font-size: .75rem; }
-.message-workbench .message-target-row { flex-direction: row; align-items: center; min-height: 3.25rem; }
-.message-workbench .message-target-copy strong { font-size: .875rem; }
-.message-workbench .message-target-row > svg { flex: 0 0 auto; }
-.message-workbench .message-target-empty { flex-direction: column; line-height: 1.6; }
-.message-workbench .message-target-workspace-header { flex-direction: row; }
-.message-start-state { min-height: var(--message-min-height); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--message-gap); padding: var(--message-panel-padding); text-align: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
-.message-start-state > svg { color: var(--accent); }
-.message-start-state h2 { color: var(--text-strong); font-size: 1.125rem; font-weight: 600; }
-.message-start-state p { max-width: 34ch; color: var(--text-muted); line-height: 1.6; }
-.message-start-state span { color: var(--text-muted); font-size: .75rem; }
-.message-back-button { display: none; }
-.message-batch-disclosure { border-top: 1px solid var(--border); padding-top: var(--message-gap); }
-.message-batch-disclosure > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--message-small-gap); padding: var(--message-small-gap); cursor: pointer; color: var(--text-strong); font-size: .875rem; }
-.message-batch-disclosure > summary > span { color: var(--text-muted); font-size: .75rem; margin-left: auto; }
-.message-batch-disclosure[open] > summary { margin-bottom: var(--message-gap); }
+
+/* Inbox: search is the primary control, the reply queue is the work, and page
+   browsing is a fallback the operator opens on purpose. */
+.message-inbox { display: grid; gap: var(--message-gap); align-content: start; min-width: 0; }
+.message-inbox > * { min-width: 0; }
+.message-inbox > h2 { color: var(--text-strong); font-size: 1.0625rem; font-weight: 600; }
+.message-mode-note { max-width: 82ch; color: var(--text-muted); font-size: .8125rem; line-height: 1.6; }
+.message-target-idle { margin-top: var(--message-small-gap); color: var(--text-subtle); font-size: .75rem; line-height: 1.55; }
+.messages-workspace .message-target-controls { flex-wrap: nowrap; }
+.messages-workspace .message-target-controls .message-search-field { flex: 1; min-width: 0; }
+.message-browse-disclosure { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.message-browse-disclosure > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--message-small-gap); padding: .875rem var(--message-panel-padding); cursor: pointer; color: var(--text-strong); font-size: .875rem; }
+.message-browse-disclosure > summary > svg { flex: 0 0 auto; color: var(--text-subtle); }
+.message-browse-disclosure > summary > span { margin-left: auto; color: var(--text-muted); font-size: .75rem; }
+.message-browse-disclosure[open] > summary { border-bottom: 1px solid var(--border-soft); }
+.message-browse-body { display: grid; gap: var(--message-small-gap); padding: var(--message-panel-padding); }
+
+/* Triage rows group by the next action, in pickup order. */
+.messages-workspace .message-assist-queue-list { gap: var(--message-gap); }
+/* The scope badge keeps its own line instead of wrapping when the header copy
+   next to it is long. */
+.message-assist-queue .message-panel-header > .status-badge { flex: 0 0 auto; white-space: nowrap; }
+.message-assist-group { display: grid; gap: var(--message-small-gap); min-width: 0; }
+.message-assist-group + .message-assist-group { border-top: 1px solid var(--border-soft); padding-top: var(--message-gap); }
+.message-assist-group-heading { display: flex; align-items: center; gap: .4rem; color: var(--text-strong); font-size: .75rem; font-weight: 600; }
+.message-assist-group-heading > svg { flex: 0 0 auto; color: var(--text-subtle); }
+.message-assist-group-count { margin-left: auto; color: var(--text-subtle); font-family: var(--font-mono); font-size: .6875rem; font-weight: 600; }
+.message-assist-group-rows { display: grid; gap: 6px; min-width: 0; }
+.message-assist-group-empty { color: var(--text-subtle); font-size: .6875rem; }
+/* Queue-scoped names: .message-assist-escalation and .message-assist-why belong
+   to the conversation assist panel, and this stylesheet is unlayered. */
+.message-assist-queue-escalation { display: flex; align-items: flex-start; gap: .4rem; margin-top: .5rem; border: 1px solid color-mix(in srgb, var(--warning) 55%, var(--border)); border-radius: 9px; background: color-mix(in srgb, var(--warning-soft) 42%, var(--surface-inset)); padding: .5rem .625rem; color: var(--text-muted); font-size: .75rem; line-height: 1.5; }
+.message-assist-queue-escalation > svg { flex: 0 0 auto; margin-top: .1rem; color: var(--warning); }
+.message-assist-queue-escalation p + p { margin-top: .2rem; }
+.message-assist-queue-escalation-facts { color: var(--text-subtle); }
+.message-assist-queue-why { margin-top: .625rem; border-top: 1px solid var(--border-soft); padding-top: .625rem; }
+.message-assist-queue-why > summary { cursor: pointer; color: var(--text-muted); font-size: .6875rem; font-weight: 600; }
+.message-assist-queue-why-body { display: grid; gap: .625rem; margin-top: .625rem; }
+.message-assist-queue-why-list { margin-top: .35rem; padding-left: 1.1rem; list-style: disc; color: var(--text-subtle); font-size: .6875rem; line-height: 1.5; }
+
+/* Conversation and broadcast are each a full-width mode, never a side panel. */
+.message-broadcast-mode { min-width: 0; }
+.message-target-row:focus-visible, .message-browse-disclosure > summary:focus-visible, .message-assist-queue-why > summary:focus-visible, .message-diagnostics > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .message-template-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--message-small-gap, .5rem); padding: var(--message-gap, 1rem); border: 1px solid var(--border-strong); border-radius: var(--radius); }
 .message-template-confirm > p { flex-basis: 100%; color: var(--text-strong); }
 .message-diagnostics { margin-top: var(--message-gap, 1rem); color: var(--text-muted); font-size: .75rem; }
 .message-diagnostics > summary { cursor: pointer; margin-bottom: var(--message-small-gap, .5rem); }
 .message-diagnostics code { overflow-wrap: anywhere; }
-.message-target-row:focus-visible, .message-batch-disclosure > summary:focus-visible, .message-diagnostics > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 /* Broadcast owns one decision: pick a server-resolved audience, then review one message. */
 .message-broadcast-panel .message-panel-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--message-small-gap); }
 .message-broadcast-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--message-small-gap); }
@@ -82,13 +103,21 @@
 .message-broadcast-notice { border: 1px solid var(--border); border-radius: 9px; padding: .625rem .75rem; color: var(--text-muted); font-size: .75rem; line-height: 1.5; }
 .message-broadcast-review h3:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .message-broadcast-composer .message-composer-input { margin-top: var(--message-small-gap); }
+.message-confirm-dialog { max-height: calc(100dvh - 2rem); overflow: auto; overscroll-behavior: contain; }
+
+/* Wide desktops get command search and the reply queue side by side; the
+   fallback browser stays a full-width row under both. The breakpoint keeps the
+   queue column above ~32rem once the 256px navigation rail is subtracted. */
+@media (min-width: 1200px) {
+  .message-inbox { grid-template-columns: minmax(18rem, 22rem) minmax(0, 1fr); }
+  .message-inbox > h2,
+  .message-inbox > .message-mode-note,
+  .message-browse-disclosure { grid-column: 1 / -1; }
+}
 @media (max-width: 767px) {
-  .message-workbench { grid-template-columns: minmax(0, 1fr); }
-  .message-workbench:not(.has-conversation):not(.has-broadcast) > .message-target-workspace,
-  .message-workbench.has-conversation > .message-target-panel,
-  .message-workbench.has-broadcast > .message-target-panel { display: none; }
-  .message-back-button { display: inline-flex; }
-  .message-batch-disclosure > summary > span { margin-left: 0; flex-basis: 100%; }
+  .message-browse-disclosure > summary > span { margin-left: 0; flex-basis: 100%; }
+  /* The way back to the inbox stays beside the conversation title. */
+  .messages-workspace .message-target-workspace-header { flex-direction: row; }
 }
 /* Narrow phones: the sentence, the unread count, and the broadcast CTA take one
    row each, so the copy can never wrap into or under the button. */

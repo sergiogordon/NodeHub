@@ -1,0 +1,807 @@
+/**
+ * D1-backed License Pass Widget store.
+ *
+ * Four tables, one per fact the widget remembers
+ * (`migrations/0006_license_pass.sql`): the tenant's widget config and token
+ * hash, the dispensible pool, the reservations a claim creates, and the
+ * provider-generation job each reservation needs.
+ *
+ * Await-based, and deliberately not a `hydrate()`/`flush()` adapter
+ * ----------------------------------------------------------------
+ * Every other durable NodeHub adapter keeps an isolate-local working set and
+ * exposes `hydrate()`/`flush()`, because the application layer that calls it is
+ * synchronous and the request boundary (`server/bff.mjs`) owns the moment a
+ * queued write lands. This store deviates: it keeps no working set, and every
+ * method awaits its own statement(s) and returns the value it read, so the
+ * calling module - the license-pass routes, which are themselves awaiting every
+ * call - cannot return a response before its write landed. There is nothing to
+ * hydrate and nothing to flush, so the store is NOT added to
+ * `createStorageRegistry`; the routes construct it directly with the `DB`
+ * binding.
+ *
+ * The atomic claim is the reason the deviation is worth it. `reservePoolEntry()`
+ * is a single conditional `UPDATE` - the row is chosen inside the same statement
+ * that changes it - so two simultaneous visitors cannot reserve one pool entry:
+ * a database serializes its writers, and the second statement observes no row
+ * matching `state = 'available'`. An in-memory working set would have to
+ * reintroduce that ordering by hand.
+ *
+ * Encryption
+ * ----------
+ * The four tables store no plaintext credential except the one protected column.
+ * The widget token is stored only as its SHA-256 hex digest (`token_hash`) and
+ * the visitor's idempotency key only as its SHA-256 hex digest (`claim_hash`),
+ * so a database read cannot be replayed as a claim; there is no provider access
+ * token and no device identifier in any row.
+ *
+ * `lease_code` is a credential, though - it is what a device presents to claim
+ * the delegated lease - so it is never stored in the clear. A non-NULL lease
+ * code is written as a `sealString` envelope (AES-256-GCM, WebCrypto only, never
+ * `node:crypto`, so the same code path runs under workerd and Node) and read back
+ * through `openString`. The key is derived once per store from the validated
+ * Worker Secret with `deriveStorageKey(rawKey, "license-pass")`, memoized on the
+ * instance, so one Secret feeds this purpose and no per-row derivation happens.
+ *
+ * The additional data is the record identity -
+ * `license-pass:lease-code:<tenantId>:<reservationId>`, built by one named
+ * helper used by both the seal and the open so the two cannot drift. A
+ * ciphertext moved to another reservation, another tenant, or another column
+ * therefore fails to decrypt rather than silently becoming that row's value.
+ *
+ * A `reserved` reservation still stores SQL NULL: there is nothing to encrypt
+ * until a verified readback produces a code, and no empty-string envelope is
+ * ever written. The store fails closed when it has no key - the factory refuses
+ * a malformed one with `LICENSE_PASS_STORAGE_INVALID`, a write that would
+ * persist a non-NULL code without a key is refused with the same code rather
+ * than falling back to plaintext, and a read that finds an envelope it cannot
+ * open raises rather than handing the envelope back as if it were a code.
+ *
+ * Validation
+ * ----------
+ * Every string that reaches a bind is checked against the same shape the
+ * migration enforces - lengths, the hex-only digest form, the lease-state and
+ * state domains, and the fixed-width `toISOString()` stamp - so a malformed
+ * caller is reported as `LICENSE_PASS_STORAGE_INVALID` here rather than as a
+ * `CHECK` constraint failure from the database after the request was served.
+ * The statement constants live at module scope and are prepared per call, so the
+ * adapter owns no state of its own.
+ */
+import { deriveStorageKey, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
+
+const INVALID = "LICENSE_PASS_STORAGE_INVALID";
+
+/** The prior-state read keeps each `IN (...)` list to at most 100 placeholders. */
+const MAX_IN_CLAUSE = 100;
+/** How many expired reservations one sweep settles. */
+const SWEEP_LIMIT = 500;
+/** The owner's list reads are bounded the way the other adapters bound theirs. */
+const MAX_PAGE = 1000;
+const DEFAULT_PAGE = 100;
+
+// `acct_...` from the authenticated session, widened only to what the other
+// NodeHub tables accept.
+const TENANT_ID = /^[^\u0000-\u001F\u007F]{1,320}$/;
+const ID = (minimum, maximum) => new RegExp(`^[A-Za-z0-9_.:-]{${minimum},${maximum}}$`);
+const ENTRY_ID = ID(8, 64);
+const RESERVATION_ID = ID(8, 64);
+const JOB_ID = ID(8, 64);
+const WIDGET_ID = ID(8, 64);
+const LICENSE_ID = /^[^\u0000-\u001F\u007F]{1,128}$/;
+const ALIAS = /^[^\u0000-\u001F\u007F]{0,128}$/;
+const NAME = /^[^\u0000-\u001F\u007F]{1,80}$/;
+const TERMS = /^[^\u0000-\u001F\u007F]{0,2000}$/;
+const HEX_64 = /^[0-9a-f]{64}$/;
+const LEASE_CODE = /^[^\u0000-\u001F\u007F]{1,256}$/;
+const REASON = /^[A-Z0-9_]{1,80}$/;
+const FIXED_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+const CONFIG_STATES = new Set(["open", "closed"]);
+const POOL_STATES = new Set(["available", "reserved", "assigned", "disabled"]);
+const RESERVATION_STATES = new Set(["reserved", "assigned", "expired", "released"]);
+const LEASE_STATES = new Set(["not_leased", "leased", "leased_no_device", "leased_device", "awaiting_claim", "unknown"]);
+const JOB_KINDS = new Set(["provider_generation"]);
+const JOB_STATUSES = new Set(["queued", "refused", "completed"]);
+
+/**
+ * The config row, in the order every statement below lists it. `token_hash` and
+ * `token_issued_at` are the pair the migration keeps in step, so a config is
+ * written with both or with neither.
+ */
+const CONFIG_COLUMNS = "tenant_id, widget_id, name, terms, state, token_hash, token_issued_at, created_at, updated_at";
+const POOL_COLUMNS = "tenant_id, entry_id, license_id, alias, lease_state, state, reservation_id, reserved_until, added_at, updated_at";
+const RESERVATION_COLUMNS = "tenant_id, reservation_id, widget_id, entry_id, license_id, alias, claim_hash, state, lease_code, created_at, expires_at, updated_at";
+const JOB_COLUMNS = "tenant_id, job_id, reservation_id, kind, status, reason, created_at, updated_at";
+
+const CONFIG_SELECT_ONE = `SELECT ${CONFIG_COLUMNS} FROM license_pass_configs WHERE tenant_id = ? LIMIT 1`;
+// The widget id is separately unique, which is what the anonymous read is by.
+const CONFIG_SELECT_BY_WIDGET = `SELECT ${CONFIG_COLUMNS} FROM license_pass_configs WHERE widget_id = ? LIMIT 1`;
+// Every column above is rewritten, so a rotation that clears the token writes
+// NULLs rather than leaving the previous hash behind. `tenant_id` is the primary
+// key, so one row per tenant is a database fact rather than a convention.
+const CONFIG_UPSERT = `INSERT INTO license_pass_configs (${CONFIG_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (tenant_id) DO UPDATE SET
+  widget_id = excluded.widget_id,
+  name = excluded.name,
+  terms = excluded.terms,
+  state = excluded.state,
+  token_hash = excluded.token_hash,
+  token_issued_at = excluded.token_issued_at,
+  created_at = excluded.created_at,
+  updated_at = excluded.updated_at`;
+
+// Oldest first, with `entry_id` as the tiebreak, because that is the order the
+// claim statement hands licenses out in.
+const POOL_SELECT = `SELECT ${POOL_COLUMNS} FROM license_pass_pool WHERE tenant_id = ? ORDER BY added_at, entry_id LIMIT ?`;
+// The prior-state read the add path needs. Only the state is selected, because
+// the prior state is the whole decision.
+const POOL_PRIOR_STATES = "SELECT license_id, state FROM license_pass_pool WHERE tenant_id = ? AND license_id IN (__LIST__)";
+const POOL_COUNT = "SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE tenant_id = ? GROUP BY state";
+
+/**
+ * The add. The conflict target is the `(tenant_id, license_id)` unique index -
+ * "this tenant's pool holds this license once" - so a repeated add refreshes the
+ * existing row instead of spending a second claimable copy, and `added_at` is
+ * left as the row was first added so the hand-out order stays stable.
+ *
+ * `WHERE license_pass_pool.state IN ('available', 'disabled')` can only mutate a
+ * row that is claimable or out of rotation, which are the two states the input
+ * carries. A row that is mid-claim or already assigned is matched by the
+ * conflict and then left exactly as it was: it is never resurrected by a
+ * repeated add, and its `entry_id` survives, because `excluded.entry_id` is only
+ * reached on the refresh and revive paths.
+ */
+const POOL_UPSERT = `INSERT INTO license_pass_pool (${POOL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (tenant_id, license_id) DO UPDATE SET
+  entry_id = excluded.entry_id,
+  alias = excluded.alias,
+  lease_state = excluded.lease_state,
+  state = excluded.state,
+  reservation_id = NULL,
+  reserved_until = NULL,
+  updated_at = excluded.updated_at
+WHERE license_pass_pool.state IN ('available', 'disabled')`;
+// Only an available entry may leave the pool, and the reservation pair is
+// cleared in the same statement so a disabled row cannot keep a stale claim.
+const POOL_DISABLE = `UPDATE license_pass_pool
+SET state = 'disabled', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND entry_id = ? AND state = 'available'`;
+
+/**
+ * THE ATOMIC CLAIM. One statement, no read-then-write: the row is selected and
+ * changed by the same `UPDATE`, so a concurrent claim in another isolate either
+ * loses the row - the inner `LIMIT 1` then matches nothing and `meta.changes` is
+ * 0 - or claims a different one. The subquery carries exactly the eligibility
+ * predicate (`state = 'available'` and `lease_state = 'not_leased'`), so a
+ * license that was already leased or already bound to a device when it was added
+ * is never handed out, and `ORDER BY added_at, entry_id LIMIT 1` keeps the
+ * oldest-first order the `license_pass_pool_claimable` index is shaped for.
+ */
+const POOL_CLAIM = `UPDATE license_pass_pool
+SET state = 'reserved', reservation_id = ?, reserved_until = ?, updated_at = ?
+WHERE tenant_id = ? AND state = 'available' AND lease_state = 'not_leased' AND entry_id = (SELECT entry_id FROM license_pass_pool WHERE tenant_id = ? AND state = 'available' AND lease_state = 'not_leased' ORDER BY added_at, entry_id LIMIT 1)`;
+// The read-back after a won claim. It keys on the reservation id, which was
+// minted for this one claim and is not held by any other row, so exactly the
+// claimed row can match: nothing else can hold that id.
+const POOL_CLAIM_READBACK = `SELECT entry_id, license_id, alias, lease_state FROM license_pass_pool WHERE tenant_id = ? AND reservation_id = ? LIMIT 1`;
+// Both transitions out of `reserved` carry the reservation id as well as the
+// entry id, so a stale caller cannot free or assign a row a different
+// reservation now holds.
+const POOL_RELEASE = `UPDATE license_pass_pool
+SET state = 'available', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved'`;
+const POOL_ASSIGN = `UPDATE license_pass_pool
+SET state = 'assigned', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved'`;
+// The only transition that takes an entry out of rotation while a reservation
+// still holds it. It is used when a provider lease creation came back ambiguous,
+// so the license is never handed to a second visitor even though the first
+// visitor's pass is closing. It carries the reservation id as well, so a caller
+// holding a stale one cannot retire a row a different reservation now holds.
+const POOL_RETIRE = `UPDATE license_pass_pool
+SET state = 'disabled', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved'`;
+// The unlock side of the expiry sweep, scoped by reservation id so it can only
+// free the entry that reservation is still holding.
+const POOL_UNLOCK = `UPDATE license_pass_pool
+SET state = 'available', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
+
+const RESERVATION_SELECT_ONE = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE reservation_id = ? LIMIT 1`;
+// The tenant behind one reservation id. `updateReservation` is keyed on the id
+// alone, but the envelope's additional data is bound to `(tenant, reservation)`,
+// so the one thing the caller cannot supply is read from the row itself.
+const RESERVATION_SELECT_TENANT_BY_ID = "SELECT tenant_id FROM license_pass_reservations WHERE reservation_id = ? LIMIT 1";
+// The replay lookup. `(widget_id, claim_hash)` is the migration's unique index,
+// so this is the exact row a repeated claim collided with.
+const RESERVATION_SELECT_BY_CLAIM = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE widget_id = ? AND claim_hash = ? LIMIT 1`;
+const RESERVATION_SELECT_TENANT = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE tenant_id = ? ORDER BY created_at DESC, reservation_id DESC LIMIT ?`;
+// The sweep's candidates. Only a live reservation can expire, so the predicate
+// leads with `state`; the bound is deliberate, see `expireReservations()`.
+const RESERVATION_SELECT_EXPIRED = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE state = 'reserved' AND expires_at <= ? ORDER BY expires_at, reservation_id LIMIT ?`;
+const RESERVATION_INSERT = `INSERT INTO license_pass_reservations (${RESERVATION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const RESERVATION_EXPIRE = `UPDATE license_pass_reservations
+SET state = 'expired', lease_code = NULL, updated_at = ?
+WHERE reservation_id = ? AND state = 'reserved'`;
+// Only a `reserved` pass can be settled, so a sweep that expires it first wins:
+// this statement then matches nothing and the caller's re-read learns which way
+// it went instead of this write resurrecting an expired reservation.
+const RESERVATION_SETTLE = `UPDATE license_pass_reservations
+SET state = ?, lease_code = ?, updated_at = ?
+WHERE reservation_id = ? AND state = 'reserved'`;
+
+const JOB_LIST = `SELECT ${JOB_COLUMNS} FROM license_pass_jobs WHERE tenant_id = ? ORDER BY created_at DESC, job_id DESC LIMIT ?`;
+const JOB_INSERT = `INSERT INTO license_pass_jobs (${JOB_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+// A queued job is settled once and only once, so the guard is the status rather
+// than a comparison of the values about to be written.
+const JOB_SETTLE = `UPDATE license_pass_jobs
+SET status = ?, reason = ?, updated_at = ?
+WHERE tenant_id = ? AND job_id = ? AND status = 'queued'`;
+
+function invalid() {
+  return new Error(INVALID);
+}
+
+function assertObject(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid();
+  return value;
+}
+
+function assertPattern(value, pattern) {
+  if (typeof value !== "string" || !pattern.test(value)) throw invalid();
+  return value;
+}
+
+/**
+ * The exact fixed-width UTC form `toISOString()` produces. The round trip, not
+ * just the shape, is required because the sweep and the lists compare stamps as
+ * text.
+ */
+function stamp(value) {
+  assertPattern(value, FIXED_STAMP);
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== value) throw invalid();
+  return value;
+}
+
+function maybeStamp(value) {
+  if (value === null || value === undefined) return null;
+  return stamp(value);
+}
+
+function maybeText(value, pattern) {
+  if (value === null || value === undefined) return null;
+  return assertPattern(value, pattern);
+}
+
+function assertLimit(value) {
+  const limit = value === undefined ? DEFAULT_PAGE : value;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE) throw invalid();
+  return limit;
+}
+
+function assertState(value, domain) {
+  if (typeof value !== "string" || !domain.has(value)) throw invalid();
+  return value;
+}
+
+function chunk(values, size) {
+  const chunks = [];
+  for (let index = 0; index < values.length; index += size) chunks.push(values.slice(index, index + size));
+  return chunks;
+}
+
+function rowsOf(result) {
+  if (!result || !Array.isArray(result.results)) throw invalid();
+  return result.results;
+}
+
+/** How many rows a write touched. D1 always reports this for `run()`. */
+function changesOf(result) {
+  const changes = result?.meta?.changes;
+  if (!Number.isSafeInteger(changes)) throw invalid();
+  return changes;
+}
+
+/**
+ * The additional data binds one ciphertext to the row and the field it belongs
+ * to. The single builder is what keeps the seal and the open on exactly the same
+ * bytes: a `lease_code` copied into another reservation, another tenant, or
+ * another column produces a different AAD and fails the GCM tag instead of
+ * opening as that row's value.
+ */
+function leaseCodeAad(tenantId, reservationId) {
+  return `license-pass:lease-code:${tenantId}:${reservationId}`;
+}
+
+function configRow(row) {
+  if (!row || typeof row !== "object") throw invalid();
+  return {
+    tenantId: assertPattern(row.tenant_id, TENANT_ID),
+    widgetId: assertPattern(row.widget_id, WIDGET_ID),
+    name: assertPattern(row.name, NAME),
+    terms: assertPattern(row.terms, TERMS),
+    state: assertState(row.state, CONFIG_STATES),
+    tokenHash: maybeText(row.token_hash, HEX_64),
+    tokenIssuedAt: maybeStamp(row.token_issued_at),
+    createdAt: stamp(row.created_at),
+    updatedAt: stamp(row.updated_at),
+  };
+}
+
+function poolRow(row) {
+  if (!row || typeof row !== "object") throw invalid();
+  return {
+    tenantId: assertPattern(row.tenant_id, TENANT_ID),
+    entryId: assertPattern(row.entry_id, ENTRY_ID),
+    licenseId: assertPattern(row.license_id, LICENSE_ID),
+    alias: maybeText(row.alias, ALIAS),
+    leaseState: assertState(row.lease_state, LEASE_STATES),
+    state: assertState(row.state, POOL_STATES),
+    reservationId: maybeText(row.reservation_id, RESERVATION_ID),
+    reservedUntil: maybeStamp(row.reserved_until),
+    addedAt: stamp(row.added_at),
+    updatedAt: stamp(row.updated_at),
+  };
+}
+
+/**
+ * One reservation row, with the lease code opened through `decryptLeaseCode`.
+ *
+ * `decryptLeaseCode` is the store's own key-bound opener: encryption is
+ * asynchronous and only the factory holds the derived key, so the row mapper
+ * takes the opener as an argument rather than reaching for module state. A NULL
+ * `lease_code` is not decrypted and stays `null` - a `reserved` row legitimately
+ * has none - and the column is only ever an envelope when it is not NULL,
+ * because the writer refuses to persist a plaintext code.
+ */
+async function reservationRow(row, decryptLeaseCode) {
+  if (!row || typeof row !== "object") throw invalid();
+  const tenantId = assertPattern(row.tenant_id, TENANT_ID);
+  const reservationId = assertPattern(row.reservation_id, RESERVATION_ID);
+  const leaseCode = await decryptLeaseCode(tenantId, reservationId, row.lease_code);
+  const state = assertState(row.state, RESERVATION_STATES);
+  if ((state === "assigned") !== (leaseCode !== null)) throw invalid();
+  return {
+    tenantId,
+    reservationId,
+    widgetId: assertPattern(row.widget_id, WIDGET_ID),
+    entryId: assertPattern(row.entry_id, ENTRY_ID),
+    licenseId: assertPattern(row.license_id, LICENSE_ID),
+    alias: maybeText(row.alias, ALIAS),
+    claimHash: assertPattern(row.claim_hash, HEX_64),
+    state,
+    leaseCode,
+    createdAt: stamp(row.created_at),
+    expiresAt: stamp(row.expires_at),
+    updatedAt: stamp(row.updated_at),
+  };
+}
+
+function jobRow(row) {
+  if (!row || typeof row !== "object") throw invalid();
+  return {
+    tenantId: assertPattern(row.tenant_id, TENANT_ID),
+    jobId: assertPattern(row.job_id, JOB_ID),
+    reservationId: assertPattern(row.reservation_id, RESERVATION_ID),
+    kind: assertState(row.kind, JOB_KINDS),
+    status: assertState(row.status, JOB_STATUSES),
+    reason: maybeText(row.reason, REASON),
+    createdAt: stamp(row.created_at),
+    updatedAt: stamp(row.updated_at),
+  };
+}
+
+function configValues(config) {
+  const row = assertObject(config);
+  const tokenHash = maybeText(row.tokenHash, HEX_64);
+  const tokenIssuedAt = maybeStamp(row.tokenIssuedAt);
+  // The migration keeps the pair in step; refusing the mismatch here reports
+  // the caller's bug instead of a constraint failure later.
+  if ((tokenHash === null) !== (tokenIssuedAt === null)) throw invalid();
+  return [
+    assertPattern(row.tenantId, TENANT_ID),
+    assertPattern(row.widgetId, WIDGET_ID),
+    assertPattern(row.name, NAME),
+    assertPattern(row.terms, TERMS),
+    assertState(row.state, CONFIG_STATES),
+    tokenHash,
+    tokenIssuedAt,
+    stamp(row.createdAt),
+    stamp(row.updatedAt),
+  ];
+}
+
+function poolValues(entry) {
+  const row = assertObject(entry);
+  if (row.state !== "available") throw invalid();
+  if ((row.reservationId ?? null) !== null || (row.reservedUntil ?? null) !== null) throw invalid();
+  return [
+    assertPattern(row.tenantId, TENANT_ID),
+    assertPattern(row.entryId, ENTRY_ID),
+    assertPattern(row.licenseId, LICENSE_ID),
+    maybeText(row.alias, ALIAS),
+    assertState(row.leaseState, LEASE_STATES),
+    "available",
+    null,
+    null,
+    stamp(row.addedAt),
+    stamp(row.updatedAt),
+  ];
+}
+
+/**
+ * The reservation insert's bind values. The lease code is sealed here rather
+ * than in the statement's caller so the envelope and the row it belongs to are
+ * produced in one place: a caller cannot bind a plaintext credential by
+ * accident, and a non-NULL code without a key is refused instead of written in
+ * the clear. The column order is the one `RESERVATION_INSERT` lists.
+ */
+async function reservationValues(reservation, sealLeaseCode) {
+  const row = assertObject(reservation);
+  const tenantId = assertPattern(row.tenantId, TENANT_ID);
+  const reservationId = assertPattern(row.reservationId, RESERVATION_ID);
+  const state = assertState(row.state, RESERVATION_STATES);
+  const leaseCode = maybeText(row.leaseCode, LEASE_CODE);
+  // The migration's pair constraint: a code exists exactly when the pass is
+  // assigned, so a `reserved` row cannot present one.
+  if ((state === "assigned") !== (leaseCode !== null)) throw invalid();
+  return [
+    tenantId,
+    reservationId,
+    assertPattern(row.widgetId, WIDGET_ID),
+    assertPattern(row.entryId, ENTRY_ID),
+    assertPattern(row.licenseId, LICENSE_ID),
+    maybeText(row.alias, ALIAS),
+    assertPattern(row.claimHash, HEX_64),
+    state,
+    leaseCode === null ? null : await sealLeaseCode(tenantId, reservationId, leaseCode),
+    stamp(row.createdAt),
+    stamp(row.expiresAt),
+    stamp(row.updatedAt),
+  ];
+}
+
+function jobValues(job) {
+  const row = assertObject(job);
+  const status = assertState(row.status, JOB_STATUSES);
+  const reason = maybeText(row.reason, REASON);
+  if ((status === "queued") !== (reason === null)) throw invalid();
+  return [
+    assertPattern(row.tenantId, TENANT_ID),
+    assertPattern(row.jobId, JOB_ID),
+    assertPattern(row.reservationId, RESERVATION_ID),
+    "provider_generation",
+    status,
+    reason,
+    stamp(row.createdAt),
+    stamp(row.updatedAt),
+  ];
+}
+
+export function createD1LicensePassStore({ db, storageKey } = {}) {
+  if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw invalid();
+  // The Worker Secret is validated here and, when present, feeds exactly one
+  // purpose-derived key: the `lease_code` column is the only encrypted value in
+  // these four tables. A missing key is not an error at construction, because a
+  // store that only reads non-credential columns is still usable; it is an error
+  // the moment a lease code has to be sealed or opened, which is what keeps a
+  // credential from reaching the database in the clear.
+  let rawKey = null;
+  if (storageKey !== undefined && storageKey !== null) {
+    if (typeof storageKey !== "string") throw invalid();
+    // `parseStorageKey` is the one validator for the Worker Secret format, and
+    // its own code is reported as this store's storage code so a caller can
+    // branch on one value for every malformed option this factory refuses.
+    try {
+      rawKey = parseStorageKey(storageKey);
+    } catch {
+      throw invalid();
+    }
+    if (!(rawKey instanceof Uint8Array) || rawKey.byteLength !== 32) throw invalid();
+  }
+
+  // One derivation per instance, memoized as a promise so concurrent first uses
+  // share it: the key is a purpose label's worth of HKDF, not per-row work.
+  let derivedKeyPromise = null;
+  function leaseCodeKey() {
+    if (!rawKey) return null;
+    if (!derivedKeyPromise) derivedKeyPromise = deriveStorageKey(rawKey, "license-pass");
+    return derivedKeyPromise;
+  }
+
+  /**
+   * Open one stored `lease_code`, or return `null` when the column is NULL
+   * (a `reserved` reservation has no code yet).
+   *
+   * Fail closed both ways. With no derived key the envelope cannot be opened, so
+   * the read raises this store's storage code rather than handing the envelope
+   * back as if it were a code. With a key, a value that will not open - a
+   * ciphertext moved to another reservation or tenant, a truncated row, a
+   * different Secret - raises `STORAGE_DECRYPT_FAILED` from `openString`, which
+   * is deliberately not swallowed: an integrity failure has to be distinguishable
+   * from a row that simply has no code.
+   */
+  async function decryptReservationLeaseCode(tenantId, reservationId, stored) {
+    if (stored === null || stored === undefined) return null;
+    if (typeof stored !== "string" || stored.length === 0) throw invalid();
+    const keyPromise = leaseCodeKey();
+    if (!keyPromise) throw invalid();
+    const key = await keyPromise;
+    return assertPattern(await openString(key, stored, leaseCodeAad(tenantId, reservationId)), LEASE_CODE);
+  }
+
+  /**
+   * Seal one lease code for its row, under the same additional data the opener
+   * uses. Fail closed: with no derived key the credential cannot be protected,
+   * so the write raises this store's storage code rather than falling back to
+   * plaintext, which is the one outcome the encryption rule does not allow.
+   */
+  async function encryptReservationLeaseCode(tenantId, reservationId, plaintext) {
+    const keyPromise = leaseCodeKey();
+    if (!keyPromise) throw invalid();
+    const key = await keyPromise;
+    return sealString(key, assertPattern(plaintext, LEASE_CODE), leaseCodeAad(tenantId, reservationId));
+  }
+
+  /** One row, with its lease code opened, or `null` when nothing matched. */
+  async function readOneReservation(row) {
+    return row ? reservationRow(row, decryptReservationLeaseCode) : null;
+  }
+
+  /** The same mapping for a result set, so every row is opened consistently. */
+  async function readManyReservations(result) {
+    return Promise.all(rowsOf(result).map((row) => reservationRow(row, decryptReservationLeaseCode)));
+  }
+
+  async function selectConfig(statement, value) {
+    const row = await db.prepare(statement).bind(value).first();
+    return row ? configRow(row) : null;
+  }
+
+  async function readConfig(tenantId) {
+    return selectConfig(CONFIG_SELECT_ONE, assertPattern(tenantId, TENANT_ID));
+  }
+
+  async function readConfigByWidget(widgetId) {
+    return selectConfig(CONFIG_SELECT_BY_WIDGET, assertPattern(widgetId, WIDGET_ID));
+  }
+
+  async function writeConfig(config) {
+    const values = configValues(config);
+    await db.prepare(CONFIG_UPSERT).bind(...values).run();
+    return undefined;
+  }
+
+  async function listPool(tenantId, { limit } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const result = await db.prepare(POOL_SELECT).bind(tenant, assertLimit(limit)).all();
+    return rowsOf(result).map(poolRow);
+  }
+
+  async function countPool(tenantId) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const result = await db.prepare(POOL_COUNT).bind(tenant).all();
+    // Every absent state is a real zero, because the caller sums these.
+    const counts = { available: 0, reserved: 0, assigned: 0, disabled: 0, total: 0 };
+    for (const row of rowsOf(result)) {
+      const state = assertState(row.state, POOL_STATES);
+      const count = row.count;
+      if (!Number.isSafeInteger(count) || count < 0) throw invalid();
+      counts[state] = count;
+      counts.total += count;
+    }
+    return counts;
+  }
+
+  /**
+   * The prior state of every entry in one add, read in one pass per 100
+   * placeholders. The outcome has to describe what the database did, and only
+   * the prior state says whether a row was inserted, refreshed, revived, or left
+   * alone: a `batch()` reports no per-statement change count to infer it from.
+   */
+  async function priorStates(tenant, entries) {
+    const prior = new Map();
+    for (const group of chunk(entries, MAX_IN_CLAUSE)) {
+      const placeholders = group.map(() => "?").join(", ");
+      const statement = POOL_PRIOR_STATES.replace("__LIST__", placeholders);
+      const result = await db.prepare(statement).bind(tenant, ...group.map((entry) => entry.licenseId)).all();
+      for (const row of rowsOf(result)) prior.set(row.license_id, assertState(row.state, POOL_STATES));
+    }
+    return prior;
+  }
+
+  async function addPoolEntries(entries) {
+    if (!Array.isArray(entries)) throw invalid();
+    if (entries.length === 0) return [];
+    const values = entries.map(poolValues);
+    const tenant = values[0][0];
+    // One tenant per call: the prior-state read and the upsert are tenant-scoped
+    // statements, so a mixed batch would attribute one tenant's rows to another.
+    for (const row of values) if (row[0] !== tenant) throw invalid();
+
+    const prior = await priorStates(tenant, entries);
+    // One batch is one transaction, so a repeated add lands wholly or not at
+    // all.
+    await db.batch(entries.map((entry, index) => db.prepare(POOL_UPSERT).bind(...values[index])));
+    return entries.map((entry, index) => {
+      // The upsert's own WHERE clause is keyed on the state read above, so the
+      // outcome is the prior state's name for what the statement did.
+      const priorState = prior.get(values[index][2]);
+      return {
+        licenseId: values[index][2],
+        entryId: values[index][1],
+        outcome: priorState === undefined ? "inserted"
+          : priorState === "disabled" ? "revived"
+            : priorState === "available" ? "refreshed"
+              : "unchanged",
+      };
+    });
+  }
+
+  async function disablePoolEntry({ tenantId, entryId, updatedAt } = {}) {
+    const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID)];
+    return changesOf(await db.prepare(POOL_DISABLE).bind(...values).run()) === 1;
+  }
+
+  async function reservePoolEntry({ tenantId, reservationId, expiresAt, updatedAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const reservation = assertPattern(reservationId, RESERVATION_ID);
+    const expires = stamp(expiresAt);
+    const updated = stamp(updatedAt);
+    // The claim is the only statement that can take a row, so a refusal is
+    // anything but exactly one changed row.
+    const claimed = await db.prepare(POOL_CLAIM)
+      .bind(reservation, expires, updated, tenant, tenant)
+      .run();
+    if (changesOf(claimed) !== 1) return { reserved: false, entry: null };
+    const row = await db.prepare(POOL_CLAIM_READBACK).bind(tenant, reservation).first();
+    if (!row) throw invalid();
+    return {
+      reserved: true,
+      entry: {
+        entryId: assertPattern(row.entry_id, ENTRY_ID),
+        licenseId: assertPattern(row.license_id, LICENSE_ID),
+        alias: maybeText(row.alias, ALIAS),
+        leaseState: assertState(row.lease_state, LEASE_STATES),
+      },
+    };
+  }
+
+  async function releasePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
+    const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
+    return changesOf(await db.prepare(POOL_RELEASE).bind(...values).run()) === 1;
+  }
+
+  async function assignPoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
+    const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
+    return changesOf(await db.prepare(POOL_ASSIGN).bind(...values).run()) === 1;
+  }
+
+  async function retirePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
+    const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
+    return changesOf(await db.prepare(POOL_RETIRE).bind(...values).run()) === 1;
+  }
+
+  async function readReservationById(reservationId) {
+    // NOT tenant-scoped: this is the anonymous pass read's global id lookup, and
+    // the id is a random 36-character mint the caller received only by claiming,
+    // so the id itself is the whole capability.
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const row = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
+    return readOneReservation(row);
+  }
+
+  async function readReservationByClaim({ widgetId, claimHash } = {}) {
+    const widget = assertPattern(widgetId, WIDGET_ID);
+    const hash = assertPattern(claimHash, HEX_64);
+    const row = await db.prepare(RESERVATION_SELECT_BY_CLAIM).bind(widget, hash).first();
+    return readOneReservation(row);
+  }
+
+  async function listReservations(tenantId, { limit } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const result = await db.prepare(RESERVATION_SELECT_TENANT).bind(tenant, assertLimit(limit)).all();
+    return readManyReservations(result);
+  }
+
+  async function insertReservation({ reservation, job } = {}) {
+    const reservationVals = await reservationValues(reservation, encryptReservationLeaseCode);
+    const jobVals = jobValues(job);
+    // The reservation and its job are one fact, so they are one batch: both rows
+    // land or neither does, and a retry cannot leave a reservation without the
+    // work it needs.
+    try {
+      await db.batch([
+        db.prepare(RESERVATION_INSERT).bind(...reservationVals),
+        db.prepare(JOB_INSERT).bind(...jobVals),
+      ]);
+      return { inserted: true, existing: null };
+    } catch (error) {
+      // The one documented conflict is a replay: the same `(widget_id,
+      // claim_hash)` was already claimed, so the unique index refused the insert.
+      // Distinguish it from a genuine storage failure by reading the winner back;
+      // if there is no winner, the batch failed for a reason that is not a
+      // replay and must be reported as the failure it was.
+      const existing = await readReservationByClaim({ widgetId: reservationVals[2], claimHash: reservationVals[6] });
+      if (existing) return { inserted: false, existing };
+      throw error;
+    }
+  }
+
+  async function expireReservations(nowIso) {
+    const now = stamp(nowIso);
+    // At most 500 rows per sweep. The bound exists so one call is one bounded
+    // batch, so a large backlog cannot grow a single request's statement count
+    // without limit; it is safe because the next claim sweeps again. Expired
+    // rows stop matching `state = 'reserved'`, so each pass strictly shrinks the
+    // backlog until it is empty.
+    const result = await db.prepare(RESERVATION_SELECT_EXPIRED).bind(now, SWEEP_LIMIT).all();
+    // Only the two identifiers the sweep settles by are read. A `reserved` row
+    // carries no lease code, so there is nothing here to open and the sweep never
+    // needs the storage key.
+    const rows = rowsOf(result).map((row) => ({
+      tenantId: assertPattern(row?.tenant_id, TENANT_ID),
+      reservationId: assertPattern(row?.reservation_id, RESERVATION_ID),
+    }));
+    if (rows.length === 0) return 0;
+    await db.batch(rows.flatMap((row) => [
+      db.prepare(RESERVATION_EXPIRE).bind(now, row.reservationId),
+      db.prepare(POOL_UNLOCK).bind(now, row.tenantId, row.reservationId),
+    ]));
+    return rows.length;
+  }
+
+  async function updateReservation({ reservationId, state, leaseCode, updatedAt } = {}) {
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const next = assertState(state, RESERVATION_STATES);
+    const code = maybeText(leaseCode, LEASE_CODE);
+    if ((next === "assigned") !== (code !== null)) throw invalid();
+    // The caller hands over the reservation id only, so the tenant half of the
+    // envelope's additional data comes from the row. A release writes no code and
+    // needs no read; an assignment whose row is gone is not this call's to settle,
+    // so it reports the same `false` a zero-change update would.
+    const owner = code === null ? null : await db.prepare(RESERVATION_SELECT_TENANT_BY_ID).bind(id).first();
+    if (code !== null && !owner) return false;
+    const envelope = code === null ? null : await encryptReservationLeaseCode(assertPattern(owner?.tenant_id, TENANT_ID), id, code);
+    const values = [next, envelope, stamp(updatedAt), id];
+    return changesOf(await db.prepare(RESERVATION_SETTLE).bind(...values).run()) === 1;
+  }
+
+  async function updateJob({ tenantId, jobId, status, reason, updatedAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const id = assertPattern(jobId, JOB_ID);
+    const next = assertState(status, JOB_STATUSES);
+    const settledReason = maybeText(reason, REASON);
+    if ((next === "queued") !== (settledReason === null)) throw invalid();
+    const values = [next, settledReason, stamp(updatedAt), tenant, id];
+    return changesOf(await db.prepare(JOB_SETTLE).bind(...values).run()) === 1;
+  }
+
+  async function listJobs(tenantId, { limit } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const result = await db.prepare(JOB_LIST).bind(tenant, assertLimit(limit)).all();
+    return rowsOf(result).map(jobRow);
+  }
+
+  return {
+    readConfig,
+    readConfigByWidget,
+    writeConfig,
+    listPool,
+    countPool,
+    addPoolEntries,
+    disablePoolEntry,
+    reservePoolEntry,
+    releasePoolEntry,
+    assignPoolEntry,
+    retirePoolEntry,
+    readReservationById,
+    readReservationByClaim,
+    listReservations,
+    insertReservation,
+    expireReservations,
+    updateReservation,
+    updateJob,
+    listJobs,
+  };
+}

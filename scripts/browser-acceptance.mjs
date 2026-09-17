@@ -16,7 +16,13 @@ const OUT = process.env.OUT_DIR ?? `/tmp/nodehub-browser-${new URL(BASE).hostnam
 const SHOTS = process.env.SHOT_DIR ?? `${OUT}/shots`;
 mkdirSync(SHOTS, { recursive: true });
 
-const ROUTES = ["#/overview", "#/nodes", "#/rewards", "#/trends", "#/insights", "#/tasks", "#/dispenser", "#/messages", "#/network-incentives", "#/bridge", "#/licenses", "#/security", "#/settings"];
+// Canonical pages after PR #7 rationalization. Network incentives is an
+// Insights detail view; the legacy aliases are checked separately below.
+const ROUTES = ["#/overview", "#/nodes", "#/rewards", "#/trends", "#/insights", "#/insights?view=network", "#/tasks", "#/license-pass", "#/messages", "#/bridge", "#/licenses", "#/security", "#/settings"];
+const ALIASES = [
+  { route: "#/network-incentives", expected: /#\/insights\?view=network/ },
+  { route: "#/dispenser", expected: /#\/license-pass/ },
+];
 
 const { chromium } = await import(process.env.PW_MODULE ?? "/opt/homebrew/lib/node_modules/playwright/index.mjs");
 
@@ -122,6 +128,22 @@ for (const route of ROUTES) {
     visibleText: text.replace(/\s+/g, " ").slice(0, 220),
     screenshot: shots,
   });
+}
+
+// Deep links retained for bookmarks must history-replace into their canonical
+// destinations instead of silently rendering Overview.
+for (const alias of ALIASES) {
+  await page.goto(`${BASE}/${alias.route}`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(700);
+  report.routes.push({
+    route: alias.route,
+    canonicalUrl: page.url(),
+    aliasRedirected: alias.expected.test(page.url()),
+    title: await page.title(),
+    visibleText: (await page.locator("main, #root").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 220),
+    screenshot: `${SHOTS}/${alias.route.replace(/[#/]/g, "") || "root"}.png`,
+  });
+  await page.screenshot({ path: `${SHOTS}/${alias.route.replace(/[#/]/g, "") || "root"}.png`, fullPage: true });
 }
 
 // Leave the throwaway account signed out rather than holding a live session.

@@ -856,6 +856,15 @@ describe("captured authenticated read shapes", () => {
     );
   });
 
+  it("accepts null task metadata while rejecting scalar or array metadata", () => {
+    const allocation = authenticatedFixture.rewards.allocations[0];
+    assert.doesNotThrow(() => assertObservedRouteShape("rewards.allocations", [{ ...allocation, taskMetadata: null }]));
+    assert.doesNotThrow(() => assertObservedRouteShape("rewards.allocations", [{ ...allocation, taskMetadata: undefined }]));
+    assert.doesNotThrow(() => assertObservedRouteShape("rewards.allocations", [{ ...allocation, taskMetadata: { source: "provider" } }]));
+    assert.throws(() => assertObservedRouteShape("rewards.allocations", [{ ...allocation, taskMetadata: "unexpected" }]), /INVALID_SCHEMA_ALLOCATION_TASK_METADATA/);
+    assert.throws(() => assertObservedRouteShape("rewards.allocations", [{ ...allocation, taskMetadata: [] }]), /INVALID_SCHEMA_ALLOCATION_TASK_METADATA/);
+  });
+
   it("does not pretend incomplete license detail or empty-only contracts are complete", () => {
     assert.throws(() => assertObservedRouteShape("statistics.license-events", [{}]), /ROW_SCHEMA_NOT_CAPTURED/);
     assert.throws(() => assertObservedRouteShape("license.groups-single", []), /OBSERVED_ROUTE_SCHEMA_NOT_CAPTURED/);

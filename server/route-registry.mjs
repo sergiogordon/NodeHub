@@ -11,6 +11,7 @@
 
 import { deriveOwnerFromSession } from "./auth-contract.mjs";
 import { SOURCE_ONLY_UPSTREAM_ROUTES } from "./source-routes.mjs";
+import { LICENSE_PASS_ROUTE_INVENTORY } from "./license-pass.mjs";
 
 export const UPSTREAM_ORIGINS = Object.freeze({
   api: "https://api.unityedge.io",
@@ -41,7 +42,7 @@ export const OBSERVED_UPSTREAM_ROUTES = Object.freeze({
   "statistics.incentives-by-hour": { origin: "api", path: "/rest/v1/rpc/statistics_incentives_by_hour", method: "POST", enabled: false, requestShape: "{ endDate, scope: 'all' } (source also supports startDate and nodeId)", responseShape: "Array<{ hourUtc, sumMicros, allocationCount }>" },
   "statistics.withdrawals-summary": { origin: "api", path: "/rest/v1/rpc/statistics_withdrawals_summary?limit=1", method: "POST", enabled: false, requestShape: "empty body; query limit=1", responseShape: "Array<{ totalWithdrawnMicros, withdrawalCount, avgWithdrawalMicros, pendingMicros, pendingCount, lastWithdrawalAt, lastWithdrawalMicros }>" },
   "statistics.fleet-summary": { origin: "api", path: "/rest/v1/rpc/statistics_fleet_summary?limit=1", method: "POST", enabled: false, requestShape: "empty body; query limit=1", responseShape: "Array<{ availableToLease, avgUptime, bestUptime, boundLicenses, flaggedLicenses, leased24h, leasedLicenses, leasedNotBonded, totalLicenses, ups7dMicros, ups24hMicros, ups30dMicros, worstUptime }>" },
-  "statistics.license-performance": { origin: "api", path: "/rest/v1/rpc/statistics_license_performance", method: "POST", enabled: false, requestShape: "{ sort: 'ups_all', dir: 'desc', ungrouped: false, pageLimit: 25, pageOffset: 0 } (search/groupId optional in source)", responseShape: "Array<{ licenseId, alias, nodeId, groups, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros, totalCount }> (alias may be null)" },
+  "statistics.license-performance": { origin: "api", path: "/rest/v1/rpc/statistics_license_performance", method: "POST", enabled: false, requestShape: "{ sort: 'ups_all', dir: 'desc', ungrouped: false, pageLimit: 25, pageOffset: 0 } (search/groupId optional in source)", responseShape: "Array<{ licenseId, alias, nodeId, groups, leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros, totalCount }> (alias may be null; group entries carry unverified nested membership and are projected to stable { id, name, licenseCount } references)" },
   "statistics.license-daily": { origin: "api", path: "/rest/v1/rpc/statistics_license_daily", method: "POST", enabled: false, requestShape: "{ licenseId, startDate, endDate } (license-detail request captured; observed detail used startDate 2020-01-01 and endDate 2026-09-12)", responseShape: "Array<{ date, uptime, sumMicros, allocationCount, buckets: string[] }> (daily rows may be sparse; license subject authorization and range semantics remain unverified)" },
   "statistics.license-events": { origin: "api", path: "/rest/v1/rpc/statistics_license_events", method: "POST", enabled: false, requestShape: "{ licenseId, day } (license-detail request captured)", responseShape: "Array<unknown>; captured day returned [] with 200, while non-empty event rows and subject authorization remain unknown" },
   "kyc.status": { origin: "api", path: "/rest/v1/rpc/kyc_get_status", method: "POST", enabled: false, requestShape: "empty body; maybeSingle()", responseShape: "object with status/gate/timestamp fields plus raw PII fields (verifiedAddress, verifiedName, residenceCountry) that must be removed" },
@@ -74,6 +75,24 @@ export const VERIFIED_PUBLIC_ROUTE_CONTRACTS = Object.freeze({
   "bridge.config": Object.freeze({ method: "GET", readOnly: true }),
 });
 
+/**
+ * Paths NodeHub answers from its own storage rather than from the provider.
+ *
+ * This inventory starts with the License Pass Widget, which is the first
+ * feature whose paths were written down as a set: the widget script, the
+ * anonymous descriptor, claim, and pass reads, and the three owner routes. The
+ * earlier local branches (wallet sign-in, local auth, the billing webhook, the
+ * alias and messaging commands) are still declared where they are handled, so
+ * this is deliberately additive and not a claim of completeness.
+ *
+ * It is listed here, beside the upstream inventory, for the same reason that one
+ * exists: the set of paths this service answers is a reviewed list rather than
+ * whatever the request handler happens to branch on.
+ */
+export const NODEHUB_LOCAL_ROUTES = Object.freeze({
+  ...LICENSE_PASS_ROUTE_INVENTORY,
+});
+
 export const APP_READ_ROUTES = Object.freeze({
   "/api/licenses/search": Object.freeze({ sources: Object.freeze(["licenses.ids", "licenses.list"]) }),
   "/api/licenses/groups": Object.freeze({ sources: Object.freeze(["licenses.groups"]) }),
@@ -95,6 +114,10 @@ export const APP_READ_ROUTES = Object.freeze({
     ]),
   }),
   "/api/rewards/allocations": Object.freeze({ sources: Object.freeze(["rewards.allocations"]) }),
+  // Per-UTC-day earning licenses and reward value. It reads the account's own
+  // allocation rows rather than the performance table, so it is a separate scan
+  // from the rolling fleet route and cannot be served by it.
+  "/api/rewards/daily-allocations": Object.freeze({ sources: Object.freeze(["rewards.allocations"]) }),
   "/api/rewards/withdrawals": Object.freeze({ sources: Object.freeze(["rewards.withdrawals"]) }),
   "/api/licenses": Object.freeze({
     sources: Object.freeze([

@@ -29,6 +29,11 @@ import { MESSAGING_BROADCAST_AUDIENCE_ROUTE, MESSAGING_BROADCAST_CONFIRM_ROUTE, 
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
+import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
+import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch } from "./daily-allocations.mjs";
+import { LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
+import { LICENSE_PASS_WIDGET_SCRIPT_PATH, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
+import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
@@ -56,6 +61,11 @@ const LOCAL_AUTH_ROUTES = Object.freeze({
   "/api/dev-auth/logout": Object.freeze({ method: "POST", originRequired: true }),
 });
 const LOCAL_AUTH_MAX_BODY_BYTES = 16 * 1024;
+// A claim is three short strings and an owner action is a name, a terms line,
+// and at most a bounded list of license or entry ids. 16 KiB is far above every
+// one of those bodies and far below the point where the boundary has to hold a
+// caller's chosen amount of memory.
+const LICENSE_PASS_MAX_BODY_BYTES = 16 * 1024;
 // Stripe caps a webhook payload well below `BILLING_MAX_BODY_BYTES`; the bound is
 // shared with the verifier and the boundary so the route cannot accept a body the
 // signature check would later refuse (or the reverse). The comment on the shared
@@ -134,6 +144,23 @@ function licenseIndexStoreFromEnv(env) {
 }
 
 /**
+ * The License Pass Widget store.
+ *
+ * The Cloudflare profile gets the D1 adapter, so a published widget, its pool,
+ * and a visitor's reservation survive an isolate recycle and a redeploy. The
+ * Node profile keeps an in-memory store, like the fleet-scan job store: it is
+ * one long-lived process, and the durable path for this feature is the D1
+ * deployment. Unlike the session store there is deliberately no file-backed
+ * variant, because a half-migrated deployment would report a widget as saved
+ * while a Worker wrote it nowhere.
+ */
+function licensePassStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1LicensePassStore({ db, storageKey: requireStorageKey(env) });
+  return createInMemoryLicensePassStore();
+}
+
+/**
  * A Cloudflare deployment is detected by the D1 binding, not by a hostname or
  * a flag, because the binding is the thing that makes persistence durable. When
  * it is present the file-backed adapters must not be selected: a Worker has no
@@ -203,11 +230,66 @@ function micros(value) {
   return value === null || value === undefined ? null : String(value);
 }
 
+/**
+ * The License Pass Widget paths that are answered without NodeHub's own origin
+ * allowlist. A partner embeds the widget on their own website, so the claim
+ * arrives from an origin this deployment has never heard of; the widget token
+ * and the visitor's own request key are the whole authorization, and no cookie
+ * is accepted or sent. Every other route keeps the allowlist rejection exactly
+ * as it was.
+ */
+function isPublicLicensePassRequest(pathname) {
+  return pathname === LICENSE_PASS_WIDGET_SCRIPT_PATH
+    || pathname === LICENSE_PASS_CLAIM_ROUTE
+    || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
+    || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX);
+}
+
+/**
+ * A public widget answer: `access-control-allow-origin: *` and no credentials,
+ * because the caller is a page on the tenant's site rather than a NodeHub
+ * origin. The claim key travels in a request header, so the response needs no
+ * `Vary` beyond `Origin`, and nothing here is cacheable: the body is either a
+ * refusal or a credential the visitor is about to be shown once.
+ */
+function publicWidgetJson(res, status, body, requestId) {
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("vary", "Origin");
+  // The public API is fetched from a partner origin. CORP `same-origin` would
+  // let the CORS headers look correct while a browser still blocks the body.
+  res.__nodehubCrossOriginResourcePolicy = "cross-origin";
+  res.setHeader("cross-origin-resource-policy", "cross-origin");
+  json(res, status, body, requestId);
+}
+
 function fixtureSourceStatus(pathname) {
   return APP_READ_ROUTES[pathname].sources.map((id) => ({ id, state: "ok" }));
 }
 
 const FIXTURE_MESSAGING_LICENSE_ID = "fixture-license-1";
+
+/**
+ * The one synthetic license the fixture pool can actually dispense.
+ *
+ * The captured account holds exactly one license and it is leased to a device,
+ * so a faithful fixture would have an empty pool and no local path could ever
+ * exercise a claim. This row is deliberately a second, clearly named id rather
+ * than a rewritten copy of the captured one: the captured license stays
+ * ineligible, and the demo pool is honest about being synthetic.
+ */
+const FIXTURE_LICENSE_PASS_LICENSE_ID = "fixture-pass-license-1";
+/** The demo tenant the fixture widget belongs to. It is not an `acct_` row. */
+const FIXTURE_LICENSE_PASS_TENANT_ID = "acct_fixture_license_pass_widget_00000000";
+
+function fixtureLicensePassTargets(licenseIds) {
+  assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
+  const wanted = new Set(licenseIds);
+  const rows = [
+    ...authenticatedFixture.licenses.ids.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased })),
+    { id: FIXTURE_LICENSE_PASS_LICENSE_ID, alias: "Fixture pass license", isBound: false, isLeased: false },
+  ];
+  return rows.filter((row) => wanted.has(row.id));
+}
 
 function fixtureMessagingTarget(params) {
   const selection = params instanceof URLSearchParams
@@ -353,6 +435,7 @@ function fixtureDashboardSummary() {
   const licenseSummary = authenticatedFixture.licenses.summary[0] ?? null;
   return {
     source: "synthetic-fixture",
+    fetchedAt: new Date().toISOString(),
     token: { symbol: null, decimals: null },
     balanceMicros: micros(authenticatedFixture.rewards.balance),
     pendingMicros: micros(allocationSummary?.pendingAmountMicros),
@@ -423,14 +506,30 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
     case "/api/licenses/pending-rewards": {
       assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
       assertObservedRouteShape("rewards.allocations", authenticatedFixture.rewards.allocations);
+      const observedMs = Date.now();
       const pendingByLicense = {};
+      const unlockAccumulators = new Map();
       let allocationCount = 0;
       for (const row of authenticatedFixture.rewards.allocations) {
         if (row.completedAt || !row.licenseId) continue;
         allocationCount += 1;
         pendingByLicense[row.licenseId] = String((BigInt(pendingByLicense[row.licenseId] ?? "0") + BigInt(row.amountMicros)).toString());
+        const accumulator = unlockAccumulators.get(row.licenseId) ?? createPendingUnlockAccumulator();
+        addPendingAllocation(accumulator, { amountMicros: row.amountMicros, availableAt: row.availableAt }, observedMs);
+        unlockAccumulators.set(row.licenseId, accumulator);
       }
-      return { source: "synthetic-fixture", coverage: "complete", allocationCount, pendingByLicense };
+      return {
+        source: "synthetic-fixture",
+        coverage: "complete",
+        allocationCount,
+        pendingByLicense,
+        // The fixture uses the same sanitized unlock projection as the live
+        // route so a local review cannot show a field the live path never sends.
+        pendingUnlocks: {
+          observedAt: new Date(observedMs).toISOString(),
+          byLicense: Object.fromEntries([...unlockAccumulators].map(([licenseId, accumulator]) => [licenseId, pendingUnlockEntry(accumulator)])),
+        },
+      };
     }
     case "/api/bridge":
       assertObservedRouteShape("bridge.transit-assets", authenticatedFixture.bridge.transitAssets);
@@ -466,6 +565,7 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
       assertObservedRouteShape("statistics.license-daily", authenticatedFixture.statistics.licenseDaily);
       return {
         source: "synthetic-fixture",
+        fetchedAt: new Date().toISOString(),
         incentivesByHour: authenticatedFixture.statistics.incentivesByHour,
         withdrawalsSummary: authenticatedFixture.statistics.withdrawalsSummary,
         fleetSummary: authenticatedFixture.statistics.fleetSummary,
@@ -498,7 +598,7 @@ function json(res, status, body, requestId, allowedOrigin) {
   res.setHeader("x-frame-options", "DENY");
   res.setHeader("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
   res.setHeader("permissions-policy", "camera=(), geolocation=(), microphone=()");
-  res.setHeader("cross-origin-resource-policy", "same-origin");
+  if (res.__nodehubCrossOriginResourcePolicy !== "cross-origin") res.setHeader("cross-origin-resource-policy", "same-origin");
   res.setHeader("referrer-policy", "no-referrer");
   if (allowedOrigin) {
     res.setHeader("access-control-allow-origin", allowedOrigin);
@@ -835,6 +935,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // with the D1 adapter the index is resumed across invocations and served
     // from the store while it is fresh.
     licenseIndexStore,
+    // A Node live process has no Worker subrequest ceiling or durable index.
+    // Allow its in-process directory to finish the observed 5,005-row account
+    // at the provider's 100-row cap; Cloudflare keeps the bounded durable path.
+    licenseDirectorySubrequestBudget: runtimeConfig.mode === "live" && licenseIndexStore === null ? 100 : undefined,
   });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",
@@ -842,6 +946,46 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     chainId: DEMO_SESSION_CHAIN_ID,
     accessToken: "fixture-access-token",
   });
+  /**
+   * The account-scoped license rows the pool and the activation readback are
+   * judged against. `licenses.ids` is the read that carries the bound/leased
+   * booleans `deriveLicenseLeaseState` projects, and it is taken directly rather
+   * than through the cached directory so a readback after a write cannot be
+   * answered by a row this isolate cached before that write.
+   */
+  async function liveLicensePassTargets(session, licenseIds) {
+    return liveData.readLicensePassTargets(session, licenseIds);
+  }
+  // The provider transport is handed over and stays unreachable: the gate in
+  // `server/license-pass-provider.mjs` refuses before any call is made, which is
+  // what `LICENSE_PASS_WRITE_APPROVED = false` means in practice.
+  const licensePass = createLicensePass({
+    store: licensePassStoreFromEnv(env),
+    sessions: accountSessions,
+    readOwnedLicenses: liveLicensePassTargets,
+    request: providerRequest,
+    auditLog,
+    env,
+    origin: runtimeConfig.allowedOrigins[0],
+    widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
+  });
+  // The demo instance keeps its own in-memory store and its own synthetic
+  // session, so a fixture review cannot read or change a real pool even when one
+  // is configured in the same isolate.
+  const fixtureLicensePass = createLicensePass({
+    store: createInMemoryLicensePassStore(),
+    sessions: Object.freeze({ requireSession: async () => Object.freeze({ ...fixtureSession, tenantId: FIXTURE_LICENSE_PASS_TENANT_ID }) }),
+    readOwnedLicenses: async (_session, licenseIds) => fixtureLicensePassTargets(licenseIds),
+    request: null,
+    auditLog,
+    env,
+    origin: runtimeConfig.allowedOrigins[0],
+    widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
+  });
+  // Served, not generated per request: the script is a constant, and rebuilding
+  // it for every embed fetch would make the response size part of the request
+  // path for no reason.
+  const licensePassEmbedScript = licensePassWidgetScript();
   const fixtureLicenseDirectory = createLicenseDirectory({
     readPage: async (_session, { offset, pageSize }) => authenticatedFixture.licenses.list.slice(offset, offset + pageSize).map(row => ({ ...row, totalCount: authenticatedFixture.licenses.list.length })),
     readMembership: async () => authenticatedFixture.licenses.ids,
@@ -899,12 +1043,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const handleRequest = async function bffRequestHandler(req, res) {
     const requestId = randomUUID();
     const requestOrigin = req.headers.origin;
+    // Parsed before the origin check because the License Pass Widget is claimed
+    // from the tenant's own website: that origin is deliberately not on this
+    // deployment's allowlist, and the public widget paths below are the only
+    // ones allowed to answer a caller the allowlist has never seen.
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const publicLicensePassRequest = isPublicLicensePassRequest(url.pathname);
     const demoSessionForRequest = runtimeConfig.demoSessionEnabled
       && isLoopbackRequest(req)
       && (!requestOrigin || isLoopbackOrigin(requestOrigin));
     const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
 
-    if (requestOrigin && !allowedOrigin) {
+    if (requestOrigin && !allowedOrigin && !publicLicensePassRequest) {
       json(res, 403, errorBody("CORS_ORIGIN_NOT_ALLOWED"), requestId);
       return;
     }
@@ -912,8 +1062,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     if (req.method === "OPTIONS") {
       res.statusCode = 204;
       res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
-      res.setHeader("access-control-allow-headers", "content-type");
-      if (allowedOrigin) {
+      // A public widget preflight is answered for any origin and never offers
+      // credentials: the caller is a page on the tenant's site, and the claim
+      // key is a request header rather than a cookie.
+      res.setHeader("access-control-allow-headers", publicLicensePassRequest ? `content-type, ${LICENSE_PASS_CLAIM_HEADER}` : "content-type");
+      if (publicLicensePassRequest) {
+        res.setHeader("access-control-allow-origin", "*");
+      } else if (allowedOrigin) {
         res.setHeader("access-control-allow-origin", allowedOrigin);
         res.setHeader("access-control-allow-credentials", "true");
       }
@@ -922,7 +1077,6 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    const url = new URL(req.url ?? "/", "http://localhost");
     const hostOrigin = runtimeConfig.allowedOrigins.find(origin => new URL(origin).host === req.headers.host);
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
 
@@ -1266,6 +1420,89 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    // The embed script. It is public, dependency-free, and served by this
+    // handler rather than the asset site on purpose: both runtimes already send
+    // every `/api/*` request here, so the snippet has one URL that works
+    // wherever NodeHub runs, and the built asset directory stays one Vite
+    // output. The response is a constant string, so it is generated once.
+    if (url.pathname === LICENSE_PASS_WIDGET_SCRIPT_PATH) {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      for (const [name, value] of Object.entries(licensePassWidgetAssetHeaders())) res.setHeader(name, value);
+      res.setHeader("x-request-id", requestId);
+      res.end(req.method === "HEAD" ? undefined : licensePassEmbedScript);
+      return;
+    }
+
+    // The anonymous half of the widget. No session, no cookie, and no origin
+    // allowlist: the tenant's page is a foreign origin by definition, and the
+    // widget token plus the visitor's own request key are the authorization.
+    // Nothing here is cached and no answer carries a provider license id.
+    if (url.pathname === LICENSE_PASS_CLAIM_ROUTE
+      || url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
+      || url.pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX)) {
+      try {
+        const feature = runtimeConfig.mode === "fixture" ? fixtureLicensePass : licensePass;
+        let result;
+        if (url.pathname === LICENSE_PASS_CLAIM_ROUTE) {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+          result = await feature.claim(await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES));
+        } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length));
+        } else {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          result = await feature.readPass(url.pathname.slice(LICENSE_PASS_PASS_ROUTE_PREFIX.length), req.headers[LICENSE_PASS_CLAIM_HEADER]);
+        }
+        publicWidgetJson(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId);
+      } catch (error) {
+        publicWidgetJson(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId);
+      }
+      return;
+    }
+
+    // The owner half. Same origin, method, and content-type gates as the other
+    // account-scoped commands, because these read and change the tenant's own
+    // pool. In fixture mode only the demo session may reach them, and it reaches
+    // a separate in-memory instance with its own synthetic pool.
+    if (url.pathname === LICENSE_PASS_CONFIG_ROUTE || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE) {
+      const fixtureRequest = runtimeConfig.mode === "fixture";
+      const feature = fixtureRequest ? fixtureLicensePass : licensePass;
+      try {
+        if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (fixtureRequest && !demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          const result = await feature.ownerActivity(sessionContext, url.searchParams);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+        } else if (url.pathname === LICENSE_PASS_CONFIG_ROUTE && req.method === "GET") {
+          const result = await feature.ownerConfig(sessionContext);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+        } else {
+          // One body read for the two commands. Both are same-origin POSTs from
+          // the tenant's own dashboard, so the origin equality is required here
+          // rather than merely checked.
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+          const result = url.pathname === LICENSE_PASS_CONFIG_ROUTE
+            ? await feature.ownerUpdate(sessionContext, body)
+            : await feature.ownerActivate(sessionContext, body);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     const appRoute = APP_READ_ROUTES[url.pathname];
     if (!appRoute) {
       json(res, 404, errorBody("APP_ROUTE_NOT_FOUND"), requestId, allowedOrigin);
@@ -1284,6 +1521,20 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
 
     if (runtimeConfig.mode === "fixture") {
+      if (url.pathname === DAILY_ALLOCATIONS_ROUTE) {
+        // The fixture walks the same bounded-batch protocol the live route
+        // speaks, at a deliberately small page size, so a local check exercises
+        // the client's coordinator instead of a one-shot answer. The query is
+        // parsed with the live parser, so a cursor the live route would refuse
+        // fails here too, before any row is read.
+        try {
+          const data = await fixtureDailyAllocationBatch(url.searchParams);
+          json(res, 200, assertAppEnvelope(url.pathname, { version: 1, route: url.pathname, state: "ok", data, sources: fixtureSourceStatus(url.pathname) }), requestId, allowedOrigin);
+        } catch (error) {
+          json(res, error.status ?? 500, errorBody(error.status ? error.code : "FIXTURE_SCHEMA_INVALID"), requestId, allowedOrigin);
+        }
+        return;
+      }
       try {
         if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(url.pathname)) {
           json(res, 503, unavailableResponse(url.pathname, "real_account_required"), requestId, allowedOrigin);

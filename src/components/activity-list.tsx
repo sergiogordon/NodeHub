@@ -1,4 +1,7 @@
+import { useId, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { formatDate, formatRewardsUsd, parseMicros, utcDay } from "../lib/reward-format";
+import { deriveUloMicros, shareLabel, type LicenseDistribution } from "../lib/license-share";
 import { formatUptime } from "../lib/uptime-format";
 
 export type ActivityDay = {
@@ -6,6 +9,16 @@ export type ActivityDay = {
   amountMicros?: string | number | bigint | null;
   uptime?: number | null;
   buckets?: string[] | null;
+  allocationCount?: number | null;
+};
+
+export type ActivityShare = "uno" | "ulo";
+
+/** Pending allocations the provider has not released yet, for the license. */
+export type ActivityPendingSummary = {
+  amountMicros?: string | null;
+  unlockState?: "scheduled" | "none" | "unknown" | null;
+  nextUnlockAt?: string | null;
 };
 
 function weekday(date: string) {
@@ -14,23 +27,91 @@ function weekday(date: string) {
   return new Date(day).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
 }
 
-export function ActivityList({ days, empty }: { days: ActivityDay[]; empty: string }) {
+function pendingNote(pending: ActivityPendingSummary) {
+  if (pending.unlockState === "scheduled" && pending.nextUnlockAt) return `Provider-reported availability ${formatDate(pending.nextUnlockAt)}`;
+  if (pending.unlockState === "unknown") return "Availability date not reported";
+  if (pending.unlockState === "none") return "No future availability reported";
+  return "Availability timing not reported";
+}
+
+function hasPendingAmount(value: string | null | undefined) {
+  if (!value) return false;
+  try { return BigInt(value) > 0n; } catch { return false; }
+}
+
+/**
+ * One returned UTC day. The summary row is itself the disclosure trigger, so a
+ * day with provider detail opens in place instead of sending the operator to a
+ * second lookup. Collapsed, the row keeps the same four reading columns.
+ */
+function ActivityRow({ day, share, distribution }: { day: ActivityDay; share: ActivityShare; distribution?: LicenseDistribution | null }) {
+  const [open, setOpen] = useState(false);
+  const regionId = useId();
+  const amount = parseMicros(day.amountMicros ?? null);
+  const earned = amount !== null && amount > 0n;
+  const none = amount !== null && amount === 0n;
+  // ULO is derived from the current split, never read from the provider, so it
+  // is rendered with an explicit estimate marker.
+  const uloMicros = share === "ulo" ? deriveUloMicros(day.amountMicros ?? null, distribution) : null;
+  const displayed = share === "ulo" ? uloMicros : amount;
+  const estimated = share === "ulo";
+  const tasks = [...new Set(day.buckets ?? [])].filter(Boolean);
+  const hasDetail = tasks.length > 0 || typeof day.allocationCount === "number";
+  return <li className="activity-item">
+    <button
+      type="button"
+      className={"activity-row" + (earned ? " activity-row-earned" : "")}
+      aria-expanded={hasDetail ? open : undefined}
+      aria-controls={hasDetail ? regionId : undefined}
+      disabled={!hasDetail}
+      title={hasDetail ? undefined : "The provider returned no task or allocation detail for this day"}
+      onClick={() => setOpen(value => !value)}
+    >
+      <span aria-hidden="true" className={"status-dot " + (earned ? "status-dot-live" : none ? "" : "status-dot-warning")} />
+      <span className="activity-body">
+        <span className="activity-day"><span className="activity-weekday">{weekday(day.date)}</span> {formatDate(day.date)} <span className="activity-utc">UTC</span></span>
+        <span className="activity-meta">{earned ? (tasks[0] ?? "Earnings recorded") : none ? "No earnings" : "Rewards unavailable"}</span>
+      </span>
+      <span className={"activity-uptime" + (typeof day.uptime === "number" && day.uptime < 0.6 ? " is-low" : "")}>{formatUptime(day.uptime)} <span>uptime</span></span>
+      <span className={"activity-reward" + (earned ? " is-earned" : "")} title={estimated ? shareLabel("ulo", distribution) : shareLabel("uno", distribution)}>
+        {displayed === null || none ? "—" : formatRewardsUsd(displayed)}
+        {estimated && displayed !== null && !none && <span className="activity-estimate">est.</span>}
+      </span>
+      <ChevronRight size={14} aria-hidden="true" className={"activity-caret" + (open ? " is-open" : "")} />
+    </button>
+    {hasDetail && open && <div id={regionId} className="activity-detail">
+      <div className="activity-detail-group">
+        <span className="activity-detail-label">Task buckets</span>
+        {tasks.length
+          ? <span className="activity-detail-buckets">{tasks.map(bucket => <span key={bucket} className="activity-bucket">{bucket}</span>)}</span>
+          : <span className="panel-note">No task categories returned for this day.</span>}
+      </div>
+      <div className="activity-detail-group">
+        <span className="activity-detail-label">Allocations</span>
+        <span className="activity-detail-value">{typeof day.allocationCount === "number" ? day.allocationCount.toLocaleString() : "Not returned"}</span>
+      </div>
+    </div>}
+  </li>;
+}
+
+export function ActivityList({ days, empty, share = "uno", distribution, pending }: { days: ActivityDay[]; empty: string; share?: ActivityShare; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null }) {
   if (!days.length) return <p className="py-8 text-sm text-[var(--text-muted)]">{empty}</p>;
-  return <ol className="activity-list" aria-label="License daily activity">
-    {days.map(day => {
-      const amount = parseMicros(day.amountMicros ?? null);
-      const earned = amount !== null && amount > 0n;
-      const none = amount !== null && amount === 0n;
-      const tasks = [...new Set(day.buckets ?? [])].filter(Boolean);
-      return <li key={day.date} className={"activity-row" + (earned ? " activity-row-earned" : "")}>
-        <span aria-hidden="true" className={"status-dot " + (earned ? "status-dot-live" : none ? "" : "status-dot-warning")} />
-        <div className="min-w-0 flex-1">
-          <p className="activity-day"><span className="activity-weekday">{weekday(day.date)}</span> {formatDate(day.date)} <span className="activity-utc">UTC</span></p>
-          <p className="activity-meta">{earned ? (tasks[0] ?? "Earnings recorded") : none ? "No earnings" : "Rewards unavailable"}</p>
-        </div>
-        <p className={"activity-uptime" + (typeof day.uptime === "number" && day.uptime < 0.6 ? " is-low" : "")}>{formatUptime(day.uptime)} <span>uptime</span></p>
-        <p className={"activity-reward" + (earned ? " is-earned" : "")}>{amount === null || none ? "—" : formatRewardsUsd(amount)}</p>
-      </li>;
-    })}
-  </ol>;
+  const uloView = share === "ulo";
+  const hasPending = Boolean(pending && hasPendingAmount(pending.amountMicros));
+  return <>
+    {(hasPending || uloView) && <div className="activity-summary">
+      {hasPending && pending && <div className="activity-summary-item">
+        <span className="activity-detail-label">Pending unlock</span>
+        <span className="activity-detail-value">{formatRewardsUsd(pending.amountMicros)}</span>
+        <span className="panel-note">{pendingNote(pending)}</span>
+      </div>}
+      {uloView && <div className="activity-summary-item">
+        <span className="activity-detail-label">ULO view</span>
+        <span className="panel-note">{distribution ? `Estimated from this license's ${distribution.unoPercentage}/${distribution.uloPercentage} split. ${shareLabel("ulo", distribution)}.` : "No license split was returned, so a ULO estimate cannot be derived."}</span>
+      </div>}
+    </div>}
+    <ol className="activity-list" aria-label="License daily activity">
+      {days.map(day => <ActivityRow key={day.date} day={day} share={share} distribution={distribution} />)}
+    </ol>
+  </>;
 }

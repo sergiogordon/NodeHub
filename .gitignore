@@ -14,3 +14,7 @@ dist/
 alibaba-findings.md
 .wrangler/
 .vercel/
+# Browser and fixture crawls are local QA evidence. Curated, review-safe
+# screenshots live under docs/pr-07-evidence/ when they need publication.
+/artifacts/
+scripts/__pycache__/

@@ -10,8 +10,8 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace } from './components/messages-workspace';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
-const sourceWithRewardAnalytics = source + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { buildRewardAnalytics } from './lib/reward-analytics';";
+const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace } from './components/messages-workspace';\nexport { MessageBroadcastPanel } from './components/messages-broadcast';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
+const sourceWithRewardAnalytics = source + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { buildRewardAnalytics } from './lib/reward-analytics';\nexport { DailyAllocationsContext, DailyAllocationsProvider, DAILY_ALLOCATIONS_SURFACES, visibleDailyAllocations, settledDailyAllocations } from './components/daily-allocations-provider';\nexport { buildDailyAllocationSeries, parseDailyAllocations } from './lib/daily-allocations';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -22,6 +22,18 @@ const bundle = await build({
 });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
+const policyBundle = await build({
+  stdin: { contents: source, loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", external: ["react", "react/jsx-runtime"], logLevel: "silent",
+});
+const policyCompiled = { exports: {} };
+new Function("require", "module", "exports", policyBundle.outputFiles[0].text)(createRequire(import.meta.url), policyCompiled, policyCompiled.exports);
+const networkBundle = await build({
+  stdin: { contents: source + "\nexport { NetworkIncentivesDetail } from './components/network-incentives-workspace';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", external: ["react", "react/jsx-runtime"], logLevel: "silent",
+});
+const networkCompiled = { exports: {} };
+new Function("require", "module", "exports", networkBundle.outputFiles[0].text)(createRequire(import.meta.url), networkCompiled, networkCompiled.exports);
 globalThis.__NODEHUB_SYNC_COMPONENTS__ = {
   Overview: compiled.exports.Overview,
   Trend: compiled.exports.Trend,
@@ -43,6 +55,14 @@ const inventoryProps = ({ licenses = [], groups = [], providerTotal = licenses.l
   snapshot: { data: data === undefined ? { licenses, groups, providerTotal, indexedAt } : data, loading, error },
   snapshotStatus: { phase, progress, refreshing },
   onRefreshInventory() {},
+  ...rest,
+});
+
+// License Pass reads the same authoritative catalog as Licenses instead of a
+// second paginated provider page, so its synthetic renders share that shape.
+const dispenserProps = ({ licenses = [], summary = null, providerTotal = licenses.length, indexedAt = null, data, loading = false, error = null, phase = "ready", progress = null, refreshing = false, ...rest } = {}) => ({
+  snapshot: { data: data === undefined ? { licenses, summary, providerTotal, indexedAt } : data, loading, error },
+  snapshotStatus: { phase, progress, refreshing },
   ...rest,
 });
 
@@ -194,15 +214,114 @@ test("earnings render rounded dollars, meaningful sub-cent axes and accessible c
   assert.match(chart, /View earnings data/);
   assert.doesNotMatch(chart, /<table/); // collapsed details are lazy, not thousands of hidden rows
   assert.match(chart, /<h2/); assert.doesNotMatch(chart, /<h3/);
-  const overlay = render("Trend", { daily: [{ date: today, amountMicros: "1000000" }], earningHistory: [{ date: today, observedAt: today + "T12:00:00.000Z", totalLicenses: 3, last24h: 2, last7Days: 2, last30Days: 2 }] });
-  assert.match(overlay, /Earnings &amp; earning licenses/);
-  assert.match(overlay, /Licenses earning/);
-  assert.match(overlay, /Latest licenses earning/);
-  assert.match(overlay, /data-chart-day="/);
-  assert.match(overlay, /Earning licenses \(24H\): 2/);
+  // Without the account allocation read the chart falls back to the provider's
+  // daily statistics. The rolling 24H license overlay is gone, and the missing
+  // per-day count and pending split stay unavailable instead of becoming zero.
+  const fallback = render("Trend", { daily: [{ date: today, amountMicros: "1000000" }] });
+  assert.match(fallback, /Earnings trend/);
+  assert.match(fallback, /Returned days/);
+  assert.match(fallback, /data-chart-day="/);
+  assert.match(fallback, /role="button"/);
+  // The interactive chart is a group, not an image: role="img" would hide the
+  // per-day buttons from the accessibility tree.
+  assert.match(fallback, /role="group" aria-label="Daily rewards for [^"]*Each day is a selectable button\."/);
+  assert.match(fallback, /Earning license count unavailable for this UTC day/);
+  assert.doesNotMatch(fallback, /Earning licenses \(24H\)|Latest licenses earning|chart-legend-swatch|data-chart-pending=|Pending/);
   const table = render("DataTable", { label: "Payout history", headers: ["Date", "Rewards"], rows: [[today, "0.000001"]] });
   assert.match(table, /aria-label="Payout history"/);
   assert.equal((table.match(/scope="col"/g) ?? []).length, 2);
+});
+
+test("account allocation days stack pending on the unlocked bar and line the true UTC-day count", t => {
+  // The chart reads its own `new Date()` for the "today so far" label, so a real
+  // UTC midnight landing between building this fixture and rendering it would
+  // flip that assertion. Freeze the clock for this test; node:test restores it
+  // when the test finishes.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-06-15T12:00:00.000Z") });
+  t.after(() => t.mock.timers.reset());
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.parse(today + "T00:00:00.000Z") - 86400000).toISOString().slice(0, 10);
+  const allocations = {
+    source: "upstream",
+    daily: [
+      { date: yesterday, totalMicros: "3000000", unlockedMicros: "3000000", pendingMicros: "0", licenseCount: 12 },
+      { date: today, totalMicros: "5000000", unlockedMicros: "2000000", pendingMicros: "3000000", licenseCount: 5 },
+    ],
+    coverage: { state: "complete", basis: "completedAt-utc-day", fetchedAt: today + "T03:00:00.000Z", firstDate: yesterday, lastDate: today, allocationCount: 40 },
+  };
+  const html = renderToStaticMarkup(createElement(views.DailyAllocationsContext.Provider, {
+    value: { resource: { identity: "test-account", data: allocations, loading: false, error: null, partial: false, missing: [] }, refresh() {} },
+  }, createElement(views.Trend, { daily: [] })));
+  assert.match(html, /Earnings &amp; earning licenses/);
+  assert.match(html, /chart-legend-swatch-pending/);
+  assert.match(html, /Pending \$3\.00/);
+  assert.match(html, new RegExp('data-chart-pending="' + today + '"'));
+  assert.match(html, /Licenses earning/);
+  assert.match(html, /Earning licenses \(UTC day\): 5/);
+  assert.match(html, /today so far/);
+  assert.match(html, /Daily totals with pending split out/);
+  assert.doesNotMatch(html, /Unavailable|not stacked/);
+});
+
+test("the allocation read belongs to the chart surfaces and to one account only", () => {
+  assert.deepEqual([...views.DAILY_ALLOCATIONS_SURFACES].sort(), ["Insights", "Nodes", "Trends"]);
+  // Settings, Security, Messages, Licenses, Tasks, Dispenser, and Bridge render
+  // without starting an allocation scan.
+  for (const surface of ["Settings", "Security", "Messages", "Licenses", "Tasks", "License Pass", "Bridge"]) assert.equal(views.DAILY_ALLOCATIONS_SURFACES.has(surface), false);
+  // App wires the gate from that same set, so the two cannot drift apart.
+  assert.match(readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8"), /DAILY_ALLOCATIONS_SURFACES\.has\(active\)/);
+  // The provider starts a scan only for a signed-in account on an enabled
+  // surface with nothing settled, so opening Settings first requests nothing.
+  assert.match(readFileSync(new URL("../src/components/daily-allocations-provider.tsx", import.meta.url), "utf8"), /if \(!scoped \|\| !enabled \|\| settled\) return;/);
+});
+
+test("a cached allocation result is keyed to its own account and revision", () => {
+  const loaded = { identity: "account-a:3:0", data: { source: "upstream", daily: [], coverage: {} }, loading: false, error: null, partial: false, missing: [] };
+  assert.equal(views.visibleDailyAllocations(loaded, "account-a:3:0", true), loaded);
+  // A result for another account, another revision, or a signed-out session is
+  // never shown as if it belonged to the current one.
+  assert.equal(views.visibleDailyAllocations(loaded, "account-b:3:0", true), null);
+  assert.equal(views.visibleDailyAllocations(loaded, "account-a:4:0", true), null);
+  assert.equal(views.visibleDailyAllocations(loaded, "account-a:3:0", false), null);
+  // A finished read is reused when the operator walks to Settings and back; a
+  // failed, partial, or still-loading one is not.
+  assert.equal(views.settledDailyAllocations(loaded, "account-a:3:0"), true);
+  for (const override of [{ loading: true }, { error: "nope" }, { partial: true }, { data: null }]) {
+    assert.equal(views.settledDailyAllocations({ ...loaded, ...override }, "account-a:3:0"), false);
+  }
+  assert.equal(views.settledDailyAllocations(loaded, "account-b:3:0"), false);
+});
+
+test("a signed allocation day keeps its numbers and is drawn as an unstacked outline", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const allocations = {
+    source: "synthetic-fixture",
+    daily: [{ date: today, totalMicros: "-500000", unlockedMicros: "-800000", pendingMicros: "300000", licenseCount: 3 }],
+    coverage: { state: "complete", basis: "completedAt-utc-day", fetchedAt: today + "T03:00:00.000Z", firstDate: today, lastDate: today, allocationCount: 9 },
+  };
+  const html = renderToStaticMarkup(createElement(views.DailyAllocationsContext.Provider, {
+    value: { resource: { identity: "test-account", data: allocations, loading: false, error: null, partial: false, missing: [] }, refresh() {} },
+  }, createElement(views.Trend, { daily: [] })));
+  assert.match(html, new RegExp('data-chart-pending-unstacked="' + today + '"'));
+  assert.doesNotMatch(html, new RegExp('data-chart-pending="' + today + '"'));
+  assert.match(html, /signed adjustment/);
+  assert.match(html, /Earning licenses \(UTC day\): 3/);
+});
+
+test("an allocation read from an earlier day is a partial day at read, never today", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const past = new Date(Date.parse(today + "T00:00:00.000Z") - 3 * 86400000).toISOString().slice(0, 10);
+  const allocations = {
+    source: "upstream",
+    daily: [{ date: past, totalMicros: "1000000", unlockedMicros: "1000000", pendingMicros: "0", licenseCount: 7 }],
+    coverage: { state: "complete", basis: "completedAt-utc-day", fetchedAt: past + "T09:00:00.000Z", firstDate: past, lastDate: past, allocationCount: 7 },
+  };
+  const html = renderToStaticMarkup(createElement(views.DailyAllocationsContext.Provider, {
+    value: { resource: { identity: "test-account", data: allocations, loading: false, error: null, partial: false, missing: [] }, refresh() {} },
+  }, createElement(views.Trend, { daily: [] })));
+  assert.match(html, /partial day at read/);
+  assert.match(html, /still open when this read ran/);
+  assert.doesNotMatch(html, /today so far/);
 });
 
 test("complete fleet analytics pairs positive earning counts with exact reward totals", () => {
@@ -269,9 +388,25 @@ test("license workspace separates concise operational facts from technical IDs a
   const inventory = render("LicenseInventory", inventoryProps({ licenses: [license] }));
   assert.match(inventory, /Open license My device/);
   assert.match(inventory, /role="table"/);
-  assert.equal((inventory.match(/role="columnheader"/g) ?? []).length, 10);
-  assert.equal((inventory.match(/role="cell"/g) ?? []).length, 10);
+  // The default table is the reduced eight-column set: select, identity, stage,
+  // assignment, health, rewards, lease activity, and open.
+  assert.equal((inventory.match(/role="columnheader"/g) ?? []).length, 8);
+  assert.equal((inventory.match(/role="cell"/g) ?? []).length, 8);
+  for (const header of [">License<", ">Stage<", ">Assignment<", ">Health<", ">Lease activity<"]) assert.ok(inventory.includes(header), header);
+  // Device metadata, the split, pending allocations, and provider identifiers
+  // left the row for the inspector and the full workspace.
+  assert.doesNotMatch(inventory, /Phone|UNO \/ ULO|>Pending<|Last check-in \(snapshot\)/);
   assert.match(inventory, /name="license-search"/);
+  assert.match(inventory, /Prepare distribution/);
+  assert.match(inventory, /Prepare distribution<\/button>/);
+  assert.match(inventory, /Inventory data freshness/);
+  // Returning from License Pass re-seeds exactly the rows this account handed
+  // off, and an ID the catalog no longer holds is dropped instead of selected.
+  const returned = render("LicenseInventory", inventoryProps({ licenses: [license, { ...license, id: "other-license", alias: "Other device" }], initialSelectedIds: [license.id] }));
+  // React 19 SSR emits the aria-* attribute before `checked`.
+  assert.match(returned, /<input type="checkbox" aria-label="Select My device" checked=""\/>/);
+  assert.match(returned, /1 selected/);
+  assert.doesNotMatch(render("LicenseInventory", inventoryProps({ licenses: [license], initialSelectedIds: ["gone-license"] })), /checked=""/);
   assert.doesNotMatch(inventory, /<details|Activation start|Node ID/);
   const leased = render("LicenseDetail", { license: { ...license, isLeased: true, leaseTo: "2028-09-01T12:00:00.000Z" }, onBack() {}, historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} } });
   assert.match(leased, /Message ULO/);
@@ -290,7 +425,7 @@ test("the complete license inventory renders every snapshot row and takes stage 
   // Every catalog row is on screen, with the header row counted for assistive tech.
   assert.equal((ready.match(/role="row"/g) ?? []).length, rows.length + 1);
   assert.match(ready, /aria-rowcount="13"/);
-  assert.match(ready, /aria-colcount="10"/);
+  assert.match(ready, /aria-colcount="8"/);
   assert.match(ready, /aria-rowindex="13"/);
   assert.doesNotMatch(ready, /aria-busy/);
   assert.match(ready, /12 of 12 licenses shown/);
@@ -298,13 +433,19 @@ test("the complete license inventory renders every snapshot row and takes stage 
   assert.match(ready, /The inventory scrolls inside its own frame/);
   assert.doesNotMatch(ready, /aria-label="Licenses pagination"/);
   // Live leased/flagged values, not the snapshot's, drive counts and badges.
+  // Available and Unassigned carry their own explicit counts beside them.
+  assert.match(ready, /Available<span class="license-chip-count">0<\/span>/);
+  assert.match(ready, /Unassigned<span class="license-chip-count">0<\/span>/);
   assert.match(ready, /Leased<span class="license-chip-count">1<\/span>/);
   assert.match(ready, /Flagged<span class="license-chip-count">1<\/span>/);
   assert.match(ready, />Flagged</);
-  // Uptime and last check-in keep telling the reader where they came from.
+  // Uptime and the check-in keep telling the reader where they came from, and
+  // the snapshot and the live overlay are disclosed as two separate reads.
   assert.match(ready, /50\.00%/);
-  assert.match(ready, />snapshot</);
-  assert.match(ready, /Last check-in \(snapshot\)/);
+  assert.match(ready, /Check-in [^<]*· snapshot/);
+  assert.match(ready, /Inventory data freshness/);
+  assert.match(ready, /Snapshot<\/strong> captured/);
+  assert.match(ready, /Live overlay<\/strong> Live refresh/);
   const building = render("LicenseInventory", inventoryProps({ licenses: rows, phase: "building", refreshing: true, progress: { indexedCount: 40, providerTotal: 5005 } }));
   assert.match(building, /aria-busy="true"/);
   assert.match(building, /Indexing 40 of 5,005 licenses/);
@@ -323,6 +464,25 @@ test("the complete license inventory renders every snapshot row and takes stage 
     assert.doesNotMatch(html, /No licenses returned/);
     assert.doesNotMatch(html, /NaN|undefined|Invalid Date/);
   }
+});
+
+test("Licenses hands an account-scoped selection to License Pass without a second catalog read", () => {
+  const inventorySource = readFileSync(new URL("../src/components/license-inventory.tsx", import.meta.url), "utf8");
+  // The handoff lives in App state, is keyed by identity, and never survives a
+  // reload; the same complete snapshot hook serves both routes.
+  assert.ok(source.includes("const [handoffState, setHandoffState] = useState<DistributionHandoff>(() => ({ identity, sessionKey, licenseIds: [] }))"));
+  assert.ok(source.includes("onSelectionChange={updateHandoffSelection}"));
+  assert.ok(source.includes("const handoff = handoffState.identity === identity && handoffState.sessionKey === sessionKey ? handoffState : { identity, sessionKey, licenseIds: [] }"));
+  assert.ok(source.includes("const inventoryActive = licensesActive || licensePassActive"));
+  assert.ok(source.includes("enabled: inventoryActive"));
+  // The 20-row paginated catalog is no longer read for License Pass.
+  assert.ok(source.includes('const licenses = useResource(authenticated && active === "Messages", licenseLoader'));
+  assert.ok(!source.includes('["License Pass", "Messages"].includes(active)'));
+  assert.ok(source.includes("initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution}"));
+  assert.ok(source.includes("handoff={handoff} onRemoveLicenseId={removeHandoffLicense}"));
+  // The preparation path states the boundary it keeps: a local draft only.
+  assert.ok(inventorySource.includes("No provider request is sent and no lease is created"));
+  assert.ok(inventorySource.includes("Prepare distribution"));
 });
 
 test("license workspace reports lease details and never turns missing booleans into facts", () => {
@@ -363,9 +523,15 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.doesNotMatch(sourceText, /leaseCode/);
 });
 
-test("Rewards includes real earning-license counts and a truthful combined comparison", () => {
-  assert.match(source, /\[\"Overview\", \"Rewards\", \"Nodes\", \"Insights\", \"Network Incentives\"\]\.includes\(active\)/);
-  assert.match(readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8"), /<EarningLicenses/);
+test("earning-license observations stay with the fleet views and out of the Rewards records page", () => {
+  // PR #3 removed the complete-fleet earning-license scan from Rewards, so the
+  // account reward page no longer mounts it.
+  assert.match(source, /shouldRenderDeferredEarningLicenses\(authenticated, active, insightsState\.view\)/);
+  assert.doesNotMatch(source, /\[\"Rewards\", \"Nodes\", \"Network Incentives\"\]\.includes\(active\)/);
+  // The complete-fleet earning-license scan stays in the fleet views. Trends
+  // reads the same complete scan as an observation but never starts it.
+  assert.match(source, /<DeferredEarningLicenses/);
+  assert.doesNotMatch(readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8"), /<EarningLicenses/);
   const html = render("EarningLicenses", { identity: "test-account", revision: 0, onUnauthorized() {} });
   assert.match(html, /Earning licenses/);
   assert.match(html, /Past 24 hours/);
@@ -399,6 +565,25 @@ test("Rewards includes real earning-license counts and a truthful combined compa
   assert.match(source, /initialCounts=\{earningCounts\}/);
 });
 
+test("network Insights detail keeps only hourly and withdrawal evidence", () => {
+  const policy = policyCompiled.exports.shouldRenderDeferredEarningLicenses;
+  assert.equal(policy(true, "Insights", "network"), false);
+  assert.equal(policy(true, "Insights", "overview"), true);
+  assert.equal(policy(true, "Nodes", "network"), true);
+  const html = renderToStaticMarkup(createElement(networkCompiled.exports.NetworkIncentivesDetail, {
+    statistics: {
+      source: "synthetic-fixture",
+      fetchedAt: "2026-09-16T10:00:00.000Z",
+      incentivesByHour: [{ hourUtc: 9, sumMicros: 1000000, allocationCount: 2 }],
+      withdrawalsSummary: [{ totalWithdrawnMicros: 2000000, withdrawalCount: 1, avgWithdrawalMicros: 2000000, pendingMicros: 0, pendingCount: 0, lastWithdrawalAt: "2026-09-15T10:00:00.000Z", lastWithdrawalMicros: 2000000 }],
+      fleetSummary: [], licenseDaily: [], daily: [], licensePerformance: [],
+    },
+  }));
+  assert.match(html, /Hourly incentives/);
+  assert.match(html, /Withdrawal summary/);
+  assert.doesNotMatch(html, /Earning licenses|Earnings &amp; earning licenses|Reward patterns/);
+});
+
 test("new operator workspaces reuse verified reads and expose explicit coverage boundaries", () => {
   const today = new Date().toISOString().slice(0, 10);
   const summary = {
@@ -410,34 +595,215 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
     licensePerformance: [{ licenseId: "owned-license", alias: "Primary node", uptime7d: 0.975, ups7dMicros: 7000000, ups24hMicros: 1000000, ups30dMicros: 12000000, upsAllMicros: 15000000, leased: true, bound: true, flagged: false }],
   };
   const insights = render("InsightsWorkspace", { summary, summaryMissing: [], statistics, earningCounts: { totalLicenses: 1, last24h: 1, last7Days: 1, last30Days: 1, fetchedAt: today + "T12:00:00.000Z" }, earningHistory: [] });
-  for (const label of ["Insights summary", "Signal coverage", "Attribution boundary", "OS and device-family mix", "Fleet performance highlights"]) assert.match(insights, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  for (const label of ["Analysis summary", "What changed", "Data quality", "Fleet evidence", "Current snapshot only", "Open Nodes to run full fleet analysis"]) assert.match(insights, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(insights, /Analyze full fleet/);
+  assert.match(insights, /Rewards · 7D/);
+  assert.match(insights, /\$7\.00/); // The provider's current 7D window stays visible even when the prior comparison is withheld.
+  for (const label of ["Signal coverage", "Attribution boundary", "Insight actions", "Fleet performance highlights"]) assert.doesNotMatch(insights, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.doesNotMatch(insights, /279|3691|Android|iOS/);
+  const completeScan = { source: "upstream", totalLicenses: 3, coverage: "complete", startedAt: today + "T11:59:00.000Z", fetchedAt: today + "T12:00:00.000Z", rows: [
+    { licenseId: "license-a", nodeId: "node-a", alias: "Alpha", uptime7d: 0.98, ups24hMicros: 1000000, ups7dMicros: 120000000, ups30dMicros: 200000000, upsAllMicros: 400000000, leased: true, bound: true, flagged: false },
+    { licenseId: "license-b", nodeId: "node-b", alias: "Beta", uptime7d: 0.95, ups24hMicros: 500000, ups7dMicros: 60000000, ups30dMicros: 100000000, upsAllMicros: 200000000, leased: false, bound: true, flagged: false },
+    { licenseId: "license-c", nodeId: "node-c", alias: "Gamma", uptime7d: 0.42, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 1000000, leased: true, bound: false, flagged: true },
+  ] };
+  const scannedInsights = render("InsightsWorkspace", { summary, summaryMissing: [], statistics, identity: "test-account", revision: 0, onUnauthorized() {}, scan: { resource: { identity: "test-account:0:fleet-performance", data: completeScan, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] }, data: completeScan, requested: true, refresh() {}, cancel() {} } });
+  for (const label of ["Top contributors", "Needs investigation", "Alpha", "Gamma", "latest complete ownership-checked scan"]) assert.match(scannedInsights, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(scannedInsights, /Current returned performance page only/);
 
   const taskData = { source: "upstream", allocations: [{ id: "allocation-1", type: "node_reward", taskKey: "telemetry", description: "Telemetry", createdAt: today, amountMicros: "1200000", completedAt: today + "T12:00:00.000Z", availableAt: null }], pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false } };
   const tasks = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false });
   assert.match(tasks, /Task families/); assert.match(tasks, /telemetry/); assert.match(tasks, /Page sample/); assert.match(tasks, /Aggregate task analytics is intentionally gated/);
+  const pendingTasks = render("TaskAllocationView", { data: { ...taskData, allocations: [...taskData.allocations, { id: "allocation-pending", type: "node_reward", taskKey: null, description: null, createdAt: today + "T12:00:00.000Z", amountMicros: "340000", completedAt: today + "T12:00:00.000Z", availableAt: "2099-01-02T00:00:00.000Z" }] }, page: 1, onPageChange() {}, partial: false });
+  assert.match(pendingTasks, /Pending unlocks on this page/); assert.match(pendingTasks, /Pending unlock/); assert.match(pendingTasks, /Unlocks Jan 2, 2099/); assert.match(pendingTasks, /known earned rewards/); assert.match(pendingTasks, /Extended Telemetry rewards can unlock later/); assert.match(pendingTasks, /remain unavailable until the provider-reported unlock/);
+  const accountPendingTasks = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false, accountPendingMicros: "24440000", accountPendingFetchedAt: "2026-09-17T02:00:00.000Z", accountPendingPartial: true });
+  assert.match(accountPendingTasks, /Account pending rewards/); assert.match(accountPendingTasks, /provider account summary reports \$24\.44/); assert.match(accountPendingTasks, /Delayed rewards such as Extended Telemetry/); assert.match(accountPendingTasks, /other account sources are partial/);
   const noTask = render("TaskAllocationView", { data: { ...taskData, allocations: [{ ...taskData.allocations[0], taskKey: undefined, description: undefined }] }, page: 1, onPageChange() {}, partial: false });
   assert.match(noTask, /Task-family totals are unavailable/); assert.doesNotMatch(noTask, /whole-account ranking/);
   const taskSource = readFileSync(new URL("../src/components/tasks-workspace.tsx", import.meta.url), "utf8");
   assert.match(taskSource, /Retry allocation records/);
+  assert.match(taskSource, /parseTasksViewState/); assert.match(taskSource, /replaceTasksViewState/); assert.match(taskSource, /onQueryChange/);
   assert.match(source, /onLoadingChange=\{setTaskLoading\}/);
 
-  const dispenser = render("DispenserWorkspace", { data: { source: "upstream", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }], groups: [] }, missing: [] });
-  assert.match(dispenser, /Public distribution/); assert.match(dispenser, /No URL generated/); assert.match(dispenser, /Prepare draft/); assert.match(dispenser, /Nothing is published or changed/);
-  assert.match(readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8"), /No provider request was sent/);
+  const dispenserSource = readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8");
+  const licensePass = render("DispenserWorkspace", dispenserProps({ indexedAt: today + "T11:00:00.000Z", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }] }));
+  assert.match(licensePass, /License pass summary/); assert.match(licensePass, /What makes a license pass-ready/); assert.match(licensePass, /Choose licenses to pass on/); assert.match(licensePass, /Build a license pass/);
+  assert.match(licensePass, /Prepare local draft/); assert.match(licensePass, /Nothing is published or changed/); assert.match(licensePass, /Why publishing stays unavailable/);
+  // Both halves of the data are dated out loud: the cached catalog and the live overlay.
+  assert.match(licensePass, /Complete snapshot/); assert.match(licensePass, /All 2 licenses in this account, captured/);
+  assert.match(licensePass, /Live lease state/); assert.match(licensePass, /reflect snapshot state only/);
+  assert.doesNotMatch(licensePass, /refreshed against the current fleet scan/);
+  // Publishing is one compact unavailable state, not a reserved link or code.
+  assert.match(licensePass, /Publishing unavailable/); assert.match(licensePass, /Not published/);
+  assert.match(licensePass, /No public link, embed snippet, or lease code exists for this pass/);
+  assert.doesNotMatch(licensePass, /LP-|reserved code|No pass link generated|generate a pass link preview/);
+  // One compact unavailable state: no second disabled publish control, and no
+  // separate boundary callout repeating the same reason.
+  assert.equal((licensePass.match(/Publishing unavailable/g) ?? []).length, 1);
+  assert.doesNotMatch(licensePass, /Copying is unavailable|<button[^>]*>Copy<\/button>/);
+  // Provider defaults are read-only, and a value the provider did not return is
+  // never invented.
+  assert.match(licensePass, /Provider-reported defaults/); assert.match(licensePass, /Read-only/);
+  assert.match(licensePass, /Default ULO share/); assert.equal((licensePass.match(/Not reported<\/dd>/g) ?? []).length, 4);
+  // The two synthetic licenses are assigned and leased, so neither is offered.
+  assert.match(licensePass, /Assigned/); assert.match(licensePass, /Leased/); assert.doesNotMatch(licensePass, /dispenser/i);
+  assert.match(dispenserSource, /No provider request was sent/);
+  // The directory is the fallback for a missing snapshot, not the default read.
+  assert.doesNotMatch(dispenserSource, /LicensesOverview|getLicensesOverview/);
+  assert.match(dispenserSource, /!snapshotAvailable && historyContext\?\.identity && query\.trim\(\)/);
+  // A pass is only offered on the provider's unleased-and-unassigned state. An
+  // open lease is unavailable even when no device has claimed it yet.
+  const readyPass = render("DispenserWorkspace", dispenserProps({ summary: { totalLicensesCount: 4, leasedLicensesCount: 1 }, licenses: [
+    { id: "license-1", alias: "Assigned node", isLeased: true, isBound: true, deviceName: "rig-12" },
+    { id: "license-2", alias: "Lease, no device", isLeased: true, isBound: false },
+    { id: "license-3", alias: "Fresh license", isLeased: false, isBound: false },
+    { id: "license-4", alias: "Unreported device", isLeased: false },
+  ] }));
+  assert.match(readyPass, /Pass-ready/); assert.match(readyPass, /Awaiting device/);
+  assert.match(readyPass, /No lease and no device\./); assert.match(readyPass, /An open lease is not available to pass on\./);
+  assert.match(readyPass, /aria-label="Select Fresh license for a license pass draft"\/>/);
+  assert.match(readyPass, /<input type="checkbox" disabled="" title="A lease is already open\. An open lease is not available to pass on\." aria-describedby="license-pass-reason-2" aria-label="Select Lease, no device for a license pass draft"\/>/);
+  assert.equal((readyPass.match(/<input type="checkbox" aria-label="Select /g) ?? []).length, 1);
+  assert.equal((readyPass.match(/<input type="checkbox" disabled=""/g) ?? []).length, 3);
+  // The live fleet scan overrides the older cached row, so a license leased
+  // since the snapshot was captured is no longer offered.
+  const livePass = render("DispenserWorkspace", dispenserProps({ licenses: [{ id: "license-2", alias: "Alpha handoff", isLeased: false, isBound: false }], performance: [{ licenseId: "license-2", leased: true, bound: false, flagged: false }] }));
+  assert.match(livePass, /refreshed against the current fleet scan/);
+  assert.match(livePass, /Awaiting device/);
+  assert.equal((livePass.match(/<input type="checkbox" aria-label="Select /g) ?? []).length, 0);
+  // A handoff from Licenses is revalidated ID by ID: ready rows lead, and each
+  // changed or missing row is named with a reason and a way to drop it.
+  const handoffPass = render("DispenserWorkspace", dispenserProps({ summary: { totalLicensesCount: 3, leasedLicensesCount: 1 }, handoff: { identity: "wallet-a", licenseIds: ["license-2", "license-3", "license-gone"] }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} }, onRemoveLicenseId() {}, licenses: [
+    { id: "license-1", alias: "Zulu spare", isLeased: false, isBound: false },
+    { id: "license-2", alias: "Alpha handoff", isLeased: false, isBound: false },
+    { id: "license-3", alias: "Beta handoff", isLeased: true, isBound: false },
+  ] }));
+  assert.match(handoffPass, /Handed off from Licenses/);
+  assert.match(handoffPass, /1 of 3 pass-ready/);
+  assert.match(handoffPass, /2 of 3 handed-off licenses are no longer pass-ready/);
+  assert.match(handoffPass, /Beta handoff/); assert.match(handoffPass, /Not in snapshot/);
+  assert.match(handoffPass, /not in the current complete account snapshot/);
+  assert.match(handoffPass, /aria-label="Remove Beta handoff from this handoff"/);
+  assert.match(handoffPass, /3 selected/);
+  const catalogList = handoffPass.slice(handoffPass.indexOf('aria-label="License pass inventory"'));
+  assert.ok(catalogList.indexOf("Alpha handoff") < catalogList.indexOf("Zulu spare"), "selected licenses must lead the catalog list");
+  assert.ok(catalogList.indexOf("Beta handoff") < catalogList.indexOf("Zulu spare"), "an ineligible selected license stays with the selection");
+  // A handoff prepared in another account is dropped instead of resolved.
+  const foreignPass = render("DispenserWorkspace", dispenserProps({ handoff: { identity: "wallet-b", licenseIds: ["license-2"] }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} }, licenses: [{ id: "license-2", alias: "Alpha handoff", isLeased: false, isBound: false }] }));
+  assert.match(foreignPass, /prepared in a different account/);
+  assert.doesNotMatch(foreignPass, /aria-label="Handed-off licenses"/);
+  assert.match(foreignPass, /Nothing handed off/);
+  // A provider-reported default that was returned is shown as returned.
+  const termsPass = render("DispenserWorkspace", dispenserProps({ terms: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 80, licenseMarketplaceOn: false }, licenses: [{ id: "license-2", alias: "Alpha handoff", isLeased: false, isBound: false }] }));
+  assert.match(termsPass, /45%/); assert.match(termsPass, /12 months/); assert.match(termsPass, /Hidden/);
+  assert.equal((termsPass.match(/Not reported<\/dd>/g) ?? []).length, 0);
   assert.match(readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8"), /aria-controls=\"message-target-results\"/);
 
+  // Messages keeps one honest status line per read: a signed-out summary is
+  // never rendered as "no messages".
   const messages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [] });
-  assert.match(messages, /Your next conversation starts here/); assert.match(messages, /Operators/); assert.match(messages, /Search all licenses by alias or ID/); assert.match(messages, /Nothing sends automatically/);
-  assert.doesNotMatch(messages, /Open account inbox|Message counts are unavailable|Messaging status/);
-  const targetedMessages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [], licenses: { source: "upstream", groups: [], licenses: [{ id: "license-1", alias: "Leased node", isLeased: true, leaseTo: "2028-09-01" }], pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false } }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} } });
-  assert.match(targetedMessages, /Leased node/); assert.match(targetedMessages, /Leased/); assert.match(targetedMessages, /Search all licenses by alias or ID/);
-  assert.match(targetedMessages, /Draft queue/); assert.match(targetedMessages, /Prepare drafts for this page/); assert.match(targetedMessages, /Current page · max 12/); assert.match(targetedMessages, /does not scan thousands of licenses/);
-  const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
-  assert.match(messagingSource, /Suggest a reply/); assert.match(messagingSource, /Use this draft/); assert.match(messagingSource, /NodeHub never sends automatically/); assert.match(messagingSource, /autoAssist/);
+  assert.match(messages, /Search all licenses by alias or ID/); assert.match(messages, /Nothing sends automatically/);
+  assert.match(messages, /2 conversations/); assert.match(messages, /1 unread/); assert.match(messages, /Last activity/);
+  assert.doesNotMatch(messages, /Message counts are unavailable|Messaging status/);
 
   const incentives = render("NetworkIncentivesWorkspace", { summary, summaryMissing: [], statistics, statisticsMissing: [], earningCounts: null });
   assert.match(incentives, /Network incentives summary/); assert.match(incentives, /Hourly incentives/); assert.match(incentives, /Read-only by design/);
+});
+
+test("Messages is an inbox-first triage workspace with inspectable evidence and a separate broadcast mode", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const historyContext = { identity: "wallet-a", revision: 1, onUnauthorized() {} };
+  const licensePage = {
+    source: "upstream",
+    groups: [],
+    licenses: [{ id: "license-1", alias: "Leased node", isLeased: true, leaseTo: "2028-09-01" }],
+    pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false },
+  };
+  const inbox = render("MessagesWorkspace", {
+    data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true },
+    missing: [],
+    licenses: licensePage,
+    historyContext,
+  });
+  // The default state is a support inbox, not a two-panel picker plus a
+  // centered placeholder. Search leads; the provider page is a fallback.
+  assert.match(inbox, /data-message-mode="inbox"/);
+  assert.match(inbox, /aria-label="Support inbox"/);
+  assert.match(inbox, /<h2>Support inbox<\/h2>/);
+  assert.match(inbox, /Nothing sends automatically/);
+  assert.doesNotMatch(inbox, /Your next conversation starts here/);
+  // Exactly one mode renders: the conversation and broadcast panels are absent
+  // while the inbox is open, so an account-wide send is never reviewed beside a
+  // one-to-one reply.
+  assert.doesNotMatch(inbox, /aria-label="Conversation with the selected operator"/);
+  assert.doesNotMatch(inbox, /aria-label="Broadcast to ULOs"/);
+  assert.match(inbox, /Search all licenses by alias or ID/);
+  assert.match(inbox, /<details class="message-browse-disclosure">/);
+  assert.match(inbox, /Browse leased operators/);
+  assert.match(inbox, /Leased node/);
+  assert.ok(inbox.indexOf("Search all licenses by alias or ID") < inbox.indexOf("Browse leased operators"), "search must lead the browse fallback");
+  // Triage is a named, bounded reply queue with its own scope sentence.
+  assert.match(inbox, /aria-label="Reply triage queue"/);
+  assert.match(inbox, /Reply triage queue/);
+  assert.match(inbox, /Prepare replies for this queue/);
+  assert.match(inbox, /Current page · max 12/);
+  assert.match(inbox, /does not scan thousands of licenses/);
+  // Triage groups read in pickup order, and each group is a real heading so
+  // assistive tech can jump between states.
+  const workspaceSource = readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8");
+  const groupOrder = ["Escalation recommended", "Review required", "Draft ready", "Unavailable", "No reply needed"]
+    .map(label => workspaceSource.indexOf(`label: "${label}"`));
+  assert.ok(groupOrder.every((index, position) => index >= 0 && (position === 0 || index > groupOrder[position - 1])), "triage groups render in pickup order");
+  assert.match(workspaceSource, /className="message-assist-group-heading"/);
+  assert.match(workspaceSource, /aria-label="Prepared replies"/);
+  assert.match(workspaceSource, /aria-controls="message-target-results"/);
+
+  // A failed account summary must not erase the inbox, and it must not read as
+  // a definite empty account.
+  const accountDown = render("MessagesWorkspace", {
+    data: null,
+    missing: ["messaging.conversations"],
+    accountError: "These records could not be loaded. Refresh to try again.",
+    onRetryAccount() {},
+    licenses: licensePage,
+    historyContext,
+  });
+  assert.match(accountDown, /Account-level signals are unavailable right now/);
+  assert.match(accountDown, /Retry account summary/);
+  assert.match(accountDown, /aria-label="Support inbox"/);
+
+  // Assist evidence is inspectable, escalation is explicit, archived threads
+  // stay visible, and a failed revalidation keeps the last good conversation.
+  const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
+  assert.match(messagingSource, /<details className="message-assist-why">/);
+  assert.match(messagingSource, /<summary>Why this suggestion<\/summary>/);
+  assert.match(messagingSource, /Reason code/);
+  assert.match(messagingSource, /Limitations/);
+  assert.match(messagingSource, /aria-label="Escalation recommended"/);
+  assert.match(messagingSource, /<h3>Escalation recommended<\/h3>/);
+  assert.match(messagingSource, /support@unetwork\.io/);
+  assert.match(messagingSource, /NodeHub has not contacted Unetwork and cannot send on your behalf/);
+  assert.match(messagingSource, /Archived/);
+  assert.match(messagingSource, /refreshError/);
+  assert.match(messagingSource, /\{ previous: resultRef\.current \}/);
+  assert.doesNotMatch(messagingSource, /\{ previous: result\.current \}/);
+  assert.match(messagingSource, /Suggest a reply/); assert.match(messagingSource, /Use this draft/);
+  assert.match(messagingSource, /NodeHub never sends automatically/); assert.match(messagingSource, /autoAssist/);
+
+  // Broadcast is its own mode: the panel names the audience before any draft,
+  // shows exclusions, and gates the final send behind a native dialog.
+  const broadcast = render("MessageBroadcastPanel", { identity: "wallet-a", revision: 1, onUnauthorized() {}, onClose() {} });
+  assert.match(broadcast, /aria-label="Broadcast to eligible ULOs"/);
+  assert.match(broadcast, /Who should receive this broadcast/);
+  assert.match(broadcast, /Every eligible ULO/);
+  assert.match(broadcast, /Bound licenses with messaging/);
+  assert.match(broadcast, /Broadcast message/);
+  assert.match(broadcast, /Review broadcast/);
+  const broadcastSource = readFileSync(new URL("../src/components/messages-broadcast.tsx", import.meta.url), "utf8");
+  assert.match(broadcastSource, /<dialog/);
+  assert.match(broadcastSource, /aria-label="Confirm broadcast"/);
+  assert.match(broadcastSource, /Confirm exact broadcast message/);
+  assert.match(broadcastSource, /Inspect exclusions/);
+  assert.match(broadcastSource, /Continue to final confirmation/);
 });
 
 test("earning-license chart exposes date, reward, and earning-license hover labels", () => {
@@ -459,6 +825,7 @@ test("Trends provides a native account-wide chart surface and per-license histor
       daily: [{ date: today, amountMicros: "1250000" }],
     },
     summaryMissing: [],
+    earningCounts: { source: "upstream", totalLicenses: 1, last24h: 1, last7Days: 2, last30Days: 3, coverage: "complete", basis: "positive-net-rewards", startedAt: today + "T11:59:00.000Z", fetchedAt: today + "T12:00:00.000Z", history: [{ date: today, observedAt: today + "T12:00:00.000Z", totalLicenses: 1, last24h: 1, last7Days: 2, last30Days: 3 }] },
     statistics: {
       fleetSummary: [{ avgUptime: 0.975, bestUptime: 1, worstUptime: 0 }],
       incentivesByHour: [],
@@ -467,53 +834,92 @@ test("Trends provides a native account-wide chart surface and per-license histor
     },
     historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} },
   });
-  assert.match(html, /Trend summary/);
-  assert.match(html, /Fleet uptime snapshot/);
-  assert.match(html, /Select a license for trend history/);
-  assert.match(html, /Primary node/);
+  // Trends leads with one historical chart plus its own range controls.
+  assert.match(html, /Rewards history/);
+  assert.match(html, /role="group" aria-label="Rewards range"/);
   assert.match(html, /Earnings trend/);
-  assert.match(html, /Earning licenses/);
-  assert.match(html, /Earning-license chart type/);
-  assert.match(html, /Fleet performance highlights/);
-  assert.match(html, /Top 7D rewards/);
-  assert.match(html, /Lowest reported uptime/);
+  assert.doesNotMatch(html, /Trend summary|Fleet uptime snapshot|Fleet performance highlights|Whole-fleet analytics|Top 7D rewards|Lowest reported uptime/);
+  // A per-license historical drilldown stays first-class and searchable.
+  assert.match(html, /Search licenses by alias or license ID/);
+  assert.match(html, /role="combobox"/);
+  assert.match(html, /aria-describedby|aria-controls="[^"]*-list"/);
+  assert.match(html, /Selected license/);
+  assert.match(html, /Primary node/);
+  assert.match(html, /owned-license/);
+  assert.match(html, /License history/);
+  // Earning-license data is an explicit complete-scan observation, never a
+  // provider-native daily series and never backfilled.
+  assert.match(html, /Earning-license observations/);
+  assert.match(html, /Missing scan dates are never backfilled/);
+  assert.match(html, /View 1 scan observation/);
+  assert.match(html, /Run full analysis in Insights|View 1 scan observation/);
+  assert.doesNotMatch(html, /Calculate earning counts|Analyze all licenses|Scanning all licenses/);
+  // Derived analytics stay secondary and collapsed behind Reward patterns.
+  assert.match(html, /Reward patterns/);
   assert.doesNotMatch(html, /manage\.unetwork\.io|NaN|undefined/);
   const trendsSource = readFileSync(new URL("../src/components/trends-workspace.tsx", import.meta.url), "utf8");
-  assert.match(trendsSource, /onCountsChange=\{setEarningCounts\}/);
-  assert.match(trendsSource, /earningCounts\.last7Days/);
-  assert.match(trendsSource, /onData=\{setFleetScan\}/);
-  assert.match(trendsSource, /fleetScan\?\.rows \?\? statistics\.licensePerformance/);
-  assert.match(trendsSource, /complete=\{Boolean\(fleetScan\)\}/);
-  assert.match(html, /Whole-fleet analytics/);
+  assert.match(trendsSource, /role="listbox"/);
+  assert.match(trendsSource, /role="option"/);
+  assert.match(trendsSource, /"ArrowDown" \|\| event\.key === "ArrowUp"/);
+  assert.match(trendsSource, /earningsRangeToOperatorWindow/);
+  assert.doesNotMatch(trendsSource, /<EarningLicenses|<FleetPerformanceScan|<PerformanceHighlights|<NetworkAnalytics|MetricStrip/);
 });
 
 test("whole-fleet analytics stays on-demand and exposes complete-scan controls", () => {
   const html = render("FleetPerformanceScan", { identity: "test-account", revision: 0, onUnauthorized() {} });
   const sourceText = readFileSync(new URL("../src/components/fleet-performance-scan.tsx", import.meta.url), "utf8");
-  assert.match(html, /Whole-fleet analytics/);
-  assert.match(html, /Analyze all licenses/);
-  assert.match(html, /NodeHub will not extrapolate from the current page/);
-  for (const text of ["Search scanned fleet", "Filter scanned fleet by status", "Sort scanned fleet", "Highest lifetime rewards", "Inspect reward and uptime history", "Selected license analysis"]) assert.match(sourceText, new RegExp(text));
+  assert.match(html, /Full fleet analysis/);
+  assert.match(html, /Analyze full fleet/);
+  assert.match(html, /Optional complete performance scan/);
+  for (const text of ["Checking every owned performance page", "current returned page remains the fallback", "prior complete result remains visible"]) assert.match(sourceText, new RegExp(text));
   assert.doesNotMatch(html, /Scan observed|View all scanned performance rows|NaN|undefined/);
 });
 
-test("partial rewards do not fabricate zero values or a successful empty history", () => {
-  const result = render("Rewards", { missing: ["rewards.daily-statistics", "rewards.withdrawals"], data: {
-    balanceMicros: null, pendingMicros: null, recordedMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: null },
-  } });
-  assert.match(result, /Earnings history is temporarily unavailable/);
-  assert.doesNotMatch(result, /No payouts returned|No earnings recorded|>0\.00</);
+test("fleet scan refresh states retain only the last complete result", () => {
+  const complete = {
+    source: "upstream", totalLicenses: 1, coverage: "complete",
+    startedAt: "2026-09-16T12:00:00.000Z", fetchedAt: "2026-09-16T12:01:00.000Z",
+    rows: [{ licenseId: "license-a", nodeId: "node-a", alias: "Alpha", uptime7d: 0.9, ups24hMicros: 1000000, ups7dMicros: 2000000, ups30dMicros: 3000000, upsAllMicros: 4000000, leased: false, bound: true, flagged: false }],
+  };
+  const retained = { resource: { identity: "test-account:0:fleet-performance", data: complete, loading: true, refreshing: true, error: null, refreshError: null, partial: false, missing: [] }, data: complete, requested: true, refresh() {}, cancel() {} };
+  const loading = render("FleetPerformanceScan", { identity: "test-account", revision: 0, analysis: retained, onUnauthorized() {} });
+  assert.match(loading, /Scanning full fleet/);
+  assert.match(loading, /prior complete result remains visible/);
+  assert.doesNotMatch(loading, /Scanned licenses|Alpha/);
+
+  const partial = render("FleetPerformanceScan", { identity: "test-account", revision: 0, analysis: { ...retained, resource: { ...retained.resource, loading: false, refreshing: false, partial: true } }, onUnauthorized() {} });
+  assert.match(partial, /latest scan did not prove complete coverage/);
+  assert.match(partial, /prior complete result remains visible/);
+  assert.doesNotMatch(partial, /Scanned licenses/);
+
+  const failed = render("FleetPerformanceScan", { identity: "test-account", revision: 0, analysis: { resource: { identity: "test-account:0:fleet-performance", data: null, loading: false, refreshing: false, error: "The scan failed.", refreshError: null, partial: false, missing: [] }, data: null, requested: true, refresh() {}, cancel() {} }, onUnauthorized() {} });
+  assert.match(failed, /The scan failed\./);
+  assert.match(failed, /current returned page remains the fallback/);
+  assert.doesNotMatch(failed, /Scanned licenses|Alpha/);
 });
 
-test("Rewards surfaces every provider reward window without inventing values", () => {
+test("partial rewards keep balances unavailable and never fabricate a zero or a chart", () => {
+  const result = render("Rewards", { missing: ["rewards.balance", "rewards.allocations-summary", "rewards.daily-statistics", "rewards.withdrawals"], data: {
+    balanceMicros: null, pendingMicros: null, recordedMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: null },
+  } });
+  assert.match(result, /Reward balances/);
+  assert.match(result, /Lifetime recorded rewards/);
+  assert.match(result, /Temporarily unavailable/);
+  assert.match(result, /No reward balances have been returned for this account yet/);
+  assert.doesNotMatch(result, />0\.00<|\$0\.00|No earnings recorded|Earnings trend|Reward performance profile|Reward workspace/);
+});
+
+test("Rewards keeps the provider window it owns and leaves the duplicated windows to Overview", () => {
   const html = render("Rewards", { missing: [], data: {
     balanceMicros: "340000000", pendingMicros: "2500000", recordedMicros: "440000000",
     rewardWindows: { todayMicros: "1000000", thisWeekMicros: "7000000", last7DaysMicros: "9000000" },
     daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: null },
   } });
-  for (const label of ["Today (UTC)", "This week (UTC)", "Last 7 days", "Lifetime recorded"]) assert.match(html, new RegExp(label.replace(/[()]/g, "\\$&")));
-  for (const amount of ["$1.00", "$7.00", "$9.00", "$440.00"]) assert.ok(html.includes(amount), amount);
-  assert.match(html, /Lifetime recorded rewards/);
+  for (const label of ["Available rewards", "Pending rewards", "Lifetime recorded rewards", "This week (UTC)"]) assert.ok(html.includes(label), label);
+  for (const amount of ["$340.00", "$2.50", "$440.00", "$7.00"]) assert.ok(html.includes(amount), amount);
+  // The account 24H and 7D totals and the daily series are owned by Overview and
+  // Trends, so Rewards must not repeat them.
+  assert.doesNotMatch(html, /Today \(UTC\)|Last 7 days|Daily rewards for 30D|Reward workspace/);
   assert.doesNotMatch(html, /NaN|undefined|manage\\.unetwork\\.io/);
 });
 
@@ -532,20 +938,23 @@ test("pagination offers previous-page recovery and does not invent a total", () 
 test("every account page renders its populated read projection", () => {
   const today = new Date().toISOString().slice(0, 10);
   const summary = { balanceMicros: "340000000", pendingMicros: "2500000", recordedMicros: "440000000", rewardWindows: { todayMicros: "1000000", thisWeekMicros: "7000000", last7DaysMicros: "9000000" }, daily: [{ date: today, amountMicros: "1000000" }], withdrawals: [{ date: today, amountMicros: "100000000", source: "Rewards withdrawal", status: "Completed" }], licenseSummary: { totalLicensesCount: 3, boundLicensesCount: 2, leasedLicensesCount: 1 }, bridge: { transitAssetCount: 0 } };
-  for (const page of ["Overview", "Rewards"]) {
-    const html = render(page, { data: summary, missing: [] });
-    assert.match(html, /340\.00/, page);
-    assert.match(html, /Daily rewards for 30D/, page);
-    assert.ok(html.includes("<title>" + today + ": $1.00 rewards</title>"), "Chart tooltips must contain accessible text");
-    assert.match(html, /Completed/, page);
-    assert.doesNotMatch(html, /NaN|undefined|Invalid Date|NDX/, page);
-    assert.match(html, /USD reward value/);
-    assert.doesNotMatch(html, /manage\.unetwork\.io/, page);
-    for (const value of ["bar", "line", "area"]) assert.ok(html.includes('value="' + value + '"'));
-    assert.match(html, />1D</);
-  }
+  const overview = render("Overview", { data: summary, missing: [] });
+  for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(overview.includes(label), label);
+  assert.ok(overview.includes("<title>" + today + ": $1.00 rewards</title>"), "Chart tooltips must contain accessible text");
+  assert.match(overview, /Last 7 days/);
+  assert.doesNotMatch(overview, /aria-label="Chart period"|Earnings chart type|Earnings view|View earnings data/);
+  assert.match(overview, /USD reward value/);
+  assert.doesNotMatch(overview, /NaN|undefined|Invalid Date|NDX|manage\.unetwork\.io/);
+  const rewards = render("Rewards", { data: summary, missing: [] });
+  assert.match(rewards, /340\.00/);
+  assert.match(rewards, /This week \(UTC\)/);
+  assert.match(rewards, /USD reward value/);
+  assert.doesNotMatch(rewards, /NaN|undefined|Invalid Date|NDX|manage\.unetwork\.io/);
+  // PR #3: the reward profile and the account earnings trend left Rewards for
+  // the interpretation and history surfaces, so no chart renders here.
+  assert.doesNotMatch(rewards, /Daily rewards for 30D|Reward performance profile|Earnings view|Reward workspace|chart-panel|chart-hit-area/);
   const nodes = render("Nodes", { missing: [], data: { fleetSummary: [{ boundLicenses: 2, availableToLease: 1, ups7dMicros: 7000000 }], daily: summary.daily, licensePerformance: [{ alias: "Test license", nodeId: "test-node-1", bound: true, ups24hMicros: 1000000, ups7dMicros: 7000000, upsAllMicros: 12000000 }] } });
-  assert.match(nodes, /Fleet performance/); assert.match(nodes, /Test license/); assert.match(nodes, /12\.00/);
+  assert.match(nodes, /Operate the fleet/); assert.match(nodes, /Fleet table/); assert.match(nodes, /Test license/); assert.match(nodes, /\$7\.00/);
   const licenses = render("LicenseInventory", inventoryProps({
     licenses: [
       { id: "test-license", alias: "Test inventory", isBound: true, isLeased: false, attested: true },
@@ -557,7 +966,7 @@ test("every account page renders its populated read projection", () => {
     indexedAt: today + "T12:00:00.000Z",
   }));
   assert.match(licenses, /Test inventory/); assert.match(licenses, /Test group/); assert.match(licenses, /Search all 3 licenses by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
-  assert.match(licenses, /Refresh inventory/); assert.match(licenses, /Last check-in \(snapshot\)/); assert.match(licenses, /Snapshot captured/);
+  assert.match(licenses, /Refresh inventory/); assert.match(licenses, /Inventory data freshness/); assert.match(licenses, /Snapshot captured/); assert.match(licenses, /Prepare distribution/);
   const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
   assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/);
   const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };
@@ -571,8 +980,8 @@ test("every account page renders its populated read projection", () => {
 test("empty account pages do not fabricate activity or balances", () => {
   const summary = { balanceMicros: null, pendingMicros: null, recordedMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: null } };
   const pages = [
-    ["Rewards", { data: summary, missing: [] }, /No payouts returned/],
-    ["Nodes", { data: { fleetSummary: [], daily: [], licensePerformance: [] }, missing: [] }, /No fleet performance records returned/],
+    ["Rewards", { data: summary, missing: [] }, /No reward balances have been returned/],
+    ["Nodes", { data: { fleetSummary: [], daily: [], licensePerformance: [] }, missing: [] }, /No fleet performance rows returned/],
     ["LicenseInventory", inventoryProps({ licenses: [] }), /No licenses returned/],
     ["Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 0, requests: [] } }, /No bridge requests returned/],
     ["Account", { data: { kyc: null, wallet: null, messaging: null }, settings: false }, /No verification status returned/],
@@ -585,17 +994,63 @@ test("empty account pages do not fabricate activity or balances", () => {
   }
 });
 
-test("overview exposes provider reward windows and native drilldown links", () => {
+test("overview leads with four primary KPIs and only contextual drilldowns", () => {
   const html = render("Overview", { missing: [], data: {
     balanceMicros: "1250000", recordedMicros: "20000000", pendingMicros: "2000000",
     rewardWindows: { todayMicros: "1", thisWeekMicros: "5000000", last7DaysMicros: "7500000" },
     daily: [], withdrawals: [], bridge: { transitAssetCount: 0 },
     licenseSummary: { totalLicensesCount: 8, activeLicensesCount: 5, leasedLicensesCount: 4, boundLicensesCount: 3, recentlyValidLicensesCount: 2 },
   } });
-  assert.match(html, /Today’s rewards/);
-  for (const amount of ["$0.00", "$5.00", "$7.50"]) assert.ok(html.includes(amount));
-  for (const page of ["nodes", "licenses", "rewards", "bridge"]) assert.ok(html.includes('href="#/' + page + '"'));
+  for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(html.includes(label), label);
+  for (const value of ["$0.00", "$7.50", "Bound 3"]) assert.ok(html.includes(value), value);
+  for (const page of ["nodes", "rewards"]) assert.ok(html.includes('href="#/' + page + '"'), page);
+  assert.doesNotMatch(html, /href="#\/licenses\?status=flagged"/);
+  assert.doesNotMatch(html, /signal-ticker|Recent payouts|Operator shortcuts|Your network|Account summary/);
   assert.doesNotMatch(html, /manage\.unetwork\.io|Projected|Next 30|licenses earning each day/);
+  const healthy = render("Overview", { missing: [], data: { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: 0 } }, statistics: { licensePerformance: [] }, statisticsMissing: [] });
+  assert.match(healthy, /All clear/);
+  assert.doesNotMatch(healthy, /attention-footnote/);
+  const fleetError = render("Overview", { missing: [], statisticsError: "Fleet read failed", data: { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: 0 } } });
+  assert.match(fleetError, /Fleet signals are unavailable/);
+  assert.match(fleetError, /Open Nodes to retry/);
+});
+
+test("overview keeps missing values unavailable and only opens bridge activity that exists", () => {
+  const base = { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null };
+  const unavailable = render("Overview", { missing: ["licenses.uno-summary", "rewards.allocations-summary"], data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: null } } });
+  for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(unavailable.includes(label), label);
+  // Every primary KPI stays "—" instead of becoming a fabricated zero.
+  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 4);
+  assert.doesNotMatch(unavailable, /href="#\/bridge"/);
+  assert.match(unavailable, /Some account data needs a retry/);
+
+  const active = render("Overview", { missing: [], statisticsMissing: [], data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: 2 } }, statistics: { licensePerformance: [{ flagged: true, bound: true, leased: false, uptime7d: 0.5, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0 }] } });
+  assert.match(active, /1 flagged license returned/);
+  assert.match(active, /2 assets in transit/);
+  assert.ok(active.includes('href="#/licenses?status=flagged"'));
+  assert.ok(active.includes('href="#/bridge"'));
+  assert.ok(active.includes("50.00%"));
+  const many = render("Overview", { missing: [], data: { ...base, pendingMicros: "5000", rewardWindows: undefined, bridge: { transitAssetCount: 2 } }, statistics: { licensePerformance: [{ flagged: true, uptime7d: 0 }, { flagged: true, uptime7d: 0.4 }, { flagged: false, uptime7d: 0 }] } });
+  assert.match(many, /2 flagged licenses returned/);
+  assert.match(many, /2 licenses report 0% uptime/);
+  assert.ok(many.includes('<span class="attention-count">4</span>'));
+  // Highest severity first: flagged (urgent), zero uptime (review), then the
+  // informational pending and transit items.
+  const severityOrder = ["flagged licenses returned", "report 0% uptime", "Pending rewards are waiting", "assets in transit"].map(text => many.indexOf(text));
+  assert.deepEqual(severityOrder, [...severityOrder].sort((a, b) => a - b));
+  assert.ok(severityOrder.every(index => index >= 0), "every attention item must render");
+
+  // A performance source the read reports as missing must not become a flagged
+  // or uptime conclusion, and the freshness line only appears when it is real.
+  const partial = render("Overview", { missing: [], statisticsMissing: ["statistics.license-performance"], data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: 0 } }, statistics: { licensePerformance: [{ flagged: true, bound: true, leased: false, uptime7d: 0, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0 }] } });
+  assert.match(partial, /Fleet performance is only partially returned/);
+  assert.match(partial, /Some fleet signals are unavailable/);
+  assert.doesNotMatch(partial, /flagged license returned|report 0% uptime/);
+
+  const fresh = render("Overview", { missing: [], dataUpdatedAt: "2026-09-13T12:00:00Z", statisticsUpdatedAt: "2026-09-13T13:30:00Z", demo: true, data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: 0 } } });
+  assert.match(fresh, /Account summary read at Sep 13, 2026/);
+  assert.match(fresh, /Fleet performance read at Sep 13, 2026/);
+  assert.match(fresh, /Synthetic demo data/);
 });
 
 test("native node details retain full identifiers and format uptime fractions", () => {
@@ -603,10 +1058,23 @@ test("native node details retain full identifiers and format uptime fractions", 
     fleetSummary: [{ avgUptime: 0.975, bestUptime: 1, worstUptime: 0, boundLicenses: 1 }], daily: [],
     licensePerformance: [{ licenseId: "owned-license-full-identifier", nodeId: "owned-node-full-identifier", alias: "My node", uptime7d: 0.75, bound: true, leased: false, flagged: false, ups30dMicros: 13000000 }],
   } });
-  for (const text of ["97.50%", "100.00%", "0.00%", "75.00%", "owned-license-full-identifier", "owned-node-full-identifier", "13.00"]) assert.ok(html.includes(text), text);
-  assert.match(html, /<details/);
-  assert.match(html, /<summary[^>]*>My node/);
+  for (const text of ["75.00%", "owned-license-full-identifier", "owned-node-full-identifier", "Fleet table", "7D rewards"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /<details/);
   assert.doesNotMatch(html, /href="https:|Full statistics/);
+});
+
+test("Nodes promotes a verified complete scan to the fleet-wide operating scope", () => {
+  const scan = {
+    source: "upstream", totalLicenses: 2, coverage: "complete",
+    startedAt: "2026-09-16T12:00:00.000Z", fetchedAt: "2026-09-16T12:01:00.000Z",
+    rows: [
+      { licenseId: "license-a", nodeId: "node-a", alias: "Alpha", uptime7d: 0.98, ups24hMicros: 1000000, ups7dMicros: 120000000, leased: true, bound: true, flagged: false },
+      { licenseId: "license-b", nodeId: "node-b", alias: "Beta", uptime7d: 0, ups24hMicros: 0, ups7dMicros: 0, leased: true, bound: false, flagged: true },
+    ],
+  };
+  const html = render("Nodes", { missing: [], data: { fleetSummary: [], daily: [], licensePerformance: [] }, scan: { resource: { identity: "test-account:0:fleet-performance", data: scan, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] }, data: scan, requested: true, refresh() {}, cancel() {} } });
+  for (const text of ["Full fleet · received", "Ownership-checked result", "Refresh full fleet", "Full fleet · 2 licenses", "Complete-scan counts", "Needs review", "0% uptime", "Alpha", "Beta"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /Current page ·/);
 });
 
 test("node analytics exposes returned hourly incentives and withdrawal summaries", () => {
@@ -616,8 +1084,8 @@ test("node analytics exposes returned hourly incentives and withdrawal summaries
     fleetSummary: [{ boundLicenses: 1, availableToLease: 2, ups24hMicros: 1000000, ups7dMicros: 7000000, ups30dMicros: 30000000, flaggedLicenses: 0, avgUptime: null, bestUptime: null, worstUptime: null }],
     daily: [], licensePerformance: [],
   } });
-  for (const text of ["Hourly incentives", "Withdrawal summary", "24-hour rewards", "30-day rewards", "$1.25", "$4.00"]) assert.ok(html.includes(text), text);
-  assert.match(html, /View hourly incentive data/);
+  for (const text of ["Operate the fleet", "Fleet table", "Current page", "7D rewards"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /Hourly incentives|Withdrawal summary|View hourly incentive data|\$1\.25|\$4\.00/);
   assert.doesNotMatch(html, /NaN|undefined|Invalid Date/);
 });
 
@@ -684,10 +1152,10 @@ test("a current unauthorized account read clears data and invalidates displayed 
   assert.match(states.at(-1).error, /session has ended/);
   assert.equal(invalidations, 1);
   assert.match(source, /setSession\(signedOutSession\);\s+setAuthErrorCode\(null\)/);
-  // Every account-scoped resource read binds the revision and the session
-  // invalidation. Keep the exact count so a newly added read or a dropped
-  // binding both require an intentional test update.
-  assert.equal((source.match(/revision, expireSession\)/g) ?? []).length, 7);
+  // Every account-scoped resource read is namespaced and bound to the session
+  // generation, so a same-wallet re-login cannot reuse the old tenant snapshot.
+  assert.match(source, /cacheKey: `summary:\$\{identity\}`/);
+  assert.match(source, /scopeKey: sessionKey/);
   assert.match(source, /<History[^>]*onUnauthorized=\{expireSession\}/);
 });
 
@@ -715,6 +1183,21 @@ test("temporary read failures do not sign out a user; partial responses retain v
   assert.equal(partial.at(-1).partial, true);
   assert.equal(partial.at(-1).data.balanceMicros, "1000000");
   assert.deepEqual(partial.at(-1).missing, ["rewards.withdrawals"]);
+});
+
+test("revalidation keeps the last successful resource snapshot visible", async () => {
+  const previous = { identity: "account", data: { balanceMicros: "1000000" }, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [], updatedAt: "2026-09-13T12:00:00.000Z" };
+  const states = [];
+  views.startResourceRead("account", async () => { throw new views.BffClientError("PROVIDER_TIMEOUT", 504); }, state => states.push(state), undefined, { previous });
+  await flushReads();
+  assert.equal(states[0].data.balanceMicros, "1000000");
+  assert.equal(states[0].loading, true);
+  assert.equal(states[0].refreshing, true);
+  assert.equal(states.at(-1).data.balanceMicros, "1000000");
+  assert.equal(states.at(-1).loading, false);
+  assert.equal(states.at(-1).refreshing, false);
+  assert.match(states.at(-1).refreshError, /last successful snapshot/);
+  assert.equal(states.at(-1).updatedAt, previous.updatedAt);
 });
 
 test("page cleanup cancels its request and timeouts present a recoverable error", async () => {

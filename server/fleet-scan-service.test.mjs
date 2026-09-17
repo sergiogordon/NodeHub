@@ -272,7 +272,7 @@ test("the fleet-performance route answers exactly as it did before the job servi
   assert.equal(body.data.rows.length, 3);
   assert.equal(body.data.rows[0].licenseId, "license-1");
   assert.match(body.data.fetchedAt, /^\d{4}-\d{2}-\d{2}T/);
-  assert.deepEqual(Object.keys(body.data).sort(), ["coverage", "fetchedAt", "rows", "source", "startedAt", "totalLicenses"]);
+  assert.deepEqual(Object.keys(body.data).sort(), ["coverage", "fetchedAt", "metadataCoverage", "rows", "source", "startedAt", "totalLicenses"]);
   assert.deepEqual(body.sources, [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }]);
 
   const readAgain = await live.load(FLEET_PERFORMANCE_ROUTE, {}, new URLSearchParams());
