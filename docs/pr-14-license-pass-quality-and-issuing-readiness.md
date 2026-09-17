@@ -1,404 +1,400 @@
-# PR #14 Agent Plan: License Pass Quality and Issuing Readiness
+# PR #14 Agent Plan: License Pass Lifecycle, Recovery, and Product Hardening
 
 ## Objective
 
-Run the final License Pass product-quality pass after PR #12 and PR #13, then prepare the UI architecture for a future verified issuing route without pretending that route exists today.
+Finish License Pass after PR #12 (pool configuration) and PR #13 (public lease-code issuance) by adding the operator lifecycle view, ambiguous-outcome recovery, operational controls, and the final product-quality pass.
 
-The goal is not to add speculative publishing. The goal is to make License Pass feel finished now and make the eventual provider integration land cleanly later.
+This PR must build on the verified provider contract in `docs/provider-lease-code-contract.md` and must not invent unverified provider states.
 
 The guiding rule:
 
-> Finish the product state we actually have, and isolate the future state behind a clean contract.
+> Make every issued code traceable operationally without ever exposing the code itself to the wrong place.
 
 ---
 
 # Product outcome
 
-After this PR, License Pass should feel complete even while issuing remains unavailable.
+After this PR, a UNO should be able to:
 
-An operator should be able to:
+- configure a dispenser pool
+- place a Request License experience on a website
+- safely issue one provider lease code per request
+- see which internal license was allocated
+- understand whether an allocation is reserved, issued, ambiguous, failed-safe, or otherwise locally known
+- stop new requests instantly
+- remove licenses from a pool
+- investigate ambiguous outcomes without causing a second provider create
+- understand pool capacity and request history
+- recover operationally when the provider or NodeHub has a partial failure
 
-- Arrive from Licenses or open License Pass directly
-- Find pass-ready licenses quickly
-- Understand why a license cannot be used
-- Build and modify a selection
-- Review inherited lease defaults
-- Choose a delivery format
-- Prepare a truthful local pass record
-- Understand exactly what is and is not possible next
-- Return to Licenses without losing context
+The public requester should receive only what they need to activate their leased license.
 
-No dead controls, fake links, fabricated codes, or unexplained disabled actions should remain.
+---
+
+# Verified lifecycle boundaries
+
+PR #15 proves:
+
+- provider generation creates a persistent code-bearing lease record before any ULO/device claim
+- the code is tied to the selected license through the license-scoped create/readback path
+- provider revocation uses `licenses_end_license_lease`
+- revocation endpoint name/body are source-verified, but successful live revocation/readback behavior has not yet been observed
+- claim/bind transitions have not yet been safely captured
+- code TTL/reuse/single-use behavior remains unknown
+
+Therefore this PR must distinguish **NodeHub allocation state** from **provider claim/bind state**.
+
+Do not label an issued code `claimed`, `bound`, `expired`, or `unused` unless a later verified read supports that state.
 
 ---
 
 # Scope
 
-## 1. End-to-end interaction audit
+## 1. Add an UNO-facing dispenser operations dashboard
 
-Use the app from the perspective of a real UNO.
+License Pass should now have two clear modes or sections:
 
-Walk every path repeatedly:
+### Configure
 
-- Licenses -> select -> License Pass
-- License Pass direct open
-- Search -> select -> prepare
-- Handoff with changed license state
-- Remove/add licenses
-- Change label/format after preparation
-- Return to Licenses
-- Re-enter License Pass
-- Sign out / switch account
+Pool membership, terms, public integration, enable/disable.
 
-For every interaction ask:
+### Activity
 
-- Is the next action obvious?
-- Is this click necessary?
-- Does this label match the operator's mental model?
-- Does the UI explain a disabled state before the operator clicks it?
-- Does the page retain context?
-- Is any information repeated?
-- Is any implementation language still visible without a reason?
+Recent public requests and internal allocation outcomes.
 
-Remove more than you add.
+Activity rows should show safe operational fields such as:
+
+- allocation ID
+- created time
+- masked/internal license reference for the UNO
+- local state
+- lease start/end observed from provider when available
+- requested terms
+- dispenser source
+- safe error category
+
+Never show the lease code in the activity list.
 
 ---
 
-## 2. Standardize terminology
+## 2. Define local allocation states clearly
 
-Choose one consistent vocabulary and apply it across Licenses and License Pass.
+Use a small explicit local state machine.
 
-Recommended concepts:
+Recommended semantics:
 
-- Pass-ready
-- Selected
-- Needs review / unavailable
-- Pass label
-- Delivery format
-- Provider defaults
-- Prepared pass
-- Issuing unavailable
+- `reserved`: NodeHub owns the candidate lock; provider create not yet confirmed
+- `issued`: provider readback confirmed a lease/code was created
+- `failed_safe`: failure occurred before any possible provider create, or no lease was verified
+- `ambiguous`: provider create may have happened and final authoritative state could not be resolved
+- `released`: reservation was intentionally returned before provider create
 
-Avoid switching among:
+Names may vary, but tests and UI copy must distinguish them.
 
-- dispenser
-- draft
-- handoff
-- distribution
-- public distribution
-- local draft
-- pass
-
-unless the concepts are genuinely different.
-
-The route/component may keep legacy internal names temporarily, but user-facing copy should use License Pass language consistently.
+Do not overload provider words such as `active` or `pending` when the provider's naming has not been verified.
 
 ---
 
-## 3. Remove remaining implementation-language leakage
+## 3. Add ambiguous-allocation quarantine and recovery
 
-Search the full License Pass flow for copy such as:
+An `ambiguous` allocation is not eligible for reuse.
 
-- provider route
-- discovered route inventory
-- write contract
-- post-write behavior
-- account-scoped preparation
-- local browser state
-- snapshot contract
+Requirements:
 
-Keep technical detail only inside an expandable Data Quality / Technical details area when it materially helps support/debugging.
+- associated license remains quarantined from the public pool
+- no automatic provider create retry
+- admin activity view clearly marks `Needs investigation`
+- operator can trigger a safe read-only reconciliation
+- reconciliation may call authoritative provider readback for that same license
 
-Primary copy should explain operator consequences instead.
+If reconciliation finds a code-bearing lease record:
 
-Example:
+- transition local state to `issued`
+- do not expose the lease code in normal admin UI
 
-Instead of:
-`No verified provider write contract exists.`
+If reconciliation proves no lease exists according to a verified no-lease readback contract:
 
-Prefer:
-`Issuing is not available yet, so NodeHub cannot create a link or lease from this pass.`
+- release the license back to the pool only when that no-lease behavior has been safely established
 
-Technical details may then explain why.
+Until no-lease readback semantics are verified, fail closed.
 
 ---
 
-## 4. Create an issuing adapter boundary
+## 4. Add dispenser kill switch and pool safety controls
 
-Define a narrow internal interface for future issuing behavior.
+The UNO needs immediate control over public issuance.
 
-The UI should not call speculative endpoints.
+Support:
 
-The adapter may expose conceptual states such as:
+- enable/disable dispenser
+- rotate public dispenser identifier if supported by architecture
+- remove licenses from future allocation
+- optionally cap daily issuance count at NodeHub level
 
-- unsupported
-- available
-- preparing
+Disabling the dispenser must:
+
+- block new public requests
+- not revoke already issued provider leases
+- not destroy audit records
+
+Pool removal must not mutate an already issued lease.
+
+---
+
+## 5. Add operational pool health
+
+Show useful admin signals:
+
+- configured licenses
+- currently allocatable
+- locally reserved
 - issued
-- failed
-- verification-pending
+- ambiguous/quarantined
+- recent successful requests
+- recent failed-safe requests
 
-And future issued data such as:
+Do not expose internal counts on the public request surface.
 
-- pass ID
-- delivery URL
-- embed snippet
-- provider lease/reference ID
-- created timestamp
-
-Do not fabricate any of these values today.
-
-Current implementation should always resolve to `unsupported` unless a verified route is actually added later.
-
-The purpose is to prevent future issuing logic from being mixed directly into the page component.
+If current provider state is stale or unavailable, reflect uncertainty rather than presenting a false available count.
 
 ---
 
-## 5. Define the future safe issuing sequence
+## 6. Add safe manual reconciliation
 
-Document and encode expectations for a future provider integration.
+For one allocation/license at a time, allow an authenticated UNO to refresh authoritative provider lease readback.
 
-Any future issuing action must follow this sequence:
+Requirements:
 
-1. Revalidate session/account identity.
-2. Revalidate every selected license.
-3. Fetch current provider defaults.
-4. Present exact terms before submission if issuing creates leases or commitments.
-5. Require explicit operator confirmation.
-6. Send one provider request.
-7. Read back provider state.
-8. Only present the pass as issued when readback confirms it.
-9. If outcome is ambiguous, do not retry automatically.
-10. Keep enough request/reference information for support diagnostics without exposing secrets.
+- ownership check first
+- no provider write
+- one readback per operator action
+- result updates local allocation state only when contract supports the conclusion
+- code value must be discarded/redacted unless a narrowly approved secure recovery flow exists
 
-No agent implementing this PR should add an issuing endpoint merely to satisfy the interface.
+This is primarily for ambiguous outcomes and support diagnostics.
 
 ---
 
-## 6. Prepared-pass summary refinement
+## 7. Keep revocation behind a separate safety gate
 
-The final prepared state should be useful, not merely a success callout.
+PR #15 discovered the provider revocation RPC:
 
-Show:
+`licenses_end_license_lease`
 
-- Pass label
-- Number of selected licenses
-- Delivery format
-- Provider defaults summary
-- Preparation timestamp
-- Current state: Prepared locally / Issuing unavailable
+But successful live revocation behavior and no-lease readback semantics remain unverified.
 
-Allow:
+Therefore:
 
-- Edit selection
-- Edit details
-- Discard prepared pass
+- do not expose a production `Revoke issued pass` button merely because the endpoint name is known
+- keep any internal revocation adapter feature-gated and source-approved
+- require a dedicated safe live validation before enabling it
 
-Do not add Copy Link, QR, Embed, Send, or Publish actions while no issued artifact exists.
-
-If the pass becomes outdated, make the update action obvious:
-
-`Refresh prepared pass`
-
-If it becomes unsafe because a license changed eligibility, use a stronger state:
-
-`Selection needs review`
+If the repo later contains verified revocation success/readback evidence, implement it as a separate confirmed action with explicit irreversible confirmation and post-write readback.
 
 ---
 
-## 7. State and copy polish
+## 8. Plan claim/bind observation without fabricating it
 
-Audit every state:
+The product ultimately needs to know when a ULO claims the code and binds a device, but PR #15 did not establish that contract.
 
-### Healthy
+This PR should add the architectural seam for future claim observation, not a guessed state.
 
-Keep copy short.
+Document the next research experiment needed:
 
-### Loading
+1. issue a safe test code
+2. claim it with a controlled ULO account/device
+3. capture provider state before/after claim
+4. identify authoritative read endpoint and changed fields
+5. determine whether code remains readable/reusable
+6. determine device/bound transition semantics
 
-Do not replace the whole page if useful prior data exists.
+Until then, an `issued` allocation means only:
 
-### Inventory building
+> Provider lease/code creation was confirmed.
 
-Explain progress without making it look broken.
-
-### Partial/unavailable data
-
-State what the operator can still do.
-
-### No ready licenses
-
-Provide a useful explanation and a direct path back to Licenses.
-
-### Handoff changed
-
-Name the affected license and reason.
-
-### Prepared but outdated
-
-Explain what changed.
-
-### Issuing unsupported
-
-One concise explanation, not repeated across several cards.
+It does not mean the recipient claimed or bound it.
 
 ---
 
-## 8. Mobile polish
+## 9. Public success-state polish
 
-License Pass is an action workflow and should work comfortably on a phone.
+The hosted/embed request experience should feel finished.
 
-Verify:
+On success:
 
-- Search stays reachable
-- Selection controls remain obvious
-- Selected count does not scroll away unnecessarily
-- Row text does not become excessively tall
-- Builder controls use full-width touch-friendly layout
-- Prepared summary remains readable
-- Bottom actions do not hide behind browser chrome
+- show the lease code prominently
+- provide one clear Copy Code action
+- explain the activation path in concise steps
+- avoid exposing provider implementation terms
+- no license ID anywhere
 
-Consider a sticky mobile selection/preparation bar only if it removes repeated scrolling and remains accessible.
+Suggested guidance:
 
----
+1. Open Unetwork.
+2. Choose License Operator.
+3. Enter this lease code.
+4. Continue sign-in/binding in the app.
 
-## 9. Accessibility pass
+Security requirements:
 
-Test with keyboard and semantic inspection.
+- `Cache-Control: no-store`
+- code never enters URL/history
+- code is not included in analytics or error monitoring
+- no third-party script should receive the code through DOM scraping/event payloads where avoidable
 
-Verify:
-
-- Heading order
-- Radio group behavior
-- Checkbox naming
-- Selection count announcements
-- Focus after removal
-- Focus after preparation
-- Focus after discarding a pass
-- Error announcement behavior
-- Virtualized-list semantics from PR #13
-- 200% zoom
-- Reduced motion
-- High-contrast/system colors where practical
-- Light/dark/custom accent contrast
-
-Do not rely on badge color to distinguish ready versus unavailable.
+Add a clear warning that the code should be treated like a private access credential.
 
 ---
 
-## 10. Performance regression
+## 10. Public failure-state polish
 
-Confirm PR #12/#13 improvements survived the polish pass.
+Handle at least:
 
-Measure:
+- no licenses available
+- dispenser disabled
+- rate limited
+- temporary provider failure before create
+- ambiguous issuance outcome
+- invalid/unknown dispenser
 
-- First useful paint on direct open
-- Licenses -> License Pass route transition
-- Search responsiveness at 5,000 licenses
-- Selection updates
-- Prepare-pass interaction
-- DOM row count
-- Provider request count
+Public copy must not reveal internal license state or whether a specific license exists.
 
-No UI-polish change should reintroduce large route-entry reads or unbounded row rendering.
-
----
-
-## 11. Security and privacy regression
-
-License Pass deals with account-scoped license IDs and may eventually produce transferable artifacts.
-
-Verify now:
-
-- Handoff remains account/session scoped.
-- Another account cannot receive stale selected IDs.
-- IDs remain masked according to current account preference where appropriate.
-- No license data is written to localStorage merely for convenience unless the existing security model explicitly permits it.
-- Prepared passes do not contain fabricated secrets/codes.
-- Clipboard actions exist only for real data.
-- No future issuing adapter logs sensitive tokens or codes.
+For ambiguous provider outcomes, return a generic temporary failure. Do not expose internal quarantine details publicly.
 
 ---
 
-## 12. Remove obsolete code and styles
+## 11. Observability without secret leakage
 
-After the final UX is stable:
+Add metrics/events that help operate the dispenser:
 
-- Remove old Dispenser-only CSS no longer used.
-- Remove dead publishing-preview code.
-- Remove stale comments referring to old UI structure.
-- Remove unused icons/components.
-- Rename internal types/functions only when doing so is low-risk and clearly improves maintainability.
+Allowed examples:
 
-Do not perform a broad unrelated repo rename in this PR.
+- request count
+- success/failure count
+- pool exhaustion count
+- latency buckets
+- ambiguous allocation count
+- rate-limit count
+- dispenser ID or tenant-safe opaque key
+
+Never include:
+
+- lease code
+- bearer token
+- cookies
+- wallet signatures
+- full provider response bodies
+
+Review server logging and exception serialization explicitly.
 
 ---
 
-# Testing matrix
+## 12. Data retention and privacy
 
-Test at minimum:
+Define retention for allocation/audit records.
 
-1. Direct open, empty selection
-2. Clean handoff from Licenses
-3. Handoff with changed eligibility
-4. Foreign-account handoff
-5. Complete inventory ready
-6. Inventory building
-7. Inventory unavailable
-8. Live overlay ready
-9. Live overlay unavailable
-10. No pass-ready licenses
-11. One ready license
-12. 5,000 mixed licenses
-13. Search and select across filters
-14. Prepare pass
-15. Change label after prepare
-16. Change format after prepare
-17. Change selection after prepare
-18. License becomes ineligible after prepare
-19. Return to Licenses
-20. Re-enter License Pass
-21. Sign out
-22. Account switch
-23. Mobile portrait
-24. Tablet
-25. Desktop wide
-26. Light mode
-27. Dark mode
-28. Custom accent
-29. Keyboard-only
-30. Screen-reader semantic review
-31. Reduced motion
-32. Slow network
-33. Offline/failed refresh with prior data visible
+Keep only what is operationally required.
+
+Do not persist recipient identity because generation does not require recipient identity and the public request model does not need it for the provider call.
+
+If IPs are used for rate limiting, avoid long-term raw-IP storage where an ephemeral/hash/bucket approach is sufficient.
+
+Document retention choices.
+
+---
+
+## 13. Accessibility and mobile
+
+Verify the public requester flow separately from the authenticated UNO admin flow.
+
+Public flow:
+
+- CTA is keyboard accessible
+- pending state announced once
+- code output has a clear label
+- copy success announced politely
+- error state receives focus/announcement appropriately
+- mobile copy action is easy to use
+
+Admin flow:
+
+- activity state not communicated by color alone
+- reconciliation controls have clear names
+- tables/lists remain usable at 200% zoom
+- pool controls work on tablet/mobile
+
+---
+
+## 14. Performance and reliability pass
+
+Confirm:
+
+- public request does not scan full inventory
+- D1 candidate lookup uses indexes
+- request path has bounded provider calls
+- duplicate clicks do not create duplicate issuance attempts
+- UI disables/resists repeated submit while request is in flight
+- server still protects against duplicate requests even if client submits twice
+- admin activity pagination remains fast with large history
+
+Add stress tests around reservation contention.
+
+---
+
+## 15. End-to-end test matrix
+
+At minimum:
+
+1. One available license, one request
+2. Pool exhausted
+3. Dispenser disabled
+4. Concurrent requests
+5. Provider settings write fails
+6. Provider create fails before side effect
+7. Provider create response lost but readback confirms code
+8. Provider create/readback remains ambiguous
+9. Admin reconciles ambiguous allocation
+10. Pool member becomes leased outside NodeHub
+11. Pool member becomes bound
+12. Pool member removed during public request
+13. Account disables dispenser during request burst
+14. Rate limit hit
+15. Public success on mobile
+16. Public success with keyboard only
+17. Code absent from URL/logs/analytics
+18. Sign-out/account switch in admin view
+19. 10k allocation history rows with pagination
+20. Slow provider response
 
 ---
 
 # Likely files
 
-- `src/components/dispenser-workspace.tsx`
-- `src/lib/license-pass.ts`
-- new issuing adapter/module if helpful
-- `src/App.tsx`
-- `src/index.css`
-- route/session state helpers
-- tests
-- docs describing provider issuing integration requirements
+- License Pass admin components
+- public hosted/embed components
+- D1 allocation/dispenser schema
+- public request route from PR #13
+- `server/license-pass-provider.mjs`
+- reconciliation service/module
+- logging/metrics wrappers
+- tests/fixtures
+- `docs/provider-lease-code-contract.md`
+- new claim/revocation research follow-up doc if needed
 
 ---
 
 # Non-goals
 
-Do not implement an actual provider issuing path unless the repository now contains verified request/response evidence and the work is explicitly approved.
+Do not invent or enable without new evidence:
 
-Do not manufacture:
-
-- URLs
-- lease codes
-- QR codes
-- embed snippets
-- provider IDs
-- confirmation states
+- claimed state
+- bound state
+- code expiration
+- code single-use semantics
+- automatic unused-code revocation
+- code regeneration
+- automatic provider revoke
+- recipient email/wallet binding
 
 ---
 
@@ -406,11 +402,11 @@ Do not manufacture:
 
 PR #14 is complete when:
 
-- License Pass feels finished in its current supported state.
-- Primary copy is operator-facing rather than implementation-facing.
-- No dead or fake publishing controls remain.
-- Prepared-pass state is useful and editable.
-- Future issuing behavior is isolated behind a clear internal interface.
-- Current unsupported issuing state remains truthful.
-- Mobile, keyboard, accessibility, performance, privacy, and account-scoping checks pass.
-- The team struggles to find another meaningful License Pass UX improvement without adding a genuinely new provider capability.
+- License Pass works as an operational dispenser product, not a prototype.
+- The UNO can configure, enable/disable, and monitor the dispenser.
+- Public requests safely receive lease codes without ever seeing license IDs.
+- Ambiguous outcomes are quarantined and reconcilable without duplicate writes.
+- Admin activity gives enough safe detail for support and operations.
+- Lease codes remain out of logs, URLs, analytics, and plaintext history.
+- Unverified claim/revocation/expiration behavior is still clearly fenced off.
+- Mobile, accessibility, concurrency, performance, and security regression tests pass.
