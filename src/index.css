@@ -1625,15 +1625,14 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 
 /* ---------------------------------------------------------------------------
    Licenses: minimal, U-Dash-inspired hierarchy.
-   One compact rail replaces the stacked filter rows, the table keeps a fixed
-   eight-column grid (identity, stage, assignment, health, rewards, lease
-   activity, and open, beside the select cell), and evaluation detail stays
-   inline with the row it belongs to. Everything here is additive to the
+   One compact rail replaces the stacked filter rows, and the table keeps a
+   reduced seven-column grid (identity, status, uptime/health, rewards, lease
+   end, and open, beside the select cell). Everything here is additive to the
    existing license rules above.
    --------------------------------------------------------------------------- */
 
 /* Compact rail: search and sort on the first line, status chips under it, and
-   the reward window plus the group summary sharing one secondary line. */
+   the reward window on one secondary line. */
 .license-rail { border-bottom: 1px solid var(--border-soft); padding-bottom: 4px; }
 .license-rail .license-filter-bar { border-bottom: 0; padding-bottom: 10px; }
 .license-rail .license-chip-row { padding: 0 0 10px; }
@@ -1723,4 +1722,44 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .activity-caret { grid-column: 3; grid-row: 1; }
   .activity-uptime { grid-column: 2; grid-row: 2; text-align: left; }
   .activity-reward { grid-column: 2; grid-row: 3; text-align: left; }
+}
+
+/* PR #8 inventory simplification: the list is the primary work surface, while
+   the inspector only joins it when a license is focused. Bulk selection has one
+   supported destination (License Pass) and no longer shares focused actions. */
+.license-workbench-layout { grid-template-columns: minmax(0, 1fr); }
+.license-workbench-layout > .license-inspector { min-width: 0; }
+.license-grid { grid-template-columns: 40px minmax(220px, 1.7fr) minmax(150px, 1fr) 120px minmax(140px, 1fr) 150px 52px; min-width: 900px; }
+.license-row.is-focused { background: var(--surface-hover); box-shadow: inset 3px 0 0 var(--accent); }
+.license-row.is-focused .license-name { color: var(--accent-strong); }
+.license-identity-button[aria-pressed="true"] .license-name { color: var(--accent-strong); }
+.license-table-head .license-select-cell { padding-left: 12px; }
+.license-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--accent-soft) 42%, var(--surface-inset)); padding: 8px 10px; }
+.license-bulk-summary, .license-bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.license-bulk-summary { color: var(--text-muted); font-size: 12px; }
+.license-bulk-summary strong { color: var(--text-strong); font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+.license-bulk-actions .ui-button { min-height: 32px; min-width: 0; padding-inline: 10px; font-size: 11px; }
+.license-bulk-actions .ui-button:first-child { font-weight: 600; }
+.license-freshness { align-items: flex-start; gap: 5px 18px; margin-top: 8px; margin-bottom: 8px; padding: 8px 10px; }
+.license-freshness > span { min-width: min(100%, 280px); flex: 1 1 280px; }
+.license-freshness strong { margin-right: 4px; }
+.license-table-scroll-note { margin-bottom: 8px; }
+.license-inspector { position: static; top: auto; }
+.license-inspector-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.license-inspector-actions .ui-button { width: auto; }
+.license-inspector-actions .ui-button:first-child { flex: 1 1 auto; justify-content: center; }
+.license-inspector-links { gap: 4px 10px; }
+.license-inspector-note { font-size: 10px; }
+
+@media (min-width: 1400px) {
+  .license-workbench-layout:has(> .license-inspector) { grid-template-columns: minmax(0, 1fr) minmax(280px, 320px); }
+  .license-workbench-layout > .license-inspector { position: sticky; top: 80px; }
+}
+
+@media (max-width: 767px) {
+  .license-bulk-bar { align-items: stretch; flex-direction: column; }
+  .license-bulk-actions { width: 100%; }
+  .license-bulk-actions .ui-button { flex: 1 1 auto; }
+  .license-inspector { position: static; top: auto; }
+  .license-inspector-actions .ui-button:first-child { flex-basis: 100%; }
 }

@@ -1,12 +1,11 @@
 import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowRight, Download, PackageOpen, RefreshCw, Search, X } from "lucide-react";
-import type { LicenseGroup, LicensePendingRewards, LicenseRecord, StatisticsOverview } from "../lib/bff-client";
+import type { LicenseGroup, LicenseRecord, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatRelativeTime, maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
 import { licensePassEligibility } from "../lib/license-pass";
 import { formatUptime } from "../lib/uptime-format";
-import type { HistoryContext } from "./license-history";
-import { LicenseInspector, type LicenseEvaluationState } from "./license-inspector";
+import { LicenseInspector } from "./license-inspector";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -23,12 +22,12 @@ type SortKey = "alias" | "uptime" | "rewards" | "leaseEnd";
 type RewardWindow = "24h" | "7d" | "30d" | "all";
 
 /**
- * The complete account catalog one snapshot read returns: every projected
- * license plus the directory's own summary, groups and activation credits.
+ * The complete account catalog one snapshot read returns every projected
+ * license plus the directory's summary metadata.
  *
  * The client cache holds this for seven days, so the table treats it as the
- * static half of what it renders and takes only uptime, reward windows,
- * leased/bound/flagged state and pending allocations from the live overlay.
+ * static half of what it renders and takes only uptime, reward windows, and
+ * leased/bound/flagged state from the live overlay.
  * Every field beyond `licenses` stays optional so the snapshot the client
  * wiring produces is assignable to this shape without importing this module.
  */
@@ -108,9 +107,9 @@ function FilterChip({ active, label, count: value, onClick }: { active: boolean;
  *
  * The default table carries the facts an operator scans for: identity, status,
  * uptime/health, rewards, lease end, and the open affordance.
- * Split, pending allocations, device metadata, attestation, and provider
- * identifiers stay in the inspector and the full license workspace so the row
- * stays calm when five thousand of them render at once.
+ * Split data, device metadata, attestation, and provider identifiers stay in
+ * the full license workspace so the row stays calm when five thousand of them
+ * render at once.
  */
 const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, selected, focused, rewardWindow, masked, now, onToggle, onFocus, onOpen }: { license: License; rowIndex: number; performance?: Performance; selected: boolean; focused: boolean; rewardWindow: RewardWindow; masked: boolean; now: number; onToggle: (id: string) => void; onFocus: (license: License) => void; onOpen: (license: License) => void }) {
   const stage = statusLabel(license, performance);
@@ -134,12 +133,7 @@ const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, se
   </div>;
 });
 
-// The inspector is being reduced alongside this list. Keep this boundary
-// narrow while the parent still ships the legacy inspector declaration.
-type FocusedInspectorProps = { license: License; performance?: Performance; masked?: boolean; onOpen: () => void };
-const FocusedLicenseInspector = LicenseInspector as unknown as (props: FocusedInspectorProps) => ReturnType<typeof LicenseInspector>;
-
-export function LicenseInventory({ snapshot, snapshotStatus, performance = [], performanceUnavailable = performance.length === 0, performanceLoading = false, identity, initialSelectedIds = [], onPrepareDistribution, onRefreshInventory, onOpen, onVisibleRowsChange }: {
+export function LicenseInventory({ snapshot, snapshotStatus, performance = [], performanceUnavailable = performance.length === 0, performanceLoading = false, identity, verifiedAliases, initialSelectedIds = [], onPrepareDistribution, onRefreshInventory, onOpen, onVisibleRowsChange }: {
   /** The complete account catalog, cached client-side for seven days. */
   snapshot: { data: LicenseInventorySnapshotView | null; loading: boolean; error?: string | null; partial?: boolean } | null;
   /** What the snapshot read is doing right now, so a build is never rendered as failure. */
@@ -148,19 +142,10 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
   performance?: StatisticsOverview["licensePerformance"];
   performanceUnavailable?: boolean;
   performanceLoading?: boolean;
-  /** Legacy parent wiring retained for compatibility; focused inspection no longer owns pending data. */
-  pendingRewards?: LicensePendingRewards | null;
-  pendingRewardsUnavailable?: boolean;
-  /** Legacy parent wiring retained for compatibility; actions now live in the full workspace. */
-  historyContext?: HistoryContext;
-  /** Account identity that owns the ID-masking preference. Defaults to the history context. */
+  /** Aliases confirmed in the full license workspace, kept visible on return. */
+  verifiedAliases?: Record<string, string>;
+  /** Account identity that owns the ID-masking preference. */
   identity?: string;
-  /** Provider-reported sources the snapshot itself could not fill. */
-  missing?: string[];
-  /** Legacy parent wiring retained for compatibility; the inventory has no evaluation affordance. */
-  evaluationByLicense?: Record<string, LicenseEvaluationState>;
-  /** Legacy parent wiring retained for compatibility. */
-  canEvaluate?: boolean;
   /** License Pass handoff prepared from this account, re-seeded into the selection on return. */
   initialSelectedIds?: string[];
   /** Hands the current selection to License Pass as a local, account-scoped preparation. */
@@ -168,12 +153,8 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
   /** Rebuilds the cached catalog. The Dashboard refresh never touches it. */
   onRefreshInventory: () => void;
   onOpen: (license: License) => void;
-  /** Legacy parent wiring retained for compatibility. */
-  onEvaluate?: (license: License) => void;
   /** Keeps the detail pager aligned with the filtered/sorted inventory. */
   onVisibleRowsChange?: (rows: License[]) => void;
-  /** Legacy parent wiring retained for compatibility. */
-  onAliasSaved?: (licenseId: string, alias: string) => void;
 }) {
   const { context, updateContext } = useOperatorContext();
   const { masked, setMasked } = useLicenseIdsMasked(identity ?? "anonymous");
@@ -211,9 +192,11 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
   const performanceByLicense = useMemo(() => new Map(performance.filter(row => row.licenseId).map(row => [row.licenseId!, row])), [performance]);
   const inventory = useMemo(() => (snapshotData?.licenses ?? []).map(row => {
     const live = performanceByLicense.get(row.id);
-    if (!live) return row;
-    return { ...row, isLeased: live.leased ?? row.isLeased, isBound: live.bound ?? row.isBound, flagged: live.flagged ?? row.flagged };
-  }), [performanceByLicense, snapshotData?.licenses]);
+    const alias = verifiedAliases && Object.hasOwn(verifiedAliases, row.id) ? verifiedAliases[row.id] : row.alias;
+    const next = alias === row.alias ? row : { ...row, alias };
+    if (!live) return next;
+    return { ...next, isLeased: live.leased ?? row.isLeased, isBound: live.bound ?? row.isBound, flagged: live.flagged ?? row.flagged };
+  }), [performanceByLicense, snapshotData?.licenses, verifiedAliases]);
   // Typing has to feel immediate, so the filter runs on the deferred query
   // while the keystroke itself stays synchronous.
   const deferredQuery = useDeferredValue(query);
@@ -353,7 +336,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
 
   return <div className="space-y-5">
     <MetricStrip label="License summary" items={[
-      { label: "Total inventory", value: count(catalogReady ? providerTotal ?? inventory.length : null), details: catalogReady && snapshotAge ? [`Snapshot ${snapshotAge}`] : ["Snapshot pending"] },
+      { label: "Total inventory", value: count(catalogReady ? providerTotal ?? inventory.length : null), details: catalogReady && snapshotAge ? [`Snapshot ${snapshotAge}`] : ["Snapshot not ready"] },
       { label: "Available to pass", value: count(catalogReady ? chipCountByKey.get("available") : null), details: ["Unleased and unassigned", liveSummaryDetail] },
       { label: "Unassigned", value: count(catalogReady ? chipCountByKey.get("unassigned") : null), details: ["No device attached", liveSummaryDetail] },
       { label: "Leased", value: count(catalogReady ? chipCountByKey.get("leased") : null), details: [liveSummaryDetail] },
@@ -367,7 +350,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
         <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} onClick={() => changeStatusFilter(key)} />)}</div>
         <div className="license-rail-row license-rail-secondary"><div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>1D</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div><span className="license-view-label">Reward window · UNO</span></div>
         </div>
-        {selectedIds.size > 0 && <div className="license-action-bar" role="group" aria-label="Selected license actions"><div className="license-selection-summary"><span>{`${selectedIds.size.toLocaleString()} selected`}</span><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Hand the selected licenses to License Pass as a local, account-scoped preparation. No provider request is sent and no lease is created." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Prepare distribution</Button></div></div>}
+        {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Hand the selected licenses to License Pass as a local, account-scoped preparation. No provider request is sent and no lease is created." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Prepare distribution</Button></div></div>}
         {rebuilding && <p role="status" className="loading-line mb-3">{progressLabel ?? "Loading the complete account inventory…"}</p>}
         {searchPending && !rebuilding && <p role="status" className="loading-line mb-3">Updating local filters…</p>}
         {snapshotUnavailable && <p role="alert" className="state-callout mb-3 p-3 text-sm">The complete account inventory is unavailable right now. Refresh the inventory to rebuild the snapshot.</p>}
@@ -387,7 +370,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, performance = [], p
         {!visibleInventory.length && <div id={emptyStateId} className="license-empty-state" role="status" aria-live="polite">{emptyMessage}</div>}
       </CardContent>
     </Card>
-    {focusedLicense && <FocusedLicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} onOpen={() => onOpen(focusedLicense)} />}
+    {focusedLicense && <LicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} onOpen={() => onOpen(focusedLicense)} />}
     </div>
   </div>;
 }

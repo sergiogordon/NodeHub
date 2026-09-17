@@ -388,24 +388,32 @@ test("license workspace separates concise operational facts from technical IDs a
   const inventory = render("LicenseInventory", inventoryProps({ licenses: [license] }));
   assert.match(inventory, /Open license My device/);
   assert.match(inventory, /role="table"/);
-  // The default table is the reduced eight-column set: select, identity, stage,
-  // assignment, health, rewards, lease activity, and open.
-  assert.equal((inventory.match(/role="columnheader"/g) ?? []).length, 8);
-  assert.equal((inventory.match(/role="cell"/g) ?? []).length, 8);
-  for (const header of [">License<", ">Stage<", ">Assignment<", ">Health<", ">Lease activity<"]) assert.ok(inventory.includes(header), header);
+  // The default table is the reduced seven-column set: select, identity,
+  // status, uptime/health, rewards, lease end, and open.
+  assert.equal((inventory.match(/role="columnheader"/g) ?? []).length, 7);
+  assert.equal((inventory.match(/role="cell"/g) ?? []).length, 7);
+  for (const header of [">License<", ">Status<", ">Uptime / health<", ">Lease end<"]) assert.ok(inventory.includes(header), header);
   // Device metadata, the split, pending allocations, and provider identifiers
-  // left the row for the inspector and the full workspace.
-  assert.doesNotMatch(inventory, /Phone|UNO \/ ULO|>Pending<|Last check-in \(snapshot\)/);
+  // left the row for the full license workspace. The empty inspector and
+  // unsupported action controls are gone from the default surface.
+  assert.doesNotMatch(inventory, /Phone|UNO \/ ULO|>Pending<|Last check-in \(snapshot\)|Quick inspector|Set alias|Review lease|Message ULO|Evaluate|Create leases|Group actions|More filters|14D|90D/);
+  assert.doesNotMatch(inventory, /Focused license inspector/);
   assert.match(inventory, /name="license-search"/);
-  assert.match(inventory, /Prepare distribution/);
-  assert.match(inventory, /Prepare distribution<\/button>/);
+  assert.doesNotMatch(inventory, /Prepare distribution/);
   assert.match(inventory, /Inventory data freshness/);
+  const inspectorSource = readFileSync(new URL("../src/components/license-inspector.tsx", import.meta.url), "utf8");
+  assert.match(inspectorSource, /aria-label="Focused license inspector"/);
+  assert.doesNotMatch(inspectorSource, /Set alias|Review lease|Message ULO|Evaluate|Pending|UNO \/ ULO/);
   // Returning from License Pass re-seeds exactly the rows this account handed
   // off, and an ID the catalog no longer holds is dropped instead of selected.
   const returned = render("LicenseInventory", inventoryProps({ licenses: [license, { ...license, id: "other-license", alias: "Other device" }], initialSelectedIds: [license.id] }));
   // React 19 SSR emits the aria-* attribute before `checked`.
   assert.match(returned, /<input type="checkbox" aria-label="Select My device" checked=""\/>/);
   assert.match(returned, /1 selected/);
+  assert.match(returned, /Prepare distribution/);
+  assert.doesNotMatch(returned, /Focused license inspector/);
+  const aliased = render("LicenseInventory", inventoryProps({ licenses: [license], verifiedAliases: { [license.id]: "Renamed device" } }));
+  assert.match(aliased, /Renamed device/);
   assert.doesNotMatch(render("LicenseInventory", inventoryProps({ licenses: [license], initialSelectedIds: ["gone-license"] })), /checked=""/);
   assert.doesNotMatch(inventory, /<details|Activation start|Node ID/);
   const leased = render("LicenseDetail", { license: { ...license, isLeased: true, leaseTo: "2028-09-01T12:00:00.000Z" }, onBack() {}, historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} } });
@@ -425,7 +433,7 @@ test("the complete license inventory renders every snapshot row and takes stage 
   // Every catalog row is on screen, with the header row counted for assistive tech.
   assert.equal((ready.match(/role="row"/g) ?? []).length, rows.length + 1);
   assert.match(ready, /aria-rowcount="13"/);
-  assert.match(ready, /aria-colcount="8"/);
+  assert.match(ready, /aria-colcount="7"/);
   assert.match(ready, /aria-rowindex="13"/);
   assert.doesNotMatch(ready, /aria-busy/);
   assert.match(ready, /12 of 12 licenses shown/);
@@ -483,6 +491,7 @@ test("Licenses hands an account-scoped selection to License Pass without a secon
   // The preparation path states the boundary it keeps: a local draft only.
   assert.ok(inventorySource.includes("No provider request is sent and no lease is created"));
   assert.ok(inventorySource.includes("Prepare distribution"));
+  assert.doesNotMatch(inventorySource, /pendingRewards|evaluationByLicense|onEvaluate|ActionDialog|groupQuery|advancedOpen/);
 });
 
 test("license workspace reports lease details and never turns missing booleans into facts", () => {
@@ -965,8 +974,8 @@ test("every account page renders its populated read projection", () => {
     providerTotal: 3,
     indexedAt: today + "T12:00:00.000Z",
   }));
-  assert.match(licenses, /Test inventory/); assert.match(licenses, /Test group/); assert.match(licenses, /Search all 3 licenses by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
-  assert.match(licenses, /Refresh inventory/); assert.match(licenses, /Inventory data freshness/); assert.match(licenses, /Snapshot captured/); assert.match(licenses, /Prepare distribution/);
+  assert.match(licenses, /Test inventory/); assert.doesNotMatch(licenses, /Test group/); assert.match(licenses, /Search all 3 licenses by alias or last 4/); assert.match(licenses, /Filter licenses by status/); assert.match(licenses, /Sort licenses/); assert.match(licenses, /Highest uptime/);
+  assert.match(licenses, /Refresh inventory/); assert.match(licenses, /Inventory data freshness/); assert.match(licenses, /Snapshot<\/strong> captured/); assert.doesNotMatch(licenses, /Prepare distribution/);
   const bridge = render("Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 1, requests: [{ createdAt: today, srcChainId: 1, dstChainId: 2, licenseCount: 1, status: "Completed" }] } });
   assert.match(bridge, /1 → 2/); assert.match(bridge, /Completed/);
   const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };

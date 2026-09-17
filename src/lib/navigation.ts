@@ -8,7 +8,7 @@ export type DashboardNavigationGroup = { label: "Operate" | "Analyze" | "Support
 const OPERATE_PAGES = [
   { name: "Overview", href: "#/overview", description: "Your rewards and network participation at a glance." },
   { name: "Nodes", href: "#/nodes", description: "Operate fleet coverage, exceptions, and license drilldowns." },
-  { name: "Licenses", href: "#/licenses", description: "Your license inventory, groups, and activation credits." },
+  { name: "Licenses", href: "#/licenses", description: "Your account-wide license inventory and distribution preparation." },
 ] as const satisfies readonly DashboardPageDefinition[];
 const ANALYZE_PAGES = [
   { name: "Insights", href: "#/insights", description: "Turn returned rewards and fleet data into useful signals." },

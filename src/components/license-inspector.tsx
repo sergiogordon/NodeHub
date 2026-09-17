@@ -78,7 +78,7 @@ export function LicenseInspector({ license, performance, masked = false, onOpen 
     }
   };
 
-  return <Card className="license-inspector" aria-label="Selected license inspector">
+  return <Card className="license-inspector" aria-label="Focused license inspector">
     <CardHeader className="license-inspector-header">
       <div className="min-w-0">
         <p className="license-inspector-kicker">Focused license</p>
