@@ -428,7 +428,7 @@ test("the live BFF resolves the audience from the account, gates it, and never s
     if (parsed.pathname.startsWith("/functions/v1/")) writeAttempts += 1;
     throw new Error(`Unexpected upstream path: ${parsed.pathname}`);
   };
-  const server = (await import("./bff.mjs")).createBffServer({ config: { mode: "live", allowedOrigins: [origin], messagingLiveAccepted: true }, upstreamFetch });
+  const server = (await import("./bff.mjs")).createBffServer({ config: { mode: "live", allowedOrigins: [origin], messagingLiveAccepted: true, messagingIdempotencyAccepted: true }, upstreamFetch });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
 

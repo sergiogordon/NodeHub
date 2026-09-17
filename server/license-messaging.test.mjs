@@ -40,7 +40,7 @@ function conversationFor(state) {
   };
 }
 
-function harness({ liveAccepted = true } = {}) {
+function harness({ liveAccepted = true, idempotencyAccepted = true } = {}) {
   const state = {
     session: { walletAddress: wallet, subjectId: "owner", accessToken: "unit-access" },
     leaseId: "lease-1",
@@ -98,7 +98,7 @@ function harness({ liveAccepted = true } = {}) {
     if (state.writeMode === "subject-mismatch") return { message: { ...message, senderUserId: "foreign-subject" } };
     return { message };
   };
-  const service = createLicenseMessaging({ sessions, readOwnedMessagingTarget: target, readMessagingConversation: detail, request, liveAccepted, now: () => state.now });
+  const service = createLicenseMessaging({ sessions, readOwnedMessagingTarget: target, readMessagingConversation: detail, request, liveAccepted, idempotencyAccepted, now: () => state.now });
   return { state, service };
 }
 
@@ -279,7 +279,7 @@ for (const initiallyEmpty of [false, true]) test(`live BFF messaging flow authen
     }
     throw new Error(`Unexpected upstream path: ${parsed.pathname}`);
   };
-  const server = (await import("./bff.mjs")).createBffServer({ config: { mode: "live", allowedOrigins: [origin], messagingLiveAccepted: true }, upstreamFetch });
+  const server = (await import("./bff.mjs")).createBffServer({ config: { mode: "live", allowedOrigins: [origin], messagingLiveAccepted: true, messagingIdempotencyAccepted: true }, upstreamFetch });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
 

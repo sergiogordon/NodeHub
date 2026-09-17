@@ -24,7 +24,7 @@ import { TenantDirectoryError, createEncryptedFileTenantDirectory, createTenantD
 import { ALIAS_COMMAND_CONTRACT, ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
 import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
-import { MESSAGING_CONFIRM_ROUTE, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE, MESSAGING_ROUTES, createLicenseMessaging, normalizeMessageBody, parseMessagingQuery } from "./license-messaging.mjs";
+import { MESSAGING_CONFIRM_ROUTE, MESSAGING_IDEMPOTENCY_ACCEPTED, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE, MESSAGING_ROUTES, createLicenseMessaging, normalizeMessageBody, parseMessagingQuery } from "./license-messaging.mjs";
 import { MESSAGING_BROADCAST_AUDIENCE_ROUTE, MESSAGING_BROADCAST_CONFIRM_ROUTE, MESSAGING_BROADCAST_PREVIEW_ROUTE, MESSAGING_BROADCAST_ROUTES, createMessagingBroadcast } from "./license-broadcast.mjs";
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
@@ -636,6 +636,7 @@ export function configFromEnv(env) {
       && localEnvironment
       && env.UNETWORK_LIVE_MESSAGING === "1"
       && allowedOrigins.every(isLoopbackOrigin),
+    messagingIdempotencyAccepted: MESSAGING_IDEMPOTENCY_ACCEPTED,
     localAuthEnabled: env.NODE_ENV !== "production" && env.BFF_LOCAL_AUTH === "1",
     // Skips wallet sign-in entirely and returns a fixed, obviously-fake
     // authenticated session so the fixture-backed UI can be reviewed without
@@ -816,13 +817,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // order. A Worker has no persistent filesystem, so a store left on the
   // filesystem would report success while writing nothing.
   if (d1DatabaseFromEnv(env)) assertNoFilesystemStores(env);
+  const allowedOrigins = normalizeAllowedOrigins(config.allowedOrigins);
   const runtimeConfig = Object.freeze({
     ...config,
     localAuthEnabled: config.localAuthEnabled === true,
     // Second, independent gate: even a misconfigured config object cannot
     // enable the demo session outside fixture mode.
     demoSessionEnabled: config.demoSessionEnabled === true && config.mode === "fixture",
-    allowedOrigins: normalizeAllowedOrigins(config.allowedOrigins),
+    allowedOrigins,
     upstreamTimeoutMs: boundedInteger(config.upstreamTimeoutMs, {
       fallback: DEFAULT_UPSTREAM_TIMEOUT_MS,
       min: 100,
@@ -836,6 +838,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       errorCode: "BFF_UPSTREAM_MAX_RESPONSE_BYTES_INVALID",
     }),
     messagingLiveAccepted: config.messagingLiveAccepted === true,
+    // Idempotent provider sends are still a loopback-only test seam. Production
+    // and external origins cannot turn it on through runtime configuration.
+    messagingIdempotencyAccepted: config.messagingIdempotencyAccepted === true
+      && env.NODE_ENV !== "production"
+      && config.mode === "live"
+      && config.messagingLiveAccepted === true
+      && allowedOrigins.every(isLoopbackOrigin),
   });
   // Live integration is currently approved only for loopback development.
   // External hosting needs the remaining provider/security acceptance work.
@@ -1013,6 +1022,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     sessions: accountSessions,
     request: providerRequest,
     liveAccepted: runtimeConfig.messagingLiveAccepted,
+    idempotencyAccepted: runtimeConfig.messagingIdempotencyAccepted,
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
     readMessagingConversation: liveData.readMessagingConversation,
   });

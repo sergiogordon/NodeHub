@@ -333,7 +333,7 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
       if (controller.signal.aborted) return;
       if (value.state === "verified") { setDraft(""); clearMessageDraft(identity, licenseId); setUncertain(false); setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`); setRetry(count => count + 1); }
       else { setUncertain(true); setNotice("The upstream result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); }
-    } catch (error) { if (!controller.signal.aborted) { setNotice(errorText(error)); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
+    } catch (error) { if (!controller.signal.aborted) { setUncertain(true); setNotice("The message result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
     finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }
   };
 
