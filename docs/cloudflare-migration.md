@@ -125,9 +125,10 @@ reviewed run on 2026-09-17 applied it to `nodehub-staging` at 03:19:52Z and to
 pending migrations, all four License Pass tables and seven indexes in each
 database, and HTTPS health responses at both origins. The deploy workflow
 deliberately does not apply D1 migrations, so future schema changes remain a
-separate reviewed step. License Pass routes now have the schema they expect;
-the Worker still needs its normal staged publish before those routes are
-customer-facing.
+separate reviewed step. License Pass routes now have the schema they expect.
+The reviewed main push `a6c0027` subsequently published the Worker through
+the normal staged flow; run 35178167813 completed staging acceptance,
+production deployment, and the read-only production smoke check.
 
 One chunk is 200 records because 400 do not fit: a projected record serializes
 to 589 characters with every provider string absent and 1,039 with generous ones
