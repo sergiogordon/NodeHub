@@ -321,7 +321,7 @@ try:
             check(f"{width}/{theme}: Nodes retained returned rows after scan failure", page.locator(".nodes-license-name").count() > 0)
             page.evaluate("window.__product.completeScan=true")
             page.get_by_role("button", name="Analyze full fleet").click()
-            expect(page.get_by_text("Full fleet · observed", exact=False)).to_be_visible(timeout=15000)
+            expect(page.get_by_text("Full fleet · received", exact=False)).to_be_visible(timeout=15000)
             expect(page.get_by_text("Full fleet · 2 licenses", exact=False).first).to_be_visible()
             nodes_search = page.get_by_role("searchbox", name="Search alias, license ID, node, or device")
             nodes_search.fill("Alpha")

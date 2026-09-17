@@ -87,6 +87,7 @@ page.on("response", async (response) => {
 });
 
 const report = { base: BASE, wallet: account.address, signIn: {}, routes: [], consoleErrors, failedRequests, nonOkResponses };
+const acceptanceFailures = [];
 
 await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
 await page.getByRole("button", { name: /sign in to unetwork|connect wallet & sign in/i }).first().click({ timeout: 30000 });
@@ -110,46 +111,112 @@ report.signIn.ok = true;
 // The shell renders the address shortened (`0x4162…b72F`), so the last four
 // characters are the part that proves the signed-in wallet is on screen.
 report.signIn.walletShown = (await page.locator("body").innerText()).toUpperCase().includes(account.address.slice(-4).toUpperCase());
+if (!report.signIn.walletShown) acceptanceFailures.push({ check: "sign-in-wallet", reason: "authenticated wallet is not visible" });
 
 for (const route of ROUTES) {
   const before = consoleErrors.length;
-  const responsePromise = page.waitForResponse((response) => response.url().includes("/api/") && response.status() < 400, { timeout: 20000 }).catch(() => null);
-  await page.goto(`${BASE}/${route}`, { waitUntil: "domcontentloaded" });
-  await responsePromise;
+  let responseError = null;
+  let navigationError = null;
+  const responsePromise = page.waitForResponse((response) => response.url().includes("/api/") && !response.url().includes("/api/session") && response.status() < 400, { timeout: 20000 }).catch((error) => {
+    responseError = String(error).split("\n")[0];
+    return null;
+  });
+  try {
+    await page.goto(`${BASE}/${route}`, { waitUntil: "domcontentloaded" });
+  } catch (error) {
+    navigationError = String(error).split("\n")[0];
+  }
+  const routeResponse = await responsePromise;
   await page.waitForTimeout(2500);
   const text = await page.locator("main, #root").first().innerText().catch(() => "");
+  const visibleAlerts = await page.locator('[role="alert"]:visible').count().catch(() => 0);
+  const visibleBusy = await page.locator('[aria-busy="true"]:visible').count().catch(() => 0);
   const shots = `${SHOTS}/${route.replace(/[#/]/g, "") || "root"}.png`;
   await page.screenshot({ path: shots, fullPage: true });
-  report.routes.push({
+  const routeReport = {
     route,
     title: await page.title(),
+    routeResponseReceived: Boolean(routeResponse),
+    routeResponseStatus: routeResponse?.status() ?? null,
+    responseError,
+    navigationError,
     renderedChars: text.length,
+    visibleAlerts,
+    visibleBusy,
     newConsoleErrors: consoleErrors.slice(before),
     visibleText: text.replace(/\s+/g, " ").slice(0, 220),
     screenshot: shots,
-  });
+  };
+  report.routes.push(routeReport);
+  if (routeReport.navigationError) acceptanceFailures.push({ check: "route-navigation", route, reason: routeReport.navigationError });
+  if (!routeReport.routeResponseReceived) acceptanceFailures.push({ check: "route-api", route, reason: routeReport.responseError || "route produced no successful API response" });
+  if (routeReport.renderedChars === 0) acceptanceFailures.push({ check: "route-render", route, reason: "route rendered no main content" });
+  if (routeReport.visibleAlerts > 0) acceptanceFailures.push({ check: "route-alert", route, count: routeReport.visibleAlerts, reason: "route rendered an error alert" });
+  if (routeReport.visibleBusy > 0) acceptanceFailures.push({ check: "route-loading", route, count: routeReport.visibleBusy, reason: "route still has visible loading state" });
+  if (routeReport.newConsoleErrors.length > 0) acceptanceFailures.push({ check: "route-console", route, reason: "route emitted console errors" });
 }
 
 // Deep links retained for bookmarks must history-replace into their canonical
 // destinations instead of silently rendering Overview.
+const aliasFailures = [];
 for (const alias of ALIASES) {
-  await page.goto(`${BASE}/${alias.route}`, { waitUntil: "domcontentloaded" });
+  let navigationError = null;
+  let responseError = null;
+  const responsePromise = page.waitForResponse((response) => response.url().includes("/api/") && !response.url().includes("/api/session") && response.status() < 400, { timeout: 20000 }).catch((error) => {
+    responseError = String(error).split("\n")[0];
+    return null;
+  });
+  try {
+    await page.goto(`${BASE}/${alias.route}`, { waitUntil: "domcontentloaded" });
+  } catch (error) {
+    navigationError = String(error).split("\n")[0];
+  }
+  const aliasResponse = await responsePromise;
   await page.waitForTimeout(700);
+  const canonicalUrl = page.url();
+  const aliasRedirected = alias.expected.test(canonicalUrl);
+  if (!aliasRedirected) {
+    const failure = { route: alias.route, canonicalUrl };
+    aliasFailures.push(failure);
+    acceptanceFailures.push({ check: "alias-redirect", ...failure, reason: "legacy alias did not reach its canonical route" });
+  }
+  const aliasText = await page.locator("main, #root").first().innerText().catch(() => "");
+  const aliasAlerts = await page.locator('[role="alert"]:visible').count().catch(() => 0);
+  const aliasBusy = await page.locator('[aria-busy="true"]:visible').count().catch(() => 0);
+  if (navigationError) acceptanceFailures.push({ check: "alias-navigation", route: alias.route, reason: navigationError });
+  if (!aliasResponse) acceptanceFailures.push({ check: "alias-api", route: alias.route, reason: responseError || "legacy alias produced no successful API response" });
+  if (aliasText.length === 0) acceptanceFailures.push({ check: "alias-render", route: alias.route, reason: "legacy alias rendered no main content" });
+  if (aliasAlerts > 0) acceptanceFailures.push({ check: "alias-alert", route: alias.route, count: aliasAlerts, reason: "legacy alias rendered an error alert" });
+  if (aliasBusy > 0) acceptanceFailures.push({ check: "alias-loading", route: alias.route, count: aliasBusy, reason: "legacy alias still has visible loading state" });
   report.routes.push({
     route: alias.route,
-    canonicalUrl: page.url(),
-    aliasRedirected: alias.expected.test(page.url()),
+    canonicalUrl,
+    aliasRedirected,
     title: await page.title(),
-    visibleText: (await page.locator("main, #root").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 220),
+    renderedChars: aliasText.length,
+    visibleAlerts: aliasAlerts,
+    visibleBusy: aliasBusy,
+    navigationError,
+    routeResponseReceived: Boolean(aliasResponse),
+    routeResponseStatus: aliasResponse?.status() ?? null,
+    responseError,
+    visibleText: aliasText.replace(/\s+/g, " ").slice(0, 220),
     screenshot: `${SHOTS}/${alias.route.replace(/[#/]/g, "") || "root"}.png`,
   });
   await page.screenshot({ path: `${SHOTS}/${alias.route.replace(/[#/]/g, "") || "root"}.png`, fullPage: true });
 }
+report.aliasFailures = aliasFailures;
 
 // Leave the throwaway account signed out rather than holding a live session.
 await page.locator('[aria-label="Sign out of Unetwork"]').click();
 await page.locator('[aria-label="Sign out of Unetwork"]').waitFor({ state: "detached", timeout: 30000 }).catch(() => null);
 report.signedOut = (await page.locator("body").innerText()).includes("Sign in to Unetwork");
+if (!report.signedOut) acceptanceFailures.push({ check: "sign-out", reason: "sign-out did not return to the anonymous view" });
+if (consoleErrors.length > 0) acceptanceFailures.push({ check: "console", count: consoleErrors.length, reason: "browser emitted console errors" });
+if (failedRequests.length > 0) acceptanceFailures.push({ check: "request", count: failedRequests.length, reason: "browser requests failed" });
+if (nonOkResponses.length > 0) acceptanceFailures.push({ check: "response", count: nonOkResponses.length, reason: "browser responses were not OK" });
+report.failures = acceptanceFailures;
 
 await browser.close();
 console.log(JSON.stringify(report, null, 2));
+if (acceptanceFailures.length > 0) process.exitCode = 1;

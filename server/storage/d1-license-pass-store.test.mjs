@@ -276,6 +276,79 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.deepEqual(await store.countPool(TENANT_A), { available: 0, reserved: 5, assigned: 0, disabled: 0, total: 5 });
   });
 
+  it("claims a pool row and records its reservation and job atomically", async () => {
+    const { store } = freshStore();
+    await store.addPoolEntries([poolEntry("atomic")]);
+    const reservation = {
+      tenantId: TENANT_A,
+      reservationId: "reservation_atomic",
+      widgetId: "widget_alpha_1",
+      claimHash: hex(42),
+      state: "reserved",
+      leaseCode: null,
+      createdAt: fixedStamp(0),
+      expiresAt: fixedStamp(15 * 60_000),
+      updatedAt: fixedStamp(0),
+    };
+    const job = {
+      tenantId: TENANT_A,
+      jobId: "job_atomic_1",
+      reservationId: reservation.reservationId,
+      status: "queued",
+      reason: null,
+      createdAt: fixedStamp(0),
+      updatedAt: fixedStamp(0),
+    };
+    const first = await store.claimReservation({ reservation, job });
+    assert.equal(first.reserved, true);
+    assert.equal((await store.readReservationById(reservation.reservationId)).entryId, first.entry.entryId);
+    assert.equal((await store.listJobs(TENANT_A)).length, 1);
+
+    // A concurrent replay cannot claim another row: the failed batch rolls its
+    // temporary pool update back and returns the winner's reservation.
+    const replay = await store.claimReservation({
+      reservation: { ...reservation, reservationId: "reservation_atomic_2" },
+      job: { ...job, jobId: "job_atomic_2", reservationId: "reservation_atomic_2" },
+    });
+    assert.equal(replay.reserved, false);
+    assert.equal(replay.existing.reservationId, reservation.reservationId);
+    assert.deepEqual(await store.countPool(TENANT_A), { available: 0, reserved: 1, assigned: 0, disabled: 0, total: 1 });
+  });
+
+  it("renews and assigns a reservation only while both durable rows are held", async () => {
+    const { store } = freshStore();
+    await store.addPoolEntries([poolEntry("settle")]);
+    const reservation = {
+      tenantId: TENANT_A,
+      reservationId: "reservation_settle",
+      widgetId: "widget_alpha_1",
+      claimHash: hex(43),
+      state: "reserved",
+      leaseCode: null,
+      createdAt: fixedStamp(0),
+      expiresAt: fixedStamp(15 * 60_000),
+      updatedAt: fixedStamp(0),
+    };
+    const job = {
+      tenantId: TENANT_A,
+      jobId: "job_settle_1",
+      reservationId: reservation.reservationId,
+      status: "queued",
+      reason: null,
+      createdAt: fixedStamp(0),
+      updatedAt: fixedStamp(0),
+    };
+    const claim = await store.claimReservation({ reservation, job });
+    assert.equal(await store.assignReservation({ tenantId: TENANT_A, entryId: "entry-wrong", reservationId: reservation.reservationId, leaseCode: "lease-wrong", updatedAt: fixedStamp(500) }), false);
+    assert.equal((await store.readReservationById(reservation.reservationId)).state, "reserved");
+    const extended = fixedStamp(20 * 60_000);
+    assert.equal(await store.renewReservation({ reservationId: reservation.reservationId, expectedExpiresAt: reservation.expiresAt, expiresAt: extended, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.assignReservation({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId, leaseCode: "lease-settle", updatedAt: fixedStamp(2000) }), true);
+    assert.equal((await store.readReservationById(reservation.reservationId)).state, "assigned");
+    assert.equal((await store.listPool(TENANT_A))[0].state, "assigned");
+    assert.equal(await store.renewReservation({ reservationId: reservation.reservationId, expectedExpiresAt: reservation.expiresAt, expiresAt: fixedStamp(30 * 60_000), updatedAt: fixedStamp(3000) }), false);
+  });
+
   it("never claims a row whose lease state is not not_leased", async () => {
     const { db, store } = freshStore();
     // Three rows, written directly so each one's state is exactly what the case
@@ -460,6 +533,26 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.deepEqual(await store.countPool(TENANT_A), { available: 1, reserved: 1, assigned: 0, disabled: 0, total: 2 });
     // A second sweep has nothing left to settle.
     assert.equal(await store.expireReservations(now), 0);
+  });
+
+  it("unlocks an orphaned pool claim after its deadline", async () => {
+    const { store } = freshStore();
+    await store.addPoolEntries([poolEntry("orphan")]);
+    const claim = await store.reservePoolEntry({
+      tenantId: TENANT_A,
+      reservationId: "reservation_orphan",
+      expiresAt: fixedStamp(15 * 60_000),
+      updatedAt: fixedStamp(0),
+    });
+    assert.equal(claim.reserved, true);
+
+    // No reservation row was ever written. The bounded sweep still recovers the
+    // pool row once the claim deadline passes instead of leaking the license.
+    assert.equal(await store.expireReservations(fixedStamp(15 * 60_000)), 0);
+    const recovered = (await store.listPool(TENANT_A))[0];
+    assert.equal(recovered.state, "available");
+    assert.equal(recovered.reservationId, null);
+    assert.equal(recovered.reservedUntil, null);
   });
 
   it("retires a reserved entry so its license is never handed to a second visitor", async () => {
