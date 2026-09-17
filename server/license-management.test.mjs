@@ -46,7 +46,9 @@ test("license management refuses membership or explicit owner failures before sc
   await assert.rejects(make([], row).load(LICENSE_MANAGEMENT_ROUTE, {}, new URLSearchParams("licenseId=owned-license&page=1")), { code: "LICENSE_NOT_AVAILABLE", status: 404 });
   const unowned = { ...row };
   delete unowned.ownerWalletAddress;
-  await assert.rejects(make([{ id: row.id, alias: row.alias, isBound: true, isLeased: true, attested: true }], unowned).load(LICENSE_MANAGEMENT_ROUTE, {}, new URLSearchParams("licenseId=owned-license&page=1")), { code: "LICENSE_OWNER_UNVERIFIED", status: 403 });
+  // Missing ownerWalletAddress fails closed at the list subject check before the
+  // management-specific LICENSE_OWNER_UNVERIFIED path.
+  await assert.rejects(make([{ id: row.id, alias: row.alias, isBound: true, isLeased: true, attested: true }], unowned).load(LICENSE_MANAGEMENT_ROUTE, {}, new URLSearchParams("licenseId=owned-license&page=1")), { code: "UPSTREAM_SUBJECT_MISMATCH", status: 401 });
   assert.equal(calls, 3);
 });
 

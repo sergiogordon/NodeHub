@@ -42,8 +42,20 @@ function WeekdayProfile({ weekdays }: { weekdays: ReturnType<typeof buildRewardA
   </div>;
 }
 
-export function RewardAnalytics({ daily }: { daily: RewardAnalyticsInput[] }) {
+export function RewardAnalytics({ daily, compact = false }: { daily: RewardAnalyticsInput[]; compact?: boolean }) {
   const analytics = buildRewardAnalytics(daily);
+  if (compact) return <Card className="analytics-panel reward-patterns-panel mt-5"><CardHeader><CardTitle>Reward patterns</CardTitle><p className="panel-note mt-1">A compact read of the returned UTC-day history. Missing days stay unreported.</p></CardHeader><CardContent>
+    {!analytics.observedDays ? <p role="status" className="py-8 text-center text-sm text-[var(--text-muted)]">No daily reward records returned for this account.</p> : <>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Metric label="Average / observed day" value={formatRewards(analytics.averagePerObservedDayMicros)} detail={`${analytics.knownRewardDays.toLocaleString()} known days`} />
+        <Metric label="Average / earning day" value={formatRewards(analytics.averagePerEarningDayMicros)} detail={`${analytics.earningDays.toLocaleString()} earning days`} />
+        <Metric label="Best day" value={formatRewards(analytics.bestDay?.amountMicros)} detail={analytics.bestDay ? formatDate(analytics.bestDay.date) : "Not reported"} />
+        <Metric label="Earning streak" value={analytics.currentEarningStreak == null ? "—" : `${analytics.currentEarningStreak.toLocaleString()} days`} detail={`Longest ${analytics.longestEarningStreak.toLocaleString()} days`} />
+      </div>
+      <dl className="mt-4 grid gap-3 border-t border-[var(--border-soft)] pt-4 text-sm sm:grid-cols-2"><div><dt className="metric-label">Observed range</dt><dd className="mt-1 font-medium text-[var(--text-strong)]">{formatDate(analytics.firstDate)} – {formatDate(analytics.lastDate)}</dd></div><div><dt className="metric-label">Missing reward days</dt><dd className="mt-1 font-medium text-[var(--text-strong)]">{analytics.missingRewardDays.toLocaleString()} · not treated as zero</dd></div></dl>
+      <details className="mt-5 border-t border-[var(--border-soft)] pt-3"><summary className="min-h-11 cursor-pointer py-2 text-sm font-medium text-[var(--text-strong)]">View reward pattern detail</summary><ActivityCoverage days={analytics.days} /><WeekdayProfile weekdays={analytics.weekdays} /></details>
+    </>}
+  </CardContent></Card>;
   return <Card className="analytics-panel mt-5"><CardHeader><CardTitle>Reward performance profile</CardTitle><p className="panel-note mt-1">Derived from returned UTC-day records. Missing days are not filled with zero activity.</p></CardHeader><CardContent>
     {!analytics.observedDays ? <p role="status" className="py-8 text-center text-sm text-[var(--text-muted)]">No daily reward records returned for this account.</p> : <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

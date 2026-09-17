@@ -1,8 +1,26 @@
+import { createDailyAllocationScan, parseDailyAllocationBatch, parseDailyAllocations, type DailyAllocations } from "./daily-allocations.ts";
 import type { EarningLicenseSnapshot } from "./earning-license-series";
 
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
 const MAX_READ_TIMEOUT_MS = 120000;
+// One allocation scan is a walk, not a single read: the provider's own page cap
+// means a large account needs many bounded batches. These two bounds are the
+// whole cost model. `DAILY_ALLOCATION_SCAN_MS` is ONE global deadline for the
+// entire walk — computed once, inherited by every batch and by the single
+// allowed retry, so a retried walk can never spend more than 15 minutes in
+// total. The batch ceiling only stops a pathological walk whose offsets stop
+// making progress; it is deliberately far above the ~1000 batches a 200k-row
+// account needs when the provider clamps pages to 25 rows and the route batches
+// eight pages per request. Neither bound ever shortens the report: exhausting
+// either one fails the read so the chart falls back, rather than publishing a
+// partial series.
+const DAILY_ALLOCATION_SCAN_MS = 900000;
+const DAILY_ALLOCATION_BATCH_LIMIT = 10000;
+// Retrying is only ever worth it when the server rejected the walk itself rather
+// than the data: the read instant aged out, drifted, or a head changed under a
+// stateless continuation. Everything else is a failed read.
+const DAILY_ALLOCATION_RETRY_CODES = new Set(["DAILY_ALLOCATIONS_ASOF_STALE", "DAILY_ALLOCATIONS_ASOF_FUTURE", "DAILY_ALLOCATIONS_DRIFT"]);
 
 export type SourceStatus = {
   id: string;
@@ -44,11 +62,28 @@ export type RewardsHistory = {
   allocations?: RewardAllocation[];
 };
 
+export type LicensePendingUnlock = {
+  amountMicros: string;
+  allocationCount: number;
+  // "unknown" means the provider did not report a verifiable availability
+  // timestamp for every pending allocation, so no date or locked amount is
+  // claimed.
+  unlockState: "scheduled" | "none" | "unknown";
+  nextUnlockAt: string | null;
+  nextUnlockAmountMicros: string | null;
+  /** Null until the provider exposes an explicit lock-state contract. */
+  lockedMicros: string | null;
+};
+
 export type LicensePendingRewards = {
   source: "upstream" | "synthetic-fixture";
   coverage: "complete";
   allocationCount: number;
   pendingByLicense: Record<string, string>;
+  pendingUnlocks?: {
+    observedAt: string;
+    byLicense: Record<string, LicensePendingUnlock>;
+  };
   fetchedAt?: string;
 };
 
@@ -106,9 +141,26 @@ export type LicenseMessagingData = {
   fetchedAt: string;
 };
 
-export type MessageAssistState = "ready" | "hold" | "unavailable" | "no_action";
-export type MessageAssistIntent = "uptime_status" | "maintenance" | "rewards" | "lease" | "general" | "sensitive_request";
+export type MessageAssistState = "ready" | "hold" | "unavailable" | "no_action" | "escalation";
+export type MessageAssistIntent = "uptime_status" | "maintenance" | "rewards" | "lease" | "general" | "sensitive_request" | "escalation";
 export type MessageAssistEvidence = { label: string; value: string; source: string };
+/** Facts only the ULO can supply; NodeHub never invents a value for these. */
+export type MessageAssistEscalationFact =
+  | "account_email"
+  | "license_id"
+  | "device_or_app_version"
+  | "country_or_carrier"
+  | "issue_start"
+  | "steps_attempted"
+  | "screenshot_or_transaction_reference";
+export type MessageAssistEscalation = {
+  recommended: true;
+  destination: "support@unetwork.io";
+  reasonCode: string;
+  /** Provider-verified facts only, projected from the same bounded evidence set. */
+  verifiedFacts: Array<{ label: string; value: string }>;
+  requestedFacts: MessageAssistEscalationFact[];
+};
 export type MessageAssistItem = {
   source: "upstream" | "synthetic-fixture";
   engine: "nodehub-policy-v1";
@@ -121,6 +173,8 @@ export type MessageAssistItem = {
   summary: string;
   draft: string | null;
   reasonCode?: string;
+  /** Present only when `state` is "escalation"; no draft is generated for it. */
+  escalation?: MessageAssistEscalation;
   evidence: MessageAssistEvidence[];
   limitations: string[];
   latestMessageAt: string | null;
@@ -151,6 +205,7 @@ export type FleetPerformanceScan = {
   startedAt: string;
   fetchedAt: string;
   rows: Array<StatisticsOverview["licensePerformance"][number]>;
+  metadataCoverage?: { groups: "complete" | "partial"; code?: string };
 };
 
 export function getEarningLicenseCounts(fetcher?: typeof fetch, signal?: AbortSignal) {
@@ -159,6 +214,91 @@ export function getEarningLicenseCounts(fetcher?: typeof fetch, signal?: AbortSi
 
 export function getFleetPerformanceScan(fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<FleetPerformanceScan>("/api/statistics/fleet-performance", fetcher, signal, 110000);
+}
+
+/**
+ * Per-UTC-day allocation totals, pending split, and unique earning-license
+ * counts for the account.
+ *
+ * The provider charges a page limit per request, so a lifetime scan is returned
+ * as bounded batches rather than one payload. This walker follows the route's
+ * own `nextOffset` until the scan reports itself complete, then publishes the
+ * merged report and nothing else: a failed, drifting, duplicated, or timed-out
+ * walk is an error the caller falls back from, never a short series drawn as if
+ * it were the whole account. A fixture account may still answer the finished
+ * report in one shot, and that shape is accepted unchanged.
+ */
+export async function getDailyAllocations(fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<ReadEnvelope<DailyAllocations>> {
+  const path = "/api/rewards/daily-allocations";
+  // One deadline for the head read, every batch, and the single retry.
+  const deadline = Date.now() + DAILY_ALLOCATION_SCAN_MS;
+  // Each request gets the rest of the scan budget, capped by the per-request
+  // ceiling. An exhausted budget throws before any fetch is issued, so a spent
+  // walk can never buy time with a degenerate minimum timeout.
+  const budget = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new BffClientError("DAILY_ALLOCATIONS_TIMEOUT", 504);
+    return Math.min(MAX_READ_TIMEOUT_MS, remaining);
+  };
+  // A batch is only usable when the envelope itself is fully healthy. A batch
+  // body inside a partial or degraded envelope would otherwise be merged and
+  // then republished under the opening envelope's `ok` state, which would hide a
+  // source that stopped answering mid-walk.
+  const batchEnvelopeOk = (envelope: ReadEnvelope<unknown>) => envelope.state === "ok" && envelope.sources.every(source => source.state === "ok");
+  const walk = async () => {
+    const opening = await readEnvelope<unknown>(path, fetcher, signal, budget());
+    // A gated or disabled read is a structured unavailable envelope: keep it, so
+    // the dashboard falls back to the provider's daily statistics.
+    if (opening.data === null) return opening as ReadEnvelope<DailyAllocations>;
+    // A finished report in a partial envelope stays the caller's fallback: it is
+    // not walking batches, so it cannot hide a mid-walk source loss.
+    const whole = parseDailyAllocations(opening.data);
+    if (whole) return { ...opening, data: whole };
+    if (!batchEnvelopeOk(opening)) throw new BffClientError("DAILY_ALLOCATIONS_INCOMPLETE", 503, opening.requestId);
+    // The scan is merged as it arrives, so a repeated or drifting batch stops
+    // the walk before another request instead of being validated at the end.
+    const scan = createDailyAllocationScan();
+    let requestId = opening.requestId;
+    let raw = opening.data;
+    for (let batches = 0; ; batches += 1) {
+      const page = parseDailyAllocationBatch(raw);
+      if (!page || !scan.accept(page)) throw new BffClientError("DAILY_ALLOCATIONS_INVALID", 502, requestId);
+      if (page.coverage.state === "complete") break;
+      // The offset has to advance every batch, so this ceiling only ever stops a
+      // pathological walk. The scan budget (checked in `budget`) and the 200k
+      // row ceiling in the accumulator are the real limits.
+      if (batches + 1 >= DAILY_ALLOCATION_BATCH_LIMIT) throw new BffClientError("DAILY_ALLOCATIONS_TOO_LARGE", 504, requestId);
+      const query = new URLSearchParams({
+        offset: String(page.coverage.nextOffset),
+        anchor: page.coverage.anchor,
+        asOf: page.coverage.fetchedAt,
+        pageSize: String(page.coverage.pageSize),
+      });
+      const next = await readEnvelope<unknown>(`${path}?${query.toString()}`, fetcher, signal, budget());
+      // Losing a batch mid-walk, or only getting a degraded envelope for it, is
+      // an incomplete scan rather than a partial account.
+      if (next.data === null || !batchEnvelopeOk(next)) throw new BffClientError("DAILY_ALLOCATIONS_INCOMPLETE", 503, next.requestId);
+      requestId = next.requestId;
+      raw = next.data;
+    }
+    const merged = scan.finish();
+    if (!merged) throw new BffClientError("DAILY_ALLOCATIONS_INVALID", 502, requestId);
+    return { ...opening, data: merged } as ReadEnvelope<DailyAllocations>;
+  };
+  try {
+    return await walk();
+  } catch (error) {
+    // The route serves a stale or future read instant, or a head that moved under
+    // a stateless continuation, as its own error code. One fresh head read
+    // restarts the walk with a new anchor — but only while that retry still fits
+    // inside the single global deadline and the caller has not cancelled. A
+    // second failure, or any other code, means the chart falls back to the
+    // provider's daily statistics with nothing published.
+    if (error instanceof BffClientError && DAILY_ALLOCATION_RETRY_CODES.has(error.code) && !signal?.aborted && Date.now() < deadline) {
+      return await walk();
+    }
+    throw error;
+  }
 }
 
 export function getLicenseHistory(licenseId: string, days = 30, fetcher?: typeof fetch, signal?: AbortSignal) {
@@ -173,10 +313,13 @@ export function getLicenseMessaging(licenseId: string, page: number, fetcher?: t
   return readEnvelope<LicenseMessagingData>(`/api/licenses/messaging?licenseId=${encodeURIComponent(licenseId)}&page=${page}`, fetcher, signal);
 }
 
-const MESSAGE_ASSIST_STATES = new Set<MessageAssistState>(["ready", "hold", "unavailable", "no_action"]);
-const MESSAGE_ASSIST_INTENTS = new Set<MessageAssistIntent>(["uptime_status", "maintenance", "rewards", "lease", "general", "sensitive_request"]);
+const MESSAGE_ASSIST_STATES = new Set<MessageAssistState>(["ready", "hold", "unavailable", "no_action", "escalation"]);
+const MESSAGE_ASSIST_INTENTS = new Set<MessageAssistIntent>(["uptime_status", "maintenance", "rewards", "lease", "general", "sensitive_request", "escalation"]);
 const MESSAGE_ASSIST_CONFIDENCE = new Set<MessageAssistItem["confidence"]>(["high", "medium", "none"]);
 const MESSAGE_ASSIST_SOURCES = new Set<MessageAssistItem["source"]>(["upstream", "synthetic-fixture"]);
+const MESSAGE_ASSIST_ESCALATION_DESTINATION = "support@unetwork.io";
+const MESSAGE_ASSIST_ESCALATION_FACTS = new Set<MessageAssistEscalationFact>(["account_email", "license_id", "device_or_app_version", "country_or_carrier", "issue_start", "steps_attempted", "screenshot_or_transaction_reference"]);
+const MESSAGE_ASSIST_SAFE_CODE = /^[A-Z0-9_]{1,80}$/;
 const MESSAGE_ASSIST_CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -191,6 +334,21 @@ function validMessageAssistString(value: unknown, maxLength = 5000) {
   return typeof value === "string" && value.length > 0 && value.length <= maxLength && !MESSAGE_ASSIST_CONTROL_CHARACTERS.test(value);
 }
 
+// Escalation is the one assist result that must never carry a draft: the
+// operator composes the message that goes to official support. The payload is
+// therefore validated as a unit with the item it belongs to, so a state of
+// "escalation" without metadata, or metadata without that state, fails closed.
+function validMessageAssistEscalation(value: unknown) {
+  if (!isRecord(value) || value.recommended !== true || value.destination !== MESSAGE_ASSIST_ESCALATION_DESTINATION) return false;
+  if (typeof value.reasonCode !== "string" || !MESSAGE_ASSIST_SAFE_CODE.test(value.reasonCode)) return false;
+  const verifiedFacts = Array.isArray(value.verifiedFacts) ? value.verifiedFacts : null;
+  if (!verifiedFacts || verifiedFacts.length > 5) return false;
+  if (verifiedFacts.some(fact => !isRecord(fact) || !validMessageAssistString(fact.label, 80) || !validMessageAssistString(fact.value, 240))) return false;
+  const requestedFacts = Array.isArray(value.requestedFacts) ? value.requestedFacts : null;
+  if (!requestedFacts || requestedFacts.length < 1 || requestedFacts.length > MESSAGE_ASSIST_ESCALATION_FACTS.size) return false;
+  return requestedFacts.every(fact => typeof fact === "string" && MESSAGE_ASSIST_ESCALATION_FACTS.has(fact as MessageAssistEscalationFact));
+}
+
 function validateMessageAssistItem(value: unknown): MessageAssistItem {
   if (!isRecord(value)) throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
   const context = isRecord(value.context) ? value.context : null;
@@ -199,6 +357,11 @@ function validateMessageAssistItem(value: unknown): MessageAssistItem {
   const returnedMessageCount = context && Number.isSafeInteger(context.returnedMessageCount) ? context.returnedMessageCount as number : null;
   const consideredMessageCount = context && Number.isSafeInteger(context.consideredMessageCount) ? context.consideredMessageCount as number : null;
   if (!MESSAGE_ASSIST_SOURCES.has(value.source as MessageAssistItem["source"]) || value.engine !== "nodehub-policy-v1" || !MESSAGE_ASSIST_STATES.has(value.state as MessageAssistState) || typeof value.licenseId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.licenseId) || (value.alias !== null && !validMessageAssistString(value.alias, 120)) || !MESSAGE_ASSIST_INTENTS.has(value.intent as MessageAssistIntent) || (value.risk !== "assist" && value.risk !== "review") || !MESSAGE_ASSIST_CONFIDENCE.has(value.confidence as MessageAssistItem["confidence"]) || !validMessageAssistString(value.summary, 500) || (value.draft !== null && !validMessageAssistString(value.draft)) || (value.reasonCode !== undefined && (typeof value.reasonCode !== "string" || !/^[A-Z0-9_]{1,80}$/.test(value.reasonCode))) || !evidence || evidence.length > 5 || evidence.some(entry => !isRecord(entry) || !validMessageAssistString(entry.label, 80) || !validMessageAssistString(entry.value, 240) || !validMessageAssistString(entry.source, 80)) || !limitations || limitations.length > 12 || limitations.some(entry => !validMessageAssistString(entry, 300)) || !validMessageAssistTime(value.latestMessageAt) || !context || returnedMessageCount === null || returnedMessageCount < 0 || consideredMessageCount === null || consideredMessageCount < 0 || !["ulo", "you", "none"].includes(context.latestFrom as string) || !validMessageAssistTime(value.fetchedAt)) {
+    throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
+  }
+  if (value.escalation === undefined) {
+    if (value.state === "escalation") throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
+  } else if (value.state !== "escalation" || value.intent !== "escalation" || value.draft !== null || !validMessageAssistEscalation(value.escalation)) {
     throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
   }
   return value as MessageAssistItem;
@@ -271,6 +434,17 @@ export type BridgeRequest = {
 
 export type LicenseGroup = { id?: string; name?: string; licenseCount: number };
 
+/**
+ * A sanitized group reference attached to a fleet-performance row.  The
+ * provider may omit the group column entirely, so `null` means unavailable
+ * while an empty array means the provider reported no groups.
+ */
+export type LicensePerformanceGroup = {
+  id: string | null;
+  name: string | null;
+  licenseCount: number | null;
+};
+
 export type LicenseRecord = {
   id: string; alias?: string | null; isBound?: boolean | null; isLeased?: boolean | null; flagged?: boolean | null; attested?: boolean | null;
   nodeId?: string | null; deviceName?: string | null; isOnline?: boolean | null; uptime?: number | null; chainId?: number | null; inTransit?: boolean | null;
@@ -280,12 +454,52 @@ export type LicenseRecord = {
   sourcePage?: number;
 };
 
-export type LicenseDirectoryCoverage = { state: "complete"; indexedCount: number | null; providerTotal: number | null; indexedAt: string };
+export type LicenseDirectoryCoverage =
+  | {
+    state: "complete";
+    strategy?: "provider-query";
+    indexedCount: number | null;
+    providerTotal: number | null;
+    indexedAt: string;
+    // A complete snapshot is on screen while a newer account index build runs.
+    indexing?: { indexedCount: number; providerTotal: number | null };
+    // Inventory rows may be complete while an optional summary/group/credit
+    // companion is unavailable. This marker keeps that distinction explicit for
+    // consumers that inspect coverage rather than the outer envelope state.
+    metadataComplete?: boolean;
+  }
+  | { state: "building"; indexedCount: number; providerTotal: number | null; indexedAt: null; metadataComplete?: boolean };
 export type LicenseDirectoryStatus = "all" | "reporting" | "leased" | "bound" | "flagged" | "transit";
 export type LicenseDirectoryFilters = { status?: LicenseDirectoryStatus; attestedOnly?: boolean; onlineOnly?: boolean; inTransitOnly?: boolean };
-export type LicenseDirectoryCounts = { all: number; reporting: number; leased: number; bound: number; flagged: number; transit: number };
+export type LicenseDirectoryCounts = Record<"all" | "reporting" | "leased" | "bound" | "flagged" | "transit", number | null>;
 export type LicenseDirectorySearch = { source: "synthetic-fixture" | "upstream"; query: string; licenses: LicenseRecord[]; pagination: PageInfo; counts: LicenseDirectoryCounts; coverage: LicenseDirectoryCoverage; fetchedAt: string };
 export type LicenseDirectoryGroups = { source: "synthetic-fixture" | "upstream"; query: string; groups: LicenseGroup[]; coverage: LicenseDirectoryCoverage; fetchedAt: string };
+
+// The complete-account snapshot, in one response rather than one bounded page.
+// The catalog it carries is the part of the Licenses table that barely moves, so
+// the browser keeps it and re-reads only when the operator asks for a rebuild.
+export const LICENSE_INVENTORY_ROUTE = "/api/licenses/inventory";
+
+export type LicenseInventoryCoverage = LicenseDirectoryCoverage;
+
+export type LicenseInventorySnapshot = {
+  source: "synthetic-fixture" | "upstream";
+  licenses: LicenseRecord[];
+  summary: LicensesOverview["summary"];
+  groups: LicenseGroup[];
+  // Present when the row-complete snapshot could not refresh its optional group
+  // companion. The envelope source list carries the same failure for the UI;
+  // keeping the code in the data makes the snapshot self-describing to callers
+  // that consume it without that envelope.
+  groupsError?: string | null;
+  activationCredits: number | null;
+  providerTotal: number | null;
+  // Null while a resumable build is still running and no complete index exists.
+  indexedAt: string | null;
+  coverage: LicenseInventoryCoverage;
+  counts: LicenseDirectoryCounts;
+  fetchedAt: string;
+};
 
 export type LicensesOverview = {
   pagination?: PageInfo;
@@ -349,6 +563,10 @@ export type AccountStatus = {
 };
 
 export type StatisticsOverview = {
+  /** Provider observation time for the returned statistics snapshot. */
+  fetchedAt?: string;
+  /** Optional group metadata may be unavailable while numeric metrics remain usable. */
+  licensePerformanceGroupsError?: string;
   pagination?: PageInfo;
   source: "synthetic-fixture" | "upstream";
   incentivesByHour: Array<{ hourUtc: number; sumMicros: number; allocationCount: number }>;
@@ -382,6 +600,7 @@ export type StatisticsOverview = {
     licenseId?: string;
     nodeId?: string;
     alias?: string | null;
+    groups?: LicensePerformanceGroup[] | null;
     leased: boolean;
     bound: boolean;
     flagged: boolean;
@@ -402,6 +621,8 @@ export type DashboardWithdrawal = {
 
 export type DashboardSummary = {
   source: "synthetic-fixture" | "upstream";
+  /** Provider observation time for the returned account summary. */
+  fetchedAt?: string;
   token: { symbol: string | null; decimals: number | null };
   balanceMicros: string | null;
   pendingMicros: string | null;
@@ -458,6 +679,89 @@ export type LicenseMessageResult = {
   checkedAt?: string;
 };
 
+// The two audiences the operator chooses between. Each is resolved by the
+// server from the signed-in account's licenses; the browser only names the rule
+// and reads back the server's own counts and recipient sample.
+export type LicenseBroadcastAudienceId = "all_eligible_ulos" | "bound_communications_enabled";
+
+// The labels live beside the client so the panel, the request, and the backend
+// enum cannot drift into three different spellings.
+export const LICENSE_BROADCAST_AUDIENCES: ReadonlyArray<{ id: LicenseBroadcastAudienceId; label: string; description: string; scope: string }> = [
+  { id: "all_eligible_ulos", label: "Every eligible ULO", description: "One message per operator, even when several of your licenses are leased to the same ULO.", scope: "Deduped by operator" },
+  { id: "bound_communications_enabled", label: "Bound licenses with messaging", description: "One message per bound, leased license whose operator has messaging enabled.", scope: "One recipient per license" },
+];
+
+export const isLicenseBroadcastAudience = (value: unknown): value is LicenseBroadcastAudienceId => LICENSE_BROADCAST_AUDIENCES.some(entry => entry.id === value);
+
+export type LicenseBroadcastAudience = {
+  id: LicenseBroadcastAudienceId;
+  boundLeasedLicenses: number;
+  checkedLicenses: number;
+  eligibleLicenses: number;
+  eligibleUlos: number;
+  eligibleUloCountComplete: boolean;
+  excludedLicenses: number;
+  unresolvedLicenses: number;
+  truncated: boolean;
+  maxRecipients: number;
+};
+
+export type LicenseBroadcastCoverageState = "complete" | "partial";
+
+export type LicenseBroadcastCoverage = {
+  state: LicenseBroadcastCoverageState;
+  reason?: string;
+  checkedLicenses: number;
+  truncated: boolean;
+  maxRecipients: number;
+};
+
+export type LicenseBroadcastCounts = { totalLicenses: number; eligible: number; excluded: number };
+export type LicenseBroadcastExclusion = { reason: string; count: number };
+export type LicenseBroadcastRecipient = { licenseId: string; alias: string | null };
+export type LicenseBroadcastExcludedLicense = LicenseBroadcastRecipient & { reason: string };
+
+export type LicenseBroadcastAudienceData = {
+  source: "upstream" | "synthetic-fixture";
+  optedIn: true;
+  audience: LicenseBroadcastAudience;
+  recipients: LicenseBroadcastRecipient[];
+  excluded: LicenseBroadcastExcludedLicense[];
+  coverage: LicenseBroadcastCoverage;
+  counts: LicenseBroadcastCounts;
+  exclusions: LicenseBroadcastExclusion[];
+  sample: LicenseBroadcastRecipient[];
+  fetchedAt: string;
+};
+
+export type LicenseBroadcastPreview = {
+  state: "preview";
+  audience: LicenseBroadcastAudience;
+  recipients: LicenseBroadcastRecipient[];
+  recipientCount: number;
+  coverage: LicenseBroadcastCoverage;
+  counts: LicenseBroadcastCounts;
+  exclusions: LicenseBroadcastExclusion[];
+  confirmationId: string;
+  messageLength: number;
+  expiresAt: string;
+  confirmationRequired: true;
+  readbackRequired: true;
+  liveAccepted: boolean;
+};
+
+// `confirm` is fail-closed: it refuses with LIVE_BROADCAST_NOT_ACCEPTED until a
+// provider mass-send contract is accepted, so no verified payload has been
+// observed yet. This is the minimum the review surface needs when one lands.
+export type LicenseBroadcastResult = {
+  state: "verified" | "unconfirmed";
+  recipientCount: number;
+  acceptedCount?: number;
+  failedCount?: number;
+  broadcastId?: string;
+  checkedAt?: string;
+};
+
 export class LicenseMessagingError extends Error {
   readonly code: string;
   readonly status: number;
@@ -488,6 +792,20 @@ export function licenseMessagingErrorMessage(code: string) {
     LIVE_MESSAGING_NOT_ACCEPTED: "Live messaging is not enabled for this local NodeHub session. No message was sent.",
     MESSAGING_BODY_INVALID: "Enter a message with 1–5000 characters. Control characters are not allowed.",
     MESSAGING_RATE_LIMITED: "Too many message requests. Wait a minute before trying again.",
+    LIVE_BROADCAST_NOT_ACCEPTED: "NodeHub resolved the audience and bound this exact text, but no provider command can address a whole audience yet, so nothing was sent. Message operators one at a time from their conversation.",
+    MESSAGING_BROADCAST_EMPTY_AUDIENCE: "No license qualifies for this broadcast audience right now, so there is nothing to send.",
+    MESSAGING_BROADCAST_PARTIAL_AUDIENCE: "NodeHub could not check every license for this audience, so it will not prepare a broadcast. Refresh and try again.",
+    MESSAGING_BROADCAST_CAPACITY: "Too many broadcast reviews are open for this account. Wait a moment, then start a fresh review.",
+    MESSAGING_BROADCAST_RATE_LIMITED: "Too many broadcast requests. Wait a minute before trying again.",
+    MESSAGING_BROADCAST_CONFIRMATION_INVALID: "This broadcast review expired or was already used. Build a fresh review before continuing.",
+    MESSAGING_BROADCAST_AUDIENCE_INVALID: "NodeHub could not verify this broadcast audience, so nothing was sent. Refresh the audience and choose it again.",
+    MESSAGING_BROADCAST_QUERY_INVALID: "NodeHub rejected the broadcast selection request. Nothing was sent.",
+    MESSAGING_BROADCAST_REQUEST_INVALID: "NodeHub rejected this broadcast request. Refresh the resolved audience and try again.",
+    MESSAGING_BROADCAST_SOURCE_INVALID: "NodeHub could not read the license inventory behind this audience. Nothing was sent.",
+    MESSAGING_BROADCAST_RESULT_INVALID: "NodeHub could not verify the broadcast result. Check the account message history before retrying.",
+    APP_ROUTE_NOT_FOUND: "Broadcasting is not available on this NodeHub deployment yet. Nothing was sent.",
+    UPSTREAM_SUBJECT_MISMATCH: "Unetwork returned messaging eligibility for a different account. NodeHub stopped this request; nothing was sent.",
+    DEMO_SESSION_REQUIRED: "This demo session cannot read a broadcast audience. Sign in to the demo account again.",
     SIGN_IN_REQUIRED: "Your session ended. Sign in again to continue.",
   };
   return messages[code] ?? "NodeHub could not complete this message request. Refresh the license and try again.";
@@ -533,7 +851,7 @@ export async function readEnvelope<T>(path: string, fetcher: typeof fetch = fetc
       sourceIds.add(source.id);
     }
     if ((envelope.state === "ok" || envelope.state === "partial") && envelope.data == null) throw new BffClientError("BFF_ENVELOPE_INVALID", 502, envelope.requestId);
-    if (envelope.state === "unavailable" && envelope.data !== null) throw new BffClientError("BFF_ENVELOPE_INVALID", 502, envelope.requestId);
+    if ((envelope.state === "unavailable" || envelope.state === "error") && envelope.data !== null) throw new BffClientError("BFF_ENVELOPE_INVALID", 502, envelope.requestId);
     // A disabled or gated read is intentionally represented as a structured
     // unavailable envelope with HTTP 503. Preserve that reason for the UI;
     // only non-envelope error bodies should collapse into a generic failure.
@@ -601,6 +919,152 @@ export function confirmLicenseMessage(confirmationId: string, licenseId: string,
   }, signal, fetcher);
 }
 
+// One audience read asks the provider about every bound lease, so it is given a
+// larger budget than an ordinary page read while staying inside the BFF ceiling.
+const BROADCAST_READ_TIMEOUT_MS = 60000;
+const BROADCAST_SAFE_REASON = /^[A-Z0-9_]{1,80}$/;
+// Coverage reasons are lower-case snake (`audience_truncated`), unlike the
+// upper-case exclusion codes the same payload carries.
+const BROADCAST_COVERAGE_REASON = /^[a-z0-9_]{1,80}$/;
+
+function safeBroadcastCount(value: unknown) {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
+}
+
+function broadcastInvalid() {
+  return new BffClientError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 502);
+}
+
+function validateLicenseBroadcastRecipient(value: unknown): LicenseBroadcastRecipient {
+  if (!isRecord(value) || !safeMessagingId(value.licenseId) || !(value.alias === null || validMessageAssistString(value.alias, 120))) throw broadcastInvalid();
+  return value as LicenseBroadcastRecipient;
+}
+
+function validateLicenseBroadcastRecipients(value: unknown, expected: number | null = null): LicenseBroadcastRecipient[] {
+  if (!Array.isArray(value)) throw broadcastInvalid();
+  for (const entry of value) validateLicenseBroadcastRecipient(entry);
+  if (expected !== null && value.length !== expected) throw broadcastInvalid();
+  return value as LicenseBroadcastRecipient[];
+}
+
+function validateLicenseBroadcastExclusions(value: unknown, excludedTotal: number): LicenseBroadcastExclusion[] {
+  if (!Array.isArray(value) || value.length > 24) throw broadcastInvalid();
+  let sum = 0;
+  for (const entry of value) {
+    if (!isRecord(entry) || !BROADCAST_SAFE_REASON.test(String(entry.reason)) || safeBroadcastCount(entry.count) === null) throw broadcastInvalid();
+    sum += entry.count as number;
+  }
+  if (sum !== excludedTotal) throw broadcastInvalid();
+  return value as LicenseBroadcastExclusion[];
+}
+
+// The audience block is the server's own accounting, so every field has to
+// reconcile: selected plus excluded plus unresolved must equal what it checked,
+// and it can never check more licenses than the account holds.
+function validateLicenseBroadcastAudience(value: unknown, audience: LicenseBroadcastAudienceId): LicenseBroadcastAudience {
+  if (!isRecord(value) || value.id !== audience) throw broadcastInvalid();
+  const bound = safeBroadcastCount(value.boundLeasedLicenses);
+  const checked = safeBroadcastCount(value.checkedLicenses);
+  const eligible = safeBroadcastCount(value.eligibleLicenses);
+  const ulos = safeBroadcastCount(value.eligibleUlos);
+  const excluded = safeBroadcastCount(value.excludedLicenses);
+  const unresolved = safeBroadcastCount(value.unresolvedLicenses);
+  const maxRecipients = safeBroadcastCount(value.maxRecipients);
+  if (bound === null || checked === null || eligible === null || ulos === null || excluded === null || unresolved === null || maxRecipients === null || maxRecipients < 1 || checked > bound || ulos > eligible || eligible + excluded + unresolved !== checked || typeof value.eligibleUloCountComplete !== "boolean" || typeof value.truncated !== "boolean") throw broadcastInvalid();
+  return value as LicenseBroadcastAudience;
+}
+
+function validateLicenseBroadcastCoverage(value: unknown, audienceBlock: LicenseBroadcastAudience): LicenseBroadcastCoverage {
+  if (!isRecord(value) || (value.state !== "complete" && value.state !== "partial")) throw broadcastInvalid();
+  if (safeBroadcastCount(value.checkedLicenses) !== audienceBlock.checkedLicenses || typeof value.truncated !== "boolean" || value.truncated !== audienceBlock.truncated || safeBroadcastCount(value.maxRecipients) !== audienceBlock.maxRecipients) throw broadcastInvalid();
+  if (value.reason !== undefined && !BROADCAST_COVERAGE_REASON.test(String(value.reason))) throw broadcastInvalid();
+  // A truncated or unresolved read is partial by definition; showing it as
+  // complete would offer a review over a narrower audience than described.
+  if ((audienceBlock.truncated || audienceBlock.unresolvedLicenses > 0) !== (value.state === "partial")) throw broadcastInvalid();
+  return value as LicenseBroadcastCoverage;
+}
+
+// Returns the counts plus the authoritative "not selected" total. Licenses
+// beyond `maxRecipients` were never examined, so they are absent from
+// `excludedLicenses`/`unresolvedLicenses`; `counts.excluded` and the exclusions
+// table both carry them, and the totals identity is what proves it.
+function validateLicenseBroadcastCounts(value: unknown, audienceBlock: LicenseBroadcastAudience, selected: number): { counts: LicenseBroadcastCounts; unselected: number } {
+  if (!isRecord(value)) throw broadcastInvalid();
+  const total = safeBroadcastCount(value.totalLicenses);
+  const eligible = safeBroadcastCount(value.eligible);
+  const excluded = safeBroadcastCount(value.excluded);
+  if (total === null || eligible === null || excluded === null) throw broadcastInvalid();
+  const truncatedCount = audienceBlock.truncated ? audienceBlock.boundLeasedLicenses - audienceBlock.checkedLicenses : 0;
+  if (truncatedCount < 0) throw broadcastInvalid();
+  const examinedNonRecipients = audienceBlock.excludedLicenses + audienceBlock.unresolvedLicenses;
+  if (total !== audienceBlock.boundLeasedLicenses || eligible !== audienceBlock.eligibleLicenses || eligible !== selected) throw broadcastInvalid();
+  const unselected = total - eligible;
+  // `counts.excluded` is every candidate the audience does not address, so it
+  // carries the licenses beyond `maxRecipients` that were never examined as well
+  // as the examined non-recipients; `audience.excludedLicenses` stays the
+  // narrower count of checked licenses that were classified out.
+  if (unselected !== examinedNonRecipients + truncatedCount || excluded !== unselected) throw broadcastInvalid();
+  return { counts: value as LicenseBroadcastCounts, unselected };
+}
+
+export function getLicenseBroadcastAudience(audience: LicenseBroadcastAudienceId, fetcher?: typeof fetch, signal?: AbortSignal) {
+  if (!isLicenseBroadcastAudience(audience)) return Promise.reject(new BffClientError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 400));
+  const path = `/api/licenses/messaging/broadcast/audience?audience=${audience}`;
+  return readEnvelope<LicenseBroadcastAudienceData>(path, fetcher, signal, BROADCAST_READ_TIMEOUT_MS).then(envelope => validateMessageAssistEnvelope(envelope, value => {
+    if (!isRecord(value) || !MESSAGE_ASSIST_SOURCES.has(value.source as LicenseBroadcastAudienceData["source"]) || value.optedIn !== true) throw broadcastInvalid();
+    const audienceBlock = validateLicenseBroadcastAudience(value.audience, audience);
+    const recipients = validateLicenseBroadcastRecipients(value.recipients, audienceBlock.eligibleLicenses);
+    if (recipients.length > audienceBlock.checkedLicenses) throw broadcastInvalid();
+    const excluded = validateLicenseBroadcastRecipients(value.excluded, audienceBlock.excludedLicenses);
+    for (const entry of excluded) if (!BROADCAST_SAFE_REASON.test(String((entry as { reason?: unknown }).reason))) throw broadcastInvalid();
+    const { unselected } = validateLicenseBroadcastCounts(value.counts, audienceBlock, recipients.length);
+    validateLicenseBroadcastCoverage(value.coverage, audienceBlock);
+    validateLicenseBroadcastExclusions(value.exclusions, unselected);
+    const sample = validateLicenseBroadcastRecipients(value.sample);
+    if (sample.length > 5 || sample.length > recipients.length) throw broadcastInvalid();
+    if (!safeMessagingTime(value.fetchedAt)) throw broadcastInvalid();
+    return value as LicenseBroadcastAudienceData;
+  }));
+}
+
+function validateLicenseBroadcastPreview(value: unknown, audience: LicenseBroadcastAudienceId, body: string): LicenseBroadcastPreview {
+  const invalid = () => new LicenseMessagingError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 502);
+  try {
+    if (!isRecord(value) || value.state !== "preview" || typeof value.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value.confirmationId) || !safeMessagingTime(value.expiresAt) || value.confirmationRequired !== true || value.readbackRequired !== true || typeof value.liveAccepted !== "boolean") throw invalid();
+    const audienceBlock = validateLicenseBroadcastAudience(value.audience, audience);
+    const recipients = validateLicenseBroadcastRecipients(value.recipients, audienceBlock.eligibleLicenses);
+    const { unselected } = validateLicenseBroadcastCounts(value.counts, audienceBlock, recipients.length);
+    const coverage = validateLicenseBroadcastCoverage(value.coverage, audienceBlock);
+    validateLicenseBroadcastExclusions(value.exclusions, unselected);
+    const recipientCount = safeBroadcastCount(value.recipientCount);
+    // The server refuses a partial or empty audience before it binds a review,
+    // so a preview that arrives partial is a contract violation, not a soft state.
+    if (coverage.state !== "complete" || recipientCount === null || recipientCount < 1 || recipientCount !== recipients.length) throw invalid();
+    const messageLength = safeBroadcastCount(value.messageLength);
+    if (messageLength === null || messageLength < 1 || messageLength > 5000 || messageLength !== body.length) throw invalid();
+    return value as LicenseBroadcastPreview;
+  } catch (error) {
+    // The shared audience helpers raise the read-side error type; a command
+    // payload that fails them is still a failed broadcast review.
+    if (error instanceof LicenseMessagingError) throw error;
+    throw invalid();
+  }
+}
+
+export function previewLicenseBroadcast(audience: LicenseBroadcastAudienceId, body: string, signal?: AbortSignal, fetcher?: typeof fetch) {
+  if (!isLicenseBroadcastAudience(audience)) return Promise.reject(new LicenseMessagingError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 400));
+  return messagingCommand<LicenseBroadcastPreview>("/api/licenses/messaging/broadcast/preview", { audience, body }, result => validateLicenseBroadcastPreview(result, audience, body), signal, fetcher);
+}
+
+export function confirmLicenseBroadcast(confirmationId: string, signal?: AbortSignal, fetcher?: typeof fetch) {
+  return messagingCommand<LicenseBroadcastResult>("/api/licenses/messaging/broadcast/confirm", { confirmationId }, result => {
+    if ((result.state !== "verified" && result.state !== "unconfirmed") || safeBroadcastCount(result.recipientCount) === null || result.recipientCount < 1) throw new LicenseMessagingError("MESSAGING_BROADCAST_RESULT_INVALID", 502);
+    if (result.state === "verified" && (safeBroadcastCount(result.acceptedCount) === null || safeBroadcastCount(result.failedCount) === null || result.acceptedCount + result.failedCount !== result.recipientCount || !safeMessagingTime(result.checkedAt) || (result.broadcastId !== undefined && !safeMessagingId(result.broadcastId)))) throw new LicenseMessagingError("MESSAGING_BROADCAST_RESULT_INVALID", 502);
+    if (result.state === "unconfirmed" && result.checkedAt !== undefined) throw new LicenseMessagingError("MESSAGING_BROADCAST_RESULT_INVALID", 502);
+    return result as LicenseBroadcastResult;
+  }, signal, fetcher);
+}
+
 export function getBridgeConfig(fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<BridgeConfig>("/api/reference/bridge-config", fetcher, signal);
 }
@@ -630,6 +1094,39 @@ export function getLicenseDirectorySearch(query: string, page = 1, pageSize = 10
 export function getLicenseDirectoryGroups(query = "", fetcher?: typeof fetch, signal?: AbortSignal) {
   const params = query ? `?q=${encodeURIComponent(query)}` : "";
   return readEnvelope<LicenseDirectoryGroups>(`/api/licenses/groups${params}`, fetcher, signal, 120000);
+}
+
+// `refresh` is the operator's explicit "rebuild the catalog" action. Every other
+// caller reads the snapshot the server already has, so a Dashboard Refresh stays
+// limited to the live overlay.
+function validateLicenseInventorySnapshot(value: unknown): LicenseInventorySnapshot {
+  const invalid = () => new BffClientError("BFF_ENVELOPE_INVALID", 502);
+  if (!isRecord(value) || !Array.isArray(value.licenses) || !Array.isArray(value.groups) || (value.source !== "upstream" && value.source !== "synthetic-fixture") || (value.summary !== null && !isRecord(value.summary)) || (value.groupsError !== undefined && value.groupsError !== null && (typeof value.groupsError !== "string" || !/^[A-Z0-9_]{1,96}$/.test(value.groupsError))) || (value.activationCredits !== null && !Number.isSafeInteger(value.activationCredits)) || (value.providerTotal !== null && !Number.isSafeInteger(value.providerTotal)) || (value.indexedAt !== null && (typeof value.indexedAt !== "string" || !Number.isFinite(Date.parse(value.indexedAt)))) || typeof value.fetchedAt !== "string" || !Number.isFinite(Date.parse(value.fetchedAt)) || !isRecord(value.coverage) || !isRecord(value.counts)) throw invalid();
+  if (value.licenses.some(row => !isRecord(row) || typeof row.id !== "string" || row.id.length === 0)) throw invalid();
+  const coverage = value.coverage;
+  const indexedRaw = coverage.indexedCount;
+  const indexedCount = Number.isSafeInteger(indexedRaw) && (indexedRaw as number) >= 0 ? indexedRaw as number : null;
+  const providerRaw = coverage.providerTotal;
+  const providerTotal = providerRaw === null ? null : Number.isSafeInteger(providerRaw) && (providerRaw as number) >= 0 ? providerRaw as number : undefined;
+  if ((coverage.state !== "complete" && coverage.state !== "building") || indexedCount === null || providerTotal === undefined || (coverage.metadataComplete !== undefined && typeof coverage.metadataComplete !== "boolean") || (coverage.state === "complete" && (typeof coverage.indexedAt !== "string" || !Number.isFinite(Date.parse(coverage.indexedAt)) || value.licenses.length !== indexedCount || providerTotal !== indexedCount)) || (coverage.state === "building" && coverage.indexedAt !== null) || (value.providerTotal !== providerTotal) || (value.indexedAt !== (coverage.state === "complete" ? coverage.indexedAt : null))) throw invalid();
+  if (coverage.state === "complete" && coverage.indexing !== undefined) {
+    const indexing = coverage.indexing;
+    const indexingCountRaw = isRecord(indexing) ? indexing.indexedCount : undefined;
+    const indexingCount = Number.isSafeInteger(indexingCountRaw) && (indexingCountRaw as number) >= 0 ? indexingCountRaw as number : null;
+    const indexingTotalRaw = isRecord(indexing) ? indexing.providerTotal : undefined;
+    const indexingTotal = indexingTotalRaw === null ? null : Number.isSafeInteger(indexingTotalRaw) && (indexingTotalRaw as number) >= 0 ? indexingTotalRaw as number : undefined;
+    if (!isRecord(indexing) || indexingCount === null || indexingTotal === undefined) throw invalid();
+  }
+  for (const key of ["all", "reporting", "leased", "bound", "flagged", "transit"]) {
+    const count = value.counts[key];
+    if (!Number.isSafeInteger(count) || (count as number) < 0) throw invalid();
+  }
+  return value as LicenseInventorySnapshot;
+}
+
+export function getLicenseInventorySnapshot(refresh = false, fetcher?: typeof fetch, signal?: AbortSignal) {
+  const path = refresh ? `${LICENSE_INVENTORY_ROUTE}?refresh=1` : LICENSE_INVENTORY_ROUTE;
+  return readEnvelope<LicenseInventorySnapshot>(path, fetcher, signal, 120000).then(envelope => envelope.data === null ? envelope : { ...envelope, data: validateLicenseInventorySnapshot(envelope.data) });
 }
 
 export function getLicensePendingRewards(fetcher?: typeof fetch, signal?: AbortSignal) {

@@ -42,7 +42,7 @@ test("live adapter pages only the selected list and marks failed sources unavail
   const live = createLiveData({ sessions: { requireSession: async () => ({ subjectId: "test-subject", walletAddress: "test-owner", accessToken: "test-token" }) }, request: async (path, options) => {
     calls.push({ path, ...options });
     if (path.includes("license_groups")) return [];
-    if (path.includes("licenses_get_licenses")) { if (failList) throw new Error("upstream unavailable"); return [{ id: "test-license", alias: "Account record", totalCount: 21 }]; }
+    if (path.includes("licenses_get_licenses")) { if (failList) throw new Error("upstream unavailable"); return [{ id: "test-license", alias: "Account record", totalCount: 21, ownerWalletAddress: "test-owner" }]; }
     if (path.includes("activation_credits")) return 0;
     if (path.includes("all_ids")) return [];
     if (path.includes("uno_licenses_summary")) return fixture.licenses.summary;

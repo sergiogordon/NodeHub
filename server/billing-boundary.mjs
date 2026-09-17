@@ -1,5 +1,6 @@
 import { TenantDirectoryError } from "./tenant-directory.mjs";
 import { getPlanDefinition } from "./entitlements.mjs";
+import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
 export const BILLING_WEBHOOK_ROUTE = "/api/billing/webhook";
 export const SUPPORTED_BILLING_EVENTS = Object.freeze(new Set([
@@ -67,7 +68,7 @@ export function createBillingWebhookBoundary({ tenantDirectory, verifySignature 
 
   async function receive({ rawBody, signature } = {}) {
     if (typeof verifySignature !== "function") throw new BillingBoundaryError("BILLING_SIGNATURE_VERIFIER_NOT_CONFIGURED", 503);
-    if (typeof rawBody !== "string" || rawBody.length === 0 || Buffer.byteLength(rawBody) > 256 * 1024) throw new BillingBoundaryError("BILLING_BODY_INVALID", 400);
+    if (typeof rawBody !== "string" || rawBody.length === 0 || Buffer.byteLength(rawBody) > BILLING_MAX_BODY_BYTES) throw new BillingBoundaryError("BILLING_BODY_INVALID", 400);
     if (typeof signature !== "string" || signature.length === 0) throw new BillingBoundaryError("BILLING_SIGNATURE_REQUIRED", 400);
     let event;
     try { event = await verifySignature(rawBody, signature); }

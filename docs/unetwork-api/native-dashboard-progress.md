@@ -154,7 +154,7 @@ Current UI additions:
 - License inventory now supports account-wide alias and last-four lookup through
   a server-side index built from the verified, account-scoped provider pages.
   The browser still renders bounded result pages, while the index reconciles
-  the complete provider total before reporting coverage. Nodes, Dispenser, and
+  the complete provider total before reporting coverage. Nodes, License Pass, and
   Messages use the same directory so a license found outside the current 20-row
   page remains selectable without exposing provider tokens. Groups use a
   separate complete-catalog read and do not trigger a license scan. Bound,

@@ -1,0 +1,344 @@
+/**
+ * License Pass Widget: the provider contract for handing a requesting device
+ * one usable, unassigned license lease.
+ *
+ * Every shape here was re-derived read-only from the shipped public portal
+ * bundle on 2026-09-16 (https://manage.unetwork.io/assets/index-BGqiL0r9.js).
+ * The lease-state vocabulary, the default-terms fallback chain, and both write
+ * bodies are source-observed request/response shapes, not captured successful
+ * mutations. Nothing here enables a provider write: the single write path needs
+ * a source-controlled approval constant and an explicit runtime opt-in, and it
+ * makes one attempt per command before reading back.
+ */
+
+import { ProviderError } from "./provider-http.mjs";
+
+/**
+ * Lease states the portal exposes as its `leaseState` filter. `leased` and
+ * `awaiting_claim` are provider-supplied filter values; NodeHub derives the
+ * other three from captured license-row booleans and never fabricates
+ * `awaiting_claim` locally.
+ */
+export const LICENSE_LEASE_STATE = Object.freeze({
+  NOT_LEASED: "not_leased",
+  AWAITING_CLAIM: "awaiting_claim",
+  LEASED: "leased",
+  LEASED_NO_DEVICE: "leased_no_device",
+  LEASED_DEVICE: "leased_device",
+  UNKNOWN: "unknown",
+});
+
+export const LICENSE_LEASE_STATE_LABELS = Object.freeze({
+  not_leased: "Not Leased",
+  awaiting_claim: "Awaiting Claim",
+  leased: "Leased",
+  leased_no_device: "Leased, No Device",
+  leased_device: "Leased, Device Bound",
+});
+
+/** Exact ordered options observed in the portal's Lease filter group. */
+export const LICENSE_LEASE_STATE_FILTERS = Object.freeze([
+  "not_leased",
+  "awaiting_claim",
+  "leased",
+  "leased_no_device",
+  "leased_device",
+]);
+
+/** States a caller may send upstream. `unknown` is a local projection only. */
+const REQUESTABLE_LEASE_STATES = new Set(LICENSE_LEASE_STATE_FILTERS);
+
+export function isRequestableLicenseLeaseState(value) {
+  return typeof value === "string" && REQUESTABLE_LEASE_STATES.has(value);
+}
+
+export function assertRequestableLicenseLeaseState(value) {
+  if (!isRequestableLicenseLeaseState(value)) throw new ProviderError("LICENSE_LEASE_STATE_INVALID", 400);
+  return value;
+}
+
+/**
+ * Project one captured license row onto the portal's lease vocabulary.
+ *
+ * The shipped client derives its label from a legacy `{ lease, bound }` filter
+ * pair, where a bound device wins outright. NodeHub's captured rows carry the
+ * equivalent booleans: a bound row is `leased_device` even when `isLeased` was
+ * not reported, and an unreported pair stays `unknown` rather than being
+ * guessed into a dispensible state.
+ */
+export function deriveLicenseLeaseState(row) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return LICENSE_LEASE_STATE.UNKNOWN;
+  if (row.leaseState !== undefined && row.leaseState !== null) {
+    return isRequestableLicenseLeaseState(row.leaseState) ? row.leaseState : LICENSE_LEASE_STATE.UNKNOWN;
+  }
+  if (row.isBound === true) return LICENSE_LEASE_STATE.LEASED_DEVICE;
+  if (row.isLeased === true) return row.isBound === false ? LICENSE_LEASE_STATE.LEASED_NO_DEVICE : LICENSE_LEASE_STATE.LEASED;
+  if (row.isLeased === false) return LICENSE_LEASE_STATE.NOT_LEASED;
+  return LICENSE_LEASE_STATE.UNKNOWN;
+}
+
+export const LICENSE_PASS_ELIGIBILITY = Object.freeze({
+  ELIGIBLE: "eligible",
+  TARGET_MISMATCH: "license_target_mismatch",
+  NOT_OWNED: "not_owned",
+  ALREADY_LEASED: "already_leased",
+  AWAITING_CLAIM: "awaiting_claim",
+  DEVICE_BOUND: "device_bound",
+  STATE_UNKNOWN: "lease_state_unknown",
+});
+
+/**
+ * Decide whether one owned license can be handed out as a license pass.
+ *
+ * Only a license that is presently not leased and not bound to a device is
+ * dispensible. Ownership is normally established upstream by the owned read;
+ * when the caller passes the session wallet and the row reports an owner, the
+ * two must agree or the row is rejected here as a second gate.
+ */
+export function evaluateLicensePassEligibility({ licenseId, row, ownerWalletAddress } = {}) {
+  const detail = {
+    licenseId: row?.id ?? null,
+    leaseState: deriveLicenseLeaseState(row),
+    isLeased: row?.isLeased ?? null,
+    isBound: row?.isBound ?? null,
+    leaseId: row?.leaseId ?? null,
+    deviceName: row?.deviceName ?? null,
+  };
+  if (!row || typeof row !== "object" || Array.isArray(row)) return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.TARGET_MISMATCH, ...detail });
+  if (typeof licenseId !== "string" || row.id !== licenseId) return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.TARGET_MISMATCH, ...detail });
+  if (typeof ownerWalletAddress === "string" && typeof row.ownerWalletAddress === "string" && row.ownerWalletAddress.toLowerCase() !== ownerWalletAddress.toLowerCase()) {
+    return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.NOT_OWNED, ...detail });
+  }
+  const reason = {
+    [LICENSE_LEASE_STATE.NOT_LEASED]: LICENSE_PASS_ELIGIBILITY.ELIGIBLE,
+    [LICENSE_LEASE_STATE.LEASED]: LICENSE_PASS_ELIGIBILITY.ALREADY_LEASED,
+    [LICENSE_LEASE_STATE.LEASED_NO_DEVICE]: LICENSE_PASS_ELIGIBILITY.ALREADY_LEASED,
+    [LICENSE_LEASE_STATE.AWAITING_CLAIM]: LICENSE_PASS_ELIGIBILITY.AWAITING_CLAIM,
+    [LICENSE_LEASE_STATE.LEASED_DEVICE]: LICENSE_PASS_ELIGIBILITY.DEVICE_BOUND,
+  }[detail.leaseState] ?? LICENSE_PASS_ELIGIBILITY.STATE_UNKNOWN;
+  return Object.freeze({ eligible: reason === LICENSE_PASS_ELIGIBILITY.ELIGIBLE, reason, ...detail });
+}
+
+/**
+ * Provider defaults for a new lease.
+ *
+ * The portal pre-fills its generate-lease form from per-license settings when
+ * that read succeeds, then from wallet-level settings, then from these fixed
+ * literals. NodeHub mirrors that order instead of inventing a default.
+ */
+export const LICENSE_PASS_DEFAULT_TERMS = Object.freeze({
+  sharePercentage: 50,
+  durationMonths: 2,
+  minUptimePercentage: 30,
+  marketplaceOn: false,
+});
+
+/** Slider bounds observed in the portal's generate-lease form. */
+export const LICENSE_PASS_TERM_BOUNDS = Object.freeze({
+  sharePercentage: Object.freeze({ min: 0, max: 100 }),
+  durationMonths: Object.freeze({ min: 1, max: 12 }),
+  minUptimePercentage: Object.freeze({ min: 0, max: 100 }),
+});
+
+/**
+ * The portal's share slider clamps to 50 as soon as marketplace visibility is
+ * on, so a discoverable license gives the lease operator at least half.
+ */
+export const LICENSE_PASS_MARKETPLACE_MIN_SHARE_PERCENTAGE = 50;
+
+function boundedInteger(value, field) {
+  const bounds = LICENSE_PASS_TERM_BOUNDS[field];
+  if (!Number.isInteger(value) || value < bounds.min || value > bounds.max) throw new ProviderError(`LICENSE_PASS_${field.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()}_INVALID`, 400);
+  return value;
+}
+
+function termsFromLicenseSettings(settings) {
+  if (!settings || typeof settings !== "object") return null;
+  const { leaseDefaultSharePercentage: sharePercentage, leaseDefaultDurationMonths: durationMonths, leaseDefaultMinUptimePercentage: minUptimePercentage, marketplaceOn } = settings;
+  if (sharePercentage === undefined && durationMonths === undefined && minUptimePercentage === undefined && marketplaceOn === undefined) return null;
+  return {
+    sharePercentage: sharePercentage ?? LICENSE_PASS_DEFAULT_TERMS.sharePercentage,
+    durationMonths: durationMonths ?? LICENSE_PASS_DEFAULT_TERMS.durationMonths,
+    minUptimePercentage: minUptimePercentage ?? LICENSE_PASS_DEFAULT_TERMS.minUptimePercentage,
+    marketplaceOn: marketplaceOn ?? LICENSE_PASS_DEFAULT_TERMS.marketplaceOn,
+  };
+}
+
+function termsFromWalletSettings(settings) {
+  if (!settings || typeof settings !== "object") return null;
+  const { licenseLeaseDefaultSharePercentage: sharePercentage, licenseLeaseDefaultDurationMonths: durationMonths, licenseLeaseDefaultMinUptimePercentage: minUptimePercentage, licenseMarketplaceOn: marketplaceOn } = settings;
+  if (sharePercentage === undefined && durationMonths === undefined && minUptimePercentage === undefined && marketplaceOn === undefined) return null;
+  return {
+    sharePercentage: sharePercentage ?? LICENSE_PASS_DEFAULT_TERMS.sharePercentage,
+    durationMonths: durationMonths ?? LICENSE_PASS_DEFAULT_TERMS.durationMonths,
+    minUptimePercentage: minUptimePercentage ?? LICENSE_PASS_DEFAULT_TERMS.minUptimePercentage,
+    marketplaceOn: marketplaceOn ?? LICENSE_PASS_DEFAULT_TERMS.marketplaceOn,
+  };
+}
+
+/**
+ * Resolve the terms for one license pass: per-license settings, then wallet
+ * settings, then the observed literals, then caller-supplied overrides.
+ * Marketplace visibility keeps the share at or above the observed clamp.
+ */
+export function resolveLicensePassTerms({ licenseSettings, walletSettings, requested } = {}) {
+  const fromLicense = termsFromLicenseSettings(licenseSettings);
+  const fromWallet = termsFromWalletSettings(walletSettings);
+  const base = fromLicense ?? fromWallet ?? { ...LICENSE_PASS_DEFAULT_TERMS };
+  const source = fromLicense ? "license_settings" : fromWallet ? "wallet_settings" : "portal_default";
+  const sharePercentage = boundedInteger(requested?.sharePercentage ?? base.sharePercentage, "sharePercentage");
+  const durationMonths = boundedInteger(requested?.durationMonths ?? base.durationMonths, "durationMonths");
+  const minUptimePercentage = boundedInteger(requested?.minUptimePercentage ?? base.minUptimePercentage, "minUptimePercentage");
+  const marketplaceOn = requested?.marketplaceOn ?? base.marketplaceOn;
+  if (typeof marketplaceOn !== "boolean") throw new ProviderError("LICENSE_PASS_MARKETPLACE_INVALID", 400);
+  if (marketplaceOn && sharePercentage < LICENSE_PASS_MARKETPLACE_MIN_SHARE_PERCENTAGE) throw new ProviderError("LICENSE_PASS_MARKETPLACE_SHARE_INVALID", 400);
+  return Object.freeze({ sharePercentage, durationMonths, minUptimePercentage, marketplaceOn, source });
+}
+
+/**
+ * Exact source-observed write shapes. The portal's generate-lease control saves
+ * future defaults first and creates the lease only after that call succeeds, so
+ * the widget mirrors a two-command sequence. Both commands stay disabled until
+ * authorization, side effects, idempotency, and readback are accepted against a
+ * designated target.
+ */
+export const LICENSE_PASS_SETTINGS_COMMAND = Object.freeze({
+  id: "licenses.save-settings",
+  path: "/rest/v1/rpc/licenses_save_license_settings",
+  method: "POST",
+  bodyKeys: Object.freeze(["leaseDefaultDurationMonths", "leaseDefaultMinUptimePercentage", "leaseDefaultSharePercentage", "licenseId", "marketplaceOn"]),
+  confirmationRequired: true,
+  readbackRequired: true,
+  liveAccepted: false,
+});
+
+export const LICENSE_PASS_CREATE_LEASE_COMMAND = Object.freeze({
+  id: "licenses.create-lease",
+  path: "/rest/v1/rpc/licenses_create_license_lease",
+  method: "POST",
+  bodyKeys: Object.freeze(["durationMonths", "licenseId", "minUptimePercentage", "sharePercentage"]),
+  // The portal throws "No data returned" when the RPC has no payload, so a
+  // record exists, but its schema was never captured. The row readback below,
+  // not this payload, is the authority.
+  returnsRecord: true,
+  confirmationRequired: true,
+  readbackRequired: true,
+  liveAccepted: false,
+});
+
+export const LICENSE_PASS_WRITE_COMMANDS = Object.freeze([LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_CREATE_LEASE_COMMAND]);
+
+export function getLicensePassWriteCommand(id) {
+  return LICENSE_PASS_WRITE_COMMANDS.find((command) => command.id === id) ?? null;
+}
+
+function normalizeLicenseId(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) throw new ProviderError("LICENSE_PASS_TARGET_INVALID", 400);
+  return value;
+}
+
+/** The portal's `createLease` body, in its observed key order. */
+export function buildLicensePassCreateLeaseBody({ licenseId, sharePercentage, minUptimePercentage, durationMonths } = {}) {
+  return {
+    durationMonths: boundedInteger(durationMonths, "durationMonths"),
+    licenseId: normalizeLicenseId(licenseId),
+    minUptimePercentage: boundedInteger(minUptimePercentage, "minUptimePercentage"),
+    sharePercentage: boundedInteger(sharePercentage, "sharePercentage"),
+  };
+}
+
+/** The portal's `saveLicenseSettings` body, in its observed key order. */
+export function buildLicensePassSettingsBody({ licenseId, sharePercentage, minUptimePercentage, durationMonths, marketplaceOn } = {}) {
+  const terms = resolveLicensePassTerms({ requested: { sharePercentage, minUptimePercentage, durationMonths, marketplaceOn } });
+  return {
+    leaseDefaultDurationMonths: terms.durationMonths,
+    leaseDefaultMinUptimePercentage: terms.minUptimePercentage,
+    leaseDefaultSharePercentage: terms.sharePercentage,
+    licenseId: normalizeLicenseId(licenseId),
+    marketplaceOn: terms.marketplaceOn,
+  };
+}
+
+/**
+ * Source-controlled approval. This constant stays false until a designated
+ * target and the provider-side authorization/side-effect contract have been
+ * accepted with controlled evidence; an environment flag alone can never reach
+ * the provider.
+ */
+export const LICENSE_PASS_WRITE_APPROVED = false;
+
+export function licensePassWriteGate({ approved = LICENSE_PASS_WRITE_APPROVED, env = {} } = {}) {
+  if (approved !== true) return Object.freeze({ enabled: false, reason: "WRITE_NOT_APPROVED" });
+  if (env.UNETWORK_LIVE_MUTATIONS !== "1") return Object.freeze({ enabled: false, reason: "LIVE_MUTATIONS_NOT_OPTED_IN" });
+  return Object.freeze({ enabled: true, reason: "ENABLED" });
+}
+
+function assertLicensePassWriteEnabled({ enabled, commands }) {
+  if (enabled !== true) throw new ProviderError("LIVE_MUTATION_NOT_ACCEPTED", 503);
+  // Both gates, on every command in the sequence: the deployment intent flag is
+  // not a substitute for flipping the source-controlled approval on the command
+  // itself.
+  for (const command of commands) {
+    if (command.liveAccepted !== true) throw new ProviderError("LIVE_MUTATION_NOT_ACCEPTED", 503);
+  }
+}
+
+/**
+ * A license pass is verified from the account-scoped license row, never from
+ * the create-lease payload: that payload's schema was not captured, and a lease
+ * that is merely `awaiting_claim` still counts as handed out.
+ */
+function readbackConfirmsLease(row, licenseId) {
+  if (!row || typeof row !== "object" || row.id !== licenseId) return false;
+  const state = deriveLicenseLeaseState(row);
+  return state === LICENSE_LEASE_STATE.LEASED
+    || state === LICENSE_LEASE_STATE.LEASED_NO_DEVICE
+    || state === LICENSE_LEASE_STATE.LEASED_DEVICE
+    || state === LICENSE_LEASE_STATE.AWAITING_CLAIM;
+}
+
+/**
+ * One attempt per command, then one owned readback. A lost or failed response
+ * is never retried: creating a second lease for the same license is not
+ * equivalent to retrying a read, so an ambiguous result stays `unconfirmed`.
+ */
+export async function writeLicensePassLease({ session = {}, selection, request, readback, enabled = false, settingsCommand = LICENSE_PASS_SETTINGS_COMMAND, command = LICENSE_PASS_CREATE_LEASE_COMMAND, now = Date.now } = {}) {
+  assertLicensePassWriteEnabled({ enabled, commands: [settingsCommand, command] });
+  if (typeof request !== "function" || typeof readback !== "function") throw new ProviderError("LICENSE_PASS_TRANSPORT_REQUIRED", 500);
+  const settingsBody = buildLicensePassSettingsBody(selection);
+  const createBody = buildLicensePassCreateLeaseBody(selection);
+  const licenseId = createBody.licenseId;
+  const attempt = { settings: "ok", create: "ok" };
+  try {
+    await request(settingsCommand.path, { method: settingsCommand.method, accessToken: session.accessToken, body: settingsBody });
+  } catch {
+    // The portal aborts the create when saving defaults fails; mirror that
+    // rather than issuing a lease under terms that were never acknowledged.
+    attempt.settings = "failed";
+    return Object.freeze({ state: "unconfirmed", licenseId, attempt: Object.freeze({ ...attempt }), readback: null, reason: "settings_write_failed", checkedAt: new Date(now()).toISOString() });
+  }
+  try {
+    await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody });
+  } catch {
+    attempt.create = "failed";
+  }
+  let after;
+  try {
+    after = await readback({ licenseId, session });
+  } catch {
+    // No false success when the readback or the session is unavailable.
+    after = null;
+  }
+  const row = after && typeof after === "object" && !Array.isArray(after) ? after : null;
+  const verified = readbackConfirmsLease(row, licenseId);
+  return Object.freeze({
+    state: verified ? "verified" : "unconfirmed",
+    licenseId,
+    leaseId: row?.leaseId ?? null,
+    leaseState: deriveLicenseLeaseState(row),
+    attempt: Object.freeze({ ...attempt }),
+    readback: row,
+    reason: verified ? "readback_confirmed" : attempt.create === "failed" ? "write_attempt_failed" : "readback_not_confirmed",
+    checkedAt: new Date(now()).toISOString(),
+  });
+}

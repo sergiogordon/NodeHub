@@ -61,8 +61,8 @@ sessions, earning-license history, and the tenant directory. This is suitable
 for an owner-operated pilot and a controlled early customer test when backups
 and recovery are verified.
 
-Before opening public signup or using Vercel for the BFF, replace the file
-adapters with a shared transactional store that supports:
+Before opening public signup, the file adapters have to be replaced by a shared
+transactional store that supports:
 
 1. account and organization membership transactions;
 2. unique subject/wallet binding constraints;
@@ -71,10 +71,16 @@ adapters with a shared transactional store that supports:
 5. usage counters with a defined monthly period;
 6. tenant-scoped audit records and deletion/retention workflows.
 
-Vercel can host the frontend immediately, but a serverless BFF must use that
-shared durable store rather than local filesystem state. The frontend and BFF
-should remain same-origin from the browser's perspective so upstream tokens and
-tenant selectors never enter browser storage.
+That store is the Cloudflare D1 profile: session, tenant-directory,
+earning-history, audit, fleet-scan and license-index adapters are D1-backed, and
+`assertProductionConfig` refuses a `cloudflare-workers` deployment without them
+([migration record](cloudflare-migration.md)). The Node file profile is the
+single-process rollback, not the multi-tenant target.
+
+The frontend and the BFF stay same-origin: one Worker serves both from the same
+hostname, so upstream tokens and tenant selectors never enter browser storage. A
+host that serves the frontend alone is not a deployment of this product — the
+leftover Vercel project was exactly that, and it is detached.
 
 ## Still intentionally gated
 

@@ -142,4 +142,15 @@ sourceOnlyRoutes["messaging.send"] = Object.freeze({
   responseShape: "{ message: { id, conversationId?, body, sentAt, senderUserId, readAt? } } (source-observed; provider error, idempotency, and subject semantics remain unverified)",
 });
 
+// The current portal bundle gives the single-license lease create an exact
+// body, and its "Generate Lease" control saves future defaults before it calls
+// this RPC. Keep the route source-only: a returned record exists (the portal
+// throws "No data returned" on an empty payload) but its schema was never
+// captured, so the create-lease response is not proof of the resulting lease.
+sourceOnlyRoutes["licenses.create-lease"] = Object.freeze({
+  ...sourceOnlyRoutes["licenses.create-lease"],
+  requestShape: "{ durationMonths, licenseId, minUptimePercentage, sharePercentage } (source-observed; portal control bounds are 1-12 months and 0-100 for share/uptime, and turning marketplace visibility on clamps the share to at least 50)",
+  responseShape: "Lease record (source-observed: the portal throws \"No data returned\" when the RPC payload is empty; the record schema, error semantics, and resulting lease state are unverified). The portal saves future defaults first with licenses_save_license_settings and aborts the create when that call fails",
+});
+
 export const SOURCE_ONLY_UPSTREAM_ROUTES = Object.freeze(sourceOnlyRoutes);

@@ -17,6 +17,7 @@ export const authMessage = (code: string) => ({
   SIGN_IN_REQUIRED: "Sign in with your wallet to load your account.",
   SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID: "The sign-in request expired. Please try again.",
   WALLET_CHANGED: "Your wallet account or network changed during sign-in. Please try again.",
+  SESSION_REVOCATION_FAILED: "Your wallet changed during sign-in and NodeHub could not confirm that the previous session ended. Reload and sign out once your connection is back before continuing.",
   UPSTREAM_WALLET_BINDING_UNVERIFIED: "Unetwork returned a session that could not be matched to this wallet.",
   AUTH_RATE_LIMITED: "Too many sign-in attempts. Wait a minute and try again.",
   PROVIDER_HTTP_429: "Unetwork is receiving too many requests. Please try again shortly.",
@@ -129,7 +130,14 @@ export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal
   const session = await getAccountSession(signal);
   const current = await withCancellation(readWalletConnection(provider), signal);
   if (current.address?.toLowerCase() !== wallet.address.toLowerCase() || current.chainId !== wallet.chainId) {
-    await signOut().catch(() => {});
+    // The server session is already live here. One logout attempt is all the
+    // browser can make; if it cannot be confirmed, report that explicitly
+    // instead of pretending the wallet-change path signed the session out.
+    try {
+      await signOut();
+    } catch {
+      throw new SignInError("SESSION_REVOCATION_FAILED");
+    }
     throw new SignInError("WALLET_CHANGED");
   }
   if (!session.authenticated || session.walletAddress?.toLowerCase() !== wallet.address.toLowerCase()) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");

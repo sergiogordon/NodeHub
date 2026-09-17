@@ -1,0 +1,47 @@
+name: OCR agent handoff
+
+# Inbox for `repository_dispatch` events of type `ocr_findings`, sent by the
+# notify job of "Open Code Review" when the repository variable
+# OCR_AGENT_REPOSITORY_DISPATCH is set to true.
+#
+# Notes:
+# - repository_dispatch and workflow_dispatch are the documented exceptions to
+#   GITHUB_TOKEN event suppression, so the sending job's own token can start
+#   this run; the sending job needs contents:write for the API call.
+# - repository_dispatch always runs the workflow file from the default branch,
+#   so this file must be merged to main before it can fire.
+# - GitHub caps client_payload at 10 top-level properties and 64KB. The full
+#   findings JSON stays in the ocr-agent-handoff-<run_id> artifact of the
+#   sending run; use that artifact when the compact payload is not enough.
+# - This job only records what it received, so it needs no write scopes.
+
+on:
+  repository_dispatch:
+    types: [ocr_findings]
+
+permissions:
+  contents: read
+
+jobs:
+  inbox:
+    name: Log handoff
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Log handoff payload
+        env:
+          PAYLOAD: ${{ toJson(github.event.client_payload) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Drop backticks (summary fence) and neutralise leading "::" lines
+          # (workflow commands are parsed from any log line).
+          safe_payload="$(printf '%s' "$PAYLOAD" | tr -d '\140' | sed 's/^::/ ::/')"
+          {
+            echo "## OCR agent handoff received"
+            echo ""
+            echo '```json'
+            echo "$safe_payload"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$safe_payload"

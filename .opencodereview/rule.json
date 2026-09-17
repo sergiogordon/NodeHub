@@ -1,0 +1,55 @@
+{
+  "include": [
+    "server/**/*.mjs",
+    "src/**/*.{ts,tsx,js,jsx}",
+    "deploy/**/*",
+    "scripts/**/*.mjs",
+    ".github/workflows/**/*.{yml,yaml}"
+  ],
+  "exclude": [
+    "package-lock.json",
+    "dist/**",
+    "node_modules/**",
+    "**/*.png",
+    "**/*.css",
+    "server/fixtures/**"
+  ],
+  "rules": [
+    {
+      "path": "server/{wallet-session,session-cookie,wallet-session-store,auth-contract,local-auth}.mjs",
+      "rule": "Review NodeHub authentication and session handling. Require origin allowlisting, one-use challenges, canonical wallet/subject binding, and opaque session handles. Flag any path that places access tokens, refresh tokens, signatures, or raw cookies in browser responses, logs, or client storage. Cookie flags must not be weakened (HttpOnly, Secure on HTTPS, host-only on production). Rate limits and challenge TTL must remain enforced. Do not treat user_metadata as authorization."
+    },
+    {
+      "path": "server/{live-data,upstream-client,provider-http,read-contracts,route-registry,bff,index,production,production-config,source-routes}.mjs",
+      "rule": "Review the BFF trust boundary. Reads must stay on the observed allowlist with schema validation. Reject client-supplied owners, upstream URLs, and forwarded bearer tokens. Production config must keep demo/local-auth/live-mutation/messaging-send disabled and require HTTPS plus encrypted session/tenant/history stores. Flag SSRF, header injection, unbounded response bodies, and any guard that an environment variable can bypass without source-controlled acceptance."
+    },
+    {
+      "path": "server/{license-messaging,license-alias,lease-actions,lease-action-preview,message-assist}.mjs",
+      "rule": "Review mutation and messaging adapters. Commands must stay typed and confirmation-gated with fresh ownership checks and exact readback. Flag retry-on-unknown-result, missing idempotency, client-controlled lease/participant IDs, automatic sends, or any path that enables writes because an env flag is set. Message assist must not call external model providers or send drafts."
+    },
+    {
+      "path": "server/**/*.mjs",
+      "rule": "Review this NodeHub server module for authorization gaps, secret leakage, injection, prototype pollution, path traversal, integer/money precision bugs, and silent empty-success on failed upstream reads. Preserve the allowlisted-adapter design; do not suggest a generic proxy."
+    },
+    {
+      "path": "src/lib/{bff-client,session,wallet,local-auth,api-contract,lease-actions,license-alias}.ts",
+      "rule": "Review the browser/session client. Same-origin fetches only; credentials via cookies, never Authorization headers or localStorage tokens. A connected wallet is not an authenticated Unetwork session. Flag XSS from unescaped upstream strings, client-side owner/token injection, and UI that presents unavailable/failed reads as successful empty data."
+    },
+    {
+      "path": "src/**/*.{ts,tsx,js,jsx}",
+      "rule": "Review this React/TypeScript UI for XSS, unsafe HTML, leaked secrets in the bundle, misleading empty states, and actions that claim a write occurred without server confirmation. Do not invent provider data. Prefer operational accuracy over marketing copy."
+    },
+    {
+      "path": "deploy/**/*",
+      "rule": "Review the single-process hosted profile. Flag world-readable secrets, missing HTTPS redirect, cookie issues behind the reverse proxy, overlapping processes sharing encrypted files, and any instruction that places keys in Vite env or the git repo."
+    },
+    {
+      "path": ".github/workflows/**/*.{yml,yaml}",
+      "rule": "Review CI for secret leakage, overly broad permissions, untrusted code running with keys or write tokens, unpinned actions, and skipped verification steps. The review job runs only from a nightly schedule or a manual dispatch on main, so no pull-request head code can reach it: it must stay contents:read plus actions:read with persist-credentials:false, and the review key must appear in exactly one step, never handed to other steps through the environment. Only the trusted notification job may hold contents:write, and it must never execute code from anywhere but the default branch. A night with no new commits must skip the install, the key, and the model call entirely."
+    },
+    {
+      "path": "scripts/**/*.mjs",
+      "rule": "Review the OCR CI helpers. The DeepSeek API key and any webhook or dispatch token must never be logged, echoed into step summaries, or written outside a 0600 run-scoped config (never the operator's ~/.opencodereview). A missing, stale, skipped, partial, or schema-invalid report must fail closed instead of producing a clean verdict, and optional notification channels must never prevent the pull-request comment from being published. Escape %, CR, LF, ':' and ',' in workflow command data and properties."
+    }
+  ]
+}

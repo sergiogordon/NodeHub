@@ -248,8 +248,8 @@ for (const initiallyEmpty of [false, true]) test(`live BFF messaging flow authen
     assert.equal(options.headers.authorization, "Bearer unit-access");
     if (parsed.pathname.endsWith("licenses_get_all_ids")) return Response.json([{ id: selection.licenseId, alias: "Test node", isBound: true, isLeased: true, attested: null }]);
     if (parsed.pathname.endsWith("licenses_get_licenses")) {
-      assert.deepEqual(body, { role: "uno", page: 1, pageSize: 20, enabled: true, skip: 0, take: 20 });
-      return Response.json([{ id: selection.licenseId, alias: "Test node", ownerWalletAddress: walletAccount.address, isLeased: true }]);
+      assert.deepEqual(body, { role: "uno", licenseId: selection.licenseId, skip: 0, take: 1 });
+      return Response.json([{ id: selection.licenseId, alias: "Test node", ownerWalletAddress: walletAccount.address, isLeased: true, nodeId: "node-1", leaseUserId: "ulo-user", leaseTo: "2028-09-01T12:00:00.000Z" }]);
     }
     if (parsed.pathname.endsWith("get_lease_id_by_license")) {
       assert.deepEqual(body, { licenseid: selection.licenseId });

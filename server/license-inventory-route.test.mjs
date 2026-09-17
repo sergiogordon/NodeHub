@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { createLiveData } from "./live-data.mjs";
+import { LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
+import { APP_READ_ROUTES } from "./route-registry.mjs";
+import { ProviderError } from "./provider-http.mjs";
+
+const fixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url)));
+
+const ownerA = { subjectId: "subject-a", walletAddress: "owner-a", accessToken: "token-a" };
+const ownerB = { subjectId: "subject-b", walletAddress: "owner-b", accessToken: "token-b" };
+
+// One hundred and twenty rows is four provider pages at the captured 20-row
+// boundary and comfortably more than the single page a `?page=` read returns, so
+// the assertions below can tell a complete snapshot apart from a page.
+const FLEET = 120;
+function rowsFor(wallet, count = FLEET) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `${wallet}-license-${String(index).padStart(3, "0")}`,
+    alias: `${wallet} node ${String(index).padStart(3, "0")}`,
+    nodeId: `${wallet}-node-${index}`,
+    deviceName: index % 2 ? "Pixel 8" : "Galaxy A10",
+    isBound: index % 3 === 0,
+    isLeased: index % 2 === 0,
+    flagged: index % 97 === 0,
+    attested: index % 5 === 0,
+    ownerWalletAddress: wallet,
+    totalCount: count,
+  }));
+}
+
+/**
+ * The live route over a stubbed provider transport. Every read the route makes is
+ * recorded, so a test can tell a snapshot that reused the account index from one
+ * that walked the provider again.
+ */
+function harness({ listRows = true } = {}) {
+  const calls = [];
+  const state = { session: ownerA, failSummary: false, failGroups: false, flipOnListRead: false };
+  const datasets = { "token-a": rowsFor("owner-a"), "token-b": rowsFor("owner-b") };
+  const live = createLiveData({
+    sessions: { requireSession: async () => state.session },
+    request: async (path, options = {}) => {
+      const rows = datasets[options.accessToken] ?? [];
+      calls.push({ path, body: options.body, wallet: options.accessToken });
+      if (path.includes("license_groups")) {
+        if (state.failGroups) throw new ProviderError("PROVIDER_READ_FAILED", 503);
+        return [{ id: `${options.accessToken}-group-1`, name: "Synthetic group", licenseCount: rows.length, licenseIds: rows.map(row => row.id), licenses: [], createdAt: "2026-09-01T00:00:00.000Z", updatedAt: "2026-09-01T00:00:00.000Z" }];
+      }
+      if (path.includes("licenses_get_licenses")) {
+        if (!listRows) throw new ProviderError("PROVIDER_READ_FAILED", 503);
+        if (state.flipOnListRead) {
+          state.flipOnListRead = false;
+          state.session = ownerB;
+        }
+        const { skip = 0, take = 20 } = options.body ?? {};
+        return rows.slice(skip, skip + take);
+      }
+      if (path.includes("activation_credits")) return 4;
+      if (path.includes("all_ids")) return rows.map(({ id, alias, isBound, isLeased, attested }) => ({ id, alias, isBound, isLeased, attested }));
+      if (path.includes("uno_licenses_summary")) {
+        if (state.failSummary) throw new Error("upstream unavailable");
+        return fixture.licenses.summary;
+      }
+      throw new Error(`unexpected path ${path}`);
+    },
+  });
+  return { live, calls, state, datasets, listReads: () => calls.filter(call => call.path.includes("licenses_get_licenses")).length };
+}
+
+test("the inventory route is registered with the sources its envelope names", () => {
+  assert.equal(LICENSE_INVENTORY_ROUTE, "/api/licenses/inventory");
+  assert.deepEqual(APP_READ_ROUTES[LICENSE_INVENTORY_ROUTE].sources, ["licenses.activation-credits", "licenses.groups", "licenses.ids", "licenses.list", "licenses.uno-summary"]);
+});
+
+test("the live inventory route answers the whole account, not one provider page", async () => {
+  const { live } = harness();
+  const result = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(result.state, "ok");
+  assert.equal(result.data.source, "upstream");
+  assert.equal(result.data.licenses.length, FLEET);
+  assert.equal(new Set(result.data.licenses.map(record => record.id)).size, FLEET);
+  assert.equal(result.data.providerTotal, FLEET);
+  assert.equal(result.data.coverage.state, "complete");
+  assert.equal(result.data.coverage.indexedCount, FLEET);
+  assert.equal(result.data.coverage.providerTotal, FLEET);
+  // The top-level totals are the ones the client's progress copy reads, and they
+  // are the coverage's own values rather than a second opinion about them.
+  assert.equal(result.data.indexedAt, result.data.coverage.indexedAt);
+  assert.equal(typeof result.data.indexedAt, "string");
+  assert.deepEqual(result.data.counts, { all: FLEET, reporting: 0, leased: 60, bound: 40, flagged: 2, transit: 0 });
+  assert.equal(result.data.activationCredits, 4);
+  assert.deepEqual(result.data.summary, fixture.licenses.summary[0]);
+  assert.equal(result.data.groups.length, 1);
+  assert.equal(result.data.groups[0].licenseCount, FLEET);
+  assert.ok(result.data.licenses.every(record => record.id.startsWith("owner-a-")));
+  assert.deepEqual(result.sources.map(source => source.id), APP_READ_ROUTES[LICENSE_INVENTORY_ROUTE].sources);
+  assert.deepEqual(result.sources.map(source => source.state), ["ok", "ok", "ok", "ok", "ok"]);
+});
+
+test("a second read is served from the account index, and refresh=1 is the only read that rebuilds it", async () => {
+  const { live, listReads } = harness();
+  await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  const afterBuild = listReads();
+  assert.ok(afterBuild > 0);
+
+  const warm = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(warm.data.licenses.length, FLEET);
+  assert.equal(listReads(), afterBuild);
+
+  const forced = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams("refresh=1"));
+  assert.equal(forced.state, "ok");
+  assert.equal(forced.data.licenses.length, FLEET);
+  assert.equal(forced.data.coverage.state, "complete");
+  assert.equal("indexing" in forced.data.coverage, false);
+  assert.ok(listReads() > afterBuild);
+});
+
+test("a provider read beside the index fails on its own without discarding the rows", async () => {
+  const { live, state } = harness();
+  const complete = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(complete.state, "ok");
+
+  state.failSummary = true;
+  const partial = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(partial.state, "partial");
+  assert.equal(partial.reason, "some_sources_unavailable");
+  assert.equal(partial.data.licenses.length, FLEET);
+  assert.equal(partial.data.summary, null);
+  assert.equal(partial.sources.find(source => source.id === "licenses.uno-summary").state, "error");
+  assert.equal(partial.sources.find(source => source.id === "licenses.list").state, "ok");
+});
+
+test("a failed group companion remains an explicit partial source, not an empty group success", async () => {
+  const { live, state } = harness();
+  const complete = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(complete.state, "ok");
+
+  state.failGroups = true;
+  const partial = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams("refresh=1"));
+  assert.equal(partial.state, "partial");
+  assert.equal(partial.data.licenses.length, FLEET);
+  assert.equal(partial.data.groups.length, 0);
+  assert.equal(partial.data.groupsError, "PROVIDER_READ_FAILED");
+  assert.deepEqual(partial.sources.find(source => source.id === "licenses.groups"), { id: "licenses.groups", state: "error", code: "PROVIDER_READ_FAILED" });
+});
+
+test("an index that cannot be built is a failed read, not an empty inventory", async () => {
+  const { live } = harness({ listRows: false });
+  await assert.rejects(live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams()), error => error.status === 503);
+});
+
+test("the inventory snapshot is account-scoped", async () => {
+  const { live, state } = harness();
+  const a = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  state.session = ownerB;
+  const b = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.ok(a.data.licenses.every(record => record.id.startsWith("owner-a-")));
+  assert.ok(b.data.licenses.every(record => record.id.startsWith("owner-b-")));
+  assert.equal(b.data.licenses.length, FLEET);
+});
+
+test("a session that ends during the account read is never answered", async () => {
+  const { live, state } = harness();
+  // The account-wide read is the one that can outlive its session, so the session
+  // is resolved again after it: a read that started as A and finished as B is
+  // refused rather than answered with either account's fleet.
+  state.flipOnListRead = true;
+  await assert.rejects(live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams()), error => error.code === "UPSTREAM_SUBJECT_MISMATCH" && error.status === 401);
+
+  // The same read with a session that holds still is answered normally, so the
+  // refusal above is the identity change and not the extra resolution.
+  const steady = harness();
+  const answered = await steady.live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(answered.state, "ok");
+  assert.equal(answered.data.licenses.length, FLEET);
+});
+
+test("the guarded rebuild rejects every other query", async () => {
+  const { live, calls } = harness();
+  for (const query of ["refresh=true", "refresh=0", "refresh=", "page=1", "q=node", "owner=other"]) {
+    await assert.rejects(live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams(query)), error => error.status === 400 && error.code === "LICENSE_DIRECTORY_QUERY_INVALID", query);
+  }
+  // A query the route refuses never reaches the provider.
+  assert.deepEqual(calls, []);
+});

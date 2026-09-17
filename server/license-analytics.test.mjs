@@ -56,7 +56,7 @@ test("negative reward averages round away from zero at the half micro", () => {
   assert.equal(result.averageRewardsMicros, -1n);
 });
 
-test("license window comparisons preserve loaded-range and sparse-day boundaries", () => {
+test("license window comparisons require a returned record for every window day", () => {
   const windows = buildLicenseWindowAnalytics([
     row("2026-09-01", "15000", 0.5, 2),
     row("2026-09-02", "25000", 1, 3),
@@ -66,7 +66,23 @@ test("license window comparisons preserve loaded-range and sparse-day boundaries
   assert.deepEqual(windows.map(window => window.label), ["1D · UTC", "7D", "30D"]);
   assert.equal(windows[0].analytics?.totalRewardsMicros, 5000n);
   assert.equal(windows[0].analytics?.rewardDays, 1);
-  assert.equal(windows[1].analytics?.totalRewardsMicros, 45000n);
-  assert.equal(windows[2].analytics?.totalRewardsMicros, 45000n);
+  assert.equal(windows[1].analytics, null);
+  assert.equal(windows[2].analytics, null);
+
+  const complete = buildLicenseWindowAnalytics([
+    row("2026-08-30", "0", 0.4, 0),
+    row("2026-08-31", "0", 0.4, 0),
+    row("2026-09-01", "15000", 0.5, 2),
+    row("2026-09-02", "25000", 1, 3),
+    row("2026-09-03", "0", 0.9, 1),
+    row("2026-09-04", "0", 0, 1),
+    row("2026-09-05", "5000", null, 4),
+  ], "2026-09-05", 7);
+  assert.equal(complete[0].analytics?.totalRewardsMicros, 5000n);
+  assert.equal(complete[1].analytics?.totalRewardsMicros, 45000n);
+  assert.equal(complete[2].analytics, null);
+
+  const dropped = buildLicenseWindowAnalytics([row("2026-09-05", "not-an-integer")], "2026-09-05", 1);
+  assert.equal(dropped[0].analytics, null);
   assert.equal(buildLicenseWindowAnalytics([], "2026-09-05", 7)[2].analytics, null);
 });

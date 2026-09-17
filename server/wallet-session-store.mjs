@@ -160,6 +160,10 @@ function createStore({ challenges = new Map(), sessions = new Map(), persistStat
     challenges,
     sessions,
     persist: () => persistState(challenges, sessions),
+    // `persist()` writes the whole state, so dropping the handle here is already
+    // exact: the removed challenge is simply absent from the next write. The
+    // caller persists, as it does for every other mutation.
+    revokeChallenge: (handle) => { challenges.delete(handle); },
   });
 }
 

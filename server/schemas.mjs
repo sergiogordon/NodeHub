@@ -1,4 +1,5 @@
 import { APP_READ_ROUTES } from "./route-registry.mjs";
+import { isRequestableLicenseLeaseState } from "./license-pass-provider.mjs";
 
 const SOURCE_STATES = new Set(["unverified", "unavailable", "ok", "error"]);
 const READ_STATES = new Set(["ok", "partial", "unavailable", "error"]);
@@ -102,12 +103,17 @@ export function assertRewardsAllocations(body) {
   assertObjectArray(body, "rewards_allocations");
   for (const row of body) {
     assertString(row.id, "allocation_id");
+    // Network-observed allocation rows always carry the subject id; the live
+    // read additionally enforces that it matches the session subject.
+    assertString(row.userId, "allocation_user_id");
     assertString(row.type, "allocation_type");
     assertInteger(row.amountMicros, "allocation_amount_micros");
     assertString(row.createdAt, "allocation_created_at");
     for (const field of ["description", "nodeId", "licenseId", "licenseLeaseId", "taskKey"]) assertOptionalString(row, field);
     for (const field of ["completedAt", "availableAt"]) if (field in row) assertTimestamp(row[field], `allocation_${field}`);
-    if (row.taskMetadata !== undefined && !isObject(row.taskMetadata)) throw new Error("INVALID_SCHEMA_ALLOCATION_TASK_METADATA");
+    // The provider emits SQL NULL when an allocation has no task metadata.
+    // Preserve that absence while rejecting non-object metadata values.
+    if (row.taskMetadata !== undefined && row.taskMetadata !== null && !isObject(row.taskMetadata)) throw new Error("INVALID_SCHEMA_ALLOCATION_TASK_METADATA");
   }
   return body;
 }
@@ -127,6 +133,7 @@ export function assertRewardsWithdrawals(body) {
   assertObjectArray(body, "rewards_withdrawals");
   for (const row of body) {
     assertString(row.id, "withdrawal_id");
+    assertString(row.userId, "withdrawal_user_id");
     assertInteger(row.amountMicros, "withdrawal_amount_micros");
     assertBoolean(row.bypassedMinimum, "withdrawal_bypassed_minimum");
     assertString(row.createdAt, "withdrawal_created_at");
@@ -180,6 +187,9 @@ export function assertLicenseList(body) {
   for (const row of body) {
     assertString(row.id, "license_id");
     assertOptionalString(row, "alias");
+    // The provider's own Lease vocabulary, when a row reports one. A value
+    // outside the observed set is a contract fault, not a new state to guess at.
+    if (row.leaseState !== undefined && row.leaseState !== null && !isRequestableLicenseLeaseState(row.leaseState)) throw new Error("INVALID_SCHEMA_LICENSE_LEASE_STATE");
     for (const field of ["isBound", "attested", "isLeased", "flagged", "isOnline", "inTransit"]) assertOptionalBoolean(row, field);
     for (const field of ["ownerId", "ownerWalletAddress", "nodeId", "leaseId", "leaseUserId", "createdAt", "updatedAt", "deviceName", "activationStartAt", "activationEndAt", "leaseFrom", "leaseTo", "validationLastSuccessAt", "attestationTier", "flagReason"]) assertOptionalString(row, field);
     for (const field of ["leaseSharePercentage", "leaseMinUptimePercentage"]) assertOptionalPercentage(row, field);
@@ -463,7 +473,10 @@ export function assertLicensePerformance(body) {
     assertString(row.licenseId, "license_performance_licenseId");
     assertOptionalString(row, "alias");
     assertString(row.nodeId, "license_performance_nodeId");
-    if (!Array.isArray(row.groups)) throw new Error("INVALID_SCHEMA_LICENSE_PERFORMANCE_GROUPS");
+    // Group membership is optional metadata on the row, so an omitted or null
+    // column stays a projection-time "unavailable" instead of failing the whole
+    // performance read. A present value that is not a list is still a fault.
+    if (row.groups !== undefined && row.groups !== null && !Array.isArray(row.groups)) throw new Error("INVALID_SCHEMA_LICENSE_PERFORMANCE_GROUPS");
     for (const field of ["leased", "bound", "flagged"]) assertBoolean(row[field], `license_performance_${field}`);
     assertNullableNumber(row.uptime7d, "license_performance_uptime7d");
     for (const field of ["ups24hMicros", "ups7dMicros", "ups30dMicros", "upsAllMicros", "totalCount"]) assertInteger(row[field], `license_performance_${field}`);
@@ -702,8 +715,14 @@ export function assertAppEnvelope(pathname, body) {
   if (body.state === "ok" && body.data === null) {
     throw new Error("INVALID_SCHEMA_OK_DATA");
   }
+  if (body.state === "partial" && body.data === null) {
+    throw new Error("INVALID_SCHEMA_PARTIAL_DATA");
+  }
   if (body.state === "unavailable" && body.data !== null) {
     throw new Error("INVALID_SCHEMA_UNAVAILABLE_DATA");
+  }
+  if (body.state === "error" && body.data !== null) {
+    throw new Error("INVALID_SCHEMA_ERROR_DATA");
   }
   return body;
 }

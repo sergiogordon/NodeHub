@@ -55,8 +55,9 @@ acceptance. Remote CI was not run by this local change.
   Do not open public signup until admission and commercial plan assignment are defined.
 - Live billing: HTTP webhook registration, signature verification, trusted price
   mapping, checkout-created ownership binding, and out-of-order event reconciliation.
-- Shared transactional persistence for Vercel/multiple replicas. The current file
-  store and per-tenant in-flight lock are explicitly single-process.
+- Shared transactional persistence for multiple replicas. The Node file store
+  and per-tenant in-flight lock are explicitly single-process; the Cloudflare D1
+  profile is the shared store ([migration record](cloudflare-migration.md)).
 - Live subscription lifecycle testing, backup/recovery drills, operational alerts,
   and authenticated multi-customer browser acceptance.
 - The main JavaScript chunk remains above Vite's 500 kB warning threshold; this

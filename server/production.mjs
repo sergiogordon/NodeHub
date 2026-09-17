@@ -1,7 +1,12 @@
 import { createBffServer, configFromEnv } from "./bff.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
 import { createStaticSite } from "./static-site.mjs";
+import { createNodeRequestHandler } from "./runtime/node-runtime.mjs";
 import { fileURLToPath } from "node:url";
+
+// The Node profile keeps its historical entrypoint name; the implementation
+// lives in the runtime layer so both runtimes share one boundary contract.
+export const createProductionRequestHandler = createNodeRequestHandler;
 
 export function createProductionServer({ env = process.env, directory = fileURLToPath(new URL("../dist", import.meta.url)), upstreamFetch } = {}) {
 const config = configFromEnv(env);
@@ -10,15 +15,7 @@ const site = createStaticSite(directory);
 const server = createBffServer({ env, upstreamFetch });
 const api = server.listeners("request")[0];
 server.removeAllListeners("request");
-server.on("request", (req, res) => {
-  if (req.headers.host !== new URL(config.allowedOrigins[0]).host) { res.writeHead(421); res.end(); return; }
-  res.setHeader("strict-transport-security", "max-age=31536000");
-  Promise.resolve().then(() => req.url?.split("?")[0].startsWith("/api/") ? api(req, res) : site(req, res)).catch(() => {
-    if (!res.headersSent) res.writeHead(500, { "content-type": "application/json", "cache-control": "no-store" });
-    res.end('{"error":{"code":"INTERNAL_SERVER_ERROR"}}');
-    console.error(JSON.stringify({ event: "request_failed" }));
-  });
-});
+server.on("request", createNodeRequestHandler({ api, site, host: new URL(config.allowedOrigins[0]).host }));
 server.requestTimeout = 30000;
 server.headersTimeout = 10000;
 server.keepAliveTimeout = 5000;

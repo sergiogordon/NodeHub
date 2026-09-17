@@ -133,6 +133,51 @@ npm run canary:public
 `npm run audit:bundle` checks the current portal's public bundle inventory.
 `npm run verify` runs the complete sequence, including that network audit.
 
+The local Open Code Review CLI uses [Open Code Review](https://github.com/alibaba/open-code-review) through the **OpenCode Go** subscription (`https://opencode.ai/zen/go/v1`, OpenAI-compatible) on model `deepseek-flash`. That endpoint routes by an `x-opencode-session` header, which every lane supplies. `npm run ocr:preview` lists files; `npm run ocr:scan` reviews the whole repository; `npm run ocr:review` reviews working-tree changes. Results are written under `.opencodereview/reports/` and are not committed.
+
+**Local setup:** run `npm run ocr:provider:go` once. It reads the key from `OPENCODE_GO_API_KEY` or from `~/.codex/codex-router/opencode-go-api-key.secret`, registers the provider in `~/.opencodereview/config.json`, and merges rather than replaces, so other providers stay switchable. The key is referenced with `api_key_cmd`, not copied, so no secret is written into the config.
+
+**GitHub Actions:** `.github/workflows/ocr-review.yml` has no GitHub cron. The nightly review is the operator-side Codex automation **Nightly OCR auto-fix**, which runs in the Codex lane rather than in Actions: its detection and its fixes both run on **`gpt-5.6-luna`** with no provider API key, and it resolves its range with `npm run review:range` against `origin/main` and `.opencodereview/last-reviewed.json`. The workflow is the fallback for a night when this machine was off and the ad-hoc path for a second opinion: a `range=auto` dispatch reviews everything that landed on `main` since the head of the most recent successful review of `main`, whichever trigger produced it, and skips with no model call at all when `main` has not moved; a bare `workflow_dispatch` still reviews the dispatched commit, and `from`/`to` still review an explicit range. It uses **`deepseek-flash`** through OpenCode Go only. There is no per-pull-request and no per-push review. Its findings land in the run summary and the `ocr-ci-review-<run_id>` artifact. Add `OPENCODE_GO_API_KEY` as an Actions secret; a same-name repository *variable* is refused unless repository variable `OCR_ALLOW_VARIABLE_KEY=true` opts in, because repository variables are readable by anyone with repository read access. Either source is masked in logs. Both jobs check out the repository's default branch, so a `workflow_dispatch` from a feature ref never runs that ref's scripts next to the review key or the write token; the review job holds `contents: read` plus `actions: read` with `persist-credentials: false`, and the notification job owns `contents: write` for the optional dispatch.
+
+By default OCR is **advisory**: a CI run reports its findings and stays green. Set repository variable `OCR_MERGE_GATE=true` to make the run fail on critical/high findings; the report artifact and agent handoff are still published because the enforcement step runs last. Two quiet nights are green by design: no new commits at all is the skip path described above (no install, no model call), and a range whose changes are entirely in files OCR excludes — the lockfile, images, stylesheets — is reported as **not applicable**. A review that cannot be trusted still fails: the scope preview could not be read, or the range resolved to no changed files at all, which `OCR_ALLOW_EMPTY_REVIEW=1` cannot override. Partial runs (the CLI can exit 0 with failed file groups) also always fail and say so. Manual dispatch reviews the dispatched commit unless `range=auto` is passed, and `from` with `to` reviews an explicit range instead.
+
+**Agent loop:** the webhook payload and the handoff artifact carry the reviewed range, session id, and findings JSON (`ci-agent-payload.json` artifact). The nightly review does not need this handoff: it runs in the Codex lane on `gpt-5.6-luna` and resolves its own range with `npm run review:range`. Optional `repository_dispatch` (`OCR_AGENT_REPOSITORY_DISPATCH=true` → `.github/workflows/ocr-agent-handoff.yml`) uses the workflow token, which can start workflows for that event type, and carries a compact payload because GitHub caps `client_payload` at 10 top-level properties and 64KB; the handoff workflow must exist on `main` to receive it. The notify lane binds every report to a revision, so local `npm run ocr:notify` runs need `OCR_EXPECTED_HEAD_SHA` set to the reviewed 40-character commit; without it nothing is loaded, published, or sent. Your agent fixes items and lands them on `main`; the review of that range arrives the following night, and a manual `workflow_dispatch` with `from` and `to` is how to force a range review sooner. Whichever trigger produced the most recent successful review supplies the base for the next one.
+
+That agent is the operator-side Codex automation **Nightly OCR auto-fix**, described in `docs/nightly-autofix.md`. Both of its halves run on `gpt-5.6-luna`: it detects and fixes in the same lane, with no provider key and no dependence on the CI detector's OpenCode Go model. It verifies its own change and opens one pull request per reviewed run — merging only when the gates in that doc pass.
+
+## Hosting on Cloudflare
+
+The Cloudflare profile runs the same BFF as a Worker, with the built React app
+served from static assets:
+
+```bash
+npx wrangler d1 migrations apply nodehub-dev --local
+cp .dev.vars.example .dev.vars   # then replace the placeholder: openssl rand -hex 32
+npm run cf:dev                   # wrangler dev -> http://localhost:8787
+npm run cf:dry-run               # bundle and list bindings without deploying
+```
+
+`wrangler.jsonc` declares the `ASSETS` binding, the `DB` D1 binding, and
+`development` / `staging` / `production` environments. `/api/*` runs through the
+BFF handler; everything else is served from `dist/` with the same CSP,
+`nosniff`, `referrer-policy`, `frame-options`, and cache rules the Node profile
+uses, and with no SPA fallback.
+
+Sessions are persisted in D1 when the `DB` binding is present, and provider
+tokens are encrypted with the `NODEHUB_STORAGE_KEY` Worker Secret before they
+are written. `wrangler dev` reads that secret from the gitignored `.dev.vars`.
+The request boundary hydrates the store before a handler and flushes it before
+the response, so a Worker isolate that is recycled after a sign-in does not lose
+the session the client was told about.
+
+Tenant state (accounts, organizations, memberships, subscriptions, usage
+counters) and observed earning history are persisted in D1 as well, so the
+`cloudflare-workers` deployment shape is accepted: entitlements and usage no
+longer depend on an isolate staying alive. `server/storage/readiness.mjs` is the
+gate that decides this, and it flips back if an adapter is ever pulled off D1.
+The [migration record](docs/cloudflare-migration.md) lists what is verified, the
+staging acceptance results, and which phases remain.
+
 ## Performance measurement
 
 Build the production bundle, start the local BFF and preview server, then run:

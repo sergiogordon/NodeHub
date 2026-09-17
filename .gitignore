@@ -4,3 +4,17 @@ dist/
 .env
 .env.*
 !.env.example
+# Wrangler loads `.dev.vars` for `wrangler dev`. It holds the local
+# development storage key, so it is never committed.
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.opencodereview/reports/
+.opencodereview/last-reviewed.json
+alibaba-findings.md
+.wrangler/
+.vercel/
+# Browser and fixture crawls are local QA evidence. Curated, review-safe
+# screenshots live under docs/pr-07-evidence/ when they need publication.
+/artifacts/
+scripts/__pycache__/

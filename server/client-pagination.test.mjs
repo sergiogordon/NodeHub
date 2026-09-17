@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, getEarningLicenseCounts, getFleetPerformanceScan, readEnvelope } from "../src/lib/bff-client.ts";
+import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, getEarningLicenseCounts, getFleetPerformanceScan, getLicenseInventorySnapshot, readEnvelope } from "../src/lib/bff-client.ts";
 
 test("browser readers request only the selected page through same-origin BFF routes", async () => {
   for (const [read, path] of [[getLicensesOverview, "/api/licenses"], [getStatisticsOverview, "/api/statistics"], [getRewardsAllocations, "/api/rewards/allocations"], [getRewardsWithdrawals, "/api/rewards/withdrawals"]]) {
@@ -45,7 +45,11 @@ test("caller cancellation aborts the fetch without turning it into a session err
 });
 
 test("reads reject malformed success envelopes and disallow external destinations", async () => {
-  for (const body of [{ version: 1, route: "/api/licenses", state: "ok", sources: [] }, { version: 1, route: "/api/licenses", state: "partial", data: null, sources: [] }]) {
+  for (const body of [
+    { version: 1, route: "/api/licenses", state: "ok", sources: [] },
+    { version: 1, route: "/api/licenses", state: "partial", data: null, sources: [] },
+    { version: 1, route: "/api/licenses", state: "error", data: { licenses: [] }, sources: [{ id: "licenses.list", state: "error" }] },
+  ]) {
     await assert.rejects(readEnvelope("/api/licenses", async () => Response.json(body)), { code: "BFF_ENVELOPE_INVALID" });
   }
   await assert.rejects(readEnvelope("https://example.com/api/licenses"), { code: "BFF_PATH_INVALID" });
@@ -79,6 +83,34 @@ test("long-running whole-fleet performance scans use the bounded same-origin rou
   assert.equal(called.options.credentials, "same-origin");
   assert.equal(called.options.headers.authorization, undefined);
   assert.equal(result.data.coverage, "complete");
+});
+
+test("the complete inventory snapshot has its own route and guarded refresh query", async () => {
+  const calls = [];
+  const body = {
+    version: 1,
+    route: "/api/licenses/inventory",
+    state: "ok",
+    data: { source: "upstream", licenses: [], groups: [], summary: null, activationCredits: null, providerTotal: 0, indexedAt: "2026-09-15T00:00:00.000Z", coverage: { state: "complete", indexedCount: 0, providerTotal: 0, indexedAt: "2026-09-15T00:00:00.000Z" }, counts: { all: 0, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 }, fetchedAt: "2026-09-15T00:00:00.000Z" },
+    sources: [
+      { id: "licenses.activation-credits", state: "ok" },
+      { id: "licenses.groups", state: "ok" },
+      { id: "licenses.ids", state: "ok" },
+      { id: "licenses.list", state: "ok" },
+      { id: "licenses.uno-summary", state: "ok" },
+    ],
+  };
+  const fetcher = async (url, options) => { calls.push({ url, options }); return Response.json(body); };
+  const normal = await getLicenseInventorySnapshot(false, fetcher);
+  const forced = await getLicenseInventorySnapshot(true, fetcher);
+  assert.equal(normal.data.providerTotal, 0);
+  assert.equal(forced.data.coverage.state, "complete");
+  assert.equal(calls[0].url, "/api/licenses/inventory");
+  assert.equal(calls[1].url, "/api/licenses/inventory?refresh=1");
+  for (const call of calls) {
+    assert.equal(call.options.credentials, "same-origin");
+    assert.equal(call.options.headers.authorization, undefined);
+  }
 });
 
 test("query support does not accept an envelope for a different account route", async () => {

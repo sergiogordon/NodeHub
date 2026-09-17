@@ -4,23 +4,26 @@ import { BrandMark } from "./brand-mark";
 import { Button } from "./ui/button";
 import { ConnectionStatus } from "./account-connection";
 import { ThemeToggle } from "./theme-toggle";
-import { DASHBOARD_PAGES, type DashboardPage } from "../lib/navigation";
+import { DASHBOARD_NAVIGATION, DASHBOARD_PAGES, type DashboardPage } from "../lib/navigation";
 import type { ConnectionPresentation } from "../lib/connection-state";
 import { operatorContextHref, useOperatorContext, type OperatorContext } from "../lib/operator-context";
 import { OperatorContextBar } from "./operator-context-bar";
+import type { Theme } from "../lib/theme";
 
-const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, Dispenser: PackageOpen, Messages: MessageSquare, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
+const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, "License Pass": PackageOpen, Messages: MessageSquare, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
 function NavigationLinks({ active, onNavigate, collapsed = false, context }: { active: DashboardPage; onNavigate?: () => void; collapsed?: boolean; context: OperatorContext }) {
   return <nav aria-label="Primary navigation" className="space-y-1">
-    {!collapsed && <p className="nav-section-label mb-2">Workspace</p>}
-    {DASHBOARD_PAGES.map(({ name, href }) => {
-      const Icon = icons[name];
-      return <a key={name} href={operatorContextHref(href, context)} onClick={onNavigate} title={collapsed ? name : undefined} aria-label={name} aria-current={active === name ? "page" : undefined}
-        className={"nav-link flex min-h-11 items-center gap-3 px-3 py-2 font-medium " + (active === name ? "nav-link-active" : "")}>
-        <Icon size={20} className="shrink-0" aria-hidden="true" />{!collapsed && name}
-      </a>;
-    })}
+    {DASHBOARD_NAVIGATION.map(group => <div key={group.label} className="nav-group">
+      {!collapsed && <p className="nav-section-label mb-2 mt-5 first:mt-0">{group.label}</p>}
+      <div className="space-y-1">{group.pages.map(({ name, href }) => {
+        const Icon = icons[name];
+        return <a key={name} href={operatorContextHref(href, context)} onClick={onNavigate} title={collapsed ? name : undefined} aria-label={name} aria-current={active === name ? "page" : undefined}
+          className={"nav-link flex min-h-11 items-center gap-3 px-3 py-2 font-medium " + (active === name ? "nav-link-active" : "")}>
+          <Icon size={20} className="shrink-0" aria-hidden="true" />{!collapsed && name}
+        </a>;
+      })}</div>
+    </div>)}
   </nav>;
 }
 
@@ -39,11 +42,12 @@ type ShellProps = {
   onConnect: () => void;
   onRefresh: () => Promise<void>;
   demoMode: boolean;
-  lastUpdated: Date | null;
+  theme?: Theme;
+  onToggleTheme?: () => void;
   children: ReactNode;
 };
 
-export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, lastUpdated, children }: ShellProps) {
+export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, theme, onToggleTheme, children }: ShellProps) {
   const { context } = useOperatorContext();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -51,14 +55,23 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
   const [refreshMessage, setRefreshMessage] = useState("");
   const refreshPending = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const mobileWasOpen = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const previousPage = useRef(active);
   const page = DASHBOARD_PAGES.find(page => page.name === active)!;
 
   useEffect(() => {
     const element = dialog.current;
-    if (mobileOpen && element && !element.open) element.showModal();
-    if (!mobileOpen && element?.open) element.close();
+    if (mobileOpen) {
+      mobileWasOpen.current = true;
+      if (element && !element.open) element.showModal();
+    } else {
+      if (element?.open) element.close();
+      if (mobileWasOpen.current) {
+        mobileWasOpen.current = false;
+        document.querySelector<HTMLButtonElement>('[aria-label="Open navigation"]')?.focus({ preventScroll: true });
+      }
+    }
   }, [mobileOpen]);
   useEffect(() => {
     const breakpoint = window.matchMedia("(min-width: 1024px)");
@@ -123,21 +136,20 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
           <p className="topbar-context hidden md:flex">Node operator console</p>
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
             {demoMode && <span className="status-badge status-badge-demo" title="This dashboard is using synthetic fixture data"><CircleDot size={13} aria-hidden="true" />Demo data</span>}
-            <span className="hidden text-xs text-[var(--text-subtle)] xl:inline">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Awaiting update"}</span>
             <span className="hidden items-center gap-1.5 text-xs text-[var(--text-subtle)] lg:flex"><span className={"status-dot " + (demoMode || authenticated ? "status-dot-live" : "status-dot-warning")} aria-hidden="true" />{demoMode ? "Local fixture" : authenticated ? "Unetwork" : "Awaiting sign-in"}</span>
-            <ThemeToggle /><div className="min-w-0 text-right">
+            {theme && onToggleTheme ? <ThemeToggle theme={theme} onToggle={onToggleTheme} /> : <ThemeToggle />}<div className="min-w-0 text-right">
               <ConnectionStatus state={connection} className="text-xs font-semibold" />
               <p className="topbar-wallet mt-1 max-w-64">{walletLabel}</p>
             </div>{authenticated ? <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label={demoMode ? "Exit demo session" : "Sign out of Unetwork"}><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">{demoMode ? "Exit demo" : "Sign out"}</span></Button> : <Button size="sm" onClick={onConnect} disabled={busy} aria-label="Connect wallet"><WalletCards size={15} aria-hidden="true" /><span className="hidden sm:inline">Connect wallet</span></Button>}</div>
         </header>
-        <main id="main-content" className="main-content mx-auto max-w-[1360px] p-5 md:p-8">
+        <main id="main-content" className="main-content mx-auto p-5 md:p-8">
           <div className="page-intro mb-6 flex items-start justify-between gap-4">
             <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className="page-heading">{active}</h1><p className="page-description mt-2">{page.description}</p></div>
             <div className="page-actions shrink-0 text-right"><Button variant="outline" size="sm" onClick={refresh} disabled={loading || busy || refreshing} aria-label={authenticated ? "Refresh account" : "Check connection"}>
               <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className="hidden sm:inline">{authenticated ? "Refresh" : "Check connection"}</span>
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
-          {!["Settings", "Security", "Bridge"].includes(active) && <OperatorContextBar authenticated={authenticated} />}
+          {!["Settings", "Security", "Bridge", "Licenses"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
           {children}
           <footer className="shell-footer mt-10 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{demoMode ? "Synthetic fixture data · Local demo" : authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
         </main>

@@ -1,0 +1,351 @@
+name: Open Code Review
+
+# Two jobs, deliberately:
+#   review - runs a diff review with contents:read and no git credentials.
+#   notify - runs trusted default-branch scripts with the write scope needed for
+#            the optional repository_dispatch handoff.
+# This workflow is no longer the nightly review path. The nightly review is the
+# operator-side Codex automation "Nightly OCR auto-fix", which runs the review
+# in the Codex lane on gpt-5.6-luna through the operator's subscription and
+# needs no provider key at all. This workflow is the fallback for a night when
+# that machine was off, and the ad-hoc path for a second opinion; dispatch it
+# with range=auto for either. There is no GitHub cron any more: GitHub's
+# scheduler dropped the scheduled event. The auto arm is kept so a fallback
+# cron can be re-added as a one-line change.
+# It reviews what landed on main since the head of the most recent successful
+# review of main, whichever trigger produced it, and makes no model call at all
+# on a night when main has not moved.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Optional base ref or SHA for a range review (requires to)"
+        required: false
+        default: ""
+      to:
+        description: "Optional head ref or SHA for a range review (requires from)"
+        required: false
+        default: ""
+      range:
+        description: "Set to 'auto' to review everything since the last successful review of the default branch"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ocr-review-${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a review that is already running.
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: OCR diff review
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      expected_head: ${{ steps.range.outputs.expected_head }}
+      reviewed: ${{ steps.reviewed.outputs.reviewed }}
+      mode: ${{ steps.range.outputs.mode }}
+    permissions:
+      contents: read
+      actions: read # read the most recent successful review for the range base
+    steps:
+      # The default branch, always: this workflow reviews main and nothing
+      # else, and a manual dispatch from a feature ref must not check that
+      # ref's scripts out next to the review key.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          # Never leave a token in .git/config for the reviewed code to read.
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, pinned 2026-09-14
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Resolve review range
+        id: range
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_FROM: ${{ inputs.from }}
+          INPUT_TO: ${{ inputs.to }}
+          HEAD_SHA: ${{ github.sha }}
+          INPUT_RANGE: ${{ inputs.range }}
+        run: |
+          set -euo pipefail
+          mode=""
+          range_from=""
+          range_to=""
+          commit=""
+          reason=""
+          # Two shapes of base resolution:
+          #   auto   - the nightly trigger, or a dispatch that passes range=auto.
+          #            Either way the base is derived here, at run time, so a late
+          #            dispatch reviews everything the missed nights would have.
+          #   manual - a dispatch with from/to, or a dispatch with neither.
+          # An unrecognised value is refused rather than quietly treated as manual.
+          if [ -n "$INPUT_RANGE" ] && [ "$INPUT_RANGE" != "auto" ]; then
+            echo "::error::Unknown range input '$INPUT_RANGE'. Use range=auto, or from and to, or neither."
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$INPUT_RANGE" = "auto" ]; then
+            resolution=auto
+          else
+            resolution=manual
+          fi
+          case "$resolution" in
+            auto)
+              # Base is the head of the most recent successful run of this
+              # workflow that reviewed the default branch, whatever triggered
+              # it, but only while it is still an ancestor of HEAD: a rewritten
+              # history invalidates it. The lookup is pinned to DEFAULT_BRANCH -
+              # the same branch this job checks out - so a manual dispatch of
+              # some other ref can never supply the base, and a renamed default
+              # branch keeps both halves in sync. The merge-base guard below
+              # refuses a base that is not an ancestor, and an ancestor base can
+              # only make a night review more than usual, never less, so the
+              # failure mode is over-reviewing rather than skipping.
+              #
+              # A failing lookup is not a quiet night: swallowing the error
+              # would turn a broken token, a rate limit or a gh failure into an
+              # empty base, which silently falls back to the 24-hour window -
+              # or, when that window holds no commits either, into a green
+              # "nothing new on main".
+              gh_status=0
+              previous="$(gh run list --workflow=ocr-review.yml --branch "$DEFAULT_BRANCH" --status=success --limit=1 --json headSha --jq '.[0].headSha // ""')" || gh_status=$?
+              if [ "$gh_status" -ne 0 ]; then
+                echo "::error::The OCR base lookup failed: gh run list exited $gh_status. That is not a quiet night - check that the workflow token can read Actions runs (actions: read) and that the GitHub API is reachable, then re-run."
+                exit 1
+              fi
+              base=""
+              if [ -n "$previous" ] && git merge-base --is-ancestor "$previous" HEAD 2>/dev/null; then
+                base="$previous"
+                echo "::notice::Review base is the head of the most recent successful review of main ($previous), an ancestor of $HEAD_SHA."
+              else
+                base="$(git rev-list -1 --before='24 hours ago' HEAD)"
+                if [ -n "$previous" ]; then
+                  echo "::notice::The most recent successful review of main is at $previous, which is no longer an ancestor of $HEAD_SHA; using the newest commit before 24 hours ago ($base)."
+                else
+                  echo "::notice::No successful review of main has ever run; using the newest commit before 24 hours ago ($base)."
+                fi
+              fi
+              if [ -z "$base" ]; then
+                mode=none
+                reason="no base commit could be resolved"
+              elif [ "$base" = "$HEAD_SHA" ]; then
+                mode=none
+                reason="the resolved base is already the current head"
+              elif [ -z "$(git diff --name-only "$base..$HEAD_SHA")" ]; then
+                mode=none
+                reason="the resolved range contains no changed files"
+              else
+                mode=range
+                range_from="$base"
+                range_to="$HEAD_SHA"
+              fi
+              ;;
+            manual)
+              if [ -n "$INPUT_FROM" ] && [ -n "$INPUT_TO" ]; then
+                mode=range
+                range_from="$INPUT_FROM"
+                range_to="$INPUT_TO"
+              elif [ -n "$INPUT_FROM" ] || [ -n "$INPUT_TO" ]; then
+                echo "::error::Manual dispatch needs both 'from' and 'to' inputs, or neither (defaults to the dispatched commit)."
+                exit 1
+              else
+                echo "::notice::Manual dispatch without inputs reviews the dispatched commit $HEAD_SHA, not the whole branch."
+                mode=commit
+                commit="$HEAD_SHA"
+              fi
+              ;;
+          esac
+          if [ "$mode" = "none" ]; then
+            # Nothing to review: keep a head for the notify lane, resolve nothing.
+            expected_head="$HEAD_SHA"
+          else
+            if [ "$mode" = "range" ]; then
+              head_ref="$range_to"
+            else
+              head_ref="$commit"
+            fi
+            if ! expected_head="$(git rev-parse "${head_ref}^{commit}" 2>/dev/null)"; then
+              echo "::error::Cannot resolve the expected head revision '$head_ref' in this checkout."
+              exit 1
+            fi
+          fi
+          {
+            echo "mode=$mode"
+            if [ -n "$range_from" ]; then echo "from=$range_from"; fi
+            if [ -n "$range_to" ]; then echo "to=$range_to"; fi
+            if [ -n "$commit" ]; then echo "commit=$commit"; fi
+            echo "expected_head=$expected_head"
+            echo "reason=$reason"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Skip review (nothing new on main)
+        if: steps.range.outputs.mode == 'none'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          REASON: ${{ steps.range.outputs.reason }}
+        run: |
+          set -euo pipefail
+          message="Nothing new on main since ${HEAD_SHA} (${REASON:-the resolved range is empty}) - no review was run and no model call was made."
+          {
+            echo "## Open Code Review (nightly main)"
+            echo ""
+            echo "Skipped - ${message}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::${message}"
+
+      - run: npm ci
+        if: steps.range.outputs.mode != 'none'
+
+      - name: Run OCR diff review (advisory; the gate is enforced after uploads)
+        id: ocr
+        if: steps.range.outputs.mode != 'none'
+        continue-on-error: true
+        shell: bash
+        env:
+          OPENCODE_GO_API_KEY: ${{ secrets.OPENCODE_GO_API_KEY }}
+          OPENCODE_GO_API_KEY_VAR: ${{ vars.OPENCODE_GO_API_KEY }}
+          OCR_MERGE_GATE: ${{ vars.OCR_MERGE_GATE || 'false' }}
+          OCR_ALLOW_EMPTY_REVIEW: ${{ vars.OCR_ALLOW_EMPTY_REVIEW || '' }}
+          OCR_ALLOW_VARIABLE_KEY: ${{ vars.OCR_ALLOW_VARIABLE_KEY || 'false' }}
+          OCR_COMMIT: ${{ steps.range.outputs.mode == 'commit' && steps.range.outputs.commit || '' }}
+          OCR_FROM: ${{ steps.range.outputs.mode == 'range' && steps.range.outputs.from || '' }}
+          OCR_TO: ${{ steps.range.outputs.mode == 'range' && steps.range.outputs.to || '' }}
+          OCR_EXPECTED_HEAD: ${{ steps.range.outputs.expected_head }}
+        run: |
+          set -euo pipefail
+          # The key is materialized in this step only, so nothing else in the
+          # job - including the dependency install - ever holds it.
+          # Repository-variable fallback only, and only with an explicit
+          # opt-in: a repository variable is readable by anyone with repository
+          # read access, so an API key must not be accepted from that source by
+          # accident.
+          if [ -z "${OPENCODE_GO_API_KEY}" ] && [ -n "${OPENCODE_GO_API_KEY_VAR}" ]; then
+            if [ "${OCR_ALLOW_VARIABLE_KEY}" != "true" ]; then
+              {
+                echo "## Open Code Review (CI)"
+                echo ""
+                echo "Failed - \`OPENCODE_GO_API_KEY\` is present as a repository *variable*, which is readable by anyone with repository read access. Store it as an Actions secret instead, or set the repository variable \`OCR_ALLOW_VARIABLE_KEY=true\` to accept that exposure explicitly."
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::OPENCODE_GO_API_KEY is a repository variable; set it as a secret, or opt in with OCR_ALLOW_VARIABLE_KEY=true."
+              exit 1
+            fi
+            echo "::add-mask::${OPENCODE_GO_API_KEY_VAR}"
+            OPENCODE_GO_API_KEY="${OPENCODE_GO_API_KEY_VAR}"
+            export OPENCODE_GO_API_KEY
+            echo "::notice::Using repository variable OPENCODE_GO_API_KEY, allowed by OCR_ALLOW_VARIABLE_KEY=true. Prefer an Actions secret for API keys."
+          fi
+          if [ -z "${OPENCODE_GO_API_KEY}" ]; then
+            {
+              echo "## Open Code Review (CI)"
+              echo ""
+              echo "Failed - set the Actions secret \`OPENCODE_GO_API_KEY\` so OCR can run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::OPENCODE_GO_API_KEY is not set."
+            exit 1
+          fi
+          npm run ocr:ci
+
+      - name: Record review outcome
+        id: reviewed
+        if: always() && steps.range.outputs.mode != 'none'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f .opencodereview/reports/ci-review.json ]; then
+            echo "reviewed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reviewed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload OCR report
+        if: always() && steps.range.outputs.mode != 'none'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, pinned 2026-09-14
+        with:
+          name: ocr-ci-review-${{ github.run_id }}
+          path: .opencodereview/reports/ci-review.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      # Last step on purpose: a merge-gate failure must not suppress the report
+      # artifact or the agent handoff that runs in the notify job.
+      - name: Enforce OCR result
+        if: steps.range.outputs.mode != 'none' && steps.ocr.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error::OCR review did not pass (merge gate, partial review, empty scope, or workflow error). See the run summary and the ocr-ci-review artifact."
+          exit 1
+
+  notify:
+    name: OCR agent handoff
+    needs: review
+    # Runs only when the review actually produced a report (success or gate
+    # failure), so a quiet night and a run that failed before reviewing publish
+    # nothing.
+    if: always() && needs.review.outputs.reviewed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # repository_dispatch only (workflow_dispatch/repository_dispatch are the documented GITHUB_TOKEN exceptions)
+    steps:
+      # The default branch only. This job holds contents:write, so it must never
+      # execute a non-default-branch script, whatever ref the run came from.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Check trusted OCR scripts
+        id: trusted
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f scripts/ocr-ci-notify.mjs ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The trusted ref has no OCR notify script yet (for example on the pull request that introduces it); handoff skipped."
+          fi
+
+      - name: Download OCR report
+        id: report
+        if: steps.trusted.outputs.available == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4, pinned 2026-09-14
+        with:
+          name: ocr-ci-review-${{ github.run_id }}
+          path: .opencodereview/reports
+
+      - name: Prepare agent handoff
+        id: notify
+        if: steps.trusted.outputs.available == 'true'
+        env:
+          OCR_AGENT_WEBHOOK_URL: ${{ secrets.OCR_AGENT_WEBHOOK_URL }}
+          OCR_AGENT_WEBHOOK_SECRET: ${{ secrets.OCR_AGENT_WEBHOOK_SECRET }}
+          OCR_AGENT_REPOSITORY_DISPATCH: ${{ vars.OCR_AGENT_REPOSITORY_DISPATCH }}
+          OCR_EXPECTED_HEAD_SHA: ${{ needs.review.outputs.expected_head }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ocr-ci-notify.mjs
+
+      - name: Upload agent handoff payload
+        if: always() && (steps.notify.outputs.has_findings == 'true' || steps.notify.outputs.status == 'not_reviewed' || steps.notify.outputs.status == 'partial')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, pinned 2026-09-14
+        with:
+          name: ocr-agent-handoff-${{ github.run_id }}
+          path: |
+            .opencodereview/reports/ci-agent-payload.json
+            .opencodereview/reports/ci-agent-pr-comment.md
+          if-no-files-found: error
+          retention-days: 30

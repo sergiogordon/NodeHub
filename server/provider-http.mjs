@@ -12,20 +12,61 @@ export class ProviderError extends Error {
   }
 }
 
+const FORBIDDEN_EXTRA_HEADERS = new Set(["host", "apikey", "authorization", "content-length", "transfer-encoding", "cookie", "connection"]);
+const EXTRA_HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+function sanitizeExtraHeaders(extraHeaders) {
+  const safe = Object.create(null);
+  for (const [rawName, value] of Object.entries(extraHeaders ?? {})) {
+    if (typeof rawName !== "string") continue;
+    const name = rawName.trim().toLowerCase();
+    if (!EXTRA_HEADER_NAME.test(name) || FORBIDDEN_EXTRA_HEADERS.has(name)) continue;
+    // An omitted header is simply not sent. Every other value must already be
+    // a string: the transport coerces arrays/objects with String(), so a
+    // non-string value would slip past the CR/LF check below.
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string" || /[\r\n]/.test(value)) throw new ProviderError("PROVIDER_HEADER_INVALID", 500);
+    safe[name] = value;
+  }
+  return safe;
+}
+
+export function assertProviderPath(path) {
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || path.includes("\\") || path.includes("#") || /[\u0000-\u001F\u007F\s]/.test(path)) {
+    throw new ProviderError("PROVIDER_PATH_INVALID", 500);
+  }
+  const parts = path.split("?");
+  if (parts.length > 2) throw new ProviderError("PROVIDER_PATH_INVALID", 500);
+  const [pathname, query = ""] = parts;
+  if (!pathname || pathname.split("/").some((segment) => segment === "." || segment === ".." || segment.includes("%"))) {
+    throw new ProviderError("PROVIDER_PATH_INVALID", 500);
+  }
+  // Allowlisted routes use plain query tokens (grant_type, limit, owner). Reject
+  // percent-encoding and separators that could rewrite the path after the host.
+  if (query && /[%\\/#]/.test(query)) throw new ProviderError("PROVIDER_PATH_INVALID", 500);
+}
+
 export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
   return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {} } = {}) {
-    if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) throw new ProviderError("PROVIDER_PATH_INVALID", 500);
+    assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
     if (bridge && accessToken) throw new ProviderError("BRIDGE_CREDENTIAL_FORWARDING_FORBIDDEN", 500);
-    const headers = { accept: "application/json", ...extraHeaders };
+    const safeExtra = sanitizeExtraHeaders(extraHeaders);
+    const headers = { accept: "application/json", ...safeExtra };
     if (!bridge) headers.apikey = UNETWORK_PUBLISHABLE_KEY;
     if (accessToken) headers.authorization = `Bearer ${accessToken}`;
     if (body !== undefined) headers["content-type"] = "application/json";
     try {
       const response = await fetchImpl(`${bridge ? UNETWORK_BRIDGE : UNETWORK_API}${path}`, {
         method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+        // `redirect: "error"` is the direct way to say "a provider redirect is
+        // an integrity failure, never a license to follow it to another host
+        // with the publishable key attached". workerd refuses that value
+        // outright, so the same rule is enforced explicitly below, matching
+        // `server/bundle-audit.mjs`.
+        redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
       });
+      if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) throw new ProviderError("PROVIDER_REDIRECT_BLOCKED", 502);
       if (Number(response.headers.get("content-length") ?? 0) > maxBytes) throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE");
       const chunks = [];
       let bytes = 0;
@@ -47,6 +88,9 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
     } catch (error) {
       if (error instanceof ProviderError) throw error;
       if (["TimeoutError", "AbortError"].includes(error?.name)) throw new ProviderError("PROVIDER_TIMEOUT", 504);
+      // The transport error is the only clue when an outbound call fails, and
+      // the codes are generic enough that the cause has to be visible somewhere.
+      console.error("provider_fetch_failed", { path, name: error?.name, message: error?.message, cause: error?.cause?.code ?? error?.cause?.message });
       throw new ProviderError("PROVIDER_NETWORK_ERROR");
     }
   };

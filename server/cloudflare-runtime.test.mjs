@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createCloudflareAssetSite, createCloudflareRuntime } from "./runtime/cloudflare-runtime.mjs";
+import { runNodeHandler } from "./runtime/http-bridge.mjs";
+
+const HOST = "app.nodehub.test";
+const ORIGIN = `https://${HOST}`;
+
+function publicEnv(extra = {}) {
+  return { NODE_ENV: "development", BFF_MODE: "public", UNETWORK_ALLOWED_ORIGINS: ORIGIN, ...extra };
+}
+
+function fakeAssets(files = {}) {
+  return {
+    async fetch(request) {
+      const file = files[new URL(request.url).pathname];
+      if (!file) return new Response("missing", { status: 404 });
+      return new Response(file.body, { status: 200, headers: file.headers ?? {} });
+    },
+  };
+}
+
+const builtAssets = fakeAssets({
+  "/index.html": { body: "<!doctype html><html><body><script>boot()</script></body></html>", headers: { "content-type": "text/html" } },
+  "/assets/app-abc123.js": { body: "console.log(1)", headers: { "content-type": "text/javascript" } },
+});
+
+test("the Node bridge adapts a Web request to the handler contract", async () => {
+  const seen = [];
+  const handler = async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk).toString("utf8"));
+    seen.push({ method: req.method, url: req.url, host: req.headers.host, remote: req.socket.remoteAddress, authorization: req.headers.authorization, body: chunks.join("") });
+    res.statusCode = 201;
+    res.setHeader("x-test", "ok");
+    res.end(JSON.stringify({ ok: true }));
+  };
+  const request = new Request(`${ORIGIN}/api/session?page=2`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer test" },
+    body: "{\"a\":1}",
+  });
+  const response = await runNodeHandler(handler, request, { remoteAddress: "203.0.113.7" });
+  assert.equal(response.status, 201);
+  assert.equal(response.headers.get("x-test"), "ok");
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.deepEqual(seen, [{
+    method: "POST",
+    url: "/api/session?page=2",
+    host: HOST,
+    remote: "203.0.113.7",
+    authorization: "Bearer test",
+    body: "{\"a\":1}",
+  }]);
+});
+
+test("the bridge derives a Host header and never hangs or leaks a partial body", async () => {
+  let host;
+  const withoutHost = await runNodeHandler(async (req, res) => { host = req.headers.host; res.setHeader("x-empty", "1"); }, new Request(`${ORIGIN}/api/health`));
+  assert.equal(host, HOST);
+  assert.equal(withoutHost.status, 200);
+  assert.equal(await withoutHost.text(), "");
+
+  const destroyed = await runNodeHandler(async (_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.write("{\"partial\":true");
+    res.destroy();
+  }, new Request(`${ORIGIN}/api/health`));
+  assert.equal(destroyed.status, 200);
+  assert.equal(await destroyed.text(), "");
+});
+
+test("the Cloudflare runtime enforces the canonical host, HSTS, and a JSON failure body", async () => {
+  const runtime = createCloudflareRuntime({
+    env: publicEnv(),
+    assets: builtAssets,
+    requestHandler: async (_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end('{"ok":true}'); },
+  });
+  assert.equal(runtime.host, HOST);
+  assert.equal((await runtime.fetch(new Request("https://evil.example/api/health"))).status, 421);
+
+  const ok = await runtime.fetch(new Request(`${ORIGIN}/api/health`));
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.deepEqual(await ok.json(), { ok: true });
+
+  const failures = [];
+  const failing = createCloudflareRuntime({
+    env: publicEnv(),
+    assets: builtAssets,
+    log: (line) => failures.push(line),
+    requestHandler: async () => { throw new Error("handler exploded"); },
+  });
+  const failure = await failing.fetch(new Request(`${ORIGIN}/api/health`));
+  assert.equal(failure.status, 500);
+  assert.equal(failure.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.deepEqual(await failure.json(), { error: { code: "INTERNAL_SERVER_ERROR" } });
+  assert.deepEqual(failures, ['{"event":"request_failed"}']);
+});
+
+test("the runtime serves the real BFF health route through the bridge", async () => {
+  const runtime = createCloudflareRuntime({ env: publicEnv(), assets: builtAssets });
+  const response = await runtime.fetch(new Request(`${ORIGIN}/api/health`));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.status, "ok");
+  assert.equal(body.mode, "public");
+  assert.equal(body.service, "unetwork-uno-dashboard-bff");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+});
+
+test("static hosting serves the entry document and build assets with no SPA fallback", async () => {
+  const runtime = createCloudflareRuntime({ env: publicEnv(), assets: builtAssets, requestHandler: async (_req, res) => res.end() });
+
+  const index = await runtime.fetch(new Request(`${ORIGIN}/`));
+  assert.equal(index.status, 200);
+  assert.equal(index.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(index.headers.get("cache-control"), "no-store");
+  assert.equal(index.headers.get("x-frame-options"), "DENY");
+  assert.match(index.headers.get("content-security-policy"), /^default-src 'self'; script-src 'self' 'sha256-[A-Za-z0-9+/=]+' https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js\/; /);
+  assert.match(await index.text(), /boot\(\)/);
+
+  assert.equal((await runtime.fetch(new Request(`${ORIGIN}/index.html`))).status, 200);
+  const head = await runtime.fetch(new Request(`${ORIGIN}/`, { method: "HEAD" }));
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+
+  const asset = await runtime.fetch(new Request(`${ORIGIN}/assets/app-abc123.js`));
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(asset.headers.get("content-type"), "text/javascript");
+  assert.equal(asset.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(await asset.text(), "console.log(1)");
+
+  // No source, no unknown asset, no SPA fallback for an unknown route.
+  for (const path of ["/settings", "/src/main.tsx", "/assets/", "/assets/missing.js"]) {
+    assert.equal((await runtime.fetch(new Request(`${ORIGIN}${path}`))).status, 404, path);
+  }
+  const posted = await runtime.fetch(new Request(`${ORIGIN}/`, { method: "POST" }));
+  assert.equal(posted.status, 405);
+  assert.equal(posted.headers.get("allow"), "GET, HEAD");
+});
+
+test("the asset site refuses to build without an assets binding or env", () => {
+  assert.throws(() => createCloudflareAssetSite({}), /CLOUDFLARE_ASSETS_BINDING_REQUIRED/);
+  assert.throws(() => createCloudflareRuntime({ env: publicEnv() }), /CLOUDFLARE_ASSETS_BINDING_REQUIRED/);
+  assert.throws(() => createCloudflareRuntime({}), /CLOUDFLARE_ENV_REQUIRED/);
+});
+
+/**
+ * Regression: the bridge used to join an array-valued header with ", ".
+ * `/api/auth/verify` sets two Set-Cookie values — the session it just created
+ * and the challenge it just consumed — so the join produced one comma-joined
+ * line. A browser parses that as a *single* cookie with a mangled attribute
+ * list, so it never stored the session cookie and sign-in could not complete in
+ * a real browser, while a client that splits on ";" (the acceptance harness)
+ * still read the first name/value pair and reported a pass.
+ */
+test("the bridge keeps each Set-Cookie value a separate header", async () => {
+  const session = "__Host-nodehub_session=opaque-handle; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000";
+  const clearChallenge = "__Host-nodehub_challenge=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";
+  const response = await runNodeHandler(async (_req, res) => {
+    res.setHeader("set-cookie", [session, clearChallenge]);
+    res.setHeader("content-type", "application/json");
+    res.end("{}");
+  }, new Request(`${ORIGIN}/api/auth/verify`, { method: "POST" }));
+
+  assert.deepEqual(response.headers.getSetCookie(), [session, clearChallenge]);
+  for (const value of response.headers.getSetCookie()) assert.doesNotMatch(value, /,/, `a Set-Cookie value must not contain a comma: ${value}`);
+});
+
+test("a repeated non-cookie header is still one comma-joined line, as Node sends it", async () => {
+  const response = await runNodeHandler(async (_req, res) => {
+    res.setHeader("vary", ["origin", "cookie"]);
+    res.setHeader("x-single", "one");
+    res.end();
+  }, new Request(`${ORIGIN}/api/health`));
+  assert.equal(response.headers.get("vary"), "origin, cookie");
+  assert.equal(response.headers.get("x-single"), "one");
+});
+
+test("a sign-in through the Worker returns both cookies as separate headers", async () => {
+  const runtime = createCloudflareRuntime({
+    env: publicEnv(),
+    assets: builtAssets,
+    requestHandler: async (_req, res) => {
+      // The order `bff.mjs` uses: the cookies are set, then the body is sent.
+      res.setHeader("set-cookie", [
+        "__Host-nodehub_session=opaque-handle; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000",
+        "__Host-nodehub_challenge=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
+      ]);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
+    },
+  });
+  const response = await runtime.fetch(new Request(`${ORIGIN}/api/auth/verify`, { method: "POST", headers: { origin: ORIGIN } }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.headers.getSetCookie().map((value) => value.split("=", 1)[0]), [
+    "__Host-nodehub_session",
+    "__Host-nodehub_challenge",
+  ]);
+});

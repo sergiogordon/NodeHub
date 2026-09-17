@@ -1,20 +1,15 @@
-import { CHART_CENTER_X, CHART_END_X, CHART_MAX_BAR_WIDTH, CHART_SPAN_X, CHART_START_X } from "./chart-layout";
-import { parseMicros, utcDay } from "./reward-format";
+// Explicit extensions keep this module loadable by Node's TypeScript support,
+// which the client contract tests use to import `bff-client.ts` directly.
+import { CHART_CENTER_X, CHART_END_X, CHART_MAX_BAR_WIDTH, CHART_SPAN_X, CHART_START_X } from "./chart-layout.ts";
+import { parseMicros, utcDay } from "./reward-format.ts";
 
 export type EarningsRange = "1D" | "7D" | "30D" | "90D" | "All";
 export type DailyEarning = { date: string; amountMicros: string | null; allocationCount?: number | null };
 export type EarningsPoint = { date: string; timestamp: number; amountMicros: bigint | null; allocationCount: number | null };
 export const DAY_MS = 86400000;
 
-function isAllocationCount(value: number | null | undefined): value is number {
+function isAllocationCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function mergeAllocationCount(previous: number | null | undefined, current: number | null | undefined) {
-  if (previous === undefined) return isAllocationCount(current) ? current : null;
-  if (previous === null || !isAllocationCount(current)) return null;
-  const total = previous + current;
-  return Number.isSafeInteger(total) ? total : null;
 }
 
 export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumulative: boolean, now = new Date()) {
@@ -28,12 +23,15 @@ export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumu
     if (timestamp === null || timestamp > today) { invalidRecords++; continue; }
     if (timestamp < cutoff) continue;
     const amount = parseMicros(row.amountMicros);
+    const count = isAllocationCount(row.allocationCount) ? row.allocationCount : null;
     const previous = byDay.get(timestamp);
     byDay.set(timestamp, {
-      date: previous?.date ?? row.date,
+      date: row.date,
       timestamp,
       amountMicros: previous ? previous.amountMicros === null || amount === null ? null : previous.amountMicros + amount : amount,
-      allocationCount: mergeAllocationCount(previous?.allocationCount, row.allocationCount),
+      allocationCount: previous
+        ? previous.allocationCount === null || count === null ? null : previous.allocationCount + count
+        : count,
     });
   }
   const points = [...byDay.values()].sort((a, b) => a.timestamp - b.timestamp);
@@ -93,5 +91,7 @@ export function earningsGeometry(points: EarningsPoint[]) {
     return { date: point.date, x: left, width: Math.max(1, right - left) };
   });
   const stride = Math.max(1, Math.ceil(valid.length / 120));
-  return { line: line.join(" "), area, bars, markers, plot, hitAreas, tooltipPoints: valid.filter((_, index) => index % stride === 0 || index === valid.length - 1), min, max, zeroY: y(0n) };
+  // `scaleY` lets a caller map a second, same-scale series (for example the
+  // unlocked part of a stacked bar) onto the exact axis this geometry used.
+  return { line: line.join(" "), area, bars, markers, plot, hitAreas, tooltipPoints: valid.filter((_, index) => index % stride === 0 || index === valid.length - 1), min, max, zeroY: y(0n), scaleY: y };
 }

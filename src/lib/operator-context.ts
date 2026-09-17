@@ -21,7 +21,38 @@ export const DEFAULT_OPERATOR_CONTEXT: OperatorContext = Object.freeze({
 });
 
 const CONTEXT_KEYS = new Set(["window", "license", "status"]);
+type ContextKey = "window" | "license" | "status";
+const ROUTE_CONTEXT_KEYS: Record<string, readonly ContextKey[]> = {
+  "#/overview": ["window"],
+  "#/nodes": ["window", "license", "status"],
+  "#/insights": ["window", "license"],
+  "#/trends": ["window", "license"],
+  "#/rewards": ["window", "license"],
+  "#/messages": ["license"],
+  "#/licenses": ["license"],
+};
+const EXPLICIT_CONTEXT_KEYS: Record<string, readonly ContextKey[]> = {
+  "#/overview": ["window"],
+  "#/nodes": ["window", "license", "status"],
+  "#/insights": ["window", "license"],
+  "#/trends": ["window", "license"],
+  "#/rewards": ["window", "license"],
+  "#/messages": ["license"],
+  "#/licenses": ["license", "status"],
+};
 const LICENSE_ID_PATTERN = /^[a-zA-Z0-9:_./-]{1,240}$/;
+const NODES_ROUTE = "#/nodes";
+const INSIGHTS_ROUTE = "#/insights";
+const TASKS_ROUTE = "#/tasks";
+const NODES_VIEW_KEYS = new Set(["q", "filter", "sort"]);
+const INSIGHTS_VIEW_KEYS = new Set(["view", "period"]);
+const TASKS_VIEW_KEYS = new Set(["q", "page"]);
+const INSIGHTS_VIEW_VALUES = new Set(["overview", "network"]);
+const INSIGHTS_PERIOD_VALUES = new Set(["7D", "30D", "90D", "All"]);
+const NODES_FILTER_VALUES = new Set(["all", "needs-review", "flagged", "zero-uptime", "earning", "bound", "leased", "unassigned"]);
+const NODES_SORT_VALUES = new Set(["rewards-desc", "rewards24h-desc", "uptime-asc", "uptime-desc", "name-asc", "review-first"]);
+const NODES_QUERY_MAX_LENGTH = 120;
+const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/;
 
 function hashValue(hash?: string) {
   if (typeof hash === "string") return hash;
@@ -48,15 +79,72 @@ function isSafeLicenseId(value: string | null) {
 }
 
 export function isValidOperatorContextQuery(hash: string) {
-  const { query } = splitHash(hash);
+  const { route, query } = splitHash(hash);
   if (!query) return true;
   const params = new URLSearchParams(query);
-  for (const key of params.keys()) if (!CONTEXT_KEYS.has(key)) return false;
-  for (const key of CONTEXT_KEYS) if (params.getAll(key).length > 1) return false;
+  // Tasks owns only its bounded local filter/page state. Ambient operator
+  // context (window, license, status) is intentionally not accepted there so
+  // a deep link cannot leak another workspace's scope into task allocations.
+  const allowedKeys = route === NODES_ROUTE ? new Set([...CONTEXT_KEYS, ...NODES_VIEW_KEYS]) : route === INSIGHTS_ROUTE ? new Set([...CONTEXT_KEYS, ...INSIGHTS_VIEW_KEYS]) : route === TASKS_ROUTE ? TASKS_VIEW_KEYS : CONTEXT_KEYS;
+  for (const key of params.keys()) if (!allowedKeys.has(key)) return false;
+  for (const key of allowedKeys) if (params.getAll(key).length > 1) return false;
   if (params.has("window") && !isWindow(params.get("window"))) return false;
   if (params.has("status") && !isStatus(params.get("status"))) return false;
   if (params.has("license") && !isSafeLicenseId(params.get("license"))) return false;
+  if (route === INSIGHTS_ROUTE) {
+    if (params.has("view") && !INSIGHTS_VIEW_VALUES.has(params.get("view") ?? "")) return false;
+    if (params.has("period") && !INSIGHTS_PERIOD_VALUES.has(params.get("period") ?? "")) return false;
+  }
+  if (route === TASKS_ROUTE) {
+    const search = params.get("q");
+    if (search !== null && (CONTROL_CHARACTERS.test(search) || search.trim().length > NODES_QUERY_MAX_LENGTH)) return false;
+    const page = params.get("page");
+    if (page !== null && (!/^[1-9]\d{0,3}$/.test(page) || Number(page) > 5001)) return false;
+  }
+  if (route === NODES_ROUTE) {
+    const search = params.get("q");
+    if (search !== null && (CONTROL_CHARACTERS.test(search) || search.trim().length > NODES_QUERY_MAX_LENGTH)) return false;
+    if (params.has("filter") && !NODES_FILTER_VALUES.has(params.get("filter") ?? "")) return false;
+    if (params.has("sort") && !NODES_SORT_VALUES.has(params.get("sort") ?? "")) return false;
+  }
   return true;
+}
+
+function appendNodesViewQuery(hash: string, sourceQuery: string) {
+  const source = new URLSearchParams(sourceQuery);
+  const params = new URLSearchParams(hash.split("?")[1] ?? "");
+  const query = source.get("q");
+  const filter = source.get("filter");
+  const sort = source.get("sort");
+  if (source.getAll("q").length === 1 && query && !CONTROL_CHARACTERS.test(query) && query.trim().length <= NODES_QUERY_MAX_LENGTH) params.set("q", query);
+  if (source.getAll("filter").length === 1 && filter && NODES_FILTER_VALUES.has(filter) && filter !== "all") params.set("filter", filter);
+  if (source.getAll("sort").length === 1 && sort && NODES_SORT_VALUES.has(sort) && sort !== "rewards-desc") params.set("sort", sort);
+  const nextQuery = params.toString();
+  return NODES_ROUTE + (nextQuery ? `?${nextQuery}` : "");
+}
+
+function appendInsightsViewQuery(hash: string, sourceQuery: string) {
+  const source = new URLSearchParams(sourceQuery);
+  const params = new URLSearchParams(hash.split("?")[1] ?? "");
+  const view = source.get("view");
+  const period = source.get("period");
+  if (source.getAll("view").length === 1 && view && INSIGHTS_VIEW_VALUES.has(view) && view !== "overview") params.set("view", view);
+  if (source.getAll("period").length === 1 && period && INSIGHTS_PERIOD_VALUES.has(period) && period !== "7D") params.set("period", period);
+  const nextQuery = params.toString();
+  return INSIGHTS_ROUTE + (nextQuery ? `?${nextQuery}` : "");
+}
+
+function appendTasksViewQuery(hash: string, sourceQuery: string) {
+  const source = new URLSearchParams(sourceQuery);
+  const params = new URLSearchParams(hash.split("?")[1] ?? "");
+  const query = source.get("q");
+  const page = source.get("page");
+  if (source.getAll("q").length === 1 && query !== null && !CONTROL_CHARACTERS.test(query) && query.trim().length <= NODES_QUERY_MAX_LENGTH) {
+    if (query.trim()) params.set("q", query.trim());
+  }
+  if (source.getAll("page").length === 1 && page !== null && /^[1-9]\d{0,3}$/.test(page) && Number(page) <= 5001 && page !== "1") params.set("page", page);
+  const nextQuery = params.toString();
+  return TASKS_ROUTE + (nextQuery ? `?${nextQuery}` : "");
 }
 
 export function parseOperatorContext(hash?: string): OperatorContext {
@@ -77,12 +165,13 @@ function routeForHash(hash: string) {
   return route.startsWith("#/") ? route : "#/overview";
 }
 
-export function buildOperatorHash(route: string, context: OperatorContext) {
+export function buildOperatorHash(route: string, context: OperatorContext, allowedOverride?: ReadonlySet<ContextKey>) {
   const safeRoute = route.startsWith("#/") ? route.split("?")[0] : "#/overview";
+  const allowed = allowedOverride ?? new Set(ROUTE_CONTEXT_KEYS[safeRoute] ?? []);
   const params = new URLSearchParams();
-  if (context.window !== DEFAULT_OPERATOR_CONTEXT.window) params.set("window", context.window);
-  if (context.licenseId && isSafeLicenseId(context.licenseId)) params.set("license", context.licenseId);
-  if (context.status !== DEFAULT_OPERATOR_CONTEXT.status) params.set("status", context.status);
+  if (allowed.has("window") && context.window !== DEFAULT_OPERATOR_CONTEXT.window) params.set("window", context.window);
+  if (allowed.has("license") && context.licenseId && isSafeLicenseId(context.licenseId)) params.set("license", context.licenseId);
+  if (allowed.has("status") && context.status !== DEFAULT_OPERATOR_CONTEXT.status) params.set("status", context.status);
   const query = params.toString();
   return safeRoute + (query ? `?${query}` : "");
 }
@@ -92,12 +181,25 @@ export function operatorContextHref(href: string, patch: OperatorContextPatch = 
   const { route, query } = splitHash(href);
   const current = parseOperatorContext();
   const target = query ? parseOperatorContext(`${route}?${query}`) : current;
+  const targetParams = query ? new URLSearchParams(query) : null;
   const next: OperatorContext = {
     window: patch.window ?? (query ? target.window : current.window),
-    licenseId: patch.licenseId !== undefined ? patch.licenseId : query ? target.licenseId : current.licenseId,
+    // A list-specific status query (for example the Overview flagged link)
+    // intentionally clears an ambient focused license unless the target also
+    // names one explicitly; otherwise the destination can reopen a detail and
+    // hide the requested list.
+    licenseId: query && targetParams?.has("status") && !targetParams.has("license") ? null : patch.licenseId !== undefined ? patch.licenseId : query ? target.licenseId : current.licenseId,
     status: patch.status ?? (query ? target.status : current.status),
   };
-  return buildOperatorHash(route, next);
+  const explicitKeys = query ? new URLSearchParams(query) : null;
+  const routeKeys = new Set<ContextKey>(ROUTE_CONTEXT_KEYS[route] ?? []);
+  for (const key of EXPLICIT_CONTEXT_KEYS[route] ?? []) if (explicitKeys?.has(key)) routeKeys.add(key);
+  const built = buildOperatorHash(route, next, routeKeys);
+  if (!query) return built;
+  if (route === NODES_ROUTE) return appendNodesViewQuery(built, query);
+  if (route === INSIGHTS_ROUTE) return appendInsightsViewQuery(built, query);
+  if (route === TASKS_ROUTE) return appendTasksViewQuery(built, query);
+  return built;
 }
 
 export function operatorWindowToEarningsRange(value: OperatorWindow): "1D" | "7D" | "30D" | "All" {
@@ -125,13 +227,26 @@ export function licenseRewardWindowToOperatorWindow(value: string): OperatorWind
 
 export function updateOperatorContext(patch: OperatorContextPatch) {
   if (typeof window === "undefined") return;
-  const current = parseOperatorContext();
+  const currentHash = window.location.hash;
+  const { route, query } = splitHash(currentHash);
+  const current = parseOperatorContext(currentHash);
   const next: OperatorContext = {
     window: patch.window ?? current.window,
     licenseId: patch.licenseId !== undefined ? patch.licenseId : current.licenseId,
     status: patch.status ?? current.status,
   };
-  const nextHash = buildOperatorHash(routeForHash(window.location.hash), next);
+  const safeRoute = routeForHash(currentHash);
+  const explicitKeys = query ? new URLSearchParams(query) : null;
+  const routeKeys = new Set<ContextKey>(ROUTE_CONTEXT_KEYS[safeRoute] ?? []);
+  for (const key of EXPLICIT_CONTEXT_KEYS[safeRoute] ?? []) if (explicitKeys?.has(key)) routeKeys.add(key);
+  const built = buildOperatorHash(safeRoute, next, routeKeys);
+  const nextHash = route === NODES_ROUTE && query
+    ? appendNodesViewQuery(built, query)
+    : route === INSIGHTS_ROUTE && query
+      ? appendInsightsViewQuery(built, query)
+      : route === TASKS_ROUTE && query
+        ? appendTasksViewQuery(built, query)
+      : built;
   if (window.location.hash !== nextHash) window.location.hash = nextHash;
 }
 

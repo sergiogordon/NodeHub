@@ -1,23 +1,42 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
+import { authenticatedReadsFixture as authenticatedFixture, bridgeConfigFixture as bridgeFixture, kycCountriesFixture } from "./fixtures.mjs";
 import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, assertAppEnvelope, healthResponse, availableResponse, unavailableResponse, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingConversation, normalizeMessagingSummary, normalizeRewardsWithdrawals, normalizeWalletSettings } from "./schemas.mjs";
 import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
 import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
 import { createProviderHttp, ProviderError } from "./provider-http.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
+import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
+import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
+import { createD1EarningLicenseSnapshotStore } from "./storage/d1-earning-history-store.mjs";
+import { createD1AuditStore } from "./storage/d1-audit-store.mjs";
+import { createD1FleetScanJobStore } from "./storage/d1-fleet-scan-store.mjs";
+import { createD1LicenseIndexStore } from "./storage/d1-license-index-store.mjs";
+import { createFleetScanJobStore, createFleetScanService } from "./fleet-scan-service.mjs";
+import { assertTenantDirectory, createStorageRegistry } from "./storage/contract.mjs";
 import { createLiveData } from "./live-data.mjs";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
-import { createEncryptedFileTenantDirectory, createTenantDirectory } from "./tenant-directory.mjs";
+import { createAuditStore, createEncryptedFileAuditStore } from "./storage/audit-store.mjs";
+import { createAuditLog } from "./audit-log.mjs";
+import { TenantDirectoryError, createEncryptedFileTenantDirectory, createTenantDirectory } from "./tenant-directory.mjs";
 import { ALIAS_COMMAND_CONTRACT, ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
 import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
 import { MESSAGING_CONFIRM_ROUTE, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE, MESSAGING_ROUTES, createLicenseMessaging, normalizeMessageBody, parseMessagingQuery } from "./license-messaging.mjs";
+import { MESSAGING_BROADCAST_AUDIENCE_ROUTE, MESSAGING_BROADCAST_CONFIRM_ROUTE, MESSAGING_BROADCAST_PREVIEW_ROUTE, MESSAGING_BROADCAST_ROUTES, createMessagingBroadcast } from "./license-broadcast.mjs";
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
-import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
+import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
+import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch } from "./daily-allocations.mjs";
+import { LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
+import { LICENSE_PASS_WIDGET_SCRIPT_PATH, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
+import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
+import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
+import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
+import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
 // development origins available; external origins still require a configured
@@ -42,6 +61,15 @@ const LOCAL_AUTH_ROUTES = Object.freeze({
   "/api/dev-auth/logout": Object.freeze({ method: "POST", originRequired: true }),
 });
 const LOCAL_AUTH_MAX_BODY_BYTES = 16 * 1024;
+// A claim is three short strings and an owner action is a name, a terms line,
+// and at most a bounded list of license or entry ids. 16 KiB is far above every
+// one of those bodies and far below the point where the boundary has to hold a
+// caller's chosen amount of memory.
+const LICENSE_PASS_MAX_BODY_BYTES = 16 * 1024;
+// Stripe caps a webhook payload well below `BILLING_MAX_BODY_BYTES`; the bound is
+// shared with the verifier and the boundary so the route cannot accept a body the
+// signature check would later refuse (or the reverse). The comment on the shared
+// constant carries the reasoning.
 
 // A live route is not enabled by method alone. The adapter also requires a
 // response validator so a provider-side shape change cannot silently become
@@ -51,11 +79,9 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
   "bridge.config": Object.freeze({ ...VERIFIED_PUBLIC_ROUTE_CONTRACTS["bridge.config"], validate: assertBridgeConfig }),
 });
 
-const authenticatedFixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url), "utf8"));
-const bridgeFixture = JSON.parse(readFileSync(new URL("./fixtures/bridge-config.redacted.json", import.meta.url), "utf8"));
-const kycCountriesFixture = JSON.parse(readFileSync(new URL("./fixtures/kyc-countries.redacted.json", import.meta.url), "utf8"));
-
 function earningLicenseSnapshotStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1EarningLicenseSnapshotStore({ db, storageKey: requireStorageKey(env) });
   const filePath = env.NODEHUB_EARNING_HISTORY_PATH;
   const encodedKey = env.NODEHUB_EARNING_HISTORY_KEY;
   if (filePath === undefined && encodedKey === undefined) return createEarningLicenseSnapshotStore();
@@ -65,7 +91,120 @@ function earningLicenseSnapshotStoreFromEnv(env) {
   return createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
 }
 
+/**
+ * The audit trail is observability, not state the product reads back, so it is
+ * the one store the Node profile does not require: without a configured path the
+ * trail stays in memory and the dashboard behaves exactly as it did before. A
+ * D1 deployment always selects the D1 adapter, because a Worker has no persistent
+ * filesystem and a "successful" file write there would be a lie.
+ */
+function auditStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1AuditStore({ db, storageKey: requireStorageKey(env) });
+  const filePath = env.NODEHUB_AUDIT_STORE_PATH;
+  const encodedKey = env.NODEHUB_AUDIT_STORE_KEY;
+  if (filePath === undefined && encodedKey === undefined) return createAuditStore();
+  if (typeof filePath !== "string" || typeof encodedKey !== "string" || !/^[a-f0-9]{64}$/i.test(encodedKey)) {
+    throw new Error("AUDIT_STORE_CONFIG_INVALID");
+  }
+  return createEncryptedFileAuditStore({ filePath, encryptionKey: Buffer.from(encodedKey, "hex") });
+}
+
+/**
+ * The fleet-scan job store.
+ *
+ * The Cloudflare profile gets the D1 adapter, so a job started in one isolate is
+ * visible to a consumer in another and survives a redeploy. The Node profile
+ * keeps the in-memory store it has always had, exactly as it keeps the
+ * in-memory audit store: it is one process, and its jobs are its own. There is
+ * no file-backed variant, because a job record is small, short-lived (terminal
+ * jobs are kept for fifteen minutes) and never the only copy of anything —
+ * unlike a session or a tenant, nothing else can rebuild it.
+ */
+function fleetScanJobStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1FleetScanJobStore({ db, storageKey: requireStorageKey(env) });
+  return createFleetScanJobStore();
+}
+
+/**
+ * The account-wide license index.
+ *
+ * The Cloudflare profile gets the D1 adapter, so an index an earlier invocation
+ * half-built is resumed by the next one and a finished one is served without a
+ * single upstream inventory read while it is fresh. There is deliberately no
+ * in-memory or file-backed variant: the Node profile keeps the in-process build
+ * it has always had, and with no store the directory behaves exactly as it did
+ * before this adapter existed, including its fail-closed subrequest budget.
+ */
+function licenseIndexStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1LicenseIndexStore({ db, storageKey: requireStorageKey(env) });
+  return null;
+}
+
+/**
+ * The License Pass Widget store.
+ *
+ * The Cloudflare profile gets the D1 adapter, so a published widget, its pool,
+ * and a visitor's reservation survive an isolate recycle and a redeploy. The
+ * Node profile keeps an in-memory store, like the fleet-scan job store: it is
+ * one long-lived process, and the durable path for this feature is the D1
+ * deployment. Unlike the session store there is deliberately no file-backed
+ * variant, because a half-migrated deployment would report a widget as saved
+ * while a Worker wrote it nowhere.
+ */
+function licensePassStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1LicensePassStore({ db, storageKey: requireStorageKey(env) });
+  return createInMemoryLicensePassStore();
+}
+
+/**
+ * A Cloudflare deployment is detected by the D1 binding, not by a hostname or
+ * a flag, because the binding is the thing that makes persistence durable. When
+ * it is present the file-backed adapters must not be selected: a Worker has no
+ * persistent filesystem, so a "successful" file write would be a lie.
+ */
+function d1DatabaseFromEnv(env) {
+  const db = env.DB;
+  if (db === undefined || db === null) return null;
+  if (typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("D1_BINDING_INVALID");
+  return db;
+}
+
+/**
+ * The Cloudflare profile keeps one Worker Secret and derives a per-purpose key
+ * from it, so the same 64-hex-character material the Node profile uses for
+ * `*_STORE_KEY` works here without a second secret format.
+ */
+function requireStorageKey(env) {
+  const value = env.NODEHUB_STORAGE_KEY;
+  if (typeof value !== "string" || !/^[a-f0-9]{64}$/i.test(value)) throw new Error("NODEHUB_STORAGE_KEY_REQUIRED");
+  return value;
+}
+
+/**
+ * A D1 deployment must not also carry filesystem store configuration. The
+ * session store would move to D1 while the tenant and earning-history stores
+ * stayed file-backed, and in a Worker a file write reports success without
+ * persisting anything.
+ */
+function assertNoFilesystemStores(env) {
+  const configured = [
+    "NODEHUB_SESSION_STORE_PATH", "NODEHUB_SESSION_STORE_KEY",
+    "NODEHUB_TENANT_STORE_PATH", "NODEHUB_TENANT_STORE_KEY",
+    "NODEHUB_EARNING_HISTORY_PATH", "NODEHUB_EARNING_HISTORY_KEY",
+    "NODEHUB_AUDIT_STORE_PATH", "NODEHUB_AUDIT_STORE_KEY",
+  ].filter(name => env[name] !== undefined);
+  if (configured.length > 0) throw new Error(`STORAGE_CONFIG_AMBIGUOUS:${configured.join(",")}`);
+}
+
 function walletSessionStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) {
+    return createD1WalletSessionStore({ db, storageKey: requireStorageKey(env) });
+  }
   const filePath = env.NODEHUB_SESSION_STORE_PATH;
   const encodedKey = env.NODEHUB_SESSION_STORE_KEY;
   if (filePath === undefined && encodedKey === undefined) return createWalletSessionStore();
@@ -76,6 +215,8 @@ function walletSessionStoreFromEnv(env) {
 }
 
 function tenantDirectoryFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1TenantDirectory({ db, storageKey: requireStorageKey(env) });
   const filePath = env.NODEHUB_TENANT_STORE_PATH;
   const encodedKey = env.NODEHUB_TENANT_STORE_KEY;
   if (filePath === undefined && encodedKey === undefined) return createTenantDirectory();
@@ -89,11 +230,66 @@ function micros(value) {
   return value === null || value === undefined ? null : String(value);
 }
 
+/**
+ * The License Pass Widget paths that are answered without NodeHub's own origin
+ * allowlist. A partner embeds the widget on their own website, so the claim
+ * arrives from an origin this deployment has never heard of; the widget token
+ * and the visitor's own request key are the whole authorization, and no cookie
+ * is accepted or sent. Every other route keeps the allowlist rejection exactly
+ * as it was.
+ */
+function isPublicLicensePassRequest(pathname) {
+  return pathname === LICENSE_PASS_WIDGET_SCRIPT_PATH
+    || pathname === LICENSE_PASS_CLAIM_ROUTE
+    || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
+    || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX);
+}
+
+/**
+ * A public widget answer: `access-control-allow-origin: *` and no credentials,
+ * because the caller is a page on the tenant's site rather than a NodeHub
+ * origin. The claim key travels in a request header, so the response needs no
+ * `Vary` beyond `Origin`, and nothing here is cacheable: the body is either a
+ * refusal or a credential the visitor is about to be shown once.
+ */
+function publicWidgetJson(res, status, body, requestId) {
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("vary", "Origin");
+  // The public API is fetched from a partner origin. CORP `same-origin` would
+  // let the CORS headers look correct while a browser still blocks the body.
+  res.__nodehubCrossOriginResourcePolicy = "cross-origin";
+  res.setHeader("cross-origin-resource-policy", "cross-origin");
+  json(res, status, body, requestId);
+}
+
 function fixtureSourceStatus(pathname) {
   return APP_READ_ROUTES[pathname].sources.map((id) => ({ id, state: "ok" }));
 }
 
 const FIXTURE_MESSAGING_LICENSE_ID = "fixture-license-1";
+
+/**
+ * The one synthetic license the fixture pool can actually dispense.
+ *
+ * The captured account holds exactly one license and it is leased to a device,
+ * so a faithful fixture would have an empty pool and no local path could ever
+ * exercise a claim. This row is deliberately a second, clearly named id rather
+ * than a rewritten copy of the captured one: the captured license stays
+ * ineligible, and the demo pool is honest about being synthetic.
+ */
+const FIXTURE_LICENSE_PASS_LICENSE_ID = "fixture-pass-license-1";
+/** The demo tenant the fixture widget belongs to. It is not an `acct_` row. */
+const FIXTURE_LICENSE_PASS_TENANT_ID = "acct_fixture_license_pass_widget_00000000";
+
+function fixtureLicensePassTargets(licenseIds) {
+  assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
+  const wanted = new Set(licenseIds);
+  const rows = [
+    ...authenticatedFixture.licenses.ids.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased })),
+    { id: FIXTURE_LICENSE_PASS_LICENSE_ID, alias: "Fixture pass license", isBound: false, isLeased: false },
+  ];
+  return rows.filter((row) => wanted.has(row.id));
+}
 
 function fixtureMessagingTarget(params) {
   const selection = params instanceof URLSearchParams
@@ -239,6 +435,7 @@ function fixtureDashboardSummary() {
   const licenseSummary = authenticatedFixture.licenses.summary[0] ?? null;
   return {
     source: "synthetic-fixture",
+    fetchedAt: new Date().toISOString(),
     token: { symbol: null, decimals: null },
     balanceMicros: micros(authenticatedFixture.rewards.balance),
     pendingMicros: micros(allocationSummary?.pendingAmountMicros),
@@ -309,14 +506,30 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
     case "/api/licenses/pending-rewards": {
       assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
       assertObservedRouteShape("rewards.allocations", authenticatedFixture.rewards.allocations);
+      const observedMs = Date.now();
       const pendingByLicense = {};
+      const unlockAccumulators = new Map();
       let allocationCount = 0;
       for (const row of authenticatedFixture.rewards.allocations) {
         if (row.completedAt || !row.licenseId) continue;
         allocationCount += 1;
         pendingByLicense[row.licenseId] = String((BigInt(pendingByLicense[row.licenseId] ?? "0") + BigInt(row.amountMicros)).toString());
+        const accumulator = unlockAccumulators.get(row.licenseId) ?? createPendingUnlockAccumulator();
+        addPendingAllocation(accumulator, { amountMicros: row.amountMicros, availableAt: row.availableAt }, observedMs);
+        unlockAccumulators.set(row.licenseId, accumulator);
       }
-      return { source: "synthetic-fixture", coverage: "complete", allocationCount, pendingByLicense };
+      return {
+        source: "synthetic-fixture",
+        coverage: "complete",
+        allocationCount,
+        pendingByLicense,
+        // The fixture uses the same sanitized unlock projection as the live
+        // route so a local review cannot show a field the live path never sends.
+        pendingUnlocks: {
+          observedAt: new Date(observedMs).toISOString(),
+          byLicense: Object.fromEntries([...unlockAccumulators].map(([licenseId, accumulator]) => [licenseId, pendingUnlockEntry(accumulator)])),
+        },
+      };
     }
     case "/api/bridge":
       assertObservedRouteShape("bridge.transit-assets", authenticatedFixture.bridge.transitAssets);
@@ -352,6 +565,7 @@ function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
       assertObservedRouteShape("statistics.license-daily", authenticatedFixture.statistics.licenseDaily);
       return {
         source: "synthetic-fixture",
+        fetchedAt: new Date().toISOString(),
         incentivesByHour: authenticatedFixture.statistics.incentivesByHour,
         withdrawalsSummary: authenticatedFixture.statistics.withdrawalsSummary,
         fleetSummary: authenticatedFixture.statistics.fleetSummary,
@@ -384,7 +598,7 @@ function json(res, status, body, requestId, allowedOrigin) {
   res.setHeader("x-frame-options", "DENY");
   res.setHeader("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
   res.setHeader("permissions-policy", "camera=(), geolocation=(), microphone=()");
-  res.setHeader("cross-origin-resource-policy", "same-origin");
+  if (res.__nodehubCrossOriginResourcePolicy !== "cross-origin") res.setHeader("cross-origin-resource-policy", "same-origin");
   res.setHeader("referrer-policy", "no-referrer");
   if (allowedOrigin) {
     res.setHeader("access-control-allow-origin", allowedOrigin);
@@ -497,6 +711,32 @@ async function readJsonBody(req, maxBytes) {
   return body;
 }
 
+/**
+ * The billing webhook signs the exact bytes Stripe sent, so it cannot be read
+ * through `readJsonBody`: re-serializing the parsed object would produce a
+ * different MAC. This returns the raw text and leaves signature verification
+ * to the billing boundary.
+ */
+async function readRawBody(req, maxBytes) {
+  // The early check is an optimisation; the byte counter below is the
+  // enforcement. A missing, duplicated or malformed header therefore skips the
+  // early exit rather than being read as a length of zero.
+  const declared = req.headers["content-length"];
+  if (typeof declared === "string" && /^\d{1,15}$/.test(declared.trim()) && Number(declared.trim()) > maxBytes) {
+    throw new ProviderError("BILLING_BODY_TOO_LARGE", 413);
+  }
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buffer.byteLength;
+    if (totalBytes > maxBytes) throw new ProviderError("BILLING_BODY_TOO_LARGE", 413);
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) throw new ProviderError("BILLING_BODY_INVALID", 400);
+  return Buffer.concat(chunks, totalBytes).toString("utf8");
+}
+
 export function normalizeAllowedOrigins(origins) {
   if (!Array.isArray(origins) || origins.length === 0) {
     throw new Error("BFF_ORIGIN_ALLOWLIST_INVALID");
@@ -527,7 +767,55 @@ export function normalizeAllowedOrigins(origins) {
   return Object.freeze(normalized);
 }
 
-export function createBffServer({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch } = {}) {
+/**
+ * Record a tenant creation without editing the wallet-session broker.
+ *
+ * The broker builds the tenant itself — `provisionForIdentity` during the SIWE
+ * exchange, `ensureSession` when a session was written before the tenant could be
+ * — and neither call tells the caller whether anything was created. The response
+ * certainly does not: an account that already existed and one that was just
+ * provisioned look identical to the browser, which is the point. So the count is
+ * observed around those two calls instead. Both are synchronous in every adapter,
+ * so the difference is this request's own creation and not a concurrent one.
+ */
+function withProvisioningAudit(directory, auditLog) {
+  return Object.freeze({
+    ...directory,
+    provisionForIdentity(identity) {
+      const before = directory.size();
+      const tenant = directory.provisionForIdentity(identity);
+      if (directory.size() > before) {
+        auditLog.record({ eventType: "account_created", accountId: tenant.accountId, metadata: { planId: tenant.plan } });
+      }
+      return tenant;
+    },
+    ensureSession(session) {
+      const ensured = directory.ensureSession(session);
+      if (ensured.changed) {
+        auditLog.record({ eventType: "account_created", accountId: ensured.tenantId, metadata: { planId: ensured.tenant?.plan } });
+      }
+      return ensured;
+    },
+  });
+}
+
+/**
+ * The tenant directory answers an access decision with 401, 402 or 429 — a
+ * session that cannot resolve a tenant, a subscription that is not active, an
+ * entitlement or usage limit — and a fault with 409, 500 or 503. Only the first
+ * group is a denial worth recording: a concurrency conflict or a storage failure
+ * is a different thing and must not be filed as an authorization event.
+ */
+function isAuthorizationDenial(error) {
+  return error instanceof TenantDirectoryError && [401, 402, 429].includes(error.status);
+}
+
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+  // Checked before any store is constructed: with a D1 binding present, any
+  // filesystem store configuration is an ambiguity rather than a preference
+  // order. A Worker has no persistent filesystem, so a store left on the
+  // filesystem would report success while writing nothing.
+  if (d1DatabaseFromEnv(env)) assertNoFilesystemStores(env);
   const runtimeConfig = Object.freeze({
     ...config,
     localAuthEnabled: config.localAuthEnabled === true,
@@ -562,25 +850,142 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
   });
   const localAuthBroker = createLocalAuthBroker({ allowedOrigins: runtimeConfig.allowedOrigins });
   const providerRequest = createProviderHttp({ fetchImpl: upstreamFetch, timeoutMs: runtimeConfig.upstreamTimeoutMs, maxBytes: runtimeConfig.maxResponseBytes });
-  const tenantDirectory = tenantDirectoryFromEnv(env);
-  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: walletSessionStoreFromEnv(env), tenantDirectory });
+  // Built first because the audit boundary is what records a provisioning that
+  // happens inside the wallet-session broker below.
+  const auditStore = auditStoreFromEnv(env);
+  const auditLog = createAuditLog({ store: auditStore });
+  const tenantDirectory = withProvisioningAudit(tenantDirectoryFromEnv(env), auditLog);
+  // The request boundary authorizes through this object, so it is asserted here
+  // too rather than relying on the broker's narrower check.
+  assertTenantDirectory(tenantDirectory);
+  const sessionStore = walletSessionStoreFromEnv(env);
+  const earningHistoryStore = earningLicenseSnapshotStoreFromEnv(env);
+  // Registered with the durable set only in the `cloudflare-workers` shape: the
+  // in-memory store exposes no lifecycle to drive, so the Node profile is
+  // unaffected.
+  const fleetScanStore = fleetScanJobStoreFromEnv(env);
+  // Only the Cloudflare profile has one; `null` leaves the directory's in-process
+  // build exactly as it is on the Node profile.
+  const licenseIndexStore = licenseIndexStoreFromEnv(env);
+  // Order matters: the tenant directory is flushed first so an account row
+  // exists before any session references it. Every durable adapter is
+  // registered here, and the registry only drives adapters that expose the
+  // lifecycle, so the Node profile is unaffected.
+  // The audit store is last and is the one adapter whose `flush()` cannot fail a
+  // request; see `server/storage/d1-audit-store.mjs`.
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore]);
+  // Billing stays disabled unless the deployment supplies the Stripe endpoint
+  // secret. Without it the boundary answers 503 rather than accepting an
+  // unverified event, so a missing secret can never widen access.
+  const billingWebhook = createBillingWebhookBoundary({
+    tenantDirectory,
+    verifySignature: typeof env.STRIPE_WEBHOOK_SECRET === "string" && env.STRIPE_WEBHOOK_SECRET.length > 0
+      ? createStripeSignatureVerifier({ secret: env.STRIPE_WEBHOOK_SECRET })
+      : undefined,
+  });
+  // The trail is handed to the broker so a token rotation can be recorded by the
+  // code path that owns it; the broker calls `record()`, which never throws.
+  const walletSessions = createWalletSessions({ request: providerRequest, origins: runtimeConfig.allowedOrigins, store: sessionStore, tenantDirectory, auditLog });
+  /**
+   * A denial is audited with the capability and the directory's own code, and
+   * with the account the session was bound to when it had one. Never the
+   * session's tokens, signature or wallet: the reason a request was refused is
+   * the security fact, and the credential that was presented is not.
+   */
+  function recordDenial(session, capability, error) {
+    auditLog.record({
+      eventType: "authorization_denied",
+      accountId: session?.tenantId ?? null,
+      metadata: { capability, reason: error?.code ?? "AUTHORIZATION_FAILED" },
+    });
+  }
+  /**
+   * `authorize` only ever throws an access decision — a session that cannot
+   * resolve its tenant, an inactive subscription, a missing entitlement — so no
+   * status filter is needed here; the filter exists for the metered path, where
+   * the same call sits inside a larger operation.
+   */
+  function authorizeAccount(session, capability, quantity) {
+    try {
+      return tenantDirectory.authorize(session, capability, quantity);
+    } catch (error) {
+      recordDenial(session, capability, error);
+      throw error;
+    }
+  }
   // Keep session inspection/logout usable when billing is inactive, while
   // enforcing access on every adapter, including messaging and command previews.
   const accountSessions = Object.freeze({
     ...walletSessions,
     async requireSession(context) {
       const session = await walletSessions.requireSession(context);
-      tenantDirectory.authorize(session, "account.read");
+      authorizeAccount(session, "account.read");
       return session;
     },
   });
-  const liveData = createLiveData({ request: providerRequest, sessions: accountSessions, earningLicenseSnapshots: earningLicenseSnapshotStoreFromEnv(env) });
+  const liveData = createLiveData({
+    request: providerRequest,
+    sessions: accountSessions,
+    earningLicenseSnapshots: earningHistoryStore,
+    // The scan is unchanged: same route, same answer, same error codes. Only the
+    // store behind the job record is now a function of the deployment, and the
+    // same service files the scan's start and completion as audit events.
+    fleetScans: createFleetScanService({ store: fleetScanStore, auditLog }),
+    // Likewise the directory: with no store it keeps its in-process build, and
+    // with the D1 adapter the index is resumed across invocations and served
+    // from the store while it is fresh.
+    licenseIndexStore,
+    // A Node live process has no Worker subrequest ceiling or durable index.
+    // Allow its in-process directory to finish the observed 5,005-row account
+    // at the provider's 100-row cap; Cloudflare keeps the bounded durable path.
+    licenseDirectorySubrequestBudget: runtimeConfig.mode === "live" && licenseIndexStore === null ? 100 : undefined,
+  });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",
     walletAddress: DEMO_SESSION_WALLET_ADDRESS,
     chainId: DEMO_SESSION_CHAIN_ID,
     accessToken: "fixture-access-token",
   });
+  /**
+   * The account-scoped license rows the pool and the activation readback are
+   * judged against. `licenses.ids` is the read that carries the bound/leased
+   * booleans `deriveLicenseLeaseState` projects, and it is taken directly rather
+   * than through the cached directory so a readback after a write cannot be
+   * answered by a row this isolate cached before that write.
+   */
+  async function liveLicensePassTargets(session, licenseIds) {
+    return liveData.readLicensePassTargets(session, licenseIds);
+  }
+  // The provider transport is handed over and stays unreachable: the gate in
+  // `server/license-pass-provider.mjs` refuses before any call is made, which is
+  // what `LICENSE_PASS_WRITE_APPROVED = false` means in practice.
+  const licensePass = createLicensePass({
+    store: licensePassStoreFromEnv(env),
+    sessions: accountSessions,
+    readOwnedLicenses: liveLicensePassTargets,
+    request: providerRequest,
+    auditLog,
+    env,
+    origin: runtimeConfig.allowedOrigins[0],
+    widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
+  });
+  // The demo instance keeps its own in-memory store and its own synthetic
+  // session, so a fixture review cannot read or change a real pool even when one
+  // is configured in the same isolate.
+  const fixtureLicensePass = createLicensePass({
+    store: createInMemoryLicensePassStore(),
+    sessions: Object.freeze({ requireSession: async () => Object.freeze({ ...fixtureSession, tenantId: FIXTURE_LICENSE_PASS_TENANT_ID }) }),
+    readOwnedLicenses: async (_session, licenseIds) => fixtureLicensePassTargets(licenseIds),
+    request: null,
+    auditLog,
+    env,
+    origin: runtimeConfig.allowedOrigins[0],
+    widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
+  });
+  // Served, not generated per request: the script is a constant, and rebuilding
+  // it for every embed fetch would make the response size part of the request
+  // path for no reason.
+  const licensePassEmbedScript = licensePassWidgetScript();
   const fixtureLicenseDirectory = createLicenseDirectory({
     readPage: async (_session, { offset, pageSize }) => authenticatedFixture.licenses.list.slice(offset, offset + pageSize).map(row => ({ ...row, totalCount: authenticatedFixture.licenses.list.length })),
     readMembership: async () => authenticatedFixture.licenses.ids,
@@ -611,6 +1016,22 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
     readMessagingConversation: liveData.readMessagingConversation,
   });
+  // The broadcast adapter owns audience selection, the preview binding and the
+  // fail-closed confirm. It is given no request function at all: until a provider
+  // broadcast command is captured there is nothing here that could write, so the
+  // refusal is structural rather than a flag.
+  const messagingBroadcast = createMessagingBroadcast({
+    sessions: accountSessions,
+    readMessagingOptIn: liveData.readMessagingOptIn,
+    readLicenseIdentities: liveData.readLicenseIdentities,
+    readMessagingEligibility: liveData.readMessagingEligibility,
+  });
+  const fixtureMessagingBroadcast = createMessagingBroadcast({
+    sessions: { requireSession: async () => fixtureSession },
+    readMessagingOptIn: async () => authenticatedFixture.messagingOptIn,
+    readLicenseIdentities: async () => authenticatedFixture.licenses.ids,
+    readMessagingEligibility: async () => authenticatedFixture.messagingDetail.eligibility,
+  });
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
@@ -619,15 +1040,21 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
     source: "upstream",
   });
 
-  return createServer(async (req, res) => {
+  const handleRequest = async function bffRequestHandler(req, res) {
     const requestId = randomUUID();
     const requestOrigin = req.headers.origin;
+    // Parsed before the origin check because the License Pass Widget is claimed
+    // from the tenant's own website: that origin is deliberately not on this
+    // deployment's allowlist, and the public widget paths below are the only
+    // ones allowed to answer a caller the allowlist has never seen.
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const publicLicensePassRequest = isPublicLicensePassRequest(url.pathname);
     const demoSessionForRequest = runtimeConfig.demoSessionEnabled
       && isLoopbackRequest(req)
       && (!requestOrigin || isLoopbackOrigin(requestOrigin));
     const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
 
-    if (requestOrigin && !allowedOrigin) {
+    if (requestOrigin && !allowedOrigin && !publicLicensePassRequest) {
       json(res, 403, errorBody("CORS_ORIGIN_NOT_ALLOWED"), requestId);
       return;
     }
@@ -635,8 +1062,13 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
     if (req.method === "OPTIONS") {
       res.statusCode = 204;
       res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
-      res.setHeader("access-control-allow-headers", "content-type");
-      if (allowedOrigin) {
+      // A public widget preflight is answered for any origin and never offers
+      // credentials: the caller is a page on the tenant's site, and the claim
+      // key is a request header rather than a cookie.
+      res.setHeader("access-control-allow-headers", publicLicensePassRequest ? `content-type, ${LICENSE_PASS_CLAIM_HEADER}` : "content-type");
+      if (publicLicensePassRequest) {
+        res.setHeader("access-control-allow-origin", "*");
+      } else if (allowedOrigin) {
         res.setHeader("access-control-allow-origin", allowedOrigin);
         res.setHeader("access-control-allow-credentials", "true");
       }
@@ -645,7 +1077,6 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
       return;
     }
 
-    const url = new URL(req.url ?? "/", "http://localhost");
     const hostOrigin = runtimeConfig.allowedOrigins.find(origin => new URL(origin).host === req.headers.host);
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
 
@@ -670,14 +1101,40 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
           const body = await readJsonBody(req, LOCAL_AUTH_MAX_BODY_BYTES);
           let result;
           if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId });
-          else if (url.pathname === "/api/auth/verify") result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
-          else if (url.pathname === "/api/auth/logout") result = await walletSessions.logout(sessionContext);
+          else if (url.pathname === "/api/auth/verify") {
+            result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
+            // Recorded after the exchange, with the account the session was
+            // provisioned into. The wallet address is deliberately not part of
+            // the metadata: `accounts` is where an address is recorded.
+            auditLog.record({
+              eventType: "login_success",
+              accountId: result.accountId ?? null,
+              metadata: { chainId: result.chainId, origin: hostOrigin, planId: result.planId },
+            });
+          }
+          else if (url.pathname === "/api/auth/logout") {
+            // The broker loads the session row back before it revokes it, so the
+            // tenant it returns is the account this sign-out is actually
+            // removing — attested by the row, never by the request. Destructured
+            // out here, the way `setCookie`/`setCookies` are below, because the
+            // sign-out reply is anonymous by design and `publicResult` is spread
+            // straight into it.
+            const { accountId, ...logoutResult } = await walletSessions.logout(sessionContext);
+            result = logoutResult;
+            auditLog.record({ eventType: "logout", accountId: accountId ?? null, metadata: { upstreamRevoked: logoutResult.upstreamRevoked === true } });
+          }
           else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
           const { setCookie, setCookies, ...publicResult } = result;
           if (setCookies || setCookie) res.setHeader("set-cookie", setCookies ?? setCookie);
           json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
         }
       } catch (error) {
+        // A failed exchange is the security event worth keeping: it is what a
+        // credential-stuffing attempt looks like from here. The reason is the
+        // broker's own code — never the message or signature that was presented.
+        if (url.pathname === "/api/auth/verify") {
+          auditLog.record({ eventType: "login_failed", accountId: null, metadata: { reason: error.code ?? "AUTHENTICATION_FAILED" } });
+        }
         json(res, error.status ?? 500, errorBody(error.code ?? "AUTHENTICATION_FAILED"), requestId, allowedOrigin);
       }
       return;
@@ -689,6 +1146,50 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
         return;
       }
       json(res, 200, healthResponse(runtimeConfig.mode), requestId, allowedOrigin);
+      return;
+    }
+
+    // Stripe calls this server-to-server, so it carries no Origin and is
+    // deliberately outside the browser origin allowlist path. Authority is the
+    // signature, not an origin: an unverified body is rejected before it can
+    // change a subscription.
+    if (url.pathname === BILLING_WEBHOOK_ROUTE) {
+      if (req.method !== "POST") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      if (runtimeConfig.mode !== "live") {
+        json(res, 503, errorBody("LIVE_MODE_REQUIRED"), requestId, allowedOrigin);
+        return;
+      }
+      try {
+        const rawBody = await readRawBody(req, BILLING_MAX_BODY_BYTES);
+        const result = await billingWebhook.receive({ rawBody, signature: req.headers["stripe-signature"] });
+        // Two events, because they answer two different questions: the delivery
+        // was processed exactly once (and the duplicate path is the replay guard
+        // visible in the trail), and the subscription actually moved. A duplicate
+        // carries no account id, because the boundary reports the replay as an
+        // event id and a state rather than re-deriving the tenant it already
+        // applied.
+        if (result.state === "applied") {
+          auditLog.record({
+            eventType: "subscription_changed",
+            accountId: result.accountId ?? null,
+            metadata: { eventId: result.eventId, planId: result.planId, status: result.subscriptionStatus },
+          });
+        }
+        auditLog.record({
+          eventType: "billing_event_processed",
+          accountId: result.accountId ?? null,
+          metadata: { eventId: result.eventId, state: result.state },
+        });
+        // A delivery acknowledgement, not a read of the tenant: the caller
+        // supplied the account id, so echoing it back would put a tenant
+        // identifier in a response body for no operational gain.
+        json(res, 200, { version: 1, route: BILLING_WEBHOOK_ROUTE, state: "ok", data: { state: result.state, eventId: result.eventId } }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 500, errorBody(error.code ?? "BILLING_WEBHOOK_FAILED"), requestId, allowedOrigin);
+      }
       return;
     }
 
@@ -790,14 +1291,33 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
           // Validate the batch window before metering so malformed or
           // out-of-range limits always fail as the adapter contract requires,
           // not as a misleading billing decision.
-          const quantity = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
-            ? 1
-            : parseMessageAssistBatchQuery(url.searchParams).limit;
-          const result = await tenantDirectory.runMetered(session, quantity, async () => {
-            const value = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
-              ? await liveMessageAssist.one(sessionContext, url.searchParams)
-              : await liveMessageAssist.batch(sessionContext, url.searchParams);
-            return { value, consumed: url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE ? 1 : value.data?.returnedCount ?? 0 };
+          const isDraft = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE;
+          const quantity = isDraft ? 1 : parseMessageAssistBatchQuery(url.searchParams).limit;
+          // The metered quantity is what the adapter reported, so it is captured
+          // where it is decided instead of recomputed from the response.
+          let consumed = 0;
+          let result;
+          try {
+            result = await tenantDirectory.runMetered(session, quantity, async () => {
+              const value = isDraft
+                ? await liveMessageAssist.one(sessionContext, url.searchParams)
+                : await liveMessageAssist.batch(sessionContext, url.searchParams);
+              consumed = isDraft ? 1 : value.data?.returnedCount ?? 0;
+              return { value, consumed };
+            });
+          } catch (error) {
+            // The meter denies through the same authorization decision an
+            // explicit `authorize` call makes, so a denial is recorded here too.
+            // A concurrency conflict or a storage fault is not a denial.
+            if (isAuthorizationDenial(error)) recordDenial(session, "message.assist", error);
+            throw error;
+          }
+          // Recorded for every handled request, including one that returned no
+          // licenses and therefore moved the meter by zero.
+          auditLog.record({
+            eventType: "message_assist_used",
+            accountId: session.tenantId,
+            metadata: { route: isDraft ? "draft" : "batch", quantity: consumed },
           });
           json(res, 200, result, requestId, allowedOrigin);
         }
@@ -851,6 +1371,138 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
       return;
     }
 
+    if (MESSAGING_BROADCAST_ROUTES.has(url.pathname)) {
+      // Same origin, method, and content-type gates as the single-license
+      // messaging routes, because these are account-scoped messaging reads and
+      // commands rather than general application reads.
+      if (runtimeConfig.mode === "fixture") {
+        try {
+          if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+          if (url.pathname === MESSAGING_BROADCAST_AUDIENCE_ROUTE) {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            const result = await fixtureMessagingBroadcast.audience({}, url.searchParams);
+            json(res, 200, { ...result, data: { ...result.data, source: "synthetic-fixture" } }, requestId, allowedOrigin);
+          } else {
+            if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+            if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_BROADCAST_REQUEST_INVALID", 400);
+            const body = await readJsonBody(req, 16 * 1024);
+            const result = url.pathname === MESSAGING_BROADCAST_PREVIEW_ROUTE
+              ? await fixtureMessagingBroadcast.preview({}, body)
+              : await fixtureMessagingBroadcast.confirm({}, body);
+            json(res, 200, result, requestId, allowedOrigin);
+          }
+        } catch (error) {
+          json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_BROADCAST_REQUEST_FAILED"), requestId, allowedOrigin);
+        }
+        return;
+      }
+      try {
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (url.pathname === MESSAGING_BROADCAST_AUDIENCE_ROUTE) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          json(res, 200, await messagingBroadcast.audience(sessionContext, url.searchParams), requestId, allowedOrigin);
+        } else {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_BROADCAST_REQUEST_INVALID", 400);
+          const body = await readJsonBody(req, 16 * 1024);
+          const result = url.pathname === MESSAGING_BROADCAST_PREVIEW_ROUTE
+            ? await messagingBroadcast.preview(sessionContext, body)
+            : await messagingBroadcast.confirm(sessionContext, body);
+          json(res, 200, result, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_BROADCAST_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    // The embed script. It is public, dependency-free, and served by this
+    // handler rather than the asset site on purpose: both runtimes already send
+    // every `/api/*` request here, so the snippet has one URL that works
+    // wherever NodeHub runs, and the built asset directory stays one Vite
+    // output. The response is a constant string, so it is generated once.
+    if (url.pathname === LICENSE_PASS_WIDGET_SCRIPT_PATH) {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      for (const [name, value] of Object.entries(licensePassWidgetAssetHeaders())) res.setHeader(name, value);
+      res.setHeader("x-request-id", requestId);
+      res.end(req.method === "HEAD" ? undefined : licensePassEmbedScript);
+      return;
+    }
+
+    // The anonymous half of the widget. No session, no cookie, and no origin
+    // allowlist: the tenant's page is a foreign origin by definition, and the
+    // widget token plus the visitor's own request key are the authorization.
+    // Nothing here is cached and no answer carries a provider license id.
+    if (url.pathname === LICENSE_PASS_CLAIM_ROUTE
+      || url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
+      || url.pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX)) {
+      try {
+        const feature = runtimeConfig.mode === "fixture" ? fixtureLicensePass : licensePass;
+        let result;
+        if (url.pathname === LICENSE_PASS_CLAIM_ROUTE) {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+          result = await feature.claim(await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES));
+        } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length));
+        } else {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          result = await feature.readPass(url.pathname.slice(LICENSE_PASS_PASS_ROUTE_PREFIX.length), req.headers[LICENSE_PASS_CLAIM_HEADER]);
+        }
+        publicWidgetJson(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId);
+      } catch (error) {
+        publicWidgetJson(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId);
+      }
+      return;
+    }
+
+    // The owner half. Same origin, method, and content-type gates as the other
+    // account-scoped commands, because these read and change the tenant's own
+    // pool. In fixture mode only the demo session may reach them, and it reaches
+    // a separate in-memory instance with its own synthetic pool.
+    if (url.pathname === LICENSE_PASS_CONFIG_ROUTE || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE) {
+      const fixtureRequest = runtimeConfig.mode === "fixture";
+      const feature = fixtureRequest ? fixtureLicensePass : licensePass;
+      try {
+        if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (fixtureRequest && !demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          const result = await feature.ownerActivity(sessionContext, url.searchParams);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+        } else if (url.pathname === LICENSE_PASS_CONFIG_ROUTE && req.method === "GET") {
+          const result = await feature.ownerConfig(sessionContext);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+        } else {
+          // One body read for the two commands. Both are same-origin POSTs from
+          // the tenant's own dashboard, so the origin equality is required here
+          // rather than merely checked.
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+          const result = url.pathname === LICENSE_PASS_CONFIG_ROUTE
+            ? await feature.ownerUpdate(sessionContext, body)
+            : await feature.ownerActivate(sessionContext, body);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+        }
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     const appRoute = APP_READ_ROUTES[url.pathname];
     if (!appRoute) {
       json(res, 404, errorBody("APP_ROUTE_NOT_FOUND"), requestId, allowedOrigin);
@@ -869,9 +1521,58 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
     }
 
     if (runtimeConfig.mode === "fixture") {
+      if (url.pathname === DAILY_ALLOCATIONS_ROUTE) {
+        // The fixture walks the same bounded-batch protocol the live route
+        // speaks, at a deliberately small page size, so a local check exercises
+        // the client's coordinator instead of a one-shot answer. The query is
+        // parsed with the live parser, so a cursor the live route would refuse
+        // fails here too, before any row is read.
+        try {
+          const data = await fixtureDailyAllocationBatch(url.searchParams);
+          json(res, 200, assertAppEnvelope(url.pathname, { version: 1, route: url.pathname, state: "ok", data, sources: fixtureSourceStatus(url.pathname) }), requestId, allowedOrigin);
+        } catch (error) {
+          json(res, error.status ?? 500, errorBody(error.status ? error.code : "FIXTURE_SCHEMA_INVALID"), requestId, allowedOrigin);
+        }
+        return;
+      }
       try {
         if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(url.pathname)) {
           json(res, 503, unavailableResponse(url.pathname, "real_account_required"), requestId, allowedOrigin);
+        } else if (url.pathname === LICENSE_INVENTORY_ROUTE) {
+          // The fixture answers the same complete-inventory shape the live route
+          // does, from the fixture directory, so the client's cache and layout can
+          // be exercised without a provider.
+          assertObservedRouteShape("licenses.uno-summary", authenticatedFixture.licenses.summary);
+          assertObservedRouteShape("licenses.activation-credits", authenticatedFixture.licenses.activationCredits);
+          const snapshot = await fixtureLicenseDirectory.snapshot(fixtureSession, url.searchParams);
+          const building = snapshot.coverage.state === "building";
+          const refreshing = snapshot.coverage.state === "complete" && snapshot.coverage.indexing !== undefined;
+          const complete = !building && !refreshing && !snapshot.groupsError;
+          const sources = fixtureSourceStatus(url.pathname).map((source) => {
+            if (source.id === "licenses.groups" && snapshot.groupsError) return { ...source, state: "error", code: snapshot.groupsError };
+            if (building && ["licenses.groups", "licenses.ids", "licenses.list"].includes(source.id)) return { ...source, state: "unavailable", code: "LICENSE_INVENTORY_BUILDING" };
+            return source;
+          });
+          json(res, 200, {
+            version: 1,
+            route: url.pathname,
+            state: complete ? "ok" : "partial",
+            ...(complete ? {} : { reason: building ? "license_inventory_building" : refreshing ? "inventory_refreshing" : "some_sources_unavailable" }),
+            data: {
+              source: "synthetic-fixture",
+              licenses: snapshot.licenses,
+              summary: authenticatedFixture.licenses.summary[0] ?? null,
+              groups: snapshot.groups,
+              groupsError: snapshot.groupsError ?? null,
+              activationCredits: authenticatedFixture.licenses.activationCredits,
+              providerTotal: snapshot.coverage.providerTotal,
+              indexedAt: snapshot.coverage.indexedAt,
+              coverage: { ...snapshot.coverage, metadataComplete: complete },
+              counts: snapshot.counts,
+              fetchedAt: new Date().toISOString(),
+            },
+            sources,
+          }, requestId, allowedOrigin);
         } else if ([LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_DIRECTORY_GROUPS_ROUTE].includes(url.pathname)) {
           const data = url.pathname === LICENSE_DIRECTORY_SEARCH_ROUTE
             ? await fixtureLicenseDirectory.search(fixtureSession, url.searchParams)
@@ -907,7 +1608,7 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
       try {
         if (!hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
         const session = await walletSessions.requireSession(sessionContext);
-        tenantDirectory.authorize(session, "account.read");
+        authorizeAccount(session, "account.read");
         const result = await liveData.load(url.pathname, sessionContext, url.searchParams);
         json(res, result.state === "unavailable" ? 503 : 200, result, requestId, allowedOrigin);
       } catch (error) {
@@ -918,6 +1619,66 @@ export function createBffServer({ env = process.env, config = configFromEnv(env)
 
     // The safe default deliberately does not call account APIs.
     json(res, 503, unavailableResponse(url.pathname), requestId, allowedOrigin);
+  };
+
+  return async function durableBffRequestHandler(req, res) {
+    let failure = null;
+    try {
+      await storage.hydrate();
+    } catch (error) {
+      failure = error;
+    }
+    if (!failure) {
+      try {
+        await handleRequest(req, res);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    try {
+      // Always attempted, even when hydration or the handler failed, so a delta
+      // queued earlier in this isolate is never stranded.
+      await storage.flush();
+    } catch (error) {
+      failure ??= error;
+    }
+    if (!failure) return;
+    if (!bufferedResponse && res.headersSent) {
+      // `headersSent` is true on both runtimes once the handler calls `end()`,
+      // but only the Cloudflare bridge buffers: `runNodeHandler` collects the
+      // chunks and materialises the Response after this handler resolves. On a
+      // runtime that has already put the bytes on the wire the response cannot
+      // be replaced, so the failure has to be visible in the log rather than
+      // silently reported as success. `createNodeRequestHandler`-style hosts
+      // declare `bufferedResponse` when they can still replace it.
+      console.error(JSON.stringify({ event: "durable_write_after_response", code: failure.code ?? failure.message ?? "unknown" }));
+      return;
+    }
+    throw failure;
+  };
+}
+
+/**
+ * Node host for the same handler. The Worker uses `createBffRequestHandler`
+ * directly and `runNodeHandler` awaits it.
+ *
+ * `node:http` ignores the promise a listener returns, so a rejection from the
+ * durable boundary would become an unhandled rejection and leave the client
+ * hanging. This adapter turns it into a response, matching the Worker's opaque
+ * failure body.
+ */
+export function createBffServer(options = {}) {
+  const handler = createBffRequestHandler(options);
+  return createServer((req, res) => {
+    handler(req, res).catch((error) => {
+      console.error(JSON.stringify({ event: "bff_request_failed", code: error?.code ?? error?.message ?? "unknown" }));
+      if (res.headersSent) { res.destroy?.(); return; }
+      res.statusCode = 500;
+      res.setHeader("content-type", "application/json");
+      res.setHeader("cache-control", "no-store");
+      res.setHeader("x-content-type-options", "nosniff");
+      res.end(JSON.stringify(errorBody("INTERNAL_SERVER_ERROR")));
+    });
   });
 }
 

@@ -4,9 +4,26 @@ import { createSiweMessage } from "viem/siwe";
 import { ProviderError } from "./provider-http.mjs";
 import { createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createTenantDirectory } from "./tenant-directory.mjs";
+import { assertSessionStore, assertTenantDirectory } from "./storage/contract.mjs";
 
 const CHALLENGE_TTL = 300000;
 const SESSION_TTL = 8 * 3600000;
+// The most records one isolate will create before refusing with a 429.
+//
+// This is no longer a deployment-wide bound. While the D1 store hydrated the
+// whole live set, `challenges.size` *was* the deployment's live set, so this
+// number capped the deployment at 256 live challenges and 256 live sessions. The
+// store now reads one record per handle and keeps its own per-isolate working set
+// at `WORKING_SET_CAP` (128, `server/storage/d1-session-store.mjs`), evicting the
+// oldest clean entries, so this check is no longer what bounds the deployment —
+// and it has to stay above that cap, or a full cache would refuse a sign-in for a
+// user who did nothing wrong.
+//
+// 256 is kept because it still means two things that do not depend on hydration:
+// it is the write cap the file-backed adapters enforce for the Node profile
+// (`MAX_SESSIONS`/`MAX_CHALLENGES` in `./wallet-session-store.mjs`), and as a
+// backstop it now reads "this isolate is holding 256 records whose writes have not
+// landed", which is storage backing up, not normal traffic.
 const CAPACITY = 256;
 const handle = () => randomBytes(32).toString("base64url");
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -38,9 +55,15 @@ function validTokens(value, now) {
   return { accessToken: value.access_token, refreshToken: value.refresh_token, accessExpires: now + value.expires_in * 1000 };
 }
 
-export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore(), tenantDirectory = createTenantDirectory({ now }) }) {
-  if (!store || !(store.challenges instanceof Map) || !(store.sessions instanceof Map) || typeof store.persist !== "function") throw new Error("WALLET_SESSION_STORE_INVALID");
-  if (!tenantDirectory || typeof tenantDirectory.ensureSession !== "function" || typeof tenantDirectory.provisionForIdentity !== "function" || typeof tenantDirectory.resolveSession !== "function" || typeof tenantDirectory.publicSession !== "function") throw new Error("TENANT_DIRECTORY_INVALID");
+export function createWalletSessions({ request, origins, now = Date.now, store = createWalletSessionStore(), tenantDirectory = createTenantDirectory({ now }), auditLog = null }) {
+  // Shared with the storage adapters so the store and directory contracts have
+  // exactly one definition instead of one per call site.
+  assertSessionStore(store);
+  assertTenantDirectory(tenantDirectory);
+  // Optional: the Node profile may run without a trail. A recorder that is
+  // supplied but is not one is a wiring error rather than a rotation nobody
+  // hears about.
+  if (auditLog !== null && auditLog !== undefined && typeof auditLog.record !== "function") throw new Error("WALLET_SESSION_AUDIT_INVALID");
   const challenges = store.challenges;
   const sessions = store.sessions;
   const attempts = new Map();
@@ -92,8 +115,25 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new ProviderError("WALLET_CHAIN_INVALID", 400);
     const old = readCookie(origin, "challenge", cookieHeader);
     const oldChallenge = old ? challenges.get(old) : undefined;
-    if (old) challenges.delete(old);
-    if (challenges.size >= CAPACITY) throw new ProviderError("AUTH_CAPACITY", 429);
+    // A replacement frees the handle it replaces, so the refusal is measured on
+    // the size this request would leave behind rather than the size it arrived
+    // with: a browser replacing a challenge this isolate already holds is still
+    // admitted, and a refusal happens before anything is mutated.
+    const held = old && challenges.has(old) ? 1 : 0;
+    if (challenges.size - held >= CAPACITY) throw new ProviderError("AUTH_CAPACITY", 429);
+    if (old) {
+      // The handle being replaced was issued by whichever isolate answered the
+      // previous POST, so this isolate usually never loaded the row: a local
+      // delete alone leaves the replaced challenge in D1 until its own TTL. A
+      // store that can say "this handle is gone" is told so explicitly; the
+      // in-memory and file stores persist the whole state and are exact without it.
+      //
+      // The store is told first: if it refuses, nothing has been mutated and the
+      // handle is still the live one. The D1 adapter revokes the handle from its
+      // own working set as part of this call.
+      if (typeof store.revokeChallenge === "function") store.revokeChallenge(old);
+      challenges.delete(old);
+    }
     const id = handle();
     const issuedAt = now();
     const expires = issuedAt + CHALLENGE_TTL;
@@ -118,7 +158,15 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     validateOrigin(origin);
     limit(clientId);
     const id = readCookie(origin, "challenge", cookieHeader);
-    const c = challenges.get(id);
+    let c = challenges.get(id);
+    // The challenge was issued by whichever isolate answered the POST, and this
+    // isolate may have hydrated before it existed — a stored adapter can read the
+    // one row back, and that read is what separates a valid challenge from an
+    // expired one. A miss is still a failure; it is just no longer assumed to be.
+    if (!c && id && typeof store.loadChallenge === "function") {
+      await store.loadChallenge(id);
+      c = challenges.get(id);
+    }
     if (!c || c.expires <= now() || c.origin !== origin || c.message !== message) throw new ProviderError("SIGN_IN_CHALLENGE_EXPIRED_OR_INVALID", 400);
     challenges.delete(id); // atomically consume before any asynchronous work
     persist(); // consumption must survive failed exchanges and process restarts
@@ -156,8 +204,18 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     validateOrigin(origin);
     purge();
     const id = readCookie(origin, "session", cookieHeader);
-    const s = sessions.get(id);
+    let s = sessions.get(id);
+    if (!s && id && typeof store.loadSession === "function") {
+      await store.loadSession(id);
+      s = sessions.get(id);
+    }
     if (!s || s.origin !== origin) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    // A session records the tenant it was provisioned into, but the tenant's own
+    // rows are loaded per isolate and `ensureTenant` resolves them synchronously,
+    // failing closed with TENANT_NOT_FOUND. Read the tenant back first whenever
+    // this isolate does not have it, or a session written by another isolate
+    // authenticates and then fails on its first authorized read.
+    if (s.tenantId && typeof tenantDirectory.loadTenant === "function") await tenantDirectory.loadTenant(s.tenantId);
     ensureTenant(s);
     if (s.accessExpires <= now() + 60000) {
       if (!s.refreshing) s.refreshing = (async () => {
@@ -173,6 +231,19 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
           tenantDirectory.resolveSession(s);
           if (sessions.get(id) !== s) throw new ProviderError("SIGN_IN_REQUIRED", 401);
           persist();
+          // Filed last, and only when the rotation is durable and this session
+          // is still the live one for the handle. The event says a session was
+          // extended, so a refresh a racing sign-out undid — or one whose token
+          // never landed in the store — is not recorded as one. The account is
+          // the tenant `resolveSession` just proved this subject and wallet are a
+          // member of, and the origin is the one this session was issued for;
+          // nothing else on this path is the trail's business. `record()` never
+          // throws, so a failed audit write cannot fail a refresh that succeeded.
+          auditLog?.record({
+            eventType: "session_refreshed",
+            accountId: s.tenantId ?? null,
+            metadata: { origin },
+          });
         } catch (error) {
           sessions.delete(id);
           if (rotated) await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: rotated.accessToken }).catch(() => {});
@@ -196,7 +267,15 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
   async function logout({ origin, cookieHeader }) {
     validateOrigin(origin);
     const id = readCookie(origin, "session", cookieHeader);
-    const s = sessions.get(id);
+    let s = sessions.get(id);
+    // Sign-out has to see the row before it can remove it: the DELETE this queues
+    // is computed against the accepted baseline, and a session this isolate never
+    // loaded is not in that baseline, so the upstream session would outlive the
+    // sign-out. Reading it back is what makes the revocation real.
+    if (!s && id && typeof store.loadSession === "function") {
+      await store.loadSession(id);
+      s = sessions.get(id);
+    }
     sessions.delete(id);
     try { persist(); }
     catch (error) {
@@ -210,8 +289,24 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       try { await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: s.accessToken }); }
       catch { revoked = false; }
     }
-    return { ...view(null), upstreamRevoked: revoked, setCookies: [cookie(origin, "session", "", 0), cookie(origin, "challenge", "", 0)] };
+    // The account the removed session was bound to, read off the row this
+    // sign-out just loaded back rather than inferred from the request. It is the
+    // same `tenantId` the exchange writes, the refresh path audits and
+    // `requireSession` authorizes from; a session that resolves to no tenant
+    // names no account. It is scope for the trail — the request boundary strips
+    // it from the reply — so the anonymous sign-out view stays anonymous.
+    return {
+      ...view(null),
+      accountId: s?.tenantId ?? null,
+      upstreamRevoked: revoked,
+      setCookies: [cookie(origin, "session", "", 0), cookie(origin, "challenge", "", 0)],
+    };
   }
 
   return Object.freeze({ challenge, verify, requireSession, session, logout });
 }
+
+// The per-isolate creation bound, exported alongside the file store's
+// `MAX_CHALLENGES`/`MAX_SESSIONS`. It is a deployment constant, not a per-call
+// option, so the callers that reason about it share the one definition.
+export { CAPACITY as WALLET_SESSION_CAPACITY };

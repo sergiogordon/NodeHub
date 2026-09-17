@@ -68,7 +68,13 @@ export function checkEntitlement(tenant, capability, { quantity = 1, now = Date.
     return { allowed: true, planId: plan.id, capability, limit, used: usage.monthlyMessageAssist, requested: quantity, period: usage.period };
   }
 
-  return { allowed: true, planId: plan.id, capability, requested: quantity };
+  if (capability === "account.read") {
+    return { allowed: true, planId: plan.id, capability, requested: quantity };
+  }
+
+  // Capabilities listed on a plan but not implemented here must not fall through
+  // to a silent allow. New capabilities need an explicit branch above.
+  return { allowed: false, code: "PLAN_ENTITLEMENT_UNIMPLEMENTED", planId: plan.id, capability };
 }
 
 export function publicEntitlements(tenant, now = Date.now()) {
