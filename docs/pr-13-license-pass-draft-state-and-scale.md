@@ -1,323 +1,440 @@
-# PR #13 Agent Plan: License Pass Draft State, Search, and Scale
+# PR #13 Agent Plan: Public License Dispenser and Lease-Code Issuance
 
 ## Objective
 
-Make License Pass remain fast and predictable for very large accounts while preserving the exact selection and draft context as the operator moves between Licenses and License Pass.
+Implement the actual public License Pass request flow:
 
-PR #12 simplifies the workflow. PR #13 should make that workflow durable at scale.
+`Request License -> atomically reserve one eligible pool license -> issue provider lease code -> return only the lease code`
+
+This is the core product capability that makes License Pass useful from a UNO website hero/banner or embed.
+
+PR #15 is the provider-contract prerequisite. PR #12 provides the durable account-scoped pool configuration.
 
 The guiding rule:
 
-> Large accounts should feel like small accounts.
-
-Do not change provider eligibility rules in this PR unless a correctness bug is found.
+> Public callers request a lease code. They never choose or receive a license ID.
 
 ---
 
-# Current risks
+# Verified provider contract
 
-License Pass can operate over the full cached inventory and can also fall back to directory search while the complete inventory is unavailable.
+Read `docs/provider-lease-code-contract.md` before coding.
 
-That is the right model, but the current implementation still has risks:
+The verified creation flow is:
 
-- Large result sets may render too many rows.
-- Selection state is tracked across multiple sources: handoff, current rows, known rows, directory rows, and complete inventory.
-- Prepared draft freshness is derived from several moving pieces.
-- Handoff order, local selection changes, and return-to-Licenses behavior can drift if not tested together.
-- Direct-open and handoff-open flows use the same component but have different trust requirements.
+1. `licenses_save_license_settings`
+2. `licenses_create_license_lease`
+3. `get_lease_id_by_license` authoritative readback
 
-This PR should make those paths explicit and tested.
+The provider create request is scoped by the selected license ID internally.
+
+The authoritative readback returns:
+
+- lease code
+- start/end timestamps
+- share percentage
+- minimum uptime percentage
+
+Important safety rules:
+
+- lease codes are bearer credentials
+- codes must not be logged, analyzed, placed in URLs, or exposed outside the response that needs them
+- provider create must never be blindly retried after an ambiguous response
+- one readback may resolve an ambiguous create outcome
+- the provider's concurrency/idempotency behavior is unverified
+- NodeHub therefore owns the public reservation/concurrency guard
+
+---
+
+# Product flow
+
+The public flow should support a UNO website integration such as:
+
+`[ Request a License ]`
+
+When clicked:
+
+1. Public client calls a NodeHub dispenser endpoint identified by a public dispenser token/slug, not by a license ID.
+2. NodeHub applies abuse/rate controls.
+3. NodeHub begins an atomic reservation transaction.
+4. NodeHub selects one configured pool license whose latest trusted state is allocatable.
+5. NodeHub marks that license reserved for this issuance attempt before leaving the transaction.
+6. NodeHub calls the internal `issueLeaseCode()` adapter using the selected license internally.
+7. NodeHub validates authoritative provider readback.
+8. NodeHub marks the reservation issued.
+9. NodeHub returns only the lease code and safe recipient-facing metadata with `Cache-Control: no-store`.
+
+No public response should contain the license ID.
 
 ---
 
 # Scope
 
-## 1. Introduce one account-scoped License Pass session model
+## 1. Add a public dispenser identity
 
-Create a small shared state model for License Pass workflow state.
-
-It should hold only what the client needs for continuity, for example:
-
-- account/session identity
-- selected license IDs
-- pass label
-- selected delivery format
-- prepared-draft metadata
-- optional source route / handoff provenance
-
-Do not persist raw license rows or provider responses in browser storage.
-
-Do not allow selection state from one authenticated session to appear in another.
-
-Use session/account scoping consistent with the existing Licenses handoff protections.
-
----
-
-## 2. Preserve the round trip with Licenses
-
-Expected behavior:
-
-1. Operator filters Licenses.
-2. Selects licenses.
-3. Opens License Pass.
-4. Removes or adds licenses.
-5. Returns to Licenses.
-6. Original Licenses query/filter/scroll state remains intact.
-7. Modified selection remains reflected.
-8. Reopening License Pass restores the in-progress pass.
-
-Do not require the operator to rebuild the handoff from scratch.
-
-A full sign-out/session change must clear the in-progress pass.
-
----
-
-## 3. Formalize selected-license resolution
-
-Create a single helper/resource path that resolves each selected ID into one of these states:
-
-- Ready
-- Ineligible
-- Unverified
-- Missing
-
-The current logic already does most of this. Consolidate it so component code does not independently merge verdicts from handoff resolution, known rows, current rows, and complete inventory in several places.
-
-Each selected ID should have:
-
-- current license row when known
-- eligibility verdict
-- evidence freshness/source
-- whether it is safe to prepare
-
-Do not silently clear an ID just because a temporary read is incomplete.
-
----
-
-## 4. Improve revalidation semantics
-
-A prepared pass should have a clearly defined revalidation point.
-
-Before preparing a draft:
-
-- Recheck selected IDs against the freshest complete inventory state available.
-- If live lease/bound/flagged data is available, use it.
-- If the complete inventory is building, do not condemn handed-off IDs as missing.
-- If selected IDs cannot be verified, block preparation and say which ones need review.
-
-Do not trigger duplicate whole-fleet scans solely for License Pass.
-
-Reuse the shared account-scoped fleet state introduced by the Licenses/Insights work.
-
----
-
-## 5. Virtualize large pass-ready lists
-
-If the complete inventory can contain thousands of rows, License Pass must not render every matching row at once.
-
-Add row virtualization/windowing for the primary selection list.
+Each configured dispenser needs a public, non-secret identifier suitable for website integration.
 
 Requirements:
 
-- Search applies across the complete in-memory inventory.
-- Filter applies across the complete inventory.
-- Select-all-ready operates over the logical filtered set, not only rendered rows.
-- Selected count remains correct.
-- Removing a selected row works whether or not it is currently rendered.
-- `aria-setsize` / `aria-posinset` or equivalent semantics remain meaningful where practical.
-- Keyboard focus must not disappear when the virtual window changes.
+- opaque/random enough not to expose account IDs or wallet addresses
+- revocable/rotatable by the UNO
+- maps server-side to exactly one authenticated UNO/tenant configuration
+- never maps directly to a license ID
 
-Do not sacrifice accessibility to improve DOM size.
+Do not use the UNO wallet address or internal tenant primary key as the public request identifier unless the existing security architecture explicitly requires it.
 
 ---
 
-## 6. Make search behavior consistent across complete and fallback modes
+## 2. Add the public request endpoint
 
-When the complete inventory is ready:
+Create the narrow public action needed by the hero/banner.
 
-- Search locally.
-- No provider-directory request should be made.
+Conceptual shape:
 
-When complete inventory is unavailable/building:
+`POST /api/public/license-pass/:dispenserId/request`
 
-- Directory search may be used as fallback.
-- Clearly label that results are search results, not the complete account.
-- A selected result remains known after changing pages/query.
+Exact route naming can follow repo conventions.
 
-The operator should not need to understand which backend path answered the search.
+Request body should be minimal.
 
-Only expose the difference when it changes confidence or scope.
+Do not ask the public requester for:
 
----
+- license ID
+- recipient wallet
+- email
+- device ID
 
-## 7. Add explicit selection operations
+unless a later verified provider contract requires those values. PR #15 proves code generation itself does not require them.
 
-Support predictable selection controls:
+Expected successful response should contain only what the recipient needs, for example:
 
-- Select all ready in current filtered result set
-- Clear selection
-- Remove one selected license
-- Optional `View selected only`
+```json
+{
+  "leaseCode": "...",
+  "issuedAt": "...",
+  "leaseEndsAt": "...",
+  "uloSharePercentage": 50,
+  "minimumUptimePercentage": 55
+}
+```
 
-Do not make `Select ready` ambiguous about scope.
+Do not expose internal license identifiers, provider request IDs that reveal internal structure, auth tokens, or raw provider payloads.
 
-The label or helper text must make clear whether it means all ready licenses in the active filter or all ready licenses in the account.
+Send:
 
-Prefer account/filter semantics that remain usable with virtualization.
-
----
-
-## 8. Make draft freshness a first-class state
-
-Current draft staleness is calculated from label, format, selection, and provider terms.
-
-Keep that correctness, but represent draft state explicitly:
-
-- Not prepared
-- Prepared
-- Outdated
-- Blocked by changed eligibility
-
-A prepared pass should become outdated when:
-
-- Label changes
-- Format changes
-- Selection changes
-- Provider defaults change
-
-It should become blocked when:
-
-- A selected license becomes ineligible
-- A selected license can no longer be verified
-
-The UI should distinguish `outdated draft` from `selection is no longer safe`.
+- `Cache-Control: no-store`
+- appropriate content/security headers
 
 ---
 
-## 9. Avoid duplicate data work
+## 3. Build atomic D1 reservation/allocation
 
-Audit route entry and navigation.
+This is the most important application-owned correctness layer.
 
-License Pass should reuse:
+Because provider concurrency behavior is unverified, two simultaneous public requests must never be allowed to select the same license.
 
-- Complete inventory snapshot
-- Shared fleet/live overlay when already available
-- Account lease defaults
+Create a durable allocation/reservation record with states such as:
 
-Do not start a new large read just because the operator navigated from Licenses to License Pass.
+- `reserved`
+- `issued`
+- `failed_safe`
+- `ambiguous`
+- `released`
 
-Measure:
+Names may differ, but semantics must be explicit.
 
-- Requests when entering License Pass from Licenses
-- Requests on direct open
-- Requests when changing search
-- Requests when changing delivery format
-- Requests when preparing a draft
+The allocation transaction must:
 
-Changing label or delivery format should never trigger provider reads.
+1. identify the dispenser/tenant
+2. consider only licenses configured in that pool
+3. exclude licenses already reserved/issued locally
+4. select one eligible candidate deterministically or fairly
+5. write the reservation before returning the selected ID to application code
 
----
+Use D1 transaction/conditional-write semantics supported by the current Cloudflare architecture.
 
-## 10. Performance targets
-
-Test at minimum:
-
-- 100 licenses
-- 1,000 licenses
-- 5,000 licenses
-- 10,000 licenses if fixtures permit
-
-Targets:
-
-- Search typing remains responsive.
-- Filter changes feel immediate after inventory is loaded.
-- Selection count updates immediately.
-- Route transition from Licenses feels instant when shared data is already loaded.
-- DOM row count remains bounded.
-- No repeated expensive scan is triggered by route switching.
-
-Record before/after numbers where practical.
+A plain `SELECT` followed by an unguarded `INSERT` is not sufficient.
 
 ---
 
-# Accessibility
+## 4. Revalidate before provider creation
 
-Verify virtualization and session-state changes carefully:
+The D1 pool is not authoritative for current provider lease state.
 
-- Checkbox focus remains stable.
-- Screen readers receive useful list position/count information.
-- Search status is announced without excessive chatter.
-- Selection changes are announced politely.
-- Removed rows do not strand focus.
-- Selected-only mode, if added, is clearly indicated.
-- Keyboard selection works in both local-inventory and directory fallback modes.
+Before `issueLeaseCode()` is called:
 
----
+- use the freshest owned provider row available
+- confirm ownership
+- confirm no lease
+- confirm no assignment/bind
+- confirm not awaiting claim / existing code-bearing lease
+- confirm not flagged
+- confirm not in transit
+- reject unknown state
 
-# Edge states
+If the chosen row is no longer eligible:
 
-Test:
+- release/close the local reservation safely
+- try another candidate only when no provider create write has been attempted for the rejected candidate
+- bound the number of candidate retries per public request
 
-1. 5,000 ready licenses
-2. 5,000 licenses with mixed eligibility
-3. Select all ready then remove one
-4. Select across several search queries
-5. Select a directory result, then clear search
-6. Complete inventory becomes available after directory selections exist
-7. Selected license changes from ready to leased
-8. Selected license disappears from complete snapshot
-9. Live overlay fails while cached inventory remains
-10. Inventory rebuild begins with prior complete snapshot still on screen
-11. Return to Licenses with modified selection
-12. Re-enter License Pass
-13. Sign out with prepared pass present
-14. Sign into a different account
-15. Same wallet reauthenticates into a new session
-16. Prepared draft becomes outdated from terms change
-17. Prepared draft becomes blocked from eligibility change
-18. Mobile with many selected licenses
-19. Keyboard focus during virtualization
+Do not spin indefinitely through stale pool entries.
 
 ---
 
-# Implementation order
+## 5. Call `issueLeaseCode()` exactly once per reserved candidate
 
-1. Map current state ownership and handoff flow
-2. Define account-scoped pass session state
-3. Consolidate selected-ID resolution
-4. Reuse shared live fleet state
-5. Add virtualization
-6. Clarify select-all semantics
-7. Implement explicit draft lifecycle state
-8. Add route-continuity tests
-9. Add large-fixture performance tests
-10. Accessibility regression
+Use the PR #15 internal adapter rather than duplicating provider RPC logic in the public route.
+
+The adapter already owns:
+
+- settings write
+- create write
+- authoritative readback
+- term validation
+- ambiguous-create handling
+- code secrecy
+
+The public endpoint must not call provider RPCs directly.
+
+Once the adapter's create step may have been attempted, never issue a second create for that same candidate as an automatic retry.
+
+---
+
+## 6. Handle ambiguous outcomes safely
+
+Differentiate:
+
+### Failure before provider create
+
+Safe to release reservation and optionally choose another candidate.
+
+### Provider create attempted, authoritative readback confirms lease/code
+
+Mark issued and return the code.
+
+### Provider create attempted, result remains ambiguous after adapter readback
+
+Do not retry create.
+
+Mark allocation `ambiguous` or equivalent and return a generic temporary failure to the public caller without exposing sensitive details.
+
+Remove that license from further automated allocation until an authenticated UNO/admin resolution flow clears it.
+
+### Provider explicitly rejects before creating a lease
+
+Map to a safe internal failure, release only when the adapter can prove no lease/code exists.
+
+Do not infer provider side effects from HTTP status alone unless PR #15 contract supports that inference.
+
+---
+
+## 7. Do not invent expiration/reuse behavior
+
+The provider contract does not yet prove:
+
+- code TTL
+- single-use behavior
+- whether generation can be repeated
+- whether an unused generated lease expires
+
+Therefore:
+
+- do not create a fake lease-code expiration timer
+- do not automatically recycle issued licenses
+- do not regenerate a code for an issued license
+- do not label the provider state `expired` unless observed later
+
+Local reservation timeouts may exist only for reservations where no provider create was attempted.
+
+---
+
+## 8. Public request UX
+
+Provide a minimal hosted request surface and an embed-friendly path.
+
+The intended hero/banner experience should be simple:
+
+1. `Request License`
+2. short pending state
+3. success with lease code and clear copy action
+4. concise instruction: open Unetwork, choose License Operator, enter the lease code
+
+Never show:
+
+- license ID
+- node ID
+- provider internals
+- pool size unless the UNO intentionally configures that copy
+
+On success:
+
+- make code copyable
+- do not write it into location/query/hash
+- do not persist it to localStorage
+- do not send it to analytics
+- avoid rendering it into third-party error/reporting context
+
+Consider masking after copy only if that improves shoulder-surfing safety without making recovery impossible. Do not invent a retrieval flow in this PR.
+
+---
+
+## 9. Embed integration
+
+Support the website use case with the safest simple integration available in the repo architecture.
+
+Preferred options:
+
+- hosted NodeHub request page opened from the UNO hero CTA
+- embeddable iframe/widget calling the public dispenser endpoint
+
+If embed is implemented:
+
+- support configured allowed origins
+- set CSP/frame policy intentionally
+- do not trust parent-page input for account/license selection
+- public dispenser ID is the only pool selector
+- rate limits apply equally to hosted and embedded flows
+
+Do not expose a client-side API that accepts arbitrary license IDs.
+
+---
+
+## 10. Rate limiting and abuse controls
+
+Public lease-code generation creates a real provider lease record, so abuse controls are mandatory.
+
+At minimum implement layered controls suitable for Cloudflare:
+
+- per-dispenser request rate limit
+- per-IP rate limit
+- short burst protection
+- global safety ceiling per dispenser/account
+- server-side audit counters without lease-code values
+
+Add a CAPTCHA/Turnstile gate if the current product architecture supports it cleanly or if abuse testing indicates it is necessary.
+
+Failures should not reveal whether a particular internal license exists.
+
+---
+
+## 11. Audit records without secrets
+
+Record enough for the UNO and support to understand allocations without persisting the lease code in plaintext.
+
+Recommended safe fields:
+
+- allocation ID
+- dispenser ID
+- internal license ID server-side
+- state
+- created/updated timestamps
+- lease start/end observed from provider
+- requested terms
+- error category/code that contains no provider secret
+
+Do not log or persist:
+
+- lease code plaintext unless a later approved encrypted retrieval design explicitly requires it
+- bearer tokens
+- provider session cookies
+- wallet signatures
+
+If the code must be shown once, treat it as write-only/ephemeral after the response.
+
+---
+
+## 12. Pool exhaustion behavior
+
+When no allocatable license remains:
+
+Return a stable public product state such as:
+
+`No licenses are available right now.`
+
+Do not reveal:
+
+- total UNO inventory
+- number leased
+- internal eligibility reasons
+
+The admin License Pass page may show richer pool diagnostics.
+
+---
+
+# Concurrency tests
+
+Required tests must include:
+
+1. 2 simultaneous requests with 1 eligible license -> exactly one provider issuance attempt
+2. 10 simultaneous requests with 5 eligible licenses -> at most 5 unique reservations/issuances
+3. request races with admin pool removal
+4. request races with provider state becoming leased/bound
+5. provider create timeout after write -> no automatic create retry
+6. provider readback confirms timed-out create -> issued once
+7. ambiguous readback -> license quarantined locally
+8. pre-create validation failure -> reservation released safely
+9. exhausted pool -> stable no-availability response
+
+Use deterministic fixtures/mocks for provider behavior. Do not perform destructive live concurrency tests against production licenses.
+
+---
+
+# Security tests
+
+Verify:
+
+- public route cannot choose license IDs
+- dispenser ID cannot cross tenant/account boundaries
+- request/response logs redact lease codes
+- thrown errors never contain lease code
+- access token never reaches browser
+- lease code never appears in URL
+- response is `no-store`
+- code is not written to analytics/session replay
+- invalid/foreign dispenser IDs return non-enumerating responses where practical
+
+---
+
+# Performance
+
+Public request latency includes provider writes/readback, so optimize only application overhead.
+
+Requirements:
+
+- pool candidate lookup is indexed
+- reservation transaction is bounded
+- no full inventory scan occurs per public request
+- no N+1 search through thousands of licenses
+- provider calls occur only after one candidate is selected
 
 ---
 
 # Likely files
 
-- `src/components/dispenser-workspace.tsx`
-- `src/lib/license-pass.ts`
-- `src/App.tsx`
-- shared inventory/fleet resource modules
-- Licenses route state/session helpers
-- `src/index.css`
-- relevant tests
+- `server/license-pass-provider.mjs` from PR #15
+- new public dispenser route/module
+- D1 schema/migrations for dispenser + allocation/reservation state
+- `src/lib/license-pass.ts` or new shared dispenser contract types
+- public hosted/embed UI components
+- Cloudflare Worker routing/config
+- tests/fixtures
+- `docs/provider-lease-code-contract.md`
 
 ---
 
 # Non-goals
 
-Do not add:
+Do not implement:
 
-- Provider issuing/publish routes
-- Lease-code generation
-- Public landing pages
-- QR-code generation
-- Email/SMS sending
+- ULO claim-state detection as `BOUND`
+- automatic code expiry
+- automatic code regeneration
+- automated provider revoke/release of unused codes
+- public retrieval of previously issued codes
+- email/SMS delivery
 
-Those belong only after an issuing contract is verified.
+Those require additional verified lifecycle behavior and belong to PR #14 or a later contract-discovery PR.
 
 ---
 
@@ -325,9 +442,12 @@ Those belong only after an issuing contract is verified.
 
 PR #13 is complete when:
 
-- License Pass stays responsive with thousands of licenses.
-- It reuses existing account data instead of starting duplicate scans.
-- Selected-license state has one authoritative client model.
-- The Licenses -> License Pass -> Licenses round trip preserves operator context.
-- Draft freshness and safety state are distinct and understandable.
-- Account/session changes cannot leak a prior pass into another session.
+- A UNO can configure a pool in PR #12 and expose a public Request License experience.
+- A public requester never supplies or receives a license ID.
+- Concurrent requests cannot allocate the same license through NodeHub.
+- Exactly one provider create attempt occurs for an issuance candidate.
+- Successful requests return the provider-validated lease code and safe terms only.
+- Ambiguous provider outcomes never trigger a blind retry.
+- Lease codes are absent from logs, URLs, analytics, and persistent plaintext storage.
+- Pool exhaustion and abuse states are safe and understandable.
+- The flow is ready to place behind a UNO website hero/banner or embed.
