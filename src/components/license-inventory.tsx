@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { ArrowRight, Download, PackageOpen, RefreshCw, Search, X } from "lucide-react";
 import type { LicenseGroup, LicenseRecord, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
@@ -16,6 +16,9 @@ import { downloadCsv } from "../lib/csv";
 import { licenseInventoryProgressLabel } from "../lib/license-directory-search";
 import type { FleetScanResource } from "../lib/fleet-scan-resource";
 import { FleetScanControl } from "./fleet-performance-scan";
+import { LicenseActionsContextMenu, LicenseActionsToolbar, LicenseActionNotice, isContextMenuKey, licenseActionFacts, licenseActionItems, licenseMenuPositionFromEvent, type LicenseActionId, type LicenseMenuPosition } from "./license-actions-menu";
+import { MAX_EVALUATE_LICENSES, LicenseEvaluateError, evaluateLicenses, evaluationErrorMessage, type LicenseEvaluationOutcome } from "../lib/license-evaluate";
+import { LicenseGroupError, addLicensesToGroup, groupErrorMessage, listLicenseGroups, type LicenseGroupRef } from "../lib/license-groups";
 
 type License = LicenseRecord;
 type Performance = StatisticsOverview["licensePerformance"][number];
@@ -28,6 +31,9 @@ export type LicenseInventoryWorkingState = {
   sortBy: SortKey;
   selectedIds: string[];
 };
+
+/** What the operator asked the action surface to do, handed to the route owner. */
+export type LicenseActionRequest = { action: LicenseActionId; licenseIds: string[] };
 
 export const LICENSE_VIRTUALIZATION_THRESHOLD = 120;
 export const LICENSE_VIRTUAL_ROW_HEIGHT = 76;
@@ -137,6 +143,20 @@ function statusTone(label: string): "success" | "warning" | "info" | "muted" {
   return "muted";
 }
 
+/**
+ * One line of holder-evaluation result. The holder address itself never reaches
+ * the console; the fingerprint is what lets an operator notice that one holder
+ * is serving several licenses.
+ */
+function evaluationStateLabel(outcome: LicenseEvaluationOutcome) {
+  if (outcome.state === "rate_limited") return "Rate limited · two checks per license per day";
+  if (outcome.state === "skipped") return "Skipped · not leased and bound";
+  if (outcome.state === "unavailable") return "Holder not reported";
+  if (outcome.onProxy === true) return outcome.holderFingerprint ? `On a proxy · holder ${outcome.holderFingerprint}` : "On a proxy";
+  if (outcome.onProxy === false) return outcome.holderFingerprint ? `Direct · holder ${outcome.holderFingerprint}` : "Direct";
+  return "Holder reported without a proxy flag";
+}
+
 function FilterChip({ active, label, count: value, disabled = false, onClick }: { active: boolean; label: string; count: number | null; disabled?: boolean; onClick: () => void }) {
   return <button type="button" className={`license-filter-chip${active ? " is-active" : ""}`} aria-pressed={active} disabled={disabled} onClick={onClick}><span className="license-chip-dot" aria-hidden="true" />{label}<span className="license-chip-count">{value == null ? "—" : value.toLocaleString()}</span></button>;
 }
@@ -152,7 +172,7 @@ function FilterChip({ active, label, count: value, disabled = false, onClick }: 
  * the full license workspace so the row stays calm when five thousand of them
  * render at once.
  */
-const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, selected, focused, rewardWindow, masked, now, onToggle, onFocus, onOpen }: { license: License; rowIndex: number; performance?: Performance; selected: boolean; focused: boolean; rewardWindow: RewardWindow; masked: boolean; now: number; onToggle: (id: string) => void; onFocus: (license: License) => void; onOpen: (license: License, opener?: HTMLButtonElement) => void }) {
+const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, selected, focused, rewardWindow, masked, now, onToggle, onFocus, onOpen, onMenu }: { license: License; rowIndex: number; performance?: Performance; selected: boolean; focused: boolean; rewardWindow: RewardWindow; masked: boolean; now: number; onToggle: (license: License, modifiers: { shift: boolean }) => void; onFocus: (license: License) => void; onOpen: (license: License, opener?: HTMLButtonElement) => void; onMenu: (license: License, event: { clientX?: number; clientY?: number; currentTarget: EventTarget | null; target: EventTarget | null }) => void }) {
   const stage = statusLabel(license, performance);
   const uptime = performance?.uptime7d ?? license.uptime;
   const reward = displayRewardValue(performance, rewardWindow);
@@ -161,8 +181,11 @@ const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, se
   const assignment = license.isBound === true ? "Assigned" : license.isBound === false ? "Unassigned" : "Not reported";
   const leaseState = license.isLeased === true ? "Leased" : license.isLeased === false ? "Unleased" : "Lease not reported";
   const checkin = license.validationLastSuccessAt ? formatRelativeTime(license.validationLastSuccessAt, now) : null;
-  return <div className={`license-grid license-row${selected ? " is-selected" : ""}${focused ? " is-focused" : ""}`} role="row" aria-rowindex={rowIndex}>
-    <div className="license-cell license-select-cell" role="cell"><input type="checkbox" checked={selected} onChange={() => onToggle(license.id)} aria-label={`Select ${license.alias || maskedId}`} /></div>
+  // Right-click and the keyboard menu gestures both open the row menu for this
+  // license; a Shift-click extends the selection from the last anchor instead of
+  // toggling one row at a time.
+  return <div className={`license-grid license-row${selected ? " is-selected" : ""}${focused ? " is-focused" : ""}`} role="row" aria-rowindex={rowIndex} onContextMenu={event => { event.preventDefault(); onMenu(license, event); }} onKeyDown={event => { if (isContextMenuKey(event)) { event.preventDefault(); onMenu(license, event); } }}>
+    <div className="license-cell license-select-cell" role="cell"><input type="checkbox" checked={selected} onChange={event => onToggle(license, { shift: (event.nativeEvent as MouseEvent).shiftKey === true })} aria-label={`Select ${license.alias || maskedId}`} /></div>
     <div className="license-cell license-identity-cell" role="cell">
       <button type="button" className="license-identity-button min-h-11" onClick={() => onFocus(license)} aria-label={"Focus license " + label} aria-pressed={focused} title={maskedId}><span className="license-name">{license.alias || "Unnamed License"}</span><span className="license-subline">{maskedId}</span></button>
     </div>
@@ -174,7 +197,7 @@ const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, se
   </div>;
 });
 
-export function LicenseInventory({ snapshot, snapshotStatus, scan, performance = [], performanceUnavailable = performance.length === 0, performanceLoading = false, scanDisabled = false, identity, verifiedAliases, initialSelectedIds = [], onPrepareDistribution, onRefreshInventory, onOpen, onVisibleRowsChange, workingState, onWorkingStateChange }: {
+export function LicenseInventory({ snapshot, snapshotStatus, scan, performance = [], performanceUnavailable = performance.length === 0, performanceLoading = false, scanDisabled = false, identity, verifiedAliases, initialSelectedIds = [], onPrepareDistribution, onRefreshInventory, onOpen, onVisibleRowsChange, onLicenseAction, workingState, onWorkingStateChange }: {
   /** The complete account catalog, cached client-side for seven days. */
   snapshot: { data: LicenseInventorySnapshotView | null; loading: boolean; error?: string | null; partial?: boolean } | null;
   /** What the snapshot read is doing right now, so a build is never rendered as failure. */
@@ -194,6 +217,13 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   initialSelectedIds?: string[];
   /** Hands the current selection to License Pass as an account-scoped pool shortcut. */
   onPrepareDistribution?: (licenseIds: string[]) => void;
+  /**
+   * Dispatches a selection or row action to the route owner. The inventory keeps
+   * a bounded default for the two actions whose adapter ships here (holder
+   * evaluation and the group picker); the rest open the license workspace, where
+   * they already have a preview surface. Nothing reaches a provider write.
+   */
+  onLicenseAction?: (request: LicenseActionRequest) => void;
   /** Rebuilds the cached catalog. The Dashboard refresh never touches it. */
   onRefreshInventory: () => void;
   onOpen: (license: License, opener?: HTMLButtonElement) => void;
@@ -219,6 +249,19 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const tableViewport = useRef<HTMLDivElement>(null);
   const scrollNoteId = useId();
   const emptyStateId = useId();
+  const selectionAnchor = useRef<{ id: string; index: number } | null>(null);
+  // One row menu is open at a time; it is anchored to the row that opened it and
+  // returns focus to the control the operator was on when it closes.
+  const [rowMenu, setRowMenu] = useState<{ licenseId: string; position: LicenseMenuPosition; focusTarget: HTMLElement | null } | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
+  // Holder evaluation is the one new read this surface performs itself.
+  const [evaluation, setEvaluation] = useState<{ outcomes: LicenseEvaluationOutcome[]; checkedAt: string } | null>(null);
+  const [evaluateBusy, setEvaluateBusy] = useState(false);
+  // The group picker reads the account's groups and posts one bounded request.
+  const [groupPicker, setGroupPicker] = useState<{ licenseIds: string[] } | null>(null);
+  const [groupList, setGroupList] = useState<{ state: "idle" | "loading" | "ready" | "error"; items: LicenseGroupRef[]; error: string | null }>({ state: "idle", items: [], error: null });
+  const [groupTarget, setGroupTarget] = useState("");
+  const [groupBusy, setGroupBusy] = useState(false);
 
   const snapshotData = snapshot?.data ?? null;
   const snapshotPartial = snapshot?.partial === true;
@@ -338,6 +381,78 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const updateSelected = useCallback((next: Set<string>) => { setSelectedIds(next); rememberWorkingState({ selectedIds: Array.from(next) }); }, [rememberWorkingState]);
   const toggleSelected = useCallback((id: string) => updateSelected(new Set((current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; })(selectedIds))), [selectedIds, updateSelected]);
   const toggleVisible = () => updateSelected((current => { const next = new Set(current); if (allVisibleSelected) visibleInventory.forEach(row => next.delete(row.id)); else visibleInventory.forEach(row => next.add(row.id)); return next; })(selectedIds));
+  // Shift-click extends from the last anchor; a plain or Ctrl/Cmd click toggles
+  // one row, so extending a selection never clears what is already picked.
+  const selectRow = useCallback((license: License, modifiers: { shift: boolean }) => {
+    const index = visibleInventory.findIndex(row => row.id === license.id);
+    const anchorIndex = modifiers.shift && selectionAnchor.current ? visibleInventory.findIndex(row => row.id === selectionAnchor.current!.id) : -1;
+    if (anchorIndex >= 0 && index >= 0) {
+      const [from, to] = anchorIndex <= index ? [anchorIndex, index] : [index, anchorIndex];
+      const next = new Set(selectedIds);
+      for (let cursor = from; cursor <= to; cursor += 1) next.add(visibleInventory[cursor].id);
+      updateSelected(next);
+      return;
+    }
+    if (index >= 0) selectionAnchor.current = { id: license.id, index };
+    toggleSelected(license.id);
+  }, [selectedIds, toggleSelected, updateSelected, visibleInventory]);
+  const openRowMenu = useCallback((license: License, event: { clientX?: number; clientY?: number; currentTarget: EventTarget | null; target: EventTarget | null }) => {
+    // Right-clicking an unselected row makes that row the selection, while a row
+    // that is already selected keeps the multi-selection so a bulk action stays
+    // intact. Focus returns to whatever was focused inside the row.
+    if (!selectedIds.has(license.id)) updateSelected(new Set([license.id]));
+    const anchor = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const focusTarget = event.target instanceof HTMLElement ? event.target : anchor;
+    setRowMenu({ licenseId: license.id, position: licenseMenuPositionFromEvent(event, anchor), focusTarget });
+  }, [selectedIds, updateSelected]);
+  const evaluateSelection = useCallback(async (licenseIds: string[]) => {
+    setEvaluateBusy(true); setActionNotice(null); setEvaluation(null);
+    const bounded = licenseIds.slice(0, MAX_EVALUATE_LICENSES);
+    if (bounded.length < licenseIds.length) setActionNotice({ tone: "status", text: `Evaluating the first ${bounded.length} of ${licenseIds.length} selected licenses, which is the batch the provider window allows.` });
+    try {
+      const result = await evaluateLicenses(bounded);
+      setEvaluation({ outcomes: result.outcomes, checkedAt: result.checkedAt });
+    } catch (caught) {
+      setActionNotice({ tone: "alert", text: evaluationErrorMessage(caught instanceof LicenseEvaluateError ? caught.code : "EVALUATE_FAILED") });
+    } finally { setEvaluateBusy(false); }
+  }, []);
+  const loadGroups = useCallback(async () => {
+    setGroupList(current => ({ ...current, state: "loading", error: null }));
+    try {
+      const result = await listLicenseGroups();
+      setGroupList({ state: "ready", items: result.groups, error: null });
+    } catch (caught) {
+      setGroupList({ state: "error", items: [], error: groupErrorMessage(caught instanceof LicenseGroupError ? caught.code : "LICENSE_GROUP_REQUEST_FAILED") });
+    }
+  }, []);
+  const submitGroup = useCallback(async () => {
+    if (!groupPicker || !groupTarget) return;
+    setGroupBusy(true); setActionNotice(null);
+    try {
+      const result = await addLicensesToGroup(groupTarget, groupPicker.licenseIds);
+      setActionNotice({ tone: result.state === "unconfirmed" ? "status" : "alert", text: result.state === "unconfirmed" ? "The provider accepted the request; membership is not confirmed until a fresh group read returns the license." : groupErrorMessage("GROUP_WRITE_NOT_APPROVED") });
+    } catch (caught) {
+      setActionNotice({ tone: "alert", text: groupErrorMessage(caught instanceof LicenseGroupError ? caught.code : "LICENSE_GROUP_REQUEST_FAILED") });
+    } finally { setGroupBusy(false); }
+  }, [groupPicker, groupTarget]);
+  const runLicenseAction = useCallback((action: LicenseActionId, rows: License[]) => {
+    setRowMenu(null);
+    const licenseIds = rows.map(row => row.id);
+    if (onLicenseAction) { onLicenseAction({ action, licenseIds }); return; }
+    if (action === "evaluate") { void evaluateSelection(licenseIds); return; }
+    if (action === "group") {
+      setActionNotice(null);
+      setGroupTarget("");
+      setGroupPicker({ licenseIds });
+      void loadGroups();
+      return;
+    }
+    // Alias, settings, and revoke already have a review surface in the license
+    // workspace, so the bounded default is to open it rather than duplicate it.
+    const first = rows[0];
+    if (first) onOpen(first);
+    setActionNotice({ tone: "status", text: rows.length > 1 ? `Opened ${first?.alias || "the first selected license"}; the other ${(rows.length - 1).toLocaleString()} stay selected.` : `Opened ${first?.alias || "the license"} in the license workspace.` });
+  }, [evaluateSelection, loadGroups, onLicenseAction, onOpen]);
   const changeStatusFilter = (value: StatusFilter) => {
     setStatusFilter(value);
     // Available and Unassigned are inventory-local views over the complete
@@ -387,6 +502,15 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   }, [catalogFactsReady, catalogReady, inventory]);
   const chipCountByKey = useMemo(() => new Map(chipCounts.map(([key, , value]) => [key, value])), [chipCounts]);
 
+  // The action surface reads the account rows, not the filtered view: a selected
+  // license that a filter hides is still inside the action's scope, and a row
+  // menu always resolves against the catalog rather than the mounted window.
+  const selectedRows = useMemo(() => inventory.filter(row => selectedIds.has(row.id)), [inventory, selectedIds]);
+  const selectionItems = useMemo(() => licenseActionItems(selectedRows.map(licenseActionFacts)), [selectedRows]);
+  const menuLicense = rowMenu ? inventoryById.get(rowMenu.licenseId) ?? null : null;
+  const menuRows = useMemo(() => menuLicense ? (selectedIds.has(menuLicense.id) ? inventory.filter(row => selectedIds.has(row.id)) : [menuLicense]) : [], [inventory, menuLicense, selectedIds]);
+  const menuItems = useMemo(() => licenseActionItems(menuRows.map(licenseActionFacts)), [menuRows]);
+
   const searchPlaceholder = inventory.length ? `Search all ${inventory.length.toLocaleString()} licenses by alias or last 4` : "Search licenses by alias or last 4";
   const tableBusy = snapshotLoading || rebuilding || searchPending || effectivePerformanceLoading;
   const liveSummaryDetail = effectivePerformanceUnavailable ? "Snapshot data" : effectivePerformanceLoading ? "Waiting for live refresh" : scan && !scan.requested && !scan.data ? "Run on demand" : "Live refresh";
@@ -426,7 +550,22 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
         <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} disabled={detailsPending && key !== "all"} onClick={() => changeStatusFilter(key)} />)}</div>
         <div className="license-rail-row license-rail-secondary"><div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>1D</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div><span className="license-view-label">Reward window · UNO</span></div>
         </div>
-      {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => updateSelected(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Open License Pass with these licenses ready to configure in the durable dispenser pool." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Add to pool</Button></div></div>}
+      {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => updateSelected(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Open License Pass with these licenses ready to configure in the durable dispenser pool." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Add to pool</Button><LicenseActionsToolbar items={selectionItems} busy={evaluateBusy} onSelect={action => runLicenseAction(action, selectedRows)} /></div></div>}
+      {actionNotice && <LicenseActionNotice tone={actionNotice.tone}>{actionNotice.text}</LicenseActionNotice>}
+      {evaluation && <div className="license-action-result" role="status" aria-label="Holder evaluation results">
+        <p className="panel-note">Holder evaluation · {formatTimestampUtc(evaluation.checkedAt)}</p>
+        <ul className="license-action-result-list">
+          {evaluation.outcomes.map(outcome => <li key={outcome.licenseId}><span className="license-action-result-license">{inventoryById.get(outcome.licenseId)?.alias || maskIdentifier(outcome.licenseId, masked, 8, 6)}</span><span className="license-action-result-state">{evaluationStateLabel(outcome)}</span></li>)}
+        </ul>
+      </div>}
+      {groupPicker && <section className="license-action-result" aria-label="Add licenses to a group">
+        <div className="license-action-result-head"><p className="panel-note">Add {groupPicker.licenseIds.length.toLocaleString()} selected license{groupPicker.licenseIds.length === 1 ? "" : "s"} to a provider group</p><Button variant="ghost" size="sm" onClick={() => setGroupPicker(null)}>Cancel</Button></div>
+        {groupList.state === "loading" && <p role="status" className="loading-line">Loading account groups…</p>}
+        {groupList.state === "error" && <p role="alert" className="state-callout p-3 text-sm">{groupList.error}</p>}
+        {groupList.state === "ready" && (groupList.items.length
+          ? <div className="license-action-result-controls"><label className="license-sort-field"><span>Group</span><select aria-label="Target group" className="ui-select" value={groupTarget} onChange={event => setGroupTarget(event.target.value)}><option value="">Choose a group</option>{groupList.items.map(group => <option key={group.id} value={group.id}>{group.name} · {group.licenseCount.toLocaleString()} licenses</option>)}</select></label><Button variant="outline" size="sm" disabled={!groupTarget || groupBusy} onClick={() => void submitGroup()}>{groupBusy ? "Checking…" : "Add to group"}</Button></div>
+          : <p role="status" className="panel-note">This account has no provider groups yet.</p>)}
+      </section>}
         {rebuilding && <p role="status" className="loading-line mb-3">{progressLabel ?? "Loading the complete account inventory…"}</p>}
         {searchPending && !rebuilding && <p role="status" className="loading-line mb-3">Updating local filters…</p>}
         {snapshotUnavailable && <p role="alert" className="state-callout mb-3 p-3 text-sm">The complete account inventory is unavailable right now. Refresh the inventory to rebuild the snapshot.</p>}
@@ -442,13 +581,16 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
           <div className="license-grid license-table-head" role="row" aria-rowindex={1}><div className="license-cell license-select-cell" role="columnheader"><input ref={headerCheckbox} type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={visibleInventory.length === 0} aria-label={`Select all ${visibleInventory.length.toLocaleString()} licenses matching the current filters`} /></div><div className="license-cell" role="columnheader">License</div><div className="license-cell" role="columnheader">Status</div><div className="license-cell" role="columnheader">Uptime / health</div><div className="license-cell" role="columnheader">Rewards · {rewardWindow === "24h" ? "1D" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</div><div className="license-cell" role="columnheader">Lease end</div><div className="license-cell" role="columnheader"><span className="sr-only">Open</span></div></div>
           {visibleInventory.length && virtualized && virtualWindow.start > 0 ? <div className="license-virtual-spacer" style={{ height: virtualWindow.start * LICENSE_VIRTUAL_ROW_HEIGHT }} aria-hidden="true" /> : null}
           {visibleInventory.length
-            ? mountedInventory.map((row, index) => <LicenseRow key={row.id} license={row} rowIndex={virtualWindow.start + index + 2} performance={performanceByLicense.get(row.id)} selected={selectedIds.has(row.id)} focused={focusedLicenseId === row.id} rewardWindow={rewardWindow} masked={masked} now={now} onToggle={toggleSelected} onFocus={focusLicense} onOpen={onOpen} />)
+            ? mountedInventory.map((row, index) => <LicenseRow key={row.id} license={row} rowIndex={virtualWindow.start + index + 2} performance={performanceByLicense.get(row.id)} selected={selectedIds.has(row.id)} focused={focusedLicenseId === row.id} rewardWindow={rewardWindow} masked={masked} now={now} onToggle={selectRow} onFocus={focusLicense} onOpen={onOpen} onMenu={openRowMenu} />)
             : null}
           {visibleInventory.length && virtualized && virtualWindow.end < visibleInventory.length ? <div className="license-virtual-spacer" style={{ height: (visibleInventory.length - virtualWindow.end) * LICENSE_VIRTUAL_ROW_HEIGHT }} aria-hidden="true" /> : null}
         </div>
         {!visibleInventory.length && <div id={emptyStateId} className="license-empty-state" role="status" aria-live="polite">{emptyMessage}</div>}
       </CardContent>
     </Card>
+    {/* Outside the panel, which clips its own overflow: the row menu is fixed to
+        the viewport and would otherwise be trimmed by the inventory frame. */}
+    {menuLicense && <LicenseActionsContextMenu items={menuItems} position={rowMenu?.position ?? { x: 0, y: 0 }} label={`Actions for ${menuLicense.alias || maskIdentifier(menuLicense.id, masked, 8, 6)}`} returnFocusTo={rowMenu?.focusTarget ?? null} onSelect={action => runLicenseAction(action, menuRows)} onClose={() => setRowMenu(null)} />}
     {focusedLicense && <LicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} identity={identity} onOpen={() => onOpen(focusedLicense)} />}
     </div>
   </div>;

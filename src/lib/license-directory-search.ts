@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
+import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, readLicenseInventoryBatchPage, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
+import { mergeInventoryWalkSnapshot, walkLicenseInventoryBatches } from "./license-inventory-batch";
 import { LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS, licenseDirectoryStatus, mergeLicenseDirectoryRead } from "./license-directory-status";
 import { startResourceRead, type Resource } from "./resource-state";
 
@@ -328,6 +329,36 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
       resultRef.current = onScreen;
       setResult(onScreen);
     };
+    // The client-driven catalog walk. The durable index answers outright on a
+    // warm account, but on a cold one it assembles the same catalog across
+    // several invocations and the first complete paint waits 20-25 seconds. The
+    // walk folds the identical provider pages in a handful of concurrent waves,
+    // so both reads start together and whichever answers a whole catalog first
+    // wins. A complete durable answer aborts the walk rather than paying for the
+    // same rows twice.
+    const walker = new AbortController();
+    let walked = false;
+    const walkCatalog = async () => {
+      if (walked) return;
+      walked = true;
+      const generation = currentInventoryCacheGeneration(key);
+      try {
+        const walk = await walkLicenseInventoryBatches({
+          readBatch: query => readLicenseInventoryBatchPage(query, undefined, walker.signal),
+          signal: walker.signal,
+        });
+        // A walk that finished for a superseded account, or after the page was
+        // left, is discarded: only the account still on screen may take its rows.
+        if (cancelled || walker.signal.aborted || generation !== currentInventoryCacheGeneration(key)) return;
+        const data = mergeInventoryWalkSnapshot(resultRef.current?.identity === key ? resultRef.current.data : null, walk);
+        if (currentInventoryCacheGeneration(key) === generation) inventoryCache.set(key, { data, storedAt: Date.now(), partial: false, missing: [] });
+        publish({ identity: key, data, loading: false, error: null, partial: false, missing: [] });
+      } catch {
+        // The durable index remains the source of truth and its poll carries on.
+        // A failed, aborted, or superseded walk publishes nothing at all, so a
+        // short read can never be mistaken for the account's whole catalog.
+      }
+    };
     const read = () => {
       attempts += 1;
       // Only the first attempt of a rebuild asks the server to reindex; the polls
@@ -342,16 +373,24 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
         // must keep polling until the replacement is complete.
         if (value.data?.coverage.state === "complete" && !value.data.coverage.indexing && !value.error && currentInventoryCacheGeneration(key) === requestGeneration) inventoryCache.set(key, { data: value.data, storedAt: Date.now(), partial: value.partial, missing: value.missing.slice() });
         publish(value);
+        // A durable answer that is already whole leaves the walk nothing to add.
+        if (value.data?.coverage.state === "complete" && !value.data.coverage.indexing) walker.abort();
         if (cancelled || value.loading || exhausted()) return;
         const currentStatus = licenseInventoryStatus(true, onScreen);
         if (currentStatus.phase !== "building" && !currentStatus.refreshing) return;
         timer = window.setTimeout(read, INVENTORY_BUILD_POLL_MS);
       }, onUnauthorized);
     };
-    // A cached catalog answers the read on its own; only a rebuild asks again.
-    if (forced || !onScreen) read();
+    // A cached catalog is already the whole answer, so neither read runs again.
+    // Anything else starts both: the durable snapshot read and the concurrent
+    // walk that can complete the catalog long before the server-side build does.
+    if (forced || !onScreen) {
+      read();
+      void walkCatalog();
+    }
     return () => {
       cancelled = true;
+      walker.abort();
       window.clearTimeout(timer);
       stop?.();
       // Keep an unsettled marker through a normal effect cleanup so a remount can

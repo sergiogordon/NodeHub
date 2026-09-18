@@ -814,9 +814,13 @@ test("the fixture BFF walks the same batch protocol as the live route", async ()
     for (const field of ["userId", "nodeId", "walletAddress", "availableAt", "createdAt", "taskMetadata", "node_reward"]) {
       assert.equal(serialized.includes(field), false, field);
     }
-    assert.deepEqual(Object.keys(pages[0]).sort(), ["allocationIds", "coverage", "daily", "kind", "source"]);
+    assert.deepEqual(Object.keys(pages[0]).sort(), ["allocationIds", "coverage", "daily", "families", "kind", "source"]);
     assert.deepEqual(Object.keys(pages[0].coverage).sort(), ["allocationCount", "anchor", "basis", "fetchedAt", "nextOffset", "offset", "pageSize", "state"]);
     assert.deepEqual(Object.keys(pages[0].daily[0]).sort(), ["date", "licenseIds", "pendingMicros", "totalMicros", "unlockedMicros"]);
+    // The family split is additive: keys, integer micro totals, and license
+    // identities only, never a raw provider row or a metadata field.
+    assert.deepEqual(Object.keys(pages[0].families[0]).sort(), ["allocationCount", "key", "licenseIds", "totalMicros"]);
+    assert.deepEqual(pages[0].families.map(family => family.key), [null, "cli_task"]);
 
     // The fixture refuses the same queries the live route refuses, before it
     // reads anything, and answers the cursor the walk sends.

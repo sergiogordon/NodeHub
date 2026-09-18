@@ -678,15 +678,20 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   assert.match(scannedInsights, /href="#\/nodes\?license=lr_[A-Za-z0-9]+/);
   assert.doesNotMatch(scannedInsights, /Current returned performance page only/);
 
-  const taskData = { source: "upstream", allocations: [{ id: "allocation-1", type: "node_reward", taskKey: "telemetry", description: "Telemetry", createdAt: today, amountMicros: "1200000", completedAt: today + "T12:00:00.000Z", availableAt: null }], pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false } };
+  // The two families the provider pays on today: Caller ID Testing, and the
+  // baseline Telemetry family, which is what a row with no task key means.
+  const taskData = { source: "upstream", allocations: [{ id: "allocation-1", type: "node_reward", taskKey: "cli_task", description: "Caller ID Testing", createdAt: today, amountMicros: "1200000", completedAt: today + "T12:00:00.000Z", availableAt: null }, { id: "allocation-2", type: "node_reward", taskKey: null, description: null, createdAt: today, amountMicros: "400000", completedAt: today + "T12:00:00.000Z", availableAt: null }], pagination: { page: 1, pageSize: 20, returnedCount: 2, totalCount: 2, nextPage: null, unavailable: false } };
   const tasks = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false });
-  assert.match(tasks, /Task families/); assert.match(tasks, /telemetry/); assert.match(tasks, /Page sample/); assert.match(tasks, /Aggregate task analytics is intentionally gated/);
+  assert.match(tasks, /Task families/); assert.match(tasks, /Caller ID Testing/); assert.match(tasks, /Telemetry/); assert.match(tasks, /Page sample/); assert.match(tasks, /Aggregate task analytics is intentionally gated/);
+  // A null task key groups as Telemetry instead of being dropped as unreported.
+  assert.match(tasks, /Baseline always-on rewards/);
   const pendingTasks = render("TaskAllocationView", { data: { ...taskData, allocations: [...taskData.allocations, { id: "allocation-pending", type: "node_reward", taskKey: null, description: null, createdAt: today + "T12:00:00.000Z", amountMicros: "340000", completedAt: today + "T12:00:00.000Z", availableAt: "2099-01-02T00:00:00.000Z" }] }, page: 1, onPageChange() {}, partial: false });
   assert.match(pendingTasks, /Pending unlocks on this page/); assert.match(pendingTasks, /Pending unlock/); assert.match(pendingTasks, /Unlocks Jan 2, 2099/); assert.match(pendingTasks, /known earned rewards/); assert.match(pendingTasks, /Extended Telemetry rewards can unlock later/); assert.match(pendingTasks, /remain unavailable until the provider-reported unlock/);
   const accountPendingTasks = render("TaskAllocationView", { data: taskData, page: 1, onPageChange() {}, partial: false, accountPendingMicros: "24440000", accountPendingFetchedAt: "2026-09-17T02:00:00.000Z", accountPendingPartial: true });
   assert.match(accountPendingTasks, /Account pending rewards/); assert.match(accountPendingTasks, /provider account summary reports \$24\.44/); assert.match(accountPendingTasks, /Delayed rewards such as Extended Telemetry/); assert.match(accountPendingTasks, /other account sources are partial/);
-  const noTask = render("TaskAllocationView", { data: { ...taskData, allocations: [{ ...taskData.allocations[0], taskKey: undefined, description: undefined }] }, page: 1, onPageChange() {}, partial: false });
-  assert.match(noTask, /Task-family totals are unavailable/); assert.doesNotMatch(noTask, /whole-account ranking/);
+  // An unfamiliar key is still listed, but never presented as a known family.
+  const unknownFamily = render("TaskAllocationView", { data: { ...taskData, allocations: [{ ...taskData.allocations[0], taskKey: "snr_roaming", description: null }] }, page: 1, onPageChange() {}, partial: false });
+  assert.match(unknownFamily, /S&amp;R Roaming/); assert.match(unknownFamily, /Unverified family/);
   const taskSource = readFileSync(new URL("../src/components/tasks-workspace.tsx", import.meta.url), "utf8");
   assert.match(taskSource, /Retry allocation records/);
   assert.match(taskSource, /parseTasksViewState/); assert.match(taskSource, /replaceTasksViewState/); assert.match(taskSource, /onQueryChange/);

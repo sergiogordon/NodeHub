@@ -23,6 +23,8 @@ import { createAuditStore, createEncryptedFileAuditStore } from "./storage/audit
 import { createAuditLog } from "./audit-log.mjs";
 import { TenantDirectoryError, createEncryptedFileTenantDirectory, createTenantDirectory } from "./tenant-directory.mjs";
 import { ALIAS_COMMAND_CONTRACT, ALIAS_ROUTES, createAliasCommands } from "./license-alias.mjs";
+import { LICENSE_EVALUATE_ROUTE, createLicenseEvaluator } from "./license-evaluate.mjs";
+import { LICENSE_GROUP_ROUTES, createLicenseGroupCommands } from "./license-groups.mjs";
 import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
 import { MESSAGING_CONFIRM_ROUTE, MESSAGING_IDEMPOTENCY_ACCEPTED, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE, MESSAGING_ROUTES, createLicenseMessaging, normalizeMessageBody, parseMessagingQuery } from "./license-messaging.mjs";
@@ -32,6 +34,7 @@ import { assertProductionConfig } from "./production-config.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
+import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
 import { LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { LICENSE_PASS_WIDGET_SCRIPT_PATH, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
@@ -1299,6 +1302,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const fixtureMessageAssist = createFixtureMessageAssist(authenticatedFixture);
   const demoMessageAssist = createFixtureMessageAssist(demoFixture);
   const aliasCommands = createAliasCommands({ request: providerRequest, sessions: accountSessions, readOwnedLicense: liveData.readOwnedLicense, invalidateLicenseDirectory: liveData.invalidateLicenseDirectory, commandContract: { ...ALIAS_COMMAND_CONTRACT, liveAccepted: runtimeConfig.liveMutationsAccepted } });
+  // The selection action surface. Evaluate only reads the provider's holder
+  // check; the group commands read the account's groups and keep the membership
+  // write behind their own source-controlled gate.
+  const licenseEvaluator = createLicenseEvaluator({ request: providerRequest, sessions: accountSessions, readOwnedLicense: liveData.readOwnedLicenseActionFacts });
+  const licenseGroupCommands = createLicenseGroupCommands({ request: providerRequest, sessions: accountSessions, readOwnedLicense: liveData.readOwnedLicenseActionFacts });
   const leaseActionPreviews = createLeaseActionPreviews({
     sessions: accountSessions,
     request: providerRequest,
@@ -1690,6 +1698,24 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "ALIAS_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === LICENSE_EVALUATE_ROUTE || LICENSE_GROUP_ROUTES.has(url.pathname)) {
+      try {
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_ACTION_REQUEST_INVALID", 400);
+        const body = await readJsonBody(req, 16384);
+        const result = url.pathname === LICENSE_EVALUATE_ROUTE
+          ? await licenseEvaluator.run(sessionContext, body)
+          : await licenseGroupCommands.run(url.pathname, sessionContext, body);
+        json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_ACTION_REQUEST_FAILED"), requestId, allowedOrigin);
       }
       return;
     }
@@ -2093,6 +2119,26 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
 
     if (fixtureRequest) {
+      if (url.pathname === LICENSE_INVENTORY_BATCH_ROUTE) {
+        // The fixture walks the same bounded-batch protocol the live route
+        // speaks, at a deliberately small page size, so a local check exercises
+        // the client's coordinator instead of a one-shot answer. The query is
+        // parsed with the live parser, so a cursor the live route would refuse
+        // fails here too, before any row is read.
+        try {
+          const inventoryFixture = demoSessionForRequest ? demoFixture : authenticatedFixture;
+          const data = await fixtureLicenseInventoryBatch({
+            params: url.searchParams,
+            rows: inventoryFixture.licenses.list,
+            projectLicense: fixtureDirectoryLicense,
+            readIdentities: () => inventoryFixture.licenses.ids,
+          });
+          json(res, 200, assertAppEnvelope(url.pathname, { version: 1, route: url.pathname, state: "ok", data, sources: fixtureSourceStatus(url.pathname) }), requestId, allowedOrigin);
+        } catch (error) {
+          json(res, error.status ?? 500, errorBody(error.status ? error.code : "FIXTURE_SCHEMA_INVALID"), requestId, allowedOrigin);
+        }
+        return;
+      }
       if (url.pathname === DAILY_ALLOCATIONS_ROUTE) {
         // The fixture walks the same bounded-batch protocol the live route
         // speaks, at a deliberately small page size, so a local check exercises

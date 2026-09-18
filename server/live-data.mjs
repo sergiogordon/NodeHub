@@ -11,6 +11,7 @@ import { FLEET_PERFORMANCE_ROUTE, projectPerformanceGroups, scanFleetPerformance
 import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, parseDailyAllocationsQuery, readDailyAllocationBatch } from "./daily-allocations.mjs";
+import { LICENSE_INVENTORY_BATCH_ROUTE, parseLicenseInventoryBatchQuery, readLicenseInventoryBatch } from "./license-inventory-batch.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
@@ -320,6 +321,28 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "rewards.allocations", state: "ok" }] });
     }
+    if (pathname === LICENSE_INVENTORY_BATCH_ROUTE) {
+      // The complete account inventory is walked from the client, one bounded
+      // provider page per request, because the whole 5,005-license catalog is
+      // more reads than one Worker invocation may make. The cursor is the whole
+      // state, so a batch minted for one account cannot be replayed against
+      // another, and the query parser refuses anything but the cursor fields
+      // before a single provider read happens.
+      const cursor = parseLicenseInventoryBatchQuery(params);
+      const key = earningSnapshotSessionKey(session);
+      const { data } = await readLicenseInventoryBatch({
+        readPage: (offset, pageSize) => readSource("licenses.list", session, { source: "licenses.list", offset, pageSize }),
+        projectLicense: projectLicenseRow,
+        readIdentities: () => readSource("licenses.ids", session),
+        subjectScope: key,
+        cursor,
+      });
+      // A batch can outlive the session that authorized it, so the session is
+      // resolved again before anything derived from it is answered.
+      const currentSession = await sessions.requireSession(context);
+      if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.list", state: "ok" }, { id: "licenses.ids", state: "ok" }] });
+    }
     if (pathname === LICENSE_HISTORY_ROUTE) {
       const range = parseLicenseHistoryQuery(params);
       // Membership is fetched afresh with this session's token before the
@@ -430,6 +453,17 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
   async function readOwnedLicense(session, { licenseId }) {
     const { row } = await readOwnedLicenseRow(session, licenseId);
     return { id: row.id, alias: row.alias ?? "" };
+  }
+
+  /**
+   * The bound/leased facts a license action is gated on live on the validated
+   * identity row, not on the list row, so they are joined by exact license ID
+   * here. A null means the provider did not report the fact, which a caller
+   * must treat as ineligible rather than as false.
+   */
+  async function readOwnedLicenseActionFacts(session, { licenseId }) {
+    const { row, identity } = await readOwnedLicenseRow(session, licenseId);
+    return { id: row.id, alias: row.alias ?? "", isLeased: identity?.isLeased ?? row.isLeased ?? null, isBound: identity?.isBound ?? row.isBound ?? null };
   }
 
   async function readOwnedMessagingTarget(session, { licenseId }) {
@@ -614,5 +648,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversation, readLicenseIdentities, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
+  return { load, readOwnedLicense, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversation, readLicenseIdentities, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
 }

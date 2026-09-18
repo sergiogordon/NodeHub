@@ -1267,6 +1267,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .task-family-row b { color: var(--text-strong); font-family: var(--font-mono); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .task-family-progress { display: block; height: 4px; margin-top: 8px; overflow: hidden; border-radius: 99px; background: var(--border); }
 .task-family-progress i { display: block; height: 100%; min-width: 4px; border-radius: inherit; background: var(--accent); }
+.task-family-flag { margin-left: 6px; border-radius: 999px; background: var(--surface); padding: 1px 6px; color: var(--text-subtle); font-size: 9px; font-weight: 500; vertical-align: middle; }
 .task-battle-panel { min-width: 0; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-inset); padding: 16px; }
 .task-detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
 .task-detail-grid > div { min-width: 0; border: 1px solid var(--border-soft); border-radius: 8px; padding: 11px; }
@@ -1412,7 +1413,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .message-template-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-radius: 7px; background: var(--surface-hover); padding: 4px 6px 4px 10px; color: var(--text-muted); font-size: 11px; }
 .message-template-note { margin-top: 9px; color: var(--text-subtle); font-size: 10px; line-height: 1.45; }
 .message-template-note code, .message-gated-note code { border-radius: 4px; background: var(--surface-hover); padding: 2px 4px; color: var(--text-strong); font-family: var(--font-mono); font-size: 10px; }
-.message-composer-input { min-height: 128px; margin-top: 12px; padding: 12px; resize: vertical; line-height: 1.55; }
+.message-composer-input { display: block; width: 100%; min-height: 180px; margin-top: 12px; padding: 12px; resize: vertical; line-height: 1.55; }
 .message-composer-footer { margin-top: 9px; }
 .message-review { border: 1px solid var(--accent); border-radius: 12px; background: var(--accent-soft); padding: 15px; }
 .message-review-heading { display: flex; align-items: flex-start; gap: 10px; }
@@ -1862,4 +1863,37 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-detail-state-grid > div { padding: 10px 11px; }
   .license-detail-state-grid strong { font-size: 12px; }
   .license-detail-metrics .stat-rail-item { padding-inline: 13px; }
+}
+
+/* License action surface: the selection toolbar and the per-row context menu. */
+.license-action-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.license-action-toolbar-item { display: inline-flex; min-height: 32px; flex: 0 0 auto; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 0 10px; font-size: 11px; font-weight: 500; white-space: nowrap; transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease; }
+.license-action-toolbar-item:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-hover); color: var(--text-strong); }
+.license-action-toolbar-item:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.license-action-toolbar-item:disabled { cursor: not-allowed; opacity: .5; }
+.license-action-toolbar-item.is-destructive { color: var(--danger); }
+.license-action-toolbar-item.is-destructive:hover:not(:disabled) { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); color: var(--danger); }
+.license-action-menu { position: fixed; z-index: 70; display: grid; min-width: 268px; max-width: min(340px, calc(100vw - 16px)); gap: 2px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface-raised); padding: 6px; box-shadow: 0 14px 30px color-mix(in srgb, var(--text-strong) 18%, transparent); }
+.license-action-menu-item { display: flex; width: 100%; align-items: flex-start; gap: 10px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); padding: 8px 10px; text-align: left; }
+.license-action-menu-item:not(:disabled):hover, .license-action-menu-item:not(:disabled):focus-visible { background: var(--surface-hover); color: var(--text-strong); outline: none; }
+.license-action-menu-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.license-action-menu-item:disabled { cursor: not-allowed; opacity: .55; }
+.license-action-menu-item.is-destructive:not(:disabled) { color: var(--danger); }
+.license-action-menu-item > svg { flex: 0 0 auto; margin-top: 1px; }
+.license-action-menu-copy { display: grid; min-width: 0; gap: 2px; }
+.license-action-menu-label { color: inherit; font-size: 12px; font-weight: 550; }
+.license-action-menu-detail { color: var(--text-subtle); font-size: 10px; line-height: 1.4; }
+.license-action-result { display: grid; gap: 8px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-inset); padding: 12px 14px; }
+.license-action-result-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.license-action-result-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.license-action-result-list { display: grid; gap: 4px; }
+.license-action-result-list li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border-soft); padding-top: 4px; font-size: 12px; }
+.license-action-result-license { min-width: 0; overflow: hidden; color: var(--text-strong); text-overflow: ellipsis; white-space: nowrap; }
+.license-action-result-state { color: var(--text-muted); font-size: 11px; }
+
+@media (max-width: 767px) {
+  .license-action-toolbar { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .license-action-toolbar-item { width: 100%; justify-content: flex-start; }
+  .license-action-result-controls { align-items: stretch; flex-direction: column; }
+  .license-action-result-controls .ui-button { width: 100%; }
 }

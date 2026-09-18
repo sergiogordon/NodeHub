@@ -43,6 +43,10 @@ const MAX_ALLOCATIONS = 200000;
 const MAX_SCAN_REQUESTS = 420;
 const MAX_DURATION_MS = 120000;
 const DAY_MS = 86400000;
+// One account holds a handful of task families; a long tail of distinct keys is
+// a provider change rather than data, so the scan fails closed instead of
+// publishing an unbounded label list to the client.
+const MAX_TASK_FAMILIES = 200;
 
 /**
  * The live route answers with bounded batches instead of one whole-scan
@@ -179,11 +183,17 @@ function pageFingerprint(rows) {
  *   reason: the day's license count would otherwise be knowingly wrong.
  * - A day that had not started when the scan ran is a future claim and fails.
  */
-function createAllocationRowState({ observedMs, maxAllocations = MAX_ALLOCATIONS, collectAllocationIds = false }) {
+function createAllocationRowState({ observedMs, maxAllocations = MAX_ALLOCATIONS, collectAllocationIds = false, collectFamilies = false }) {
   const observedDay = utcDayOf(observedMs);
   const buckets = new Map();
   const seen = new Map();
   const allocationIds = collectAllocationIds ? [] : null;
+  // Family buckets are keyed by the provider's own `taskKey`; a missing key is
+  // the baseline Telemetry family and is carried as `null` so the client can
+  // resolve the label with the same resolver the provider's client uses. The
+  // provider's raw metadata is never retained: only the key, a count, an
+  // integer micro total, and the positive-amount license identities.
+  const families = collectFamilies ? new Map() : null;
   let allocationCount = 0;
   let nextUnlockMs = null;
 
@@ -204,6 +214,16 @@ function createAllocationRowState({ observedMs, maxAllocations = MAX_ALLOCATIONS
     if (allocationIds !== null) allocationIds.push(row.id);
 
     const amount = BigInt(row.amountMicros);
+    if (families !== null) {
+      const trimmedKey = typeof row.taskKey === "string" ? row.taskKey.trim() : "";
+      const familyKey = trimmedKey === "" ? null : trimmedKey;
+      const bucket = families.get(familyKey) ?? { count: 0, amount: 0n, licenses: new Set() };
+      bucket.count += 1;
+      bucket.amount += amount;
+      if (amount > 0n && typeof row.licenseId === "string" && row.licenseId.length > 0) bucket.licenses.add(row.licenseId);
+      families.set(familyKey, bucket);
+      if (families.size > MAX_TASK_FAMILIES) fail("DAILY_ALLOCATIONS_FAMILIES_TOO_MANY");
+    }
     const completedMs = parseInstant(row.completedAt);
     const unlockMs = availableAtMillis(row.availableAt);
     if (unlockMs !== null && unlockMs > observedMs) nextUnlockMs = nextUnlockMs === null ? unlockMs : Math.min(nextUnlockMs, unlockMs);
@@ -228,6 +248,7 @@ function createAllocationRowState({ observedMs, maxAllocations = MAX_ALLOCATIONS
     add,
     buckets,
     allocationIds,
+    familyBuckets: families,
     get allocationCount() { return allocationCount; },
     get nextUnlockMs() { return nextUnlockMs; },
   };
@@ -495,7 +516,7 @@ export async function readDailyAllocationBatch({
   if (initial) anchor = expectedAnchor;
   else if (expectedAnchor !== anchor) fail("DAILY_ALLOCATIONS_DRIFT", 409);
 
-  const state = createAllocationRowState({ observedMs: asOfMs, maxAllocations, collectAllocationIds: true });
+  const state = createAllocationRowState({ observedMs: asOfMs, maxAllocations, collectAllocationIds: true, collectFamilies: true });
   let nextOffset = offset;
   let pages = 0;
   let complete = false;
@@ -545,10 +566,25 @@ export async function readDailyAllocationBatch({
       pendingMicros: bucket.pending.toString(),
       licenseIds: [...bucket.licenses].sort(),
     }));
+  // The same rows, split by the provider's own family key. A missing key is the
+  // baseline Telemetry family and stays `null`; the client resolves the label.
+  // Keys sort with the null key first so a walk is deterministic across batches.
+  const families = [...state.familyBuckets]
+    .map(([key, bucket]) => ({
+      key,
+      allocationCount: bucket.count,
+      totalMicros: bucket.amount.toString(),
+      licenseIds: [...bucket.licenses].sort(),
+    }))
+    .sort((left, right) => {
+      if (left.key === null || right.key === null) return left.key === right.key ? 0 : left.key === null ? -1 : 1;
+      return left.key.localeCompare(right.key);
+    });
   const data = {
     source,
     kind: DAILY_ALLOCATIONS_BATCH_KIND,
     daily,
+    families,
     allocationIds: state.allocationIds,
     coverage: {
       state: complete ? "complete" : "building",
@@ -581,12 +617,15 @@ export async function readDailyAllocationBatch({
 export function createFixtureAllocationRows(now = Date.now()) {
   const todayStart = Date.parse(`${utcDayOf(now)}T00:00:00.000Z`);
   const at = (dayOffset, hour) => new Date(todayStart + dayOffset * DAY_MS + hour * 3600000).toISOString();
-  const row = (id, licenseId, amountMicros, completedAt, availableAt = null) => ({ id, userId: "fixture-uno-user-1", type: "node_reward", licenseId, amountMicros, completedAt, availableAt });
+  // Only the family discriminator is carried in addition to the day fields. Two
+  // rows name `cli_task` so a local walk shows both provider-paid families; the
+  // rest stay keyless, which is the baseline Extended Telemetry family.
+  const row = (id, licenseId, amountMicros, completedAt, availableAt = null, taskKey = null) => ({ id, userId: "fixture-uno-user-1", type: "node_reward", licenseId, amountMicros, completedAt, availableAt, taskKey });
   return [
-    row("fixture-daily-history-1", "fixture-license-1", 412000, at(-2, 6)),
+    row("fixture-daily-history-1", "fixture-license-1", 412000, at(-2, 6), null, "cli_task"),
     row("fixture-daily-history-2", "fixture-license-2", 288500, at(-2, 11)),
     row("fixture-daily-history-3", "fixture-license-3", 96000, at(-2, 19)),
-    row("fixture-daily-yesterday-1", "fixture-license-1", 305000, at(-1, 8)),
+    row("fixture-daily-yesterday-1", "fixture-license-1", 305000, at(-1, 8), null, "cli_task"),
     row("fixture-daily-yesterday-2", "fixture-license-1", -45000, at(-1, 9)),
     row("fixture-daily-yesterday-3", "fixture-license-2", 174000, at(-1, 20), new Date(now + 3 * DAY_MS).toISOString()),
     row("fixture-daily-today-1", "fixture-license-1", 128000, at(0, 2)),

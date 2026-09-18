@@ -97,6 +97,13 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   "/api/licenses/messaging/scan": Object.freeze({ method: "POST", readOnly: false, scope: "tenant", interactiveSessionRequired: true }),
   "/api/licenses/messaging/scan/status": Object.freeze({ method: "GET", readOnly: true, scope: "tenant" }),
   "/api/licenses/messaging/scan/retry": Object.freeze({ method: "POST", readOnly: false, scope: "tenant", interactiveSessionRequired: true }),
+  // The selection action surface. Evaluate only reads the provider's holder
+  // check, so it is read-only here; the group list is a read; the membership
+  // write is declared but not accepted until its own source-controlled gate is
+  // approved.
+  "/api/licenses/evaluate": Object.freeze({ method: "POST", readOnly: true, scope: "account" }),
+  "/api/licenses/groups/list": Object.freeze({ method: "POST", readOnly: true, scope: "account" }),
+  "/api/licenses/groups/membership": Object.freeze({ method: "POST", readOnly: false, scope: "account", humanApprovalRequired: true, writeAccepted: false }),
 });
 
 export const APP_READ_ROUTES = Object.freeze({
@@ -147,6 +154,12 @@ export const APP_READ_ROUTES = Object.freeze({
       "licenses.list",
       "licenses.uno-summary",
     ]),
+  }),
+  // One bounded page of the complete account catalog, driven from the client so
+  // the whole walk is not bounded by one invocation's subrequest ceiling. The
+  // cursor carries the walk state; see `server/license-inventory-batch.mjs`.
+  "/api/licenses/inventory/batch": Object.freeze({
+    sources: Object.freeze(["licenses.list", "licenses.ids"]),
   }),
   "/api/licenses/pending-rewards": Object.freeze({ sources: Object.freeze(["licenses.ids", "rewards.pending-allocations"]) }),
   "/api/bridge": Object.freeze({
