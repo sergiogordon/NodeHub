@@ -12,7 +12,7 @@ export interface LandingPageProps {
 }
 
 function ProductPreview({ name, alt, theme, eager = false }: { name: string; alt: string; theme: Theme; eager?: boolean }) {
-  return <div className="landing-preview"><img src={`/assets/landing/${name}-${theme}-v2.webp`} alt={alt} width={1440} height={1000} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : 'auto'} decoding="async" /></div>;
+  return <div className={`landing-preview landing-preview-${name}`} data-preview={name}><img src={`/assets/landing/${name}-${theme}-v2.webp`} alt={alt} width={1440} height={1000} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : 'auto'} decoding="async" /></div>;
 }
 
 export function LandingPage({ authenticated, demoState, onDemo }: LandingPageProps) {
