@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
 import { authenticatedReadsFixture as authenticatedFixture, bridgeConfigFixture as bridgeFixture, kycCountriesFixture } from "./fixtures.mjs";
-import { demoAuthenticatedReadsFixture as demoFixture } from "./demo-fixture.mjs";
+import { createDemoFixture, demoAuthenticatedReadsFixture as demoFixtureSeed } from "./demo-fixture.mjs";
 import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, assertAppEnvelope, healthResponse, availableResponse, unavailableResponse, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingConversation, normalizeMessagingSummary, normalizeRewardsWithdrawals, normalizeWalletSettings } from "./schemas.mjs";
 import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
 import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
@@ -49,6 +49,18 @@ import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 // development origins available; external origins still require a configured
 // HTTPS allowlist entry.
 const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
+// A Worker can evaluate module scope while it is being bundled or prewarmed,
+// before its request clock is available. Keep the public fixture relative to
+// the request day so a prewarmed epoch snapshot can never publish stale dates
+// that the chart must reject as an incomplete history.
+let demoFixture = demoFixtureSeed;
+function refreshDemoFixture(now = Date.now()) {
+  if (!Number.isFinite(now)) return demoFixture;
+  const currentDay = new Date(now).toISOString().slice(0, 10);
+  const fixtureDay = demoFixture?.statistics?.licenseDaily?.at(-1)?.date;
+  if (fixtureDay !== currentDay) demoFixture = createDemoFixture(now);
+  return demoFixture;
+}
 // Environment configuration is not sufficient authority for a real-account
 // mutation. This remains false until the provider's authorization, side-effect,
 // idempotency, and readback evidence is reviewed in source control.
@@ -1426,6 +1438,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   };
 
   const handleRequest = async function bffRequestHandler(req, res) {
+    refreshDemoFixture();
     const requestId = randomUUID();
     const requestOrigin = req.headers.origin;
     // Parsed before the origin check because the License Pass Widget is claimed

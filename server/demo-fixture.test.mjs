@@ -131,8 +131,10 @@ test("the HTTPS public demo cookie keeps live mode on synthetic reads", async t 
     call(base, "/api/statistics?page=1", { headers: demoHeaders }).then(response => response.json()),
     call(base, "/api/licenses/inventory", { headers: demoHeaders }).then(response => response.json()),
   ]);
+  const currentDay = new Date().toISOString().slice(0, 10);
   assert.equal(summary.data.source, "synthetic-fixture");
   assert.equal(statistics.data.source, "synthetic-fixture");
+  assert.equal(statistics.data.licenseDaily.at(-1).date, currentDay);
   assert.equal(inventory.data.source, "synthetic-fixture");
   assert.equal(upstreamCalls, 0);
 

@@ -8,8 +8,8 @@ import { EarningLicenseChart } from "./earning-license-chart";
 import type { DailyRewardRecord, RewardWindowSummary } from "../lib/earning-license-series";
 import { formatTimestampUtc } from "../lib/reward-format";
 
-export function EarningLicenses({ identity, revision, onUnauthorized, daily, rewardWindows, dailyUnavailable = false, onCountsChange, initialCounts = null }: HistoryContext & { daily: DailyRewardRecord[] | null; rewardWindows?: RewardWindowSummary | null; dailyUnavailable?: boolean; onCountsChange?: (counts: EarningLicenseCounts | null) => void; initialCounts?: EarningLicenseCounts | null }) {
-  const [request, setRequest] = useState(0);
+export function EarningLicenses({ identity, revision, onUnauthorized, daily, rewardWindows, dailyUnavailable = false, onCountsChange, initialCounts = null, demo = false }: HistoryContext & { daily: DailyRewardRecord[] | null; rewardWindows?: RewardWindowSummary | null; dailyUnavailable?: boolean; onCountsChange?: (counts: EarningLicenseCounts | null) => void; initialCounts?: EarningLicenseCounts | null; demo?: boolean }) {
+  const [request, setRequest] = useState(demo ? 1 : 0);
   const [result, setResult] = useState<Resource<EarningLicenseCounts> | null>(null);
   const key = [identity, revision, request].join(":");
   useEffect(() => {
