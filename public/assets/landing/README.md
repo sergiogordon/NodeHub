@@ -1,21 +1,23 @@
-# NodeHub product captures (v2)
+# NodeHub product captures (v3)
 
 Captured from the actual NodeHub application on 2026-09-18 UTC at 1440 × 1000,
 using the repository's populated fixture backend (`BFF_MODE=fixture BFF_DEMO_SESSION=1`).
 No provider account, wallet, license, or private conversation was used.
 The `fixture-license-1` identifier and `REDACTED` conversation are repository
-fixture values. Demo labels remain visible. Metrics and unavailable states were
-not altered for marketing.
+fixture values. Demo labels remain visible. The aggregate reward fixture covers
+180 UTC days, so the 30D Insights comparison is complete and the captures do not
+show an unavailable metric.
 
 Surfaces: Overview, Licenses, Insights, and a populated leased-operator Messages
 view, each in light and dark mode. The demo account contains 1,000 synthetic
-licenses, 781 leased and active licenses, 23,450 reward allocations across 30
-UTC days, and a nominal average near $0.60 per leased license per day.
+licenses, 781 leased and active licenses, 23,450 reward allocations across the
+most recent 30 UTC days, and 180 days of aggregate reward history. The nominal
+average is near $0.60 per leased license per day.
 Captured with Playwright Chromium because the installed agent-browser binary was
 unavailable in this environment, then encoded with `cwebp -q 90`. Dimensions are
 shared across all eight images.
 
-Use the versioned `*-v2.webp` URLs under `/assets/landing/`. These routes are
+Use the versioned `*-v3.webp` URLs under `/assets/landing/`. These routes are
 cached immutably; publish new filenames when replacing captures.
 
 Reproduction:

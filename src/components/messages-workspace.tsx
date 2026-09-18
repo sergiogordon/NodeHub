@@ -125,12 +125,12 @@ function ConversationRow({ item, target, selected, onSelect }: { item: ScanAssis
 }
 
 function ScanNotice({ scan, onRetry, onRetryFailed }: { scan: ScanState; onRetry: () => void; onRetryFailed?: () => void }) {
-  if (scan.status === "idle") return <p className="message-coverage-note">Scan is manual and requires an active NodeHub session. Coverage is reported explicitly when the provider summary is unavailable.</p>;
+  if (scan.status === "idle") return <p className="message-coverage-note">Scan is manual and requires an active NodeHub session. Coverage is reported explicitly when the provider summary is missing.</p>;
   if (scan.status === "loading") return <p className="message-coverage-note" role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Scanning account conversations…</p>;
   if (scan.status === "error") return <div className="message-inline-error" role="alert"><span>{scan.error ?? "The message scan could not be completed."}</span><Button size="sm" variant="outline" onClick={onRetry}><RefreshCw size={14} aria-hidden="true" />{scan.data?.run.state === "running" ? "Retry status" : "Retry scan"}</Button></div>;
   const run = scan.data?.run;
   if (!run) return null;
-  const coverage = run.coverage.state === "complete" ? "complete account summary" : run.coverage.state === "partial" ? "partial provider coverage" : "account-wide discovery unavailable";
+  const coverage = run.coverage.state === "complete" ? "complete account summary" : run.coverage.state === "partial" ? "partial provider coverage" : "account-wide discovery not returned";
   return <div className="message-coverage-note" role="status"><span>Scan {run.state} · {run.processedCount.toLocaleString()} of {run.candidateCount.toLocaleString()} processed · {coverage}{run.coverage.reason ? ` (${run.coverage.reason})` : ""}</span>{run.failureCount > 0 && onRetryFailed && <Button size="sm" variant="outline" onClick={onRetryFailed}><RefreshCw size={14} aria-hidden="true" />Retry failed ({run.failureCount})</Button>}</div>;
 }
 

@@ -25,6 +25,7 @@ export const authMessage = (code: string) => ({
   PROVIDER_NETWORK_ERROR: "Unetwork could not be reached. Please try again.",
   AUTH_REQUEST_TIMEOUT: "NodeHub’s sign-in service took too long to respond. Refresh and try again.",
   AUTH_INVALID_RESPONSE: "NodeHub received an invalid sign-in response. Refresh and try again.",
+  DEMO_UNAVAILABLE: "The synthetic NodeHub demo could not be opened. Please try again shortly.",
   WALLET_REQUEST_TIMEOUT: "The wallet request timed out. The signature prompt may still be open in your wallet extension; finish or dismiss it before trying again.",
   WALLET_SIGNATURE_REJECTED: "The wallet signature was cancelled. You are still signed out.",
   SIGN_IN_CANCELLED: "Sign-in cancelled. You are still signed out.",
@@ -103,6 +104,25 @@ export async function getAccountSession(signal?: AbortSignal): Promise<AccountSe
   if (session.authenticated && (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId))) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   return session;
 }
+
+export async function startDemoSession(signal?: AbortSignal): Promise<AccountSession> {
+  const { response, body } = await requestJson("/api/demo/session", { method: "GET", credentials: "same-origin", cache: "no-store" }, signal);
+  const result = body as { data?: AccountSession; error?: { code?: string } };
+  if (!response.ok || !result?.data || result.data.source !== "synthetic-fixture" || result.data.authenticated !== true || result.data.demo !== true) {
+    throw new SignInError(result?.error?.code ?? "DEMO_UNAVAILABLE");
+  }
+  const session = result.data;
+  if (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId)) throw new SignInError("AUTH_INVALID_RESPONSE");
+  return session;
+}
+
+export async function endDemoSession(signal?: AbortSignal) {
+  const { response, body } = await requestJson("/api/demo/session", { method: "DELETE", credentials: "same-origin", cache: "no-store" }, signal);
+  const result = body as { ok?: boolean; error?: { code?: string } };
+  if (!response.ok || result?.ok !== true) throw new SignInError(result?.error?.code ?? "DEMO_UNAVAILABLE");
+  return result;
+}
+
 export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal): Promise<AccountSession> {
   throwIfCancelled(signal);
   const provider = getInjectedWalletProvider();

@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { LandingPage } from "./components/landing/landing-page";
-import { getAccountSession } from "./lib/session";
+import { getAccountSession, startDemoSession } from "./lib/session";
 import { isDemoSession, isWorkspaceHash, type DemoState } from "./lib/public-entry";
 
 // Keep provider readers, wallet hooks, and workspace components off the public path.
@@ -35,9 +35,11 @@ function PublicHome() {
     demoController.current = controller;
     setDemoState("loading");
     try {
-      // The existing fixture backend owns demo sessions. Never replace a live
-      // session, invent a client-side fixture, or initiate a wallet request.
-      const session = await getAccountSession(controller.signal);
+      // The BFF owns demo sessions. The browser receives an HttpOnly, same-origin
+      // demo cookie and the workspace then reads synthetic data through the same
+      // routes it uses for a real account. Never invent client-side fixtures or
+      // initiate a wallet request from the public page.
+      const session = await startDemoSession(controller.signal);
       if (controller.signal.aborted) return;
       if (isDemoSession(session)) window.location.hash = "/overview";
       else setDemoState("unavailable");

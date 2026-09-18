@@ -42,4 +42,4 @@ Above-the-fold copy review: the specified headline, supporting copy, and View de
 
 ## Handoff boundary
 
-Implemented from plan commit `3ec9600223fbd18362335b48379e885a1830335d` on isolated branch `codex/pr20-public-landing`. The original dirty checkout was preserved. No production deployment, D1 migration, provider write, or pricing/backend expansion is part of this change. Production demo availability remains controlled by the existing backend; unavailable deployments display an explicit explanation.
+Implemented from plan commit `3ec9600223fbd18362335b48379e885a1830335d` on isolated branch `codex/pr20-public-landing`. The original dirty checkout was preserved. The public demo uses an explicit HTTPS-only `NODEHUB_PUBLIC_DEMO=1` deployment flag and an HttpOnly same-origin cookie; its workspace reads remain synthetic and read-only. No D1 migration, provider write, or pricing/backend expansion is part of this change.

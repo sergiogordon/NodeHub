@@ -553,17 +553,42 @@ function fixtureDashboardSummary(fixture = authenticatedFixture) {
   };
 }
 
-// A fixed, obviously-fake wallet used only when an operator explicitly opts
-// into BFF_DEMO_SESSION for local visual testing. It is never derived from a
-// real signature and never reachable outside fixture mode.
+// A fixed, obviously-fake wallet used only for the read-only synthetic demo.
+// It is never derived from a real signature and never authorizes provider data.
 const DEMO_SESSION_WALLET_ADDRESS = "0xd3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3";
 const DEMO_SESSION_CHAIN_ID = 31337;
+const PUBLIC_DEMO_COOKIE = "nodehub_demo";
+const PUBLIC_DEMO_MAX_AGE_SECONDS = 3600;
+
+function publicDemoCookieName(origin) {
+  return `${origin.startsWith("https:") ? "__Host-" : ""}${PUBLIC_DEMO_COOKIE}`;
+}
+
+function serializePublicDemoCookie(origin, maxAge = PUBLIC_DEMO_MAX_AGE_SECONDS) {
+  return `${publicDemoCookieName(origin)}=${maxAge > 0 ? "1" : ""}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${origin.startsWith("https:") ? "; Secure" : ""}`;
+}
+
+function hasPublicDemoCookie(origin, header = "") {
+  const name = `${publicDemoCookieName(origin)}=`;
+  return header.split(";").some(part => part.trim() === `${name}1`);
+}
+
+function demoSessionView() {
+  return {
+    source: "synthetic-fixture",
+    authenticated: true,
+    demo: true,
+    walletAddress: DEMO_SESSION_WALLET_ADDRESS,
+    chainId: DEMO_SESSION_CHAIN_ID,
+    expiresAt: null,
+  };
+}
 
 function fixtureData(pathname, { demoSessionEnabled = false } = {}) {
   switch (pathname) {
     case "/api/session": {
       const data = demoSessionEnabled
-        ? { source: "synthetic-fixture", authenticated: true, demo: true, walletAddress: DEMO_SESSION_WALLET_ADDRESS, chainId: DEMO_SESSION_CHAIN_ID, expiresAt: null }
+        ? demoSessionView()
         : { source: "synthetic-fixture", authenticated: false, subject: null };
       assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: fixtureSourceStatus(pathname) });
       return data;
@@ -838,6 +863,12 @@ export function configFromEnv(env) {
     demoSessionEnabled: localEnvironment
       && env.BFF_DEMO_SESSION === "1"
       && allowedOrigins.every(isLoopbackOrigin),
+    // Production can expose the same read-only synthetic workspace behind an
+    // HttpOnly, same-origin demo cookie. It is opt-in and HTTPS-only so a live
+    // deployment never turns on the local fixture switch by accident.
+    publicDemoEnabled: env.BFF_MODE === "live"
+      && env.NODEHUB_PUBLIC_DEMO === "1"
+      && allowedOrigins.every(origin => new URL(origin).protocol === "https:"),
     allowedOrigins,
     upstreamTimeoutMs: boundedInteger(env.UNETWORK_UPSTREAM_TIMEOUT_MS, {
       fallback: DEFAULT_UPSTREAM_TIMEOUT_MS,
@@ -1039,6 +1070,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // Second, independent gate: even a misconfigured config object cannot
     // enable the demo session outside fixture mode.
     demoSessionEnabled: config.demoSessionEnabled === true && config.mode === "fixture",
+    publicDemoEnabled: config.publicDemoEnabled === true
+      && config.mode === "live"
+      && allowedOrigins.every(origin => new URL(origin).protocol === "https:"),
     allowedOrigins,
     upstreamTimeoutMs: boundedInteger(config.upstreamTimeoutMs, {
       fallback: DEFAULT_UPSTREAM_TIMEOUT_MS,
@@ -1174,6 +1208,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     chainId: DEMO_SESSION_CHAIN_ID,
     accessToken: "fixture-access-token",
   });
+  const isDemoSessionContext = (context) => runtimeConfig.mode === "fixture"
+    || (runtimeConfig.publicDemoEnabled === true && typeof context?.origin === "string" && hasPublicDemoCookie(context.origin, context.cookieHeader));
   /**
    * The account-scoped license rows the pool and the activation readback are
    * judged against. `licenses.ids` is the read that carries the bound/leased
@@ -1306,10 +1342,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     store: messageScanStore,
     auditLog,
     discover: async ({ context }) => {
-      const session = runtimeConfig.mode === "fixture"
+      const session = isDemoSessionContext(context)
         ? fixtureSession
         : await walletSessions.requireSession(context);
-      if (runtimeConfig.mode === "fixture") {
+      if (isDemoSessionContext(context)) {
         const detail = authenticatedFixture.messagingDetail.conversation;
         const latestInbound = [...(detail.messages ?? [])].reverse().find(message => message.senderUserId !== fixtureSession.subjectId) ?? null;
         return {
@@ -1336,10 +1372,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       }
     },
     triage: async (candidate, { context }) => {
-      const session = runtimeConfig.mode === "fixture" ? fixtureSession : await walletSessions.requireSession(context);
+      const session = isDemoSessionContext(context) ? fixtureSession : await walletSessions.requireSession(context);
       let target;
       let conversation;
-      if (runtimeConfig.mode === "fixture") {
+      if (isDemoSessionContext(context)) {
         target = fixtureMessagingTarget(new URLSearchParams({ licenseId: candidate.licenseId, page: "1" }));
         conversation = authenticatedFixture.messagingDetail.conversation;
       } else {
@@ -1398,9 +1434,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // ones allowed to answer a caller the allowlist has never seen.
     const url = new URL(req.url ?? "/", "http://localhost");
     const publicLicensePassRequest = isPublicLicensePassRequest(url.pathname);
-    const demoSessionForRequest = runtimeConfig.demoSessionEnabled
+    const hostOrigin = runtimeConfig.allowedOrigins.find(origin => new URL(origin).host === req.headers.host);
+    const localDemoSession = runtimeConfig.demoSessionEnabled
       && isLoopbackRequest(req)
       && (!requestOrigin || isLoopbackOrigin(requestOrigin));
+    const publicDemoSession = runtimeConfig.publicDemoEnabled
+      && hostOrigin
+      && hasPublicDemoCookie(hostOrigin, req.headers.cookie);
+    const demoSessionForRequest = Boolean(localDemoSession || publicDemoSession);
+    const fixtureRequest = runtimeConfig.mode === "fixture" || demoSessionForRequest;
     const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
 
     if (requestOrigin && !allowedOrigin && !publicLicensePassRequest) {
@@ -1426,8 +1468,28 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    const hostOrigin = runtimeConfig.allowedOrigins.find(origin => new URL(origin).host === req.headers.host);
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
+
+    if (url.pathname === "/api/demo/session") {
+      if (req.method !== "GET" && req.method !== "DELETE") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      const demoRouteEnabled = runtimeConfig.demoSessionEnabled || runtimeConfig.publicDemoEnabled;
+      if (!demoRouteEnabled || !hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") {
+        json(res, 404, errorBody("DEMO_MODE_DISABLED"), requestId, allowedOrigin);
+        return;
+      }
+      res.setHeader("set-cookie", serializePublicDemoCookie(hostOrigin, req.method === "GET" ? PUBLIC_DEMO_MAX_AGE_SECONDS : 0));
+      const data = req.method === "GET" ? demoSessionView() : { source: "unetwork", authenticated: false, walletAddress: null, chainId: null, expiresAt: null };
+      json(res, 200, {
+        version: 1,
+        route: "/api/demo/session",
+        ok: true,
+        data,
+      }, requestId, allowedOrigin);
+      return;
+    }
 
     if (url.pathname.startsWith("/api/auth/") || (runtimeConfig.mode === "live" && url.pathname === "/api/session")) {
       if (runtimeConfig.mode !== "live") {
@@ -1441,7 +1503,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         if (url.pathname === "/api/session") {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          const session = await walletSessions.session(sessionContext);
+          const session = demoSessionForRequest ? demoSessionView() : await walletSessions.session(sessionContext);
           json(res, 200, { version: 1, route: "/api/session", state: "ok", data: session, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -1628,7 +1690,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         const isStatus = url.pathname === MESSAGE_SCAN_STATUS_ROUTE;
         const isRetry = url.pathname === MESSAGE_SCAN_RETRY_ROUTE;
-        if (runtimeConfig.mode === "fixture") {
+        if (fixtureRequest) {
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
           const tenantId = fixtureSession.tenantId ?? fixtureSession.subjectId;
           if (isStatus) {
@@ -1689,7 +1751,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         const isFeedback = url.pathname === SUPPORT_BRAIN_FEEDBACK_ROUTE;
         const isContext = url.pathname === SUPPORT_BRAIN_CONTEXT_ROUTE;
-        if (runtimeConfig.mode === "fixture") {
+        if (fixtureRequest) {
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
           if (isFeedback) {
             if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -1747,7 +1809,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     if (MESSAGE_ASSIST_ROUTES.has(url.pathname)) {
       try {
         if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-        if (runtimeConfig.mode === "fixture") {
+        if (fixtureRequest) {
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
           // Keep the conservative assist queue on the captured single-target
           // contract. The richer demo inventory is still searchable and its
@@ -1803,7 +1865,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
 
     if (MESSAGING_ROUTES.has(url.pathname)) {
-      if (runtimeConfig.mode === "fixture") {
+      if (fixtureRequest) {
         try {
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
           if (url.pathname === MESSAGING_READ_ROUTE) {
@@ -1850,7 +1912,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       // Same origin, method, and content-type gates as the single-license
       // messaging routes, because these are account-scoped messaging reads and
       // commands rather than general application reads.
-      if (runtimeConfig.mode === "fixture") {
+      if (fixtureRequest) {
         try {
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
           // Broadcast remains the bounded single-target fixture contract. The
@@ -1924,7 +1986,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       || url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
       || url.pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX)) {
       try {
-        const feature = runtimeConfig.mode === "fixture" ? fixtureLicensePass : licensePass;
+        const feature = fixtureRequest ? fixtureLicensePass : licensePass;
         let result;
         if (url.pathname === LICENSE_PASS_CLAIM_ROUTE || url.pathname === LICENSE_PASS_REQUEST_ROUTE) {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -1953,7 +2015,6 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // pool. In fixture mode only the demo session may reach them, and it reaches
     // a separate in-memory instance with its own synthetic pool.
     if (url.pathname === LICENSE_PASS_CONFIG_ROUTE || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE || url.pathname === LICENSE_PASS_RECONCILE_ROUTE) {
-      const fixtureRequest = runtimeConfig.mode === "fixture";
       const feature = fixtureRequest ? fixtureLicensePass : licensePass;
       try {
         if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
@@ -2005,7 +2066,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    if (runtimeConfig.mode === "fixture") {
+    if (fixtureRequest) {
       if (url.pathname === DAILY_ALLOCATIONS_ROUTE) {
         // The fixture walks the same bounded-batch protocol the live route
         // speaks, at a deliberately small page size, so a local check exercises
@@ -2124,7 +2185,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    if (runtimeConfig.mode === "live") {
+    if (runtimeConfig.mode === "live" && !demoSessionForRequest) {
       try {
         if (!hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
         const session = await walletSessions.requireSession(sessionContext);

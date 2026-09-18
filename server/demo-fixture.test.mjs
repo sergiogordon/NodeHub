@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import test from "node:test";
 import { createBffServer } from "./bff.mjs";
 import { createDemoFixture } from "./demo-fixture.mjs";
@@ -10,13 +11,35 @@ function start(server) {
   });
 }
 
+function call(base, path, { method = "GET", headers = {}, body } = {}) {
+  const target = new URL(path, base);
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({ hostname: "127.0.0.1", port: target.port, path: `${target.pathname}${target.search}`, method, headers: { host: "localhost:5173", ...headers } }, response => {
+      const chunks = [];
+      response.on("data", chunk => chunks.push(chunk));
+      response.on("error", reject);
+      response.on("end", () => {
+        const responseHeaders = new Headers();
+        for (const [name, value] of Object.entries(response.headers)) {
+          for (const item of Array.isArray(value) ? value : [value]) if (item !== undefined) responseHeaders.append(name, item);
+        }
+        resolve(new Response(Buffer.concat(chunks), { status: response.statusCode, headers: responseHeaders }));
+      });
+    });
+    request.on("error", reject);
+    if (body !== undefined) request.write(body);
+    request.end();
+  });
+}
+
 test("the demo fixture has a useful fleet, reward history, and multiple conversations", async () => {
   const fixture = createDemoFixture(Date.parse("2026-09-17T12:00:00.000Z"));
   assert.equal(fixture.licenses.list.length, 1000);
   assert.equal(fixture.licenses.list.filter(row => row.isLeased).length, 781);
   assert.equal(fixture.licenses.list.filter(row => row.isBound).length, 781);
-  assert.equal(fixture.rewards.dailyStatistics.length, 30);
+  assert.equal(fixture.rewards.dailyStatistics.length, 180);
   assert.equal(fixture.rewards.allocations.length, 23450);
+  assert.equal(fixture.statistics.licenseDaily.length, 180);
   assert.equal(fixture.statistics.licensePerformance.length, 1000);
   assert.equal(fixture.messaging.length, 781);
   assert.ok(fixture.statistics.fleetSummary[0].flaggedLicenses > 0);
@@ -50,10 +73,10 @@ test("the loopback demo serves the richer fixture through the real BFF routes", 
     read("/api/statistics/fleet-performance"),
   ]);
   assert.equal(summary.data.licenseSummary.totalLicensesCount, 1000);
-  assert.equal(summary.data.daily.length, 30);
+  assert.equal(summary.data.daily.length, 180);
   assert.equal(licenses.data.licenses.length, 1000);
   assert.equal(statistics.data.licensePerformance.length, 1000);
-  assert.equal(statistics.data.licenseDaily.length, 30);
+  assert.equal(statistics.data.licenseDaily.length, 180);
   assert.equal(inventory.data.licenses.length, 1000);
   assert.equal(allocations.data.allocations.length, 23450);
   assert.equal(messaging.data.licenseId, "demo-license-02");
@@ -79,4 +102,47 @@ test("the loopback demo serves the richer fixture through the real BFF routes", 
   assert.equal(earningCounts.data.last30Days, 781);
   assert.equal(fleetPerformance.data.totalLicenses, 1000);
   assert.equal(fleetPerformance.data.rows.length, 1000);
+});
+
+test("the HTTPS public demo cookie keeps live mode on synthetic reads", async t => {
+  let upstreamCalls = 0;
+  const server = createBffServer({
+    config: { mode: "live", publicDemoEnabled: true, allowedOrigins: ["https://localhost:5173"] },
+    upstreamFetch: async () => { upstreamCalls += 1; throw new Error("public demo must not call upstream"); },
+  });
+  const base = await start(server);
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const headers = { host: "localhost:5173", origin: "https://localhost:5173" };
+
+  const startResponse = await call(base, "/api/demo/session", { headers });
+  assert.equal(startResponse.status, 200);
+  assert.match(startResponse.headers.get("set-cookie") ?? "", /^__Host-nodehub_demo=1; Path=\/; HttpOnly; SameSite=Lax; Max-Age=3600; Secure$/);
+  const cookie = startResponse.headers.get("set-cookie")?.split(";", 1)[0];
+  assert.ok(cookie);
+
+  const demoHeaders = { ...headers, cookie };
+  const session = await call(base, "/api/session", { headers: demoHeaders }).then(response => response.json());
+  assert.equal(session.data.authenticated, true);
+  assert.equal(session.data.demo, true);
+  assert.equal(session.data.source, "synthetic-fixture");
+
+  const [summary, statistics, inventory] = await Promise.all([
+    call(base, "/api/dashboard/summary", { headers: demoHeaders }).then(response => response.json()),
+    call(base, "/api/statistics?page=1", { headers: demoHeaders }).then(response => response.json()),
+    call(base, "/api/licenses/inventory", { headers: demoHeaders }).then(response => response.json()),
+  ]);
+  assert.equal(summary.data.source, "synthetic-fixture");
+  assert.equal(statistics.data.source, "synthetic-fixture");
+  assert.equal(inventory.data.source, "synthetic-fixture");
+  assert.equal(upstreamCalls, 0);
+
+  const clearResponse = await call(base, "/api/demo/session", { method: "DELETE", headers: demoHeaders });
+  assert.equal(clearResponse.status, 200);
+  assert.match(clearResponse.headers.get("set-cookie") ?? "", /^__Host-nodehub_demo=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0; Secure$/);
+  const signedOut = await call(base, "/api/session", { headers }).then(response => response.json());
+  assert.equal(signedOut.data.authenticated, false);
+  assert.equal(signedOut.data.source, "unetwork");
+
+  const crossOrigin = await call(base, "/api/demo/session", { headers: { ...headers, origin: "https://evil.example" } });
+  assert.equal(crossOrigin.status, 403);
 });

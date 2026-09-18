@@ -4,7 +4,12 @@ const DAY_MS = 86_400_000;
 const LICENSE_COUNT = 1000;
 const LEASED_COUNT = 781;
 const BOUND_COUNT = 781;
-const HISTORY_DAYS = 30;
+// Keep a complete comparison history for every period the Insights surface
+// offers. Only the most recent month is expanded into allocation rows so the
+// demo remains fast to load while its aggregate daily read can answer 7D, 30D,
+// and 90D comparisons without falling back to an unavailable value.
+const HISTORY_DAYS = 180;
+const ALLOCATION_HISTORY_DAYS = 30;
 const LICENSES_PER_NODE = 200;
 
 const NODE_NAMES = ["Northstar", "Harbor", "Summit", "Cedar", "Orbit"];
@@ -120,6 +125,8 @@ function makeHistory(nowDay) {
     const day = addDays(nowDay, offset);
     const dayDate = isoDay(day);
     const rowsForDay = [];
+    const includeAllocations = offset >= -(ALLOCATION_HISTORY_DAYS - 1);
+    let amountForDay = 0;
     for (let licenseIndex = 0; licenseIndex < LEASED_COUNT; licenseIndex += 1) {
       const uptimeFactor = 0.82 + ((licenseIndex * 37) % 170) / 1000;
       const dayFactor = 0.94 + ((offset + HISTORY_DAYS) % 7) * 0.02;
@@ -127,11 +134,14 @@ function makeHistory(nowDay) {
       // produces an account-level average close to $0.60 per leased license per
       // day across the intentionally varied uptime distribution.
       const amount = Math.round(660_000 * Math.min(1.2, Math.max(0.45, uptimeFactor * dayFactor)));
-      const row = makeAllocation(allocationIndex, day, licenseIndex, amount, 7 + (licenseIndex % 11));
-      allocationIndex += 1;
-      rowsForDay.push(row);
-      allocations.push(row);
-      perLicense30d[licenseIndex] += amount;
+      amountForDay += amount;
+      if (includeAllocations) {
+        const row = makeAllocation(allocationIndex, day, licenseIndex, amount, 7 + (licenseIndex % 11));
+        allocationIndex += 1;
+        rowsForDay.push(row);
+        allocations.push(row);
+        perLicense30d[licenseIndex] += amount;
+      }
       if (offset >= -6) perLicense7d[licenseIndex] += amount;
       if (offset === 0) perLicense24h[licenseIndex] += amount;
     }
@@ -144,10 +154,10 @@ function makeHistory(nowDay) {
       }
     }
 
-    const amountMicros = rowsForDay.reduce((sum, row) => sum + row.amountMicros, 0);
-    const allocationCount = rowsForDay.length;
+    const amountMicros = amountForDay;
+    const allocationCount = includeAllocations ? rowsForDay.length : 0;
     daily.push({ date: dayDate, bucket: "all", sumMicros: amountMicros, allocationCount });
-    total += amountMicros;
+    if (includeAllocations) total += amountMicros;
     if (offset >= -6) last7 += amountMicros;
     if (day >= currentWeekStart) thisWeek += amountMicros;
     if (dayDate === todayDate) today += amountMicros;

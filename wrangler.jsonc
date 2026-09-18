@@ -67,6 +67,7 @@
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
+        "NODEHUB_PUBLIC_DEMO": "1",
         // The Worker host check uses the first allowlist entry as the canonical
         // origin, so this must be the URL the staging Worker is actually served
         // from: the custom domain attached above. `custom_domain` creates the
@@ -102,6 +103,7 @@
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
+        "NODEHUB_PUBLIC_DEMO": "1",
         // The Worker host check uses the first allowlist entry as the canonical
         // origin, so this must be the URL the production Worker is actually
         // served from: the custom domain attached above. Leaving the workers.dev

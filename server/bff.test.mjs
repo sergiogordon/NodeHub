@@ -351,6 +351,12 @@ describe("BFF origin policy", () => {
     assert.equal(configFromEnv({ NODE_ENV: "staging", BFF_MODE: "fixture", BFF_DEMO_SESSION: "1", UNETWORK_ALLOWED_ORIGINS: "https://preview.example.com" }).demoSessionEnabled, false);
     assert.equal(configFromEnv({ NODE_ENV: "production", BFF_MODE: "fixture", BFF_DEMO_SESSION: "1", UNETWORK_ALLOWED_ORIGINS: "http://localhost:5173" }).demoSessionEnabled, false);
   });
+
+  it("only enables the public demo for an explicit HTTPS live origin", () => {
+    assert.equal(configFromEnv({ NODE_ENV: "production", BFF_MODE: "live", NODEHUB_PUBLIC_DEMO: "1", UNETWORK_ALLOWED_ORIGINS: "https://manage.unetworknodes.io" }).publicDemoEnabled, true);
+    assert.equal(configFromEnv({ NODE_ENV: "production", BFF_MODE: "live", NODEHUB_PUBLIC_DEMO: "1", UNETWORK_ALLOWED_ORIGINS: "http://localhost:5173" }).publicDemoEnabled, false);
+    assert.equal(configFromEnv({ NODE_ENV: "production", BFF_MODE: "fixture", NODEHUB_PUBLIC_DEMO: "1", UNETWORK_ALLOWED_ORIGINS: "https://manage.unetworknodes.io" }).publicDemoEnabled, false);
+  });
 });
 
 describe("application envelope integrity", () => {

@@ -10,7 +10,7 @@ import { formatDate as dateLabel, formatRewardsUsd as reward, formatTimestampUtc
 import { RewardValuationNote } from "./components/reward-valuation-note";
 import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts, type LicenseInventorySnapshot, type LicenseRecord } from "./lib/bff-client";
 import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection, WalletRequestCancelled } from "./lib/wallet";
-import { getAccountSession, signIn, signOut, signedOutSession, SignInError, type AccountSession } from "./lib/session";
+import { endDemoSession, getAccountSession, signIn, signOut, signedOutSession, startDemoSession, SignInError, type AccountSession } from "./lib/session";
 import { connectionPresentation } from "./lib/connection-state";
 import { ConnectAccountCard } from "./components/account-connection";
 import { clearResourceCache, startResourceRead, type Resource } from "./lib/resource-state";
@@ -531,11 +531,7 @@ export function App() {
     if (signing || checking) return;
     setSigning(true); setAuthError(null); setAuthErrorCode(null);
     try {
-      const demoSession = await getAccountSession();
-      if (!demoSession.authenticated || !demoSession.demo) {
-        setAuthError("Demo mode is not enabled on this backend. Start the fixture BFF with BFF_DEMO_SESSION=1, then try again.");
-        return;
-      }
+      const demoSession = await startDemoSession();
       setSession(demoSession); setRevision(v => v + 1);
     } catch (error) {
       setAuthError(error instanceof SignInError ? error.message : "Demo mode could not be started. Refresh and try again.");
@@ -567,6 +563,7 @@ export function App() {
     setSigning(true); setAuthError(null); setAuthErrorCode(null);
     try {
       if (session.demo) {
+        await endDemoSession();
         if (identity !== "signed-out") invalidateLicenseInventory(identity);
         clearResourceCache(sessionKey);
         setSession(signedOutSession);
