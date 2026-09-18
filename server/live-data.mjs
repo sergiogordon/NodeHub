@@ -149,12 +149,16 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     projectLicense: projectLicenseRow,
   });
 
-  async function load(pathname, context, params) {
+  // `background` is the request boundary's handle on a replacement index that is
+  // built behind an answer and therefore outlives the response. The directory
+  // hands it the work; the boundary owns keeping it alive on the runtime and
+  // flushing the durable writes it makes afterwards.
+  async function load(pathname, context, params, { background = null } = {}) {
     const session = await sessions.requireSession(context);
     if (pathname === LICENSE_DIRECTORY_SEARCH_ROUTE) {
       const selection = parseLicenseDirectoryQuery(params);
       const direct = supportsDirectLookup(selection);
-      const data = await (direct ? licenseLookup : licenseDirectory).search(session, params);
+      const data = await (direct ? licenseLookup : licenseDirectory).search(session, params, { background });
       const currentSession = await sessions.requireSession(context);
       if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: ["licenses.ids", "licenses.list"].map(id => ({ id, state: "ok" })) });
@@ -172,7 +176,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       // `refresh=1` is the explicit rebuild the operator asks for; the directory
       // parses the query before it reads anything, so an unknown parameter cannot
       // reach the provider.
-      const snapshot = await licenseDirectory.snapshot(session, params);
+      const snapshot = await licenseDirectory.snapshot(session, params, { background });
       // The provider-reported summary and activation-credit balance are account
       // reads beside the index rather than part of it, so each one fails on its
       // own without discarding a complete row set the client can still use. A

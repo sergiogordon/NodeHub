@@ -276,7 +276,15 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const snapshotUnavailable = snapshotData == null && (phase === "unavailable" || Boolean(snapshot?.error));
   const snapshotLoading = snapshotData == null && !snapshotUnavailable;
   const detailsPending = snapshotData?.coverage?.detailsComplete === false;
-  const progressLabel = progress ? licenseInventoryProgressLabel(progress, { snapshotOnScreen: Boolean(snapshotData), detailsComplete: !detailsPending }) : null;
+  // The walk publishes contiguous prefixes of the account while it runs, so a
+  // snapshot can carry rows and still not be the account: a `building` coverage
+  // beside rows on screen is the walked prefix, while a durable build serves no
+  // rows at all. Only a complete coverage is the whole catalog, and the progress
+  // line must never tell the operator a complete snapshot is visible when what is
+  // visible is a prefix of one.
+  const catalogPartial = snapshotData !== null && phase === "building";
+  const catalogOnScreen = snapshotData !== null && !catalogPartial;
+  const progressLabel = progress ? licenseInventoryProgressLabel(progress, { snapshotOnScreen: catalogOnScreen, detailsComplete: !detailsPending }) : null;
 
   const scanData = scan?.data?.rows ?? null;
   const effectivePerformance = scanData ?? performance;
@@ -511,7 +519,9 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const menuRows = useMemo(() => menuLicense ? (selectedIds.has(menuLicense.id) ? inventory.filter(row => selectedIds.has(row.id)) : [menuLicense]) : [], [inventory, menuLicense, selectedIds]);
   const menuItems = useMemo(() => licenseActionItems(menuRows.map(licenseActionFacts)), [menuRows]);
 
-  const searchPlaceholder = inventory.length ? `Search all ${inventory.length.toLocaleString()} licenses by alias or last 4` : "Search licenses by alias or last 4";
+  // "Search all N licenses" is a claim about the account, so a walked prefix may
+  // not carry it: while the catalog is partial the field promises nothing.
+  const searchPlaceholder = inventory.length && !catalogPartial ? `Search all ${inventory.length.toLocaleString()} licenses by alias or last 4` : "Search licenses by alias or last 4";
   const tableBusy = snapshotLoading || rebuilding || searchPending || effectivePerformanceLoading;
   const liveSummaryDetail = effectivePerformanceUnavailable ? "Snapshot data" : effectivePerformanceLoading ? "Waiting for live refresh" : scan && !scan.requested && !scan.data ? "Run on demand" : "Live refresh";
   const liveFreshnessDetail = effectivePerformanceUnavailable
@@ -527,10 +537,22 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
       : rebuilding ? "Loading the complete account inventory… building index."
       : inventory.length ? "No returned licenses match these filters."
         : "No licenses returned in the complete account snapshot.";
-  const rowLabel = inventory.length
-    ? `${visibleInventory.length.toLocaleString()} of ${inventory.length.toLocaleString()} licenses shown`
-    : phase === "building"
-      ? `${progress?.indexedCount.toLocaleString() ?? "0"}${progress?.providerTotal == null ? "" : ` of ${progress.providerTotal.toLocaleString()}`} licenses indexed so far`
+  // The snapshot clause may not describe a capture while what is on screen is a
+  // walked prefix, so it reuses the progress line's own vocabulary instead of
+  // claiming a complete snapshot; the walked count against the provider's total
+  // is the single status line above, not a second indicator down here.
+  const snapshotFreshness = catalogPartial
+    ? "still loading · the loaded records remain visible while it finishes"
+    : `${snapshotAge ? `captured ${snapshotAge}` : "time not reported"} · ${detailsPending ? "license IDs are loaded while detailed health and device metadata finishes indexing" : "complete account catalog and check-ins are reused until rebuild"}`;
+  // "N of M licenses shown" reads as the account's own total, so a walked prefix
+  // says "so far" and leaves the walked count against the provider's total to the
+  // progress line above.
+  const rowLabel = catalogPartial
+    ? `${visibleInventory.length.toLocaleString()} of ${inventory.length.toLocaleString()} licenses shown so far`
+    : inventory.length
+      ? `${visibleInventory.length.toLocaleString()} of ${inventory.length.toLocaleString()} licenses shown`
+      : phase === "building"
+        ? `${progress?.indexedCount.toLocaleString() ?? "0"}${progress?.providerTotal == null ? "" : ` of ${progress.providerTotal.toLocaleString()}`} licenses indexed so far`
         : providerTotal === 0 ? "0 licenses returned for this account"
         : `${providerTotal?.toLocaleString() ?? "0"} licenses returned in the complete snapshot`;
 
@@ -575,7 +597,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
         {effectivePerformanceUnavailable && <p role="status" className="state-callout mb-3 p-3 text-sm">The live overlay is unavailable; showing snapshot values.</p>}
         {scan && <FleetScanControl analysis={scan} compact disabled={scanDisabled} />}
         <div className="license-table-meta"><span>{rowLabel}</span></div>
-        <div className="license-freshness" role="note" aria-label="Inventory data freshness"><span><strong>Snapshot</strong> {snapshotAge ? `captured ${snapshotAge}` : "time not reported"} · {detailsPending ? "license IDs are loaded while detailed health and device metadata finishes indexing" : "complete account catalog and check-ins are reused until rebuild"}; <strong>Live overlay</strong> {liveSummaryDetail} · {liveFreshnessDetail}. Provider-reported UNO rewards stay unreported when not returned, and snapshot check-ins may be up to seven days old.</span></div>
+        <div className="license-freshness" role="note" aria-label="Inventory data freshness"><span><strong>Snapshot</strong> {snapshotFreshness}; <strong>Live overlay</strong> {liveSummaryDetail} · {liveFreshnessDetail}. Provider-reported UNO rewards stay unreported when not returned, and snapshot check-ins may be up to seven days old.</span></div>
         <p id={scrollNoteId} className="license-table-scroll-note">The inventory scrolls inside its own frame; use it to reach status, uptime/health, rewards, lease end, and open controls without moving the page.</p>
         <div ref={tableViewport} className={`license-table-wrap${virtualized ? " is-virtualized" : ""}`} role="table" tabIndex={0} aria-describedby={`${scrollNoteId}${visibleInventory.length ? "" : ` ${emptyStateId}`}`} aria-label="License inventory table" aria-busy={tableBusy ? true : undefined} aria-rowcount={visibleInventory.length + 1} aria-colcount={7} data-virtualized={virtualized ? "true" : undefined}>
           <div className="license-grid license-table-head" role="row" aria-rowindex={1}><div className="license-cell license-select-cell" role="columnheader"><input ref={headerCheckbox} type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={visibleInventory.length === 0} aria-label={`Select all ${visibleInventory.length.toLocaleString()} licenses matching the current filters`} /></div><div className="license-cell" role="columnheader">License</div><div className="license-cell" role="columnheader">Status</div><div className="license-cell" role="columnheader">Uptime / health</div><div className="license-cell" role="columnheader">Rewards · {rewardWindow === "24h" ? "1D" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</div><div className="license-cell" role="columnheader">Lease end</div><div className="license-cell" role="columnheader"><span className="sr-only">Open</span></div></div>

@@ -48,6 +48,20 @@ function directoryFor(datasets, calls = [], options = {}) {
   };
 }
 
+/**
+ * The request boundary's handle on detached work, in the shape the directory
+ * calls it: a replacement index is built behind the answer that served a stale
+ * snapshot, so the boundary owns it - the Worker with `waitUntil` plus a flush,
+ * and this collector so a test can await the walk the way that boundary does.
+ */
+function handoff() {
+  const pending = [];
+  return {
+    background: work => { pending.push(work); },
+    settle: () => Promise.all(pending.splice(0)),
+  };
+}
+
 // The probe is only real if the request contract lets it reach the provider. A
 // contract ceiling above the probe lets a larger request through; one below it
 // makes every build fall back to the captured size, which reads as a working
@@ -438,13 +452,18 @@ test("a durable build overlaps known-total page reads without changing the order
     log: () => {},
   });
 
-  // The first request seeds the membership catalog. The next poll performs the
-  // detailed list walk; this is the path whose page reads should overlap.
+  // The first request seeds the membership catalog. The next poll answers with
+  // those rows immediately and hands the detailed list walk to the boundary -
+  // this is the path whose page reads should overlap.
+  const detached = handoff();
   await directory.snapshot(ownerA, new URLSearchParams());
-  const result = await directory.snapshot(ownerA, new URLSearchParams());
+  const result = await directory.snapshot(ownerA, new URLSearchParams(), { background: detached.background });
   assert.equal(result.coverage.state, "complete");
   assert.equal(result.coverage.indexedCount, 5_005);
-  assert.equal(result.coverage.detailsComplete, undefined);
+  assert.equal(result.coverage.detailsComplete, false);
+  assert.deepEqual(result.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  // The replacement the boundary was handed is the one that walks the list.
+  await detached.settle();
   assert.equal(maxInFlight, 4);
   // Promise.all preserves the requested offset order before the durable append,
   // so overlapping reads cannot reorder or duplicate the stored prefix.
@@ -658,10 +677,16 @@ test("a durable refresh of an account that went empty replaces the snapshot with
   // index of nothing rather than a build that can never finish.
   clock += 2_000;
   datasets.a = [];
+  const detached = handoff();
   const dusty = directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory;
-  const shown = await dusty.search(ownerA, new URLSearchParams());
+  const shown = await dusty.search(ownerA, new URLSearchParams(), { background: detached.background });
   assert.equal(shown.coverage.state, "complete");
   assert.equal(shown.coverage.indexedCount, 5_005);
+  assert.deepEqual(shown.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  // The replacement is the boundary's to run, and the replacement for an account
+  // the provider now reports as empty is a complete index of nothing rather than
+  // a build that can never finish.
+  await detached.settle();
   const refreshed = await dusty.search(ownerA, new URLSearchParams());
   assert.equal(refreshed.coverage.state, "complete");
   assert.equal(refreshed.coverage.indexedCount, 0);
@@ -723,37 +748,85 @@ test("a durable snapshot past the refresh interval is served while the rebuild r
   clock += 2_000;
   datasets.a = datasets.a.map(row => ({ ...row, alias: row.alias === "a-Serg-work" ? "a-renamed" : row.alias }));
   const dustyCalls = [];
+  const detached = handoff();
   const dusty = directoryFor(datasets, dustyCalls, { store, now, ttlMs: 1_000 });
-  const shown = await dusty.directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  const shown = await dusty.directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }), { background: detached.background });
   assert.equal(shown.coverage.state, "complete");
   assert.equal(shown.coverage.indexedCount, 5_005);
   assert.equal(shown.coverage.providerTotal, 5_005);
   assert.equal(shown.coverage.indexedAt, builtAt);
   assert.equal(shown.licenses[0].alias, "a-Serg-work");
-  // Answered from the store alone: no provider page read was needed to answer.
-  assert.deepEqual(dustyCalls, []);
-  // And the answer says what is going on: the snapshot on screen, and the
-  // replacement that has not started yet.
+  // Answered from the store: the rows on screen are the snapshot's, and the
+  // provider walk is beside the answer rather than in front of it.
   assert.deepEqual(shown.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
   // The owed refresh is durable, not a note in the isolate that served this: the
   // stored row carries a stamp completion never writes.
   assert.notEqual(store.rows.get(key).state.updatedAt, store.rows.get(key).state.indexedAt);
 
-  // The next request is the one that rebuilds. It completes at the provider's own
-  // total, replaces the snapshot, and the search finds what changed - without any
-  // request in between having had nothing to show.
+  // The replacement the boundary was handed is the one that rebuilds: it completes
+  // at the provider's own total and replaces the snapshot, so the next search
+  // finds what changed - without any request in between having had nothing to
+  // show.
+  await detached.settle();
+  assert.ok(dustyCalls.length > 0);
   const refreshed = await dusty.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
   assert.equal(refreshed.coverage.state, "complete");
   assert.equal(refreshed.coverage.indexedCount, 5_005);
   assert.equal(refreshed.coverage.providerTotal, 5_005);
   assert.equal("indexing" in refreshed.coverage, false);
   assert.equal(refreshed.licenses[0].alias, "a-renamed");
-  assert.ok(dustyCalls.length > 0);
   // The replacement replaced the snapshot: one row set at the account's key, at
   // the provider's total, with the refresh slot left empty behind it.
   assert.equal(store.rows.get(key).records.length, 5_005);
   assert.equal(store.rows.get(key).state.complete, true);
   assert.equal(store.rows.get(key).state.indexedAt, new Date(clock).toISOString());
+  assert.equal(store.rows.get(key).state.indexedAt, store.rows.get(key).state.updatedAt);
+  assert.equal(store.rows.has(`${key}:refresh`), false);
+});
+
+test("a second read while the replacement is in flight joins it instead of walking the provider twice", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  const key = keyOf(ownerA);
+  clock += 2_000;
+
+  // The provider holds its probe read, so the second read below provably arrives
+  // while the replacement is genuinely in flight rather than after it landed.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const pageReads = [];
+  const { directory } = directoryFor(datasets, [], {
+    store,
+    now,
+    ttlMs: 1_000,
+    readPage: async (session, { offset, pageSize }) => {
+      pageReads.push(offset);
+      await held;
+      return datasets.a.slice(offset, offset + pageSize);
+    },
+  });
+  const first = handoff();
+  const second = handoff();
+  const one = await directory.search(ownerA, new URLSearchParams(), { background: first.background });
+  const two = await directory.search(ownerA, new URLSearchParams(), { background: second.background });
+  // Both answers are the snapshot's rows, and both name the same replacement
+  // beside them: one walk has begun, not two.
+  assert.equal(one.coverage.indexedCount, 5_005);
+  assert.equal(two.coverage.indexedCount, 5_005);
+  assert.deepEqual(one.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  assert.deepEqual(two.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  assert.deepEqual(pageReads, [0]);
+
+  // The one replacement finishes, and the account's slot holds its rows exactly
+  // once: the second read added no second walk to the slot.
+  release();
+  await first.settle();
+  await second.settle();
+  assert.deepEqual(pageReads, [0, 1_000, 2_000, 3_000, 4_000, 5_000]);
+  assert.equal(store.rows.get(key).records.length, 5_005);
   assert.equal(store.rows.get(key).state.indexedAt, store.rows.get(key).state.updatedAt);
   assert.equal(store.rows.has(`${key}:refresh`), false);
 });
@@ -810,28 +883,37 @@ test("an incomplete row set is never served as complete, and a refresh never dou
   clock += 2_000;
   datasets.a = datasets.a.map(row => ({ ...row, alias: "a-renamed" }));
   const dusty = directoryFor(datasets, [], { store, now, ttlMs: 1_000, subrequestBudget: 14 });
-  const armed = await dusty.directory.search(ownerA, new URLSearchParams());
+  const detached = handoff();
+  const armed = await dusty.directory.search(ownerA, new URLSearchParams(), { background: detached.background });
   assert.deepEqual(armed.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
-  const behind = await dusty.directory.search(ownerA, new URLSearchParams());
-  assert.equal(behind.coverage.state, "complete");
-  assert.equal(behind.coverage.indexedCount, 5_005);
-  assert.equal(behind.coverage.providerTotal, 5_005);
-  assert.deepEqual(behind.coverage.indexing, { indexedCount: 1_000, providerTotal: 5_005 });
-  assert.equal(behind.pagination.totalCount, 5_005);
-  assert.equal(behind.licenses.length, 100);
-  // The snapshot is untouched while its replacement is incomplete, and the
-  // replacement's own rows are its own prefix - not the served index's.
+  // The replacement is the boundary's to run, and it stops on its budget rather
+  // than finishing: its rows are progress in its own slot, and the snapshot was
+  // untouched while it ran.
+  await detached.settle();
   assert.equal(store.rows.get(key).records.length, 5_005);
   assert.equal(store.rows.get(key).state.complete, true);
   assert.equal(store.rows.get(key).state.indexedAt, builtAt);
   assert.equal(store.rows.get(`${key}:refresh`).records.length, 1_000);
   assert.equal(store.rows.get(`${key}:refresh`).state.complete, false);
 
-  // A later invocation finishes the replacement from the prefix it left, and the
-  // account's slot is replaced rather than appended to: 5,005 records, never
-  // 10,010, and no row set holding both indexes at once.
+  // A later invocation finishes the replacement from the prefix it left. The
+  // answer it serves first is still the snapshot, with that prefix's own counts
+  // beside it; the walk it hands to the boundary is the one that completes it.
+  // The account's slot is then replaced rather than appended to: 5,005 records,
+  // never 10,010, and no row set holding both indexes at once.
   const finishCalls = [];
   const finishing = directoryFor(datasets, finishCalls, { store, now, ttlMs: 1_000 });
+  const finishDetached = handoff();
+  const served = await finishing.directory.search(ownerA, new URLSearchParams(), { background: finishDetached.background });
+  assert.equal(served.coverage.state, "complete");
+  assert.equal(served.coverage.indexedCount, 5_005);
+  assert.equal(served.pagination.totalCount, 5_005);
+  assert.equal(served.licenses.length, 100);
+  // A fresh isolate has measured nothing yet, so its answer names the snapshot's
+  // own total and the prefix the replacement will resume from is the one the walk
+  // reads back from the store.
+  assert.deepEqual(served.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  await finishDetached.settle();
   const finished = await finishing.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
   assert.equal(finished.coverage.state, "complete");
   assert.equal(finished.coverage.indexedCount, 5_005);
@@ -868,12 +950,15 @@ test("a refresh that cannot finish leaves the complete snapshot answering", asyn
     ttlMs: 1_000,
     log: line => logs.push(line),
   });
-  const armed = await directory.search(ownerA, new URLSearchParams());
+  const detached = handoff();
+  const armed = await directory.search(ownerA, new URLSearchParams(), { background: detached.background });
   assert.deepEqual(armed.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
-  // The refresh is the next request, and it fails. The search is still an answer:
-  // the snapshot is complete, the rows are its rows, and the failure is visible as
-  // itself - a code and two counts, never an account or a license.
-  const answered = await directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  // The replacement is the boundary's to run, and it fails there. The search is
+  // still an answer: the snapshot is complete, the rows are its rows, and the
+  // failure is visible as itself - a code and two counts, never an account or a
+  // license.
+  await detached.settle();
+  const answered = await directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }), { background: () => {} });
   assert.equal(answered.coverage.state, "complete");
   assert.equal(answered.coverage.indexedCount, 5_005);
   assert.equal(answered.licenses[0].alias, "a-Serg-work");
@@ -922,14 +1007,17 @@ test("a refresh that fails on a storage error logs that code rather than unknown
     ttlMs: 1_000,
     log: line => logs.push(line),
   });
-  const armed = await directory.search(ownerA, new URLSearchParams());
-  // The refresh is the next request, and it fails. The search is still an answer:
-  // the snapshot is complete, the rows are its rows, and the failure is visible as
-  // itself - a code and two counts, never an account or a license.
-  const answered = await directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }));
+  const detached = handoff();
+  const armed = await directory.search(ownerA, new URLSearchParams(), { background: detached.background });
+  // The replacement is the boundary's to run, and the walk into the store refusal
+  // happens there. The search is still an answer: the snapshot is complete, the
+  // rows are its rows, and the failure is visible as itself - a code and two
+  // counts, never an account or a license.
+  await detached.settle();
+  const answered = await directory.search(ownerA, new URLSearchParams({ q: "Serg-work" }), { background: () => {} });
   assert.equal(armed.coverage.state, "complete");
-  // The first request only arms the replacement; the one after it runs the walk
-  // into the store refusal, so the progress beside the snapshot is that walk's.
+  // The refused walk's own counts are what the snapshot reports beside it: it got
+  // as far as the page the store refused.
   assert.deepEqual(armed.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
   assert.equal(answered.coverage.state, "complete");
   assert.equal(answered.coverage.indexedCount, 5_005);
@@ -965,8 +1053,9 @@ test("a replacement left behind by an earlier snapshot is dropped rather than re
   // as rows this snapshot started.
   clock += 2_000;
   const dusty = directoryFor(datasets, [], { store, now, ttlMs: 1_000, subrequestBudget: 14 }).directory;
-  await dusty.search(ownerA, new URLSearchParams());
-  await dusty.search(ownerA, new URLSearchParams());
+  const dustyHandoff = handoff();
+  await dusty.search(ownerA, new URLSearchParams(), { background: dustyHandoff.background });
+  await dustyHandoff.settle();
   assert.equal(store.rows.get(slot).records.length, 1_000);
   assert.equal(store.rows.get(slot).state.startedAt, firstSnapshotAt);
 
@@ -986,10 +1075,11 @@ test("a replacement left behind by an earlier snapshot is dropped rather than re
   const calls = [];
   const later = directoryFor(datasets, calls, { store, now, ttlMs: 1_000 }).directory;
   // The first request of the episode serves the snapshot it has, as always ...
-  const armed = await later.search(ownerA, new URLSearchParams());
+  const laterHandoff = handoff();
+  const armed = await later.search(ownerA, new URLSearchParams(), { background: laterHandoff.background });
   assert.deepEqual(armed.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
-  assert.deepEqual(calls, []);
-  // ... and the next one replaces it.
+  // ... and the replacement behind it is the one that replaces it.
+  await laterHandoff.settle();
   const replaced = await later.search(ownerA, new URLSearchParams({ q: "a-second" }));
   assert.equal(replaced.coverage.state, "complete");
   assert.equal(replaced.coverage.indexedCount, 5_005);
@@ -1111,6 +1201,39 @@ test("a verified alias write drops the stored index with the in-memory one", asy
   assert.equal(store.rows.has(`${keyOf(ownerA)}:refresh`), false);
 });
 
+test("a replacement in flight when a verified alias write lands does not promote the rows it read", async () => {
+  let clock = Date.parse("2026-09-15T00:00:00.000Z");
+  const now = () => clock;
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.search(ownerA, new URLSearchParams());
+  const key = keyOf(ownerA);
+  clock += 2_000;
+
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const { directory } = directoryFor(datasets, [], {
+    store,
+    now,
+    ttlMs: 1_000,
+    readPage: async (session, { offset, pageSize }) => {
+      await held;
+      return datasets.a.slice(offset, offset + pageSize);
+    },
+  });
+  const detached = handoff();
+  await directory.search(ownerA, new URLSearchParams(), { background: detached.background });
+  // The write that makes the index wrong on purpose lands while the replacement
+  // is still reading: the rows it read are no longer this account's index.
+  directory.invalidate(ownerA);
+  release();
+  await detached.settle();
+  // The replacement does not promote over the rebuild the write asked for: the
+  // account slot is empty, and the rows it read go with it.
+  assert.equal(store.rows.has(key), false);
+  assert.equal(store.rows.has(`${key}:refresh`), false);
+});
+
 test("the inventory route accepts only its guarded rebuild parameter", () => {
   assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams()), { refresh: false });
   assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams("refresh=1")), { refresh: true });
@@ -1179,13 +1302,22 @@ test("an inventory snapshot seeds membership rows while detailed metadata builds
   assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
   assert.equal(store.rows.get(keyOf(ownerA)).state.pageSize, null);
 
-  // The next poll starts the replacement immediately. With the intentionally
-  // small budget it leaves the identity rows on screen while one detail page is
-  // durable behind them.
-  const progress = await first.directory.snapshot(ownerA, new URLSearchParams());
+  // The next poll answers with the identity rows and hands the replacement to the
+  // boundary immediately. With the intentionally small budget the walk stops with
+  // one detail page durable in the replacement's own slot.
+  const progressHandoff = handoff();
+  const progress = await first.directory.snapshot(ownerA, new URLSearchParams(), { background: progressHandoff.background });
   assert.equal(progress.licenses.length, 5_005);
-  assert.deepEqual(progress.coverage.indexing, { indexedCount: 1_000, providerTotal: 5_005 });
+  assert.equal(progress.coverage.detailsComplete, false);
+  assert.deepEqual(progress.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  await progressHandoff.settle();
+  assert.equal(store.rows.get(`${keyOf(ownerA)}:refresh`).records.length, 1_000);
+  // A fresh isolate finishes the replacement from that prefix, and the snapshot
+  // answers from the promoted detail rows once the walk it handed off lands.
+  const secondHandoff = handoff();
   const second = directoryFor(datasets, [], { store });
+  await second.directory.snapshot(ownerA, new URLSearchParams(), { background: secondHandoff.background });
+  await secondHandoff.settle();
   const done = await second.directory.snapshot(ownerA, new URLSearchParams());
   assert.equal(done.state, "ready");
   assert.equal(done.coverage.state, "complete");
@@ -1222,7 +1354,9 @@ test("refresh=1 rebuilds an inventory snapshot that is still inside its TTL", as
   // The first durable response is the fast membership seed. Finish its detail
   // replacement before changing the provider so this test continues to exercise
   // the ordinary fresh-snapshot shortcut below.
-  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.snapshot(ownerA, new URLSearchParams());
+  const seedHandoff = handoff();
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.snapshot(ownerA, new URLSearchParams(), { background: seedHandoff.background });
+  await seedHandoff.settle();
   const renamed = { ...datasets.a[4_459], alias: "a-renamed" };
 
   // The provider renames one license. Inside the TTL an ordinary read still

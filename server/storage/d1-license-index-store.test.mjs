@@ -14,7 +14,8 @@
  *     back, and only the invocation that reaches the provider's total marks it
  *     complete;
  *   - an index inside its TTL is served from the store with no upstream read at
- *     all, and one past its TTL is rebuilt rather than served;
+ *     all, and one past its TTL is still served - its rows are the answer, and the
+ *     replacement index is built behind them rather than in front of them;
  *   - one account's index is never served to another;
  *   - the ceilings are loud: too many records is a capacity failure, and a row
  *     set that cannot be read is dropped rather than served. Every refusal carries
@@ -125,13 +126,19 @@ function isolateOver(db, datasets, calls, options = {}) {
   // A provider that caps a page below the requested size is what production does
   // (a probed 100-row page), and it is what makes a build stop inside a chunk.
   const pageCap = options.pageCap ?? Number.POSITIVE_INFINITY;
+  // A gate a test can hold every provider read on, so a replacement the request
+  // boundary was handed can be checked to have read nothing yet. Resolved by
+  // default, which is every isolate that is not testing that handoff.
+  const gate = options.gate ?? Promise.resolve();
   const store = storeOver(db, options.store ?? {});
   const directory = createLicenseDirectory({
     readPage: async (session, { offset, pageSize }) => {
+      await gate;
       calls.push({ kind: "page", subjectId: session.subjectId, offset, pageSize });
       return rowsFor(session).slice(offset, offset + Math.min(pageSize, pageCap));
     },
     readMembership: async session => {
+      await gate;
       calls.push({ kind: "membership", subjectId: session.subjectId });
       return rowsFor(session).map(({ id, alias, isLeased, isBound }) => ({ id, alias, isLeased, isBound }));
     },
@@ -142,6 +149,31 @@ function isolateOver(db, datasets, calls, options = {}) {
     ...(options.directory ?? {}),
   });
   return { store, directory, calls };
+}
+
+/**
+ * A provider gate a test can hold closed, so a replacement the request boundary
+ * was handed can be proven not to have read anything while the answer that handed
+ * it off was composed.
+ */
+function deferredGate() {
+  let release;
+  const promise = new Promise(resolve => { release = resolve; });
+  return { promise, release };
+}
+
+/**
+ * The request boundary's handle on detached work, in the shape the directory
+ * calls it: the replacement behind a stale snapshot's answer outlives that
+ * answer, so the boundary owns it - the Worker's `waitUntil` and flush, and this
+ * collector so a test can await the walk the way that boundary does.
+ */
+function handoff() {
+  const pending = [];
+  return {
+    background: work => { pending.push(work); },
+    settle: () => Promise.all(pending.splice(0)),
+  };
 }
 
 describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "node:sqlite unavailable" : undefined }, () => {
@@ -250,17 +282,30 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     await first.store.flush();
     assert.deepEqual(await rowsOf(db, "SELECT page_size, indexed_count, complete, provider_total FROM license_index_state WHERE account_id = ?", accountKey(ownerA)), [{ page_size: null, indexed_count: 5_005, complete: 1, provider_total: 5_005 }]);
 
-    // A fresh isolate can read the seeded rows and start the replacement in the
-    // same follow-up request; the operator never waits on the detailed projection
-    // just to see the account's IDs.
+    // A fresh isolate answers the follow-up request from the seeded rows at once -
+    // the operator never waits on the detailed projection just to see the
+    // account's IDs - and the detailed walk is handed to the boundary beside that
+    // answer rather than run in front of it.
     const detailCalls = [];
+    const detached = handoff();
     const detailed = isolateOver(db, datasets, detailCalls);
-    const complete = await detailed.directory.snapshot(ownerA, new URLSearchParams());
-    assert.equal(complete.coverage.detailsComplete, undefined);
-    assert.equal(complete.licenses[0].nodeId, "a-node-id-0");
+    const shown = await detailed.directory.snapshot(ownerA, new URLSearchParams(), { background: detached.background });
+    assert.equal(shown.state, "ready");
+    assert.equal(shown.coverage.detailsComplete, false);
+    assert.deepEqual(shown.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+    // The detailed walk behind the answer is the one that reads the list pages.
+    await detached.settle();
     assert.equal(detailCalls.filter(call => call.kind === "page").length, Math.ceil(5_005 / 1_000));
     await detailed.store.flush();
     assert.equal((await rowsOf(db, "SELECT page_size, indexed_count, complete, provider_total FROM license_index_state WHERE account_id = ?", accountKey(ownerA)))[0].page_size, 1_000);
+
+    // The promoted replacement carries the detailed projection: a fresh isolate's
+    // read is the complete catalog, with no refresh left beside it.
+    const warmCalls = [];
+    const warm = isolateOver(db, datasets, warmCalls);
+    const complete = await warm.directory.snapshot(ownerA, new URLSearchParams());
+    assert.equal(complete.coverage.detailsComplete, undefined);
+    assert.equal(complete.licenses[0].nodeId, "a-node-id-0");
   });
 
   it("stores a trailing partial chunk on every flush, so the state row never counts records it did not write", async () => {
@@ -418,12 +463,16 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
 
     // Past it the stored snapshot is still the answer: this response is composed
     // without a single provider read, the rows on screen are the snapshot's, and
-    // the replacement is announced beside them rather than waited for.
+    // the replacement is announced beside them rather than waited for. The gate
+    // holds every provider read, so "composed without one" is proven rather than
+    // inferred from timing.
     clock += 2_000;
     datasets.a = datasets.a.map(row => ({ ...row, alias: "renamed" }));
     const dustyCalls = [];
-    const dusty = isolateOver(db, datasets, dustyCalls, options);
-    const shown = await dusty.directory.search(ownerA, new URLSearchParams());
+    const hold = deferredGate();
+    const detached = handoff();
+    const dusty = isolateOver(db, datasets, dustyCalls, { ...options, gate: hold.promise });
+    const shown = await dusty.directory.search(ownerA, new URLSearchParams(), { background: detached.background });
     assert.equal(shown.coverage.state, "complete");
     assert.equal(shown.coverage.indexedCount, 300);
     assert.equal(shown.coverage.indexedAt, STAMP);
@@ -437,8 +486,16 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     assert.equal(stamped[0].indexed_at, STAMP);
     assert.ok(Date.parse(stamped[0].updated_at) > Date.parse(stamped[0].indexed_at));
 
-    // The next request builds the replacement in its own slot, promotes it, and
-    // answers from it: the renamed alias is what the search now finds.
+    // The replacement the boundary was handed is the one that rebuilds: it was
+    // held at the gate while the answer was composed, and once released it reads
+    // the renamed rows, promotes them, and empties its own slot.
+    hold.release();
+    await detached.settle();
+    assert.ok(dustyCalls.some(call => call.kind === "page"));
+    await dusty.store.flush();
+
+    // The next isolate answers from the promoted replacement: the renamed alias is
+    // what the search now finds, and there is no refresh left beside it.
     const refreshCalls = [];
     const refresh = isolateOver(db, datasets, refreshCalls, options);
     const refreshed = await refresh.directory.search(ownerA, new URLSearchParams({ q: "renamed" }));
@@ -447,7 +504,6 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     assert.equal(refreshed.pagination.totalCount, 300);
     assert.equal("indexing" in refreshed.coverage, false);
     assert.equal(refreshed.licenses[0].alias, "renamed");
-    assert.ok(refreshCalls.some(call => call.kind === "page"));
     await refresh.store.flush();
     // One row set at the account's key, at the provider's own total, with the
     // refresh slot emptied behind it: a replacement never doubles the index.

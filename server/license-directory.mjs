@@ -299,6 +299,14 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
   if (store !== null && (typeof store.load !== "function" || typeof store.append !== "function" || typeof store.complete !== "function" || typeof store.reset !== "function")) throw new Error("LICENSE_DIRECTORY_STORE_INVALID");
   const cache = new Map();
   const groupCache = new Map();
+  // The isolate's record of the replacement building behind an answer, one entry
+  // per account key. `running` marks the segment in flight, `state` is that
+  // segment's own progress, and `progress` holds the counts the last finished
+  // segment reported, so the next read continues from where the replacement
+  // actually got to instead of reporting zero again. `superseded` is set by
+  // `invalidate`: a replacement whose rows were read before a write that made the
+  // index wrong on purpose must not promote them afterwards.
+  const refreshes = new Map();
   const touch = (bucket, key, value) => { bucket.delete(key); bucket.set(key, value); return value; };
 
   async function build(session) {
@@ -400,10 +408,10 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * that implies, and answers with that progress when the budget runs out, so the
    * next invocation continues instead of starting over.
    */
-  async function buildDurable(session, key, { refresh = false, seed = false } = {}) {
+  async function buildDurable(session, key, { refresh = false, seed = false, background = null } = {}) {
     const state = { pageSize: null, probeHonored: false, probeFellBack: false, probes: 0, pages: 0, owned: null, indexed: 0, complete: false, spent: 0 };
     try {
-      const result = await indexInventoryDurable(session, key, state, refresh, seed);
+      const result = await indexInventoryDurable(session, key, state, refresh, seed, background);
       state.owned = result.totalCount;
       state.indexed = result.indexedCount;
       state.complete = result.complete;
@@ -492,7 +500,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    *   - a snapshot past the maximum age is not served as current, and its rows go
    *     with the refresh that could never finish it.
    */
-  async function indexInventoryDurable(session, key, state, refresh = false, seed = false) {
+  async function indexInventoryDurable(session, key, state, refresh = false, seed = false, background = null) {
     const persisted = await store.load(key);
     if (persisted?.state.complete === true) {
       const pendingDetails = detailsPending(persisted.state);
@@ -506,7 +514,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
         // whole point of `refresh=1` is to replace a snapshot that is still
         // inside its TTL.
         if (!refresh && age <= ttlMs && !pendingDetails) return Object.freeze({ complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null, detailsComplete: true });
-        return await serveSnapshotAndRefresh(session, key, state, persisted, index, refresh, pendingDetails);
+        return await serveSnapshotAndRefresh(session, key, persisted, index, refresh, pendingDetails, background);
       }
       // Past the maximum age the snapshot is not served as current, whatever else
       // happens: the rows go, and the refresh built against those rows goes with
@@ -538,48 +546,151 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
   /**
    * Serve the complete snapshot, and refresh behind the answer.
    *
-   * The first answer of a dusty episode is the snapshot alone: it stamps the
-   * stored row without rebuilding anything, so that request spends no provider
-   * read at all. The next request is the one that builds the replacement, and
-   * every request in between keeps answering from the snapshot - with the
-   * replacement's own progress beside it - until a build that reached the
-   * provider's total replaces it.
+   * Every answer of a dusty episode is the snapshot: the rows already in the
+   * store, stamped as served-old, with the replacement building beside the
+   * answer rather than in front of it. No request in the episode spends the
+   * operator's wait on the provider, and every request in between keeps
+   * answering from the snapshot - with the replacement's own progress beside it
+   * - until a build that reached the provider's total replaces it.
    *
    * The stamp is the durable half of "this snapshot was served old, so the next
-   * request owes the refresh": completing a build always writes `updatedAt` equal
-   * to `indexedAt`, so the two stamps differing is exactly the owed refresh, and
-   * it survives the isolate that served the first answer. Without it the wait
-   * would come back, one request later, wherever the operator's next search
-   * happened to land.
+   * request owes the refresh": completing a build always writes `updatedAt`
+   * equal to `indexedAt`, so the two stamps differing is exactly the owed
+   * refresh, and it survives the isolate that served this answer. Without it an
+   * isolate recycled mid-refresh would leave a snapshot no later isolate knew to
+   * replace.
    */
-  async function serveSnapshotAndRefresh(session, key, state, persisted, index, force = false, pendingDetails = false) {
-    // The stamp-only first answer exists to keep a dusty snapshot from making the
-    // operator's search wait for a provider. A forced refresh has already asked
-    // for that wait, so it builds the replacement in this invocation instead of
-    // spending this one on the stamp and the next one on the work.
-    if (!force && persisted.state.updatedAt === persisted.state.indexedAt) {
-      store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: nextRefreshStamp(persisted.state.indexedAt) });
+  async function serveSnapshotAndRefresh(session, key, persisted, index, force = false, pendingDetails = false, background = null) {
+    // A forced refresh - `refresh=1` - has already asked for the wait, so this
+    // invocation builds the replacement in front of the operator instead of
+    // building it behind the answer. It still never starts a second walk over a
+    // slot that already has one: a replacement already running is the rebuild
+    // that was asked for, so the forced read waits for that one.
+    if (force) {
+      const replacement = await beginRefresh(session, key, persisted, background).promise;
+      if (replacement.index) {
+        return Object.freeze({ complete: true, totalCount: replacement.index.records.length, indexedCount: replacement.index.records.length, index: replacement.index, refreshing: null, detailsComplete: true });
+      }
       return Object.freeze({
         complete: true,
         totalCount: index.totalCount,
         indexedCount: index.records.length,
         index,
-        refreshing: { indexedCount: 0, providerTotal: index.totalCount },
+        refreshing: { indexedCount: replacement.indexedCount, providerTotal: replacement.providerTotal ?? index.totalCount },
         detailsComplete: !pendingDetails,
       });
     }
-    const replacement = await refreshBehind(session, key, state, persisted);
-    if (replacement.index) {
-      return Object.freeze({ complete: true, totalCount: replacement.index.records.length, indexedCount: replacement.index.records.length, index: replacement.index, refreshing: null, detailsComplete: true });
-    }
+    // A snapshot past the refresh interval is still an answer: it is served as it
+    // is, with the replacement building behind the response, so the wait for the
+    // provider is never on the operator's screen while the rows to show are
+    // already here. The stamp below records durably that this snapshot was served
+    // old, and the replacement is handed to the request boundary through
+    // `background` because it outlives the response that started it.
+    store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: nextRefreshStamp(persisted.state.indexedAt) });
+    const entry = beginRefresh(session, key, persisted, background);
     return Object.freeze({
       complete: true,
       totalCount: index.totalCount,
       indexedCount: index.records.length,
       index,
-      refreshing: { indexedCount: replacement.indexedCount, providerTotal: replacement.providerTotal ?? index.totalCount },
+      refreshing: refreshProgress(entry, index),
       detailsComplete: !pendingDetails,
     });
+  }
+
+  /**
+   * Start the replacement for one account, or join the one already running.
+   *
+   * The entry is registered before the walk begins, so a read that arrives while
+   * this one is still setting the walk up joins it instead of reserving a second
+   * slot: one account has one replacement in flight at a time in this isolate,
+   * which is what keeps two concurrent reads from walking the same rows twice.
+   * A segment that stops on its budget stays behind as its own progress, so the
+   * next read resumes it and reports the counts it reached rather than starting
+   * from zero.
+   *
+   * `background` is the request boundary's handle on work that outlives the
+   * response - on the Worker, the execution context's `waitUntil`, so the
+   * replacement is not killed when the response returns. Without one the
+   * rejection is still handled here rather than left unhandled.
+   */
+  function beginRefresh(session, key, persisted, background) {
+    const existing = refreshes.get(key);
+    if (existing?.running === true) return existing;
+    const entry = existing ?? { running: false, state: null, progress: null, promise: null, superseded: false };
+    if (!existing) {
+      // Bound the isolate's registry the way the caches beside it are bounded. A
+      // segment that is not running is the safe one to drop: the durable slot
+      // still holds its prefix, so only the in-memory counts go, while a running
+      // one is exactly the reservation that keeps a second read from walking the
+      // same rows.
+      if (refreshes.size >= MAX_CACHE_ENTRIES) {
+        for (const [candidate, held] of refreshes) {
+          if (held.running === false) { refreshes.delete(candidate); break; }
+        }
+      }
+      refreshes.set(key, entry);
+    }
+    entry.running = true;
+    // The segment measures its own progress. It is deliberately a fresh object
+    // rather than the answering invocation's: that invocation stamps its own
+    // counts on its own state on the way out, and those must never overwrite the
+    // counts a walk that is still running is reporting.
+    entry.state = refreshState();
+    entry.superseded = false;
+    entry.promise = refreshBehind(session, key, entry, persisted).then(result => {
+      if (refreshes.get(key) !== entry) return result;
+      // A promoted replacement is the account's new snapshot: the next read
+      // answers from it and owes no refresh, so the reservation goes with it.
+      if (result?.index) {
+        refreshes.delete(key);
+        return result;
+      }
+      // Progress, not failure: the rows are durable in the replacement's slot,
+      // and the next read is the one that continues them.
+      entry.running = false;
+      entry.progress = { indexedCount: result.indexedCount ?? 0, providerTotal: result.providerTotal ?? null };
+      return result;
+    }, error => {
+      if (refreshes.get(key) === entry) refreshes.delete(key);
+      throw error;
+    });
+    // The replacement outlives the response, so its rejection has to be someone's
+    // to catch: the request boundary's handle when there is one, and this
+    // isolate's own quiet catch otherwise.
+    if (typeof background === "function") {
+      try { background(entry.promise); } catch { entry.promise.catch(() => {}); }
+    } else {
+      entry.promise.catch(() => {});
+    }
+    return entry;
+  }
+
+  /**
+   * One replacement segment's own measure of how far it has got. It is the same
+   * shape the durable build carries, so `walkDurable` reads it the same way it
+   * reads the account slot's.
+   */
+  function refreshState() {
+    return { pageSize: null, probeHonored: false, probeFellBack: false, probes: 0, pages: 0, owned: null, indexed: 0, complete: false, spent: 0 };
+  }
+
+  /**
+   * The counts a served snapshot reports for the replacement beside it: the
+   * segment running now when there is one, otherwise the last counts a finished
+   * segment reported, and the snapshot's own total only when nothing has been
+   * measured yet.
+   */
+  function refreshProgress(entry, index) {
+    const live = entry.state;
+    const indexedCount = Math.max(
+      Number.isSafeInteger(entry.progress?.indexedCount) ? entry.progress.indexedCount : 0,
+      Number.isSafeInteger(live?.indexed) ? live.indexed : 0,
+    );
+    const providerTotal = Number.isSafeInteger(live?.owned)
+      ? live.owned
+      : Number.isSafeInteger(entry.progress?.providerTotal) ? entry.progress.providerTotal : index.totalCount;
+    return { indexedCount, providerTotal };
   }
 
   /**
@@ -643,7 +754,8 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * It returns the promoted index, or how far the replacement has got - which is
    * progress rather than failure, and is what the next request continues.
    */
-  async function refreshBehind(session, key, state, persisted) {
+  async function refreshBehind(session, key, entry, persisted) {
+    const state = entry.state;
     const slot = refreshSlot(key);
     try {
       let stored = await store.load(slot);
@@ -671,6 +783,14 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       }
       const built = await store.load(slot);
       const totalCount = built?.state?.providerTotal ?? built?.records?.length ?? 0;
+      // A verified alias write while this replacement ran makes the index wrong
+      // on purpose, and the rows a replacement read before that write are not
+      // allowed to promote over the rebuild it asked for: they go, and the
+      // snapshot keeps answering until a later refresh reads the new state.
+      if (entry.superseded) {
+        store.reset(slot);
+        return { indexedCount: state.indexed ?? 0, providerTotal: state.owned ?? null };
+      }
       // Only the account's whole row set is a replacement: a slot whose records
       // and reported total disagree is never promoted, and the snapshot keeps
       // answering instead.
@@ -1024,7 +1144,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * with a refresh indicator when that snapshot is old enough to be replaced - or
    * the honest progress of a build that has not finished.
    */
-  async function load(session, { refresh = false, seed = false } = {}) {
+  async function load(session, { refresh = false, seed = false, background = null } = {}) {
     const key = sessionKey(session);
     const cached = cache.get(key);
     // A forced rebuild skips the warm answer: replacing it is what it was asked
@@ -1035,7 +1155,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     const startBuild = (forced, allowSeed) => {
       if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
       const pending = store
-        ? buildDurable(session, key, { refresh: forced, seed: allowSeed })
+        ? buildDurable(session, key, { refresh: forced, seed: allowSeed, background })
         : build(session).then(index => ({ state: "ready", index, detailsComplete: true }));
       cache.set(key, { pending, refresh: forced });
       pending.then(result => {
@@ -1076,7 +1196,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * envelope follows. A non-empty durable account normally reaches the identity
    * seed before this branch, so the first useful paint is not blank.
    */
-  async function snapshot(session, params = new URLSearchParams()) {
+  async function snapshot(session, params = new URLSearchParams(), { background = null } = {}) {
     const { refresh } = parseLicenseInventoryQuery(params);
     // Groups are part of the static catalog returned by this route. An explicit
     // inventory rebuild should re-read them too, while the client continues to
@@ -1089,7 +1209,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       // second time for the same account.
       if (!groupCache.get(key)?.pending) groupCache.delete(key);
     }
-    const loaded = await load(session, { refresh, seed: true });
+    const loaded = await load(session, { refresh, seed: true, background });
     let groupIndex = null;
     let groupsError = null;
     try {
@@ -1135,9 +1255,9 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     };
   }
 
-  async function search(session, params = new URLSearchParams()) {
+  async function search(session, params = new URLSearchParams(), { background = null } = {}) {
     const selection = parseLicenseDirectoryQuery(params);
-    const loaded = await load(session);
+    const loaded = await load(session, { background });
     if (loaded.state === "building") return buildingResult(selection, loaded.progress);
     // A snapshot request may have seeded the fast membership catalog while its
     // detailed list replacement is still running. Search keeps its original
@@ -1202,6 +1322,14 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     const key = sessionKey(session);
     cache.delete(key);
     groupCache.delete(key);
+    // A replacement already running read its rows before the write that made the
+    // index wrong, so it is told not to promote them and stops being this
+    // isolate's refresh in flight.
+    const running = refreshes.get(key);
+    if (running) {
+      running.superseded = true;
+      refreshes.delete(key);
+    }
     // A verified alias write is the one event that makes an index wrong on
     // purpose rather than merely old, so the durable rows go with the in-memory
     // ones: the next search rebuilds from the provider instead of serving the

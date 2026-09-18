@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, readLicenseInventoryBatchPage, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
-import { mergeInventoryWalkSnapshot, walkLicenseInventoryBatches } from "./license-inventory-batch";
+import { mergeInventoryWalkPrefixSnapshot, mergeInventoryWalkSnapshot, walkLicenseInventoryBatches, type LicenseInventoryWalkPrefix } from "./license-inventory-batch";
 import { LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS, licenseDirectoryStatus, mergeLicenseDirectoryRead } from "./license-directory-status";
 import { startResourceRead, type Resource } from "./resource-state";
 
@@ -131,6 +131,14 @@ export function licenseInventoryProgressLabel(progress: { indexedCount: number; 
  * progress instead of replacing it with an empty read, but only while another
  * attempt is still coming: on the last attempt no poll remains that could find a
  * healthy answer, so the failure stands as the failure it is.
+ *
+ * One partial read never erases another. The durable route serves rows only once
+ * its index is whole, so a `building` answer from it carries no rows at all,
+ * while a walked prefix carries the account's own contiguous head. A building
+ * answer therefore leaves rows that are already on screen alone - those rows and
+ * their own indexed count are the honest progress the operator is watching - and
+ * a durable failure only withdraws them once no poll could find a healthy answer
+ * and there are no walked rows to keep.
  */
 export function mergeLicenseInventoryRead(
   previous: Resource<LicenseInventorySnapshot> | null,
@@ -142,6 +150,14 @@ export function mergeLicenseInventoryRead(
   if (value.loading) return carried ? { ...carried, loading: true } : value;
   const before = carried?.data ?? null;
   const next = value.data;
+  // Prefix rows are not a build's progress marker: they are the account's own
+  // first pages, already read. A building answer - the durable build reporting
+  // how far its index has got - must not take them back, or a walk that is ahead
+  // of the durable build would flicker between its rows and an empty table every
+  // poll. The complete answer below still replaces the prefix outright.
+  if (next?.coverage.state === "building" && before?.coverage.state === "building" && before.licenses.length > 0) {
+    return { ...value, data: before };
+  }
   const rebuildingCoverage = next?.coverage.state === "building"
     ? { indexedCount: next.coverage.indexedCount, providerTotal: next.coverage.providerTotal }
     : next?.coverage.state === "complete" && next.coverage.indexing
@@ -164,7 +180,7 @@ export function mergeLicenseInventoryRead(
       },
     };
   }
-  if (!next && value.error && before?.coverage.state === "building") return attemptsExhausted ? value : { ...value, data: before };
+  if (!next && value.error && before?.coverage.state === "building") return attemptsExhausted && before.licenses.length === 0 ? value : { ...value, data: before };
   // A forced rebuild can fail after a complete catalog was already on screen.
   // Keep that known-good snapshot with the error attached so operators can
   // continue filtering and inspecting it instead of mistaking a transient
@@ -319,12 +335,14 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
       setResult(onScreen);
     }
     const exhausted = () => attempts >= LICENSE_INVENTORY_BUILD_MAX_ATTEMPTS;
-    const publish = (value: Resource<LicenseInventorySnapshot>) => {
+    const publish = (value: Resource<LicenseInventorySnapshot>, { settle = true }: { settle?: boolean } = {}) => {
       // Consume the marker once the resource read settles. The loading
       // publication is synchronous, so retaining it through that first callback
       // lets a StrictMode/remount restart an explicitly requested refresh if the
-      // request is aborted before it reaches the server.
-      if (forced && !value.loading && forceNext.current === key) forceNext.current = null;
+      // request is aborted before it reaches the server. A walk prefix is not a
+      // read settling - it is progress toward the rebuild the operator asked for
+      // - so only the durable read's own answer may consume the marker.
+      if (settle && forced && !value.loading && forceNext.current === key) forceNext.current = null;
       onScreen = mergeLicenseInventoryRead(onScreen, value, key, { attemptsExhausted: exhausted() });
       resultRef.current = onScreen;
       setResult(onScreen);
@@ -335,17 +353,40 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
     // walk folds the identical provider pages in a handful of concurrent waves,
     // so both reads start together and whichever answers a whole catalog first
     // wins. A complete durable answer aborts the walk rather than paying for the
-    // same rows twice.
+    // same rows twice. Until then the walk publishes its contiguous prefix, so
+    // the table paints the account's first pages in about a wave instead of
+    // staying empty for the whole walk - as a `building` snapshot, which the page
+    // renders as rows plus progress, never as the whole account.
     const walker = new AbortController();
     let walked = false;
     const walkCatalog = async () => {
       if (walked) return;
       walked = true;
       const generation = currentInventoryCacheGeneration(key);
+      // A prefix belongs only to the account the walk started under: a superseded
+      // account, a left page, or an aborted walk publishes nothing, exactly as the
+      // completed walk is discarded below.
+      const publishPrefix = (prefix: LicenseInventoryWalkPrefix) => {
+        if (cancelled || walker.signal.aborted || generation !== currentInventoryCacheGeneration(key)) return;
+        const current = resultRef.current?.identity === key ? resultRef.current : null;
+        // A durable read that already answered a whole catalog is the account, and
+        // the walk behind it has nothing to add. This is also the state the walker
+        // is aborted in below, so the race is only the pages already in flight.
+        if (current?.data?.coverage.state === "complete") return;
+        publish({
+          identity: key,
+          data: mergeInventoryWalkPrefixSnapshot(current?.data ?? null, prefix),
+          loading: false,
+          error: null,
+          partial: false,
+          missing: [],
+        }, { settle: false });
+      };
       try {
         const walk = await walkLicenseInventoryBatches({
           readBatch: query => readLicenseInventoryBatchPage(query, undefined, walker.signal),
           signal: walker.signal,
+          onPrefix: publishPrefix,
         });
         // A walk that finished for a superseded account, or after the page was
         // left, is discarded: only the account still on screen may take its rows.
@@ -355,8 +396,9 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
         publish({ identity: key, data, loading: false, error: null, partial: false, missing: [] });
       } catch {
         // The durable index remains the source of truth and its poll carries on.
-        // A failed, aborted, or superseded walk publishes nothing at all, so a
-        // short read can never be mistaken for the account's whole catalog.
+        // A failed, aborted, or superseded walk publishes no catalog: only the
+        // contiguous prefixes it had already folded stay on screen, and a
+        // complete durable answer still replaces them.
       }
     };
     const read = () => {

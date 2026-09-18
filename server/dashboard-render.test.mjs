@@ -490,6 +490,18 @@ test("the complete license inventory renders every snapshot row and takes stage 
   assert.match(building, /aria-busy="true"/);
   assert.match(building, /Indexing 40 of 5,005 licenses/);
   assert.equal((building.match(/role="row"/g) ?? []).length, rows.length + 1);
+  // A walked prefix paints its rows under a loading catalog. The single status
+  // line names the walked count against the provider's own total, and the
+  // freshness note says the loaded records - not a complete snapshot - stay
+  // visible, so nothing on the page claims the account is whole.
+  assert.match(building, /Indexing 40 of 5,005 licenses… The loaded records remain visible while it finishes\./);
+  assert.doesNotMatch(building, /complete snapshot remains visible/);
+  assert.match(building, /<div class="license-table-meta"><span>12 of 12 licenses shown so far<\/span><\/div>/);
+  assert.match(building, /All returned<span class="license-chip-count">—<\/span>/);
+  assert.match(building, /stat-rail-label">Total inventory<\/p><p class="stat-rail-value break-all tabular-nums">—<\/p>/);
+  assert.match(building, /Snapshot<\/strong> still loading/);
+  assert.doesNotMatch(building, /complete account catalog and check-ins are reused until rebuild/);
+  assert.doesNotMatch(building, /Search all 12 licenses/);
   // A failed rebuild behind a complete snapshot keeps the snapshot; only a read
   // that left nothing behind it may say the inventory is unavailable.
   const stale = render("LicenseInventory", inventoryProps({ licenses: rows, phase: "ready", error: "Nope" }));

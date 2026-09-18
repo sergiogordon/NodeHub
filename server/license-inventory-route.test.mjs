@@ -138,13 +138,18 @@ test("the durable inventory route shows membership rows before detailed list met
   assert.equal(seeded.sources.find(source => source.id === "licenses.list").state, "unavailable");
   assert.equal(listReads(), 0);
 
-  // The first follow-up starts the bounded list walk. It can still return the
-  // identity rows immediately if the detailed replacement needs more polls.
-  const armed = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  // The first follow-up answers with the identity rows immediately and hands the
+  // bounded list walk to the request boundary, which is what keeps the walk from
+  // being on the operator's screen.
+  const detached = [];
+  const armed = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams(), { background: work => { detached.push(work); } });
   assert.equal(armed.data.licenses.length, FLEET);
-  assert.equal(armed.data.coverage.indexing, undefined);
-  assert.equal(armed.data.coverage.detailsComplete, undefined);
+  assert.equal(armed.data.coverage.detailsComplete, false);
+  assert.deepEqual(armed.data.coverage.indexing, { indexedCount: 0, providerTotal: FLEET });
   assert.ok(listReads() > 0);
+  // The walk the boundary was handed is the one that completes the catalog, and
+  // the answer after it is the promoted detail rows.
+  await Promise.all(detached.splice(0));
   const complete = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
   assert.equal(complete.state, "ok");
   assert.equal(complete.data.coverage.detailsComplete, undefined);

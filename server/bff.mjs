@@ -1443,20 +1443,43 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     flushTail = current.catch(() => {});
     return current;
   };
-  const scheduleMessageScanExecution = (req, execution) => {
-    const background = Promise.resolve(execution)
+  /**
+   * Run work that outlives the response that started it.
+   *
+   * A Worker may be recycled the moment the response is written, so work that is
+   * deliberately detached from the answer is handed to the runtime's own lifetime
+   * hook when the request carries one; on a Node-style request the process keeps
+   * the promise alive and this boundary catches its rejection rather than leaving
+   * it unhandled. Every durable write the work queues is flushed afterwards,
+   * because the request boundary's own flush has already run by then - a store
+   * delta queued after that flush is otherwise never written.
+   */
+  const superviseDetachedWork = (req, work, { failureEvent, persistEvent }) => {
+    const background = Promise.resolve(work)
       .catch(error => {
-        console.error(JSON.stringify({ event: "message_scan_background_failed", code: error?.code ?? error?.message ?? "unknown" }));
+        console.error(JSON.stringify({ event: failureEvent, code: error?.code ?? error?.message ?? "unknown" }));
       })
       .then(() => flushStorage())
       .catch(error => {
-        console.error(JSON.stringify({ event: "message_scan_background_persist_failed", code: error?.code ?? error?.message ?? "unknown" }));
+        console.error(JSON.stringify({ event: persistEvent, code: error?.code ?? error?.message ?? "unknown" }));
       });
     if (typeof req.waitUntil === "function") {
       try { req.waitUntil(background); return; } catch { /* Node-style requests have no Worker lifetime hook. */ }
     }
     void background;
   };
+  const scheduleMessageScanExecution = (req, execution) => superviseDetachedWork(req, execution, {
+    failureEvent: "message_scan_background_failed",
+    persistEvent: "message_scan_background_persist_failed",
+  });
+  // The replacement license index is built behind the row-complete answer that
+  // served a stale snapshot, so the operator never waits for the provider walk
+  // that replaces it. That work is still real: it is the only thing that
+  // freshens the store, so it is kept alive here and its writes are flushed.
+  const scheduleLicenseIndexRefresh = (req, work) => superviseDetachedWork(req, work, {
+    failureEvent: "license_directory_refresh_failed",
+    persistEvent: "license_directory_refresh_persist_failed",
+  });
 
   const handleRequest = async function bffRequestHandler(req, res) {
     if (refreshDemoFixture()) demoLicenseDirectory.invalidate(fixtureSession);
@@ -2262,7 +2285,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (!hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
         const session = await walletSessions.requireSession(sessionContext);
         authorizeAccount(session, "account.read");
-        const result = await liveData.load(url.pathname, sessionContext, url.searchParams);
+        const result = await liveData.load(url.pathname, sessionContext, url.searchParams, {
+          background: work => scheduleLicenseIndexRefresh(req, work),
+        });
         json(res, result.state === "unavailable" ? 503 : 200, result, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "LIVE_READ_FAILED"), requestId, allowedOrigin);

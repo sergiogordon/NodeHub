@@ -4,6 +4,7 @@ import {
   LICENSE_INVENTORY_BATCH_CONCURRENCY,
   countLicenseInventory,
   createLicenseInventoryScan,
+  mergeInventoryWalkPrefixSnapshot,
   mergeInventoryWalkSnapshot,
   parseLicenseInventoryBatch,
   walkLicenseInventoryBatches,
@@ -96,7 +97,7 @@ function fakeRoute(options = {}) {
 
 const expectedIds = (total = 25) => Array.from({ length: total }, (_, index) => licenseId(index));
 
-test("a batched account is walked to its own last page before anything is published", async () => {
+test("a batched account is walked to its own last page before its catalog is published", async () => {
   const route = fakeRoute();
   const walk = await walkLicenseInventoryBatches({ readBatch: route.readBatch });
   // Twenty-five rows at five per page is five pages, and the head request is the
@@ -212,6 +213,71 @@ test("a partial walk has no catalog to publish", async () => {
   assert.equal(scan.finish(), null);
 });
 
+test("the scan's prefix is the walk's own head, and a page that would leave a hole is refused", () => {
+  const scan = createLicenseInventoryScan();
+  assert.equal(scan.prefix(), null);
+  assert.equal(scan.accept(parseLicenseInventoryBatch(batchFor(0))), true);
+  const head = scan.prefix();
+  assert.deepEqual(head.licenses.map(row => row.id), expectedIds(PAGE_SIZE));
+  assert.deepEqual(head.coverage, { state: "building", indexedCount: PAGE_SIZE, providerTotal: 25, pageSize: PAGE_SIZE, anchor: ANCHOR, fetchedAt: AS_OF, nextOffset: PAGE_SIZE });
+  assert.equal(scan.accept(parseLicenseInventoryBatch(batchFor(PAGE_SIZE))), true);
+  const twoPages = scan.prefix();
+  // The prefix grew by exactly the page after it: contiguous, in offset order.
+  assert.deepEqual(twoPages.licenses.map(row => row.id), expectedIds(2 * PAGE_SIZE));
+  assert.equal(twoPages.coverage.nextOffset, 2 * PAGE_SIZE);
+  // A page that skips an offset is refused, so a prefix with a gap cannot exist.
+  assert.equal(scan.accept(parseLicenseInventoryBatch(batchFor(3 * PAGE_SIZE))), false);
+  assert.deepEqual(scan.prefix(), twoPages);
+});
+
+test("a walk prefix folds into a building snapshot the Licenses page validates", async () => {
+  const route = fakeRoute();
+  let head = null;
+  await walkLicenseInventoryBatches({ readBatch: route.readBatch, onPrefix: prefix => { head ??= prefix; } });
+  assert.ok(head);
+  const snapshot = mergeInventoryWalkPrefixSnapshot(null, head);
+  // The rows are real; the index is not. Nothing in the shape may be read as a
+  // completed catalog: the coverage is `building` and every timestamp is null.
+  assert.equal(snapshot.coverage.state, "building");
+  assert.equal(snapshot.coverage.indexedAt, null);
+  assert.equal(snapshot.indexedAt, null);
+  assert.equal(snapshot.coverage.indexedCount, PAGE_SIZE);
+  assert.equal(snapshot.coverage.providerTotal, 25);
+  assert.equal(snapshot.providerTotal, 25);
+  assert.equal(snapshot.licenses.length, PAGE_SIZE);
+  assert.notEqual(snapshot.licenses.length, snapshot.providerTotal);
+  assert.deepEqual(snapshot.licenses.map(row => row.id), expectedIds(PAGE_SIZE));
+  assert.deepEqual(snapshot.counts, countLicenseInventory(head.licenses));
+  // The companions the walk never reads are not invented; with nothing on screen
+  // yet they stay empty, exactly as the completed walk's merge leaves them.
+  assert.equal(snapshot.summary, null);
+  assert.deepEqual(snapshot.groups, []);
+  assert.equal(snapshot.activationCredits, null);
+
+  // The shared reader's validator is the contract the page consumes, so the merged
+  // prefix is handed to the real read path rather than asserted by hand.
+  const envelope = { version: 1, route: "/api/licenses/inventory", state: "ok", sources: [{ id: "licenses.list", state: "ok" }], data: snapshot };
+  const read = await getLicenseInventorySnapshot(false, async () => ({ ok: true, status: 200, json: async () => envelope }));
+  assert.equal(read.state, "ok");
+  assert.equal(read.data.coverage.state, "building");
+  assert.equal(read.data.licenses.length, PAGE_SIZE);
+
+  // A snapshot already on screen keeps its account summary, provider groups and
+  // credit total while the prefix replaces only the rows.
+  const previous = {
+    ...snapshot,
+    summary: { totalLicensesCount: 25, activeLicensesCount: 1, leasedLicensesCount: 1, boundLicensesCount: 1, recentlyValidLicensesCount: 1 },
+    groups: [{ id: "group-1", name: "Fleet" }],
+    activationCredits: 7,
+  };
+  const carried = mergeInventoryWalkPrefixSnapshot(previous, head);
+  assert.deepEqual(carried.summary, previous.summary);
+  assert.deepEqual(carried.groups, previous.groups);
+  assert.equal(carried.activationCredits, 7);
+  assert.equal(carried.coverage.state, "building");
+  assert.equal(carried.indexedAt, null);
+});
+
 test("the opening batch's identity overlay is applied to every row of the walk", async () => {
   const total = 10;
   const identities = Array.from({ length: total }, (_, index) => ({ id: licenseId(index), isBound: index % 3 === 0, isLeased: index % 2 === 0 }));
@@ -266,12 +332,13 @@ test("a batch that breaks any rule of the walk is refused, not repaired", () => 
   assert.ok(parseLicenseInventoryBatch(batchFor(20)));
 });
 
-test("the walk reports what it has read without publishing a partial catalog", async () => {
+test("progress reports carry counts and no rows, so a progress line cannot show a partial catalog", async () => {
   const route = fakeRoute();
   const reports = [];
   const walk = await walkLicenseInventoryBatches({ readBatch: route.readBatch, onProgress: report => reports.push(report) });
   // One report per wave: the walk names its own progress, and no report carries
-  // rows a caller could render as a finished catalog.
+  // rows a caller could render as a catalog. Rows travel through `onPrefix`,
+  // which never claims completeness; this counts-only report is the copy vehicle.
   assert.deepEqual(reports, [
     { state: "building", indexedCount: PAGE_SIZE, providerTotal: 25, pageSize: PAGE_SIZE },
     { state: "complete", indexedCount: 25, providerTotal: 25, pageSize: PAGE_SIZE },
@@ -279,6 +346,97 @@ test("the walk reports what it has read without publishing a partial catalog", a
   assert.equal("licenses" in reports[0], false);
   assert.equal("anchor" in reports[0], false);
   assert.equal(walk.licenses.length, 25);
+});
+
+test("a walk publishes its contiguous prefix as soon as it folds, and never a completion claim", async () => {
+  const route = fakeRoute();
+  const prefixes = [];
+  let callsWhenTheHeadLanded = null;
+  const walk = await walkLicenseInventoryBatches({
+    readBatch: route.readBatch,
+    onPrefix: prefix => {
+      prefixes.push(prefix);
+      if (callsWhenTheHeadLanded === null) callsWhenTheHeadLanded = route.calls.length;
+    },
+  });
+  // The head paints on its own request, so a fresh load shows rows after one wave
+  // rather than waiting for the whole account. The second wave's pages follow one
+  // at a time, each strictly longer than the last, and the page that completes the
+  // walk is published by `finish` rather than as a prefix - so no prefix ever
+  // holds the whole account.
+  assert.equal(callsWhenTheHeadLanded, 1);
+  assert.deepEqual(prefixes.map(prefix => prefix.coverage.indexedCount), [PAGE_SIZE, 10, 15, 20]);
+  for (const prefix of prefixes) {
+    // Every emission is the walk's own head in the walk's own order - a prefix of
+    // the completed catalog, never a gap, a repeat, or a reshuffle - and every one
+    // of them says `building`, because a prefix is progress and not a catalog.
+    assert.equal(prefix.coverage.state, "building");
+    assert.equal(prefix.coverage.nextOffset, prefix.coverage.indexedCount);
+    assert.equal(prefix.coverage.providerTotal, 25);
+    assert.deepEqual(prefix.licenses, walk.licenses.slice(0, prefix.licenses.length));
+    assert.deepEqual(prefix.counts, countLicenseInventory(prefix.licenses));
+  }
+  // The last prefix stops one page short of the account and still does not claim
+  // to be one: only the resolved walk is a catalog, and it carries the whole set.
+  assert.deepEqual(prefixes.at(-1).licenses, walk.licenses.slice(0, 20));
+  assert.equal(prefixes.at(-1).coverage.state, "building");
+  assert.equal(walk.coverage.state, "complete");
+  assert.equal(walk.licenses.length, 25);
+});
+
+test("a walk that fails, stalls, or is aborted publishes nothing past its honest prefix", async () => {
+  // A page bound to a different head stops the walk after the pages that were
+  // honestly folded.
+  const drifted = fakeRoute({
+    serve: ({ index }) => {
+      if (index === 1) return batchFor(0);
+      if (index === 2) return batchFor(PAGE_SIZE);
+      return batchFor(2 * PAGE_SIZE, { anchor: "b".repeat(64) });
+    },
+  });
+  const driftedPrefixes = [];
+  await assert.rejects(
+    walkLicenseInventoryBatches({ readBatch: drifted.readBatch, concurrency: 1, onPrefix: prefix => driftedPrefixes.push(prefix) }),
+    { code: "LICENSE_INVENTORY_BATCH_INVALID", status: 502 },
+  );
+  assert.deepEqual(driftedPrefixes.map(prefix => prefix.coverage.indexedCount), [PAGE_SIZE, 2 * PAGE_SIZE]);
+  assert.equal(driftedPrefixes.at(-1).coverage.state, "building");
+
+  // A page that repeats a row is refused before it can be published, so the
+  // prefix stops where the walk was still one single pass.
+  const duplicated = fakeRoute({
+    serve: ({ index }) => {
+      if (index === 1) return batchFor(0);
+      const page = batchFor(PAGE_SIZE);
+      page.licenses[page.licenses.length - 1] = { id: licenseId(0) };
+      return page;
+    },
+  });
+  const duplicatedPrefixes = [];
+  await assert.rejects(
+    walkLicenseInventoryBatches({ readBatch: duplicated.readBatch, concurrency: 1, onPrefix: prefix => duplicatedPrefixes.push(prefix) }),
+    { code: "LICENSE_INVENTORY_BATCH_INVALID", status: 502 },
+  );
+  assert.deepEqual(duplicatedPrefixes.map(prefix => prefix.coverage.indexedCount), [PAGE_SIZE]);
+
+  // An account switch mid-walk keeps the prefix it had folded and issues no
+  // further page.
+  const controller = new AbortController();
+  const aborted = fakeRoute({
+    serve: async ({ index }) => {
+      if (index === 1) return batchFor(0);
+      if (index === 2) return batchFor(PAGE_SIZE);
+      controller.abort();
+      throw new DOMException("Aborted", "AbortError");
+    },
+  });
+  const abortedPrefixes = [];
+  await assert.rejects(
+    walkLicenseInventoryBatches({ readBatch: aborted.readBatch, signal: controller.signal, concurrency: 1, onPrefix: prefix => abortedPrefixes.push(prefix) }),
+    error => error.name === "AbortError",
+  );
+  assert.deepEqual(abortedPrefixes.map(prefix => prefix.coverage.indexedCount), [PAGE_SIZE, 2 * PAGE_SIZE]);
+  assert.equal(abortedPrefixes.at(-1).coverage.state, "building");
 });
 
 test("a completed walk folds into the snapshot the Licenses page validates", async () => {

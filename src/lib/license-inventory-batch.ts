@@ -13,9 +13,19 @@
  * the provider's own total, and the anchor that binds the walk to one account's
  * head page. This walker folds batches in offset order, requests the next pages
  * concurrently, and stops the moment a batch repeats, conflicts, stops making
- * progress, or leaves the walk short of the provider's own total - a partial
- * walk publishes nothing, so the caller can fall back to the durable snapshot
- * instead of rendering a smaller account as if it were the whole one.
+ * progress, or leaves the walk short of the provider's own total - so the caller
+ * can fall back to the durable snapshot instead of rendering a smaller account
+ * as if it were the whole one.
+ *
+ * Rows do not have to wait for the whole walk. Each folded page publishes the
+ * walk's contiguous prefix through `onPrefix`, because a prefix of the walk is a
+ * prefix of the catalog: it starts at offset 0, grows one page at a time, and is
+ * in the exact order the completed walk publishes. What a prefix never does is
+ * claim the account is whole - its coverage says `building`, and only the batch
+ * that reaches the provider's own total completes the walk. A walk that repeats,
+ * conflicts, stalls, is aborted, or is superseded therefore publishes nothing
+ * beyond the prefix it had already established, so the caller can paint those
+ * rows honestly and still fall back to the durable snapshot for the rest.
  */
 
 import type { LicenseInventorySnapshot } from "./bff-client";
@@ -131,6 +141,35 @@ export type LicenseInventoryWalk = {
   };
 };
 
+/**
+ * A contiguous prefix of a walk that is still in flight, in exactly the order
+ * the completed walk will publish its rows.
+ *
+ * A prefix is the rows the walk has honestly folded, not a smaller account: it
+ * begins at offset 0, grows one page at a time, and never carries a gap or a row
+ * out of order, so it is always a prefix of the catalog `finish` answers with.
+ * The coverage therefore says `building` - the provider's own total is the only
+ * completeness proof, and a prefix is measured progress toward it. `nextOffset`
+ * names the page the walk folds next, so a caller can tell the walk is still
+ * moving without reading a completeness claim into the rows.
+ */
+export type LicenseInventoryWalkPrefix = {
+  source: "upstream" | "synthetic-fixture";
+  licenses: LicenseInventoryBatchRow[];
+  counts: LicenseInventoryCounts;
+  /** How many identities the opening batch contributed to the overlay. */
+  identitiesFound: number;
+  coverage: {
+    state: "building";
+    indexedCount: number;
+    providerTotal: number;
+    pageSize: number;
+    anchor: string;
+    fetchedAt: string;
+    nextOffset: number;
+  };
+};
+
 export type LicenseInventoryWalkProgress = {
   state: "building" | "complete";
   nextOffset: number | null;
@@ -142,9 +181,10 @@ export type LicenseInventoryWalkProgress = {
 
 /**
  * What a walk has read so far, for copy that names the walk rather than a
- * spinner. It carries counts and no rows: the rows are published only once the
- * whole account has been folded, so a progress line can never disagree with the
- * catalog that follows it.
+ * spinner. It carries counts and no rows: the rows travel through `onPrefix` as
+ * the walk's own contiguous prefix, so a counts-only progress line can never
+ * disagree with the rows beside it, and a partial catalog is never described as
+ * the whole account.
  */
 export type LicenseInventoryWalkReport = {
   state: "building" | "complete";
@@ -337,6 +377,18 @@ export type LicenseInventoryScan = {
   readonly progress: LicenseInventoryWalkProgress | null;
   /** Rows accepted so far, against the route's own row ceiling. */
   readonly rows: number;
+  /**
+   * The contiguous prefix folded so far, in the same order the completed walk
+   * publishes, or null before the opening batch is accepted.
+   *
+   * Every page in the table is the page directly after the last accepted page -
+   * `accept` refuses anything else - so this reads offsets upward from zero and
+   * stops at the first page the walk has not folded. A gap, a repeat, or a page
+   * out of order cannot appear here, because the walk refuses them before they
+   * reach the table. The coverage is `building`: a prefix is progress, never a
+   * claim that the account is whole, and a completed scan answers with `finish`.
+   */
+  prefix(): LicenseInventoryWalkPrefix | null;
   /** The merged catalog, or null while the scan has not completed. */
   finish(): LicenseInventoryWalk | null;
 };
@@ -369,6 +421,25 @@ export function createLicenseInventoryScan(): LicenseInventoryScan {
   const reject = () => {
     stalled = true;
     return false;
+  };
+  /**
+   * The walk's own head: pages from offset 0 upward, stopping at the first offset
+   * the walk has not folded, so a hole can only truncate this and never be
+   * described as a catalog. `accept` only ever appends the page that follows the
+   * last accepted one, so this is the row sequence `finish` publishes - a prefix
+   * of the catalog rather than a merge of whatever arrived, which is what keeps a
+   * progressive view from reshuffling when the walk ends.
+   */
+  const orderedRows = () => {
+    const licenses: LicenseInventoryBatchRow[] = [];
+    let next = 0;
+    for (const offset of [...pages.keys()].sort((left, right) => left - right)) {
+      if (offset !== next) break;
+      const page = pages.get(offset) ?? [];
+      for (const row of page) licenses.push(overlayIdentity(row, identities));
+      next = offset + page.length;
+    }
+    return licenses;
   };
   return {
     get rows() {
@@ -432,13 +503,23 @@ export function createLicenseInventoryScan(): LicenseInventoryScan {
       if (coverage.state === "complete") completed = true;
       return true;
     },
+    prefix() {
+      // A completed scan answers with `finish`; a scan that has not opened has
+      // no rows and no coverage to describe.
+      if (!opened || completed) return null;
+      const licenses = orderedRows();
+      if (licenses.length === 0) return null;
+      return {
+        source,
+        licenses,
+        counts: countLicenseInventory(licenses),
+        identitiesFound: identities.size,
+        coverage: { state: "building", indexedCount: licenses.length, providerTotal, pageSize, anchor, fetchedAt, nextOffset: expectedOffset },
+      };
+    },
     finish() {
       if (!opened || !completed) return null;
-      const ordered = [...pages.keys()].sort((left, right) => left - right);
-      const licenses: LicenseInventoryBatchRow[] = [];
-      for (const offset of ordered) {
-        for (const row of pages.get(offset) ?? []) licenses.push(overlayIdentity(row, identities));
-      }
+      const licenses = orderedRows();
       // The provider's own total is the only proof of completeness, so a row set
       // that does not reach it is not a catalog.
       if (licenses.length !== providerTotal) return null;
@@ -463,17 +544,20 @@ function abortFailure(signal?: AbortSignal): Error {
  *
  * The opening batch measures the provider's page size and anchors the walk; from
  * there the walker requests up to `concurrency` page windows at once, folds them
- * in offset order, and keeps going until the batch that reaches the provider's
- * own total arrives. Nothing is published until then: a failure anywhere - a lost
- * session, an unreachable provider, a batch that conflicts with the walk's own
- * identity, or the walk's single global deadline - rejects, so the caller falls
- * back to the durable snapshot instead of drawing a short account.
+ * in offset order, publishes each folded page as the walk's contiguous prefix,
+ * and keeps going until the batch that reaches the provider's own total arrives.
+ * The prefix is progress, not a catalog: only the resolved walk claims the
+ * provider's total. A failure anywhere - a lost session, an unreachable
+ * provider, a batch that conflicts with the walk's own identity, or the walk's
+ * single global deadline - rejects, and the caller keeps whatever prefix it had
+ * honestly published plus the durable snapshot read it started beside this walk.
  */
 export async function walkLicenseInventoryBatches({
   readBatch,
   concurrency = LICENSE_INVENTORY_BATCH_CONCURRENCY,
   signal,
   onProgress,
+  onPrefix,
   maxBatches = LICENSE_INVENTORY_BATCH_LIMIT,
   deadlineMs = LICENSE_INVENTORY_BATCH_SCAN_MS,
 }: {
@@ -482,6 +566,15 @@ export async function walkLicenseInventoryBatches({
   signal?: AbortSignal;
   /** Reports what the walk has read, as of each page it folds. */
   onProgress?: (report: LicenseInventoryWalkReport) => void;
+  /**
+   * Publishes the walk's contiguous prefix after each page it folds, so a caller
+   * can paint the rows already read without calling them the account. Every
+   * emission is strictly longer than the one before it, carries the walk's rows
+   * from offset 0 with no gap, and its coverage says `building`; only the
+   * resolved walk is a catalog. A fold that adds no rows cannot grow a prefix, so
+   * it is not repeated.
+   */
+  onPrefix?: (prefix: LicenseInventoryWalkPrefix) => void;
   maxBatches?: number;
   deadlineMs?: number;
 }): Promise<LicenseInventoryWalk> {
@@ -489,11 +582,21 @@ export async function walkLicenseInventoryBatches({
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new TypeError("LICENSE_INVENTORY_BATCH_CONCURRENCY_INVALID");
   const deadline = Date.now() + deadlineMs;
   const scan = createLicenseInventoryScan();
+  // The last prefix handed out, so a fold that adds no rows cannot republish the
+  // same row set. Prefixes only grow, so this is the only repetition possible.
+  let publishedRows = 0;
 
   const report = () => {
     const progress = scan.progress;
     if (!progress || typeof onProgress !== "function") return;
     onProgress({ state: progress.state, indexedCount: scan.rows, providerTotal: progress.providerTotal, pageSize: progress.pageSize });
+  };
+  const publishPrefix = () => {
+    if (typeof onPrefix !== "function") return;
+    const prefix = scan.prefix();
+    if (!prefix || prefix.licenses.length <= publishedRows) return;
+    publishedRows = prefix.licenses.length;
+    onPrefix(prefix);
   };
 
   const budget = () => {
@@ -513,6 +616,7 @@ export async function walkLicenseInventoryBatches({
   // The head request carries no query: it opens the walk, measures the provider's
   // page size, and anchors every batch that follows it.
   await readOne(null);
+  publishPrefix();
   report();
   let requested = 1;
   for (;;) {
@@ -542,14 +646,58 @@ export async function walkLicenseInventoryBatches({
     }));
     const raws = await Promise.all(queries.map(query => readBatch(query)));
     // Folding happens in offset order, so a wave that arrives out of order is
-    // still one single-pass walk rather than several interleaved ones.
-    for (const raw of raws) fold(raw);
+    // still one single-pass walk rather than several interleaved ones. Each page
+    // is published as soon as it is folded, so a later page that conflicts stops
+    // the walk without taking back the prefix the earlier pages established.
+    for (const raw of raws) {
+      fold(raw);
+      publishPrefix();
+    }
     report();
     requested += offsets.length;
   }
   const walk = scan.finish();
   if (!walk) throw new LicenseInventoryBatchError("LICENSE_INVENTORY_BATCH_INVALID", 502);
   return walk;
+}
+
+/**
+ * Fold a walk's in-flight prefix into the snapshot shape the Licenses page
+ * consumes, marked exactly as far as it has honestly got.
+ *
+ * The result carries the prefix's rows and its own facet counts, and its
+ * coverage says `building` with `indexedAt: null`: the rows are real, but the
+ * account is not whole, and nothing here may be read as a completed index. The
+ * companions the walk never reads (the account summary, the provider groups, the
+ * credit total) are inherited from whatever was already on screen, exactly as the
+ * completed walk's merge does, because a prefix says nothing about them.
+ *
+ * `providerTotal` is the provider's own total, so a caller can say how far the
+ * prefix has got. It is never presented as the row count the page holds.
+ */
+export function mergeInventoryWalkPrefixSnapshot(
+  previous: LicenseInventorySnapshot | null,
+  prefix: LicenseInventoryWalkPrefix,
+): LicenseInventorySnapshot {
+  const indexedAt = prefix.coverage.fetchedAt;
+  return {
+    source: prefix.source,
+    licenses: prefix.licenses,
+    summary: previous?.summary ?? null,
+    groups: previous?.groups ?? [],
+    groupsError: previous?.groupsError ?? null,
+    activationCredits: previous?.activationCredits ?? null,
+    providerTotal: prefix.coverage.providerTotal,
+    indexedAt: null,
+    coverage: {
+      state: "building",
+      indexedCount: prefix.coverage.indexedCount,
+      providerTotal: prefix.coverage.providerTotal,
+      indexedAt: null,
+    },
+    counts: prefix.counts,
+    fetchedAt: indexedAt,
+  };
 }
 
 /**
