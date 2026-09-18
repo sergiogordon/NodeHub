@@ -378,8 +378,20 @@ export function createMessageScanService({ store = createMessageScanStore(), dis
         // decision is not regenerated on reload; only an item explicitly
         // marked with a triage failure is eligible for Retry failed.
         if (existing && !retryFailed && !existing.failureCode) {
-          outcomes[index] = existing;
-          store.updateRun({ tenantId, runId: run.runId, patch: { processedCount: (store.readRun({ tenantId, runId: run.runId }).processedCount ?? 0) + 1, skippedCount: (store.readRun({ tenantId, runId: run.runId }).skippedCount ?? 0) + 1 } });
+          // Reattach the authoritative decision to this run without rerunning
+          // triage. Status is scoped by run id, so leaving the row on its prior
+          // run would make a successful repeat scan look empty in the inbox.
+          const reused = store.putItem({ ...existing, tenantId, runId: run.runId, candidate, force: true });
+          outcomes[index] = reused;
+          const current = store.readRun({ tenantId, runId: run.runId });
+          const patch = { processedCount: current.processedCount + 1, skippedCount: current.skippedCount + 1 };
+          if (reused.state === "drafts_ready") patch.draftCount = current.draftCount + 1;
+          else if (reused.state === "waiting") patch.noActionCount = current.noActionCount + 1;
+          else {
+            patch.reviewCount = current.reviewCount + 1;
+            if (reused.decision?.route === "escalation") patch.escalationCount = current.escalationCount + 1;
+          }
+          store.updateRun({ tenantId, runId: run.runId, patch });
           continue;
         }
         let result;

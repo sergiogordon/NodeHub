@@ -50,8 +50,12 @@ test("a scan persists progress, deduplicates provider ids, and exposes partial c
   // A reload/status read returns the durable item state and a second run does
   // not invoke triage again for the already-successful provider messages.
   clock += 1_000;
-  await service.scan({ tenantId: "acct-1", startedBy: "operator-1" });
+  const repeated = await service.scan({ tenantId: "acct-1", startedBy: "operator-1" });
   assert.deepEqual(seen.sort(), ["message-1", "message-2"]);
+  assert.equal(repeated.items.length, 2);
+  assert.equal(repeated.run.skippedCount, 2);
+  assert.equal(repeated.run.draftCount, 1);
+  assert.equal(repeated.run.reviewCount, 1);
 });
 
 test("only one active scan is allowed per account and retry reuses failed identities", async () => {
