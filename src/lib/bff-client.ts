@@ -193,13 +193,13 @@ export type MessageAssistBatch = {
 };
 
 export type EarningLicenseCounts = {
-  source: "upstream"; totalLicenses: number; last24h: number; last7Days: number; last30Days: number;
+  source: "upstream" | "synthetic-fixture"; totalLicenses: number; last24h: number; last7Days: number; last30Days: number;
   coverage: "complete"; basis: "positive-net-rewards"; startedAt: string; fetchedAt: string;
   history?: EarningLicenseSnapshot[];
 };
 
 export type FleetPerformanceScan = {
-  source: "upstream";
+  source: "upstream" | "synthetic-fixture";
   totalLicenses: number;
   coverage: "complete";
   startedAt: string;

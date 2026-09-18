@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
 import { authenticatedReadsFixture as authenticatedFixture, bridgeConfigFixture as bridgeFixture, kycCountriesFixture } from "./fixtures.mjs";
+import { demoAuthenticatedReadsFixture as demoFixture } from "./demo-fixture.mjs";
 import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, assertAppEnvelope, healthResponse, availableResponse, unavailableResponse, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingConversation, normalizeMessagingSummary, normalizeRewardsWithdrawals, normalizeWalletSettings } from "./schemas.mjs";
 import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
 import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
@@ -30,7 +31,7 @@ import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_
 import { assertProductionConfig } from "./production-config.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
-import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch } from "./daily-allocations.mjs";
+import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { LICENSE_PASS_WIDGET_SCRIPT_PATH, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
@@ -281,34 +282,45 @@ const FIXTURE_LICENSE_PASS_LICENSE_ID = "fixture-pass-license-1";
 /** The demo tenant the fixture widget belongs to. It is not an `acct_` row. */
 const FIXTURE_LICENSE_PASS_TENANT_ID = "acct_fixture_license_pass_widget_00000000";
 
-function fixtureLicensePassTargets(licenseIds) {
-  assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
+function fixtureLicensePassTargets(licenseIds, fixture = authenticatedFixture) {
+  assertObservedRouteShape("licenses.ids", fixture.licenses.ids);
   const wanted = new Set(licenseIds);
   const rows = [
-    ...authenticatedFixture.licenses.ids.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased })),
+    ...fixture.licenses.ids.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased })),
     { id: FIXTURE_LICENSE_PASS_LICENSE_ID, alias: "Fixture pass license", isBound: false, isLeased: false },
   ];
   return rows.filter((row) => wanted.has(row.id));
 }
 
-function fixtureMessagingTarget(params) {
+function fixtureMessagingTarget(params, fixture = authenticatedFixture) {
   const selection = params instanceof URLSearchParams
     ? parseMessagingQuery(params)
     : parseMessagingQuery(new URLSearchParams({ licenseId: String(params?.licenseId ?? ""), page: String(params?.page ?? "") }));
-  if (selection.page !== 1 || selection.licenseId !== FIXTURE_MESSAGING_LICENSE_ID) throw new ProviderError("MESSAGING_TARGET_INVALID", 404);
+  if (selection.page !== 1) throw new ProviderError("MESSAGING_TARGET_INVALID", 404);
 
-  assertObservedRouteShape("licenses.ids", authenticatedFixture.licenses.ids);
-  assertObservedRouteShape("licenses.list", authenticatedFixture.licenses.list);
-  assertObservedRouteShape("lease.id-by-license", authenticatedFixture.licenses.leaseDetails);
-  assertObservedRouteShape("messaging.eligibility", authenticatedFixture.messagingDetail.eligibility);
-  assertObservedRouteShape("messaging.conversation-for-lease", authenticatedFixture.messagingDetail.conversationForLease);
-  assertObservedRouteShape("messaging.conversation", authenticatedFixture.messagingDetail.conversation);
+  assertObservedRouteShape("licenses.ids", fixture.licenses.ids);
+  assertObservedRouteShape("licenses.list", fixture.licenses.list);
+  assertObservedRouteShape("lease.id-by-license", fixture.licenses.leaseDetails);
+  assertObservedRouteShape("messaging.eligibility", fixture.messagingDetail.eligibility);
+  assertObservedRouteShape("messaging.conversation-for-lease", fixture.messagingDetail.conversationForLease);
+  assertObservedRouteShape("messaging.conversation", fixture.messagingDetail.conversation);
 
-  const license = authenticatedFixture.licenses.list.find((row) => row.id === selection.licenseId);
-  const lease = authenticatedFixture.licenses.leaseDetails;
-  const eligibility = authenticatedFixture.messagingDetail.eligibility.find((row) => row.activeLeaseId === lease.leaseCode);
+  const license = fixture.licenses.list.find((row) => row.id === selection.licenseId);
+  if (fixture === authenticatedFixture && selection.licenseId !== FIXTURE_MESSAGING_LICENSE_ID) throw new ProviderError("MESSAGING_TARGET_INVALID", 404);
+  const eligibility = fixture.messagingDetail.eligibility.find((row) => fixture === authenticatedFixture
+    ? row.activeLeaseId === fixture.licenses.leaseDetails.leaseCode
+    : row.uloUserId === license?.leaseUserId);
   if (!license || license.isLeased !== true || !eligibility) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
-  if (eligibility.conversationId !== authenticatedFixture.messagingDetail.conversation.conversation.id) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+  const lease = fixture === authenticatedFixture
+    ? fixture.licenses.leaseDetails
+    : { leaseCode: eligibility.activeLeaseId, startAt: license.createdAt, endAt: license.leaseTo };
+  const conversationId = eligibility.conversationId;
+  const conversationForLease = fixture === authenticatedFixture
+    ? fixture.messagingDetail.conversationForLease
+    : { id: conversationId, leaseId: lease.leaseCode, unoUserId: eligibility.unoUserId, uloUserId: eligibility.uloUserId, createdAt: lease.startAt, updatedAt: new Date().toISOString(), unoBlockedAt: null, uloBlockedAt: null, unoLastReadAt: new Date(Date.now() - 86_400_000).toISOString(), uloLastReadAt: null };
+  const conversation = fixture === authenticatedFixture
+    ? fixture.messagingDetail.conversation
+    : { conversation: { id: conversationId, leaseId: lease.leaseCode, unoUserId: eligibility.unoUserId, uloUserId: eligibility.uloUserId, licenseId: license.id, createdAt: lease.startAt, updatedAt: new Date().toISOString(), unoBlockedAt: null, uloBlockedAt: null, unoLastReadAt: new Date(Date.now() - 86_400_000).toISOString(), uloLastReadAt: null }, messages: [{ id: `${conversationId}-message-1`, body: "REDACTED", sentAt: new Date(Date.now() - 3_600_000).toISOString(), senderUserId: eligibility.uloUserId, readAt: null }], hasMore: false, userRole: "uno", isArchived: false, myOptIn: true, theirOptIn: true };
 
   return {
     licenseId: license.id,
@@ -316,8 +328,8 @@ function fixtureMessagingTarget(params) {
     leaseId: lease.leaseCode,
     leaseStartAt: lease.startAt,
     leaseEndAt: lease.endAt,
-    conversationId: authenticatedFixture.messagingDetail.conversation.conversation.id,
-    conversation: authenticatedFixture.messagingDetail.conversationForLease,
+    conversationId,
+    conversation: conversationForLease,
     eligibility,
     status: {
       isBound: license.isBound,
@@ -325,14 +337,15 @@ function fixtureMessagingTarget(params) {
       flagged: license.flagged,
       attested: license.attested,
       isOnline: null,
-      uptime: null,
+    uptime: license.uptime ?? null,
       deviceName: null,
     },
+    conversationRecord: conversation,
   };
 }
 
-function fixtureMessagingData(params) {
-  const target = fixtureMessagingTarget(params);
+function fixtureMessagingData(params, fixture = authenticatedFixture) {
+  const target = fixtureMessagingTarget(params, fixture);
   const eligibility = target.eligibility;
   return {
     version: 1,
@@ -349,7 +362,7 @@ function fixtureMessagingData(params) {
         myOptedIn: eligibility.unoOptedIn,
         theirOptedIn: eligibility.uloOptedIn,
       },
-      conversation: normalizeMessagingConversation(authenticatedFixture.messagingDetail.conversation, {
+      conversation: normalizeMessagingConversation(target.conversationRecord, {
         licenseId: target.licenseId,
         leaseId: target.leaseId,
         subjectId: eligibility.unoUserId,
@@ -367,12 +380,12 @@ function fixtureMessagingData(params) {
   };
 }
 
-function fixtureMessagingPreview(body) {
+function fixtureMessagingPreview(body, fixture = authenticatedFixture) {
   if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 3 || typeof body.licenseId !== "string" || !Number.isInteger(body.page) || typeof body.body !== "string") {
     throw new ProviderError("MESSAGING_REQUEST_INVALID", 400);
   }
   const selection = new URLSearchParams({ licenseId: body.licenseId, page: String(body.page) });
-  const data = fixtureMessagingData(selection).data;
+  const data = fixtureMessagingData(selection, fixture).data;
   if (data.eligibility.isEligible !== true) throw new ProviderError("MESSAGING_NOT_ELIGIBLE", 409);
   const messageBody = normalizeMessageBody(body.body);
   const expiresAt = Date.now() + 120000;
@@ -389,8 +402,8 @@ function fixtureMessagingPreview(body) {
   };
 }
 
-function fixtureWithdrawals() {
-  return normalizeRewardsWithdrawals(authenticatedFixture.rewards.withdrawals).map((row) => ({
+function fixtureWithdrawals(fixture = authenticatedFixture) {
+  return normalizeRewardsWithdrawals(fixture.rewards.withdrawals).map((row) => ({
     date: row.createdAt,
     amountMicros: micros(row.amountMicros),
     source: "Rewards withdrawal",
@@ -422,31 +435,36 @@ function fixtureDirectoryLicense(row, identity) {
   };
 }
 
-function fixtureDashboardSummary() {
-  assertObservedRouteShape("rewards.balance", authenticatedFixture.rewards.balance);
-  assertObservedRouteShape("rewards.allocations-summary", authenticatedFixture.rewards.allocationsSummary);
-  assertObservedRouteShape("rewards.daily-statistics", authenticatedFixture.rewards.dailyStatistics);
-  assertObservedRouteShape("licenses.uno-summary", authenticatedFixture.licenses.summary);
-  assertObservedRouteShape("bridge.transit-assets", authenticatedFixture.bridge.transitAssets);
-  assertObservedRouteShape("bridge.requests", authenticatedFixture.bridge.requests);
+function fixtureDashboardSummary(fixture = authenticatedFixture) {
+  assertObservedRouteShape("rewards.balance", fixture.rewards.balance);
+  assertObservedRouteShape("rewards.allocations-summary", fixture.rewards.allocationsSummary);
+  assertObservedRouteShape("rewards.daily-statistics", fixture.rewards.dailyStatistics);
+  assertObservedRouteShape("licenses.uno-summary", fixture.licenses.summary);
+  assertObservedRouteShape("bridge.transit-assets", fixture.bridge.transitAssets);
+  assertObservedRouteShape("bridge.requests", fixture.bridge.requests);
   assertBridgeConfig(bridgeFixture);
 
-  const allocationSummary = authenticatedFixture.rewards.allocationsSummary[0] ?? null;
-  const licenseSummary = authenticatedFixture.licenses.summary[0] ?? null;
+  const allocationSummary = fixture.rewards.allocationsSummary[0] ?? null;
+  const licenseSummary = fixture.licenses.summary[0] ?? null;
   return {
     source: "synthetic-fixture",
     fetchedAt: new Date().toISOString(),
     token: { symbol: null, decimals: null },
-    balanceMicros: micros(authenticatedFixture.rewards.balance),
+    balanceMicros: micros(fixture.rewards.balance),
     pendingMicros: micros(allocationSummary?.pendingAmountMicros),
     recordedMicros: micros(allocationSummary?.totalAmountMicros),
-    daily: authenticatedFixture.rewards.dailyStatistics.map((row) => ({ date: row.date, amountMicros: micros(row.sumMicros), allocationCount: row.allocationCount })),
-    withdrawals: fixtureWithdrawals(),
+    rewardWindows: {
+      todayMicros: micros(allocationSummary?.todayAmountMicros),
+      thisWeekMicros: micros(allocationSummary?.thisWeekAmountMicros),
+      last7DaysMicros: micros(allocationSummary?.last7DaysAmountMicros),
+    },
+    daily: fixture.rewards.dailyStatistics.map((row) => ({ date: row.date, amountMicros: micros(row.sumMicros), allocationCount: row.allocationCount })),
+    withdrawals: fixtureWithdrawals(fixture),
     licenseSummary,
     bridge: {
       configuredChainCount: bridgeFixture.chains.length,
-      transitAssetCount: authenticatedFixture.bridge.transitAssets.length,
-      requestCount: authenticatedFixture.bridge.requests.length,
+      transitAssetCount: fixture.bridge.transitAssets.length,
+      requestCount: fixture.bridge.requests.length,
     },
   };
 }
@@ -583,10 +601,101 @@ function fixtureResponse(pathname, res, requestId, allowedOrigin, demoSessionEna
     route: pathname,
     state: "ok",
     reason: pathname === "/api/session" && demoSessionEnabled ? "demo_session" : "synthetic_fixture",
-    data: fixtureData(pathname, { demoSessionEnabled }),
+    data: demoSessionEnabled ? demoFixtureData(pathname) : fixtureData(pathname, { demoSessionEnabled }),
     sources: fixtureSourceStatus(pathname),
   });
   json(res, 200, body, requestId, allowedOrigin);
+}
+
+function demoFixtureData(pathname) {
+  const fixture = demoFixture;
+  switch (pathname) {
+    case "/api/session":
+      return { source: "synthetic-fixture", authenticated: true, demo: true, walletAddress: DEMO_SESSION_WALLET_ADDRESS, chainId: DEMO_SESSION_CHAIN_ID, expiresAt: null };
+    case "/api/dashboard/summary":
+      return fixtureDashboardSummary(fixture);
+    case "/api/rewards/allocations":
+      assertObservedRouteShape("rewards.allocations", fixture.rewards.allocations);
+      return { source: "synthetic-fixture", allocations: fixture.rewards.allocations.map(({ id, type, description, taskKey, createdAt, amountMicros, completedAt, availableAt }) => ({ id, type, description, taskKey, createdAt, amountMicros: micros(amountMicros), completedAt: completedAt ?? null, availableAt: availableAt ?? null })) };
+    case "/api/rewards/withdrawals":
+      assertObservedRouteShape("rewards.withdrawals", fixture.rewards.withdrawals);
+      return { source: "synthetic-fixture", withdrawals: fixtureWithdrawals(fixture) };
+    case "/api/licenses":
+      assertObservedRouteShape("licenses.groups", fixture.licenses.groups);
+      assertObservedRouteShape("licenses.list", fixture.licenses.list);
+      assertObservedRouteShape("licenses.ids", fixture.licenses.ids);
+      assertObservedRouteShape("licenses.activation-credits", fixture.licenses.activationCredits);
+      assertObservedRouteShape("licenses.activation-credit-transactions", fixture.licenses.activationCreditTransactions);
+      assertObservedRouteShape("licenses.ban-list", fixture.licenses.banList);
+      assertObservedRouteShape("licenses.uno-summary", fixture.licenses.summary);
+      return {
+        source: "synthetic-fixture",
+        summary: fixture.licenses.summary[0] ?? null,
+        groups: fixture.licenses.groups.map(group => ({ licenseCount: group.licenseCount })),
+        licenses: fixture.licenses.list.map(({ id, alias, isBound, isLeased, flagged, attested, leaseTo }) => ({ id, alias, isBound, isLeased, flagged, attested, leaseTo: isLeased ? leaseTo : null })),
+      };
+    case "/api/licenses/pending-rewards": {
+      assertObservedRouteShape("licenses.ids", fixture.licenses.ids);
+      assertObservedRouteShape("rewards.allocations", fixture.rewards.allocations);
+      const observedMs = Date.now();
+      const pendingByLicense = {};
+      const unlockAccumulators = new Map();
+      let allocationCount = 0;
+      for (const row of fixture.rewards.allocations) {
+        if (row.completedAt || !row.licenseId) continue;
+        allocationCount += 1;
+        pendingByLicense[row.licenseId] = String((BigInt(pendingByLicense[row.licenseId] ?? "0") + BigInt(row.amountMicros)).toString());
+        const accumulator = unlockAccumulators.get(row.licenseId) ?? createPendingUnlockAccumulator();
+        addPendingAllocation(accumulator, { amountMicros: row.amountMicros, availableAt: row.availableAt }, observedMs);
+        unlockAccumulators.set(row.licenseId, accumulator);
+      }
+      return { source: "synthetic-fixture", coverage: "complete", allocationCount, pendingByLicense, pendingUnlocks: { observedAt: new Date(observedMs).toISOString(), byLicense: Object.fromEntries([...unlockAccumulators].map(([licenseId, accumulator]) => [licenseId, pendingUnlockEntry(accumulator)])) } };
+    }
+    case "/api/bridge":
+      assertObservedRouteShape("bridge.transit-assets", fixture.bridge.transitAssets);
+      assertObservedRouteShape("bridge.quote", fixture.bridge.quote);
+      assertObservedRouteShape("bridge.requests", fixture.bridge.requests);
+      assertBridgeConfig(bridgeFixture);
+      return { source: "synthetic-fixture", configuredChainCount: bridgeFixture.chains.length, chains: bridgeFixture.chains, transitAssetCount: fixture.bridge.transitAssets.length, requestCount: fixture.bridge.requests.length, quote: fixture.bridge.quote, requests: normalizeBridgeRequests(fixture.bridge.requests) };
+    case "/api/account/status":
+      assertObservedRouteShape("kyc.status", fixture.kyc);
+      assertObservedRouteShape("wallet.settings", fixture.wallet);
+      assertObservedRouteShape("messaging.conversations", fixture.messaging);
+      assertObservedRouteShape("messaging.opt-in", fixture.messagingOptIn);
+      return { source: "synthetic-fixture", kyc: normalizeKycStatus(fixture.kyc), wallet: normalizeWalletSettings(fixture.wallet), messaging: normalizeMessagingSummary(fixture.messaging), optedIn: fixture.messagingOptIn };
+    case "/api/statistics":
+      assertObservedRouteShape("statistics.incentives-by-hour", fixture.statistics.incentivesByHour);
+      assertObservedRouteShape("statistics.withdrawals-summary", fixture.statistics.withdrawalsSummary);
+      assertObservedRouteShape("statistics.fleet-summary", fixture.statistics.fleetSummary);
+      assertObservedRouteShape("statistics.license-performance", fixture.statistics.licensePerformance);
+      assertObservedRouteShape("statistics.license-daily", fixture.statistics.licenseDaily);
+      return { source: "synthetic-fixture", fetchedAt: new Date().toISOString(), incentivesByHour: fixture.statistics.incentivesByHour, withdrawalsSummary: fixture.statistics.withdrawalsSummary, fleetSummary: fixture.statistics.fleetSummary, licenseDaily: fixture.statistics.licenseDaily, licensePerformance: fixture.statistics.licensePerformance.map(({ leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros, totalCount }) => ({ leased, bound, flagged, uptime7d, ups24hMicros, ups7dMicros, ups30dMicros, upsAllMicros, totalCount })) };
+    default:
+      return fixtureData(pathname, { demoSessionEnabled: false });
+  }
+}
+
+async function demoDailyAllocationBatch(params, now = Date.now()) {
+  const cursor = parseDailyAllocationsQuery(params);
+  const asOfMs = cursor.mode === "cursor" ? parseInstant(cursor.asOf) : now;
+  if (asOfMs === null) throw new ProviderError("DAILY_ALLOCATIONS_CURSOR_INVALID", 400);
+  // The app's allocation read keeps pending rows without a completion time so
+  // its pending-reward surface can classify them. The daily scan contract needs
+  // the provider's completed day even when `availableAt` is still in the future;
+  // this local projection supplies that same synthetic day without changing the
+  // app-facing allocation response.
+  const rows = demoFixture.rewards.allocations.map(row => row.completedAt === null ? { ...row, completedAt: row.createdAt } : row);
+  const pageSize = 500;
+  return (await readDailyAllocationBatch({
+    readPage: async (offset, take) => rows.slice(offset, offset + Math.min(take, pageSize)),
+    subjectScope: "synthetic-fixture:demo-fleet",
+    cursor,
+    now: () => now,
+    probePageSize: pageSize,
+    maxPages: 8,
+    source: "synthetic-fixture",
+    log: () => {},
+  })).data;
 }
 
 function json(res, status, body, requestId, allowedOrigin) {
@@ -978,13 +1087,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     origin: runtimeConfig.allowedOrigins[0],
     widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
   });
-  // The demo instance keeps its own in-memory store and its own synthetic
-  // session, so a fixture review cannot read or change a real pool even when one
-  // is configured in the same isolate.
+  // The fixture instance keeps its own in-memory store and synthetic session,
+  // so a fixture review cannot read or change a real pool. The dashboard demo
+  // uses this same safe pool for the public widget contract; its large
+  // inventory remains isolated to the read-only demo directory above.
+  const fixtureLicensePassStore = createInMemoryLicensePassStore();
   const fixtureLicensePass = createLicensePass({
-    store: createInMemoryLicensePassStore(),
+    store: fixtureLicensePassStore,
     sessions: Object.freeze({ requireSession: async () => Object.freeze({ ...fixtureSession, tenantId: FIXTURE_LICENSE_PASS_TENANT_ID }) }),
-    readOwnedLicenses: async (_session, licenseIds) => fixtureLicensePassTargets(licenseIds),
+    readOwnedLicenses: async (_session, licenseIds) => fixtureLicensePassTargets(licenseIds, authenticatedFixture),
     request: null,
     auditLog,
     env,
@@ -995,22 +1106,26 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // it for every embed fetch would make the response size part of the request
   // path for no reason.
   const licensePassEmbedScript = licensePassWidgetScript();
-  const fixtureLicenseDirectory = createLicenseDirectory({
-    readPage: async (_session, { offset, pageSize }) => authenticatedFixture.licenses.list.slice(offset, offset + pageSize).map(row => ({ ...row, totalCount: authenticatedFixture.licenses.list.length })),
-    readMembership: async () => authenticatedFixture.licenses.ids,
-    readGroups: async () => authenticatedFixture.licenses.groups,
+  const createFixtureLicenseDirectory = (fixture) => createLicenseDirectory({
+    readPage: async (_session, { offset, pageSize }) => fixture.licenses.list.slice(offset, offset + pageSize).map(row => ({ ...row, totalCount: fixture.licenses.list.length })),
+    readMembership: async () => fixture.licenses.ids,
+    readGroups: async () => fixture.licenses.groups,
     projectLicense: fixtureDirectoryLicense,
   });
-  const fixtureMessageAssist = createMessageAssist({
+  const fixtureLicenseDirectory = createFixtureLicenseDirectory(authenticatedFixture);
+  const demoLicenseDirectory = createFixtureLicenseDirectory(demoFixture);
+  const createFixtureMessageAssist = (fixture) => createMessageAssist({
     sessions: { requireSession: async () => fixtureSession },
-    readOwnedMessagingTarget: async (_session, selection) => fixtureMessagingTarget(selection),
+    readOwnedMessagingTarget: async (_session, selection) => fixtureMessagingTarget(selection, fixture),
     readOwnedMessagingPage: async (_session, page) => {
       if (page !== 1) throw new ProviderError("MESSAGE_ASSIST_PAGE_UNAVAILABLE", 404);
-      return { licenses: authenticatedFixture.licenses.list.map(({ id, alias, isBound, isLeased, flagged }) => ({ id, alias, isBound, isLeased, flagged })) };
+      return { licenses: fixture.licenses.list.map(({ id, alias, isBound, isLeased, flagged }) => ({ id, alias, isBound, isLeased, flagged })) };
     },
-    readMessagingConversation: async () => authenticatedFixture.messagingDetail.conversation,
+    readMessagingConversation: async (_session, target) => fixtureMessagingTarget({ licenseId: target.licenseId, page: 1 }, fixture).conversationRecord,
     source: "synthetic-fixture",
   });
+  const fixtureMessageAssist = createFixtureMessageAssist(authenticatedFixture);
+  const demoMessageAssist = createFixtureMessageAssist(demoFixture);
   const aliasCommands = createAliasCommands({ request: providerRequest, sessions: accountSessions, readOwnedLicense: liveData.readOwnedLicense, invalidateLicenseDirectory: liveData.invalidateLicenseDirectory, commandContract: { ...ALIAS_COMMAND_CONTRACT, liveAccepted: runtimeConfig.liveMutationsAccepted } });
   const leaseActionPreviews = createLeaseActionPreviews({
     sessions: accountSessions,
@@ -1036,12 +1151,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readLicenseIdentities: liveData.readLicenseIdentities,
     readMessagingEligibility: liveData.readMessagingEligibility,
   });
-  const fixtureMessagingBroadcast = createMessagingBroadcast({
+  const createFixtureMessagingBroadcast = (fixture) => createMessagingBroadcast({
     sessions: { requireSession: async () => fixtureSession },
-    readMessagingOptIn: async () => authenticatedFixture.messagingOptIn,
-    readLicenseIdentities: async () => authenticatedFixture.licenses.ids,
-    readMessagingEligibility: async () => authenticatedFixture.messagingDetail.eligibility,
+    readMessagingOptIn: async () => fixture.messagingOptIn,
+    readLicenseIdentities: async () => fixture.licenses.ids,
+    readMessagingEligibility: async () => fixture.messagingDetail.eligibility,
   });
+  const fixtureMessagingBroadcast = createFixtureMessagingBroadcast(authenticatedFixture);
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
@@ -1290,9 +1406,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
         if (runtimeConfig.mode === "fixture") {
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+          // Keep the conservative assist queue on the captured single-target
+          // contract. The richer demo inventory is still searchable and its
+          // conversations are readable, while this bounded draft surface stays
+          // aligned with the reviewed fixture path until multi-target assist
+          // evidence is captured.
+          const messageAssist = fixtureMessageAssist;
           const result = url.pathname === MESSAGE_ASSIST_DRAFT_ROUTE
-            ? await fixtureMessageAssist.one(sessionContext, url.searchParams)
-            : await fixtureMessageAssist.batch(sessionContext, url.searchParams);
+            ? await messageAssist.one(sessionContext, url.searchParams)
+            : await messageAssist.batch(sessionContext, url.searchParams);
           json(res, 200, result, requestId, allowedOrigin);
       } else {
           if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
@@ -1343,14 +1465,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
           if (url.pathname === MESSAGING_READ_ROUTE) {
             if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-            json(res, 200, fixtureMessagingData(url.searchParams), requestId, allowedOrigin);
+            json(res, 200, fixtureMessagingData(url.searchParams, demoSessionForRequest ? demoFixture : authenticatedFixture), requestId, allowedOrigin);
           } else {
             if (url.pathname === MESSAGING_CONFIRM_ROUTE) throw new ProviderError("LIVE_MESSAGING_NOT_ACCEPTED", 503);
             if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
             if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
             if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_REQUEST_INVALID", 400);
             const body = await readJsonBody(req, 16 * 1024);
-            json(res, 200, { version: 1, ok: true, ...fixtureMessagingPreview(body) }, requestId, allowedOrigin);
+            json(res, 200, { version: 1, ok: true, ...fixtureMessagingPreview(body, demoSessionForRequest ? demoFixture : authenticatedFixture) }, requestId, allowedOrigin);
           }
         } catch (error) {
           json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_REQUEST_FAILED"), requestId, allowedOrigin);
@@ -1388,9 +1510,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       if (runtimeConfig.mode === "fixture") {
         try {
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+          // Broadcast remains the bounded single-target fixture contract. The
+          // richer demo inventory is intentionally read-only and is exposed by
+          // the dashboard, inventory, insights, and direct-message reads.
+          const messagingBroadcast = fixtureMessagingBroadcast;
           if (url.pathname === MESSAGING_BROADCAST_AUDIENCE_ROUTE) {
             if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-            const result = await fixtureMessagingBroadcast.audience({}, url.searchParams);
+            const result = await messagingBroadcast.audience({}, url.searchParams);
             json(res, 200, { ...result, data: { ...result.data, source: "synthetic-fixture" } }, requestId, allowedOrigin);
           } else {
             if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -1398,8 +1524,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_BROADCAST_REQUEST_INVALID", 400);
             const body = await readJsonBody(req, 16 * 1024);
             const result = url.pathname === MESSAGING_BROADCAST_PREVIEW_ROUTE
-              ? await fixtureMessagingBroadcast.preview({}, body)
-              : await fixtureMessagingBroadcast.confirm({}, body);
+              ? await messagingBroadcast.preview({}, body)
+              : await messagingBroadcast.confirm({}, body);
             json(res, 200, result, requestId, allowedOrigin);
           }
         } catch (error) {
@@ -1538,7 +1664,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         // parsed with the live parser, so a cursor the live route would refuse
         // fails here too, before any row is read.
         try {
-          const data = await fixtureDailyAllocationBatch(url.searchParams);
+          const data = demoSessionForRequest
+            ? await demoDailyAllocationBatch(url.searchParams)
+            : await fixtureDailyAllocationBatch(url.searchParams);
           json(res, 200, assertAppEnvelope(url.pathname, { version: 1, route: url.pathname, state: "ok", data, sources: fixtureSourceStatus(url.pathname) }), requestId, allowedOrigin);
         } catch (error) {
           json(res, error.status ?? 500, errorBody(error.status ? error.code : "FIXTURE_SCHEMA_INVALID"), requestId, allowedOrigin);
@@ -1546,15 +1674,48 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         return;
       }
       try {
-        if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(url.pathname)) {
+        if (demoSessionForRequest && url.pathname === "/api/licenses/history") {
+          const licenseId = url.searchParams.get("licenseId");
+          const rawDays = url.searchParams.get("days") ?? "30";
+          if (url.searchParams.getAll("licenseId").length !== 1 || url.searchParams.getAll("days").length > 1 || !licenseId || !/^[A-Za-z0-9_-]{1,128}$/.test(licenseId) || !["1", "7", "30", "90", "365"].includes(rawDays)) throw new ProviderError("HISTORY_RANGE_INVALID", 400);
+          const days = Number(rawDays);
+          const license = demoFixture.licenses.list.find(row => row.id === licenseId);
+          if (!license) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+          const end = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+          const startDate = new Date(end - (days - 1) * 86_400_000).toISOString().slice(0, 10);
+          const endDate = new Date(end).toISOString().slice(0, 10);
+          const index = demoFixture.licenses.list.findIndex(row => row.id === licenseId);
+          const scale = 0.74 + ((index % 7) * 0.06);
+          const daily = demoFixture.statistics.licenseDaily.filter(row => row.date >= startDate && row.date <= endDate).map(row => ({ date: row.date, uptime: Math.max(0.7, Math.min(0.999, row.uptime - (index === 7 ? 0.1 : 0) + (index % 3) / 1000)), amountMicros: String(Math.round(row.sumMicros * scale)), allocationCount: Math.max(0, Math.round(row.allocationCount * scale)), buckets: row.buckets }));
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { source: "synthetic-fixture", licenseId, startDate, endDate, days, daily, fetchedAt: new Date().toISOString() }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-daily", state: "ok" }] }, requestId, allowedOrigin);
+        } else if (demoSessionForRequest && url.pathname === "/api/licenses/management") {
+          const licenseId = url.searchParams.get("licenseId");
+          const page = url.searchParams.get("page");
+          if (url.searchParams.getAll("licenseId").length !== 1 || url.searchParams.getAll("page").length !== 1 || !licenseId || !/^[A-Za-z0-9_-]{1,128}$/.test(licenseId) || !page || !/^[1-9]\d{0,3}$/.test(page)) throw new ProviderError("LICENSE_MANAGEMENT_QUERY_INVALID", 400);
+          const license = demoFixture.licenses.list.find(row => row.id === licenseId);
+          if (!license) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { source: "synthetic-fixture", licenseId, alias: license.alias, isBound: license.isBound, isLeased: license.isLeased, lease: license.isLeased ? { startAt: license.createdAt, endAt: license.leaseTo, sharePercentage: 45, minUptimePercentage: 60 } : null, settings: { leaseDefaultSharePercentage: 45, leaseDefaultDurationMonths: 12, leaseDefaultMinUptimePercentage: 60, marketplaceOn: true }, observedAt: new Date().toISOString() }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "licenses.list", state: "ok" }, { id: "licenses.settings", state: "ok" }, { id: "lease.id-by-license", state: "ok" }] }, requestId, allowedOrigin);
+        } else if (demoSessionForRequest && url.pathname === "/api/statistics/earning-licenses") {
+          if ([...url.searchParams.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+          const fetchedAt = new Date().toISOString();
+          const startedAt = new Date(Date.now() - 30 * 86_400_000).toISOString();
+          const history = demoFixture.rewards.dailyStatistics.map(row => ({ date: row.date, observedAt: fetchedAt, totalLicenses: 781, last24h: 781, last7Days: 781, last30Days: 781 }));
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { source: "synthetic-fixture", totalLicenses: 781, last24h: 781, last7Days: 781, last30Days: 781, coverage: "complete", basis: "positive-net-rewards", startedAt, fetchedAt, history }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] }, requestId, allowedOrigin);
+        } else if (demoSessionForRequest && url.pathname === "/api/statistics/fleet-performance") {
+          if ([...url.searchParams.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+          const fetchedAt = new Date().toISOString();
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { source: "synthetic-fixture", totalLicenses: 1000, coverage: "complete", startedAt: new Date(Date.now() - 30 * 86_400_000).toISOString(), fetchedAt, rows: demoFixture.statistics.licensePerformance, metadataCoverage: { groups: "complete" } }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] }, requestId, allowedOrigin);
+        } else if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(url.pathname)) {
           json(res, 503, unavailableResponse(url.pathname, "real_account_required"), requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_INVENTORY_ROUTE) {
           // The fixture answers the same complete-inventory shape the live route
           // does, from the fixture directory, so the client's cache and layout can
           // be exercised without a provider.
-          assertObservedRouteShape("licenses.uno-summary", authenticatedFixture.licenses.summary);
-          assertObservedRouteShape("licenses.activation-credits", authenticatedFixture.licenses.activationCredits);
-          const snapshot = await fixtureLicenseDirectory.snapshot(fixtureSession, url.searchParams);
+          const inventoryFixture = demoSessionForRequest ? demoFixture : authenticatedFixture;
+          const licenseDirectory = demoSessionForRequest ? demoLicenseDirectory : fixtureLicenseDirectory;
+          assertObservedRouteShape("licenses.uno-summary", inventoryFixture.licenses.summary);
+          assertObservedRouteShape("licenses.activation-credits", inventoryFixture.licenses.activationCredits);
+          const snapshot = await licenseDirectory.snapshot(fixtureSession, url.searchParams);
           const building = snapshot.coverage.state === "building";
           const refreshing = snapshot.coverage.state === "complete" && snapshot.coverage.indexing !== undefined;
           const complete = !building && !refreshing && !snapshot.groupsError;
@@ -1571,10 +1732,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             data: {
               source: "synthetic-fixture",
               licenses: snapshot.licenses,
-              summary: authenticatedFixture.licenses.summary[0] ?? null,
+              summary: inventoryFixture.licenses.summary[0] ?? null,
               groups: snapshot.groups,
               groupsError: snapshot.groupsError ?? null,
-              activationCredits: authenticatedFixture.licenses.activationCredits,
+              activationCredits: inventoryFixture.licenses.activationCredits,
               providerTotal: snapshot.coverage.providerTotal,
               indexedAt: snapshot.coverage.indexedAt,
               coverage: { ...snapshot.coverage, metadataComplete: complete },
@@ -1585,8 +1746,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           }, requestId, allowedOrigin);
         } else if ([LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_DIRECTORY_GROUPS_ROUTE].includes(url.pathname)) {
           const data = url.pathname === LICENSE_DIRECTORY_SEARCH_ROUTE
-            ? await fixtureLicenseDirectory.search(fixtureSession, url.searchParams)
-            : await fixtureLicenseDirectory.groups(fixtureSession, url.searchParams);
+            ? await (demoSessionForRequest ? demoLicenseDirectory : fixtureLicenseDirectory).search(fixtureSession, url.searchParams)
+            : await (demoSessionForRequest ? demoLicenseDirectory : fixtureLicenseDirectory).groups(fixtureSession, url.searchParams);
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { source: "synthetic-fixture", ...data, fetchedAt: new Date().toISOString() }, sources: fixtureSourceStatus(url.pathname) }, requestId, allowedOrigin);
         } else if (url.pathname === "/api/reference/bridge-config") {
           json(res, 200, availableResponse(url.pathname, "bridge.config", bridgeFixture), requestId, allowedOrigin);

@@ -18,7 +18,7 @@ export type FleetScanResource = {
 };
 
 export function isCompleteFleetScan(value: FleetPerformanceScan | null | undefined): value is FleetPerformanceScan {
-  if (!value || value.coverage !== "complete" || value.source !== "upstream") return false;
+  if (!value || value.coverage !== "complete" || (value.source !== "upstream" && value.source !== "synthetic-fixture")) return false;
   if (!Number.isSafeInteger(value.totalLicenses) || value.totalLicenses < 0 || !Array.isArray(value.rows) || value.rows.length !== value.totalLicenses) return false;
   const ids = new Set<string>();
   return value.rows.every(row => {

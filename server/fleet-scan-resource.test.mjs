@@ -28,8 +28,8 @@ const scan = (overrides = {}) => ({
 
 test("fleet scan completeness requires an ownership-checked one-row-per-license result", () => {
   assert.equal(isCompleteFleetScan(scan()), true);
+  assert.equal(isCompleteFleetScan(scan({ source: "synthetic-fixture" })), true);
   for (const overrides of [
-    { source: "synthetic-fixture" },
     { coverage: "partial" },
     { totalLicenses: 3 },
     { rows: [{ licenseId: "license-a" }] },
