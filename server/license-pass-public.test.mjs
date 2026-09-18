@@ -6,7 +6,7 @@ import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND } from
 const NOW = Date.parse("2026-09-17T00:00:00.000Z");
 const WALLET = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-function harness({ count = 3, readMode = "confirmed", now = () => NOW, writeGate = () => ({ enabled: true, reason: "ENABLED" }), rateLimit = null } = {}) {
+function harness({ count = 3, readMode = "confirmed", readLeaseCode: readLeaseCodeOverride = null, now = () => NOW, writeGate = () => ({ enabled: true, reason: "ENABLED" }), rateLimit = null } = {}) {
   const store = createInMemoryLicensePassStore();
   const rows = new Map(Array.from({ length: count }, (_, index) => {
     const id = `license-${index}`;
@@ -24,7 +24,7 @@ function harness({ count = 3, readMode = "confirmed", now = () => NOW, writeGate
       calls.push(path);
       if (path.endsWith("licenses_create_license_lease")) leaseVisible = readMode !== "ambiguous";
     },
-    readLeaseCode: async (_session, licenseId) => leaseVisible ? ({ licenseId, leaseCode: "LEASE-CODE-1", startAt: "2026-09-17T00:00:00.000Z", endAt: "2026-10-17T00:00:00.000Z", sharePercentage: 50, minUptimePercentage: 30 }) : null,
+    readLeaseCode: readLeaseCodeOverride ?? (async (_session, licenseId) => leaseVisible ? ({ licenseId, leaseCode: "LEASE-CODE-1", startAt: "2026-09-17T00:00:00.000Z", endAt: "2026-10-17T00:00:00.000Z", sharePercentage: 50, minUptimePercentage: 30 }) : null),
     writeGate,
     settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
     command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
@@ -122,5 +122,50 @@ describe("public license dispenser", () => {
     const reconciled = await state.feature.ownerReconcile({}, { reservationId: activity.data.allocations[0].reservationId });
     assert.equal(reconciled.data.state, "issued");
     assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+  });
+
+  test("concurrent reconciliations keep a confirmed lease issued", async () => {
+    const state = harness({ count: 1, readMode: "ambiguous" });
+    const publicConfig = await published(state, ["license-0"]);
+    await assert.rejects(() => state.feature.request({ ...publicConfig, requestKey: "request-key-reconcile-race-aaaa" }, { clientKey: "198.51.100.19" }));
+    state.setLeaseVisible(true);
+    const activity = await state.feature.ownerActivity({}, { limit: 10 });
+    const reservationId = activity.data.allocations[0].reservationId;
+    const results = await Promise.all([
+      state.feature.ownerReconcile({}, { reservationId }),
+      state.feature.ownerReconcile({}, { reservationId }),
+    ]);
+    assert.deepEqual(results.map(result => result.data.state), ["issued", "issued"]);
+    const settled = await state.feature.ownerActivity({}, { limit: 10 });
+    assert.equal(settled.data.allocations[0].state, "issued");
+    assert.equal(settled.data.reservations[0].state, "assigned");
+  });
+
+  test("a null readback cannot regress a concurrent confirmed reconciliation", async () => {
+    let reads = 0;
+    const state = harness({
+      count: 1,
+      readMode: "ambiguous",
+      readLeaseCode: async (_session, licenseId) => {
+        reads += 1;
+        if (reads === 1) {
+          await new Promise(resolve => setImmediate(resolve));
+          return null;
+        }
+        return { licenseId, leaseCode: "LEASE-CODE-1", startAt: "2026-09-17T00:00:00.000Z", endAt: "2026-10-17T00:00:00.000Z", sharePercentage: 50, minUptimePercentage: 30 };
+      },
+    });
+    const publicConfig = await published(state, ["license-0"]);
+    await assert.rejects(() => state.feature.request({ ...publicConfig, requestKey: "request-key-reconcile-mixed-aaaa" }, { clientKey: "198.51.100.20" }));
+    const activity = await state.feature.ownerActivity({}, { limit: 10 });
+    const reservationId = activity.data.allocations[0].reservationId;
+    const results = await Promise.all([
+      state.feature.ownerReconcile({}, { reservationId }),
+      state.feature.ownerReconcile({}, { reservationId }),
+    ]);
+    assert.equal(results.some(result => result.data.state === "issued"), true);
+    const settled = await state.feature.ownerActivity({}, { limit: 10 });
+    assert.equal(settled.data.allocations[0].state, "issued");
+    assert.equal(settled.data.reservations[0].state, "assigned");
   });
 });

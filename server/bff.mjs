@@ -858,6 +858,28 @@ function isLoopbackHost(hostname) {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
 }
 
+// No JEV origin has completed the source-controlled provider approval yet. Keep
+// this set explicit so a future integration adds one exact origin rather than
+// turning an environment URL into a credentialed SSRF primitive.
+const APPROVED_JEV_ORIGINS = new Set();
+
+/**
+ * JEV is a server-side credentialed dependency. An exact source-controlled
+ * origin must be approved before its bearer key can leave the process; this
+ * rejects private-IP literals, IPv4-mapped IPv6, DNS aliases, and rebinding
+ * targets without relying on a one-time DNS classification.
+ */
+export function safeTypesafeJevEndpoint(value) {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash || !APPROVED_JEV_ORIGINS.has(parsed.origin)) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 function isLoopbackOrigin(origin) {
   try {
     const parsed = new URL(origin);
@@ -1260,7 +1282,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // endpoint/key the adapter is unavailable and the decision layer fails closed
   // to human review; draft generation can still use the bounded provider.
   const jevClient = createTypeSafeJevClient({
-    endpoint: env.TYPESAFE_JEV_URL,
+    endpoint: safeTypesafeJevEndpoint(env.TYPESAFE_JEV_URL),
     apiKey: env.TYPESAFE_JEV_API_KEY,
     fetchImpl: upstreamFetch,
     timeoutMs: boundedInteger(env.TYPESAFE_JEV_TIMEOUT_MS, { fallback: 1_500, min: 100, max: 10_000, errorCode: "JEV_TIMEOUT_INVALID" }),
@@ -1341,6 +1363,31 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       };
     },
   });
+
+  // Background message scans are started with a durable run id and finish
+  // after the HTTP response. Serialize lifecycle flushes so a D1 adapter's
+  // queued progress cannot be spliced by two overlapping flush calls.
+  let flushTail = Promise.resolve();
+  const flushStorage = () => {
+    const previous = flushTail.catch(() => {});
+    const current = previous.then(() => storage.flush());
+    flushTail = current.catch(() => {});
+    return current;
+  };
+  const scheduleMessageScanExecution = (req, execution) => {
+    const background = Promise.resolve(execution)
+      .catch(error => {
+        console.error(JSON.stringify({ event: "message_scan_background_failed", code: error?.code ?? error?.message ?? "unknown" }));
+      })
+      .then(() => flushStorage())
+      .catch(error => {
+        console.error(JSON.stringify({ event: "message_scan_background_persist_failed", code: error?.code ?? error?.message ?? "unknown" }));
+      });
+    if (typeof req.waitUntil === "function") {
+      try { req.waitUntil(background); return; } catch { /* Node-style requests have no Worker lifetime hook. */ }
+    }
+    void background;
+  };
 
   const handleRequest = async function bffRequestHandler(req, res) {
     const requestId = randomUUID();
@@ -1595,10 +1642,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             let body = {};
             if (/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) body = await readJsonBody(req, 8 * 1024);
             if (body && typeof body !== "object" || Array.isArray(body)) throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
-            const result = isRetry
-              ? await messageScan.retry({ tenantId, startedBy: fixtureSession.subjectId, runId: body.runId, context: sessionContext })
-              : await messageScan.scan({ tenantId, startedBy: fixtureSession.subjectId, context: sessionContext });
-            json(res, 200, { version: 1, ok: true, route: isRetry ? MESSAGE_SCAN_RETRY_ROUTE : MESSAGE_SCAN_ROUTE, state: "ok", data: result }, requestId, allowedOrigin);
+            const started = isRetry
+              ? messageScan.startRetry({ tenantId, startedBy: fixtureSession.subjectId, runId: body.runId, context: sessionContext })
+              : messageScan.start({ tenantId, startedBy: fixtureSession.subjectId, context: sessionContext });
+            const { result: execution, ...run } = started;
+            scheduleMessageScanExecution(req, execution);
+            json(res, 200, { version: 1, ok: true, route: isRetry ? MESSAGE_SCAN_RETRY_ROUTE : MESSAGE_SCAN_ROUTE, state: "ok", data: { run, items: [] } }, requestId, allowedOrigin);
           }
         } else {
           if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
@@ -1618,10 +1667,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGE_SCAN_QUERY_INVALID", 400);
             const body = await readJsonBody(req, 8 * 1024);
             if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
-            const result = isRetry
-              ? await messageScan.retry({ tenantId, startedBy: session.subjectId, runId: body.runId, context: sessionContext })
-              : await messageScan.scan({ tenantId, startedBy: session.subjectId, context: sessionContext });
-            json(res, 200, { version: 1, ok: true, route: isRetry ? MESSAGE_SCAN_RETRY_ROUTE : MESSAGE_SCAN_ROUTE, state: "ok", data: result }, requestId, allowedOrigin);
+            const started = isRetry
+              ? messageScan.startRetry({ tenantId, startedBy: session.subjectId, runId: body.runId, context: sessionContext })
+              : messageScan.start({ tenantId, startedBy: session.subjectId, context: sessionContext });
+            const { result: execution, ...run } = started;
+            scheduleMessageScanExecution(req, execution);
+            json(res, 200, { version: 1, ok: true, route: isRetry ? MESSAGE_SCAN_RETRY_ROUTE : MESSAGE_SCAN_ROUTE, state: "ok", data: { run, items: [] } }, requestId, allowedOrigin);
           }
         }
       } catch (error) {
@@ -2107,7 +2158,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     try {
       // Always attempted, even when hydration or the handler failed, so a delta
       // queued earlier in this isolate is never stranded.
-      await storage.flush();
+      await flushStorage();
     } catch (error) {
       failure ??= error;
     }

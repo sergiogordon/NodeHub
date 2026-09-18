@@ -4,8 +4,9 @@ import { ProviderError } from "./provider-http.mjs";
  * Manual account-wide support scan.
  *
  * This is intentionally a request/session boundary, not a scheduler. The
- * caller starts a run while an interactive NodeHub session is valid and the
- * service performs bounded discovery + triage before the request completes.
+ * caller starts a run while an interactive NodeHub session is valid. The
+ * service persists a running snapshot before bounded discovery + triage, so a
+ * request can return the run id and poll its status while the work continues.
  * Every transition is persisted through the supplied store, which means a
  * reload can read the last useful item without starting the provider work a
  * second time.
@@ -420,13 +421,18 @@ export function createMessageScanService({ store = createMessageScanStore(), dis
     return started.result;
   }
 
-  async function retry({ tenantId, startedBy, runId: previousRunId, context = null } = {}) {
+  function startRetry({ tenantId, startedBy, runId: previousRunId, context = null } = {}) {
     const previous = store.readRun({ tenantId, runId: previousRunId });
     const failed = store.listItems({ tenantId, runId: previousRunId }).filter(item => item.state === "needs_you" && item.failureCode).map(item => item.candidate).filter(Boolean);
     if (!failed.length) throw error("MESSAGE_SCAN_NO_FAILED_ITEMS", 409);
     const started = store.createRun({ tenantId, startedBy, mode: "retry_failed", runId: typeof runId === "function" ? runId() : runId, coverage: previous.coverage });
     audit("message_scan_started", tenantId, { state: "running" });
-    return execute(started, { candidates: failed, retryFailed: true, context });
+    const result = execute(started, { candidates: failed, retryFailed: true, context }).catch(cause => { throw cause; });
+    return { ...started, result };
+  }
+
+  async function retry(options = {}) {
+    return startRetry(options).result;
   }
 
   function status({ tenantId, runId: scanRunId }) {
@@ -434,7 +440,7 @@ export function createMessageScanService({ store = createMessageScanStore(), dis
     return { run, items: store.listItems({ tenantId, runId: scanRunId }) };
   }
 
-  return Object.freeze({ start, scan, retry, execute, status, store });
+  return Object.freeze({ start, scan, startRetry, retry, execute, status, store });
 }
 
 export function parseMessageScanStatusQuery(params = new URLSearchParams()) {

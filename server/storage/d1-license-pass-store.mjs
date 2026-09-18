@@ -243,6 +243,45 @@ WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserve
     AND license_pass_reservations.reservation_id = license_pass_pool.reservation_id
     AND license_pass_reservations.state = 'assigned'
 )`;
+// An ambiguous provider readback retires the pool row and releases the local
+// reservation before the owner can reconcile it. Reconciliation is a separate
+// compare-and-set: the encrypted code is sealed only when the released pass,
+// disabled pool row, and ambiguous allocation still describe the same attempt.
+const RESERVATION_RECONCILE = `UPDATE license_pass_reservations
+SET state = 'assigned', lease_code = ?, updated_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND state = 'released' AND lease_code IS NULL AND EXISTS (
+  SELECT 1 FROM license_pass_pool
+  WHERE license_pass_pool.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_pool.entry_id = license_pass_reservations.entry_id
+    AND license_pass_pool.state = 'disabled'
+    AND license_pass_pool.reservation_id IS NULL
+) AND EXISTS (
+  SELECT 1 FROM license_pass_allocations
+  WHERE license_pass_allocations.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_allocations.reservation_id = license_pass_reservations.reservation_id
+    AND license_pass_allocations.state = 'ambiguous'
+)`;
+const POOL_ASSIGN_AFTER_RECONCILIATION = `UPDATE license_pass_pool
+SET state = 'assigned', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+WHERE tenant_id = ? AND entry_id = ? AND state = 'disabled' AND reservation_id IS NULL AND EXISTS (
+  SELECT 1 FROM license_pass_reservations
+  WHERE license_pass_reservations.tenant_id = license_pass_pool.tenant_id
+    AND license_pass_reservations.entry_id = license_pass_pool.entry_id
+    AND license_pass_reservations.reservation_id = ?
+    AND license_pass_reservations.state = 'assigned'
+)`;
+const ALLOCATION_RECONCILE = `UPDATE license_pass_allocations
+SET state = 'issued', reason = 'RECONCILED_READBACK_CONFIRMED', lease_start_at = ?, lease_end_at = ?, share_percentage = ?, min_uptime_percentage = ?, updated_at = ?, reconciled_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'ambiguous' AND EXISTS (
+  SELECT 1 FROM license_pass_reservations r
+  JOIN license_pass_pool p
+    ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id
+  WHERE r.tenant_id = license_pass_allocations.tenant_id
+    AND r.reservation_id = license_pass_allocations.reservation_id
+    AND r.state = 'assigned'
+    AND p.state = 'assigned'
+    AND p.reservation_id IS NULL
+)`;
 const POOL_ENTRY_READBACK = "SELECT state, reservation_id, reserved_until FROM license_pass_pool WHERE tenant_id = ? AND entry_id = ? LIMIT 1";
 // The only transition that takes an entry out of rotation while a reservation
 // still holds it. It is used when a provider lease creation came back ambiguous,
@@ -1025,6 +1064,28 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return reservation?.state === "assigned" && pool?.state === "assigned" && allocation?.state === "issued";
   }
 
+  async function reconcileReservation({ tenantId, entryId, reservationId, leaseCode, updatedAt, leaseStartAt = null, leaseEndAt = null, sharePercentage = null, minUptimePercentage = null } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const entry = assertPattern(entryId, ENTRY_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const code = assertPattern(leaseCode, LEASE_CODE);
+    const updated = stamp(updatedAt);
+    const start = maybeStamp(leaseStartAt);
+    const end = maybeStamp(leaseEndAt);
+    const share = sharePercentage === null || sharePercentage === undefined ? null : integer(sharePercentage, 0, 100);
+    const uptime = minUptimePercentage === null || minUptimePercentage === undefined ? null : integer(minUptimePercentage, 0, 100);
+    const envelope = await encryptReservationLeaseCode(tenant, id, code);
+    await db.batch([
+      db.prepare(RESERVATION_RECONCILE).bind(envelope, updated, tenant, id, entry),
+      db.prepare(POOL_ASSIGN_AFTER_RECONCILIATION).bind(updated, tenant, entry, id),
+      db.prepare(ALLOCATION_RECONCILE).bind(start, end, share, uptime, updated, updated, tenant, id),
+    ]);
+    const reservation = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
+    const pool = await db.prepare(POOL_ENTRY_READBACK).bind(tenant, entry).first();
+    const allocation = await readAllocation(id);
+    return reservation?.state === "assigned" && pool?.state === "assigned" && allocation?.state === "issued";
+  }
+
   async function retirePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
     const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
     return changesOf(await db.prepare(POOL_RETIRE).bind(...values).run()) === 1;
@@ -1225,6 +1286,7 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     releasePoolEntry,
     assignPoolEntry,
     assignReservation,
+    reconcileReservation,
     retirePoolEntry,
     readReservationById,
     readReservationByClaim,

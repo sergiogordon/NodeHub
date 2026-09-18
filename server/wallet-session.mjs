@@ -277,12 +277,18 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       }
     }
     candidates.sort((left, right) => (right[1].accessExpires ?? 0) - (left[1].accessExpires ?? 0));
-    const candidate = candidates[0]?.[1];
+    const candidateEntry = candidates[0];
+    const candidateId = candidateEntry?.[0];
+    const candidate = candidateEntry?.[1];
     // Do not start a provider write with an expired or immediately expiring
     // bearer token. The public route can safely fail before the provider
     // boundary and the next request can try once a fresh operator session exists.
     if (!candidate || !Number.isFinite(candidate.accessExpires) || candidate.accessExpires <= now() + 30_000) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
     if (typeof tenantDirectory.loadTenant === "function") await tenantDirectory.loadTenant(tenantId);
+    // Tenant loading is asynchronous. A concurrent logout can revoke the
+    // handle while it is in flight; never let the captured bearer cross the
+    // provider boundary after that local revocation has completed.
+    if (!candidateId || sessions.get(candidateId) !== candidate || candidate.expires <= now() || candidate.accessExpires <= now() + 30_000) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
     ensureTenant(candidate);
     if (candidate.tenantId !== tenantId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     return candidate;

@@ -99,6 +99,23 @@ test("the Cloudflare runtime enforces the canonical host, HSTS, and a JSON failu
   assert.deepEqual(failures, ['{"event":"request_failed"}']);
 });
 
+test("the Worker execution context reaches the Node handler's waitUntil hook", async () => {
+  const tasks = [];
+  const runtime = createCloudflareRuntime({
+    env: publicEnv(),
+    assets: builtAssets,
+    requestHandler: async (req, res) => {
+      req.waitUntil(Promise.resolve("background-complete"));
+      res.end("ok");
+    },
+  });
+  const response = await runtime.fetch(new Request(`${ORIGIN}/api/health`), { waitUntil: task => tasks.push(task) });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "ok");
+  assert.equal(tasks.length, 1);
+  assert.equal(await tasks[0], "background-complete");
+});
+
 test("the runtime serves the real BFF health route through the bridge", async () => {
   const runtime = createCloudflareRuntime({ env: publicEnv(), assets: builtAssets });
   const response = await runtime.fetch(new Request(`${ORIGIN}/api/health`));

@@ -424,6 +424,40 @@ test("logout racing token rotation does not resurrect a BFF session", async () =
   assert.equal((await broker.session(context)).authenticated, false);
 });
 
+test("tenant session resolution rechecks a handle revoked during tenant loading", async () => {
+  const tenantId = `acct_${"r".repeat(32)}`;
+  const handle = "e".repeat(HANDLE_WIDTH);
+  const session = {
+    origin,
+    tenantId,
+    accessToken: "tenant-access",
+    refreshToken: "tenant-refresh",
+    subjectId: subject,
+    walletAddress: account.address,
+    chainId: 1,
+    expires: Date.now() + 3600000,
+    accessExpires: Date.now() + 3600000,
+    refreshing: null,
+  };
+  const store = { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} };
+  let releaseTenantLoad;
+  const tenantLoading = new Promise(resolve => { releaseTenantLoad = resolve; });
+  const tenantDirectory = {
+    ensureSession: value => ({ changed: false, tenantId: value.tenantId, organizationId: null }),
+    provisionForIdentity: () => { throw new Error("not called"); },
+    resolveSession: value => value,
+    publicSession: () => ({}),
+    authorize: () => true,
+    loadTenant: async () => tenantLoading,
+  };
+  const broker = createWalletSessions({ origins: [origin], request: async () => null, store, tenantDirectory });
+  const pending = broker.requireTenantSession(tenantId);
+  await new Promise(resolve => setImmediate(resolve));
+  await broker.logout({ origin, cookieHeader: `nodehub_session=${handle}` });
+  releaseTenantLoad();
+  await assert.rejects(pending, { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
+});
+
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url)));
 const bridgeConfig = JSON.parse(readFileSync(new URL("./fixtures/bridge-config.redacted.json", import.meta.url)));
 const fixtureMap = {

@@ -194,6 +194,14 @@ test("disabled live messaging never writes, even after a preview", async () => {
   assert.equal(h.state.requestCalls.length, 0);
 });
 
+test("preview stays non-sendable until the idempotency contract is accepted", async () => {
+  const h = harness({ liveAccepted: true, idempotencyAccepted: false });
+  const preview = await h.service.preview({}, { ...selection, body: "Preview only" });
+  assert.equal(preview.liveAccepted, false);
+  await assert.rejects(h.service.confirm({}, { confirmationId: preview.confirmationId }), { code: "LIVE_MESSAGING_NOT_ACCEPTED" });
+  assert.equal(h.state.requestCalls.length, 0);
+});
+
 test("messaging commands reject malformed bodies and do not touch the provider", async () => {
   const h = harness();
   for (const body of [

@@ -129,13 +129,13 @@ export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = conso
   const site = createCloudflareAssetSite({ assets });
   const host = new URL(config.allowedOrigins[0]).host;
 
-  async function handle(request) {
+  async function handle(request, executionContext) {
     // Cloudflare terminates TLS in front of the Worker, so the request URL
     // carries the canonical hostname the client actually asked for.
     if (new URL(request.url).host !== host) return new Response(null, { status: 421 });
     try {
       const response = new URL(request.url).pathname.startsWith("/api/")
-        ? await runNodeHandler(api, request, { remoteAddress: clientAddressOf(request) })
+        ? await runNodeHandler(api, request, { remoteAddress: clientAddressOf(request), waitUntil: executionContext?.waitUntil?.bind(executionContext) })
         : await site(request);
       const headers = new Headers(response.headers);
       headers.set("strict-transport-security", HSTS_MAX_AGE);

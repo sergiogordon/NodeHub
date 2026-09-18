@@ -50,6 +50,21 @@ describe("support brain context and retrieval", () => {
     assert.equal(context.tenantId, TENANT_A);
   });
 
+  it("keeps the serialized durable summary inside the D1 column bound", () => {
+    const long = `I tried ${"x".repeat(1190)}`;
+    const context = buildSupportThreadContext({
+      tenantId: TENANT_A,
+      threadId: "thread-long-summary",
+      messages: Array.from({ length: 16 }, (_, index) => ({
+        id: `long-${index}`,
+        body: long,
+        sentAt: `2026-09-${String(10 + index).padStart(2, "0")}T12:00:00.000Z`,
+        isMine: index % 2 === 1,
+      })),
+    });
+    assert.ok(JSON.stringify(context.durableSummary).length <= 12000);
+  });
+
   it("selects only mapped evidence and preserves missing values", () => {
     const selected = selectRelevantEvidence("uptime", {
       uptime: 0.97,

@@ -450,6 +450,23 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.equal(await store.renewReservation({ reservationId: reservation.reservationId, expectedExpiresAt: reservation.expiresAt, expiresAt: fixedStamp(30 * 60_000), updatedAt: fixedStamp(3000) }), false);
   });
 
+  it("reconciles a released ambiguous reservation atomically with its retired pool row", async () => {
+    const { db, store } = freshStore();
+    await store.addPoolEntries([poolEntry("reconcile")]);
+    const reservation = reservationOf(TENANT_A, "reservation_reconcile", "widget_alpha_1", { entryId: "entry-reconcile", licenseId: licenseOf("reconcile") });
+    const claim = await store.claimReservation({ reservation, job: jobOf(TENANT_A, "job_reconcile", reservation.reservationId) });
+    assert.equal(await store.retirePoolEntry({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.updateReservation({ reservationId: reservation.reservationId, state: "released", leaseCode: null, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.updateAllocation({ tenantId: TENANT_A, reservationId: reservation.reservationId, state: "ambiguous", reason: "PROVIDER_OUTCOME_AMBIGUOUS", updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.reconcileReservation({ tenantId: TENANT_A, entryId: claim.entry.entryId, reservationId: reservation.reservationId, leaseCode: "reconciled-code", updatedAt: fixedStamp(2000), leaseStartAt: fixedStamp(2000), leaseEndAt: fixedStamp(30 * 24 * 60 * 60 * 1000), sharePercentage: 50, minUptimePercentage: 30 }), true);
+    assert.equal((await store.readReservationById(reservation.reservationId)).state, "assigned");
+    assert.equal((await store.readReservationById(reservation.reservationId)).leaseCode, "reconciled-code");
+    assert.equal((await store.listPool(TENANT_A)).find(row => row.entryId === claim.entry.entryId).state, "assigned");
+    assert.equal((await store.readAllocation(reservation.reservationId)).state, "issued");
+    const raw = await db.prepare("SELECT lease_code FROM license_pass_reservations WHERE reservation_id = ?").bind(reservation.reservationId).first();
+    assert.doesNotMatch(raw.lease_code, /reconciled-code/);
+  });
+
   it("never claims a row whose lease state is not not_leased", async () => {
     const { db, store } = freshStore();
     // Three rows, written directly so each one's state is exactly what the case

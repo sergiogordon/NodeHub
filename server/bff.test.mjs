@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
-import { configFromEnv, createBffRequestHandler, createBffServer, normalizeAllowedOrigins } from "./bff.mjs";
+import { configFromEnv, createBffRequestHandler, createBffServer, normalizeAllowedOrigins, safeTypesafeJevEndpoint } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import {
   AUTH_CONTRACT_REQUIREMENTS,
@@ -314,6 +314,14 @@ describe("BFF origin policy", () => {
     assert.throws(() => normalizeAllowedOrigins(["http://localhost:5173/app"]), /BFF_ORIGIN_ALLOWLIST_INVALID/);
     assert.throws(() => normalizeAllowedOrigins(["https://user:pass@example.com"]), /BFF_ORIGIN_ALLOWLIST_INVALID/);
     assert.throws(() => normalizeAllowedOrigins(["http://dashboard.example"]), /BFF_ORIGIN_MUST_USE_HTTPS/);
+  });
+
+  it("fails closed before sending a JEV bearer to private or non-HTTPS endpoints", () => {
+    assert.equal(safeTypesafeJevEndpoint("http://169.254.169.254/latest/meta-data"), undefined);
+    assert.equal(safeTypesafeJevEndpoint("https://127.0.0.1/judge"), undefined);
+    assert.equal(safeTypesafeJevEndpoint("https://[::ffff:127.0.0.1]/judge"), undefined);
+    assert.equal(safeTypesafeJevEndpoint("https://127.0.0.1.nip.io/judge"), undefined);
+    assert.equal(safeTypesafeJevEndpoint("https://jev.example.com/judge"), undefined);
   });
 
   it("bounds deployment timeout and response-size configuration", () => {
@@ -1214,15 +1222,22 @@ describe("fixture demo session guard", () => {
     assert.equal(response.status, 200);
     assert.equal(body.ok, true);
     assert.equal(body.route, "/api/licenses/messaging/scan");
-    assert.equal(body.data.run.coverage.state, "complete");
-    assert.equal(body.data.run.candidateCount, 1);
-    assert.equal(body.data.items.length, 1);
-    assert.equal(body.data.items[0].licenseId, "fixture-license-1");
-    const statusResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/scan/status?runId=${encodeURIComponent(body.data.run.runId)}`, { headers });
-    const status = await statusResponse.json();
+    assert.equal(body.data.run.state, "running");
+    assert.equal(body.data.items.length, 0);
+    let statusResponse;
+    let status;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      statusResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/scan/status?runId=${encodeURIComponent(body.data.run.runId)}`, { headers });
+      status = await statusResponse.json();
+      if (status.data.run.state !== "running") break;
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
     assert.equal(statusResponse.status, 200);
     assert.equal(status.data.run.runId, body.data.run.runId);
+    assert.equal(status.data.run.state, "completed");
+    assert.equal(status.data.run.coverage.state, "complete");
     assert.equal(status.data.items.length, 1);
+    assert.equal(status.data.items[0].licenseId, "fixture-license-1");
   });
 
   it("does not expose manual scan routes outside loopback demo mode", async () => {

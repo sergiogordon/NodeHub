@@ -108,6 +108,13 @@ export const LICENSE_PASS_MAX_REQUESTS_PER_MINUTE = 6;
 export const LICENSE_PASS_MAX_REQUESTS_PER_TEN_SECONDS = 2;
 export const LICENSE_PASS_MAX_ISSUANCES_PER_WINDOW = 500;
 const LICENSE_PASS_MAX_RATE_KEYS = 4096;
+const ALLOCATION_TRANSITIONS = Object.freeze({
+  reserved: new Set(["reserved", "issued", "failed_safe", "ambiguous", "released"]),
+  issued: new Set(["issued"]),
+  failed_safe: new Set(["failed_safe"]),
+  ambiguous: new Set(["ambiguous", "issued"]),
+  released: new Set(["released"]),
+});
 /** The store's own bound on one expiry sweep; mirrored here for documentation. */
 export const LICENSE_PASS_MAX_EXPIRY_SWEEP = 500;
 /**
@@ -450,6 +457,16 @@ export function createInMemoryLicensePassStore() {
       if (allocation) Object.assign(allocation, { state: "issued", reason: "READBACK_CONFIRMED", leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, updatedAt });
       return true;
     },
+    async reconcileReservation({ tenantId, entryId, reservationId, leaseCode, updatedAt, leaseStartAt = null, leaseEndAt = null, sharePercentage = null, minUptimePercentage = null }) {
+      const record = reservations.get(reservationId);
+      const entry = pool.get(poolKey(tenantId, entryId));
+      const allocation = allocations.get(reservationId);
+      if (!record || record.tenantId !== tenantId || record.entryId !== entryId || record.state !== "released" || record.leaseCode !== null || !entry || entry.state !== "disabled" || !allocation || allocation.tenantId !== tenantId || allocation.state !== "ambiguous" || typeof leaseCode !== "string" || leaseCode.length === 0) return false;
+      Object.assign(record, { state: "assigned", leaseCode, updatedAt });
+      Object.assign(entry, { state: "assigned", reservationId: null, reservedUntil: null, updatedAt });
+      Object.assign(allocation, { state: "issued", reason: "RECONCILED_READBACK_CONFIRMED", leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, updatedAt, reconciledAt: updatedAt });
+      return true;
+    },
     async insertReservation({ reservation, job }) {
       const existing = claims.get(claimKey(reservation.widgetId, reservation.claimHash));
       if (existing) return { inserted: false, existing: clone(reservations.get(existing)) };
@@ -555,7 +572,7 @@ export function createInMemoryLicensePassStore() {
     },
     async updateAllocation({ tenantId, reservationId, state, reason = null, leaseStartAt = null, leaseEndAt = null, sharePercentage = null, minUptimePercentage = null, updatedAt, reconciledAt = null }) {
       const allocation = allocations.get(reservationId);
-      if (!allocation || allocation.tenantId !== tenantId) return false;
+      if (!allocation || allocation.tenantId !== tenantId || !ALLOCATION_TRANSITIONS[allocation.state]?.has(state)) return false;
       Object.assign(allocation, { state, reason, leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, updatedAt, reconciledAt });
       return true;
     },
@@ -1035,10 +1052,44 @@ export function createLicensePass({
       try { lease = await readLeaseCode(session, reservation.licenseId); } catch { throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503); }
       const at = stamp();
       if (lease && typeof lease.leaseCode === "string" && lease.leaseCode.length > 0) {
-        await updateAllocation({ tenantId, reservationId, state: "issued", reason: "RECONCILED_READBACK_CONFIRMED", updatedAt: at, reconciledAt: at, metadata: { leaseStartAt: lease.startAt, leaseEndAt: lease.endAt, sharePercentage: lease.sharePercentage, minUptimePercentage: lease.minUptimePercentage } });
-        return { data: { reservationId, state: "issued", reconciledAt: at, leaseStartsAt: lease.startAt, leaseEndsAt: lease.endAt, uloSharePercentage: lease.sharePercentage, minimumUptimePercentage: lease.minUptimePercentage } };
+        const settled = typeof store.reconcileReservation === "function"
+          ? await store.reconcileReservation({ tenantId, entryId: reservation.entryId, reservationId, leaseCode: lease.leaseCode, updatedAt: at, leaseStartAt: lease.startAt, leaseEndAt: lease.endAt, sharePercentage: lease.sharePercentage, minUptimePercentage: lease.minUptimePercentage })
+          : false;
+        const settledReservation = await store.readReservationById(reservationId);
+        const settledAllocation = await readAllocation(reservationId);
+        const readbackSettled = settledReservation?.tenantId === tenantId
+          && settledReservation.state === "assigned"
+          && typeof settledReservation.leaseCode === "string"
+          && settledReservation.leaseCode.length > 0
+          && settledAllocation?.state === "issued";
+        if (settled || readbackSettled) {
+          return {
+            data: {
+              reservationId,
+              state: "issued",
+              reconciledAt: settledAllocation?.reconciledAt ?? at,
+              leaseStartsAt: settledAllocation?.leaseStartAt ?? lease.startAt,
+              leaseEndsAt: settledAllocation?.leaseEndAt ?? lease.endAt,
+              uloSharePercentage: settledAllocation?.sharePercentage ?? lease.sharePercentage,
+              minimumUptimePercentage: settledAllocation?.minUptimePercentage ?? lease.minUptimePercentage,
+            },
+          };
+        }
+        if (settledAllocation?.state !== "issued") {
+          // Never label an active provider lease as locally issued unless the
+          // encrypted reservation, pool row, and allocation all settle together.
+          await updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "RECONCILE_LOCAL_SETTLEMENT_REQUIRED", updatedAt: at, reconciledAt: at });
+        }
+        return { data: { reservationId, state: "ambiguous", reconciledAt: at } };
       }
-      await updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "RECONCILE_NO_CONFIRMED_LEASE", updatedAt: at, reconciledAt: at });
+      let settledAllocation = await readAllocation(reservationId);
+      if (settledAllocation?.state !== "issued") {
+        await updateAllocation({ tenantId, reservationId, state: "ambiguous", reason: "RECONCILE_NO_CONFIRMED_LEASE", updatedAt: at, reconciledAt: at });
+        settledAllocation = await readAllocation(reservationId);
+      }
+      if (settledAllocation?.state === "issued") {
+        return { data: { reservationId, state: "issued", reconciledAt: settledAllocation.reconciledAt ?? at, leaseStartsAt: settledAllocation.leaseStartAt ?? null, leaseEndsAt: settledAllocation.leaseEndAt ?? null, uloSharePercentage: settledAllocation.sharePercentage ?? null, minimumUptimePercentage: settledAllocation.minUptimePercentage ?? null } };
+      }
       return { data: { reservationId, state: "ambiguous", reconciledAt: at } };
     },
 
