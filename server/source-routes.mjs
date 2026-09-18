@@ -144,13 +144,15 @@ sourceOnlyRoutes["messaging.send"] = Object.freeze({
 
 // The current portal bundle gives the single-license lease create an exact
 // body, and its "Generate Lease" control saves future defaults before it calls
-// this RPC. Keep the route source-only: a returned record exists (the portal
-// throws "No data returned" on an empty payload) but its schema was never
-// captured, so the create-lease response is not proof of the resulting lease.
+// this RPC. PR #15 also verified the live UI effect on a safe test license and
+// the selected-license readback. Keep this generic route source-only: the
+// returned record exists (the portal throws "No data returned" on an empty
+// payload), but its schema is not promoted; the narrow internal adapter uses
+// get_lease_id_by_license as the authority instead.
 sourceOnlyRoutes["licenses.create-lease"] = Object.freeze({
   ...sourceOnlyRoutes["licenses.create-lease"],
   requestShape: "{ durationMonths, licenseId, minUptimePercentage, sharePercentage } (source-observed; portal control bounds are 1-12 months and 0-100 for share/uptime, and turning marketplace visibility on clamps the share to at least 50)",
-  responseShape: "Lease record (source-observed: the portal throws \"No data returned\" when the RPC payload is empty; the record schema, error semantics, and resulting lease state are unverified). The portal saves future defaults first with licenses_save_license_settings and aborts the create when that call fails",
+  responseShape: "Non-empty lease RPC data is required (the portal throws \"No data returned\" when empty); the record fields are not promoted. Live UI state and the selected-license get_lease_id_by_license readback are verified separately. The portal saves future defaults first with licenses_save_license_settings and aborts the create when that call fails",
 });
 
 export const SOURCE_ONLY_UPSTREAM_ROUTES = Object.freeze(sourceOnlyRoutes);

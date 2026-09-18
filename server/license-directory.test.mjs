@@ -416,6 +416,42 @@ test("a durable build stops at its budget with honest progress, and a fresh isol
   assert.equal(store.rows.get(keyOf(ownerA)).state.providerTotal, 5_005);
 });
 
+test("a durable build overlaps known-total page reads without changing the ordered index", async () => {
+  const store = memoryStore();
+  const rows = makeRows("a");
+  const calls = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const directory = createLicenseDirectory({
+    readPage: async (_session, { offset, pageSize }) => {
+      calls.push({ offset, pageSize });
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return rows.slice(offset, offset + pageSize);
+    },
+    readMembership: async () => rows,
+    readGroups: async () => [],
+    projectLicense: row => ({ id: row.id, alias: row.alias }),
+    store,
+    log: () => {},
+  });
+
+  // The first request seeds the membership catalog. The next poll performs the
+  // detailed list walk; this is the path whose page reads should overlap.
+  await directory.snapshot(ownerA, new URLSearchParams());
+  const result = await directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(result.coverage.state, "complete");
+  assert.equal(result.coverage.indexedCount, 5_005);
+  assert.equal(result.coverage.detailsComplete, undefined);
+  assert.equal(maxInFlight, 4);
+  // Promise.all preserves the requested offset order before the durable append,
+  // so overlapping reads cannot reorder or duplicate the stored prefix.
+  assert.deepEqual(calls.map(call => call.offset), [0, 1_000, 2_000, 3_000, 4_000, 5_000]);
+  assert.equal(store.rows.get(keyOf(ownerA)).records.length, 5_005);
+});
+
 test("a durable build that never reaches the provider total never reports complete", async () => {
   const store = memoryStore();
   const datasets = { a: makeRows("a"), b: makeRows("b") };
@@ -1126,28 +1162,54 @@ test("an explicit refresh queues behind an account-wide build already in flight"
   assert.equal(calls.length, 2 * Math.ceil(5_005 / PROBE_PAGE_SIZE));
 });
 
-test("an unfinished inventory build answers honest progress and no rows", async () => {
+test("an inventory snapshot seeds membership rows while detailed metadata builds", async () => {
   const store = memoryStore();
   const datasets = { a: makeRows("a"), b: makeRows("b") };
   const first = directoryFor(datasets, [], { store, subrequestBudget: 14 });
-  const partial = await first.directory.snapshot(ownerA, new URLSearchParams());
-  assert.equal(partial.state, "building");
-  // A build in progress claims no rows. The caller keeps whatever complete
-  // snapshot it already had on screen rather than showing an empty fleet.
-  assert.deepEqual(partial.licenses, []);
-  assert.deepEqual(partial.counts, { all: 0, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 });
-  assert.deepEqual(partial.coverage, { state: "building", indexedCount: 1_000, providerTotal: 5_005, indexedAt: null });
-  assert.equal(partial.groups.length, 250);
-  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, false);
+  const seeded = await first.directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(seeded.state, "ready");
+  // The membership read is the fast first paint: every owned ID is visible and
+  // searchable, while the detailed list projection is explicitly pending.
+  assert.equal(seeded.licenses.length, 5_005);
+  assert.equal(seeded.licenses[0].nodeId, undefined);
+  assert.equal(seeded.coverage.detailsComplete, false);
+  assert.deepEqual(seeded.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+  assert.deepEqual(seeded.counts, { all: 5_005, reporting: 0, leased: 2_503, bound: 1_669, flagged: 0, transit: 0 });
+  assert.equal(seeded.groups.length, 250);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.complete, true);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.pageSize, null);
 
-  // The next isolate resumes where this one stopped and answers the whole fleet.
+  // The next poll starts the replacement immediately. With the intentionally
+  // small budget it leaves the identity rows on screen while one detail page is
+  // durable behind them.
+  const progress = await first.directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(progress.licenses.length, 5_005);
+  assert.deepEqual(progress.coverage.indexing, { indexedCount: 1_000, providerTotal: 5_005 });
   const second = directoryFor(datasets, [], { store });
   const done = await second.directory.snapshot(ownerA, new URLSearchParams());
   assert.equal(done.state, "ready");
   assert.equal(done.coverage.state, "complete");
+  assert.equal(done.coverage.detailsComplete, undefined);
   assert.equal(done.coverage.indexedCount, 5_005);
   assert.equal(done.licenses.length, 5_005);
   assert.equal(done.licenses.find(record => record.alias === "a-Serg-work").id, datasets.a[4_459].id);
+});
+
+test("an inventory seed replaces an unfinished detailed prefix instead of appending duplicate IDs", async () => {
+  const store = memoryStore();
+  const datasets = { a: makeRows("a"), b: makeRows("b") };
+  const searchDirectory = directoryFor(datasets, [], { store, subrequestBudget: 14 }).directory;
+  const building = await searchDirectory.search(ownerA, new URLSearchParams());
+  assert.equal(building.coverage.state, "building");
+  assert.equal(store.rows.get(keyOf(ownerA)).records.length, 1_000);
+
+  const inventoryDirectory = directoryFor(datasets, [], { store, subrequestBudget: 14 }).directory;
+  const seeded = await inventoryDirectory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(seeded.coverage.detailsComplete, false);
+  assert.equal(seeded.licenses.length, 5_005);
+  assert.equal(new Set(seeded.licenses.map(record => record.id)).size, 5_005);
+  assert.equal(store.rows.get(keyOf(ownerA)).records.length, 5_005);
+  assert.equal(store.rows.get(keyOf(ownerA)).state.pageSize, null);
 });
 
 test("refresh=1 rebuilds an inventory snapshot that is still inside its TTL", async () => {
@@ -1157,6 +1219,10 @@ test("refresh=1 rebuilds an inventory snapshot that is still inside its TTL", as
   const datasets = { a: makeRows("a"), b: makeRows("b") };
   const built = await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.snapshot(ownerA, new URLSearchParams());
   assert.equal(built.coverage.state, "complete");
+  // The first durable response is the fast membership seed. Finish its detail
+  // replacement before changing the provider so this test continues to exercise
+  // the ordinary fresh-snapshot shortcut below.
+  await directoryFor(datasets, [], { store, now, ttlMs: 1_000 }).directory.snapshot(ownerA, new URLSearchParams());
   const renamed = { ...datasets.a[4_459], alias: "a-renamed" };
 
   // The provider renames one license. Inside the TTL an ordinary read still

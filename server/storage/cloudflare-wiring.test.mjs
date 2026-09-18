@@ -100,9 +100,9 @@ test("a request hydrates the D1 store before the handler runs", async () => {
   const first = await handle(handler);
   assert.equal(first.status, 200);
   // One hydrate covers every durable adapter: 6 tenant SELECTs, 2 session
-  // SELECTs, 1 earning-history SELECT and the fleet-scan store's 1 retained-set
-  // SELECT.
-  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 10);
+  // SELECTs, 1 earning-history SELECT, the fleet-scan store's 1 retained-set
+  // SELECT, 4 support-brain SELECTs, and the 2 message-scan SELECTs.
+  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 16);
   // The license-index adapter is registered too, and its hydrate is the one
   // hydration phase that writes: the retention sweep that drops index rows whose
   // window has closed.
@@ -116,7 +116,7 @@ test("a request hydrates the D1 store before the handler runs", async () => {
 
   // The memo holds for this isolate: a second request performs no new read.
   await handle(handler);
-  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 10);
+  assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 16);
   assert.equal(licenseSweeps(), 2);
 });
 

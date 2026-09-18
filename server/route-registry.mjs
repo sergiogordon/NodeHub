@@ -91,6 +91,12 @@ export const VERIFIED_PUBLIC_ROUTE_CONTRACTS = Object.freeze({
  */
 export const NODEHUB_LOCAL_ROUTES = Object.freeze({
   ...LICENSE_PASS_ROUTE_INVENTORY,
+  "/api/licenses/messaging/support-brain/draft": Object.freeze({ method: "GET", readOnly: true, scope: "tenant" }),
+  "/api/licenses/messaging/support-brain/context": Object.freeze({ method: "GET", readOnly: true, scope: "tenant" }),
+  "/api/licenses/messaging/support-brain/feedback": Object.freeze({ method: "POST", readOnly: false, scope: "tenant", humanApprovalRequired: true }),
+  "/api/licenses/messaging/scan": Object.freeze({ method: "POST", readOnly: false, scope: "tenant", interactiveSessionRequired: true }),
+  "/api/licenses/messaging/scan/status": Object.freeze({ method: "GET", readOnly: true, scope: "tenant" }),
+  "/api/licenses/messaging/scan/retry": Object.freeze({ method: "POST", readOnly: false, scope: "tenant", interactiveSessionRequired: true }),
 });
 
 export const APP_READ_ROUTES = Object.freeze({

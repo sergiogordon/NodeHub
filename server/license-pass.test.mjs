@@ -274,7 +274,7 @@ describe("license pass module", () => {
 
     const activated = await state.feature.ownerActivate({ session: "a" }, { reservationId: claim.data.passId });
     assert.equal(activated.data.state, "assigned");
-    assert.equal(activated.data.leaseCode, "lease-from-provider");
+    assert.equal(activated.data.leaseCode, null);
     assert.equal(activated.data.license.id, "a-free-0");
     // Exactly one settings write, one create, and no retry.
     assert.equal(transport.filter((path) => path.endsWith("licenses_save_license_settings")).length, 1);
@@ -288,7 +288,7 @@ describe("license pass module", () => {
     // The visitor reads the lease code with their own key, and only with it.
     const read = await state.feature.readPass(claim.data.passId, "request-key-activated-aaaa");
     assert.equal(read.data.state, "assigned");
-    assert.equal(read.data.leaseCode, "lease-from-provider");
+    assert.equal(read.data.leaseCode, null);
     await assert.rejects(
       () => state.feature.readPass(claim.data.passId, "request-key-activated-aaab"),
       (error) => code(error) === "LICENSE_PASS_PASS_TOKEN_INVALID" && error.status === 401,
@@ -360,7 +360,7 @@ describe("license pass module", () => {
     continueCreate();
     const result = await activation;
     assert.equal(result.data.state, "assigned");
-    assert.equal(result.data.leaseCode, "lease-race");
+    assert.equal(result.data.leaseCode, null);
     assert.equal((await state.feature.ownerConfig({ session: "a" })).data.pool.assigned, 1);
   });
 

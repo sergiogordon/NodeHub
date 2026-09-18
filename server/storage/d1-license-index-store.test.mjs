@@ -237,6 +237,32 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     assert.equal(JSON.parse(logs[1]).owned, 5_005);
   });
 
+  it("round-trips a fast membership seed before promoting detailed list metadata", async () => {
+    const db = database();
+    const datasets = { a: rows("a", 5_005), b: rows("b", 5_005) };
+    const seedCalls = [];
+    const first = isolateOver(db, datasets, seedCalls);
+    const seeded = await first.directory.snapshot(ownerA, new URLSearchParams());
+    assert.equal(seeded.state, "ready");
+    assert.equal(seeded.licenses.length, 5_005);
+    assert.equal(seeded.coverage.detailsComplete, false);
+    assert.deepEqual(seeded.coverage.indexing, { indexedCount: 0, providerTotal: 5_005 });
+    await first.store.flush();
+    assert.deepEqual(await rowsOf(db, "SELECT page_size, indexed_count, complete, provider_total FROM license_index_state WHERE account_id = ?", accountKey(ownerA)), [{ page_size: null, indexed_count: 5_005, complete: 1, provider_total: 5_005 }]);
+
+    // A fresh isolate can read the seeded rows and start the replacement in the
+    // same follow-up request; the operator never waits on the detailed projection
+    // just to see the account's IDs.
+    const detailCalls = [];
+    const detailed = isolateOver(db, datasets, detailCalls);
+    const complete = await detailed.directory.snapshot(ownerA, new URLSearchParams());
+    assert.equal(complete.coverage.detailsComplete, undefined);
+    assert.equal(complete.licenses[0].nodeId, "a-node-id-0");
+    assert.equal(detailCalls.filter(call => call.kind === "page").length, Math.ceil(5_005 / 1_000));
+    await detailed.store.flush();
+    assert.equal((await rowsOf(db, "SELECT page_size, indexed_count, complete, provider_total FROM license_index_state WHERE account_id = ?", accountKey(ownerA)))[0].page_size, 1_000);
+  });
+
   it("stores a trailing partial chunk on every flush, so the state row never counts records it did not write", async () => {
     const db = database();
     const key = accountKey(ownerA);

@@ -1,0 +1,192 @@
+/**
+ * D1 persistence for the support brain.
+ *
+ * The application-facing store stays synchronous in the in-memory profile;
+ * this adapter mirrors mutations and lets the request boundary's storage
+ * registry await `hydrate()`/`flush()`.  Only bounded, redacted context is
+ * persisted. Provider credentials and model keys never enter these tables.
+ */
+import { createInMemorySupportBrainStore } from "../support-brain.mjs";
+import { parseStorageKey } from "./cloudflare-crypto.mjs";
+
+const POLICY_SELECT = "SELECT tenant_id, policy_id, version, category, effective_at, supersedes, authority, customer_safe, content, created_at, updated_at FROM support_policy_entries ORDER BY tenant_id, category, effective_at DESC, policy_id";
+const CONTEXT_SELECT = "SELECT tenant_id, thread_id, conversation_id, license_id, participant_identity, recent_messages, durable_summary, unresolved_issue, previous_guidance, support_ticket_number, last_operator_response, latest_inbound_message_id, latest_inbound_at, last_processed_message_id, updated_at FROM support_thread_contexts ORDER BY tenant_id, updated_at DESC";
+const EXAMPLE_SELECT = "SELECT tenant_id, example_id, intent, issue_shape, customer_tone, escalation_state, source_conversation_id, approved_reply, ai_edited, edit_distance, policy_version, sent_at, created_at FROM support_reply_examples ORDER BY tenant_id, created_at DESC";
+const DRAFT_SELECT = "SELECT tenant_id, draft_id, thread_id, input_message_id, intent, summary, draft, confidence, escalation_recommendation, missing_facts, cited_policy_ids, cited_evidence_ids, retrieved_example_ids, provider, model_version, generated_at, classification, state, original_draft, final_reply, decision, safety_decision, updated_at FROM support_drafts ORDER BY tenant_id, updated_at DESC";
+
+const POLICY_UPSERT = `INSERT INTO support_policy_entries (tenant_id, policy_id, version, category, effective_at, supersedes, authority, customer_safe, content, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(tenant_id, policy_id, version) DO UPDATE SET category = excluded.category, effective_at = excluded.effective_at, supersedes = excluded.supersedes, authority = excluded.authority, customer_safe = excluded.customer_safe, content = excluded.content, updated_at = excluded.updated_at`;
+const CONTEXT_UPSERT = `INSERT INTO support_thread_contexts (tenant_id, thread_id, conversation_id, license_id, participant_identity, recent_messages, durable_summary, unresolved_issue, previous_guidance, support_ticket_number, last_operator_response, latest_inbound_message_id, latest_inbound_at, last_processed_message_id, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(tenant_id, thread_id) DO UPDATE SET conversation_id = excluded.conversation_id, license_id = excluded.license_id, participant_identity = excluded.participant_identity, recent_messages = excluded.recent_messages, durable_summary = excluded.durable_summary, unresolved_issue = excluded.unresolved_issue, previous_guidance = excluded.previous_guidance, support_ticket_number = excluded.support_ticket_number, last_operator_response = excluded.last_operator_response, latest_inbound_message_id = excluded.latest_inbound_message_id, latest_inbound_at = excluded.latest_inbound_at, last_processed_message_id = excluded.last_processed_message_id, updated_at = excluded.updated_at`;
+const EXAMPLE_UPSERT = `INSERT INTO support_reply_examples (tenant_id, example_id, intent, issue_shape, customer_tone, escalation_state, source_conversation_id, approved_reply, ai_edited, edit_distance, policy_version, sent_at, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(tenant_id, example_id) DO UPDATE SET intent = excluded.intent, issue_shape = excluded.issue_shape, customer_tone = excluded.customer_tone, escalation_state = excluded.escalation_state, source_conversation_id = excluded.source_conversation_id, approved_reply = excluded.approved_reply, ai_edited = excluded.ai_edited, edit_distance = excluded.edit_distance, policy_version = excluded.policy_version, sent_at = excluded.sent_at`;
+const DRAFT_UPSERT = `INSERT INTO support_drafts (tenant_id, draft_id, thread_id, input_message_id, intent, summary, draft, confidence, escalation_recommendation, missing_facts, cited_policy_ids, cited_evidence_ids, retrieved_example_ids, provider, model_version, generated_at, classification, state, original_draft, final_reply, decision, safety_decision, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(tenant_id, draft_id) DO UPDATE SET thread_id = excluded.thread_id, input_message_id = excluded.input_message_id, intent = excluded.intent, summary = excluded.summary, draft = excluded.draft, confidence = excluded.confidence, escalation_recommendation = excluded.escalation_recommendation, missing_facts = excluded.missing_facts, cited_policy_ids = excluded.cited_policy_ids, cited_evidence_ids = excluded.cited_evidence_ids, retrieved_example_ids = excluded.retrieved_example_ids, provider = excluded.provider, model_version = excluded.model_version, generated_at = excluded.generated_at, classification = excluded.classification, state = excluded.state, original_draft = excluded.original_draft, final_reply = excluded.final_reply, decision = excluded.decision, safety_decision = excluded.safety_decision, updated_at = excluded.updated_at`;
+
+function rowsOf(result) {
+  if (!result || !Array.isArray(result.results)) throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
+  return result.results;
+}
+
+function json(value, fallback) {
+  try {
+    const parsed = JSON.parse(value);
+    return parsed;
+  } catch {
+    if (fallback !== undefined) return fallback;
+    throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
+  }
+}
+
+function policyFromRow(row) {
+  return {
+    tenantId: row.tenant_id,
+    policyId: row.policy_id,
+    version: row.version,
+    category: row.category,
+    effectiveAt: row.effective_at,
+    supersedes: row.supersedes ?? null,
+    authority: row.authority,
+    customerSafe: row.customer_safe === 1,
+    content: row.content,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function contextFromRow(row) {
+  return {
+    tenantId: row.tenant_id,
+    threadId: row.thread_id,
+    conversationId: row.conversation_id ?? null,
+    licenseId: row.license_id ?? null,
+    participantIdentity: row.participant_identity ?? null,
+    recentMessages: json(row.recent_messages),
+    durableSummary: json(row.durable_summary),
+    unresolvedIssue: row.unresolved_issue ?? null,
+    previousGuidance: row.previous_guidance ?? null,
+    supportTicketNumber: row.support_ticket_number ?? null,
+    lastOperatorResponse: row.last_operator_response ?? null,
+    latestInboundMessageId: row.latest_inbound_message_id ?? null,
+    latestInboundAt: row.latest_inbound_at ?? null,
+    lastProcessedMessageId: row.last_processed_message_id ?? null,
+    updatedAt: row.updated_at,
+  };
+}
+
+function exampleFromRow(row) {
+  return {
+    tenantId: row.tenant_id,
+    exampleId: row.example_id,
+    intent: row.intent,
+    issueShape: row.issue_shape ?? null,
+    customerTone: row.customer_tone ?? null,
+    escalationState: row.escalation_state ?? null,
+    sourceConversationId: row.source_conversation_id ?? null,
+    approvedReply: row.approved_reply,
+    aiEdited: row.ai_edited === 1,
+    editDistance: row.edit_distance ?? null,
+    policyVersion: row.policy_version ?? null,
+    sentAt: row.sent_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+function draftFromRow(row) {
+  return {
+    tenantId: row.tenant_id,
+    draftId: row.draft_id,
+    threadId: row.thread_id,
+    inputMessageId: row.input_message_id ?? null,
+    intent: row.intent,
+    summary: row.summary,
+    draft: row.draft ?? null,
+    confidence: row.confidence,
+    escalationRecommendation: json(row.escalation_recommendation, null),
+    missingFacts: json(row.missing_facts, []),
+    citedPolicyIds: json(row.cited_policy_ids, []),
+    citedEvidenceIds: json(row.cited_evidence_ids, []),
+    retrievedExampleIds: json(row.retrieved_example_ids, []),
+    provider: row.provider,
+    modelVersion: row.model_version,
+    generatedAt: row.generated_at,
+    classification: json(row.classification, {}),
+    state: row.state,
+    originalDraft: row.original_draft ?? null,
+    finalReply: row.final_reply ?? null,
+    decision: row.decision ?? null,
+    safetyDecision: json(row.safety_decision, null),
+    updatedAt: row.updated_at,
+  };
+}
+
+function policyParams(value) {
+  return [value.tenantId, value.policyId, value.version, value.category, value.effectiveAt, value.supersedes ?? null, value.authority, value.customerSafe ? 1 : 0, value.content, value.createdAt, value.updatedAt];
+}
+
+function contextParams(value) {
+  return [value.tenantId, value.threadId, value.conversationId ?? null, value.licenseId ?? null, value.participantIdentity ?? null, JSON.stringify(value.recentMessages ?? []), JSON.stringify(value.durableSummary ?? {}), value.unresolvedIssue ?? null, value.previousGuidance ?? null, value.supportTicketNumber ?? null, value.lastOperatorResponse ?? null, value.latestInboundMessageId ?? null, value.latestInboundAt ?? null, value.lastProcessedMessageId ?? null, value.updatedAt];
+}
+
+function exampleParams(value) {
+  return [value.tenantId, value.exampleId, value.intent, value.issueShape ?? null, value.customerTone ?? null, value.escalationState ?? null, value.sourceConversationId ?? null, value.approvedReply, value.aiEdited ? 1 : 0, value.editDistance ?? null, value.policyVersion ?? null, value.sentAt ?? null, value.createdAt];
+}
+
+function draftParams(value) {
+  return [value.tenantId, value.draftId, value.threadId, value.inputMessageId ?? null, value.intent, value.summary, value.draft ?? null, value.confidence, JSON.stringify(value.escalationRecommendation ?? null), JSON.stringify(value.missingFacts ?? []), JSON.stringify(value.citedPolicyIds ?? []), JSON.stringify(value.citedEvidenceIds ?? []), JSON.stringify(value.retrievedExampleIds ?? []), value.provider, value.modelVersion, value.generatedAt, JSON.stringify(value.classification ?? {}), value.state, value.originalDraft ?? null, value.finalReply ?? null, value.decision ?? null, JSON.stringify(value.safetyDecision ?? null), value.updatedAt];
+}
+
+export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } = {}) {
+  if (!db || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
+  if (storageKey !== undefined) parseStorageKey(storageKey);
+  const memory = createInMemorySupportBrainStore();
+  const pending = [];
+  let hydration = null;
+  let hydrated = false;
+  const queue = (sql, params) => pending.push({ sql, params });
+  const readAll = async (sql) => {
+    const result = await db.prepare(sql).bind().all();
+    const rows = rowsOf(result);
+    if (rows.length > maxRows) throw new Error("SUPPORT_BRAIN_STORAGE_CAPACITY");
+    return rows;
+  };
+  const store = {
+    ...memory,
+    kind: "d1",
+    async hydrate() {
+      if (hydrated) return;
+      if (!hydration) {
+        hydration = (async () => {
+          const [policies, contexts, examples, drafts] = await Promise.all([
+            readAll(POLICY_SELECT),
+            readAll(CONTEXT_SELECT),
+            readAll(EXAMPLE_SELECT),
+            readAll(DRAFT_SELECT),
+          ]);
+          for (const row of policies) memory.upsertPolicy(policyFromRow(row));
+          for (const row of contexts) memory.upsertContext(contextFromRow(row));
+          for (const row of examples) memory.upsertExample(exampleFromRow(row));
+          for (const row of drafts) memory.saveDraft(draftFromRow(row));
+          hydrated = true;
+        })().catch(error => { hydration = null; throw error; });
+      }
+      await hydration;
+    },
+    async flush() {
+      if (pending.length === 0) return;
+      const statements = pending.map(({ sql, params }) => db.prepare(sql).bind(...params));
+      await db.batch(statements);
+      pending.splice(0, statements.length);
+    },
+    upsertPolicy(value) { const result = memory.upsertPolicy(value); queue(POLICY_UPSERT, policyParams(result)); return result; },
+    upsertContext(value) { const result = memory.upsertContext(value); queue(CONTEXT_UPSERT, contextParams(result)); return result; },
+    upsertExample(value) { const result = memory.upsertExample(value); queue(EXAMPLE_UPSERT, exampleParams(result)); return result; },
+    saveDraft(value) { const result = memory.saveDraft(value); queue(DRAFT_UPSERT, draftParams(result)); return result; },
+    updateDraft(value) { const result = memory.updateDraft(value); queue(DRAFT_UPSERT, draftParams(result)); return result; },
+  };
+  return store;
+}

@@ -259,6 +259,35 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     return s;
   }
 
+  /**
+   * Resolve a tenant's provider session for a server-initiated operation.
+   * Public dispenser requests do not carry an authenticated browser cookie, so
+   * the only safe source is a session already bound to the tenant in durable
+   * storage. The access token never crosses the HTTP response boundary.
+   */
+  async function requireTenantSession(tenantId) {
+    if (typeof tenantId !== "string" || !/^acct_[A-Za-z0-9_-]{32,64}$/.test(tenantId)) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+    purge();
+    let candidates = [...sessions.entries()].filter(([, value]) => value?.tenantId === tenantId && value.expires > now());
+    if (candidates.length === 0 && typeof store.loadSessionByTenant === "function") {
+      const loaded = await store.loadSessionByTenant(tenantId);
+      if (loaded?.id && loaded.session) {
+        sessions.set(loaded.id, loaded.session);
+        candidates = [[loaded.id, loaded.session]];
+      }
+    }
+    candidates.sort((left, right) => (right[1].accessExpires ?? 0) - (left[1].accessExpires ?? 0));
+    const candidate = candidates[0]?.[1];
+    // Do not start a provider write with an expired or immediately expiring
+    // bearer token. The public route can safely fail before the provider
+    // boundary and the next request can try once a fresh operator session exists.
+    if (!candidate || !Number.isFinite(candidate.accessExpires) || candidate.accessExpires <= now() + 30_000) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+    if (typeof tenantDirectory.loadTenant === "function") await tenantDirectory.loadTenant(tenantId);
+    ensureTenant(candidate);
+    if (candidate.tenantId !== tenantId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    return candidate;
+  }
+
   async function session(context) {
     try { return view(await requireSession(context)); }
     catch (error) { if (error.status === 401) return view(null); throw error; }
@@ -303,7 +332,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     };
   }
 
-  return Object.freeze({ challenge, verify, requireSession, session, logout });
+  return Object.freeze({ challenge, verify, requireSession, requireTenantSession, session, logout });
 }
 
 // The per-isolate creation bound, exported alongside the file store's

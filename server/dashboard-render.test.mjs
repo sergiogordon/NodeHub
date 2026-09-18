@@ -415,7 +415,7 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.doesNotMatch(inventory, /Phone|UNO \/ ULO|>Pending<|Last check-in \(snapshot\)|Quick inspector|Set alias|Review lease|Message ULO|Evaluate|Create leases|Group actions|More filters|14D|90D/);
   assert.doesNotMatch(inventory, /Focused license inspector/);
   assert.match(inventory, /name="license-search"/);
-  assert.doesNotMatch(inventory, /Prepare distribution/);
+  assert.doesNotMatch(inventory, /Add to pool/);
   assert.match(inventory, /Inventory data freshness/);
   const inspectorSource = readFileSync(new URL("../src/components/license-inspector.tsx", import.meta.url), "utf8");
   assert.match(inspectorSource, /aria-label="Focused license inspector"/);
@@ -426,7 +426,7 @@ test("license workspace separates concise operational facts from technical IDs a
   // React 19 SSR emits the aria-* attribute before `checked`.
   assert.match(returned, /<input type="checkbox" aria-label="Select My device" checked=""\/>/);
   assert.match(returned, /1 selected/);
-  assert.match(returned, /Prepare distribution/);
+  assert.match(returned, /Add to pool/);
   assert.doesNotMatch(returned, /Focused license inspector/);
   const aliased = render("LicenseInventory", inventoryProps({ licenses: [license], verifiedAliases: { [license.id]: "Renamed device" } }));
   assert.match(aliased, /Renamed device/);
@@ -463,13 +463,29 @@ test("the complete license inventory renders every snapshot row and takes stage 
   assert.match(ready, /Leased<span class="license-chip-count">1<\/span>/);
   assert.match(ready, /Flagged<span class="license-chip-count">1<\/span>/);
   assert.match(ready, />Flagged</);
-  // Uptime and the check-in keep telling the reader where they came from, and
-  // the snapshot and the live overlay are disclosed as two separate reads.
+  // Uptime and the check-in stay readable in their own column. Snapshot and
+  // live-overlay provenance are disclosed once in the freshness row instead of
+  // appending a collision-prone "snapshot" suffix to every check-in cell.
   assert.match(ready, /50\.00%/);
-  assert.match(ready, /Check-in [^<]*· snapshot/);
+  assert.match(ready, /Check-in [^<]*<\/span><\/div>/);
+  assert.doesNotMatch(ready, /Check-in [^<]*· snapshot/);
   assert.match(ready, /Inventory data freshness/);
   assert.match(ready, /Snapshot<\/strong> captured/);
   assert.match(ready, /Live overlay<\/strong> Live refresh/);
+  const seeded = render("LicenseInventory", inventoryProps({
+    data: {
+      licenses: rows,
+      groups: [],
+      providerTotal: rows.length,
+      indexedAt: "2026-09-14T04:00:00.000Z",
+      coverage: { state: "complete", indexedCount: rows.length, providerTotal: rows.length, indexedAt: "2026-09-14T04:00:00.000Z", detailsComplete: false, indexing: { indexedCount: 0, providerTotal: rows.length } },
+    },
+    progress: { indexedCount: 0, providerTotal: rows.length },
+    refreshing: true,
+  }));
+  assert.match(seeded, /License IDs remain visible while detailed health data finishes/);
+  assert.match(seeded, /license IDs are loaded while detailed health and device metadata finishes indexing/);
+  assert.ok((seeded.match(/disabled=""/g) ?? []).length >= 7);
   const building = render("LicenseInventory", inventoryProps({ licenses: rows, phase: "building", refreshing: true, progress: { indexedCount: 40, providerTotal: 5005 } }));
   assert.match(building, /aria-busy="true"/);
   assert.match(building, /Indexing 40 of 5,005 licenses/);
@@ -529,9 +545,9 @@ test("Licenses hands an account-scoped selection to License Pass without a secon
   assert.ok(source.includes("replaceLicenseViewState"));
   assert.match(inventorySource, /LICENSE_VIRTUALIZATION_THRESHOLD/);
   assert.match(inventorySource, /useInventoryVirtualWindow/);
-  // The preparation path states the boundary it keeps: a local draft only.
-  assert.ok(inventorySource.includes("No provider request is sent and no lease is created"));
-  assert.ok(inventorySource.includes("Prepare distribution"));
+  // The handoff is now an admin shortcut into durable pool configuration.
+  assert.ok(inventorySource.includes("Add to pool"));
+  assert.ok(inventorySource.includes("durable dispenser pool"));
   assert.doesNotMatch(inventorySource, /pendingRewards|evaluationByLicense|onEvaluate|ActionDialog|groupQuery|advancedOpen/);
 });
 
@@ -678,84 +694,26 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
 
   const dispenserSource = readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8");
   const licensePass = render("DispenserWorkspace", dispenserProps({ indexedAt: today + "T11:00:00.000Z", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }] }));
-  assert.match(licensePass, /License pass summary/); assert.match(licensePass, /What makes a license pass-ready/); assert.match(licensePass, /Choose licenses to pass on/); assert.match(licensePass, /Build a license pass/);
-  assert.match(licensePass, /Prepare local draft/); assert.match(licensePass, /Nothing is published or changed/); assert.match(licensePass, /Why publishing stays unavailable/);
-  // Both halves of the data are dated out loud: the cached catalog and the live overlay.
-  assert.match(licensePass, /Complete snapshot/); assert.match(licensePass, /All 2 licenses in this account, captured/);
-  assert.match(licensePass, /Live lease state/); assert.match(licensePass, /reflect snapshot state only/);
-  assert.doesNotMatch(licensePass, /refreshed against the current fleet scan/);
-  // Publishing is one compact unavailable state, not a reserved link or code.
-  assert.match(licensePass, /Publishing unavailable/); assert.match(licensePass, /Not published/);
-  assert.match(licensePass, /No public link, embed snippet, or lease code exists for this pass/);
-  assert.doesNotMatch(licensePass, /LP-|reserved code|No pass link generated|generate a pass link preview/);
-  // One compact unavailable state: no second disabled publish control, and no
-  // separate boundary callout repeating the same reason.
-  assert.equal((licensePass.match(/Publishing unavailable/g) ?? []).length, 1);
-  assert.doesNotMatch(licensePass, /Copying is unavailable|<button[^>]*>Copy<\/button>/);
-  // Provider defaults are read-only, and a value the provider did not return is
-  // never invented.
-  assert.match(licensePass, /Provider-reported defaults/); assert.match(licensePass, /Read-only/);
-  assert.match(licensePass, /Default ULO share/); assert.equal((licensePass.match(/Not reported<\/dd>/g) ?? []).length, 4);
-  // The two synthetic licenses are assigned and leased, so neither is offered.
-  assert.match(licensePass, /Assigned/); assert.match(licensePass, /Leased/); assert.doesNotMatch(licensePass, /dispenser/i);
-  assert.match(dispenserSource, /No provider request was sent/);
-  // The directory is the fallback for a missing snapshot, not the default read.
-  assert.doesNotMatch(dispenserSource, /LicensesOverview|getLicensesOverview/);
-  assert.match(dispenserSource, /!snapshotAvailable && historyContext\?\.identity && query\.trim\(\)/);
-  // A pass is only offered on the provider's unleased-and-unassigned state. An
-  // open lease is unavailable even when no device has claimed it yet.
-  const readyPass = render("DispenserWorkspace", dispenserProps({ summary: { totalLicensesCount: 4, leasedLicensesCount: 1 }, licenses: [
-    { id: "license-1", alias: "Assigned node", isLeased: true, isBound: true, deviceName: "rig-12" },
-    { id: "license-2", alias: "Lease, no device", isLeased: true, isBound: false },
-    { id: "license-3", alias: "Fresh license", isLeased: false, isBound: false },
-    { id: "license-4", alias: "Unreported device", isLeased: false },
-  ] }));
-  assert.match(readyPass, /Pass-ready/); assert.match(readyPass, /Awaiting device/);
-  assert.match(readyPass, /No lease and no device\./); assert.match(readyPass, /An open lease is not available to pass on\./);
-  assert.match(readyPass, /aria-label="Select Fresh license for a license pass draft"\/>/);
-  assert.match(readyPass, /<input type="checkbox" disabled="" title="A lease is already open\. An open lease is not available to pass on\." aria-describedby="license-pass-reason-2" aria-label="Select Lease, no device for a license pass draft"\/>/);
-  assert.equal((readyPass.match(/<input type="checkbox" aria-label="Select /g) ?? []).length, 1);
-  assert.equal((readyPass.match(/<input type="checkbox" disabled=""/g) ?? []).length, 3);
-  // The live fleet scan overrides the older cached row, so a license leased
-  // since the snapshot was captured is no longer offered.
-  const livePass = render("DispenserWorkspace", dispenserProps({ licenses: [{ id: "license-2", alias: "Alpha handoff", isLeased: false, isBound: false }], performance: [{ licenseId: "license-2", leased: true, bound: false, flagged: false }] }));
-  assert.match(livePass, /refreshed against the current fleet scan/);
-  assert.match(livePass, /Awaiting device/);
-  assert.equal((livePass.match(/<input type="checkbox" aria-label="Select /g) ?? []).length, 0);
-  // A handoff from Licenses is revalidated ID by ID: ready rows lead, and each
-  // changed or missing row is named with a reason and a way to drop it.
-  const handoffPass = render("DispenserWorkspace", dispenserProps({ summary: { totalLicensesCount: 3, leasedLicensesCount: 1 }, handoff: { identity: "wallet-a", licenseIds: ["license-2", "license-3", "license-gone"] }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} }, onRemoveLicenseId() {}, licenses: [
-    { id: "license-1", alias: "Zulu spare", isLeased: false, isBound: false },
-    { id: "license-2", alias: "Alpha handoff", isLeased: false, isBound: false },
-    { id: "license-3", alias: "Beta handoff", isLeased: true, isBound: false },
-  ] }));
-  assert.match(handoffPass, /Handed off from Licenses/);
-  assert.match(handoffPass, /1 of 3 pass-ready/);
-  assert.match(handoffPass, /2 of 3 handed-off licenses are no longer pass-ready/);
-  assert.match(handoffPass, /Beta handoff/); assert.match(handoffPass, /Not in snapshot/);
-  assert.match(handoffPass, /not in the current complete account snapshot/);
-  assert.match(handoffPass, /aria-label="Remove Beta handoff from this handoff"/);
-  assert.match(handoffPass, /3 selected/);
-  const catalogList = handoffPass.slice(handoffPass.indexOf('aria-label="License pass inventory"'));
-  assert.ok(catalogList.indexOf("Alpha handoff") < catalogList.indexOf("Zulu spare"), "selected licenses must lead the catalog list");
-  assert.ok(catalogList.indexOf("Beta handoff") < catalogList.indexOf("Zulu spare"), "an ineligible selected license stays with the selection");
-  // A handoff prepared in another account is dropped instead of resolved.
-  const foreignPass = render("DispenserWorkspace", dispenserProps({ handoff: { identity: "wallet-b", licenseIds: ["license-2"] }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} }, licenses: [{ id: "license-2", alias: "Alpha handoff", isLeased: false, isBound: false }] }));
-  assert.match(foreignPass, /prepared in a different account/);
-  assert.doesNotMatch(foreignPass, /aria-label="Handed-off licenses"/);
-  assert.match(foreignPass, /Nothing handed off/);
-  // A provider-reported default that was returned is shown as returned.
-  const termsPass = render("DispenserWorkspace", dispenserProps({ terms: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 80, licenseMarketplaceOn: false }, licenses: [{ id: "license-2", alias: "Alpha handoff", isLeased: false, isBound: false }] }));
-  assert.match(termsPass, /45%/); assert.match(termsPass, /12 months/); assert.match(termsPass, /Hidden/);
-  assert.equal((termsPass.match(/Not reported<\/dd>/g) ?? []).length, 0);
+  assert.match(licensePass, /Dispenser pool/); assert.match(dispenserSource, /Public dispenser/); assert.match(dispenserSource, /Pool inventory/); assert.match(dispenserSource, /Dispenser activity/);
+  assert.match(dispenserSource, /Configured membership is durable/); assert.match(dispenserSource, /Visitors receive a lease code/);
+  assert.doesNotMatch(licensePass, /Prepare local draft|Publishing unavailable|Build a license pass/);
+  assert.match(dispenserSource, /getLicensePassConfig/); assert.match(dispenserSource, /updateLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
+  assert.match(dispenserSource, /Configured in pool/); assert.match(dispenserSource, /Currently allocatable/);
+  assert.match(dispenserSource, /isCompleteLicenseSnapshot/); assert.match(dispenserSource, /resolveLicensePassHandoff/); assert.match(dispenserSource, /useLicenseDirectorySearch/); assert.match(dispenserSource, /LicenseDirectoryPagination/);
+  assert.match(dispenserSource, /Selected from Licenses/); assert.match(dispenserSource, /Different account/); assert.match(dispenserSource, /Awaiting snapshot/);
+  assert.match(dispenserSource, /Search the provider directory to inspect a license/); assert.match(dispenserSource, /current complete snapshot/);
+  const loadingHandoff = render("DispenserWorkspace", dispenserProps({ data: { licenses: [], coverage: { state: "building", detailsComplete: false } }, handoff: { identity: "wallet-a", licenseIds: ["license-ready"] }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} } }));
+  assert.match(loadingHandoff, /Selected from Licenses/); assert.match(loadingHandoff, /Awaiting snapshot/); assert.match(loadingHandoff, /Loading durable dispenser configuration/);
   assert.match(readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8"), /aria-controls=\"message-target-results\"/);
 
   // Messages keeps one honest status line per read: a signed-out summary is
   // never rendered as "no messages".
   const messages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [] });
   assert.match(messages, /Search all licenses by alias or ID/); assert.match(messages, /Nothing sends automatically/);
-  assert.match(messages, /2 conversations/); assert.match(messages, /1 unread/); assert.match(messages, /Last activity/);
-  assert.doesNotMatch(messages, /Message counts are unavailable|Messaging status/);
+  assert.match(messages, /Support inbox/);
+  assert.match(messages, /Needs you/); assert.match(messages, /Drafts ready/); assert.match(messages, /Waiting/); assert.match(messages, /All conversations/);
+  assert.match(messages, /1 unread reported by account summary/);
+  assert.doesNotMatch(messages, /2 conversations|Last activity|Message counts are unavailable|Messaging status/);
 
   const incentives = render("NetworkIncentivesWorkspace", { summary, summaryMissing: [], statistics, statisticsMissing: [], earningCounts: null });
   assert.match(incentives, /Network incentives summary/); assert.match(incentives, /Hourly incentives/); assert.match(incentives, /Read-only by design/);
@@ -793,20 +751,14 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   assert.match(inbox, /Browse leased operators/);
   assert.match(inbox, /Leased node/);
   assert.ok(inbox.indexOf("Search all licenses by alias or ID") < inbox.indexOf("Browse leased operators"), "search must lead the browse fallback");
-  // Triage is a named, bounded reply queue with its own scope sentence.
-  assert.match(inbox, /aria-label="Reply triage queue"/);
-  assert.match(inbox, /Reply triage queue/);
-  assert.match(inbox, /Prepare replies for this queue/);
-  assert.match(inbox, /Current page · max 12/);
-  assert.match(inbox, /does not scan thousands of licenses/);
-  // Triage groups read in pickup order, and each group is a real heading so
-  // assistive tech can jump between states.
+  // The inbox has explicit operational filters and a manual account-wide scan;
+  // it does not imply that the current provider page is the whole queue.
+  for (const label of ["Needs you", "Drafts ready", "Waiting", "All conversations", "Scan messages"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
+  assert.match(inbox, /Scan is manual and requires an active NodeHub session/);
+  assert.doesNotMatch(inbox, /Reply triage queue|Prepare replies for this queue|Current page · max 12|does not scan thousands of licenses/);
   const workspaceSource = readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8");
-  const groupOrder = ["Escalation recommended", "Review required", "Draft ready", "Unavailable", "No reply needed"]
-    .map(label => workspaceSource.indexOf(`label: "${label}"`));
-  assert.ok(groupOrder.every((index, position) => index >= 0 && (position === 0 || index > groupOrder[position - 1])), "triage groups render in pickup order");
-  assert.match(workspaceSource, /className="message-assist-group-heading"/);
-  assert.match(workspaceSource, /aria-label="Prepared replies"/);
+  assert.match(workspaceSource, /data-message-mode=\{mode\}/);
+  assert.match(workspaceSource, /setMode\(mode === "broadcast" \? "inbox" : "broadcast"\)/);
   assert.match(workspaceSource, /aria-controls="message-target-results"/);
 
   // A failed account summary must not erase the inbox, and it must not read as
@@ -819,15 +771,15 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
     licenses: licensePage,
     historyContext,
   });
-  assert.match(accountDown, /Account-level signals are unavailable right now/);
-  assert.match(accountDown, /Retry account summary/);
+  assert.match(accountDown, /Account summary is unavailable; the conversation workspace can still be used/);
+  assert.match(accountDown, /Retry summary/);
   assert.match(accountDown, /aria-label="Support inbox"/);
 
   // Assist evidence is inspectable, escalation is explicit, archived threads
   // stay visible, and a failed revalidation keeps the last good conversation.
   const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
   assert.match(messagingSource, /<details className="message-assist-why">/);
-  assert.match(messagingSource, /<summary>Why this suggestion<\/summary>/);
+  assert.match(messagingSource, /<summary>Decision details<\/summary>/);
   assert.match(messagingSource, /Reason code/);
   assert.match(messagingSource, /Limitations/);
   assert.match(messagingSource, /aria-label="Escalation recommended"/);

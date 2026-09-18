@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  SUPPORT_BRAIN_POLICY_VERSION,
+  SUPPORT_POLICY_PACK,
+  buildSupportThreadContext,
+  buildThreadSummary,
+  createInMemorySupportBrainStore,
+  createSupportBrain,
+  selectRelevantEvidence,
+} from "./support-brain.mjs";
+import { createSupportDecisionLayer } from "./typesafe-jev.mjs";
+
+const TENANT_A = "acct_support_a";
+const TENANT_B = "acct_support_b";
+
+function messages(...bodies) {
+  return bodies.map((body, index) => ({
+    id: `message-${index + 1}`,
+    body,
+    sentAt: `2026-09-${String(10 + index).padStart(2, "0")}T12:00:00.000Z`,
+    isMine: index % 2 === 1,
+  }));
+}
+
+describe("support brain context and retrieval", () => {
+  it("builds a rebuildable summary without inventing facts", () => {
+    const summary = buildThreadSummary(messages(
+      "My uptime is fine but I did not receive rewards for this period.",
+      "Please share the period and I will review the provider record.",
+      "I checked the app and restarted the node.",
+    ));
+    assert.deepEqual(summary.issueHistory, ["missing_incorrect_rewards (escalation)", "ccv_vs_unetwork (general)"]);
+    assert.match(summary.troubleshooting[0], /restarted/);
+    assert.match(summary.commitments[0], /share the period/);
+    assert.equal(summary.escalationStatus, "review_required");
+    assert.match(summary.text, /Latest unresolved inbound/);
+    assert.doesNotMatch(summary.text, /invented|guarantee/i);
+  });
+
+  it("bounds context and redacts credential-shaped message content", () => {
+    const context = buildSupportThreadContext({
+      tenantId: TENANT_A,
+      threadId: "thread-1",
+      messages: messages("Please send my private key and password", "I will review the lease."),
+    });
+    assert.equal(context.recentMessages.length, 2);
+    assert.match(context.recentMessages[0].body, /REDACTED CREDENTIAL/);
+    assert.doesNotMatch(JSON.stringify(context), /private key and password/i);
+    assert.equal(context.tenantId, TENANT_A);
+  });
+
+  it("selects only mapped evidence and preserves missing values", () => {
+    const selected = selectRelevantEvidence("uptime", {
+      uptime: 0.97,
+      lastCheckIn: "2026-09-17T10:00:00.000Z",
+      rewardAmount: 999,
+      accessToken: "should not be sent",
+    }, { tenantId: TENANT_A });
+    assert.deepEqual(selected.map(item => item.key), ["uptime", "lastCheckIn"]);
+    assert.equal(selected.some(item => item.key === "rewardAmount"), false);
+    assert.equal(selected.some(item => item.key === "accessToken"), false);
+    assert.equal(selected[0].id, "evidence:uptime");
+  });
+
+  it("keeps approved-reply retrieval tenant-scoped and bounded", async () => {
+    const store = createInMemorySupportBrainStore();
+    store.upsertExample({ tenantId: TENANT_A, exampleId: "a-1", intent: "rewards", issueShape: "low_rewards", approvedReply: "A reply", aiEdited: false, createdAt: "2026-09-10T00:00:00.000Z" });
+    store.upsertExample({ tenantId: TENANT_B, exampleId: "b-1", intent: "rewards", issueShape: "low_rewards", approvedReply: "B reply", aiEdited: false, createdAt: "2026-09-11T00:00:00.000Z" });
+    const result = await store.retrieveExamples(TENANT_A, { intent: "rewards", issueShape: "low_rewards", limit: 4 });
+    assert.deepEqual(result.map(example => example.exampleId), ["a-1"]);
+    assert.doesNotMatch(JSON.stringify(result), /B reply/);
+  });
+});
+
+describe("support brain drafting and feedback", () => {
+  it("persists a normalized human-review decision when Jev is unavailable", async () => {
+    const store = createInMemorySupportBrainStore();
+    const brain = createSupportBrain({ store, decisionLayer: createSupportDecisionLayer({ now: () => Date.parse("2026-09-17T12:00:00.000Z") }), now: () => Date.parse("2026-09-17T12:00:00.000Z") });
+    const result = await brain.prepare({ tenantId: TENANT_A, threadId: "thread-jev-unavailable", messages: [{ id: "in-jev", body: "Can you confirm uptime?", sentAt: "2026-09-17T11:00:00.000Z", isMine: false }], evidence: { uptime: 0.99 } });
+    assert.equal(result.decision.route, "review");
+    assert.equal(result.state, "hold");
+    assert.match(result.decision.reason, /human review/i);
+    assert.equal((await store.getDraft(TENANT_A, result.provenance.draftId)).safetyDecision.route, "review");
+  });
+
+  it("passes bounded policy/context/evidence/examples to a provider and records provenance", async () => {
+    const store = createInMemorySupportBrainStore();
+    store.upsertExample({ tenantId: TENANT_A, exampleId: "reply-1", intent: "uptime_status", issueShape: "uptime", approvedReply: "Thanks for the uptime update.", aiEdited: false, createdAt: "2026-09-09T00:00:00.000Z" });
+    let providerRequest;
+    const brain = createSupportBrain({
+      store,
+      now: () => Date.parse("2026-09-17T12:00:00.000Z"),
+      readEvidence: async () => ({ uptime: 0.97, leaseState: "active", rewardAmount: 123, accessToken: "secret" }),
+      draftProvider: {
+        provider: "test-provider",
+        modelVersion: "test-1",
+        async generate(request) {
+          providerRequest = request;
+          return { draft: "The provider reports 97% uptime.", confidence: "high", summary: "Verified uptime." };
+        },
+      },
+    });
+    const result = await brain.prepare({
+      tenantId: TENANT_A,
+      threadId: "thread-1",
+      conversationId: "conversation-1",
+      licenseId: "license-1",
+      messages: [{ id: "inbound-1", body: "Can you confirm uptime?", sentAt: "2026-09-17T11:00:00.000Z", isMine: false }],
+    });
+    assert.equal(result.state, "ready");
+    assert.equal(result.draft, "The provider reports 97% uptime.");
+    assert.equal(result.provenance.provider, "test-provider");
+    assert.equal(result.provenance.modelVersion, "test-1");
+    assert.equal(result.provenance.inputMessageId, "inbound-1");
+    assert.equal(result.provenance.retrievedExampleIds.length, 1);
+    assert.equal(providerRequest.policies.every(policy => policy.tenantId === undefined), true);
+    assert.deepEqual(providerRequest.evidence.map(item => item.key), ["leaseState", "uptime"]);
+    assert.doesNotMatch(JSON.stringify(providerRequest), /accessToken|rewardAmount/);
+    assert.equal(providerRequest.context.unresolvedIssue, "Can you confirm uptime?");
+  });
+
+  it("holds deterministic escalation cases while retaining cited policy details", async () => {
+    const brain = createSupportBrain({ now: () => Date.parse("2026-09-17T12:00:00.000Z") });
+    const result = await brain.prepare({
+      tenantId: TENANT_A,
+      threadId: "thread-escalation",
+      messages: [{ id: "inbound-2", body: "My withdrawal has been pending for three days", sentAt: "2026-09-17T11:00:00.000Z", isMine: false }],
+    });
+    assert.equal(result.state, "hold");
+    assert.equal(result.draft, null);
+    assert.equal(result.escalationRecommendation.recommended, true);
+    assert.ok(result.provenance.policyVersionIds.some(id => id.includes(SUPPORT_BRAIN_POLICY_VERSION)));
+    assert.ok(result.decisionDetails.policy.some(policy => policy.category === "failed_withdrawals"));
+  });
+
+  it("preserves original draft, records edited approval, and excludes rejected drafts", async () => {
+    const store = createInMemorySupportBrainStore();
+    const brain = createSupportBrain({ store, now: () => Date.parse("2026-09-17T12:00:00.000Z") });
+    const first = await brain.prepare({ tenantId: TENANT_A, threadId: "thread-approved", messages: [{ id: "in-1", body: "Can you confirm uptime?", sentAt: "2026-09-17T11:00:00.000Z", isMine: false }], evidence: { uptime: 0.9 } });
+    const approved = await brain.feedback({ tenantId: TENANT_A, draftId: first.provenance.draftId, decision: "approved_edited", finalReply: "Edited and approved reply." });
+    assert.equal(approved.eligibleForRetrieval, true);
+    const saved = await store.getDraft(TENANT_A, first.provenance.draftId);
+    assert.equal(saved.originalDraft, first.draft);
+    assert.equal(saved.finalReply, "Edited and approved reply.");
+    assert.equal(saved.state, "approved");
+    assert.equal((await store.retrieveExamples(TENANT_A, { intent: first.intent })).length, 1);
+
+    const rejected = await brain.prepare({ tenantId: TENANT_A, threadId: "thread-rejected", messages: [{ id: "in-2", body: "Can you confirm uptime?", sentAt: "2026-09-17T11:00:00.000Z", isMine: false }] });
+    const rejectedResult = await brain.feedback({ tenantId: TENANT_A, draftId: rejected.provenance.draftId, decision: "rejected" });
+    assert.equal(rejectedResult.eligibleForRetrieval, false);
+    assert.equal((await store.retrieveExamples(TENANT_A, { intent: rejected.intent })).length, 1);
+  });
+});
+
+it("keeps the source policy pack complete for the required support categories", () => {
+  const categories = new Set(SUPPORT_POLICY_PACK.map(policy => policy.category));
+  for (const category of ["withdrawals", "low_rewards", "uptime", "no_tasks_calls", "bind_unbind_rebind", "attestation", "login_access", "missing_incorrect_rewards", "failed_withdrawals", "scout_runner_scoutquest", "ccv_vs_unetwork", "five_dollar_match", "inactivity_license_rules", "escalation_routing"]) {
+    assert.equal(categories.has(category), true, category);
+  }
+});

@@ -31,9 +31,15 @@ import { assertProductionConfig } from "./production-config.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch } from "./daily-allocations.mjs";
-import { LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
+import { LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { LICENSE_PASS_WIDGET_SCRIPT_PATH, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
+import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
+import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
+import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
+import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
+import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
+import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
@@ -78,6 +84,17 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
   "kyc.countries": Object.freeze({ ...VERIFIED_PUBLIC_ROUTE_CONTRACTS["kyc.countries"], validate: assertKycCountries }),
   "bridge.config": Object.freeze({ ...VERIFIED_PUBLIC_ROUTE_CONTRACTS["bridge.config"], validate: assertBridgeConfig }),
 });
+
+/**
+ * Environment flags express deployment intent only. A provider write can be
+ * enabled here only after the source-controlled approval boundary in the
+ * provider contract has been flipped as part of a reviewed change.
+ */
+export function licensePassIssuingEnabledFromEnv(env = {}) {
+  return LICENSE_PASS_WRITE_APPROVED
+    && env.NODEHUB_LICENSE_PASS_ISSUING === "1"
+    && env.UNETWORK_LIVE_MUTATIONS === "1";
+}
 
 function earningLicenseSnapshotStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
@@ -161,6 +178,26 @@ function licensePassStoreFromEnv(env) {
 }
 
 /**
+ * Support context is durable on Workers and in-memory in the Node profile.
+ * The latter keeps local development simple while the D1 adapter ensures a
+ * context, approved reply, or provenance record survives isolate recycle in
+ * the deployed runtime.
+ */
+function supportBrainStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1SupportBrainStore({ db, storageKey: requireStorageKey(env) });
+  return createInMemorySupportBrainStore();
+}
+
+/** Manual message scans use the same Worker-D1 durability boundary as support
+ * context. Node development keeps the bounded in-process store. */
+function messageScanStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1MessageScanStore({ db, storageKey: requireStorageKey(env) });
+  return createMessageScanStore();
+}
+
+/**
  * A Cloudflare deployment is detected by the D1 binding, not by a hostname or
  * a flag, because the binding is the thing that makes persistence durable. When
  * it is present the file-backed adapters must not be selected: a Worker has no
@@ -241,8 +278,21 @@ function micros(value) {
 function isPublicLicensePassRequest(pathname) {
   return pathname === LICENSE_PASS_WIDGET_SCRIPT_PATH
     || pathname === LICENSE_PASS_CLAIM_ROUTE
+    || pathname === LICENSE_PASS_REQUEST_ROUTE
     || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
     || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX);
+}
+
+// The Node host's socket address is authoritative there. In the Worker bridge
+// it is populated from the edge's trusted `cf-connecting-ip` value. The raw
+// header is only a fallback for older adapters that do not expose a socket
+// address; it is used only as an ephemeral rate-limit key and is never logged
+// or persisted as allocation data.
+function publicLicensePassClientKey(req) {
+  const forwarded = req.socket?.remoteAddress;
+  if (typeof forwarded === "string" && forwarded.length > 0) return forwarded.slice(0, 256);
+  const edge = req.headers?.["cf-connecting-ip"];
+  return typeof edge === "string" && edge.length > 0 ? edge.slice(0, 256) : "anonymous";
 }
 
 /**
@@ -286,7 +336,7 @@ function fixtureLicensePassTargets(licenseIds) {
   const wanted = new Set(licenseIds);
   const rows = [
     ...authenticatedFixture.licenses.ids.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased })),
-    { id: FIXTURE_LICENSE_PASS_LICENSE_ID, alias: "Fixture pass license", isBound: false, isLeased: false },
+    { id: FIXTURE_LICENSE_PASS_LICENSE_ID, alias: "Fixture pass license", isBound: false, isLeased: false, ownerWalletAddress: DEMO_SESSION_WALLET_ADDRESS },
   ];
   return rows.filter((row) => wanted.has(row.id));
 }
@@ -386,6 +436,40 @@ function fixtureMessagingPreview(body) {
     confirmationRequired: true,
     readbackRequired: true,
     liveAccepted: false,
+  };
+}
+
+function supportBrainEvidenceForTarget(target) {
+  const status = target?.status ?? {};
+  const eligibility = target?.eligibility ?? {};
+  return {
+    leaseState: status.isLeased === true ? "leased" : status.isLeased === false ? "not_leased" : undefined,
+    boundState: status.isBound === true ? "bound" : status.isBound === false ? "unbound" : undefined,
+    attestationState: status.attested === true ? "attested" : status.attested === false ? "not_attested" : undefined,
+    deviceState: status.deviceName ?? undefined,
+    uptime: typeof status.uptime === "number" ? status.uptime : undefined,
+    lastCheckIn: status.lastCheckIn ?? undefined,
+    rewardWindows: target?.rewardWindows ?? undefined,
+    pendingRewards: target?.pendingRewards ?? undefined,
+    taskState: target?.taskState ?? undefined,
+    withdrawalStatus: target?.withdrawalStatus ?? undefined,
+    withdrawalReference: target?.withdrawalReference ?? undefined,
+    offerEligibility: target?.offerEligibility ?? undefined,
+    accountState: eligibility.isEligible === true ? "messaging_eligible" : eligibility.reason ?? "unknown",
+    leaseEndAt: target?.leaseEndAt ?? undefined,
+  };
+}
+
+function supportBrainThreadInput(session, target, conversation, { threadId = null, evidence = null } = {}) {
+  const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
+  return {
+    tenantId: session?.tenantId ?? session?.subjectId,
+    threadId: threadId ?? target?.conversationId ?? target?.licenseId,
+    conversationId: target?.conversationId ?? null,
+    licenseId: target?.licenseId ?? null,
+    participantIdentity: conversation?.conversation?.uloUserId ?? null,
+    messages,
+    evidence: evidence ?? supportBrainEvidenceForTarget(target),
   };
 }
 
@@ -876,13 +960,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // Only the Cloudflare profile has one; `null` leaves the directory's in-process
   // build exactly as it is on the Node profile.
   const licenseIndexStore = licenseIndexStoreFromEnv(env);
+  // Support context, approved examples, and draft provenance follow the same
+  // deployment boundary: D1 in Workers, an in-process store for local Node.
+  const supportBrainStore = supportBrainStoreFromEnv(env);
+  const messageScanStore = messageScanStoreFromEnv(env);
   // Order matters: the tenant directory is flushed first so an account row
   // exists before any session references it. Every durable adapter is
   // registered here, and the registry only drives adapters that expose the
   // lifecycle, so the Node profile is unaffected.
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
-  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore]);
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore]);
   // Billing stays disabled unless the deployment supplies the Stripe endpoint
   // secret. Without it the boundary answers 503 rather than accepting an
   // unverified event, so a missing secret can never widen access.
@@ -965,9 +1053,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   async function liveLicensePassTargets(session, licenseIds) {
     return liveData.readLicensePassTargets(session, licenseIds);
   }
-  // The provider transport is handed over and stays unreachable: the gate in
-  // `server/license-pass-provider.mjs` refuses before any call is made, which is
-  // what `LICENSE_PASS_WRITE_APPROVED = false` means in practice.
+  const licensePassIssuingEnabled = licensePassIssuingEnabledFromEnv(env);
+  const licensePassSettingsCommand = Object.freeze({ ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: licensePassIssuingEnabled });
+  const licensePassCreateCommand = Object.freeze({ ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: licensePassIssuingEnabled });
+  // The provider transport is handed over only behind the provider contract's
+  // source approval and both explicit deployment-intent flags. With the current
+  // approval constant false, the gate refuses before any call is made.
   const licensePass = createLicensePass({
     store: licensePassStoreFromEnv(env),
     sessions: accountSessions,
@@ -977,6 +1068,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     env,
     origin: runtimeConfig.allowedOrigins[0],
     widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
+    providerSessionForTenant: accountSessions.requireTenantSession,
+    readLeaseCode: liveData.readLicensePassLease,
+    writeGate: ({ env: gateEnv } = {}) => licensePassWriteGate({ approved: licensePassIssuingEnabled, env: gateEnv }),
+    settingsCommand: licensePassSettingsCommand,
+    command: licensePassCreateCommand,
   });
   // The demo instance keeps its own in-memory store and its own synthetic
   // session, so a fixture review cannot read or change a real pool even when one
@@ -990,6 +1086,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     env,
     origin: runtimeConfig.allowedOrigins[0],
     widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
+    providerSessionForTenant: async () => fixtureSession,
+    readLeaseCode: async () => null,
   });
   // Served, not generated per request: the script is a constant, and rebuilding
   // it for every embed fetch would make the response size part of the request
@@ -1042,12 +1140,90 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readLicenseIdentities: async () => authenticatedFixture.licenses.ids,
     readMessagingEligibility: async () => authenticatedFixture.messagingDetail.eligibility,
   });
+  // The Jev key is read only from server/Worker secrets. With no configured
+  // endpoint/key the adapter is unavailable and the decision layer fails closed
+  // to human review; draft generation can still use the bounded provider.
+  const jevClient = createTypeSafeJevClient({
+    endpoint: env.TYPESAFE_JEV_URL,
+    apiKey: env.TYPESAFE_JEV_API_KEY,
+    fetchImpl: upstreamFetch,
+    timeoutMs: boundedInteger(env.TYPESAFE_JEV_TIMEOUT_MS, { fallback: 1_500, min: 100, max: 10_000, errorCode: "JEV_TIMEOUT_INVALID" }),
+    maxRetries: boundedInteger(env.TYPESAFE_JEV_MAX_RETRIES, { fallback: 1, min: 0, max: 2, errorCode: "JEV_RETRIES_INVALID" }),
+  });
+  const supportDecisionLayer = createSupportDecisionLayer({ jev: jevClient });
+  const supportBrain = createSupportBrain({ store: supportBrainStore, decisionLayer: supportDecisionLayer });
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
     readOwnedMessagingPage: liveData.readOwnedMessagingPage,
     readMessagingConversation: liveData.readMessagingConversation,
     source: "upstream",
+  });
+
+  // PR #19's manual scan deliberately asks the provider for its account-wide
+  // conversation summary first. If that source is not enabled/verified, the
+  // discovery callback returns an explicit unavailable coverage state rather
+  // than walking every license and implying complete inbox coverage.
+  const messageScan = createMessageScanService({
+    store: messageScanStore,
+    auditLog,
+    discover: async ({ context }) => {
+      const session = runtimeConfig.mode === "fixture"
+        ? fixtureSession
+        : await walletSessions.requireSession(context);
+      if (runtimeConfig.mode === "fixture") {
+        const detail = authenticatedFixture.messagingDetail.conversation;
+        const latestInbound = [...(detail.messages ?? [])].reverse().find(message => message.senderUserId !== fixtureSession.subjectId) ?? null;
+        return {
+          coverage: { state: "complete", source: "synthetic-fixture", reason: null },
+          candidates: latestInbound ? [{
+            conversationId: detail.conversation.id,
+            providerMessageId: latestInbound.id,
+            latestMessageId: latestInbound.id,
+            licenseId: detail.conversation.licenseId,
+            alias: authenticatedFixture.licenses.list.find(row => row.id === detail.conversation.licenseId)?.alias ?? null,
+            unreadCount: authenticatedFixture.messaging[0]?.unreadCount ?? 1,
+            latestActivityAt: latestInbound.sentAt,
+          }] : [],
+        };
+      }
+      try {
+        const rows = await liveData.readMessagingConversationSummaries(session);
+        return {
+          coverage: { state: "complete", source: "messaging.conversations", reason: null },
+          candidates: rows.filter(row => row.isArchived !== true && row.unreadCount > 0),
+        };
+      } catch (cause) {
+        return { coverage: { state: "unavailable", source: "messaging.conversations", reason: cause?.code ?? "MESSAGING_ACCOUNT_DISCOVERY_UNAVAILABLE" }, candidates: [] };
+      }
+    },
+    triage: async (candidate, { context }) => {
+      const session = runtimeConfig.mode === "fixture" ? fixtureSession : await walletSessions.requireSession(context);
+      let target;
+      let conversation;
+      if (runtimeConfig.mode === "fixture") {
+        target = fixtureMessagingTarget(new URLSearchParams({ licenseId: candidate.licenseId, page: "1" }));
+        conversation = authenticatedFixture.messagingDetail.conversation;
+      } else {
+        target = await liveData.readOwnedMessagingTarget(session, { licenseId: candidate.licenseId, page: 1 });
+        conversation = target.conversationId ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
+      }
+      const result = await supportBrain.prepare(supportBrainThreadInput(session, target, conversation, { threadId: candidate.conversationId }));
+      const decision = result.decision;
+      const state = decision?.route === "no_action" || result.state === "unavailable" && !result.draft
+        ? "waiting"
+        : decision?.route === "ready" && result.draft
+          ? "drafts_ready"
+          : "needs_you";
+      return {
+        state,
+        summary: result.summary,
+        draft: result.draft,
+        decision,
+        source: result.source,
+        reasonCode: decision?.reason ?? result.escalationRecommendation?.reason ?? null,
+      };
+    },
   });
 
   const handleRequest = async function bffRequestHandler(req, res) {
@@ -1285,6 +1461,122 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (MESSAGE_SCAN_ROUTES.has(url.pathname)) {
+      try {
+        const isStatus = url.pathname === MESSAGE_SCAN_STATUS_ROUTE;
+        const isRetry = url.pathname === MESSAGE_SCAN_RETRY_ROUTE;
+        if (runtimeConfig.mode === "fixture") {
+          if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+          const tenantId = fixtureSession.tenantId ?? fixtureSession.subjectId;
+          if (isStatus) {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            const selection = parseMessageScanStatusQuery(url.searchParams);
+            const result = messageScan.status({ tenantId, runId: selection.runId });
+            json(res, 200, { version: 1, ok: true, route: MESSAGE_SCAN_STATUS_ROUTE, state: "ok", data: result }, requestId, allowedOrigin);
+          } else {
+            if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if (req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+            let body = {};
+            if (/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) body = await readJsonBody(req, 8 * 1024);
+            if (body && typeof body !== "object" || Array.isArray(body)) throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
+            const result = isRetry
+              ? await messageScan.retry({ tenantId, startedBy: fixtureSession.subjectId, runId: body.runId, context: sessionContext })
+              : await messageScan.scan({ tenantId, startedBy: fixtureSession.subjectId, context: sessionContext });
+            json(res, 200, { version: 1, ok: true, route: isRetry ? MESSAGE_SCAN_RETRY_ROUTE : MESSAGE_SCAN_ROUTE, state: "ok", data: result }, requestId, allowedOrigin);
+          }
+        } else {
+          if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+          if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          const session = await walletSessions.requireSession(sessionContext);
+          authorizeAccount(session, "account.read");
+          const tenantId = session.tenantId ?? session.subjectId;
+          if (isStatus) {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            const selection = parseMessageScanStatusQuery(url.searchParams);
+            const result = messageScan.status({ tenantId, runId: selection.runId });
+            json(res, 200, { version: 1, ok: true, route: MESSAGE_SCAN_STATUS_ROUTE, state: "ok", data: result }, requestId, allowedOrigin);
+          } else {
+            if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+            if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+            if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGE_SCAN_QUERY_INVALID", 400);
+            const body = await readJsonBody(req, 8 * 1024);
+            if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
+            const result = isRetry
+              ? await messageScan.retry({ tenantId, startedBy: session.subjectId, runId: body.runId, context: sessionContext })
+              : await messageScan.scan({ tenantId, startedBy: session.subjectId, context: sessionContext });
+            json(res, 200, { version: 1, ok: true, route: isRetry ? MESSAGE_SCAN_RETRY_ROUTE : MESSAGE_SCAN_ROUTE, state: "ok", data: result }, requestId, allowedOrigin);
+          }
+        }
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_SCAN_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    // Support Brain is a server-side context boundary. It is deliberately
+    // separate from the legacy deterministic assist routes: those routes keep
+    // their exact contracts, while this path persists bounded context and
+    // provenance and accepts feedback after the existing send review flow.
+    if (SUPPORT_BRAIN_ROUTES.has(url.pathname)) {
+      try {
+        const isFeedback = url.pathname === SUPPORT_BRAIN_FEEDBACK_ROUTE;
+        const isContext = url.pathname === SUPPORT_BRAIN_CONTEXT_ROUTE;
+        if (runtimeConfig.mode === "fixture") {
+          if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+          if (isFeedback) {
+            if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+            if ([...url.searchParams.keys()].length) throw new ProviderError("SUPPORT_BRAIN_QUERY_INVALID", 400);
+            const body = await readJsonBody(req, 16 * 1024);
+            const result = await supportBrain.feedback({ ...body, tenantId: fixtureSession.tenantId ?? fixtureSession.subjectId });
+            json(res, 200, { version: 1, ok: true, route: SUPPORT_BRAIN_FEEDBACK_ROUTE, data: result }, requestId, allowedOrigin);
+          } else if (isContext) {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if ([...url.searchParams.keys()].some(key => key !== "threadId") || url.searchParams.getAll("threadId").length !== 1) throw new ProviderError("SUPPORT_BRAIN_QUERY_INVALID", 400);
+            const result = await supportBrain.context({ tenantId: fixtureSession.tenantId ?? fixtureSession.subjectId, threadId: url.searchParams.get("threadId") });
+            json(res, 200, { version: 1, route: SUPPORT_BRAIN_CONTEXT_ROUTE, state: result ? "ok" : "unavailable", data: result, sources: [{ id: "support.context", state: result ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
+          } else {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            const selection = parseSupportBrainDraftQuery(url.searchParams);
+            const target = fixtureMessagingTarget(new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) }));
+            const conversation = normalizeMessagingConversation(authenticatedFixture.messagingDetail.conversation, { licenseId: target.licenseId, leaseId: target.leaseId, subjectId: fixtureSession.subjectId });
+            const result = await supportBrain.prepare(supportBrainThreadInput(fixtureSession, target, conversation, { threadId: selection.threadId }));
+            json(res, 200, { version: 1, route: SUPPORT_BRAIN_DRAFT_ROUTE, state: "ok", data: result, sources: [{ id: "support.policy", state: "ok" }, { id: "support.context", state: "ok" }, { id: "support.live-evidence", state: "ok" }] }, requestId, allowedOrigin);
+          }
+        } else {
+          if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+          if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          const session = await walletSessions.requireSession(sessionContext);
+          authorizeAccount(session, "account.read");
+          if (isFeedback) {
+            if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+            if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+            if ([...url.searchParams.keys()].length) throw new ProviderError("SUPPORT_BRAIN_QUERY_INVALID", 400);
+            const body = await readJsonBody(req, 16 * 1024);
+            const result = await supportBrain.feedback({ ...body, tenantId: session.tenantId ?? session.subjectId });
+            json(res, 200, { version: 1, ok: true, route: SUPPORT_BRAIN_FEEDBACK_ROUTE, data: result }, requestId, allowedOrigin);
+          } else if (isContext) {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            if ([...url.searchParams.keys()].some(key => key !== "threadId") || url.searchParams.getAll("threadId").length !== 1) throw new ProviderError("SUPPORT_BRAIN_QUERY_INVALID", 400);
+            const result = await supportBrain.context({ tenantId: session.tenantId ?? session.subjectId, threadId: url.searchParams.get("threadId") });
+            json(res, 200, { version: 1, route: SUPPORT_BRAIN_CONTEXT_ROUTE, state: result ? "ok" : "unavailable", data: result, sources: [{ id: "support.context", state: result ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
+          } else {
+            if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            const selection = parseSupportBrainDraftQuery(url.searchParams);
+            const target = await liveData.readOwnedMessagingTarget(session, { licenseId: selection.licenseId, page: selection.page });
+            const conversation = target.conversationId ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
+            const result = await supportBrain.prepare(supportBrainThreadInput(session, target, conversation, { threadId: selection.threadId }));
+            json(res, 200, { version: 1, route: SUPPORT_BRAIN_DRAFT_ROUTE, state: "ok", data: result, sources: [{ id: "support.policy", state: "ok" }, { id: "support.context", state: "ok" }, { id: "support.live-evidence", state: "ok" }] }, requestId, allowedOrigin);
+          }
+        }
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "SUPPORT_BRAIN_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     if (MESSAGE_ASSIST_ROUTES.has(url.pathname)) {
       try {
         if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -1451,16 +1743,20 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // widget token plus the visitor's own request key are the authorization.
     // Nothing here is cached and no answer carries a provider license id.
     if (url.pathname === LICENSE_PASS_CLAIM_ROUTE
+      || url.pathname === LICENSE_PASS_REQUEST_ROUTE
       || url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
       || url.pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX)) {
       try {
         const feature = runtimeConfig.mode === "fixture" ? fixtureLicensePass : licensePass;
         let result;
-        if (url.pathname === LICENSE_PASS_CLAIM_ROUTE) {
+        if (url.pathname === LICENSE_PASS_CLAIM_ROUTE || url.pathname === LICENSE_PASS_REQUEST_ROUTE) {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
-          result = await feature.claim(await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES));
+          const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+          result = url.pathname === LICENSE_PASS_REQUEST_ROUTE
+            ? await feature.request(body, { clientKey: publicLicensePassClientKey(req) })
+            : await feature.claim(body);
         } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length));
@@ -1479,7 +1775,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // account-scoped commands, because these read and change the tenant's own
     // pool. In fixture mode only the demo session may reach them, and it reaches
     // a separate in-memory instance with its own synthetic pool.
-    if (url.pathname === LICENSE_PASS_CONFIG_ROUTE || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE) {
+    if (url.pathname === LICENSE_PASS_CONFIG_ROUTE || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE || url.pathname === LICENSE_PASS_RECONCILE_ROUTE) {
       const fixtureRequest = runtimeConfig.mode === "fixture";
       const feature = fixtureRequest ? fixtureLicensePass : licensePass;
       try {
@@ -1504,7 +1800,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
           const result = url.pathname === LICENSE_PASS_CONFIG_ROUTE
             ? await feature.ownerUpdate(sessionContext, body)
-            : await feature.ownerActivate(sessionContext, body);
+            : url.pathname === LICENSE_PASS_RECONCILE_ROUTE
+              ? await feature.ownerReconcile(sessionContext, body)
+              : await feature.ownerActivate(sessionContext, body);
           json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
         }
       } catch (error) {

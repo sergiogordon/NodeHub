@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
+import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND } from "./license-pass-provider.mjs";
+
+const NOW = Date.parse("2026-09-17T00:00:00.000Z");
+const WALLET = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+function harness({ count = 3, readMode = "confirmed", now = () => NOW, writeGate = () => ({ enabled: true, reason: "ENABLED" }), rateLimit = null } = {}) {
+  const store = createInMemoryLicensePassStore();
+  const rows = new Map(Array.from({ length: count }, (_, index) => {
+    const id = `license-${index}`;
+    return [id, { id, alias: `License ${index}`, isLeased: false, isBound: false, ownerWalletAddress: WALLET }];
+  }));
+  const calls = [];
+  let leaseVisible = readMode === "confirmed";
+  const session = { tenantId: "acct_aaaaaaaa", walletAddress: WALLET, accessToken: "provider-session" };
+  const feature = createLicensePass({
+    store,
+    sessions: { requireSession: async () => session, requireTenantSession: async () => session },
+    providerSessionForTenant: async () => session,
+    readOwnedLicenses: async (_session, ids) => ids.map(id => rows.get(id)).filter(Boolean),
+    request: async path => {
+      calls.push(path);
+      if (path.endsWith("licenses_create_license_lease")) leaseVisible = readMode !== "ambiguous";
+    },
+    readLeaseCode: async (_session, licenseId) => leaseVisible ? ({ licenseId, leaseCode: "LEASE-CODE-1", startAt: "2026-09-17T00:00:00.000Z", endAt: "2026-10-17T00:00:00.000Z", sharePercentage: 50, minUptimePercentage: 30 }) : null,
+    writeGate,
+    settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
+    command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
+    now,
+    rateLimit,
+  });
+  return { feature, store, rows, calls, setLeaseVisible: value => { leaseVisible = value; } };
+}
+
+async function published(state, ids = ["license-0", "license-1", "license-2"]) {
+  const result = await state.feature.ownerUpdate({}, { action: "publish", name: "Public dispenser" });
+  await state.feature.ownerUpdate({}, { action: "add-pool", licenseIds: ids });
+  return { widgetId: result.data.widget.widgetId, token: result.data.token };
+}
+
+describe("public license dispenser", () => {
+  test("issues one provider lease and returns only the code plus safe terms", async () => {
+    const state = harness({ count: 1 });
+    const publicConfig = await published(state, ["license-0"]);
+    const body = { ...publicConfig, requestKey: "request-key-public-aaaaaaaa" };
+    const first = await state.feature.request(body, { clientKey: "198.51.100.10" });
+    assert.deepEqual(Object.keys(first.data).sort(), ["issuedAt", "leaseCode", "leaseEndsAt", "minimumUptimePercentage", "uloSharePercentage"].sort());
+    assert.equal(first.data.leaseCode, "LEASE-CODE-1");
+    assert.equal(JSON.stringify(first).includes("license-0"), false);
+    assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+    const replay = await state.feature.request(body, { clientKey: "198.51.100.10" });
+    assert.deepEqual(replay.data, first.data);
+    assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+  });
+
+  test("replay is byte-stable and the legacy pass read cannot retrieve the code", async () => {
+    let clock = NOW;
+    const state = harness({ count: 1, now: () => clock });
+    const publicConfig = await published(state, ["license-0"]);
+    const body = { ...publicConfig, requestKey: "request-key-replay-stable-aaaa" };
+    const first = await state.feature.request(body, { clientKey: "198.51.100.16" });
+    clock += 5_000;
+    const replay = await state.feature.request(body, { clientKey: "198.51.100.16" });
+    assert.deepEqual(replay.data, first.data);
+    const passId = (await state.feature.ownerActivity({}, { limit: 10 })).data.reservations[0].passId;
+    const legacyRead = await state.feature.readPass(passId, body.requestKey);
+    assert.equal(legacyRead.data.leaseCode, null);
+    assert.equal(JSON.stringify(legacyRead).includes("LEASE-CODE-1"), false);
+  });
+
+  test("the kill switch runs before rate limiting and a limiter outage fails closed", async () => {
+    let rateCalls = 0;
+    const disabled = harness({ count: 1, writeGate: () => ({ enabled: false, reason: "WRITE_NOT_APPROVED" }), rateLimit: async () => { rateCalls += 1; return true; } });
+    const disabledConfig = await published(disabled, ["license-0"]);
+    await assert.rejects(
+      () => disabled.feature.request({ ...disabledConfig, requestKey: "request-key-kill-switch-aaaa" }, { clientKey: "198.51.100.17" }),
+      error => error.code === "LICENSE_PASS_GENERATION_DISABLED" && error.status === 503,
+    );
+    assert.equal(rateCalls, 0);
+
+    const unavailable = harness({ count: 1, rateLimit: async () => undefined });
+    const unavailableConfig = await published(unavailable, ["license-0"]);
+    await assert.rejects(
+      () => unavailable.feature.request({ ...unavailableConfig, requestKey: "request-key-rate-fail-aaaa" }, { clientKey: "198.51.100.18" }),
+      error => error.code === "LICENSE_PASS_RATE_LIMITED" && error.status === 429,
+    );
+    assert.deepEqual(unavailable.calls, []);
+  });
+
+  test("two simultaneous public requests cannot issue the one pool license twice", async () => {
+    const state = harness({ count: 1 });
+    const publicConfig = await published(state, ["license-0"]);
+    const attempts = await Promise.allSettled([
+      state.feature.request({ ...publicConfig, requestKey: "request-key-concurrent-aaaa" }, { clientKey: "198.51.100.11" }),
+      state.feature.request({ ...publicConfig, requestKey: "request-key-concurrent-bbbb" }, { clientKey: "198.51.100.12" }),
+    ]);
+    assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+  });
+
+  test("an ambiguous readback quarantines the allocation and never retries create", async () => {
+    const state = harness({ count: 1, readMode: "ambiguous" });
+    const publicConfig = await published(state, ["license-0"]);
+    const body = { ...publicConfig, requestKey: "request-key-ambiguous-aaaa" };
+    await assert.rejects(() => state.feature.request(body, { clientKey: "198.51.100.13" }), error => error.code === "LICENSE_PASS_GENERATION_UNCONFIRMED");
+    assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+    const activity = await state.feature.ownerActivity({}, { limit: 10 });
+    assert.equal(activity.data.allocations[0].state, "ambiguous");
+    assert.equal((await state.feature.ownerConfig({})).data.pool.disabled, 1);
+    await assert.rejects(() => state.feature.request({ ...publicConfig, requestKey: "request-key-ambiguous-bbbb" }, { clientKey: "198.51.100.14" }), error => error.code === "LICENSE_PASS_POOL_EMPTY");
+  });
+
+  test("a read-only reconciliation can confirm an ambiguous lease without a second write", async () => {
+    const state = harness({ count: 1, readMode: "ambiguous" });
+    const publicConfig = await published(state, ["license-0"]);
+    const body = { ...publicConfig, requestKey: "request-key-reconcile-aaaa" };
+    await assert.rejects(() => state.feature.request(body, { clientKey: "198.51.100.15" }));
+    state.setLeaseVisible(true);
+    const activity = await state.feature.ownerActivity({}, { limit: 10 });
+    const reconciled = await state.feature.ownerReconcile({}, { reservationId: activity.data.allocations[0].reservationId });
+    assert.equal(reconciled.data.state, "issued");
+    assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+  });
+});

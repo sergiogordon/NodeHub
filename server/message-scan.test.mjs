@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createMessageScanService, createMessageScanStore, normalizeMessageScanCandidate } from "./message-scan.mjs";
+
+const NOW = Date.parse("2026-09-17T12:00:00.000Z");
+
+test("normalizes provider message identity and keeps conversation fallback truthful", () => {
+  assert.deepEqual(normalizeMessageScanCandidate({ conversationId: "conversation-1", providerMessageId: "message-1", licenseId: "license-1", unreadCount: 2 }), {
+    dedupeKey: "message:message-1",
+    providerMessageId: "message-1",
+    conversationId: "conversation-1",
+    licenseId: "license-1",
+    alias: null,
+    unreadCount: 2,
+    latestActivityAt: null,
+    latestMessageId: "message-1",
+    candidate: { conversationId: "conversation-1", providerMessageId: "message-1", licenseId: "license-1", unreadCount: 2 },
+  });
+  assert.throws(() => normalizeMessageScanCandidate({ alias: "orphan" }), /MESSAGE_SCAN_CANDIDATE_ID_MISSING/);
+});
+
+test("a scan persists progress, deduplicates provider ids, and exposes partial coverage", async () => {
+  let clock = NOW;
+  const store = createMessageScanStore({ now: () => clock });
+  const seen = [];
+  const service = createMessageScanService({
+    store,
+    now: () => clock,
+    concurrency: 2,
+    discover: async () => ({
+      coverage: { state: "partial", source: "messaging.conversations", reason: "provider_summary_partial" },
+      candidates: [
+        { conversationId: "conversation-1", providerMessageId: "message-1", licenseId: "license-1", unreadCount: 2 },
+        { conversationId: "conversation-1", providerMessageId: "message-1", licenseId: "license-1", unreadCount: 2 },
+        { conversationId: "conversation-2", providerMessageId: "message-2", licenseId: "license-2", unreadCount: 1 },
+      ],
+    }),
+    triage: async candidate => { seen.push(candidate.providerMessageId); return { state: candidate.providerMessageId === "message-1" ? "drafts_ready" : "needs_you", summary: "prepared" }; },
+  });
+  const result = await service.scan({ tenantId: "acct-1", startedBy: "operator-1" });
+  assert.equal(result.run.state, "completed");
+  assert.equal(result.run.coverage.state, "partial");
+  assert.equal(result.run.candidateCount, 2);
+  assert.equal(result.run.processedCount, 2);
+  assert.equal(result.run.draftCount, 1);
+  assert.equal(result.run.reviewCount, 1);
+  assert.deepEqual(seen.sort(), ["message-1", "message-2"]);
+  assert.equal(result.items.length, 2);
+
+  // A reload/status read returns the durable item state and a second run does
+  // not invoke triage again for the already-successful provider messages.
+  clock += 1_000;
+  await service.scan({ tenantId: "acct-1", startedBy: "operator-1" });
+  assert.deepEqual(seen.sort(), ["message-1", "message-2"]);
+});
+
+test("only one active scan is allowed per account and retry reuses failed identities", async () => {
+  const store = createMessageScanStore({ now: () => NOW });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const service = createMessageScanService({
+    store,
+    discover: async () => ({ coverage: { state: "complete", source: "fixture" }, candidates: [{ conversationId: "c", providerMessageId: "m", licenseId: "l" }] }),
+    triage: async () => { calls += 1; if (calls === 1) { await held; throw Object.assign(new Error("provider"), { code: "PROVIDER_TIMEOUT" }); } return { state: "drafts_ready", draft: "safe" }; },
+  });
+  const first = service.start({ tenantId: "acct-2", startedBy: "operator" });
+  assert.throws(() => service.start({ tenantId: "acct-2", startedBy: "operator" }), /MESSAGE_SCAN_ALREADY_RUNNING/);
+  release();
+  const failed = await first.result;
+  assert.equal(failed.run.state, "failed");
+  const retried = await service.retry({ tenantId: "acct-2", startedBy: "operator", runId: failed.run.runId });
+  assert.equal(retried.run.state, "completed");
+  assert.equal(retried.items[0].state, "drafts_ready");
+  assert.equal(calls, 2);
+});
+

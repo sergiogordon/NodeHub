@@ -1,345 +1,303 @@
-import { AlertTriangle, Check, PackageOpen, Search, ShieldCheck, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { AlertTriangle, Check, Clipboard, LoaderCircle, RefreshCw, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import type { LicenseRecord } from "../lib/bff-client";
 import { formatTimestampUtc } from "../lib/reward-format";
-import {
-  describeLicensePassTerms,
-  isCompleteLicenseSnapshot,
-  licensePassEligibility,
-  resolveLicensePassHandoff,
-  type LicensePassEligibility,
-  type LicensePassHandoff,
-  type LicensePassProviderTerms,
-  type LicensePassTermRow,
-} from "../lib/license-pass";
+import { isCompleteLicenseSnapshot, licensePassEligibility, resolveLicensePassHandoff, type LicensePassEligibility, type LicensePassHandoff } from "../lib/license-pass";
+import { getLicensePassActivity, getLicensePassConfig, reconcileLicensePass, updateLicensePass, type LicensePassActivityData, type LicensePassConfigData, LicensePassApiError } from "../lib/license-pass-api";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { MetricStrip } from "./metric-strip";
-import { WorkspaceActions } from "./workspace-actions";
 import type { HistoryContext } from "./license-history";
-import { useLicenseDirectorySearch } from "../lib/license-directory-search";
+import { useLicenseDirectorySearch, licenseInventoryProgressLabel } from "../lib/license-directory-search";
 import { LicenseDirectoryPagination } from "./license-directory-pagination";
 
-type DeliveryFormat = "public" | "embed";
-
-/** The cached catalog the Licenses workspace already loaded, passed through unchanged. */
-type SnapshotView = {
-  licenses: LicenseRecord[];
-  summary?: { totalLicensesCount?: number | null; activeLicensesCount?: number | null; leasedLicensesCount?: number | null; boundLicensesCount?: number | null } | null;
-  providerTotal?: number | null;
-  indexedAt?: string | null;
-  /** The index either finished (`complete`) or is still assembling (`building`). */
-  coverage?: { state?: string | null } | null;
-};
-
+type SnapshotView = { licenses?: LicenseRecord[]; coverage?: { state?: string | null; detailsComplete?: boolean; metadataComplete?: boolean } | null };
+type SnapshotResource = { data: SnapshotView | null; loading: boolean; error?: string | null; partial?: boolean } | null;
 type SnapshotStatus = { phase: "idle" | "building" | "ready" | "unavailable"; progress: { indexedCount: number; providerTotal: number | null } | null; refreshing: boolean };
-
 type LiveRow = { licenseId?: string | null; leased?: boolean | null; bound?: boolean | null; flagged?: boolean | null };
 
-type PassDraft = { label: string; format: DeliveryFormat; licenseIds: string[]; terms: LicensePassTermRow[] };
-
 export type DispenserWorkspaceProps = {
-  /** The one authoritative account catalog, shared with the Licenses workspace. */
-  snapshot: { data: SnapshotView | null; loading: boolean; error?: string | null; partial?: boolean } | null;
-  /** What the shared snapshot read is doing right now, so a build is never read as failure. */
+  snapshot: SnapshotResource;
   snapshotStatus: SnapshotStatus;
-  /** The selection Licenses handed over. The identity travels with it so it cannot be replayed into another account. */
   handoff?: LicensePassHandoff | null;
-  /** Drops one handed-off ID. App also prunes its own handoff state so returning to Licenses does not re-seed it. */
   onRemoveLicenseId?: (id: string) => void;
-  /** Reports the selection after every local change so App can keep a modified selection for the return trip. */
   onSelectionChange?: (licenseIds: string[]) => void;
-  /** Provider-reported lease defaults, shown read-only. Missing values stay "Not reported". */
-  terms?: LicensePassProviderTerms;
-  /** Live leased/bound/flagged overlay, joined by license ID exactly like the Licenses table. */
+  terms?: unknown;
   performance?: LiveRow[];
   performanceUnavailable?: boolean;
   performanceLoading?: boolean;
-  /** Provider-reported sources the snapshot itself could not fill. */
   missing?: string[];
   historyContext?: HistoryContext;
 };
 
-const DELIVERY_FORMATS: Array<{ id: string; value: DeliveryFormat; label: string; detail: string }> = [
-  { id: "license-pass-public-tab", value: "public", label: "Public link", detail: "A link the recipient opens on the new device." },
-  { id: "license-pass-embed-tab", value: "embed", label: "Embed on your website", detail: "An iframe the recipient loads from a site you control." },
-];
-
 const shortId = (value: string) => value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
-const normalized = (value: string | null | undefined) => value?.toLocaleLowerCase() ?? "";
-const formatLabel = (value: DeliveryFormat) => DELIVERY_FORMATS.find(item => item.value === value)?.label ?? value;
-const selectionKey = (ids: ReadonlySet<string> | readonly string[]) => Array.from(ids).slice().sort().join(",");
+const errorText = (error: unknown) => {
+  if (error instanceof LicensePassApiError) {
+    if (error.code === "LICENSE_PASS_RATE_LIMITED") return "Too many configuration requests. Wait a moment and try again.";
+    if (error.code === "LICENSE_PASS_TARGET_READ_UNAVAILABLE") return "NodeHub could not recheck those licenses. Refresh the inventory and try again.";
+    if (error.code === "LICENSE_PASS_GENERATION_DISABLED") return "Issuing is not enabled on this deployment yet. Pool configuration is still saved safely.";
+    return "NodeHub could not save this dispenser change.";
+  }
+  return "NodeHub could not load the dispenser controls right now.";
+};
 
-function EligibilityBadge({ eligibility }: { eligibility: LicensePassEligibility }) {
-  return <Badge variant={eligibility.tone}>{eligibility.label}</Badge>;
+function StateBadge({ state }: { state: string }) {
+  const variant = state === "issued" || state === "available" ? "success" : state === "ambiguous" ? "warning" : state === "reserved" ? "info" : "muted";
+  return <Badge variant={variant}>{state.replaceAll("_", " ")}</Badge>;
 }
 
-// Delivery format is a single choice inside the draft, so it is a radiogroup
-// rather than a tablist: nothing behind it swaps panels.
-function DeliveryFormatPicker({ format, onFormatChange }: { format: DeliveryFormat; onFormatChange: (format: DeliveryFormat) => void }) {
-  const buttons = useRef<Array<HTMLButtonElement | null>>([]);
-  // Arrow, Home, and End move the selection, so focus has to follow it: the
-  // button that was just checked becomes the only one with tabindex="0" while
-  // the one the keystroke came from drops to -1.
-  const select = (value: DeliveryFormat, index: number) => {
-    onFormatChange(value);
-    buttons.current[index]?.focus();
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (event.key === "Home" || event.key === "End") {
-      event.preventDefault();
-      const target = event.key === "Home" ? 0 : DELIVERY_FORMATS.length - 1;
-      select(DELIVERY_FORMATS[target].value, target);
-      return;
-    }
-    const offset = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-    if (!offset) return;
-    event.preventDefault();
-    const target = (index + offset + DELIVERY_FORMATS.length) % DELIVERY_FORMATS.length;
-    select(DELIVERY_FORMATS[target].value, target);
-  };
-  return <div className="workspace-tabs" role="radiogroup" aria-label="License pass delivery format">
-    {DELIVERY_FORMATS.map((item, index) => <button key={item.value} ref={node => { buttons.current[index] = node; }} type="button" role="radio" id={item.id} aria-checked={format === item.value} title={item.detail} tabIndex={format === item.value ? 0 : -1} onClick={() => onFormatChange(item.value)} onKeyDown={event => onKeyDown(event, index)}>{item.label}</button>)}
+function HandoffRow({ id, license, eligibility, onRemove }: { id: string; license: LicenseRecord | null; eligibility: LicensePassEligibility; onRemove?: () => void }) {
+  return <div className={`license-pass-handoff-row${eligibility.ready ? "" : " is-flagged"}`} role="listitem">
+    {eligibility.ready ? <Check size={16} aria-hidden="true" /> : <AlertTriangle size={16} aria-hidden="true" />}
+    <div className="min-w-0"><p className="license-pass-license-name">{license?.alias || "Unnamed license"}</p><p className="license-pass-license-subline" title={id}>{shortId(id)}</p></div>
+    <Badge variant={eligibility.tone}>{eligibility.label}</Badge>
+    <p className="license-pass-row-reason">{eligibility.detail}</p>
+    {onRemove ? <Button variant="ghost" size="sm" onClick={onRemove} aria-label={`Remove ${license?.alias || shortId(id)} from this handoff`}>Remove</Button> : <span className="panel-note">Selected</span>}
   </div>;
 }
 
-function HandoffRow({ selection, onRemove }: { selection: { id: string; license: LicenseRecord | null; eligibility: LicensePassEligibility }; onRemove?: () => void }) {
-  return <div className={`license-pass-handoff-row${selection.eligibility.ready ? "" : " is-flagged"}`} role="listitem">
-    {selection.eligibility.ready ? <Check size={16} aria-hidden="true" /> : <AlertTriangle size={16} aria-hidden="true" />}
-    <div className="min-w-0">
-      <p className="license-pass-license-name">{selection.license?.alias || "Unnamed license"}</p>
-      <p className="license-pass-license-subline" title={selection.id}>{shortId(selection.id)}</p>
-    </div>
-    <EligibilityBadge eligibility={selection.eligibility} />
-    <p className="license-pass-row-reason">{selection.eligibility.detail}</p>
-    {onRemove
-      ? <Button variant="ghost" size="sm" onClick={onRemove} title={`Remove ${selection.license?.alias || shortId(selection.id)} from this handoff`} aria-label={`Remove ${selection.license?.alias || shortId(selection.id)} from this handoff`}><X size={14} aria-hidden="true" />Remove</Button>
-      : <span className="panel-note">Handed off</span>}
+function PoolRow({ license, configured, selected, allocatable, state, onToggle }: { license: LicenseRecord; configured: boolean; selected: boolean; allocatable: boolean; state?: string; onToggle: () => void }) {
+  const eligibility = licensePassEligibility(license);
+  const canSelect = !configured ? eligibility.ready : state === "available" || state === "disabled";
+  const reason = configured
+    ? state === "assigned" ? "Issued locally; it cannot be removed from the pool." : state === "reserved" ? "Reserved by a public request; it cannot be removed until released." : allocatable ? "Configured and currently allocatable." : "Configured, but provider state is not allocatable."
+    : eligibility.ready ? "Eligible to add to the dispenser pool." : eligibility.detail;
+  return <div className={`license-pass-pool-row${configured ? " is-configured" : ""}${selected ? " is-selected" : ""}`} role="listitem">
+    <label className="license-pass-check"><input type="checkbox" checked={selected} disabled={!canSelect} onChange={onToggle} aria-describedby={`license-pass-pool-reason-${license.id}`} aria-label={`${selected ? "Deselect" : "Select"} ${license.alias || shortId(license.id)} for pool configuration`} /><span className="sr-only">{selected ? "Selected" : "Select"}</span></label>
+    <div className="min-w-0"><p className="license-pass-license-name">{license.alias || "Unnamed license"}</p><p className="license-pass-license-subline" title={license.id}>{shortId(license.id)}</p></div>
+    <Badge variant={configured ? "info" : eligibility.tone}>{configured ? "Configured in pool" : eligibility.label}</Badge>
+    <div className="license-pass-row-fact"><span>Allocatability</span><strong>{configured ? allocatable ? "Currently allocatable" : state === "assigned" ? "Issued" : state === "reserved" ? "Reserved" : "Not allocatable" : eligibility.ready ? "Available to configure" : "Blocked"}</strong></div>
+    <p id={`license-pass-pool-reason-${license.id}`} className="license-pass-row-reason">{reason}</p>
   </div>;
 }
 
-function InventoryRow({ license, index, eligibility, selected, onToggle }: { license: LicenseRecord; index: number; eligibility: LicensePassEligibility; selected: boolean; onToggle: () => void }) {
-  const reasonId = `license-pass-reason-${index}`;
-  return <div className={`license-pass-inventory-row${selected ? " is-selected" : ""}`} role="listitem">
-    {/* A selected row stays checkable even after it stops being pass-ready, so a
-        license that was leased or flagged after the selection can be dropped. */}
-    <label className="license-pass-check"><input type="checkbox" checked={selected} disabled={!eligibility.ready && !selected} title={eligibility.ready ? undefined : eligibility.detail} aria-describedby={eligibility.ready ? undefined : reasonId} onChange={onToggle} aria-label={`Select ${license.alias || shortId(license.id)} for a license pass draft`} /><span className="sr-only">Select</span></label>
-    <div className="min-w-0"><p className="license-pass-license-name">{license.alias || "Unnamed license"}</p><p className="license-pass-license-subline" title={license.id}>{shortId(license.id)}{license.deviceName ? ` · ${license.deviceName}` : ""}</p></div>
-    <EligibilityBadge eligibility={eligibility} />
-    <p id={reasonId} className="license-pass-row-reason">{eligibility.detail}</p>
-    <div className="license-pass-row-fact"><span>Last check-in (snapshot)</span><strong>{formatTimestampUtc(license.validationLastSuccessAt)}</strong></div>
-    <div className="license-pass-row-fact"><span>Lease ends</span><strong>{formatTimestampUtc(license.leaseTo)}</strong></div>
-  </div>;
-}
-
-export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, onRemoveLicenseId, onSelectionChange, terms = null, performance = [], performanceUnavailable = performance.length === 0, performanceLoading = false, missing = [], historyContext }: DispenserWorkspaceProps) {
+export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, onRemoveLicenseId, onSelectionChange, performance = [], missing = [], historyContext }: DispenserWorkspaceProps) {
   const identity = historyContext?.identity ?? "signed-out";
-  // A handoff belongs to the account that prepared it. A selection made in
-  // another account never seeds this surface's checkboxes.
-  const seedIds = handoff && handoff.identity === identity ? handoff.licenseIds : [];
-  const [format, setFormat] = useState<DeliveryFormat>("public");
+  const [config, setConfig] = useState<LicensePassConfigData | null>(null);
+  const [activity, setActivity] = useState<LicensePassActivityData | null>(null);
   const [query, setQuery] = useState("");
   const [directoryPage, setDirectoryPage] = useState(1);
-  const [selectedIds, setSelectedIdsState] = useState<Set<string>>(() => new Set(seedIds));
-  const [known, setKnown] = useState<Map<string, LicenseRecord>>(() => new Map());
-  const [showFlagged, setShowFlagged] = useState(false);
-  const [label, setLabel] = useState("");
-  const [draft, setDraft] = useState<PassDraft | null>(null);
-  const appliedHandoff = useRef<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(handoff?.identity === identity ? handoff.licenseIds : []));
+  const [name, setName] = useState("");
+  const [publicTerms, setPublicTerms] = useState("One pass per visitor. A claimed pass holds a license while it is approved.");
+  const [leaseTerms, setLeaseTerms] = useState({ sharePercentage: 50, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false });
+  const [oneTimeToken, setOneTimeToken] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const [poolNotice, setPoolNotice] = useState<string | null>(null);
+  const [activityNotice, setActivityNotice] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    setActivityError(null);
+    try {
+      const [configResult, activityResult] = await Promise.allSettled([getLicensePassConfig(), getLicensePassActivity()]);
+      if (configResult.status === "fulfilled") {
+        const nextConfig = configResult.value;
+        setConfig(nextConfig);
+        if (nextConfig.widget) {
+          setName(nextConfig.widget.name);
+          setPublicTerms(nextConfig.widget.terms);
+        }
+        setLeaseTerms(nextConfig.terms);
+      } else {
+        setError(errorText(configResult.reason));
+      }
+      if (activityResult.status === "fulfilled") setActivity(activityResult.value);
+      else setActivityError(errorText(activityResult.reason));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { void load(); }, [identity]);
   const snapshotData = snapshot?.data ?? null;
-  // Only a finished index counts as an available catalog. While coverage says
-  // `building` the rows are empty by contract, so search has to fall back to the
-  // directory instead of presenting an empty account as a fact.
   const snapshotAvailable = snapshotData !== null && isCompleteLicenseSnapshot(snapshotData.coverage);
-  const phase = snapshotStatus?.phase ?? (snapshot?.loading ? "building" : snapshotData ? "ready" : snapshot?.error ? "unavailable" : "idle");
-  const rebuilding = snapshotStatus?.refreshing === true || phase === "building" || snapshot?.loading === true;
-  const snapshotAge = snapshotData?.indexedAt ? formatTimestampUtc(snapshotData.indexedAt) : null;
-  const inventoryUnavailable = missing.includes("licenses.inventory") || missing.includes("licenses.list");
-
-  // The catalog is shared with Licenses, so the live half folds in the same way
-  // there: a badge or an eligibility verdict reads the fresher provider value
-  // whenever a fleet scan returned one.
-  const performanceByLicense = useMemo(() => new Map(performance.filter(row => row.licenseId).map(row => [row.licenseId!, row])), [performance]);
-  const inventory = useMemo(() => (snapshotData?.licenses ?? []).map(row => {
-    const live = performanceByLicense.get(row.id);
-    if (!live) return row;
-    return { ...row, isLeased: live.leased ?? row.isLeased, isBound: live.bound ?? row.isBound, flagged: live.flagged ?? row.flagged };
-  }), [performanceByLicense, snapshotData?.licenses]);
-  const liveOverlayJoined = performanceByLicense.size > 0 && !performanceUnavailable;
-
-  // Every handed-off ID is revalidated against the catalog on screen right now.
-  const resolution = useMemo(() => resolveLicensePassHandoff({ handoff, identity, licenses: inventory }), [handoff, identity, inventory]);
-
-  // A handoff seeded from Licenses becomes this surface's starting selection. A
-  // direct open (no handoff, or after a reload) starts empty and builds the same
-  // selection from search instead.
-  const handoffKey = handoff ? `${handoff.identity}\u0000${seedIds.join(",")}` : "";
-  useEffect(() => {
-    if (appliedHandoff.current === handoffKey) return;
-    appliedHandoff.current = handoffKey;
-    if (!seedIds.length) return;
-    setSelectedIdsState(new Set(seedIds));
-  }, [seedIds, handoffKey]);
-
-  // The directory is a fallback for the one case the snapshot cannot cover: no
-  // complete catalog has been read yet. When the snapshot is on screen, search
-  // is local and no provider query is made.
+  const phase = snapshotStatus?.phase ?? (snapshot?.loading ? "building" : snapshotData ? "ready" : "idle");
   const directoryEnabled = Boolean(!snapshotAvailable && historyContext?.identity && query.trim());
   const directory = useLicenseDirectorySearch({ query, page: directoryPage, identity: historyContext?.identity, revision: historyContext?.revision, enabled: directoryEnabled, onUnauthorized: historyContext?.onUnauthorized });
-  const directoryLicenses = directory?.data?.licenses;
-  const rows = useMemo(() => snapshotAvailable ? inventory : (directoryLicenses ?? []), [snapshotAvailable, inventory, directoryLicenses]);
+  const directoryRows = directory?.data?.licenses ?? [];
 
-  // Rows stay known once loaded, so a selection made from a paged directory
-  // result is still verifiable after the query that found it is cleared.
   useEffect(() => {
-    setKnown(current => {
-      let next: Map<string, LicenseRecord> | null = null;
-      for (const row of [...inventory, ...rows]) {
-        if (current.has(row.id) && next === null) continue;
-        next ??= new Map(current);
-        next.set(row.id, row);
+    if (handoff?.identity !== identity) {
+      setSelectedIds(new Set());
+      return;
+    }
+    const next = new Set(handoff?.licenseIds ?? []);
+    setSelectedIds(next);
+    onSelectionChange?.([...next]);
+  }, [handoff?.identity, handoff?.licenseIds.join(","), identity]);
+
+  const liveById = useMemo(() => new Map(performance.filter(row => row.licenseId).map(row => [row.licenseId!, row])), [performance]);
+  const inventory = useMemo(() => (snapshotData?.licenses ?? []).map(row => {
+    const live = liveById.get(row.id);
+    return live ? { ...row, isLeased: live.leased ?? row.isLeased, isBound: live.bound ?? row.isBound, flagged: live.flagged ?? row.flagged } : row;
+  }), [liveById, snapshotData?.licenses]);
+  const rows = useMemo(() => snapshotAvailable ? inventory : directoryRows, [directoryRows, inventory, snapshotAvailable]);
+  const resolution = useMemo(() => resolveLicensePassHandoff({ handoff, identity, licenses: snapshotAvailable ? inventory : [] }), [handoff, identity, inventory, snapshotAvailable]);
+  const handoffNeedsSnapshot = Boolean(handoff?.licenseIds.length) && resolution.accountScoped && !snapshotAvailable;
+  const poolByLicense = useMemo(() => new Map((config?.poolEntries ?? []).map(entry => [entry.licenseId, entry])), [config?.poolEntries]);
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    return rows.filter(row => !needle || `${row.alias ?? ""} ${row.id} ${row.deviceName ?? ""} ${row.nodeId ?? ""}`.toLocaleLowerCase().includes(needle));
+  }, [query, rows]);
+  const selected = [...selectedIds];
+  const ordered = useMemo(() => filtered.slice().sort((left, right) => {
+    const leftSelected = selectedIds.has(left.id);
+    const rightSelected = selectedIds.has(right.id);
+    if (leftSelected !== rightSelected) return leftSelected ? -1 : 1;
+    return (left.alias ?? "").localeCompare(right.alias ?? "") || left.id.localeCompare(right.id);
+  }), [filtered, selectedIds]);
+  const configuredIds = selected.filter(id => poolByLicense.has(id));
+  const addIds = selected.filter(id => !poolByLicense.has(id));
+  const eligibilityById = useMemo(() => {
+    const verdicts = new Map<string, LicensePassEligibility>();
+    for (const row of rows) verdicts.set(row.id, licensePassEligibility(row));
+    for (const selection of resolution.selections) verdicts.set(selection.id, selection.eligibility);
+    return verdicts;
+  }, [resolution.selections, rows]);
+  const addableIds = addIds.filter(id => eligibilityById.get(id)?.ready === true);
+  const blockedAddCount = addIds.length - addableIds.length;
+  const removableIds = configuredIds.filter(id => {
+    const state = poolByLicense.get(id)?.state;
+    return state === "available" || state === "disabled";
+  });
+  const eligibleCount = rows.filter(row => licensePassEligibility(row).ready).length;
+  const ambiguous = activity?.allocations.filter(row => row.state === "ambiguous") ?? [];
+  const snippetOrigin = typeof window === "undefined" ? "" : window.location.origin;
+  const snippet = config?.widget?.widgetId && snippetOrigin && oneTimeToken ? `${snippetOrigin}/api/public/license-pass/widget.js\n<div data-nodehub-license-pass="${config.widget.widgetId}" data-nodehub-license-pass-token="${oneTimeToken}"></div>` : "";
+
+  const mutate = async (body: object) => {
+    setWorking(true);
+    setError(null);
+    setPoolNotice(null);
+    setActivityNotice(null);
+    try {
+      const next = await updateLicensePass(body);
+      setConfig(next);
+      if (next.token) setOneTimeToken(next.token);
+      setSelectedIds(new Set());
+      onSelectionChange?.([]);
+      setLeaseTerms(next.terms);
+      if (body && "action" in body && body.action === "add-pool") {
+        setPoolNotice(next.rejected?.length ? `${next.rejected.length} selected license${next.rejected.length === 1 ? " was" : "s were"} not added because provider state or ownership could not be verified.` : "Selected licenses are now configured in the durable pool.");
+      } else if (body && "action" in body && body.action === "remove-pool") {
+        setPoolNotice("Selected pool membership was updated.");
       }
-      return next ?? current;
-    });
-  }, [inventory, rows]);
+      try {
+        setActivity(await getLicensePassActivity());
+      } catch (cause) {
+        setActivityError(errorText(cause));
+      }
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const togglePool = (licenseId: string) => {
+    const next = new Set(selectedIds);
+    if (next.has(licenseId)) next.delete(licenseId); else next.add(licenseId);
+    setSelectedIds(next);
+    onSelectionChange?.([...next]);
+  };
+  const removeHandoff = (licenseId: string) => {
+    const next = new Set(selectedIds);
+    next.delete(licenseId);
+    setSelectedIds(next);
+    onSelectionChange?.([...next]);
+    onRemoveLicenseId?.(licenseId);
+  };
+
+  const saveConfig = () => void mutate({ action: "save", name: name.trim() || "License dispenser", terms: publicTerms.trim(), leaseTerms });
+  const issueToken = () => void mutate({ action: "publish", name: name.trim() || "License dispenser", terms: publicTerms.trim(), leaseTerms });
+  const addToPool = () => void mutate({ action: "add-pool", licenseIds: addableIds });
+  const removeFromPool = () => void mutate({ action: "remove-pool", entryIds: removableIds.map(id => poolByLicense.get(id)?.entryId).filter((id): id is string => Boolean(id)) });
+  const setState = () => void mutate({ action: config?.widget?.state === "open" ? "close" : "open" });
+
+  const copySnippet = async () => {
+    if (!snippet || !navigator.clipboard) return;
+    await navigator.clipboard.writeText(snippet);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const reconcile = async (reservationId: string) => {
+    setWorking(true);
+    setActivityError(null);
+    try {
+      await reconcileLicensePass(reservationId);
+      setActivity(await getLicensePassActivity());
+      setActivityNotice("Reconciliation completed and activity was refreshed.");
+    } catch (cause) {
+      setActivityError(errorText(cause));
+    } finally {
+      setWorking(false);
+    }
+  };
 
   const directorySearching = directoryEnabled && Boolean(!directory || directory.loading || directory.data?.coverage.state === "building");
   const directoryUnavailable = directoryEnabled && Boolean(directory?.error && !directory.data);
-  const filterQuery = query.trim().toLocaleLowerCase();
-  const filtered = useMemo(() => rows.filter(license => !filterQuery || [license.alias, license.id, license.deviceName, license.nodeId, license.flagReason].map(normalized).some(value => value.includes(filterQuery))), [rows, filterQuery]);
-  const eligibilityById = useMemo(() => new Map(filtered.map(license => [license.id, licensePassEligibility(license)])), [filtered]);
-  // A flagged row is only hidden while it is not selected; once an operator has
-  // selected it, the row stays on screen so it can be seen and unchecked.
-  const shown = useMemo(() => showFlagged ? filtered : filtered.filter(license => license.flagged !== true || selectedIds.has(license.id)), [filtered, selectedIds, showFlagged]);
-  const handoffOrder = useMemo(() => new Map(resolution.selections.map((selection, index) => [selection.id, index])), [resolution.selections]);
-  // Selected licenses lead the list, which is what keeps a handed-off selection
-  // in the same order the operator built it in Licenses.
-  const ordered = useMemo(() => shown.slice().sort((a, b) => {
-    const selectedA = selectedIds.has(a.id), selectedB = selectedIds.has(b.id);
-    if (selectedA !== selectedB) return selectedA ? -1 : 1;
-    const indexA = handoffOrder.get(a.id), indexB = handoffOrder.get(b.id);
-    if (indexA != null && indexB != null) return indexA - indexB;
-    if (indexA != null) return -1;
-    if (indexB != null) return 1;
-    return (a.alias ?? "").localeCompare(b.alias ?? "");
-  }), [handoffOrder, selectedIds, shown]);
-  const readyRows = shown.filter(license => eligibilityById.get(license.id)?.ready === true);
-  const hiddenFlagged = showFlagged ? 0 : filtered.filter(license => license.flagged === true && !selectedIds.has(license.id)).length;
-  const readyInSnapshot = inventory.filter(license => licensePassEligibility(license).ready).length;
-
-  const selected = Array.from(selectedIds);
-  // Every selected ID is judged by the freshest verdict NodeHub holds for it:
-  // the revalidated handoff first, then the catalog on screen, then a row a
-  // paged directory result showed earlier.
-  const selectedEligibility = useMemo(() => {
-    const verdicts = new Map<string, LicensePassEligibility>();
-    for (const row of known.values()) verdicts.set(row.id, licensePassEligibility(row));
-    for (const selection of resolution.selections) verdicts.set(selection.id, selection.eligibility);
-    for (const row of rows) verdicts.set(row.id, licensePassEligibility(row));
-    for (const row of inventory) verdicts.set(row.id, licensePassEligibility(row));
-    return verdicts;
-  }, [inventory, known, resolution.selections, rows]);
-  const unverifiable = selected.filter(id => !selectedEligibility.has(id));
-  const notReady = selected.filter(id => selectedEligibility.get(id)?.ready === false);
-  // A handoff can only be trusted once it has been re-checked against a complete
-  // catalog; an index that is still building cannot clear or condemn an ID. An
-  // empty handoff is the direct-open case, so it must not gate a selection the
-  // operator builds here from directory search.
-  const handoffNeedsSnapshot = Boolean(handoff?.licenseIds.length) && resolution.accountScoped && !snapshotAvailable;
-  const termRows = useMemo(() => describeLicensePassTerms(terms), [terms]);
-  const termKey = termRows.map(row => `${row.key}=${row.value}`).join("|");
-  const currentSelectionKey = selectionKey(selectedIds);
-  const draftStale = draft !== null && (draft.licenseIds.join(",") !== currentSelectionKey || draft.label !== label.trim() || draft.format !== format || draft.terms.map(row => `${row.key}=${row.value}`).join("|") !== termKey);
-  const canPrepare = selected.length > 0 && label.trim().length > 0 && unverifiable.length === 0 && notReady.length === 0 && !handoffNeedsSnapshot;
-  // Every local selection change is reported to App so a modified selection
-  // survives the trip back to Licenses. Seeding above deliberately uses the raw
-  // state setter: echoing an App-initiated handoff straight back would make the
-  // handoff and this surface chase each other.
-  const commitSelection = (next: Set<string>) => { setSelectedIdsState(next); onSelectionChange?.(Array.from(next)); };
-  const setSelectedIds = commitSelection;
-  const toggle = (id: string) => { const next = new Set(selectedIds); if (next.has(id)) next.delete(id); else next.add(id); commitSelection(next); };
-  const removeSelected = (id: string) => { const next = new Set(selectedIds); next.delete(id); commitSelection(next); onRemoveLicenseId?.(id); };
-  const selectReady = () => { const next = new Set(selectedIds); const all = readyRows.every(license => next.has(license.id)); readyRows.forEach(license => all ? next.delete(license.id) : next.add(license.id)); commitSelection(next); };
-  const prepareDraft = () => { if (canPrepare) setDraft({ label: label.trim(), format, licenseIds: selected.slice().sort(), terms: termRows }); };
-
+  const inventoryUnavailable = missing.includes("licenses.inventory") || missing.includes("licenses.list");
+  const directoryProgress = directory?.data?.coverage.state === "building"
+    ? licenseInventoryProgressLabel({ indexedCount: directory.data.coverage.indexedCount, providerTotal: directory.data.coverage.providerTotal }, { snapshotOnScreen: false })
+    : null;
   return <div className="space-y-5">
-    <MetricStrip label="License pass summary" items={[
-      { label: "Handed off", value: count(resolution.selections.length), details: [resolution.selections.length ? `${resolution.readyCount} pass-ready · ${resolution.ineligibleCount} changed · ${resolution.missingCount} not in snapshot` : "Nothing handed off"] },
-      { label: "Pass-ready in snapshot", value: count(snapshotAvailable ? readyInSnapshot : null), details: ["No lease, no device"] },
-      { label: "Leased licenses", value: count(snapshotData?.summary?.leasedLicensesCount), details: ["Account summary"] },
-      { label: "Publishing", value: "Not available", details: ["No verified provider route"] },
+    <MetricStrip label="Dispenser pool" items={[
+      { label: "Configured", value: count(config?.pool.total), details: ["Durable pool membership"] },
+      { label: "Allocatable", value: count(config?.pool.available), details: ["Configured and provider-reported free"] },
+      { label: "Reserved", value: count(config?.pool.reserved), details: ["Held by active requests"] },
+      { label: "Needs review", value: count(ambiguous.length), details: ["Ambiguous provider outcomes"] },
     ]} />
 
-    <div className="license-pass-freshness" role="note">
-      <p><span className="license-pass-freshness-label">Complete snapshot</span>{snapshotAvailable ? `All ${count(inventory.length)} licenses in this account, captured ${snapshotAge ?? "at a time the provider did not report"}.` : rebuilding ? "Building the complete account inventory. Search falls back to the provider directory until it lands." : "The complete account inventory is unavailable right now."}</p>
-      <p><span className="license-pass-freshness-label">Live lease state</span>{liveOverlayJoined ? "Lease, bound, and flagged state was refreshed against the current fleet scan." : performanceLoading ? "The live fleet scan is still loading, so these verdicts reflect snapshot state only." : performanceUnavailable ? "The live fleet scan is unavailable, so these verdicts reflect snapshot state only." : "No live fleet scan is joined on this screen, so these verdicts reflect snapshot state only."}</p>
-    </div>
-
-    <div className="coverage-callout" role="note"><ShieldCheck size={16} aria-hidden="true" /><div><strong>What makes a license pass-ready</strong><ul className="license-pass-rules"><li>The provider reports the license as unleased — a license with any open lease, claimed or not, is unavailable.</li><li>No device assigned — a license already bound to another device cannot be passed on.</li><li>Not flagged and not in transit.</li><li>Anything the provider leaves unreported is treated as not ready.</li></ul></div></div>
-
-    {/* A direct open arrives with an empty handoff object, which is not a
-        handoff to report: the surface falls straight through to search and add. */}
-    {Boolean(handoff?.licenseIds.length) && <Card className="license-pass-inventory-panel license-pass-handoff-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Handed off from Licenses</CardTitle><p className="panel-note mt-1">Each license in the handoff was re-checked against the current complete snapshot. Nothing has been issued or changed.</p></div><Badge variant={resolution.selections.length && resolution.readyCount === resolution.selections.length ? "success" : resolution.selections.length ? "warning" : "muted"}>{resolution.selections.length ? `${resolution.readyCount} of ${resolution.selections.length} pass-ready` : "Empty handoff"}</Badge></CardHeader><CardContent>
+    {error && <p className="state-callout" role="alert">{error}</p>}
+    {handoff?.licenseIds.length ? <Card className="license-pass-inventory-panel license-pass-handoff-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Selected from Licenses</CardTitle><p className="panel-note mt-1">Selections are account-scoped and are re-checked against the current complete snapshot before they can enter the durable pool.</p></div><Badge variant={!resolution.accountScoped ? "warning" : handoffNeedsSnapshot ? "muted" : resolution.readyCount === resolution.selections.length ? "success" : "warning"}>{!resolution.accountScoped ? "Different account" : handoffNeedsSnapshot ? "Awaiting snapshot" : `${resolution.readyCount} of ${resolution.selections.length} eligible`}</Badge></CardHeader><CardContent>
       {!resolution.accountScoped
-        ? <p role="alert" className="state-callout p-3 text-sm">This handoff was prepared in a different account, so NodeHub dropped it. Select licenses from this account to prepare a pass.</p>
+        ? <p role="alert" className="state-callout p-3 text-sm">This handoff was prepared in a different account, so NodeHub dropped it. Select licenses from this account to configure the pool.</p>
         : handoffNeedsSnapshot
-          ? <p role="status" className="state-callout p-3 text-sm">The complete account inventory is still being built, so this handoff has not been re-checked yet. Its licenses stay listed below once the snapshot lands; nothing is issued or changed either way.</p>
-          : resolution.selections.length
-          ? <>
-            {resolution.ineligibleCount + resolution.missingCount > 0 && <p role="status" className="license-pass-handoff-note"><AlertTriangle size={14} aria-hidden="true" />{resolution.ineligibleCount + resolution.missingCount} of {resolution.selections.length} handed-off {resolution.selections.length === 1 ? "license is" : "licenses are"} no longer pass-ready. Each one is named below so it can be removed before preparing a draft.</p>}
-            <div className="license-pass-handoff-list" role="list" aria-label="Handed-off licenses">{resolution.selections.map(selection => <HandoffRow key={selection.id} selection={selection} onRemove={onRemoveLicenseId ? () => removeSelected(selection.id) : undefined} />)}</div>
-          </>
-          : <p className="panel-note">The handoff was empty. Select licenses below to prepare a pass.</p>}
-    </CardContent></Card>}
-
-    <Card className="license-pass-inventory-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Choose licenses to pass on</CardTitle><p className="panel-note mt-1">Selected licenses stay at the top. Nothing is issued, published, or changed.</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={!readyRows.length} title={!readyRows.length ? "No pass-ready licenses are loaded here" : "Select every pass-ready license shown"} aria-describedby="license-pass-selection-boundary" onClick={selectReady}>{selected.length && readyRows.length && readyRows.every(license => selectedIds.has(license.id)) ? "Clear ready" : "Select ready"}</Button><Button variant="ghost" size="sm" disabled={!selected.length} title={!selected.length ? "Nothing is selected" : "Clear the current selection"} aria-describedby="license-pass-selection-boundary" onClick={() => setSelectedIds(new Set())}>Clear selection</Button></div></CardHeader><CardContent>
-      <div className="license-pass-filter-row"><label className="license-pass-search"><span className="sr-only">Search licenses by alias, ID, node, or device</span><Input aria-label="Search licenses by alias, ID, node, or device" name="license-pass-search" autoComplete="off" type="search" placeholder="Search licenses by alias, ID, node, or device" value={query} onChange={event => { setQuery(event.target.value); setDirectoryPage(1); }} /><Search size={16} aria-hidden="true" /></label><span className="panel-note">{snapshotAvailable ? `${shown.length.toLocaleString()} of ${inventory.length.toLocaleString()} shown from the complete account snapshot` : directorySearching ? "Preparing directory search…" : query.trim() ? `${shown.length.toLocaleString()} of ${directory?.data?.pagination.totalCount?.toLocaleString() ?? "—"} directory matches` : "Search the provider directory to add licenses"}</span></div>
-      <div id="license-pass-selection-boundary" className="license-pass-selection-row"><span>{selected.length ? `${selected.length.toLocaleString()} selected` : "No licenses selected"}</span><span className="panel-note">{snapshotAvailable ? "Only rows the provider reports as unleased, unassigned, and unflagged can be selected." : "Search the provider directory, then select from the results."}</span></div>
-      <label className="license-pass-toggle" htmlFor="license-pass-show-flagged"><input id="license-pass-show-flagged" type="checkbox" checked={showFlagged} onChange={event => setShowFlagged(event.target.checked)} /><span>Show flagged licenses</span></label>
-      {hiddenFlagged > 0 && <p className="panel-note license-pass-hidden-note">{hiddenFlagged.toLocaleString()} flagged {hiddenFlagged === 1 ? "license is" : "licenses are"} hidden. Flagged licenses are never pass-ready.</p>}
-      {unverifiable.length > 0 && <p role="status" className="state-callout license-pass-handoff-note"><AlertTriangle size={14} aria-hidden="true" />{unverifiable.length.toLocaleString()} selected {unverifiable.length === 1 ? "license is" : "licenses are"} not loaded on this screen, so NodeHub cannot re-check {unverifiable.length === 1 ? "it" : "them"}. Select them again from an inventory search, or clear the selection.</p>}
-      {directorySearching && <p role="status" className="loading-line">Searching the provider directory…</p>}
-      {directoryUnavailable && <p role="alert" className="state-callout mb-3 p-3 text-sm">Directory search is unavailable right now. Refresh the complete inventory to search the whole account instead.</p>}
-      {inventoryUnavailable && !snapshotAvailable ? <div className="license-pass-empty">License inventory is unavailable from the provider right now.</div> : directorySearching ? <div className="license-pass-empty">Searching the provider directory…</div> : directoryUnavailable ? <div className="license-pass-empty">Search is unavailable. Refresh the complete inventory to try again.</div> : ordered.length ? <div className="license-pass-inventory-list" role="list" aria-label="License pass inventory">{ordered.map((license, index) => <InventoryRow key={license.id} license={license} index={index} eligibility={eligibilityById.get(license.id) ?? licensePassEligibility(license)} selected={selectedIds.has(license.id)} onToggle={() => toggle(license.id)} />)}</div> : <div className="license-pass-empty">{query.trim() ? "No licenses match this search." : snapshotAvailable ? "No licenses returned in the complete account snapshot." : "Search the provider directory to find a license to pass on."}</div>}
-      {!snapshotAvailable && directoryEnabled ? <LicenseDirectoryPagination label="License pass inventory search" info={directory?.data?.pagination} loading={Boolean(directory?.loading)} onChange={setDirectoryPage} /> : null}
-    </CardContent></Card>
-
-    <Card className="license-pass-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Build a license pass</CardTitle><p className="panel-note mt-1">Name the pass, choose how it is delivered, then prepare a local draft. Nothing is published or changed.</p></div><Badge variant={canPrepare ? "info" : "muted"}>{selected.length ? `${selected.length.toLocaleString()} selected` : "No selection"}</Badge></CardHeader><CardContent>
-      <form className="license-pass-builder" onSubmit={event => { event.preventDefault(); prepareDraft(); }}>
-        <div className="license-pass-field">
-          <label className="ui-label" htmlFor="license-pass-label">Pass label</label>
-          <Input id="license-pass-label" name="license-pass-label" autoComplete="off" maxLength={48} required value={label} onChange={event => setLabel(event.target.value)} aria-describedby="license-pass-label-hint" placeholder="For example: Spring partner handoff…" />
-          <p id="license-pass-label-hint" className="panel-note">Shown to whoever opens the pass. 48 characters or fewer.</p>
+          ? <p role="status" className="state-callout p-3 text-sm">The complete account inventory is still being built, so these IDs have not been re-checked yet. Search the bounded provider directory below; no pool change is made until the snapshot is complete.</p>
+          : <div className="license-pass-handoff-list" role="list" aria-label="Selected licenses from Licenses">{resolution.selections.map(selection => <HandoffRow key={selection.id} id={selection.id} license={selection.license} eligibility={selection.eligibility} onRemove={() => removeHandoff(selection.id)} />)}</div>}
+    </CardContent></Card> : null}
+    {loading && <p className="loading-line" role="status"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading durable dispenser configuration…</p>}
+    {!loading && <>
+      <Card className="license-pass-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Public dispenser</CardTitle><p className="panel-note mt-1">Configure the public request experience. Visitors receive a lease code; they never choose or see a license ID.</p></div><Badge variant={config?.widget?.state === "open" ? "success" : "muted"}>{config?.widget?.state === "open" ? "Enabled" : config?.widget ? "Disabled" : "Not configured"}</Badge></CardHeader><CardContent>
+        <div className="license-pass-config-grid">
+          <label className="license-pass-field" htmlFor="license-pass-name"><span className="ui-label">Dispenser name</span><Input id="license-pass-name" name="dispenser-name" value={name} maxLength={80} onChange={event => setName(event.target.value)} placeholder="Partner license dispenser" /></label>
+          <label className="license-pass-field" htmlFor="license-pass-terms"><span className="ui-label">Visitor guidance</span><textarea id="license-pass-terms" name="visitor-guidance" className="ui-field license-pass-textarea" rows={3} maxLength={2000} value={publicTerms} onChange={event => setPublicTerms(event.target.value)} placeholder="One pass per visitor…" /></label>
+          <div className="license-pass-terms"><div className="license-pass-terms-head"><span className="ui-label">Lease terms written at issuance</span><Badge variant="muted">Provider contract</Badge></div><div className="license-pass-term-inputs">
+            <label htmlFor="license-pass-share"><span>ULO share %</span><Input id="license-pass-share" name="ulo-share" inputMode="numeric" type="number" min={config?.termBounds.sharePercentage.min ?? 0} max={config?.termBounds.sharePercentage.max ?? 100} value={leaseTerms.sharePercentage} onChange={event => setLeaseTerms({ ...leaseTerms, sharePercentage: Number(event.target.value) })} /></label>
+            <label htmlFor="license-pass-duration"><span>Duration months</span><Input id="license-pass-duration" name="duration-months" inputMode="numeric" type="number" min={config?.termBounds.durationMonths.min ?? 1} max={config?.termBounds.durationMonths.max ?? 12} value={leaseTerms.durationMonths} onChange={event => setLeaseTerms({ ...leaseTerms, durationMonths: Number(event.target.value) })} /></label>
+            <label htmlFor="license-pass-uptime"><span>Minimum uptime %</span><Input id="license-pass-uptime" name="minimum-uptime" inputMode="numeric" type="number" min={config?.termBounds.minUptimePercentage.min ?? 0} max={config?.termBounds.minUptimePercentage.max ?? 100} value={leaseTerms.minUptimePercentage} onChange={event => setLeaseTerms({ ...leaseTerms, minUptimePercentage: Number(event.target.value) })} /></label>
+            <label className="license-pass-checkbox" htmlFor="license-pass-marketplace"><input id="license-pass-marketplace" name="marketplace-visible" type="checkbox" checked={leaseTerms.marketplaceOn} onChange={event => setLeaseTerms({ ...leaseTerms, marketplaceOn: event.target.checked })} />Marketplace visible</label>
+          </div></div>
         </div>
-        <div className="license-pass-field">
-          <span className="ui-label" id="license-pass-format-label">Delivery format</span>
-          <DeliveryFormatPicker format={format} onFormatChange={setFormat} />
-          <p id="license-pass-format-hint" className="panel-note">{DELIVERY_FORMATS.find(item => item.value === format)?.detail}</p>
-        </div>
-        <div className="license-pass-terms">
-          <div className="license-pass-terms-head"><span className="ui-label">Provider-reported defaults</span><Badge variant="muted">Read-only</Badge></div>
-          <dl className="license-pass-terms-list">{termRows.map(row => <div key={row.key}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>
-          <p className="panel-note">These are the account defaults the provider reports for a new lease. NodeHub cannot change them here, and a value the provider did not return stays “Not reported.”</p>
-        </div>
-        <div className="license-pass-builder-actions">
-          <p id="license-pass-builder-status" role="status" className="panel-note">{!selected.length ? "Select at least one pass-ready license before preparing a draft." : handoffNeedsSnapshot ? "The complete account inventory is still building, so this handoff cannot be re-checked yet." : unverifiable.length ? "Every selected license must be re-checked against the current inventory first." : notReady.length ? `${notReady.length.toLocaleString()} selected ${notReady.length === 1 ? "license is" : "licenses are"} not pass-ready. Uncheck ${notReady.length === 1 ? "it" : "them"} before preparing a draft.` : !label.trim() ? "Add a pass label before preparing a draft." : `${selected.length.toLocaleString()} license${selected.length === 1 ? "" : "s"} ready to prepare as a ${formatLabel(format).toLocaleLowerCase()} handoff.`}</p>
-          <Button type="submit" size="sm" disabled={!canPrepare} title={canPrepare ? "Build a local draft without sending a provider request" : "A pass label and at least one re-checked, pass-ready license are required"} aria-describedby="license-pass-builder-status"><PackageOpen size={14} aria-hidden="true" />Prepare local draft</Button>
-        </div>
-      </form>
-      {draft && <div role="status" className="coverage-callout license-pass-draft mt-4"><Check size={16} aria-hidden="true" /><div><strong>Local pass draft ready</strong><p>{draft.licenseIds.length.toLocaleString()} license{draft.licenseIds.length === 1 ? "" : "s"} · {formatLabel(draft.format).toLocaleLowerCase()}, stored in this browser only. No provider request was sent, no lease terms changed, and no pass was issued.</p><dl className="license-pass-terms-list license-pass-draft-terms">{draft.terms.map(row => <div key={row.key}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>{draftStale && <p className="license-pass-draft-warning">The label, format, selection, or reported defaults changed since this draft was prepared. Prepare it again to refresh the record.</p>}</div><Button variant="ghost" size="sm" onClick={() => setDraft(null)} aria-label="Discard local pass draft"><Trash2 size={14} aria-hidden="true" /></Button></div>}
-    </CardContent></Card>
+        <div className="license-pass-config-actions"><Button size="sm" onClick={saveConfig} disabled={working || !name.trim() || !publicTerms.trim()}>{working ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}Save configuration</Button><Button size="sm" variant="outline" onClick={issueToken} disabled={working || !name.trim()}>{config?.widget?.hasToken ? "Rotate integration token" : "Create integration token"}</Button>{config?.widget && <Button size="sm" variant="ghost" onClick={setState} disabled={working}>{config.widget.state === "open" ? "Disable requests" : "Enable requests"}</Button>}</div>
+        {config?.writeGate && !config.writeGate.enabled && <p className="state-callout license-pass-gate-note" role="status">Pool membership and settings save durably. Issuing remains disabled until the provider write gate is approved.</p>}
+        {oneTimeToken && <div className="coverage-callout license-pass-token-callout" role="status"><ShieldCheck size={16} aria-hidden="true" /><div><strong>Copy this integration token now</strong><p className="panel-note">It is shown once. Keep it in the UNO website integration, not in analytics or public content.</p><code>{oneTimeToken}</code></div></div>}
+        {snippet ? <div className="license-pass-snippet"><div><strong>Website embed</strong><p className="panel-note">The embed calls the public request endpoint and returns only the validated lease code.</p></div><Button size="sm" variant="outline" onClick={copySnippet}><Clipboard size={14} aria-hidden="true" />{copied ? "Copied" : "Copy snippet"}</Button><pre>{snippet}</pre></div> : config?.widget?.hasToken && <p className="panel-note license-pass-snippet-note" role="status">The integration snippet is hidden after the token was issued. Rotate the integration token to generate a replacement snippet.</p>}
+      </CardContent></Card>
 
-    {/* One compact unavailable state. There is deliberately no second disabled
-        publish control and no separate boundary note: with no verified issuing
-        route there is nothing to preview, copy, or act on. */}
-    <section className="license-pass-delivery" aria-labelledby="license-pass-publish-heading">
-      <div className="license-pass-delivery-head"><div><h3 id="license-pass-publish-heading" className="license-pass-delivery-title">Publishing unavailable</h3><p className="panel-note mt-1">No public link, embed snippet, or lease code exists for this pass, for {formatLabel(format).toLocaleLowerCase()} or any other format, so there is nothing to publish or copy.</p><p className="panel-note mt-1"><strong>Why publishing stays unavailable.</strong> The discovered route inventory does not contain a verified license-pass read or write contract, so NodeHub will not manufacture public links, embed snippets, or lease codes until route permissions, subject binding, and post-write behavior are captured.</p></div><Badge variant="muted">Not published</Badge></div>
-    </section>
+      <Card className="license-pass-inventory-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Pool inventory</CardTitle><p className="panel-note mt-1">Configured membership is durable; current allocatability is refreshed from provider state and can change without removing a row from the pool.</p></div><div className="license-pass-pool-actions"><Button size="sm" onClick={addToPool} disabled={working || handoffNeedsSnapshot || addableIds.length === 0}>Add selected to pool</Button><Button size="sm" variant="outline" onClick={removeFromPool} disabled={working || removableIds.length === 0}>Remove selected</Button></div></CardHeader><CardContent>
+        <div className="license-pass-filter-row"><label className="license-pass-search" htmlFor="license-pass-search"><span className="sr-only">Search pool inventory</span><Input id="license-pass-search" name="pool-search" aria-label="Search pool inventory" type="search" autoComplete="off" value={query} onChange={event => { setQuery(event.target.value); setDirectoryPage(1); }} placeholder="Search by alias or license ID…" /></label><span className="panel-note">{snapshotAvailable ? `${filtered.length.toLocaleString()} of ${inventory.length.toLocaleString()} loaded` : directorySearching ? "Preparing bounded directory search…" : query.trim() ? `${filtered.length.toLocaleString()} of ${directory?.data?.pagination.totalCount?.toLocaleString() ?? "—"} directory matches` : "Search the provider directory to inspect licenses"} · {eligibleCount.toLocaleString()} eligible now · {snapshotAvailable ? "complete snapshot" : `inventory ${phase}`}</span></div>
+        {missing.length > 0 && <p className="state-callout" role="status">Some provider sources are unavailable. Unknown lease/bind state stays non-allocatable until a fresh read completes.</p>}
+        {inventoryUnavailable && !snapshotAvailable && !directoryEnabled && <p className="state-callout" role="status">The complete account inventory is unavailable right now. Search the bounded provider directory while it rebuilds.</p>}
+        {directoryProgress && <p role="status" className="loading-line">{directoryProgress}</p>}
+        {directoryUnavailable && <p role="alert" className="state-callout">Directory search is unavailable right now. Refresh the complete inventory to search the whole account instead.</p>}
+        {poolNotice && <p className="license-pass-handoff-note" role="status" aria-live="polite"><Check size={14} aria-hidden="true" />{poolNotice}</p>}
+        <div className="license-pass-selection-summary" aria-live="polite"><strong>{selected.length.toLocaleString()} selected</strong><span className="panel-note">{addableIds.length.toLocaleString()} to add · {removableIds.length.toLocaleString()} to remove{blockedAddCount > 0 ? ` · ${blockedAddCount.toLocaleString()} blocked` : ""}</span><Button size="sm" variant="ghost" onClick={() => { setSelectedIds(new Set()); onSelectionChange?.([]); }} disabled={working || selected.length === 0}>Clear selection</Button></div>
+        <div className="license-pass-inventory-list" role="list" aria-label="Dispenser pool inventory">{directorySearching ? <div className="license-pass-empty" role="listitem">Searching the provider directory…</div> : directoryUnavailable ? <div className="license-pass-empty" role="listitem">Search is unavailable. Refresh the complete inventory to try again.</div> : ordered.length ? ordered.slice(0, 10000).map(license => { const entry = poolByLicense.get(license.id); return <PoolRow key={license.id} license={license} configured={Boolean(entry)} selected={selectedIds.has(license.id)} allocatable={Boolean(entry?.allocatable)} state={entry?.state} onToggle={() => togglePool(license.id)} />; }) : <div className="license-pass-empty" role="listitem">{query ? "No licenses match this search." : snapshotAvailable ? "No licenses returned in the complete account snapshot." : "Search the provider directory to inspect a license before configuring the pool."}</div>}</div>
+        {!snapshotAvailable && directoryEnabled ? <LicenseDirectoryPagination label="Pool inventory search" info={directory?.data?.pagination} loading={Boolean(directory?.loading)} onChange={setDirectoryPage} /> : null}
+      </CardContent></Card>
 
-    <WorkspaceActions title="License pass actions" description="Keep handoff preparation close to inventory while the provider issuing contract is still under review." actions={[{ label: "Manage license inventory", href: "#/licenses", detail: "Open the account-wide inventory and focus a license for its full workspace." }, { label: "Review lease settings", href: "#/settings", detail: "Inspect provider-reported defaults before a pass can be issued." }]} />
+      <Card className="license-pass-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Dispenser activity</CardTitle><p className="panel-note mt-1">Safe operational history only. Lease codes are never shown in this list.</p></div><Button size="sm" variant="ghost" onClick={() => void load()} disabled={working}><RefreshCw size={14} aria-hidden="true" />Refresh activity</Button></CardHeader><CardContent>{activityError && <p className="state-callout" role="alert">{activityError}</p>}{activityNotice && <p className="license-pass-handoff-note" role="status" aria-live="polite"><Check size={14} aria-hidden="true" />{activityNotice}</p>}{ambiguous.length > 0 && <p className="license-pass-handoff-note" role="alert"><AlertTriangle size={14} aria-hidden="true" />{ambiguous.length} allocation{ambiguous.length === 1 ? " needs" : "s need"} investigation. Reconciliation performs one read-only provider check and never creates a second lease.</p>}<div className="license-pass-activity-list" role="list" aria-label="Dispenser activity">{activity?.allocations.length ? activity.allocations.map(row => <div className="license-pass-activity-row" role="listitem" key={row.reservationId}><div><strong>{shortId(row.reservationId)}</strong><span>{formatTimestampUtc(row.createdAt)}</span></div><StateBadge state={row.state} /><div className="license-pass-row-fact"><span>Lease end</span><strong>{formatTimestampUtc(row.leaseEndsAt)}</strong></div><div className="license-pass-row-fact"><span>Reason</span><strong>{row.reason ?? "—"}</strong></div>{row.state === "ambiguous" && <Button size="sm" variant="outline" onClick={() => void reconcile(row.reservationId)} disabled={working}>Reconcile</Button>}</div>) : <div className="license-pass-empty" role="listitem">No public requests have been recorded yet.</div>}</div></CardContent></Card>
+    </>}
   </div>;
 }

@@ -57,6 +57,7 @@ export type LicenseInventorySnapshotView = {
   groupsError?: string | null;
   providerTotal?: number | null;
   indexedAt?: string | null;
+  coverage?: { state?: string | null; detailsComplete?: boolean } | null;
 };
 
 export type LicenseInventorySnapshotStatus = {
@@ -136,8 +137,8 @@ function statusTone(label: string): "success" | "warning" | "info" | "muted" {
   return "muted";
 }
 
-function FilterChip({ active, label, count: value, onClick }: { active: boolean; label: string; count: number | null; onClick: () => void }) {
-  return <button type="button" className={`license-filter-chip${active ? " is-active" : ""}`} aria-pressed={active} onClick={onClick}><span className="license-chip-dot" aria-hidden="true" />{label}<span className="license-chip-count">{value == null ? "—" : value.toLocaleString()}</span></button>;
+function FilterChip({ active, label, count: value, disabled = false, onClick }: { active: boolean; label: string; count: number | null; disabled?: boolean; onClick: () => void }) {
+  return <button type="button" className={`license-filter-chip${active ? " is-active" : ""}`} aria-pressed={active} disabled={disabled} onClick={onClick}><span className="license-chip-dot" aria-hidden="true" />{label}<span className="license-chip-count">{value == null ? "—" : value.toLocaleString()}</span></button>;
 }
 
 /**
@@ -166,7 +167,7 @@ const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, se
       <button type="button" className="license-identity-button min-h-11" onClick={() => onFocus(license)} aria-label={"Focus license " + label} aria-pressed={focused} title={maskedId}><span className="license-name">{license.alias || "Unnamed License"}</span><span className="license-subline">{maskedId}</span></button>
     </div>
     <div className="license-cell" role="cell"><Badge variant={statusTone(stage)}>{stage}</Badge><span className="license-cell-note">{assignment} · {leaseState}</span>{license.flagReason ? <span className="license-cell-note">{license.flagReason}</span> : null}</div>
-    <div className="license-cell license-number-cell" role="cell"><span className={uptime == null ? "license-unavailable" : "license-number"}>{formatUptime(uptime)}</span><span className="license-cell-note">{checkin ? `Check-in ${checkin} · snapshot` : "Check-in not reported"}</span></div>
+    <div className="license-cell license-number-cell" role="cell"><span className={uptime == null ? "license-unavailable" : "license-number"}>{formatUptime(uptime)}</span><span className="license-cell-note">{checkin ? `Check-in ${checkin}` : "Check-in not reported"}</span></div>
     <div className="license-cell license-number-cell" role="cell"><span className={reward == null ? "license-unavailable" : "license-number"}>{formatRewardsUsd(reward)}</span><span className="license-cell-note">UNO · {rewardWindow === "24h" ? "1D" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</span></div>
     <div className="license-cell" role="cell"><span className="license-last-seen" title={license.leaseTo ? formatTimestampUtc(license.leaseTo) : undefined}>{formatDate(license.leaseTo)}</span><span className="license-cell-note">{license.isLeased === true ? "Lease ends" : "Lease end"}</span></div>
     <div className="license-cell license-row-action" role="cell"><Button variant="ghost" size="icon" onClick={event => onOpen(license, event.currentTarget)} aria-label={`Open license ${label} in full workspace`} title="Open full license workspace"><ArrowRight size={16} aria-hidden="true" /></Button></div>
@@ -191,7 +192,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   identity?: string;
   /** License Pass handoff prepared from this account, re-seeded into the selection on return. */
   initialSelectedIds?: string[];
-  /** Hands the current selection to License Pass as a local, account-scoped preparation. */
+  /** Hands the current selection to License Pass as an account-scoped pool shortcut. */
   onPrepareDistribution?: (licenseIds: string[]) => void;
   /** Rebuilds the cached catalog. The Dashboard refresh never touches it. */
   onRefreshInventory: () => void;
@@ -231,7 +232,8 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const progress = snapshotStatus?.progress ?? null;
   const snapshotUnavailable = snapshotData == null && (phase === "unavailable" || Boolean(snapshot?.error));
   const snapshotLoading = snapshotData == null && !snapshotUnavailable;
-  const progressLabel = progress ? licenseInventoryProgressLabel(progress, { snapshotOnScreen: Boolean(snapshotData) }) : null;
+  const detailsPending = snapshotData?.coverage?.detailsComplete === false;
+  const progressLabel = progress ? licenseInventoryProgressLabel(progress, { snapshotOnScreen: Boolean(snapshotData), detailsComplete: !detailsPending }) : null;
 
   const scanData = scan?.data?.rows ?? null;
   const effectivePerformance = scanData ?? performance;
@@ -259,14 +261,16 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   // with an equal-but-new array cannot restart the selection seed.
   const inventoryIdKey = useMemo(() => inventory.map(row => row.id).sort().join(","), [inventory]);
   const handoffSelectionKey = useMemo(() => Array.from(new Set(initialSelectedIds)).sort().join(","), [initialSelectedIds]);
-  const matchesStatus = (license: License) => statusFilter === "all"
-    || (statusFilter === "reporting" && isReporting(license))
-    || (statusFilter === "available" && licensePassEligibility(license).ready)
-    || (statusFilter === "unassigned" && license.isBound === false)
-    || (statusFilter === "leased" && license.isLeased === true)
-    || (statusFilter === "bound" && license.isBound === true)
-    || (statusFilter === "flagged" && license.flagged === true)
-    || (statusFilter === "transit" && license.inTransit === true);
+  const matchesStatus = (license: License) => detailsPending && statusFilter !== "all"
+    ? false
+    : statusFilter === "all"
+      || (statusFilter === "reporting" && isReporting(license))
+      || (statusFilter === "available" && licensePassEligibility(license).ready)
+      || (statusFilter === "unassigned" && license.isBound === false)
+      || (statusFilter === "leased" && license.isLeased === true)
+      || (statusFilter === "bound" && license.isBound === true)
+      || (statusFilter === "flagged" && license.flagged === true)
+      || (statusFilter === "transit" && license.inTransit === true);
   const visibleInventory = useMemo(() => inventory.filter(row => {
     const searchValues = [row.alias, row.id, row.deviceName, row.nodeId, row.flagReason].map(normalize);
     const matchesQuery = !normalizedQuery || searchValues.some(value => value.includes(normalizedQuery));
@@ -277,13 +281,16 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     if (sortBy === "rewards") return Number(displayRewardValue(performanceB, rewardWindow) ?? -1) - Number(displayRewardValue(performanceA, rewardWindow) ?? -1) || (a.alias ?? "").localeCompare(b.alias ?? "");
     if (sortBy === "leaseEnd") return (a.leaseTo ? Date.parse(a.leaseTo) : Number.POSITIVE_INFINITY) - (b.leaseTo ? Date.parse(b.leaseTo) : Number.POSITIVE_INFINITY) || (a.alias ?? "").localeCompare(b.alias ?? "");
     return (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
-  }), [inventory, normalizedQuery, performanceByLicense, rewardWindow, sortBy, statusFilter]);
+  }), [detailsPending, inventory, normalizedQuery, performanceByLicense, rewardWindow, sortBy, statusFilter]);
   const focusedLicense = focusedLicenseId ? inventoryById.get(focusedLicenseId) : undefined;
   const focusedPerformance = focusedLicense ? performanceByLicense.get(focusedLicense.id) : undefined;
   const activeFilters = Number(Boolean(query.trim())) + Number(statusFilter !== "all");
   const allVisibleSelected = visibleInventory.length > 0 && visibleInventory.every(row => selectedIds.has(row.id));
   const someVisibleSelected = visibleInventory.some(row => selectedIds.has(row.id));
   const catalogReady = snapshotData !== null && phase !== "building" && phase !== "unavailable";
+  // Identity rows are useful immediately, but reporting/health facets are not
+  // trustworthy until the detailed list replacement has landed.
+  const catalogFactsReady = catalogReady && !detailsPending;
   const virtualized = visibleInventory.length > LICENSE_VIRTUALIZATION_THRESHOLD;
   const virtualWindow = useInventoryVirtualWindow(tableViewport, visibleInventory.length, virtualized);
   const mountedInventory = visibleInventory.slice(virtualWindow.start, virtualWindow.end);
@@ -325,10 +332,10 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   useEffect(() => { setStatusFilter(context.status as StatusFilter); }, [context.status]);
   useEffect(() => { setRewardWindow(operatorWindowToLicenseRewardWindow(context.window)); }, [context.window]);
 
-  const publishWorkingState = useCallback((patch: Partial<LicenseInventoryWorkingState>) => onWorkingStateChange?.(patch), [onWorkingStateChange]);
-  const updateQuery = (value: string) => { setQuery(value); publishWorkingState({ query: value }); };
-  const updateSort = (value: SortKey) => { setSortBy(value); publishWorkingState({ sortBy: value }); };
-  const updateSelected = useCallback((next: Set<string>) => { setSelectedIds(next); publishWorkingState({ selectedIds: Array.from(next) }); }, [publishWorkingState]);
+  const rememberWorkingState = useCallback((patch: Partial<LicenseInventoryWorkingState>) => onWorkingStateChange?.(patch), [onWorkingStateChange]);
+  const updateQuery = (value: string) => { setQuery(value); rememberWorkingState({ query: value }); };
+  const updateSort = (value: SortKey) => { setSortBy(value); rememberWorkingState({ sortBy: value }); };
+  const updateSelected = useCallback((next: Set<string>) => { setSelectedIds(next); rememberWorkingState({ selectedIds: Array.from(next) }); }, [rememberWorkingState]);
   const toggleSelected = useCallback((id: string) => updateSelected(new Set((current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; })(selectedIds))), [selectedIds, updateSelected]);
   const toggleVisible = () => updateSelected((current => { const next = new Set(current); if (allVisibleSelected) visibleInventory.forEach(row => next.delete(row.id)); else visibleInventory.forEach(row => next.add(row.id)); return next; })(selectedIds));
   const changeStatusFilter = (value: StatusFilter) => {
@@ -369,15 +376,15 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     }
     return [
       ["all", "All returned", catalogReady ? inventory.length : null],
-      ["reporting", "Reporting · snapshot", catalogReady ? reporting : null],
-      ["available", "Available", catalogReady ? available : null],
-      ["unassigned", "Unassigned", catalogReady ? unassigned : null],
-      ["leased", "Leased", catalogReady ? leased : null],
-      ["bound", "Bound", catalogReady ? bound : null],
-      ["flagged", "Flagged", catalogReady ? flagged : null],
-      ["transit", "In transit · snapshot", catalogReady ? transit : null],
+      ["reporting", "Reporting · snapshot", catalogFactsReady ? reporting : null],
+      ["available", "Available", catalogFactsReady ? available : null],
+      ["unassigned", "Unassigned", catalogFactsReady ? unassigned : null],
+      ["leased", "Leased", catalogFactsReady ? leased : null],
+      ["bound", "Bound", catalogFactsReady ? bound : null],
+      ["flagged", "Flagged", catalogFactsReady ? flagged : null],
+      ["transit", "In transit · snapshot", catalogFactsReady ? transit : null],
     ];
-  }, [catalogReady, inventory]);
+  }, [catalogFactsReady, catalogReady, inventory]);
   const chipCountByKey = useMemo(() => new Map(chipCounts.map(([key, , value]) => [key, value])), [chipCounts]);
 
   const searchPlaceholder = inventory.length ? `Search all ${inventory.length.toLocaleString()} licenses by alias or last 4` : "Search licenses by alias or last 4";
@@ -392,7 +399,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
       : "status, uptime, and rewards use the live scan when returned";
   const emptyMessage = snapshotData == null
     ? snapshotUnavailable ? "The complete account inventory is unavailable right now." : rebuilding ? "Loading the complete account inventory… building index." : "Loading the complete account inventory…"
-    : inventory.length && !visibleInventory.length ? "No returned licenses match these filters."
+    : inventory.length && !visibleInventory.length ? detailsPending && statusFilter !== "all" ? "Status filters become available when detailed inventory metadata finishes indexing." : "No returned licenses match these filters."
       : rebuilding ? "Loading the complete account inventory… building index."
       : inventory.length ? "No returned licenses match these filters."
         : "No licenses returned in the complete account snapshot.";
@@ -416,10 +423,10 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
       <CardContent>
         <div className="license-rail" role="search" aria-label="License inventory filters">
         <div className="license-filter-bar"><label className="license-search-field"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input aria-label="Search all licenses by alias, ID, node, or device" name="license-search" autoComplete="off" type="search" placeholder={searchPlaceholder} value={query} onChange={event => updateQuery(event.target.value)} /><Search className="license-search-icon" size={16} aria-hidden="true" /></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => updateSort(event.target.value as SortKey)}><option value="alias">Alias</option><option value="uptime">Highest uptime</option><option value="rewards">Highest rewards</option><option value="leaseEnd">Lease ending soon</option></select></label><label className="inline-flex min-h-10 items-center gap-2 text-xs text-[var(--text-muted)]"><input type="checkbox" checked={masked} onChange={event => setMasked(event.target.checked)} aria-label="Mask license IDs" />Mask IDs</label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear <X size={14} aria-hidden="true" /></Button>}</div>
-        <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} onClick={() => changeStatusFilter(key)} />)}</div>
+        <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} disabled={detailsPending && key !== "all"} onClick={() => changeStatusFilter(key)} />)}</div>
         <div className="license-rail-row license-rail-secondary"><div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>1D</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div><span className="license-view-label">Reward window · UNO</span></div>
         </div>
-        {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Hand the selected licenses to License Pass as a local, account-scoped preparation. No provider request is sent and no lease is created." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Prepare distribution</Button></div></div>}
+      {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Open License Pass with these licenses ready to configure in the durable dispenser pool." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Add to pool</Button></div></div>}
         {rebuilding && <p role="status" className="loading-line mb-3">{progressLabel ?? "Loading the complete account inventory…"}</p>}
         {searchPending && !rebuilding && <p role="status" className="loading-line mb-3">Updating local filters…</p>}
         {snapshotUnavailable && <p role="alert" className="state-callout mb-3 p-3 text-sm">The complete account inventory is unavailable right now. Refresh the inventory to rebuild the snapshot.</p>}
@@ -429,7 +436,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
         {effectivePerformanceUnavailable && <p role="status" className="state-callout mb-3 p-3 text-sm">The live overlay is unavailable; showing snapshot values.</p>}
         {scan && <FleetScanControl analysis={scan} compact disabled={scanDisabled} />}
         <div className="license-table-meta"><span>{rowLabel}</span></div>
-        <div className="license-freshness" role="note" aria-label="Inventory data freshness"><span><strong>Snapshot</strong> {snapshotAge ? `captured ${snapshotAge}` : "time not reported"} · complete account catalog and check-ins are reused until rebuild; <strong>Live overlay</strong> {liveSummaryDetail} · {liveFreshnessDetail}. Provider-reported UNO rewards remain unavailable when not returned, and snapshot check-ins may be up to seven days old.</span></div>
+        <div className="license-freshness" role="note" aria-label="Inventory data freshness"><span><strong>Snapshot</strong> {snapshotAge ? `captured ${snapshotAge}` : "time not reported"} · {detailsPending ? "license IDs are loaded while detailed health and device metadata finishes indexing" : "complete account catalog and check-ins are reused until rebuild"}; <strong>Live overlay</strong> {liveSummaryDetail} · {liveFreshnessDetail}. Provider-reported UNO rewards remain unavailable when not returned, and snapshot check-ins may be up to seven days old.</span></div>
         <p id={scrollNoteId} className="license-table-scroll-note">The inventory scrolls inside its own frame; use it to reach status, uptime/health, rewards, lease end, and open controls without moving the page.</p>
         <div ref={tableViewport} className={`license-table-wrap${virtualized ? " is-virtualized" : ""}`} role="table" tabIndex={0} aria-describedby={`${scrollNoteId}${visibleInventory.length ? "" : ` ${emptyStateId}`}`} aria-label="License inventory table" aria-busy={tableBusy ? true : undefined} aria-rowcount={visibleInventory.length + 1} aria-colcount={7} data-virtualized={virtualized ? "true" : undefined}>
           <div className="license-grid license-table-head" role="row" aria-rowindex={1}><div className="license-cell license-select-cell" role="columnheader"><input ref={headerCheckbox} type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={visibleInventory.length === 0} aria-label={`Select all ${visibleInventory.length.toLocaleString()} licenses matching the current filters`} /></div><div className="license-cell" role="columnheader">License</div><div className="license-cell" role="columnheader">Status</div><div className="license-cell" role="columnheader">Uptime / health</div><div className="license-cell" role="columnheader">Rewards · {rewardWindow === "24h" ? "1D" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</div><div className="license-cell" role="columnheader">Lease end</div><div className="license-cell" role="columnheader"><span className="sr-only">Open</span></div></div>
