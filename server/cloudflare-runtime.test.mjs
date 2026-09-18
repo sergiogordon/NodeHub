@@ -23,6 +23,7 @@ function fakeAssets(files = {}) {
 const builtAssets = fakeAssets({
   "/index.html": { body: "<!doctype html><html><body><script>boot()</script></body></html>", headers: { "content-type": "text/html" } },
   "/assets/app-abc123.js": { body: "console.log(1)", headers: { "content-type": "text/javascript" } },
+  "/assets/landing/overview-light-v1.webp": { body: new Uint8Array([82, 73, 70, 70]) },
 });
 
 test("the Node bridge adapts a Web request to the handler contract", async () => {
@@ -131,6 +132,18 @@ test("static hosting serves the entry document and build assets with no SPA fall
   assert.equal(asset.headers.get("content-type"), "text/javascript");
   assert.equal(asset.headers.get("referrer-policy"), "no-referrer");
   assert.equal(await asset.text(), "console.log(1)");
+
+  for (const method of ["GET", "HEAD"]) {
+    const preview = await runtime.fetch(new Request(`${ORIGIN}/assets/landing/overview-light-v1.webp`, { method }));
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("content-type"), "image/webp");
+    assert.equal(preview.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(preview.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(preview.headers.get("x-frame-options"), "DENY");
+    assert.equal(preview.headers.get("content-security-policy"), index.headers.get("content-security-policy"));
+    assert.match(preview.headers.get("strict-transport-security"), /max-age=/);
+    assert.equal(await preview.text(), method === "HEAD" ? "" : "RIFF");
+  }
 
   // No source, no unknown asset, no SPA fallback for an unknown route.
   for (const path of ["/settings", "/src/main.tsx", "/assets/", "/assets/missing.js"]) {

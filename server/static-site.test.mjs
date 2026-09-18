@@ -11,6 +11,8 @@ test("production static handler isolates build assets and hashes inline bootstra
   mkdirSync(join(dir, "assets"));
   writeFileSync(join(dir, "index.html"), '<script>window.theme="dark"</script>');
   writeFileSync(join(dir, "assets", "app-test.js"), "export default 1;");
+  mkdirSync(join(dir, "assets", "landing"));
+  writeFileSync(join(dir, "assets", "landing", "overview-light-v1.webp"), Buffer.from("RIFF-test-WEBP"));
   writeFileSync(join(dir, "private.env"), "SECRET");
   const server = createServer(createStaticSite(dir));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -27,4 +29,14 @@ test("production static handler isolates build assets and hashes inline bootstra
   const asset = await fetch(url + "/assets/app-test.js");
   assert.match(asset.headers.get("cache-control"), /immutable/);
   assert.match(asset.headers.get("content-type"), /javascript/);
+  for (const method of ["GET", "HEAD"]) {
+    const preview = await fetch(url + "/assets/landing/overview-light-v1.webp", { method });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("content-type"), "image/webp");
+    assert.match(preview.headers.get("cache-control"), /immutable/);
+    assert.equal(preview.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(preview.headers.get("x-frame-options"), "DENY");
+    assert.equal(preview.headers.get("content-security-policy"), policy);
+    assert.equal(await preview.text(), method === "HEAD" ? "" : "RIFF-test-WEBP");
+  }
 });

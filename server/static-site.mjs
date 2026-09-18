@@ -9,7 +9,7 @@ export function createStaticSite(directory) {
   const hashes = [...index.toString().matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
     .filter(match => match[1].trim())
     .map(match => `'sha256-${createHash("sha256").update(match[1]).digest("base64")}'`);
-  const types = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2" };
+  const types = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".ico": "image/x-icon", ".woff2": "font/woff2" };
   return (req, res) => {
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("referrer-policy", "no-referrer");
