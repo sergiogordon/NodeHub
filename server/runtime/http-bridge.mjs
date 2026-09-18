@@ -13,7 +13,7 @@
 const encoder = new TextEncoder();
 const NO_BODY_STATUS = new Set([101, 204, 205, 304]);
 
-export function createNodeRequest(request, { remoteAddress } = {}) {
+export function createNodeRequest(request, { remoteAddress, waitUntil } = {}) {
   const url = new URL(request.url);
   const headers = Object.create(null);
   for (const [name, value] of request.headers) headers[name.toLowerCase()] = value;
@@ -21,7 +21,7 @@ export function createNodeRequest(request, { remoteAddress } = {}) {
   // Workers runtime does not always expose one, so derive it from the URL.
   if (!headers.host) headers.host = url.host;
   const body = request.body;
-  return {
+  const nodeRequest = {
     method: request.method,
     url: `${url.pathname}${url.search}`,
     headers,
@@ -40,6 +40,8 @@ export function createNodeRequest(request, { remoteAddress } = {}) {
       }
     },
   };
+  if (typeof waitUntil === "function") nodeRequest.waitUntil = waitUntil;
+  return nodeRequest;
 }
 
 export function createNodeResponse() {
@@ -127,8 +129,8 @@ function concatBytes(chunks) {
  * response it produced. Throws if the handler throws; a destroyed response
  * yields no body, matching Node's `res.destroy()` semantics for a partial write.
  */
-export async function runNodeHandler(handler, request, { remoteAddress } = {}) {
-  const nodeRequest = createNodeRequest(request, { remoteAddress });
+export async function runNodeHandler(handler, request, { remoteAddress, waitUntil } = {}) {
+  const nodeRequest = createNodeRequest(request, { remoteAddress, waitUntil });
   const { res, finished, state } = createNodeResponse();
   await handler(nodeRequest, res);
   // Defensive: a handler that returns without ending must not hang the request.

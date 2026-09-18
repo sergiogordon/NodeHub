@@ -30,9 +30,9 @@ function configurationFailure() {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, executionContext) {
     try {
-      return await runtimeFor(env).fetch(request);
+      return await runtimeFor(env).fetch(request, executionContext);
     } catch (error) {
       // A configuration error must not return a stack trace or a partially
       // configured runtime. Log the reason and answer with the same opaque

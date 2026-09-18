@@ -44,6 +44,7 @@ const SAFE_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
 const MAX_RECENT_MESSAGES = 16;
 const MAX_MESSAGE_LENGTH = 1200;
 const MAX_SUMMARY_FIELD = 1200;
+const MAX_DURABLE_SUMMARY_CHARS = 12000;
 const MAX_EVIDENCE = 12;
 const MAX_EXAMPLES = 4;
 const MAX_POLICIES = 8;
@@ -184,6 +185,36 @@ function compactDistinct(values, max = 6) {
   return output;
 }
 
+function fitDurableSummary(summary) {
+  const output = {
+    issueHistory: [...summary.issueHistory],
+    troubleshooting: [...summary.troubleshooting],
+    commitments: [...summary.commitments],
+    escalationStatus: summary.escalationStatus,
+    unresolvedIssue: summary.unresolvedIssue,
+    text: summary.text,
+  };
+  const size = () => JSON.stringify(output).length;
+  while (size() > MAX_DURABLE_SUMMARY_CHARS) {
+    if (output.text) {
+      const excess = size() - MAX_DURABLE_SUMMARY_CHARS;
+      output.text = output.text.slice(0, Math.max(0, output.text.length - Math.max(1, excess)));
+      continue;
+    }
+    const field = ["commitments", "troubleshooting", "issueHistory"].find(key => output[key].length > 0);
+    if (field) {
+      output[field].pop();
+      continue;
+    }
+    if (output.unresolvedIssue) {
+      output.unresolvedIssue = null;
+      continue;
+    }
+    break;
+  }
+  return Object.freeze(output);
+}
+
 /** Build a rebuildable summary from authoritative message history. */
 export function buildThreadSummary(messages) {
   const normalized = normalizeSupportMessages(messages);
@@ -206,7 +237,7 @@ export function buildThreadSummary(messages) {
     unresolvedIssue ? `Latest unresolved inbound: ${unresolvedIssue}` : null,
     `Escalation status: ${escalation ? "review required" : "not detected"}.`,
   ].filter(Boolean).join(" ").slice(0, 12000);
-  return Object.freeze({
+  return fitDurableSummary({
     issueHistory,
     troubleshooting,
     commitments: guidance,

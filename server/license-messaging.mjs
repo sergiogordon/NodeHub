@@ -212,7 +212,11 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
       expiresAt: new Date(expiresAt).toISOString(),
       confirmationRequired: true,
       readbackRequired: true,
-      liveAccepted: liveAccepted === true,
+      // The preview must describe the complete write gate. A live transport
+      // without an accepted provider idempotency contract is still preview-only;
+      // advertising it as send-ready leaves the UI promising a confirm that the
+      // server will refuse.
+      liveAccepted: liveAccepted === true && idempotencyAccepted === true,
     };
   }
 
