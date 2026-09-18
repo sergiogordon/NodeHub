@@ -1,0 +1,98 @@
+{
+  "capture": {
+    "observedAt": "2026-09-17",
+    "portal": "https://manage.unetwork.io",
+    "bundle": "assets/index-BGqiL0r9.js",
+    "captureMode": "official-client-source plus one live safe-test generation",
+    "sensitiveValuesRetained": false
+  },
+  "before": {
+    "licenseId": "fixture-license-001",
+    "ownerWalletAddress": "0xFixtureOwner",
+    "isLeased": false,
+    "isBound": false,
+    "marketplaceOn": true,
+    "lease": null,
+    "portalText": "No active lease"
+  },
+  "generationForm": {
+    "sharePercentage": 50,
+    "durationMonths": 12,
+    "minUptimePercentage": 55,
+    "marketplaceOn": true,
+    "bounds": {
+      "sharePercentage": { "min": 0, "max": 100 },
+      "durationMonths": { "min": 1, "max": 12 },
+      "minUptimePercentage": { "min": 0, "max": 100 }
+    }
+  },
+  "requests": [
+    {
+      "id": "save-future-lease-settings",
+      "origin": "https://api.unityedge.io",
+      "method": "POST",
+      "path": "/rest/v1/rpc/licenses_save_license_settings",
+      "contentType": "application/json",
+      "auth": ["apikey", "authorization"],
+      "body": {
+        "leaseDefaultDurationMonths": 12,
+        "leaseDefaultMinUptimePercentage": 55,
+        "leaseDefaultSharePercentage": 50,
+        "licenseId": "fixture-license-001",
+        "marketplaceOn": true
+      }
+    },
+    {
+      "id": "create-license-lease",
+      "origin": "https://api.unityedge.io",
+      "method": "POST",
+      "path": "/rest/v1/rpc/licenses_create_license_lease",
+      "contentType": "application/json",
+      "auth": ["apikey", "authorization"],
+      "body": {
+        "durationMonths": 12,
+        "licenseId": "fixture-license-001",
+        "minUptimePercentage": 55,
+        "sharePercentage": 50
+      }
+    }
+  ],
+  "createResponse": {
+    "status": 200,
+    "body": "non-empty provider RPC data; exact record fields are not used by the portal",
+    "emptyBodyBehavior": "portal throws No data returned"
+  },
+  "readback": {
+    "id": "lease-details-by-license",
+    "origin": "https://api.unityedge.io",
+    "method": "POST",
+    "path": "/rest/v1/rpc/get_lease_id_by_license",
+    "contentType": "application/json",
+    "auth": ["apikey", "authorization"],
+    "requestBody": { "licenseid": "fixture-license-001" },
+    "status": 200,
+    "responseBody": {
+      "startAt": "2026-09-17T00:00:00.000Z",
+      "endAt": "2027-09-17T00:00:00.000Z",
+      "leaseCode": "TEST-LEASE-CODE-001",
+      "sharePercentage": 50,
+      "minUptimePercentage": 55
+    }
+  },
+  "after": {
+    "providerLeaseView": "active lease with COPY LEASE CODE and REVOKE LEASE controls",
+    "startAt": "2026-09-17T00:00:00.000Z",
+    "endAt": "2027-09-17T00:00:00.000Z",
+    "sharePercentage": 50,
+    "minUptimePercentage": 55,
+    "recipientBinding": "no recipient field in the generation form or mutation bodies",
+    "claimState": "not tested",
+    "codeLifecycle": "single-use, expiry, revocation, and regeneration behavior not tested"
+  },
+  "unresolved": [
+    "The raw create RPC response record schema was not retained; the authoritative code-bearing readback is used instead.",
+    "No safe test claim was available, so the exact post-claim bound/device transition is unknown.",
+    "The provider's concurrency, idempotency-key, reservation-ID, retry, and duplicate-generation behavior is unknown.",
+    "No provider error envelope was intentionally triggered on the live account."
+  ]
+}

@@ -1176,6 +1176,62 @@ describe("fixture demo session guard", () => {
     assert.doesNotMatch(JSON.stringify(batchBody), /fixture-lease-code|fixture-conversation-1|fixture-uno-user-1|fixture-ulo-user-1/);
   });
 
+  it("exposes a tenant-scoped Support Brain draft and records approval feedback", async () => {
+    const headers = { origin: "http://localhost:5173" };
+    const draftResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/support-brain/draft?licenseId=fixture-license-1&page=1`, { headers });
+    const draftBody = await draftResponse.json();
+    assert.equal(draftResponse.status, 200);
+    assert.equal(draftBody.route, "/api/licenses/messaging/support-brain/draft");
+    assert.equal(draftBody.data.source, "support-brain");
+    assert.equal(draftBody.data.provenance.provider, "nodehub-deterministic");
+    assert.equal(draftBody.data.provenance.inputMessageId, "fixture-message-1");
+    assert.equal(draftBody.data.context.durableSummary.issueHistory.length > 0, true);
+    assert.equal(draftBody.data.decision.route, "review");
+    assert.equal(draftBody.data.state, "hold");
+    assert.match(draftBody.data.decision.reason, /human review/i);
+
+    const feedbackResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/support-brain/feedback`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ draftId: draftBody.data.provenance.draftId, decision: "approved_edited", finalReply: "Approved fixture reply" }),
+    });
+    const feedbackBody = await feedbackResponse.json();
+    assert.equal(feedbackResponse.status, 200);
+    assert.equal(feedbackBody.ok, true);
+    assert.equal(feedbackBody.data.eligibleForRetrieval, true);
+
+    const contextResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/support-brain/context?threadId=fixture-conversation-1`, { headers });
+    const contextBody = await contextResponse.json();
+    assert.equal(contextResponse.status, 200);
+    assert.equal(contextBody.state, "ok");
+    assert.equal(contextBody.data.latestInboundMessageId, "fixture-message-1");
+  });
+
+  it("runs an account-wide manual scan, persists its run, and reports fixture coverage", async () => {
+    const headers = { origin: "http://localhost:5173" };
+    const response = await fetch(`${localBaseUrl}/api/licenses/messaging/scan`, { method: "POST", headers });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.ok, true);
+    assert.equal(body.route, "/api/licenses/messaging/scan");
+    assert.equal(body.data.run.coverage.state, "complete");
+    assert.equal(body.data.run.candidateCount, 1);
+    assert.equal(body.data.items.length, 1);
+    assert.equal(body.data.items[0].licenseId, "fixture-license-1");
+    const statusResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/scan/status?runId=${encodeURIComponent(body.data.run.runId)}`, { headers });
+    const status = await statusResponse.json();
+    assert.equal(statusResponse.status, 200);
+    assert.equal(status.data.run.runId, body.data.run.runId);
+    assert.equal(status.data.items.length, 1);
+  });
+
+  it("does not expose manual scan routes outside loopback demo mode", async () => {
+    const response = await fetch(`${externalBaseUrl}/api/licenses/messaging/scan`, { method: "POST", headers: { origin: "https://preview.example.com", "content-type": "application/json" }, body: "{}" });
+    const body = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(body.error.code, "DEMO_SESSION_REQUIRED");
+  });
+
   it("does not expose fixture messaging outside loopback demo mode", async () => {
     const response = await fetch(`${externalBaseUrl}/api/licenses/messaging?licenseId=fixture-license-1&page=1`, { headers: { origin: "https://preview.example.com", host: "preview.example.com" } });
     const body = await response.json();

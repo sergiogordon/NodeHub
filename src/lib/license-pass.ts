@@ -37,11 +37,12 @@ export type LicensePassSelection = {
 
 /**
  * Coverage of the catalog a handoff was resolved against. A handoff can only be
- * re-checked when a complete snapshot is on screen; while the index is still
- * building, every ID would otherwise be reported as missing.
+ * re-checked when the detailed snapshot is on screen; a durable membership seed
+ * may already contain every ID while list metadata is still being built, and
+ * treating that seed as complete would turn unknown health state into readiness.
  */
-export function isCompleteLicenseSnapshot(coverage: { state?: string | null } | null | undefined) {
-  return coverage?.state !== "building";
+export function isCompleteLicenseSnapshot(coverage: { state?: string | null; detailsComplete?: boolean; metadataComplete?: boolean } | null | undefined) {
+  return coverage?.state !== "building" && coverage?.detailsComplete !== false;
 }
 
 export type LicensePassResolution = {
@@ -58,7 +59,7 @@ const MISSING: LicensePassEligibility = Object.freeze({
   state: "missing",
   tone: "warning",
   label: "Not in snapshot",
-  detail: "This license is not in the current complete account snapshot, so NodeHub cannot confirm you still hold it. Remove it from this handoff before preparing a draft.",
+  detail: "This license is not in the current complete account snapshot, so NodeHub cannot confirm you still hold it. Remove it from this handoff before configuring the pool.",
 });
 
 export function licensePassEligibility(license: LicenseRecord): LicensePassEligibility {
@@ -122,9 +123,9 @@ function percent(value: number | null | undefined) {
 }
 
 /**
- * Present the provider's own lease defaults beside a local draft. A pass draft
- * records these values; it never proposes new ones, so a missing value stays
- * visibly "Not reported" instead of being filled with a NodeHub guess.
+ * Present the provider's own lease defaults beside the durable dispenser
+ * settings. A missing value stays visibly "Not reported" instead of being
+ * filled with a NodeHub guess.
  */
 export function describeLicensePassTerms(terms: LicensePassProviderTerms): LicensePassTermRow[] {
   const duration = terms?.licenseLeaseDefaultDurationMonths;

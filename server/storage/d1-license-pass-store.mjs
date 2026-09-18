@@ -1,10 +1,11 @@
 /**
  * D1-backed License Pass Widget store.
  *
- * Four tables, one per fact the widget remembers
- * (`migrations/0006_license_pass.sql`): the tenant's widget config and token
- * hash, the dispensible pool, the reservations a claim creates, and the
- * provider-generation job each reservation needs.
+ * Five tables, one per durable fact the widget remembers: the tenant's widget
+ * config and token hash, the configured pool, the reservations a claim creates,
+ * the local allocation lifecycle, and the provider-generation job each
+ * reservation needs. The first four originate in `migrations/0006_` and
+ * `0007_license_pass_operations.sql` adds the allocation/terms sidecar.
  *
  * Await-based, and deliberately not a `hydrate()`/`flush()` adapter
  * ----------------------------------------------------------------
@@ -28,7 +29,7 @@
  *
  * Encryption
  * ----------
- * The four tables store no plaintext credential except the one protected column.
+ * These tables store no plaintext credential except the one protected column.
  * The widget token is stored only as its SHA-256 hex digest (`token_hash`) and
  * the visitor's idempotency key only as its SHA-256 hex digest (`claim_hash`),
  * so a database read cannot be replayed as a claim; there is no provider access
@@ -75,7 +76,7 @@ const MAX_IN_CLAUSE = 100;
 /** How many expired reservations one sweep settles. */
 const SWEEP_LIMIT = 500;
 /** The owner's list reads are bounded the way the other adapters bound theirs. */
-const MAX_PAGE = 1000;
+const MAX_PAGE = 10000;
 const DEFAULT_PAGE = 100;
 
 // `acct_...` from the authenticated session, widened only to what the other
@@ -98,19 +99,28 @@ const FIXED_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const CONFIG_STATES = new Set(["open", "closed"]);
 const POOL_STATES = new Set(["available", "reserved", "assigned", "disabled"]);
 const RESERVATION_STATES = new Set(["reserved", "assigned", "expired", "released"]);
+const ALLOCATION_STATES = new Set(["reserved", "issued", "failed_safe", "ambiguous", "released"]);
 const LEASE_STATES = new Set(["not_leased", "leased", "leased_no_device", "leased_device", "awaiting_claim", "unknown"]);
 const JOB_KINDS = new Set(["provider_generation"]);
 const JOB_STATUSES = new Set(["queued", "refused", "completed"]);
+const ALLOCATION_TRANSITIONS = Object.freeze({
+  reserved: new Set(["reserved", "issued", "failed_safe", "ambiguous", "released"]),
+  issued: new Set(["issued"]),
+  failed_safe: new Set(["failed_safe"]),
+  ambiguous: new Set(["ambiguous", "issued"]),
+  released: new Set(["released"]),
+});
 
 /**
  * The config row, in the order every statement below lists it. `token_hash` and
  * `token_issued_at` are the pair the migration keeps in step, so a config is
  * written with both or with neither.
  */
-const CONFIG_COLUMNS = "tenant_id, widget_id, name, terms, state, token_hash, token_issued_at, created_at, updated_at";
+const CONFIG_COLUMNS = "tenant_id, widget_id, name, terms, state, token_hash, token_issued_at, share_percentage, duration_months, min_uptime_percentage, marketplace_on, created_at, updated_at";
 const POOL_COLUMNS = "tenant_id, entry_id, license_id, alias, lease_state, state, reservation_id, reserved_until, added_at, updated_at";
 const RESERVATION_COLUMNS = "tenant_id, reservation_id, widget_id, entry_id, license_id, alias, claim_hash, state, lease_code, created_at, expires_at, updated_at";
 const JOB_COLUMNS = "tenant_id, job_id, reservation_id, kind, status, reason, created_at, updated_at";
+const ALLOCATION_COLUMNS = "tenant_id, reservation_id, state, reason, lease_start_at, lease_end_at, share_percentage, min_uptime_percentage, created_at, updated_at, reconciled_at";
 
 const CONFIG_SELECT_ONE = `SELECT ${CONFIG_COLUMNS} FROM license_pass_configs WHERE tenant_id = ? LIMIT 1`;
 // The widget id is separately unique, which is what the anonymous read is by.
@@ -118,7 +128,7 @@ const CONFIG_SELECT_BY_WIDGET = `SELECT ${CONFIG_COLUMNS} FROM license_pass_conf
 // Every column above is rewritten, so a rotation that clears the token writes
 // NULLs rather than leaving the previous hash behind. `tenant_id` is the primary
 // key, so one row per tenant is a database fact rather than a convention.
-const CONFIG_UPSERT = `INSERT INTO license_pass_configs (${CONFIG_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+const CONFIG_UPSERT = `INSERT INTO license_pass_configs (${CONFIG_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (tenant_id) DO UPDATE SET
   widget_id = excluded.widget_id,
   name = excluded.name,
@@ -126,15 +136,20 @@ ON CONFLICT (tenant_id) DO UPDATE SET
   state = excluded.state,
   token_hash = excluded.token_hash,
   token_issued_at = excluded.token_issued_at,
+  share_percentage = excluded.share_percentage,
+  duration_months = excluded.duration_months,
+  min_uptime_percentage = excluded.min_uptime_percentage,
+  marketplace_on = excluded.marketplace_on,
   created_at = excluded.created_at,
   updated_at = excluded.updated_at`;
 
 // Oldest first, with `entry_id` as the tiebreak, because that is the order the
 // claim statement hands licenses out in.
 const POOL_SELECT = `SELECT ${POOL_COLUMNS} FROM license_pass_pool WHERE tenant_id = ? ORDER BY added_at, entry_id LIMIT ?`;
-// The prior-state read the add path needs. Only the state is selected, because
-// the prior state is the whole decision.
-const POOL_PRIOR_STATES = "SELECT license_id, state FROM license_pass_pool WHERE tenant_id = ? AND license_id IN (__LIST__)";
+// The prior-state read the add path needs. The stable entry id is selected too,
+// because a retry may carry a newly minted id that must not replace the durable
+// membership identity.
+const POOL_PRIOR_STATES = "SELECT license_id, entry_id, state FROM license_pass_pool WHERE tenant_id = ? AND license_id IN (__LIST__)";
 const POOL_COUNT = "SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE tenant_id = ? GROUP BY state";
 
 /**
@@ -152,7 +167,6 @@ const POOL_COUNT = "SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE
  */
 const POOL_UPSERT = `INSERT INTO license_pass_pool (${POOL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (tenant_id, license_id) DO UPDATE SET
-  entry_id = excluded.entry_id,
   alias = excluded.alias,
   lease_state = excluded.lease_state,
   state = excluded.state,
@@ -174,16 +188,21 @@ WHERE tenant_id = ? AND entry_id = ? AND state = 'available'`;
  * predicate (`state = 'available'` and `lease_state = 'not_leased'`), so a
  * license that was already leased or already bound to a device when it was added
  * is never handed out, and `ORDER BY added_at, entry_id LIMIT 1` keeps the
- * oldest-first order the `license_pass_pool_claimable` index is shaped for.
+ * oldest-first order the `license_pass_pool_allocatable` index is shaped for.
  */
 const POOL_CLAIM = `UPDATE license_pass_pool
 SET state = 'reserved', reservation_id = ?, reserved_until = ?, updated_at = ?
-WHERE tenant_id = ? AND state = 'available' AND lease_state = 'not_leased' AND entry_id = (SELECT entry_id FROM license_pass_pool WHERE tenant_id = ? AND state = 'available' AND lease_state = 'not_leased' ORDER BY added_at, entry_id LIMIT 1)`;
+WHERE tenant_id = ? AND state = 'available' AND lease_state = 'not_leased'
+  AND NOT EXISTS (SELECT 1 FROM license_pass_pool held WHERE held.reservation_id = ?)
+  AND entry_id = (SELECT entry_id FROM license_pass_pool
+    WHERE tenant_id = ? AND state = 'available' AND lease_state = 'not_leased'
+      AND NOT EXISTS (SELECT 1 FROM license_pass_pool held WHERE held.reservation_id = ?)
+    ORDER BY added_at, entry_id LIMIT 1)`;
 // The read-back after a won claim. It keys on the reservation id, which was
 // minted for this one claim and is not held by any other row, so exactly the
 // claimed row can match: nothing else can hold that id.
 const POOL_CLAIM_READBACK = `SELECT entry_id, license_id, alias, lease_state FROM license_pass_pool WHERE tenant_id = ? AND reservation_id = ? LIMIT 1`;
-const POOL_RESERVATION_READBACK = "SELECT tenant_id, entry_id, reserved_until, state FROM license_pass_pool WHERE reservation_id = ? LIMIT 1";
+const POOL_RESERVATION_READBACK = "SELECT tenant_id, entry_id, license_id, alias, lease_state, reserved_until, state FROM license_pass_pool WHERE tenant_id = ? AND reservation_id = ? LIMIT 1";
 // Both transitions out of `reserved` carry the reservation id as well as the
 // entry id, so a stale caller cannot free or assign a row a different
 // reservation now holds.
@@ -205,6 +224,11 @@ WHERE tenant_id = ? AND reservation_id = ? AND entry_id = ? AND state = 'reserve
     AND license_pass_pool.entry_id = license_pass_reservations.entry_id
     AND license_pass_pool.reservation_id = license_pass_reservations.reservation_id
     AND license_pass_pool.state = 'reserved'
+) AND EXISTS (
+  SELECT 1 FROM license_pass_allocations
+  WHERE license_pass_allocations.tenant_id = license_pass_reservations.tenant_id
+    AND license_pass_allocations.reservation_id = license_pass_reservations.reservation_id
+    AND license_pass_allocations.state = 'reserved'
 )`;
 // The second half of assignment is likewise conditional on the first half's
 // state. The two statements run in one transaction, so either both rows settle
@@ -274,7 +298,7 @@ const RESERVATION_SELECT_BY_CLAIM = `SELECT ${RESERVATION_COLUMNS} FROM license_
 const RESERVATION_SELECT_TENANT = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE tenant_id = ? ORDER BY created_at DESC, reservation_id DESC LIMIT ?`;
 // The sweep's candidates. Only a live reservation can expire, so the predicate
 // leads with `state`; the bound is deliberate, see `expireReservations()`.
-const RESERVATION_SELECT_EXPIRED = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE state = 'reserved' AND expires_at <= ? ORDER BY expires_at, reservation_id LIMIT ?`;
+const RESERVATION_SELECT_EXPIRED = "SELECT tenant_id, reservation_id, expires_at FROM license_pass_reservations WHERE state = 'reserved' AND expires_at <= ? ORDER BY expires_at, reservation_id LIMIT ?";
 const RESERVATION_INSERT = `INSERT INTO license_pass_reservations (${RESERVATION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 // Claim plus reservation/job persistence is one D1 batch. The INSERT ... SELECT
 // statements derive the chosen entry from the row the conditional claim just
@@ -285,6 +309,10 @@ FROM license_pass_pool
 WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
 const JOB_INSERT_FROM_CLAIM = `INSERT INTO license_pass_jobs (${JOB_COLUMNS})
 SELECT tenant_id, ?, reservation_id, 'provider_generation', 'queued', NULL, ?, ?
+FROM license_pass_reservations
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
+const ALLOCATION_INSERT_FROM_CLAIM = `INSERT INTO license_pass_allocations (${ALLOCATION_COLUMNS})
+SELECT tenant_id, reservation_id, 'reserved', NULL, NULL, NULL, NULL, NULL, created_at, updated_at, NULL
 FROM license_pass_reservations
 WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
 const RESERVATION_RENEW = `UPDATE license_pass_reservations
@@ -315,6 +343,43 @@ const JOB_INSERT = `INSERT INTO license_pass_jobs (${JOB_COLUMNS}) VALUES (?, ?,
 const JOB_SETTLE = `UPDATE license_pass_jobs
 SET status = ?, reason = ?, updated_at = ?
 WHERE tenant_id = ? AND job_id = ? AND status = 'queued'`;
+const ALLOCATION_SELECT_ONE = `SELECT ${ALLOCATION_COLUMNS} FROM license_pass_allocations WHERE reservation_id = ? LIMIT 1`;
+const ALLOCATION_SELECT_TENANT = `SELECT ${ALLOCATION_COLUMNS} FROM license_pass_allocations WHERE tenant_id = ? ORDER BY created_at DESC, reservation_id DESC LIMIT ?`;
+const ALLOCATION_INSERT = `INSERT INTO license_pass_allocations (${ALLOCATION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (reservation_id) DO NOTHING`;
+const ALLOCATION_INSERT_FROM_RESERVATION = `INSERT INTO license_pass_allocations (${ALLOCATION_COLUMNS})
+SELECT tenant_id, reservation_id,
+  CASE WHEN state = 'assigned' THEN 'issued' WHEN state IN ('expired', 'released') THEN 'released' ELSE 'reserved' END,
+  CASE WHEN state = 'assigned' THEN 'READBACK_CONFIRMED' WHEN state = 'expired' THEN 'RESERVATION_EXPIRED' WHEN state = 'released' THEN 'RESERVATION_RELEASED' ELSE NULL END,
+  NULL, NULL, NULL, NULL, created_at, updated_at, NULL
+FROM license_pass_reservations
+WHERE tenant_id = ? AND reservation_id = ?`;
+// A reservation created by an older caller still gets the mandatory allocation
+// row before assignment. `DO NOTHING` makes this an idempotent repair, never a
+// way to overwrite an operation that has already reached a terminal state.
+const ALLOCATION_ENSURE_FROM_RESERVATION = `INSERT INTO license_pass_allocations (${ALLOCATION_COLUMNS})
+SELECT tenant_id, reservation_id, 'reserved', NULL, NULL, NULL, NULL, NULL, created_at, updated_at, NULL
+FROM license_pass_reservations
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'
+ON CONFLICT (reservation_id) DO NOTHING`;
+const ALLOCATION_ASSIGN_AFTER_RESERVATION = `UPDATE license_pass_allocations
+SET state = 'issued', reason = 'READBACK_CONFIRMED', lease_start_at = ?, lease_end_at = ?, share_percentage = ?, min_uptime_percentage = ?, updated_at = ?, reconciled_at = NULL
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved' AND EXISTS (
+  SELECT 1 FROM license_pass_reservations r
+  JOIN license_pass_pool p
+    ON p.tenant_id = r.tenant_id AND p.entry_id = r.entry_id
+  WHERE r.tenant_id = license_pass_allocations.tenant_id
+    AND r.reservation_id = license_pass_allocations.reservation_id
+    AND r.state = 'assigned'
+    AND p.state = 'assigned'
+    AND p.reservation_id IS NULL
+)`;
+const ALLOCATION_RELEASE = `UPDATE license_pass_allocations
+SET state = 'released', reason = 'RESERVATION_EXPIRED', updated_at = ?, reconciled_at = NULL
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
+const ALLOCATION_UPDATE = `UPDATE license_pass_allocations
+SET state = ?, reason = ?, lease_start_at = ?, lease_end_at = ?, share_percentage = ?, min_uptime_percentage = ?, updated_at = ?, reconciled_at = ?
+WHERE tenant_id = ? AND reservation_id = ? AND state = ?`;
 
 function invalid() {
   return new Error(INVALID);
@@ -350,6 +415,11 @@ function maybeStamp(value) {
 function maybeText(value, pattern) {
   if (value === null || value === undefined) return null;
   return assertPattern(value, pattern);
+}
+
+function integer(value, minimum, maximum) {
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw invalid();
+  return value;
 }
 
 function assertLimit(value) {
@@ -402,6 +472,10 @@ function configRow(row) {
     state: assertState(row.state, CONFIG_STATES),
     tokenHash: maybeText(row.token_hash, HEX_64),
     tokenIssuedAt: maybeStamp(row.token_issued_at),
+    sharePercentage: integer(row.share_percentage, 0, 100),
+    durationMonths: integer(row.duration_months, 1, 12),
+    minUptimePercentage: integer(row.min_uptime_percentage, 0, 100),
+    marketplaceOn: row.marketplace_on === 1 || row.marketplace_on === true,
     createdAt: stamp(row.created_at),
     updatedAt: stamp(row.updated_at),
   };
@@ -470,6 +544,40 @@ function jobRow(row) {
   };
 }
 
+function allocationRow(row) {
+  if (!row || typeof row !== "object") throw invalid();
+  const state = assertState(row.state, ALLOCATION_STATES);
+  const reason = maybeText(row.reason, REASON);
+  const leaseStartAt = maybeStamp(row.lease_start_at);
+  const leaseEndAt = maybeStamp(row.lease_end_at);
+  const sharePercentage = row.share_percentage === null || row.share_percentage === undefined ? null : integer(row.share_percentage, 0, 100);
+  const minUptimePercentage = row.min_uptime_percentage === null || row.min_uptime_percentage === undefined ? null : integer(row.min_uptime_percentage, 0, 100);
+  const reconciledAt = maybeStamp(row.reconciled_at);
+  assertAllocationFields(state, reason, leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, reconciledAt);
+  return {
+    tenantId: assertPattern(row.tenant_id, TENANT_ID),
+    reservationId: assertPattern(row.reservation_id, RESERVATION_ID),
+    state,
+    reason,
+    leaseStartAt,
+    leaseEndAt,
+    sharePercentage,
+    minUptimePercentage,
+    createdAt: stamp(row.created_at),
+    updatedAt: stamp(row.updated_at),
+    reconciledAt,
+  };
+}
+
+function assertAllocationFields(state, reason, leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, reconciledAt) {
+  // The initial reservation deliberately has no provider metadata. Every
+  // terminal state carries a bounded reason so an activity row can explain why
+  // a pass stopped being live without retaining a provider response body.
+  if ((state === "reserved") !== (reason === null)) throw invalid();
+  if (state === "reserved" && (leaseStartAt !== null || leaseEndAt !== null || sharePercentage !== null || minUptimePercentage !== null || reconciledAt !== null)) throw invalid();
+  return state;
+}
+
 function configValues(config) {
   const row = assertObject(config);
   const tokenHash = maybeText(row.tokenHash, HEX_64);
@@ -485,6 +593,10 @@ function configValues(config) {
     assertState(row.state, CONFIG_STATES),
     tokenHash,
     tokenIssuedAt,
+    integer(row.sharePercentage ?? 50, 0, 100),
+    integer(row.durationMonths ?? 2, 1, 12),
+    integer(row.minUptimePercentage ?? 30, 0, 100),
+    row.marketplaceOn === undefined || row.marketplaceOn === null ? 0 : row.marketplaceOn === true ? 1 : row.marketplaceOn === false ? 0 : (() => { throw invalid(); })(),
     stamp(row.createdAt),
     stamp(row.updatedAt),
   ];
@@ -554,6 +666,31 @@ function jobValues(job) {
     reason,
     stamp(row.createdAt),
     stamp(row.updatedAt),
+  ];
+}
+
+function allocationValues(allocation) {
+  const row = assertObject(allocation);
+  const state = assertState(row.state, ALLOCATION_STATES);
+  const reason = maybeText(row.reason, REASON);
+  const start = maybeStamp(row.leaseStartAt);
+  const end = maybeStamp(row.leaseEndAt);
+  const share = row.sharePercentage === null || row.sharePercentage === undefined ? null : integer(row.sharePercentage, 0, 100);
+  const uptime = row.minUptimePercentage === null || row.minUptimePercentage === undefined ? null : integer(row.minUptimePercentage, 0, 100);
+  const reconciled = maybeStamp(row.reconciledAt);
+  assertAllocationFields(state, reason, start, end, share, uptime, reconciled);
+  return [
+    assertPattern(row.tenantId, TENANT_ID),
+    assertPattern(row.reservationId, RESERVATION_ID),
+    state,
+    reason,
+    start,
+    end,
+    share,
+    uptime,
+    stamp(row.createdAt),
+    stamp(row.updatedAt),
+    reconciled,
   ];
 }
 
@@ -702,7 +839,10 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
       const placeholders = group.map(() => "?").join(", ");
       const statement = POOL_PRIOR_STATES.replace("__LIST__", placeholders);
       const result = await db.prepare(statement).bind(tenant, ...group.map((entry) => entry.licenseId)).all();
-      for (const row of rowsOf(result)) prior.set(row.license_id, assertState(row.state, POOL_STATES));
+      for (const row of rowsOf(result)) prior.set(row.license_id, {
+        entryId: assertPattern(row.entry_id, ENTRY_ID),
+        state: assertState(row.state, POOL_STATES),
+      });
     }
     return prior;
   }
@@ -720,18 +860,23 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     // One batch is one transaction, so a repeated add lands wholly or not at
     // all.
     await db.batch(entries.map((entry, index) => db.prepare(POOL_UPSERT).bind(...values[index])));
+    // Model duplicate licenses inside one input batch as the database sees them:
+    // the first statement establishes the row and the next one refreshes it.
+    // This also reports the durable entry id, which is intentionally preserved
+    // when a repeated add supplies a newly minted entry id.
+    const simulated = new Map(prior);
     return entries.map((entry, index) => {
-      // The upsert's own WHERE clause is keyed on the state read above, so the
-      // outcome is the prior state's name for what the statement did.
-      const priorState = prior.get(values[index][2]);
-      return {
-        licenseId: values[index][2],
-        entryId: values[index][1],
-        outcome: priorState === undefined ? "inserted"
-          : priorState === "disabled" ? "revived"
-            : priorState === "available" ? "refreshed"
-              : "unchanged",
-      };
+      const licenseId = values[index][2];
+      const previous = simulated.get(licenseId);
+      const outcome = previous === undefined ? "inserted"
+        : previous.state === "disabled" ? "revived"
+          : previous.state === "available" ? "refreshed"
+            : "unchanged";
+      const entryId = previous?.entryId ?? values[index][1];
+      if (outcome === "inserted" || outcome === "revived" || outcome === "refreshed") {
+        simulated.set(licenseId, { entryId, state: "available" });
+      }
+      return { licenseId, entryId, outcome };
     });
   }
 
@@ -745,12 +890,38 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     const reservation = assertPattern(reservationId, RESERVATION_ID);
     const expires = stamp(expiresAt);
     const updated = stamp(updatedAt);
+    const held = await db.prepare(POOL_RESERVATION_READBACK).bind(tenant, reservation).first();
+    if (held?.state === "reserved") {
+      return {
+        reserved: true,
+        entry: {
+          entryId: assertPattern(held.entry_id, ENTRY_ID),
+          licenseId: assertPattern(held.license_id, LICENSE_ID),
+          alias: maybeText(held.alias, ALIAS),
+          leaseState: assertState(held.lease_state, LEASE_STATES),
+        },
+      };
+    }
     // The claim is the only statement that can take a row, so a refusal is
     // anything but exactly one changed row.
     const claimed = await db.prepare(POOL_CLAIM)
-      .bind(reservation, expires, updated, tenant, tenant)
+      .bind(reservation, expires, updated, tenant, reservation, tenant, reservation)
       .run();
-    if (changesOf(claimed) !== 1) return { reserved: false, entry: null };
+    if (changesOf(claimed) !== 1) {
+      const replay = await db.prepare(POOL_RESERVATION_READBACK).bind(tenant, reservation).first();
+      if (replay?.state === "reserved") {
+        return {
+          reserved: true,
+          entry: {
+            entryId: assertPattern(replay.entry_id, ENTRY_ID),
+            licenseId: assertPattern(replay.license_id, LICENSE_ID),
+            alias: maybeText(replay.alias, ALIAS),
+            leaseState: assertState(replay.lease_state, LEASE_STATES),
+          },
+        };
+      }
+      return { reserved: false, entry: null };
+    }
     const row = await db.prepare(POOL_CLAIM_READBACK).bind(tenant, reservation).first();
     if (!row) throw invalid();
     return {
@@ -769,9 +940,10 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     const { tenantId, reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, jobId } = values;
     try {
       await db.batch([
-        db.prepare(POOL_CLAIM).bind(reservationId, expiresAt, updatedAt, tenantId, tenantId),
+        db.prepare(POOL_CLAIM).bind(reservationId, expiresAt, updatedAt, tenantId, reservationId, tenantId, reservationId),
         db.prepare(RESERVATION_INSERT_FROM_CLAIM).bind(reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, tenantId, reservationId),
         db.prepare(JOB_INSERT_FROM_CLAIM).bind(jobId, createdAt, updatedAt, tenantId, reservationId),
+        db.prepare(ALLOCATION_INSERT_FROM_CLAIM).bind(tenantId, reservationId),
       ]);
     } catch (error) {
       // A duplicate claim hash is the one expected constraint conflict. The
@@ -807,24 +979,50 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return changesOf(await db.prepare(POOL_ASSIGN).bind(...values).run()) === 1;
   }
 
-  async function assignReservation({ tenantId, entryId, reservationId, leaseCode, updatedAt } = {}) {
+  async function assignReservation({ tenantId, entryId, reservationId, leaseCode, updatedAt, leaseStartAt = null, leaseEndAt = null, sharePercentage = null, minUptimePercentage = null } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
     const entry = assertPattern(entryId, ENTRY_ID);
     const id = assertPattern(reservationId, RESERVATION_ID);
     const code = assertPattern(leaseCode, LEASE_CODE);
     const updated = stamp(updatedAt);
-    const owner = await db.prepare(RESERVATION_SELECT_TENANT_BY_ID).bind(id).first();
-    if (!owner || owner.tenant_id !== tenant) return false;
+    const start = maybeStamp(leaseStartAt);
+    const end = maybeStamp(leaseEndAt);
+    const share = sharePercentage === null || sharePercentage === undefined ? null : integer(sharePercentage, 0, 100);
+    const uptime = minUptimePercentage === null || minUptimePercentage === undefined ? null : integer(minUptimePercentage, 0, 100);
+    // Read the logical row before sealing the credential. This avoids doing
+    // crypto for a stale/wrong-entry caller and gives the idempotent assigned
+    // path a chance to heal only the pool half of a previously completed write.
+    const current = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
+    if (!current || current.tenant_id !== tenant || current.entry_id !== entry) return false;
+    if (current.state === "assigned") {
+      // A retried response must never replace the already-issued code. The
+      // original envelope remains authoritative; only a pool row left reserved
+      // by a response-loss recovery is repaired, and the final readback still
+      // requires the durable allocation to be `issued`.
+      await db.batch([
+        db.prepare(POOL_ASSIGN_AFTER_RESERVATION).bind(updated, tenant, entry, id),
+        db.prepare(ALLOCATION_ASSIGN_AFTER_RESERVATION).bind(start, end, share, uptime, updated, tenant, id),
+      ]);
+      const pool = await db.prepare(POOL_ENTRY_READBACK).bind(tenant, entry).first();
+      const allocation = await readAllocation(id);
+      return pool?.state === "assigned" && allocation?.state === "issued";
+    }
+    if (current.state !== "reserved") return false;
     const envelope = await encryptReservationLeaseCode(tenant, id, code);
-    // Both conditional transitions are one transaction, so an expiry sweep
-    // cannot win between the reservation and pool settlement writes.
+    // The allocation ensure is first so a legacy reservation written before the
+    // operation table existed cannot become assigned without an operation row.
+    // All four statements are one transaction, so an expiry sweep cannot win
+    // between the reservation, pool, and allocation settlement writes.
     await db.batch([
+      db.prepare(ALLOCATION_ENSURE_FROM_RESERVATION).bind(tenant, id),
       db.prepare(RESERVATION_ASSIGN).bind(envelope, updated, tenant, id, entry),
       db.prepare(POOL_ASSIGN_AFTER_RESERVATION).bind(updated, tenant, entry, id),
+      db.prepare(ALLOCATION_ASSIGN_AFTER_RESERVATION).bind(start, end, share, uptime, updated, tenant, id),
     ]);
     const reservation = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
     const pool = await db.prepare(POOL_ENTRY_READBACK).bind(tenant, entry).first();
-    return reservation?.state === "assigned" && pool?.state === "assigned";
+    const allocation = await readAllocation(id);
+    return reservation?.state === "assigned" && pool?.state === "assigned" && allocation?.state === "issued";
   }
 
   async function retirePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
@@ -864,6 +1062,7 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
       await db.batch([
         db.prepare(RESERVATION_INSERT).bind(...reservationVals),
         db.prepare(JOB_INSERT).bind(...jobVals),
+        db.prepare(ALLOCATION_INSERT_FROM_RESERVATION).bind(reservationVals[0], reservationVals[1]),
       ]);
       return { inserted: true, existing: null };
     } catch (error) {
@@ -880,11 +1079,11 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
 
   async function expireReservations(nowIso) {
     const now = stamp(nowIso);
-    // At most 500 rows per sweep. The bound exists so one call is one bounded
-    // batch, so a large backlog cannot grow a single request's statement count
-    // without limit; it is safe because the next claim sweeps again. Expired
-    // rows stop matching `state = 'reserved'`, so each pass strictly shrinks the
-    // backlog until it is empty.
+    // At most 500 rows per sweep. The bound exists so one call has bounded work;
+    // each 100-row transaction below settles all three durable facts without
+    // exceeding D1's batch statement limit. Expired rows stop matching
+    // `state = 'reserved'`, so each pass strictly shrinks the backlog until it
+    // is empty.
     const result = await db.prepare(RESERVATION_SELECT_EXPIRED).bind(now, SWEEP_LIMIT).all();
     // Only the two identifiers the sweep settles by are read. A `reserved` row
     // carries no lease code, so there is nothing here to open and the sweep never
@@ -894,13 +1093,20 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
       reservationId: assertPattern(row?.reservation_id, RESERVATION_ID),
       expiresAt: stamp(row?.expires_at),
     }));
-    if (rows.length > 0) await db.batch(rows.flatMap((row) => [
-      db.prepare(RESERVATION_EXPIRE).bind(now, row.reservationId, row.expiresAt, now),
-      db.prepare(POOL_UNLOCK).bind(now, row.tenantId, row.reservationId, row.expiresAt, now, row.expiresAt),
-    ]));
-    // Keep the orphan recovery outside the 500-row expiry batch: D1 permits at
-    // most 1,000 statements per batch, and each expired reservation already
-    // consumes two of those statements.
+    // Keep each transaction below D1's 1,000-statement batch ceiling while
+    // settling reservation, pool, and allocation facts together. The candidate
+    // list is bounded to 500 and chunks of 100 keep the per-statement bind lists
+    // representative of D1's parameter limits.
+    for (const group of chunk(rows, MAX_IN_CLAUSE)) {
+      await db.batch(group.flatMap((row) => [
+        db.prepare(RESERVATION_EXPIRE).bind(now, row.reservationId, row.expiresAt, now),
+        db.prepare(POOL_UNLOCK).bind(now, row.tenantId, row.reservationId, row.expiresAt, now, row.expiresAt),
+        db.prepare(ALLOCATION_RELEASE).bind(now, row.tenantId, row.reservationId),
+      ]));
+    }
+    // Keep orphan recovery outside the bounded expiry transactions: a claim can
+    // die before its reservation insert, and that row has no allocation to
+    // settle. The identifier-only unlock is safe to run independently.
     await db.prepare(POOL_UNLOCK_ORPHANED).bind(now, now).run();
     return rows.length;
   }
@@ -919,7 +1125,9 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
       db.prepare(POOL_RENEW).bind(expires, updated, id, expected, updated, expires, updated),
     ]);
     const reservation = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
-    const pool = await db.prepare(POOL_RESERVATION_READBACK).bind(id).first();
+    const pool = reservation?.tenant_id
+      ? await db.prepare(POOL_RESERVATION_READBACK).bind(reservation.tenant_id, id).first()
+      : null;
     return reservation?.state === "reserved"
       && reservation.expires_at === expires
       && pool?.state === "reserved"
@@ -931,6 +1139,15 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     const next = assertState(state, RESERVATION_STATES);
     const code = maybeText(leaseCode, LEASE_CODE);
     if ((next === "assigned") !== (code !== null)) throw invalid();
+    if (next === "assigned") {
+      // Assignment is the one reservation transition that must settle the pool
+      // and its allocation as well. Resolve the tenant/entry from the durable row
+      // instead of trusting a caller-supplied scope, then use the same guarded
+      // transaction as the richer assignment method.
+      const row = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
+      if (!row) return false;
+      return assignReservation({ tenantId: row.tenant_id, entryId: row.entry_id, reservationId: id, leaseCode: code, updatedAt });
+    }
     // The caller hands over the reservation id only, so the tenant half of the
     // envelope's additional data comes from the row. A release writes no code and
     // needs no read; an assignment whose row is gone is not this call's to settle,
@@ -958,6 +1175,43 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return rowsOf(result).map(jobRow);
   }
 
+  async function readAllocation(reservationId) {
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const row = await db.prepare(ALLOCATION_SELECT_ONE).bind(id).first();
+    return row ? allocationRow(row) : null;
+  }
+
+  async function listAllocations(tenantId, { limit } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const result = await db.prepare(ALLOCATION_SELECT_TENANT).bind(tenant, assertLimit(limit)).all();
+    return rowsOf(result).map(allocationRow);
+  }
+
+  async function updateAllocation({ tenantId, reservationId, state, reason = null, leaseStartAt = null, leaseEndAt = null, sharePercentage = null, minUptimePercentage = null, updatedAt, reconciledAt = null } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const next = assertState(state, ALLOCATION_STATES);
+    const settledReason = maybeText(reason, REASON);
+    const updated = stamp(updatedAt);
+    const reconciled = maybeStamp(reconciledAt);
+    const start = maybeStamp(leaseStartAt);
+    const end = maybeStamp(leaseEndAt);
+    const share = sharePercentage === null || sharePercentage === undefined ? null : integer(sharePercentage, 0, 100);
+    const uptime = minUptimePercentage === null || minUptimePercentage === undefined ? null : integer(minUptimePercentage, 0, 100);
+    assertAllocationFields(next, settledReason, start, end, share, uptime, reconciled);
+    const current = await readAllocation(id);
+    if (!current || current.tenantId !== tenant || !ALLOCATION_TRANSITIONS[current.state]?.has(next)) return false;
+    return changesOf(await db.prepare(ALLOCATION_UPDATE).bind(next, settledReason, start, end, share, uptime, updated, reconciled, tenant, id, current.state).run()) === 1;
+  }
+
+  async function insertAllocation(allocation) {
+    const values = allocationValues(allocation);
+    const result = await db.prepare(ALLOCATION_INSERT).bind(...values).run();
+    if (changesOf(result) === 1) return true;
+    const existing = await readAllocation(values[1]);
+    return existing?.tenantId === values[0];
+  }
+
   return {
     readConfig,
     readConfigByWidget,
@@ -981,5 +1235,9 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     updateReservation,
     updateJob,
     listJobs,
+    readAllocation,
+    listAllocations,
+    updateAllocation,
+    insertAllocation,
   };
 }

@@ -113,10 +113,10 @@ export function licenseInventoryStatus(enabled: boolean, resource: Pick<Resource
 }
 
 /** The honest progress line for a build, naming the rows already on screen. */
-export function licenseInventoryProgressLabel(progress: { indexedCount: number; providerTotal: number | null }, { snapshotOnScreen }: { snapshotOnScreen: boolean }): string {
+export function licenseInventoryProgressLabel(progress: { indexedCount: number; providerTotal: number | null }, { snapshotOnScreen, detailsComplete = true }: { snapshotOnScreen: boolean; detailsComplete?: boolean }): string {
   const total = progress.providerTotal === null ? "" : ` of ${progress.providerTotal.toLocaleString()}`;
   const visible = snapshotOnScreen
-    ? "The complete snapshot remains visible while it finishes."
+    ? detailsComplete ? "The complete snapshot remains visible while it finishes." : "License IDs remain visible while detailed health data finishes."
     : "The loaded records remain visible while it finishes.";
   return `Indexing ${progress.indexedCount.toLocaleString()}${total} licenses… ${visible}`;
 }

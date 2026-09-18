@@ -35,12 +35,39 @@ function rowsFor(wallet, count = FLEET) {
  * recorded, so a test can tell a snapshot that reused the account index from one
  * that walked the provider again.
  */
-function harness({ listRows = true } = {}) {
+function memoryIndexStore() {
+  const rows = new Map();
+  return {
+    rows,
+    async load(accountId) {
+      const row = rows.get(accountId);
+      return row ? { state: { ...row.state }, records: [...row.records] } : null;
+    },
+    append(accountId, { records, pageSize = null, providerTotal = null, startedAt = null, updatedAt = null }) {
+      const row = rows.get(accountId) ?? { state: null, records: [] };
+      row.records.push(...records);
+      row.state = { accountId, nextOffset: row.records.length, pageSize, providerTotal, indexedCount: row.records.length, complete: false, startedAt, indexedAt: null, updatedAt };
+      rows.set(accountId, row);
+      return { ...row.state };
+    },
+    complete(accountId, { indexedAt = null, updatedAt = null } = {}) {
+      const row = rows.get(accountId);
+      row.state = { ...row.state, complete: true, indexedAt, updatedAt };
+      return { ...row.state };
+    },
+    reset(accountId) {
+      rows.delete(accountId);
+    },
+  };
+}
+
+function harness({ listRows = true, licenseIndexStore = null } = {}) {
   const calls = [];
   const state = { session: ownerA, failSummary: false, failGroups: false, flipOnListRead: false };
   const datasets = { "token-a": rowsFor("owner-a"), "token-b": rowsFor("owner-b") };
   const live = createLiveData({
     sessions: { requireSession: async () => state.session },
+    licenseIndexStore,
     request: async (path, options = {}) => {
       const rows = datasets[options.accessToken] ?? [];
       calls.push({ path, body: options.body, wallet: options.accessToken });
@@ -97,6 +124,35 @@ test("the live inventory route answers the whole account, not one provider page"
   assert.ok(result.data.licenses.every(record => record.id.startsWith("owner-a-")));
   assert.deepEqual(result.sources.map(source => source.id), APP_READ_ROUTES[LICENSE_INVENTORY_ROUTE].sources);
   assert.deepEqual(result.sources.map(source => source.state), ["ok", "ok", "ok", "ok", "ok"]);
+});
+
+test("the durable inventory route shows membership rows before detailed list metadata finishes", async () => {
+  const licenseIndexStore = memoryIndexStore();
+  const { live, listReads } = harness({ licenseIndexStore });
+  const seeded = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(seeded.state, "partial");
+  assert.equal(seeded.data.licenses.length, FLEET);
+  assert.equal(seeded.data.coverage.detailsComplete, false);
+  assert.deepEqual(seeded.data.coverage.indexing, { indexedCount: 0, providerTotal: FLEET });
+  assert.equal(seeded.sources.find(source => source.id === "licenses.ids").state, "ok");
+  assert.equal(seeded.sources.find(source => source.id === "licenses.list").state, "unavailable");
+  assert.equal(listReads(), 0);
+
+  // The first follow-up starts the bounded list walk. It can still return the
+  // identity rows immediately if the detailed replacement needs more polls.
+  const armed = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(armed.data.licenses.length, FLEET);
+  assert.equal(armed.data.coverage.indexing, undefined);
+  assert.equal(armed.data.coverage.detailsComplete, undefined);
+  assert.ok(listReads() > 0);
+  const complete = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(complete.state, "ok");
+  assert.equal(complete.data.coverage.detailsComplete, undefined);
+  assert.equal(complete.data.coverage.metadataComplete, true);
+  assert.equal(complete.data.coverage.indexing, undefined);
+  assert.equal(complete.data.licenses[0].nodeId, `${ownerA.walletAddress}-node-0`);
+  assert.ok(listReads() > 0);
+  assert.equal(complete.sources.find(source => source.id === "licenses.list").state, "ok");
 });
 
 test("a second read is served from the account index, and refresh=1 is the only read that rebuilds it", async () => {

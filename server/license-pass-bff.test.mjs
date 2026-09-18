@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createBffRequestHandler } from "./bff.mjs";
+import { createBffRequestHandler, licensePassIssuingEnabledFromEnv } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_WIDGET_ROUTE_PREFIX } from "./license-pass.mjs";
 import { LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
@@ -29,6 +29,12 @@ function call(handler, pathname, { method = "GET", origin = ORIGIN, body, header
 }
 
 describe("License Pass BFF boundary", () => {
+  it("does not let deployment flags bypass the source-controlled issuing approval", () => {
+    assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1" }), false);
+    assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1" }), false);
+    assert.equal(licensePassIssuingEnabledFromEnv({ UNETWORK_LIVE_MUTATIONS: "1" }), false);
+  });
+
   it("serves the token-only widget contract cross-origin and keeps live generation gated", async () => {
     const handler = fixtureHandler();
     const published = await call(handler, LICENSE_PASS_CONFIG_ROUTE, { method: "POST", body: { action: "publish", name: "Fixture pass" } });

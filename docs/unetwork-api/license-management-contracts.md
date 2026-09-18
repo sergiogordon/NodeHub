@@ -1,5 +1,12 @@
 # License management: discovered requests and remaining acceptance
 
+> PR #15 update (2026-09-17): a controlled safe-test lease generation was
+> captured and is documented in
+> [provider-lease-code-contract.md](../provider-lease-code-contract.md). The
+> narrow internal adapter now uses the verified two-write sequence plus the
+> selected-license readback. Public issuing and all other lease mutations remain
+> disabled; the historical read-only observations below predate this capture.
+
 Observed 2026-09-13 UTC in the official public JavaScript:
 https://manage.unetwork.io/assets/index-BhQmc21Z.js
 

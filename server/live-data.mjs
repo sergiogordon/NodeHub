@@ -183,12 +183,13 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
           return { state: "error", code: error.code ?? "PROVIDER_READ_FAILED" };
         }
       };
-      // While the durable index is still building (or a replacement is running
-      // behind a complete snapshot), do not spend a provider read on the small
-      // side totals on every progress poll. The client carries the previous
-      // complete summary/credit values along with the previous rows and will
-      // receive fresh side reads once the new catalog is complete.
-      const sideReadsNeeded = snapshot.coverage.state === "complete" && !snapshot.coverage.indexing;
+      // While the durable index is still building (or a membership seed/detail
+      // replacement is running behind the visible rows), do not spend a provider
+      // read on the small side totals on every progress poll. The client carries
+      // the previous complete summary/credit values along with the previous rows
+      // and will receive fresh side reads once the detailed catalog is complete.
+      const detailsPending = snapshot.coverage.detailsComplete === false;
+      const sideReadsNeeded = snapshot.coverage.state === "complete" && !snapshot.coverage.indexing && !detailsPending;
       const pendingCode = snapshot.coverage.state === "building" ? "LICENSE_INVENTORY_BUILDING" : "LICENSE_INVENTORY_REFRESHING";
       const [summary, activationCredits] = sideReadsNeeded
         ? await Promise.all([readOptional("licenses.uno-summary"), readOptional("licenses.activation-credits")])
@@ -208,10 +209,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         { id: "licenses.activation-credits", state: activationCredits.state, ...(activationCredits.code ? { code: activationCredits.code } : {}) },
         { id: "licenses.groups", ...groupSource },
         { id: "licenses.ids", state: building ? "unavailable" : "ok", ...(building ? { code: "LICENSE_INVENTORY_BUILDING" } : {}) },
-        { id: "licenses.list", state: building ? "unavailable" : "ok", ...(building ? { code: "LICENSE_INVENTORY_BUILDING" } : {}) },
+        { id: "licenses.list", state: building || detailsPending ? "unavailable" : "ok", ...((building || detailsPending) ? { code: pendingCode } : {}) },
         { id: "licenses.uno-summary", state: summary.state, ...(summary.code ? { code: summary.code } : {}) },
       ];
-      const complete = !building && !refreshing && groupSource.state === "ok" && summary.state === "ok" && activationCredits.state === "ok";
+      const complete = !building && !refreshing && !detailsPending && groupSource.state === "ok" && summary.state === "ok" && activationCredits.state === "ok";
       // `coverage.state` describes the row index itself. Keep companion-read
       // freshness explicit too, so a complete row set with a missing summary,
       // credit, or group read cannot be mistaken for a fully fresh catalog.
@@ -518,6 +519,27 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     };
   }
 
+  /**
+   * Account-wide conversation summaries are only exposed when the provider's
+   * messaging summary contract is enabled and schema-validated. The caller
+   * decides how to represent an unavailable route; this adapter never falls
+   * back to walking every license implicitly.
+   */
+  async function readMessagingConversationSummaries(session) {
+    const rows = await readSource("messaging.conversations", session);
+    if (!Array.isArray(rows)) throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502);
+    return rows.map(row => ({
+      conversationId: typeof row.id === "string" ? row.id : null,
+      licenseId: typeof row.licenseId === "string" ? row.licenseId : null,
+      alias: typeof row.licenseAlias === "string" ? row.licenseAlias : null,
+      leaseId: typeof row.leaseId === "string" ? row.leaseId : null,
+      providerMessageId: typeof row.lastMessageId === "string" ? row.lastMessageId : null,
+      latestActivityAt: typeof row.lastMessageAt === "string" ? row.lastMessageAt : null,
+      unreadCount: Number.isSafeInteger(row.unreadCount) ? row.unreadCount : 0,
+      isArchived: row.isArchived === true,
+    }));
+  }
+
   async function readMessagingConversation(session, target) {
     if (!target?.conversationId) return null;
     const body = await readSource("messaging.conversation", session, undefined, { conversationId: target.conversationId, take: 100 });
@@ -564,6 +586,26 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return targets;
   }
 
+  /**
+   * The provider's code-bearing lease read used by the issuing adapter. It is
+   * intentionally separate from `readLicensePassTargets`: the latter is a
+   * pre-write eligibility read and must never be answered from a cached row or
+   * expose a bearer code to the caller that only needs inventory facts.
+   */
+  async function readLicensePassLease(session, licenseId) {
+    const { row } = await readOwnedLicenseRow(session, licenseId);
+    const lease = await readSource("lease.id-by-license", session, undefined, { licenseId });
+    if (!lease || typeof lease !== "object" || Array.isArray(lease)) return null;
+    return {
+      licenseId: row.id,
+      leaseCode: lease.leaseCode,
+      startAt: lease.startAt,
+      endAt: lease.endAt,
+      sharePercentage: lease.sharePercentage,
+      minUptimePercentage: lease.minUptimePercentage,
+    };
+  }
+
   async function readMessagingOptIn(session) {
     return readSource("messaging.opt-in", session);
   }
@@ -572,5 +614,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversation, readLicenseIdentities, readLicensePassTargets, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
+  return { load, readOwnedLicense, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversation, readLicenseIdentities, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); licenseDirectory.invalidate(session); } };
 }

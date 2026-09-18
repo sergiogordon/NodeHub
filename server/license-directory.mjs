@@ -391,16 +391,19 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * A complete stored snapshot is always answered from the store: served as it is
    * while it is current, and served with a refresh beside it once it is old,
    * because the rows to show are already here and the operator's wait for the
-   * provider should not be. Only a snapshot past the maximum age, or no snapshot
-   * at all, is built in front of the operator. In every other case this invocation
-   * spends at most the durable budget on provider page reads, queues every page it
-   * indexed and the progress that implies, and answers with that progress when the
-   * budget runs out, so the next invocation continues instead of starting over.
+   * provider should not be. A first durable read may seed a complete identity
+   * catalog from `licenses.ids`; that skeleton is served immediately while a
+   * detailed replacement builds behind it. Only a snapshot past the maximum age,
+   * or no snapshot at all when the seed cannot be trusted, is built in front of
+   * the operator. In every other case this invocation spends at most the durable
+   * budget on provider page reads, queues every page it indexed and the progress
+   * that implies, and answers with that progress when the budget runs out, so the
+   * next invocation continues instead of starting over.
    */
-  async function buildDurable(session, key, { refresh = false } = {}) {
+  async function buildDurable(session, key, { refresh = false, seed = false } = {}) {
     const state = { pageSize: null, probeHonored: false, probeFellBack: false, probes: 0, pages: 0, owned: null, indexed: 0, complete: false, spent: 0 };
     try {
-      const result = await indexInventoryDurable(session, key, state, refresh);
+      const result = await indexInventoryDurable(session, key, state, refresh, seed);
       state.owned = result.totalCount;
       state.indexed = result.indexedCount;
       state.complete = result.complete;
@@ -408,7 +411,9 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       // A snapshot that owes a refresh is served with the replacement's own
       // progress beside it; one inside the refresh interval is served as the
       // current index it is. Either way the stored rows are the whole answer.
-      return result.refreshing ? { state: "ready", index: result.index, refreshing: result.refreshing } : { state: "ready", index: result.index };
+      return result.refreshing
+        ? { state: "ready", index: result.index, refreshing: result.refreshing, detailsComplete: result.detailsComplete !== false }
+        : { state: "ready", index: result.index, detailsComplete: result.detailsComplete !== false };
     } catch (error) {
       // The pages this build appended are already durable, so a fail-closed
       // completeness or integrity check must drop them rather than leave a prefix
@@ -449,6 +454,26 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     return `${key}:refresh`;
   }
 
+  /**
+   * A membership seed is a usable identity catalog, but not yet the detailed
+   * license projection the list endpoint supplies. The durable store has no
+   * extra schema column for that state: a complete row set with a null page size
+   * is reserved for this one purpose. Empty accounts never use the marker - they
+   * still make the list probe so a transiently empty membership read cannot turn
+   * into a complete empty inventory.
+   */
+  function detailsPending(state) {
+    return state?.complete === true && state.pageSize === null && Number.isSafeInteger(state.providerTotal) && state.providerTotal > 0;
+  }
+
+  /** Ensure the durable refresh marker is strictly newer than the snapshot stamp. */
+  function nextRefreshStamp(indexedAt) {
+    const floor = Date.parse(indexedAt) + 1;
+    const observed = now();
+    const timestamp = Number.isFinite(observed) ? Math.max(Math.ceil(observed), floor) : floor;
+    return new Date(timestamp).toISOString();
+  }
+
   /** One account's stored snapshot, in the shape a search serves it. */
   function snapshotIndex(key, persisted) {
     return assembleIndex(key, persisted.records, persisted.state.providerTotal ?? persisted.records.length, persisted.state.indexedAt);
@@ -467,9 +492,10 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    *   - a snapshot past the maximum age is not served as current, and its rows go
    *     with the refresh that could never finish it.
    */
-  async function indexInventoryDurable(session, key, state, refresh = false) {
+  async function indexInventoryDurable(session, key, state, refresh = false, seed = false) {
     const persisted = await store.load(key);
     if (persisted?.state.complete === true) {
+      const pendingDetails = detailsPending(persisted.state);
       const age = now() - Date.parse(persisted.state.indexedAt);
       if (age <= LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS) {
         const index = snapshotIndex(key, persisted);
@@ -479,8 +505,8 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
         // A rebuild the operator asked for skips the freshness shortcut: the
         // whole point of `refresh=1` is to replace a snapshot that is still
         // inside its TTL.
-        if (!refresh && age <= ttlMs) return Object.freeze({ complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null });
-        return await serveSnapshotAndRefresh(session, key, state, persisted, index, refresh);
+        if (!refresh && age <= ttlMs && !pendingDetails) return Object.freeze({ complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null, detailsComplete: true });
+        return await serveSnapshotAndRefresh(session, key, state, persisted, index, refresh, pendingDetails);
       }
       // Past the maximum age the snapshot is not served as current, whatever else
       // happens: the rows go, and the refresh built against those rows goes with
@@ -488,6 +514,23 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       // than the same snapshot being served for as long as the account searches.
       store.reset(key);
       store.reset(refreshSlot(key));
+    }
+    // The whole-account membership read is fast and already carries the safe
+    // identity facts (id, alias, bound, leased, and attestation). Persist that
+    // usable skeleton immediately, then let the detailed `licenses.list` walk
+    // fill a replacement slot behind it. This is the first-paint path for a
+    // large fleet: the operator can browse and search all IDs while the slower
+    // health/device/lease metadata catches up.
+    if (seed && persisted?.state.complete !== true && persisted) {
+      // A search or another inventory caller may have left a detailed prefix in
+      // the account slot. It is not a complete answer and cannot be appended to
+      // by the membership seed, so replace that unusable prefix with the safe
+      // identity catalog before the detail replacement starts behind it.
+      store.reset(key);
+    }
+    if (seed) {
+      const seeded = await seedMembershipSnapshot(session, key, state);
+      if (seeded) return seeded;
     }
     return await walkDurable(session, key, key, state);
   }
@@ -509,24 +552,25 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * would come back, one request later, wherever the operator's next search
    * happened to land.
    */
-  async function serveSnapshotAndRefresh(session, key, state, persisted, index, force = false) {
+  async function serveSnapshotAndRefresh(session, key, state, persisted, index, force = false, pendingDetails = false) {
     // The stamp-only first answer exists to keep a dusty snapshot from making the
     // operator's search wait for a provider. A forced refresh has already asked
     // for that wait, so it builds the replacement in this invocation instead of
     // spending this one on the stamp and the next one on the work.
     if (!force && persisted.state.updatedAt === persisted.state.indexedAt) {
-      store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: new Date(now()).toISOString() });
+      store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: nextRefreshStamp(persisted.state.indexedAt) });
       return Object.freeze({
         complete: true,
         totalCount: index.totalCount,
         indexedCount: index.records.length,
         index,
         refreshing: { indexedCount: 0, providerTotal: index.totalCount },
+        detailsComplete: !pendingDetails,
       });
     }
     const replacement = await refreshBehind(session, key, state, persisted);
     if (replacement.index) {
-      return Object.freeze({ complete: true, totalCount: replacement.index.records.length, indexedCount: replacement.index.records.length, index: replacement.index, refreshing: null });
+      return Object.freeze({ complete: true, totalCount: replacement.index.records.length, indexedCount: replacement.index.records.length, index: replacement.index, refreshing: null, detailsComplete: true });
     }
     return Object.freeze({
       complete: true,
@@ -534,6 +578,53 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       indexedCount: index.records.length,
       index,
       refreshing: { indexedCount: replacement.indexedCount, providerTotal: replacement.providerTotal ?? index.totalCount },
+      detailsComplete: !pendingDetails,
+    });
+  }
+
+  /**
+   * Seed a durable account slot from the verified whole-account membership read.
+   * The seed is deliberately limited to non-empty memberships: an empty list has
+   * to be confirmed by `licenses.list` before NodeHub can claim the account is
+   * empty. The list walk later promotes a detailed replacement atomically.
+   */
+  async function seedMembershipSnapshot(session, key, state) {
+    const budget = Math.max(2, subrequestBudget - LICENSE_DIRECTORY_DURABLE_RESERVE);
+    if (state.spent >= budget) return null;
+    state.spent += 1;
+    const membership = await readMembership(session);
+    if (!Array.isArray(membership)) throw new ProviderError("LICENSE_DIRECTORY_SOURCE_INVALID", 502);
+    if (membership.length === 0) return null;
+    if (membership.length > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
+    const seen = new Set();
+    const records = membership.map(identity => {
+      if (!identity || typeof identity.id !== "string" || !identity.id || seen.has(identity.id)) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
+      seen.add(identity.id);
+      const row = { id: identity.id, alias: identity.alias, isBound: identity.isBound, isLeased: identity.isLeased, attested: identity.attested, attestationTier: identity.attestationTier };
+      const projected = projectLicense(row, identity);
+      if (!projected || projected.id !== identity.id) throw new ProviderError("LICENSE_DIRECTORY_PROJECTION_INVALID", 502);
+      // `sourcePage` is intentionally absent: membership has no list-page order,
+      // and exact license reads do not rely on this optional detail hint.
+      return Object.freeze({ ...projected });
+    });
+    const indexedAt = new Date(now()).toISOString();
+    const updatedAt = nextRefreshStamp(indexedAt);
+    store.append(key, { records, pageSize: null, providerTotal: records.length, startedAt: null, updatedAt: indexedAt });
+    // Arm the detailed replacement before returning. The first response still
+    // spends only the membership read; the browser's next bounded poll can start
+    // the list walk immediately instead of paying an extra arm-only round trip.
+    store.complete(key, { indexedAt, updatedAt });
+    state.pageSize = null;
+    state.owned = records.length;
+    state.indexed = records.length;
+    state.complete = true;
+    return Object.freeze({
+      complete: true,
+      totalCount: records.length,
+      indexedCount: records.length,
+      index: assembleIndex(key, records, records.length, indexedAt),
+      refreshing: { indexedCount: 0, providerTotal: records.length },
+      detailsComplete: false,
     });
   }
 
@@ -735,17 +826,44 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
 
     // The provider's own total ends the walk when it reports one; a short page is
     // the only end marker that exists when it does not, which is the same rule the
-    // in-process build uses.
-    while (providerTotal === null || offset < providerTotal) {
-      if (state.spent >= budget) {
-        state.indexed = records.length;
-        return Object.freeze({ complete: false, totalCount: providerTotal, indexedCount: records.length });
+    // in-process build uses. When the provider gives us a total, the remaining
+    // offsets are known before any of them are read. Fetch up to the existing
+    // bounded concurrency in parallel, then append the results in offset order so
+    // the durable prefix and its resume boundary remain deterministic. The old
+    // durable path spent one network round-trip per page here, which made a
+    // 5,005-row account (especially at the provider's 20-row cap) feel like a
+    // multi-minute blocking snapshot even though every read was independent.
+    if (providerTotal !== null) {
+      while (offset < providerTotal) {
+        const available = budget - state.spent;
+        if (available <= 0) {
+          state.indexed = records.length;
+          return Object.freeze({ complete: false, totalCount: providerTotal, indexedCount: records.length });
+        }
+        if (offset > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
+        const batchSize = Math.min(MAX_CONCURRENCY, available);
+        const offsets = [];
+        for (let next = offset; next < providerTotal && offsets.length < batchSize; next += pageSize) offsets.push(next);
+        const pages = await Promise.all(offsets.map(pageOffset => readPageWithinBudget(pageOffset, pageSize)));
+        pages.forEach((pageRows, index) => appendPage(pageRows, offsets[index], pageSize));
+        // Advance by the requested ranges, not by the returned row count. A
+        // short non-terminal page will therefore be caught by the final total
+        // comparison instead of causing a speculative batch to start at a
+        // shifted offset; any such failure resets the durable prefix.
+        offset = offsets.at(-1) + pageSize;
       }
-      if (offset > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
-      const pageRows = await readPageWithinBudget(offset, pageSize);
-      appendPage(pageRows, offset, pageSize);
-      offset = records.length;
-      if (providerTotal === null && pageRows.length < pageSize) break;
+    } else {
+      while (offset < providerTotal || providerTotal === null) {
+        if (state.spent >= budget) {
+          state.indexed = records.length;
+          return Object.freeze({ complete: false, totalCount: providerTotal, indexedCount: records.length });
+        }
+        if (offset > MAX_RECORDS) throw new ProviderError("LICENSE_DIRECTORY_TOO_LARGE", 503);
+        const pageRows = await readPageWithinBudget(offset, pageSize);
+        appendPage(pageRows, offset, pageSize);
+        offset = records.length;
+        if (pageRows.length < pageSize) break;
+      }
     }
     // Never complete on a disagreement: the index is complete only when the
     // records it holds are the records the provider said the account has.
@@ -906,19 +1024,19 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * with a refresh indicator when that snapshot is old enough to be replaced - or
    * the honest progress of a build that has not finished.
    */
-  async function load(session, { refresh = false } = {}) {
+  async function load(session, { refresh = false, seed = false } = {}) {
     const key = sessionKey(session);
     const cached = cache.get(key);
     // A forced rebuild skips the warm answer: replacing it is what it was asked
     // for. A forced request that meets a normal build already in flight queues
     // one forced walk behind it rather than starting a second walk in parallel;
     // the queued promise is shared by any other forced callers.
-    if (!refresh && cached?.result && cached.expires > now()) return touch(cache, key, cached).result;
-    const startBuild = (forced) => {
+    if (!refresh && cached?.result && cached.expires > now() && (seed || cached.result.detailsComplete !== false)) return touch(cache, key, cached).result;
+    const startBuild = (forced, allowSeed) => {
       if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
       const pending = store
-        ? buildDurable(session, key, { refresh: forced })
-        : build(session).then(index => ({ state: "ready", index }));
+        ? buildDurable(session, key, { refresh: forced, seed: allowSeed })
+        : build(session).then(index => ({ state: "ready", index, detailsComplete: true }));
       cache.set(key, { pending, refresh: forced });
       pending.then(result => {
         if (cache.get(key)?.pending !== pending) return;
@@ -937,11 +1055,11 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     };
     if (cached?.pending) {
       if (!refresh || cached.refresh === true) return cached.pending;
-      const queued = cached.pending.then(() => startBuild(true), () => startBuild(true));
+      const queued = cached.pending.then(() => startBuild(true, seed), () => startBuild(true, seed));
       cache.set(key, { pending: queued, refresh: true });
       return queued;
     }
-    return startBuild(refresh);
+    return startBuild(refresh, seed);
   }
 
   /**
@@ -952,9 +1070,11 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * This is the one read that answers with the complete row set instead of a
    * page, because it exists so the client can hold the fleet once and filter
    * locally rather than the provider being walked again on every interaction.
-   * A build that has not finished answers with honest progress and no rows: the
-   * caller keeps whatever complete snapshot it already has on screen, which is
-   * the same rule the search route's building envelope follows.
+   * When no complete identity or detailed snapshot exists, a build answers with
+   * honest progress and no rows: the caller keeps whatever complete snapshot it
+   * already has on screen, which is the same rule the search route's building
+   * envelope follows. A non-empty durable account normally reaches the identity
+   * seed before this branch, so the first useful paint is not blank.
    */
   async function snapshot(session, params = new URLSearchParams()) {
     const { refresh } = parseLicenseInventoryQuery(params);
@@ -969,7 +1089,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       // second time for the same account.
       if (!groupCache.get(key)?.pending) groupCache.delete(key);
     }
-    const loaded = await load(session, { refresh });
+    const loaded = await load(session, { refresh, seed: true });
     let groupIndex = null;
     let groupsError = null;
     try {
@@ -1007,6 +1127,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
         indexedCount: index.records.length,
         providerTotal: index.totalCount,
         indexedAt: index.indexedAt,
+        ...(loaded.detailsComplete === false ? { detailsComplete: false } : {}),
         // A snapshot served while its replacement is underway names that
         // replacement's progress, exactly as the search route's coverage does.
         ...(loaded.refreshing ? { indexing: loaded.refreshing } : {}),
@@ -1018,6 +1139,11 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     const selection = parseLicenseDirectoryQuery(params);
     const loaded = await load(session);
     if (loaded.state === "building") return buildingResult(selection, loaded.progress);
+    // A snapshot request may have seeded the fast membership catalog while its
+    // detailed list replacement is still running. Search keeps its original
+    // fail-closed contract until that replacement is complete, so a direct
+    // provider lookup remains the instant path for simple non-empty queries.
+    if (loaded.detailsComplete === false) return buildingResult(selection, loaded.refreshing ?? { indexedCount: 0, providerTotal: loaded.index?.totalCount ?? null });
     const index = loaded.index;
     let candidateIds;
     if (!selection.query) {
@@ -1044,7 +1170,13 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     // A snapshot that owes a refresh is still the complete index this answer is
     // built from: the indicator beside it names the replacement's progress, not
     // the coverage of the rows served here.
-    const coverage = { state: "complete", indexedCount: index.records.length, providerTotal: index.totalCount, indexedAt: index.indexedAt };
+    const coverage = {
+      state: "complete",
+      indexedCount: index.records.length,
+      providerTotal: index.totalCount,
+      indexedAt: index.indexedAt,
+      ...(loaded.detailsComplete === false ? { detailsComplete: false } : {}),
+    };
     if (loaded.refreshing) coverage.indexing = loaded.refreshing;
     return {
       query: selection.query,

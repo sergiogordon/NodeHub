@@ -72,6 +72,7 @@ const WORKING_SET_CAP = 128;
  * that grows with the deployment.
  */
 const KEY_PROBE_ROWS = 3;
+const PROVIDER_TOKEN_SAFETY_MS = 30_000;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_TOKEN_BYTES = 16 * 1024;
 const STATEMENTS_PER_BATCH = 100;
@@ -104,6 +105,17 @@ const SESSION_PURGE = "DELETE FROM sessions WHERE expires_at <= ?";
 // unusable no matter who asks for them.
 const CHALLENGE_SELECT_ONE = "SELECT id, origin, wallet_address, chain_id, message, expires_at FROM auth_challenges WHERE id = ? AND expires_at > ? LIMIT 1";
 const SESSION_SELECT_ONE = "SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at FROM sessions WHERE id = ? AND expires_at > ? LIMIT 1";
+// Public dispenser requests have no browser session cookie, but the provider
+// call still needs the tenant's server-held access token. Resolve a small,
+// account-scoped set of live provider sessions; filtering access expiry in SQL
+// avoids selecting a newer-but-useless bearer token while an older one is still
+// valid. The rows remain encrypted at rest and this lookup is never an HTTP
+// route or a tenant-directory read.
+const SESSION_SELECT_BY_ACCOUNT = `SELECT id, account_id, organization_id, unetwork_subject, wallet_address, chain_id, origin, key_version, encrypted_access_token, encrypted_refresh_token, access_expires_at, expires_at
+FROM sessions
+WHERE account_id = ? AND access_expires_at > ? AND expires_at > ?
+ORDER BY access_expires_at DESC, expires_at DESC, id DESC
+LIMIT ${KEY_PROBE_ROWS}`;
 
 function invalid() {
   return new Error("WALLET_SESSION_STORAGE_INVALID");
@@ -842,7 +854,37 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     return value;
   }
 
-  return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, revokeChallenge, unreadable: () => ({ ...unreadable }) });
+  async function loadSessionByTenant(tenantId) {
+    if (typeof tenantId !== "string" || !TENANT_PATTERN.test(tenantId)) return null;
+    const cutoff = now();
+    if (!Number.isFinite(cutoff) || cutoff <= 0) throw invalid();
+    const rows = rowsOf(await db.prepare(SESSION_SELECT_BY_ACCOUNT).bind(tenantId, cutoff + PROVIDER_TOKEN_SAFETY_MS, cutoff).all());
+    const [accessKey, refreshKey] = await Promise.all([derivedKey(ACCESS_LABEL), derivedKey(REFRESH_LABEL)]);
+    for (const row of rows) {
+      const { record, stale } = await sessionFromRow(row, accessKey, refreshKey);
+      if (stale) {
+        countUnreadable({ staleKeyVersion: unreadable.staleKeyVersion + 1 });
+        continue;
+      }
+      if (!record) {
+        countUnreadable({ sessions: unreadable.sessions + 1 });
+        continue;
+      }
+      const id = String(row.id);
+      const settled = sessions.get(id);
+      if (queuedForDeletion("session", id)) return settled ?? null;
+      const value = settled ?? workingSession(record);
+      if (!settled) {
+        sessions.set(id, value);
+        acceptLoaded("session", id, value);
+        evictExcess(sessions, acceptedSessions, pending?.accepted?.sessions);
+      }
+      return { id, session: value };
+    }
+    return null;
+  }
+
+  return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, loadSessionByTenant, revokeChallenge, unreadable: () => ({ ...unreadable }) });
 }
 
 export { WORKING_SET_CAP };

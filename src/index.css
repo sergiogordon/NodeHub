@@ -1318,7 +1318,6 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-pass-delivery { margin-top: 16px; border-top: 1px solid var(--border-soft); padding-top: 14px; }
 .license-pass-delivery-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .license-pass-delivery-title { color: var(--text-strong); font-size: 13px; font-weight: 600; }
-.coverage-callout .license-pass-draft-warning { color: var(--warning); }
 .workspace-tabs button[aria-checked="true"] { border-bottom-color: var(--accent); color: var(--text-strong); }
 .license-pass-freshness { display: grid; gap: 6px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-inset); padding: 12px 14px; }
 .license-pass-freshness p { color: var(--text-subtle); font-size: 11px; line-height: 1.55; }
@@ -1337,7 +1336,35 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-pass-terms-list > div { min-width: 0; border: 1px solid var(--border-soft); border-radius: 8px; padding: 9px 11px; }
 .license-pass-terms-list dt { color: var(--text-subtle); font-size: 10px; }
 .license-pass-terms-list dd { margin-top: 5px; overflow-wrap: anywhere; color: var(--text-strong); font-family: var(--font-mono); font-size: 12px; }
-.license-pass-draft-terms { margin-top: 10px; }
+.license-pass-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.license-pass-config-grid > .license-pass-terms { grid-column: 1 / -1; }
+.license-pass-config-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; border-top: 1px solid var(--border-soft); padding-top: 12px; }
+.license-pass-term-inputs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.license-pass-term-inputs label { display: grid; gap: 5px; color: var(--text-subtle); font-size: 11px; }
+.license-pass-term-inputs .ui-field { min-width: 0; }
+.license-pass-textarea { min-height: 88px; padding-block: 9px; resize: vertical; }
+.license-pass-checkbox { display: flex !important; align-items: center; align-content: center; gap: 7px; padding-top: 21px; }
+.license-pass-checkbox input { accent-color: var(--accent); }
+.license-pass-checkbox input:focus-visible, .license-pass-check input:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.license-pass-token-callout { margin-top: 14px; }
+.license-pass-token-callout code { display: block; margin-top: 8px; overflow-wrap: anywhere; color: var(--text-strong); font-family: var(--font-mono); font-size: 12px; }
+.license-pass-gate-note, .license-pass-snippet-note { margin-top: 14px; }
+.license-pass-snippet { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; margin-top: 14px; border-top: 1px solid var(--border-soft); padding-top: 12px; }
+.license-pass-snippet pre { grid-column: 1 / -1; overflow: auto; margin: 0; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-inset); padding: 10px; color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; white-space: pre-wrap; }
+.license-pass-pool-actions { display: flex; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.license-pass-selection-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border-bottom: 1px solid var(--border-soft); padding: 10px 0; color: var(--text-strong); font-size: 12px; }
+.license-pass-selection-summary .panel-note { flex: 1 1 220px; }
+.license-pass-pool-row { display: grid; grid-template-columns: 30px minmax(0, 1.6fr) minmax(130px, .9fr) minmax(140px, 1fr) minmax(0, 1.6fr); min-height: 70px; align-items: center; gap: 10px; border-bottom: 1px solid var(--border-soft); padding: 9px 12px; }
+.license-pass-pool-row:last-child { border-bottom: 0; }
+.license-pass-pool-row.is-configured { background: color-mix(in srgb, var(--accent-soft) 38%, transparent); }
+.license-pass-pool-row.is-selected { box-shadow: inset 3px 0 var(--accent); background: color-mix(in srgb, var(--accent-soft) 62%, transparent); }
+.license-pass-pool-row input:disabled { cursor: not-allowed; opacity: .55; }
+.license-pass-activity-list { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-inset); }
+.license-pass-activity-row { display: grid; grid-template-columns: minmax(120px, 1.3fr) minmax(100px, .8fr) minmax(100px, .8fr) minmax(120px, 1.2fr) auto; align-items: center; gap: 10px; border-bottom: 1px solid var(--border-soft); padding: 10px 12px; }
+.license-pass-activity-row:last-child { border-bottom: 0; }
+.license-pass-activity-row > div:first-child { display: grid; gap: 3px; }
+.license-pass-activity-row > div:first-child span { color: var(--text-subtle); font-size: 10px; }
+.license-pass-activity-row .license-pass-row-fact strong { font-variant-numeric: tabular-nums; }
 
 .messages-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, .65fr); gap: 16px; align-items: start; }
 .message-center-panel, .message-status-panel { overflow: hidden; }
@@ -1574,6 +1601,11 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .insights-grid, .messages-grid, .incentives-hero-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 900px) {
+  .license-pass-config-grid { grid-template-columns: minmax(0, 1fr); }
+  .license-pass-term-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .license-pass-pool-actions { justify-content: flex-start; width: 100%; }
+}
+@media (max-width: 900px) {
   .operator-context-bar { grid-template-columns: minmax(0, 1fr) auto; }
   .operator-context-copy { grid-column: 1 / -1; }
   .operator-context-filter { grid-column: 1 / -1; justify-content: flex-start; }
@@ -1598,6 +1630,11 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .task-detail-grid { grid-template-columns: minmax(0, 1fr); }
   .license-pass-preview, .message-empty-state { flex-direction: column; }
   .license-pass-builder { grid-template-columns: minmax(0, 1fr); }
+  .license-pass-config-grid, .license-pass-term-inputs { grid-template-columns: minmax(0, 1fr); }
+  .license-pass-config-grid > .license-pass-terms { grid-column: auto; }
+  .license-pass-checkbox { padding-top: 0; }
+  .license-pass-pool-actions { align-items: stretch; }
+  .license-pass-pool-actions > [data-slot="button"] { flex: 1 1 160px; }
   /* The eligibility reason is the point of this surface, so the row stacks
      instead of scrolling the explanation off the right edge. */
   .license-pass-inventory-list { overflow: visible; }
@@ -1616,6 +1653,12 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-pass-handoff-row .license-pass-row-reason { grid-column: 2; }
   .license-pass-handoff-row > [data-slot="button"] { grid-column: 2; justify-self: start; }
   .license-pass-handoff-row > .panel-note { grid-column: 2; }
+  .license-pass-pool-row { grid-template-columns: 30px minmax(0, 1fr); align-items: start; gap: 7px 9px; padding: 12px; }
+  .license-pass-pool-row > .min-w-0, .license-pass-pool-row > .status-badge, .license-pass-pool-row > .license-pass-row-fact, .license-pass-pool-row > .license-pass-row-reason { grid-column: 2; }
+  .license-pass-pool-row > .status-badge { justify-self: start; }
+  .license-pass-pool-row .license-pass-row-fact { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .license-pass-activity-row { grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .license-pass-activity-row > .status-badge, .license-pass-activity-row > [data-slot="button"] { justify-self: start; }
   .message-empty-state { min-height: 200px; }
   .message-composer-heading-actions { justify-content: flex-start; width: 100%; }
   .message-assist-queue-row { flex-direction: column; }

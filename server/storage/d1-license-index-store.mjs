@@ -24,12 +24,15 @@
  * ----------------------------
  * `license_index_records` is a chunked projection of the records the index
  * serves, and the state row carries the progress: how many records are indexed,
- * the provider's own total, and whether the build finished. A chunk's index is
- * derived from the record's position in the index, so the row set is a prefix the
- * build only ever extends, and "what this isolate believes D1 holds" is a record
- * count rather than a comparison of every row. The one row that is rewritten is
- * the trailing partial chunk, which grows as records arrive and is the reason
- * every write here is an upsert.
+ * the provider's own total, and whether the build finished. A complete state
+ * with a null `page_size` is the durable directory's membership seed: every
+ * account ID is present, but detailed `licenses.list` metadata is still being
+ * filled by a replacement slot. A chunk's index is derived from the record's
+ * position in the index, so the row set is a prefix the build only ever extends,
+ * and "what this isolate believes D1 holds" is a record count rather than a
+ * comparison of every row. The one row that is rewritten is the trailing partial
+ * chunk, which grows as records arrive and is the reason every write here is an
+ * upsert.
  *
  * Three rules make resume safe rather than merely possible:
  *

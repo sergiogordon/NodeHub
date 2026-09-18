@@ -2,13 +2,14 @@
  * License Pass Widget: the provider contract for handing a requesting device
  * one usable, unassigned license lease.
  *
- * Every shape here was re-derived read-only from the shipped public portal
- * bundle on 2026-09-16 (https://manage.unetwork.io/assets/index-BGqiL0r9.js).
- * The lease-state vocabulary, the default-terms fallback chain, and both write
- * bodies are source-observed request/response shapes, not captured successful
- * mutations. Nothing here enables a provider write: the single write path needs
- * a source-controlled approval constant and an explicit runtime opt-in, and it
- * makes one attempt per command before reading back.
+ * The lease-state vocabulary and term fallback chain were re-derived from the
+ * shipped public portal bundle on 2026-09-17
+ * (https://manage.unetwork.io/assets/index-BGqiL0r9.js). PR #15 additionally
+ * verified one safe live generation through the portal: the two write bodies
+ * and the selected-license code-bearing readback are now wrapped by the
+ * narrow issueLeaseCode adapter below. The source-controlled approval constant
+ * and explicit runtime opt-in still keep every provider write disabled by
+ * default.
  */
 
 import { ProviderError } from "./provider-http.mjs";
@@ -226,6 +227,15 @@ export const LICENSE_PASS_CREATE_LEASE_COMMAND = Object.freeze({
   liveAccepted: false,
 });
 
+/** The code-bearing read the official portal performs after generation. */
+export const LICENSE_PASS_LEASE_READ_COMMAND = Object.freeze({
+  id: "lease.id-by-license",
+  path: "/rest/v1/rpc/get_lease_id_by_license",
+  method: "POST",
+  bodyKeys: Object.freeze(["licenseid"]),
+  readbackRequired: true,
+});
+
 export const LICENSE_PASS_WRITE_COMMANDS = Object.freeze([LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_CREATE_LEASE_COMMAND]);
 
 export function getLicensePassWriteCommand(id) {
@@ -340,5 +350,113 @@ export async function writeLicensePassLease({ session = {}, selection, request, 
     readback: row,
     reason: verified ? "readback_confirmed" : attempt.create === "failed" ? "write_attempt_failed" : "readback_not_confirmed",
     checkedAt: new Date(now()).toISOString(),
+  });
+}
+
+const LEASE_CODE_PATTERN = /^[^\x00-\x1F\x7F]{1,256}$/;
+
+function isTimestamp(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function normalizeIssuedLeaseReadback(value, licenseId, terms) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ProviderError("LEASE_CODE_READBACK_INVALID", 502);
+  if (value.licenseId !== undefined && value.licenseId !== licenseId) throw new ProviderError("LEASE_CODE_READBACK_MISMATCH", 502);
+  if (!LEASE_CODE_PATTERN.test(value.leaseCode) || !isTimestamp(value.startAt) || !isTimestamp(value.endAt)) {
+    throw new ProviderError("LEASE_CODE_READBACK_INVALID", 502);
+  }
+  if (value.sharePercentage !== terms.sharePercentage || value.minUptimePercentage !== terms.minUptimePercentage) {
+    throw new ProviderError("LEASE_CODE_READBACK_MISMATCH", 502);
+  }
+  return Object.freeze({
+    code: value.leaseCode,
+    startAt: value.startAt,
+    endAt: value.endAt,
+    sharePercentage: value.sharePercentage,
+    minUptimePercentage: value.minUptimePercentage,
+  });
+}
+
+function assertIssueLeaseOwnership({ licenseId, row, ownerWalletAddress }) {
+  if (
+    !row
+    || typeof row !== "object"
+    || Array.isArray(row)
+    || row.id !== licenseId
+    || typeof ownerWalletAddress !== "string"
+    || typeof row.ownerWalletAddress !== "string"
+    || row.ownerWalletAddress.toLowerCase() !== ownerWalletAddress.toLowerCase()
+  ) {
+    throw new ProviderError("LICENSE_PASS_OWNER_UNVERIFIED", 401);
+  }
+}
+
+/**
+ * Narrow internal provider adapter for the verified two-write generation flow.
+ * A lost create response is resolved by one readback only; the create is
+ * never retried.
+ */
+export async function issueLeaseCode({
+  session = {},
+  ownerWalletAddress,
+  row,
+  selection,
+  request,
+  readback,
+  enabled = false,
+  settingsCommand = LICENSE_PASS_SETTINGS_COMMAND,
+  command = LICENSE_PASS_CREATE_LEASE_COMMAND,
+  readbackCommand = LICENSE_PASS_LEASE_READ_COMMAND,
+  now = Date.now,
+} = {}) {
+  assertLicensePassWriteEnabled({ enabled, commands: [settingsCommand, command] });
+  if (typeof request !== "function" || typeof readback !== "function") throw new ProviderError("LICENSE_PASS_TRANSPORT_REQUIRED", 500);
+  if (!selection || typeof selection !== "object" || Array.isArray(selection)) throw new ProviderError("LICENSE_PASS_TARGET_INVALID", 400);
+
+  const licenseId = normalizeLicenseId(selection.licenseId);
+  const owner = ownerWalletAddress ?? session.walletAddress;
+  assertIssueLeaseOwnership({ licenseId, row, ownerWalletAddress: owner });
+  if (row.isLeased !== false || row.isBound !== false || row.flagged === true || row.inTransit === true) {
+    throw new ProviderError("LICENSE_PASS_TARGET_NOT_ELIGIBLE", 409);
+  }
+  const eligibility = evaluateLicensePassEligibility({ licenseId, row, ownerWalletAddress: owner });
+  if (!eligibility.eligible) throw new ProviderError("LICENSE_PASS_TARGET_NOT_ELIGIBLE", 409);
+
+  const terms = resolveLicensePassTerms({ requested: selection });
+  const settingsBody = buildLicensePassSettingsBody({ ...selection, ...terms });
+  const createBody = buildLicensePassCreateLeaseBody({ ...selection, ...terms });
+  try {
+    await request(settingsCommand.path, { method: settingsCommand.method, accessToken: session.accessToken, body: settingsBody });
+  } catch {
+    throw new ProviderError("LEASE_CODE_SETTINGS_WRITE_FAILED", 502);
+  }
+
+  let createFailed = false;
+  try {
+    await request(command.path, { method: command.method, accessToken: session.accessToken, body: createBody });
+  } catch {
+    createFailed = true;
+  }
+
+  let readbackValue;
+  try {
+    readbackValue = await readback({
+      licenseId,
+      session,
+      command: readbackCommand,
+      body: { licenseid: licenseId },
+    });
+  } catch {
+    throw new ProviderError(createFailed ? "LEASE_CODE_GENERATION_UNCONFIRMED" : "LEASE_CODE_READBACK_FAILED", 502);
+  }
+  const lease = normalizeIssuedLeaseReadback(readbackValue, licenseId, terms);
+  return Object.freeze({
+    licenseId,
+    code: lease.code,
+    startAt: lease.startAt,
+    endAt: lease.endAt,
+    sharePercentage: lease.sharePercentage,
+    minUptimePercentage: lease.minUptimePercentage,
+    issuedAt: new Date(now()).toISOString(),
   });
 }

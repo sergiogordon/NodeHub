@@ -33,6 +33,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createBffRequestHandler } from "../bff.mjs";
 import { runNodeHandler } from "../runtime/http-bridge.mjs";
 import { createD1EarningLicenseSnapshotStore } from "./d1-earning-history-store.mjs";
+import { createD1WalletSessionStore } from "./d1-session-store.mjs";
 import { createD1TenantDirectory } from "./d1-tenant-store.mjs";
 import { readMigrationSql, readMigrations } from "./migration-fixtures.mjs";
 
@@ -140,10 +141,17 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     assert.deepEqual(names, [
       "accounts", "audit_events", "auth_challenges", "billing_events",
       "earning_history", "fleet_scan_jobs", "license_index_records",
-      "license_index_state", "license_pass_configs", "license_pass_jobs",
-      "license_pass_pool", "license_pass_reservations", "organization_members",
-      "organizations", "sessions", "subscriptions", "usage_counters",
+      "license_index_state", "license_pass_allocations", "license_pass_configs", "license_pass_jobs",
+      "license_pass_pool", "license_pass_reservations", "message_scan_items", "message_scan_runs", "organization_members",
+      "organizations", "sessions", "subscriptions", "support_drafts",
+      "support_policy_entries", "support_reply_examples", "support_thread_contexts",
+      "usage_counters",
     ]);
+    const poolIndexes = (await schemaDb.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name LIKE 'license_pass_pool_%' ORDER BY name").all()).results;
+    assert.ok(poolIndexes.some((row) => row.name === "license_pass_pool_allocatable" && /WHERE state = 'available' AND lease_state = 'not_leased'/.test(row.sql)));
+    const allocationSql = (await schemaDb.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'license_pass_allocations'").first()).sql;
+    assert.match(allocationSql, /FOREIGN KEY \(tenant_id, reservation_id\)\s+REFERENCES license_pass_reservations \(tenant_id, reservation_id\)/);
+    assert.match(allocationSql, /license_pass_allocations_reason_pair/);
 
     const insertAccount = (id, subject, wallet) => schemaDb
       .prepare("INSERT INTO accounts (id, unetwork_subject, wallet_address, status, plan_id, created_at, updated_at) VALUES (?, ?, ?, 'active', 'pilot', ?, ?)")
@@ -213,6 +221,38 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     assert.equal(data.accountId, accountRow.id);
     assert.equal(data.planId, "pilot");
     assert.deepEqual(data.entitlements.capabilities, ["account.read", "message.assist"]);
+  });
+
+  it("resolves a live encrypted provider session by tenant without selecting an expired bearer", async () => {
+    const sessions = createD1WalletSessionStore({ db, storageKey: STORAGE_KEY });
+    await sessions.hydrate();
+    const loaded = await sessions.loadSessionByTenant(accountRow.id);
+    assert.ok(loaded);
+    assert.equal(loaded.session.tenantId, accountRow.id);
+    assert.equal(loaded.session.accessToken, "access-subject-one");
+    assert.equal(loaded.session.refreshToken, "refresh-subject-one");
+
+    // A newer row with an already-expired access token must not shadow the
+    // still-live provider session. The lookup is account-scoped and bounded,
+    // while the raw database values remain ciphertext.
+    const expired = {
+      ...loaded.session,
+      accessToken: "expired-access",
+      refreshToken: "expired-refresh",
+      accessExpires: 1,
+      expires: Date.now() + 60 * 60 * 1000,
+      refreshing: null,
+    };
+    sessions.sessions.set("z".repeat(43), expired);
+    sessions.persist();
+    await sessions.flush();
+    const selected = await sessions.loadSessionByTenant(accountRow.id);
+    assert.ok(selected);
+    assert.equal(selected.session.accessToken, "access-subject-one");
+    assert.notEqual(selected.id, "z".repeat(43));
+    const stored = await db.prepare("SELECT encrypted_access_token, encrypted_refresh_token FROM sessions WHERE id = ?").bind("z".repeat(43)).first();
+    assert.match(stored.encrypted_access_token, /^v1\./);
+    assert.equal(stored.encrypted_access_token.includes("expired-access"), false);
   });
 
   it("keeps a second identity in its own tenant", async () => {

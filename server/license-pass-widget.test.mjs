@@ -3,9 +3,9 @@
  *
  * WHY these assertions are shaped this way: the emitted script runs on a
  * partner's page, so the invariants worth locking down are the ones a later
- * edit could silently break - the three API paths the runtime lane serves, the
- * anonymous request posture, the idempotency key persistence, the absence of
- * HTML-injection helpers, and byte-stable output from the exporter.
+ * edit could silently break - the public request API path, the anonymous
+ * request posture, the in-memory idempotency key, the absence of storage,
+ * polling, and HTML-injection helpers, and byte-stable output from the exporter.
  */
 
 import assert from "node:assert/strict";
@@ -59,35 +59,33 @@ test("the emitted script names every API path the runtime lane must serve", () =
   const source = licensePassWidgetScript();
   for (const route of [
     "/api/public/license-pass/widget/",
-    "/api/public/license-pass/claim",
-    "/api/public/license-pass/pass/",
+    "/api/public/license-pass/request",
   ]) {
     assert.ok(source.includes(route), `script source is missing ${route}`);
   }
-  assert.ok(source.includes(LICENSE_PASS_WIDGET_CLAIM_HEADER));
+  assert.equal(typeof LICENSE_PASS_WIDGET_CLAIM_HEADER, "string");
   assert.ok(source.includes(LICENSE_PASS_WIDGET_ATTRIBUTE));
   assert.ok(source.includes(LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE));
   assert.ok(source.includes(LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE));
   assert.ok(source.includes(LICENSE_PASS_WIDGET_SCRIPT_PATH));
 });
 
-test("the emitted script stays anonymous and persists its idempotency key", () => {
+test("the emitted script stays anonymous and does not persist the lease credential", () => {
   const source = licensePassWidgetScript();
   assert.ok(source.includes('credentials: "omit"'));
-  // One anonymous request per contract call: descriptor, claim, pass readback.
-  assert.equal(occurrences(source, 'credentials: "omit"'), 3);
-  assert.ok(source.includes("localStorage"));
-  assert.ok(source.includes("localStorage.setItem"));
+  // One anonymous request per contract call: descriptor and issuance.
+  assert.equal(occurrences(source, 'credentials: "omit"'), 2);
+  assert.equal(source.includes("localStorage"), false);
+  assert.equal(source.includes("sessionStorage"), false);
+  assert.equal(source.includes("setTimeout"), false);
+  assert.equal(source.includes("setInterval"), false);
+  assert.equal(source.includes("/api/public/license-pass/claim"), false);
+  assert.equal(source.includes("/api/public/license-pass/pass/"), false);
   assert.ok(source.includes("crypto.getRandomValues"));
-  assert.ok(source.includes('"nodehub.license-pass."'));
   // The API base is derived from the script's own src; no host is hardcoded.
   assert.ok(source.includes("doc.currentScript"));
   assert.equal(source.includes("://"), false, "script source must not contain a literal origin");
-  // Polling stays bounded and slower than the 3s floor the contract requires.
-  const interval = /var POLL_INTERVAL_MS = (\d+);/.exec(source);
-  assert.ok(interval);
-  assert.ok(Number(interval[1]) >= 3000);
-  assert.ok(/var MAX_POLLS = (\d+);/.test(source));
+  assert.equal(source.includes("leaseCode"), true);
 });
 
 test("the emitted script keeps every reference inside one namespaced guard", () => {
@@ -240,27 +238,8 @@ function fakeNode(tag) {
   return node;
 }
 
-function memoryStorage() {
-  const map = new Map();
-  return {
-    map,
-    getItem: (key) => (map.has(key) ? map.get(key) : null),
-    setItem: (key, value) => map.set(key, String(value)),
-    removeItem: (key) => map.delete(key),
-  };
-}
-
-function blockedStorage() {
-  const refuse = () => {
-    throw new Error("storage blocked by the browser");
-  };
-  return { getItem: refuse, setItem: refuse, removeItem: refuse };
-}
-
-function createPage({ storage, respond }) {
+function createPage({ respond }) {
   const requests = [];
-  const timers = [];
-  let nextTimerId = 1;
   const mount = fakeNode("div");
   mount.setAttribute(LICENSE_PASS_WIDGET_ATTRIBUTE, WIDGET_ID);
   mount.setAttribute(LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE, TOKEN);
@@ -272,15 +251,6 @@ function createPage({ storage, respond }) {
         for (let index = 0; index < array.length; index += 1) array[index] = (index * 37 + 11) % 256;
         return array;
       },
-    },
-    localStorage: storage,
-    setTimeout(handler, delay) {
-      timers.push({ id: nextTimerId, handler, delay });
-      return nextTimerId++;
-    },
-    clearTimeout(id) {
-      const index = timers.findIndex((timer) => timer.id === id);
-      if (index !== -1) timers.splice(index, 1);
     },
     async fetch(url, options) {
       requests.push({ url, options });
@@ -298,7 +268,7 @@ function createPage({ storage, respond }) {
     getElementsByTagName: () => [script],
     addEventListener() {},
   };
-  return { windowObject, requests, timers, mount };
+  return { windowObject, requests, mount };
 }
 
 const EXPECTED_REQUEST_ID = Array.from(
@@ -317,21 +287,11 @@ function openDescriptor() {
   };
 }
 
-test("the emitted script mounts once, claims with one key, and renders the lease code", async () => {
-  const storage = memoryStorage();
+test("the emitted script mounts once, requests one lease, and renders the code", async () => {
   const page = createPage({
-    storage,
-    respond: (url) => {
-      if (url.endsWith("/api/public/license-pass/claim")) {
-        // The public answer carries a label and no provider license id, which is
-        // exactly what this fixture must prove the script can render from.
-        return { status: 200, body: { version: 1, route: "/api/public/license-pass/claim", state: "ok", data: { passId: "pass_1", widgetId: WIDGET_ID, state: "reserved", issuedAt: "2026-09-16T00:00:00.000Z", expiresAt: "2026-09-16T00:01:00.000Z", licenseLabel: "Acme", leaseCode: "", providerGeneration: "queued", providerGenerationReason: "WRITE_NOT_APPROVED", replayed: false } } };
-      }
-      if (url.includes("/api/public/license-pass/pass/")) {
-        return { status: 200, body: { version: 1, route: "/api/public/license-pass/pass", state: "ok", data: { passId: "pass_1", widgetId: WIDGET_ID, state: "assigned", issuedAt: "2026-09-16T00:00:00.000Z", expiresAt: "2026-09-16T00:30:00.000Z", licenseLabel: "Acme", leaseCode: "LEASE-1234-5678", providerGeneration: "completed", providerGenerationReason: "READBACK_CONFIRMED", replayed: false } } };
-      }
-      return openDescriptor();
-    },
+    respond: (url) => url.endsWith("/api/public/license-pass/request")
+      ? { status: 200, body: { version: 1, route: "/api/public/license-pass/request", state: "ok", data: { leaseCode: "LEASE-1234-5678", issuedAt: "2026-09-16T00:00:00.000Z", leaseEndsAt: "2026-10-16T00:00:00.000Z", uloSharePercentage: 50, minimumUptimePercentage: 30, licenseId: "license-should-not-render", alias: "secret provider label" } } }
+      : openDescriptor(),
   });
 
   const before = new Set(Object.keys(page.windowObject));
@@ -356,74 +316,45 @@ test("the emitted script mounts once, claims with one key, and renders the lease
   assert.equal(page.requests[0].options.credentials, "omit");
 
   button.click();
+  button.click();
   assert.equal(button.disabled, true);
   assert.equal(button.textContent, "Reserving a license pass...");
   await flush();
   assert.equal(page.requests.length, 2);
-  const claim = page.requests[1];
-  assert.equal(claim.url, `${ORIGIN}/api/public/license-pass/claim`);
-  assert.equal(claim.options.credentials, "omit");
-  assert.equal(claim.options.headers["content-type"], "application/json");
-  // Canonical wire name: the server reads `requestKey`, and the same value is
-  // presented back to the pass read as the claim header.
-  assert.deepEqual(JSON.parse(claim.options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: EXPECTED_REQUEST_ID });
+  const request = page.requests[1];
+  assert.equal(request.url, `${ORIGIN}/api/public/license-pass/request`);
+  assert.equal(request.options.credentials, "omit");
+  assert.equal(request.options.headers["content-type"], "application/json");
+  assert.deepEqual(JSON.parse(request.options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: EXPECTED_REQUEST_ID });
   assert.ok(EXPECTED_REQUEST_ID.length < 128);
-  assert.equal(button.disabled, true);
-  assert.equal(page.timers.length, 1);
-  assert.ok(page.timers[0].delay >= 3000);
-
-  page.timers[0].handler();
-  await flush();
-  const readback = page.requests[2];
-  assert.equal(readback.url, `${ORIGIN}/api/public/license-pass/pass/pass_1`);
-  assert.equal(readback.options.headers[LICENSE_PASS_WIDGET_CLAIM_HEADER], EXPECTED_REQUEST_ID);
-  assert.equal(readback.options.credentials, "omit");
   assert.equal(shell.children[2].textContent, "LEASE-1234-5678");
+  assert.equal(shell.children.map((child) => child.textContent).join(" ").includes("license-should-not-render"), false);
   assert.equal(button.disabled, true);
   assert.equal(button.textContent, "License pass ready");
-  // Locale-formatted expiry follows the alias, so only the prefix is stable.
-  assert.ok(shell.children[1].textContent.startsWith("License Acme"));
-  // The idempotency key and pass id are persisted for the next page load.
-  assert.deepEqual(JSON.parse(storage.map.get(`nodehub.license-pass.${WIDGET_ID}`)), {
-    requestKey: EXPECTED_REQUEST_ID,
-    passId: "pass_1",
-  });
+  assert.ok(shell.children[1].textContent.includes("active until"));
 });
 
-test("a page reload replays the stored pass instead of claiming a second one", async () => {
-  const storage = memoryStorage();
-  storage.setItem(`nodehub.license-pass.${WIDGET_ID}`, JSON.stringify({ requestKey: EXPECTED_REQUEST_ID, passId: "pass_1" }));
+test("a new mount uses a fresh in-memory request key", async () => {
   const page = createPage({
-    storage,
-    respond: (url) => {
-      if (url.endsWith("/api/public/license-pass/claim")) throw new Error("a reload must not claim a new pass");
-      if (url.includes("/api/public/license-pass/pass/")) {
-        return { status: 200, body: { version: 1, route: "/api/public/license-pass/pass", state: "ok", data: { passId: "pass_1", widgetId: WIDGET_ID, state: "assigned", issuedAt: "2026-09-16T00:00:00.000Z", expiresAt: "2026-09-16T00:30:00.000Z", licenseLabel: "Acme", leaseCode: "LEASE-1234-5678", providerGeneration: "completed", providerGenerationReason: "READBACK_CONFIRMED", replayed: true } } };
-      }
-      return { status: 200, body: { version: 1, route: "/api/public/license-pass/widget", state: "ok", data: { widgetId: WIDGET_ID, name: "Acme pass", terms: "One pass per visitor.", state: "closed", available: false, availableCount: 0, reservationTtlMs: 60000 } } };
-    },
+    respond: (url) => url.endsWith("/api/public/license-pass/request")
+      ? { status: 200, body: { version: 1, route: "/api/public/license-pass/request", state: "ok", data: { leaseCode: "LEASE-1234-5678", issuedAt: "2026-09-16T00:00:00.000Z", leaseEndsAt: "2026-10-16T00:00:00.000Z", uloSharePercentage: 50, minimumUptimePercentage: 30 } } }
+      : openDescriptor(),
   });
   const run = new Function("window", "document", licensePassWidgetScript());
   run(page.windowObject, page.windowObject.document);
   await flush();
   assert.equal(page.requests.length, 1);
-  assert.equal(page.timers.length, 1);
-  page.timers[0].handler();
+  page.mount.children[0].children[0].click();
   await flush();
   assert.equal(page.requests.length, 2);
-  assert.equal(page.requests[1].options.headers[LICENSE_PASS_WIDGET_CLAIM_HEADER], EXPECTED_REQUEST_ID);
   assert.equal(page.mount.children[0].children[2].textContent, "LEASE-1234-5678");
 });
 
-test("the emitted script still reserves a pass when localStorage refuses every call", async () => {
+test("the emitted script does not depend on browser storage", async () => {
   const page = createPage({
-    storage: blockedStorage(),
-    respond: (url) => {
-      if (url.endsWith("/api/public/license-pass/claim")) {
-        return { status: 409, body: { version: 1, route: "/api/public/license-pass/claim", state: "error", error: { code: "LICENSE_PASS_POOL_EMPTY" } } };
-      }
-      return openDescriptor();
-    },
+    respond: (url) => url.endsWith("/api/public/license-pass/request")
+      ? { status: 409, body: { version: 1, route: "/api/public/license-pass/request", state: "error", error: { code: "LICENSE_PASS_POOL_EMPTY" } } }
+      : openDescriptor(),
   });
   const run = new Function("window", "document", licensePassWidgetScript());
   run(page.windowObject, page.windowObject.document);
@@ -432,8 +363,8 @@ test("the emitted script still reserves a pass when localStorage refuses every c
   const button = shell.children[0];
   button.click();
   await flush();
-  const claim = page.requests[1];
-  assert.deepEqual(JSON.parse(claim.options.body).requestKey, EXPECTED_REQUEST_ID);
+  const request = page.requests[1];
+  assert.deepEqual(JSON.parse(request.options.body).requestKey, EXPECTED_REQUEST_ID);
   // The pool-empty answer is a human sentence, never the raw error object.
   assert.equal(button.disabled, true);
   assert.equal(shell.children[1].textContent, "No license passes are available right now.");
@@ -442,7 +373,6 @@ test("the emitted script still reserves a pass when localStorage refuses every c
 
 test("a closed descriptor leaves the button unavailable with a short human message", async () => {
   const page = createPage({
-    storage: memoryStorage(),
     respond: () => ({
       status: 200,
       body: { version: 1, route: "/api/public/license-pass/widget", state: "ok", data: { widgetId: WIDGET_ID, name: "Acme pass", terms: "", state: "closed", available: false, availableCount: 0, reservationTtlMs: 60000 } },

@@ -32,15 +32,19 @@ conversation checks remain required.
 The index behavior below applies to browsing and queries with advanced filters,
 not to the interactive lookup described above.
 
-The Licenses workspace requests an authenticated inventory snapshot. The server
-builds that snapshot from the verified `licenses.list` pages, probing the
-largest contract-supported page first and adapting to the provider's effective
-page cap (falling back to the captured 100-row size) with a maximum concurrency
-of four. It reconciles the provider-reported total before marking the snapshot
-complete. Missing, duplicate, substituted, or drifting pages fail closed. A
-durable directory can answer with `building` progress while the next bounded
-invocation resumes the walk; no partial prefix is presented as a complete
-account inventory.
+The Licenses workspace requests an authenticated inventory snapshot. On the
+durable Cloudflare path, the server first seeds a complete identity catalog from
+the verified whole-account `licenses.ids` read, so every owned ID and alias can be
+searched immediately. That seed is marked `detailsComplete: false`; the
+verified `licenses.list` pages then build a detailed replacement behind it. The
+replacement probes the largest contract-supported page first and adapts to the
+provider's effective page cap (falling back to the captured 100-row size) with a
+maximum concurrency of four. It reconciles the provider-reported total before
+promoting the replacement. Missing, duplicate, substituted, or drifting pages
+fail closed. If neither a trusted seed nor a complete snapshot exists, a durable
+directory answers with `building` progress while the next bounded invocation
+resumes the walk; no partial list prefix is presented as a complete account
+inventory.
 
 The directory is keyed by the authenticated subject and wallet. The browser
 can send only a bounded query, page, page size, leased-only flag, and
@@ -100,11 +104,15 @@ The response's `licenses` array is the whole projected row set rather than one
 page, `counts` is the facet summary of those rows, and `coverage` is the same
 shape the search route publishes: `complete` with `indexedCount`,
 `providerTotal`, `indexedAt`, and an `indexing` progress object when a
-replacement is underway, or `building` with `indexedAt: null` and an empty
-`licenses` array. The provider-reported summary and activation-credit balance
-are read beside the index; if either fails, the envelope is `partial` with that
-source marked `error` and the complete rows are still returned, because a
-missing auxiliary read is not an empty fleet.
+replacement is underway. A membership seed also carries `detailsComplete: false`
+until detailed list rows are promoted; its identity rows remain usable for
+browsing and ID/alias search, while health/device facets and License Pass stay
+behind the completeness gate. Only when no trusted seed exists does the route
+return `building` with `indexedAt: null` and an empty `licenses` array. The
+provider-reported summary and activation-credit balance are read beside the
+index; if either fails, the envelope is `partial` with that source marked
+`error` and the complete rows are still returned, because a missing auxiliary
+read is not an empty fleet.
 
 The indexer first requests the largest supported page. If the provider returns
 the observed 20-row boundary instead, NodeHub adapts to that effective page

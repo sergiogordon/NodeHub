@@ -138,6 +138,31 @@ provider-backed intent knowledge, model-provider isolation/evaluation, and
 production idempotency still require separate accepted contracts before they
 should be added.
 
+## Server-side Support Brain context
+
+PR #17 adds a tenant-scoped context boundary without changing the deterministic
+assist or guarded send contracts above. In live loopback mode the following
+same-origin routes are available:
+
+- `GET /api/licenses/messaging/support-brain/draft?licenseId=<id>&page=<inventory-page>`
+  persists a bounded thread summary, selects only evidence mapped to the
+  classified intent, retrieves at most four approved replies from the same
+  tenant, and returns a structured draft plus policy/evidence provenance.
+- `GET /api/licenses/messaging/support-brain/context?threadId=<id>` reads the
+  durable summary for the authenticated tenant.
+- `POST /api/licenses/messaging/support-brain/feedback` accepts
+  `{ draftId, decision, finalReply }` after the operator's existing send review.
+  Approved unchanged/edited replies become retrieval examples; rejected drafts
+  never do.
+
+The default provider is deterministic and provider-agnostic. A future model
+adapter receives only a redacted, bounded prompt object containing current
+policy, prior summary, mapped live evidence, and approved examples. Tenant
+identity, provider credentials, wallet secrets, and raw upstream identifiers
+are not placed in that prompt. D1 migration `0008_support_brain.sql` stores
+contexts, policies, examples, drafts, and provenance with `(tenant_id, id)`
+keys; the Node profile uses the equivalent in-memory adapter for local work.
+
 ## Current acceptance boundary
 
 Automated unit and HTTP tests cover request shape, ownership checks, subject

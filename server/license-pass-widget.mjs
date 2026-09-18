@@ -113,9 +113,8 @@ export function licensePassWidgetAssetHeaders() {
  * Emitted widget source. Contract notes a reviewer should keep true:
  * - The API base comes from this script's own `src` origin, with the page origin
  *   as the only fallback, so no host is ever baked into a partner page.
- * - The idempotency key is a client-generated opaque id persisted per widget, so
- *   a second click or a reload replays the same claim instead of spending a
- *   second license.
+ * - The idempotency key is a client-generated opaque value held for the mounted
+ *   widget, so a second click in the same request cannot spend a second license.
  * - DOM is built with createElement plus textContent; no HTML parsing helpers.
  * - Every request is anonymous: credentials are omitted and the widget token is
  *   never rendered back into the page.
@@ -126,13 +125,8 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
   var WIDGET_ATTRIBUTE = __LICENSE_PASS_ATTRIBUTE__;
   var TOKEN_ATTRIBUTE = __LICENSE_PASS_TOKEN_ATTRIBUTE__;
   var TARGET_ATTRIBUTE = __LICENSE_PASS_TARGET_ATTRIBUTE__;
-  var CLAIM_HEADER = __LICENSE_PASS_CLAIM_HEADER__;
   var WIDGET_ROUTE = "/api/public/license-pass/widget/";
-  var CLAIM_ROUTE = "/api/public/license-pass/claim";
-  var PASS_ROUTE = "/api/public/license-pass/pass/";
-  var STORAGE_PREFIX = "nodehub.license-pass.";
-  var POLL_INTERVAL_MS = 3000;
-  var MAX_POLLS = 20;
+  var REQUEST_ROUTE = "/api/public/license-pass/request";
   var IDLE_LABEL = "Get a license pass";
   var BUSY_LABEL = "Reserving a license pass...";
   var DONE_LABEL = "License pass ready";
@@ -279,19 +273,13 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     // inside a target container is never cleared to make room.
     host.appendChild(shell);
 
-    var record = { key: STORAGE_PREFIX + widgetId, memory: "", blocked: false, busy: false, polls: 0, timer: 0 };
+    var record = { requestKey: opaqueId(), blocked: false, busy: false };
 
     function setStatus(message) {
       status.textContent = message;
     }
 
-    function stopTimer() {
-      if (record.timer) win.clearTimeout(record.timer);
-      record.timer = 0;
-    }
-
     function idle(message) {
-      stopTimer();
       record.blocked = false;
       record.busy = false;
       button.disabled = false;
@@ -300,7 +288,6 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     }
 
     function blocked(message) {
-      stopTimer();
       record.blocked = true;
       record.busy = false;
       button.disabled = true;
@@ -309,123 +296,15 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     }
 
     function assigned(data) {
-      stopTimer();
       record.busy = false;
       button.disabled = true;
       button.textContent = DONE_LABEL;
-      code.textContent = data.leaseCode.trim();
-      // The public answer carries a label, never a provider license id: the
-      // visitor does not need one to use the pass, and an id would name a row to
-      // probe the provider with. A server that also sends a nested license
-      // object is still read, so the two shapes cannot drift into a blank label.
-      var label = typeof data.licenseLabel === "string" ? data.licenseLabel.trim() : "";
-      if (!label && data.license && typeof data.license.alias === "string") label = data.license.alias.trim();
-      var until = expiryText(data.expiresAt);
+      code.textContent = typeof data.leaseCode === "string" ? data.leaseCode.trim() : "";
+      var until = expiryText(data.leaseEndsAt);
       var detail = [];
-      if (label) detail.push("License " + label);
       if (until) detail.push("active until " + until);
+      if (data.uloSharePercentage !== null && data.uloSharePercentage !== undefined) detail.push("ULO share " + data.uloSharePercentage + "%");
       setStatus(detail.join(", "));
-    }
-
-    function reservedMessage(data) {
-      var until = expiryText(data && data.expiresAt);
-      return until ? "Reserved. Waiting for your license until " + until + "." : "Reserved. Waiting for your license.";
-    }
-
-    function stored() {
-      var value = { id: "", pass: "" };
-      var raw = "";
-      try {
-        raw = win.localStorage.getItem(record.key) || "";
-      } catch (error) {
-        raw = "";
-      }
-      if (!raw) raw = record.memory;
-      else record.memory = raw;
-      if (!raw) return value;
-      try {
-        var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          if (typeof parsed.requestKey === "string" && parsed.requestKey.length > 0 && parsed.requestKey.length < 128) value.id = parsed.requestKey;
-          if (typeof parsed.passId === "string" && parsed.passId.length > 0 && parsed.passId.length < 128) value.pass = parsed.passId;
-        }
-      } catch (error) {
-        value = { id: "", pass: "" };
-      }
-      return value;
-    }
-
-    function remember(value) {
-      record.memory = JSON.stringify({ requestKey: value.id, passId: value.pass });
-      try {
-        win.localStorage.setItem(record.key, record.memory);
-      } catch (error) {
-        // A blocked or full localStorage keeps the in-memory copy for this page.
-      }
-    }
-
-    function forget() {
-      record.memory = "";
-      try {
-        win.localStorage.removeItem(record.key);
-      } catch (error) {
-        // Nothing to clean up when storage is unavailable.
-      }
-    }
-
-    // The same opaque id is reused across clicks and reloads, so the server
-    // replays the existing reservation instead of issuing a second pass.
-    function claimId() {
-      var value = stored();
-      if (value.id) return value.id;
-      value.id = opaqueId();
-      remember(value);
-      return value.id;
-    }
-
-    function poll(passId, requestKey) {
-      if (record.polls >= MAX_POLLS) {
-        record.polls = 0;
-        idle("Still working on this pass. Press the button again to check.");
-        return;
-      }
-      record.polls += 1;
-      record.timer = win.setTimeout(function () {
-        var headers = { accept: "application/json" };
-        headers[CLAIM_HEADER] = requestKey;
-        win.fetch(base + PASS_ROUTE + encodeURIComponent(passId), { method: "GET", credentials: "omit", headers: headers })
-          .then(readBody)
-          .then(function (result) {
-            if (result.status === 200 && result.body && result.body.data) {
-              var data = result.body.data;
-              if (data.state === "assigned" && typeof data.leaseCode === "string" && data.leaseCode.trim()) {
-                assigned(data);
-                return;
-              }
-              if (data.state === "expired") {
-                record.polls = 0;
-                forget();
-                idle("That pass expired. Press the button to reserve another one.");
-                return;
-              }
-              setStatus(reservedMessage(data));
-            }
-            poll(passId, requestKey);
-          })
-          .catch(function () {
-            poll(passId, requestKey);
-          });
-      }, POLL_INTERVAL_MS);
-    }
-
-    function resume() {
-      var value = stored();
-      if (!value.id || !value.pass) return;
-      record.busy = true;
-      button.disabled = true;
-      button.textContent = BUSY_LABEL;
-      setStatus("Checking your license pass...");
-      poll(value.pass, value.id);
     }
 
     function describe() {
@@ -444,54 +323,34 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
           var remaining = countOf(data.availableCount);
           var hasRoom = remaining === null ? data.available !== false : remaining > 0;
           terms.textContent = typeof data.terms === "string" ? data.terms.trim() : "";
-          // A visitor who already has a pass must be able to recover it even
-          // after the pool reaches zero or the owner closes the widget. The
-          // pass read is authorized by that visitor's own request key, not by
-          // current availability, so do not turn a reload into a dead end.
-          var persisted = stored();
-          if (persisted.id && persisted.pass) {
-            resume();
-            return;
-          }
           if (data.state !== "open" || data.available === false || !hasRoom) {
             blocked("No license passes are available right now.");
             return;
           }
           idle("");
-          resume();
         })
         .catch(function () {
           blocked("This license pass is unavailable right now.");
         });
     }
 
-    function claim() {
+    function requestPass() {
       if (record.busy || record.blocked) return;
-      // The wire field is requestKey: the same name the server reads, and the
-      // same value the pass read presents back. One key, one name, everywhere.
-      var requestKey = claimId();
       record.busy = true;
       button.disabled = true;
       button.textContent = BUSY_LABEL;
       setStatus("");
-      win.fetch(base + CLAIM_ROUTE, {
+      win.fetch(base + REQUEST_ROUTE, {
         method: "POST",
         credentials: "omit",
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ widgetId: widgetId, token: token, requestKey: requestKey }),
+        body: JSON.stringify({ widgetId: widgetId, token: token, requestKey: record.requestKey }),
       })
         .then(readBody)
         .then(function (result) {
           var data = result.status === 200 && result.body ? result.body.data : null;
-          if (data && typeof data.passId === "string" && data.passId) {
-            remember({ id: requestKey, pass: data.passId });
-            if (data.state === "assigned" && typeof data.leaseCode === "string" && data.leaseCode.trim()) {
-              assigned(data);
-              return;
-            }
-            record.polls = 0;
-            setStatus(reservedMessage(data));
-            poll(data.passId, requestKey);
+          if (data && typeof data.leaseCode === "string" && data.leaseCode.trim()) {
+            assigned(data);
             return;
           }
           var name = errorCode(result.body);
@@ -522,7 +381,7 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
         });
     }
 
-    button.addEventListener("click", claim);
+    button.addEventListener("click", requestPass);
 
     if (typeof win.fetch !== "function") {
       blocked("This browser cannot reserve a license pass.");

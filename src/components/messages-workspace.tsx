@@ -1,289 +1,251 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, ChevronRight, FileText, FolderOpen, LoaderCircle, LockKeyhole, Megaphone, MessageSquare, RefreshCw, Search, ShieldAlert, Sparkles, X } from "lucide-react";
-import { getMessageAssistBatch, type AccountStatus, type LicensesOverview, type MessageAssistBatch, type MessageAssistItem, type MessageAssistState } from "../lib/bff-client";
+import { ArrowLeft, ChevronRight, LoaderCircle, Megaphone, MessageSquare, RefreshCw, Search, X } from "lucide-react";
+import { getMessageScanStatus, startMessageScan, retryMessageScan, type AccountStatus, type LicensesOverview, type MessageAssistItem, type MessageScanResult } from "../lib/bff-client";
 import { formatTimestampUtc } from "../lib/reward-format";
-import { startResourceRead, type Resource } from "../lib/resource-state";
 import type { HistoryContext } from "./license-history";
 import { LicenseMessaging } from "./license-messaging";
 import { MessageBroadcastPanel } from "./messages-broadcast";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { useLicenseDirectorySearch } from "../lib/license-directory-search";
 import { LicenseDirectoryPagination } from "./license-directory-pagination";
 
-type License = NonNullable<LicensesOverview["licenses"]>[number] & { preparedAssist?: MessageAssistItem; preparedRevision?: number };
+type License = NonNullable<LicensesOverview["licenses"]>[number] & { preparedAssist?: MessageAssistItem };
+type InboxFilter = "needs_you" | "drafts_ready" | "waiting" | "all";
+type MessagesMode = "inbox" | "broadcast";
+type ScanState = { status: "idle" | "loading" | "complete" | "error"; data: MessageScanResult | null; error: string | null };
 
-// Messages is one workspace with three exclusive modes. Inbox is the default,
-// selecting an operator opens the conversation, and broadcast is its own
-// full-width mode so a one-to-one review is never rendered beside an
-// account-wide send.
-type MessagesMode = "inbox" | "conversation" | "broadcast";
+const FILTERS: Array<{ id: InboxFilter; label: string }> = [
+  { id: "needs_you", label: "Needs you" },
+  { id: "drafts_ready", label: "Drafts ready" },
+  { id: "waiting", label: "Waiting" },
+  { id: "all", label: "All conversations" },
+];
 
-// The inbox unmounts while a conversation or broadcast is open, so the query
-// lives in the workspace: returning to the inbox lands on the same search the
-// operator left, not an empty field.
-type OperatorSearchState = { query: string; page: number; retry: number; onQuery: (value: string) => void; onPage: (value: number) => void; onRetry: () => void };
-
-const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
-const messageActivity = (value: string | null | undefined) => {
+const compactId = (value: string) => value.length > 22 ? `${value.slice(0, 9)}…${value.slice(-8)}` : value;
+const activity = (value: string | null | undefined) => {
   const formatted = formatTimestampUtc(value);
-  return formatted === "—" ? "not reported" : `${formatted} UTC`;
+  return formatted === "—" ? "Activity not reported" : `${formatted} UTC`;
 };
-const shortId = (value: string) => value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
-const CONFIDENCE_LABELS: Record<MessageAssistItem["confidence"], string> = { high: "High confidence", medium: "Medium confidence", none: "No confidence recorded" };
-const LATEST_FROM_LABELS: Record<MessageAssistItem["context"]["latestFrom"], string> = { ulo: "the ULO", you: "you", none: "no messages" };
-
-// Triage groups a prepared batch by the next action for the operator, in the
-// order that work should be picked up. An assist state this build does not know
-// yet lands in review-required instead of being presented as a ready draft.
-const ASSIST_BUCKETS = [
-  { key: "escalation", label: "Escalation recommended", short: "escalation", variant: "warning", icon: ShieldAlert },
-  { key: "hold", label: "Review required", short: "review", variant: "warning", icon: AlertTriangle },
-  { key: "ready", label: "Draft ready", short: "ready", variant: "success", icon: FileText },
-  { key: "unavailable", label: "Unavailable", short: "unavailable", variant: "muted", icon: LockKeyhole },
-  { key: "no_action", label: "No reply needed", short: "no action", variant: "muted", icon: MessageSquare },
-] as const;
-type AssistBucket = typeof ASSIST_BUCKETS[number];
-const ASSIST_BUCKET_BY_KEY = new Map<string, AssistBucket>(ASSIST_BUCKETS.map(bucket => [bucket.key, bucket] as const));
-const assistBucket = (state: MessageAssistState | string): AssistBucket => ASSIST_BUCKET_BY_KEY.get(state) ?? ASSIST_BUCKETS[1];
-
-// The escalation payload names the facts the ULO has to supply. NodeHub never
-// invents a value for them, so the queue only asks for what policy requested.
-const ESCALATION_FACT_LABELS: Record<string, string> = {
-  account_email: "the email address on the Unetwork account",
-  license_id: "the license ID",
-  device_or_app_version: "the device and app version",
-  country_or_carrier: "the country and carrier",
-  issue_start: "the date the issue started",
-  steps_attempted: "the steps already attempted",
-  screenshot_or_transaction_reference: "a screenshot or transaction reference",
+const statusFor = (item: MessageAssistItem): Exclude<InboxFilter, "all"> => {
+  if (item.decision?.route === "no_action") return "waiting";
+  if (item.decision?.route === "ready") return "drafts_ready";
+  if (item.state === "ready") return "drafts_ready";
+  if (item.state === "no_action") return "waiting";
+  return "needs_you";
 };
-const escalationFactLabel = (fact: string) => ESCALATION_FACT_LABELS[fact] ?? fact.replaceAll("_", " ");
 
-function OperatorSearch({ search: state, selectedId, onSelect, historyContext, focusOnMount = false }: { search: OperatorSearchState; selectedId: string | null; onSelect: (license: License) => void; historyContext?: HistoryContext; focusOnMount?: boolean }) {
-  const { query } = state;
-  const searchInput = useRef<HTMLInputElement>(null);
-  // Returning from a conversation must land on the search control, and the
-  // check runs in the same task as the click, so focus in the commit phase
-  // rather than the next animation frame.
-  useLayoutEffect(() => {
-    if (focusOnMount) searchInput.current?.focus();
-  }, [focusOnMount]);
-  const searchActive = query.trim().length > 0;
-  const search = useLicenseDirectorySearch({ query, page: state.page, pageSize: 20, leasedOnly: true, identity: historyContext?.identity, revision: (historyContext?.revision ?? 0) + state.retry, enabled: Boolean(historyContext?.identity && searchActive), onUnauthorized: historyContext?.onUnauthorized });
-  const pending = searchActive && (!search || search.loading || search.data?.coverage.state === "building");
-  const error = searchActive ? search?.error : null;
-  const total = search?.data?.pagination.totalCount ?? 0;
-  const matches = searchActive ? search?.data?.licenses ?? [] : [];
-  // A partial read returns rows plus a non-empty `missing` list. Rendering that
-  // as "no matches" would present an outage as a definite empty result.
-  const incomplete = Boolean(searchActive && !error && (search?.partial || (search?.missing?.length ?? 0) > 0));
-  // Enter only auto-selects when the account-wide result really is unique; one
-  // row on a page of a larger result set is not a unique match.
-  const isUniqueMatch = matches.length === 1 && total <= 1;
-  const clear = () => { state.onQuery(""); state.onPage(1); searchInput.current?.focus(); };
-  return <Card className="message-target-panel">
-    <CardHeader className="message-panel-header"><div><CardTitle className="flex items-center gap-2"><Search size={16} aria-hidden="true" />Operators</CardTitle><p className="panel-note mt-1">Search every leased license on this account by alias or license ID. The account-wide index is reused, so a known operator never has to be found page by page.</p></div></CardHeader>
-    <CardContent>
-      <div className="message-target-controls">
-        <label className="message-search-field"><span className="sr-only">Search all licenses by alias or ID</span><Input ref={searchInput} name="license-search" autoComplete="off" aria-label="Search all licenses by alias or ID" aria-controls="message-target-results" type="search" maxLength={120} placeholder="Alias or license ID" value={query} onChange={event => { state.onQuery(event.target.value); state.onPage(1); }} onKeyDown={event => { if (event.key === "Escape" && query) { event.preventDefault(); clear(); } if (event.key === "Enter" && !event.nativeEvent.isComposing && !pending && !error && isUniqueMatch) { event.preventDefault(); onSelect(matches[0]); } }} /><Search size={15} aria-hidden="true" /></label>
-        {query && <Button size="icon" variant="ghost" aria-label="Clear license search" onClick={clear}><X size={15} aria-hidden="true" /></Button>}
-      </div>
-      {searchActive ? <>
-        <p className="message-result-status" role="status" aria-live="polite">{pending ? "Finding operators…" : `${total.toLocaleString()} matching ${total === 1 ? "license" : "licenses"}`}</p>
-        {error && <div className="message-target-empty" role="alert"><p>{error}</p><Button size="sm" variant="outline" onClick={state.onRetry}>Retry search</Button></div>}
-        {!pending && !error && incomplete && matches.length > 0 && <p className="message-result-status" role="status">Some results could not be loaded, so this list may be incomplete.</p>}
-        {!pending && !error && matches.length === 0 && <div className="message-target-empty"><p>{incomplete ? `Search did not return every result, so “${query.trim()}” may still match. Retry the search.` : `No leased licenses match “${query.trim()}”. Try a shorter alias or part of the ID.`}</p>{incomplete && <Button size="sm" variant="outline" onClick={state.onRetry}>Retry search</Button>}<Button variant="ghost" size="sm" onClick={clear}>Clear search</Button></div>}
-      </> : <p className="message-target-idle">Type an alias or license ID to search the whole account directory. Selecting a result opens the conversation workspace.</p>}
-      <div id="message-target-results" className="message-target-list" aria-busy={pending}>
-        {matches.map(license => <button key={license.id} type="button" className={`message-target-row ${selectedId === license.id ? "is-selected" : ""}`} aria-pressed={selectedId === license.id} onClick={() => onSelect(license)}><span className="message-target-copy"><strong>{license.alias || "Unnamed license"}</strong><span title={license.id}>{shortId(license.id)}</span></span><ChevronRight size={16} aria-hidden="true" /></button>)}
-      </div>
-      {searchActive && <LicenseDirectoryPagination label="Messaging license search" info={search?.data?.pagination} loading={pending} onChange={state.onPage} />}
-    </CardContent>
-  </Card>;
+function scanItemToAssist(item: MessageScanResult["items"][number]): MessageAssistItem {
+  const state = item.state === "drafts_ready" ? "ready" : item.state === "waiting" ? "no_action" : "hold";
+  const intent = item.decision?.intent;
+  const allowed = new Set<MessageAssistItem["intent"]>(["uptime_status", "maintenance", "rewards", "lease", "general", "sensitive_request", "escalation"]);
+  return {
+    source: "upstream",
+    engine: "nodehub-policy-v1",
+    state,
+    licenseId: item.licenseId ?? item.conversationId ?? item.dedupeKey,
+    alias: item.alias,
+    intent: allowed.has(intent as MessageAssistItem["intent"]) ? intent as MessageAssistItem["intent"] : "general",
+    risk: item.state === "drafts_ready" ? "assist" : "review",
+    confidence: item.state === "drafts_ready" ? "high" : "none",
+    summary: item.summary,
+    draft: item.draft,
+    reasonCode: item.reasonCode ?? item.failureCode ?? undefined,
+    evidence: [],
+    limitations: item.failureCode ? ["Preparation failed; review the live conversation before retrying."] : [],
+    latestMessageAt: item.latestActivityAt,
+    context: { returnedMessageCount: item.unreadCount, consideredMessageCount: item.unreadCount, latestFrom: item.state === "waiting" ? "you" : "ulo" },
+    fetchedAt: item.updatedAt,
+    decision: item.decision,
+  };
 }
+const statusLabel = (item: MessageAssistItem) => item.decision?.route === "blocked" ? "Blocked" : item.decision?.route === "escalation" ? "Escalation" : item.decision?.route === "no_action" ? "No reply needed" : item.decision?.route === "ready" ? "Draft ready" : item.state === "ready" ? "Draft ready" : item.state === "no_action" ? "Waiting" : item.state === "escalation" ? "Escalation" : "Needs review";
+const statusVariant = (item: MessageAssistItem) => item.decision?.route === "ready" || item.state === "ready" ? "success" : item.decision?.route === "no_action" || item.state === "no_action" ? "muted" : "warning";
 
-function LeasedOperatorBrowser({ data, missing, loading, selectedId, onSelect, pagination }: { data?: LicensesOverview | null; missing: string[]; loading: boolean; selectedId: string | null; onSelect: (license: License) => void; pagination?: ReactNode }) {
-  const inventory = data?.licenses ?? [];
-  const leased = inventory.filter(license => license.isLeased === true);
-  const failed = missing.includes("licenses.list");
-  const pending = loading && !data;
-  const status = pending ? "Loading the provider page…" : failed ? "Provider page unavailable" : `${leased.length.toLocaleString()} on this page`;
-  return <details className="message-browse-disclosure">
-    <summary><FolderOpen size={15} aria-hidden="true" />Browse leased operators<span>{status}</span></summary>
-    <div className="message-browse-body">
-      <p className="panel-note">This fallback lists one provider page of leased licenses. Search above to reach any leased license on the account without paging.</p>
-      {failed && !pending ? <div className="message-target-empty" role="alert"><p>The leased license list could not load. Search the account directory above, or reload this page.</p></div> : <>
-        <div className="message-target-list" aria-busy={pending}>
-          {leased.map(license => <button key={license.id} type="button" className={`message-target-row ${selectedId === license.id ? "is-selected" : ""}`} aria-pressed={selectedId === license.id} onClick={() => onSelect(license)}><span className="message-target-copy"><strong>{license.alias || "Unnamed license"}</strong><span title={license.id}>{shortId(license.id)}</span></span><ChevronRight size={16} aria-hidden="true" /></button>)}
-        </div>
-        {pending && <p className="message-result-status" role="status">Loading the current provider page…</p>}
-        {!pending && leased.length === 0 && <div className="message-target-empty"><p>No leased licenses on this provider page. Search the account directory above, or try another page.</p></div>}
-      </>}
-      {pagination}
+type SearchState = { query: string; page: number; retry: number; onQuery: (value: string) => void; onPage: (value: number) => void; onRetry: () => void };
+
+function DecisionDetails({ item }: { item: MessageAssistItem }) {
+  const decision = item.decision;
+  return <details className="message-decision-details">
+    <summary>Decision details</summary>
+    <div className="message-decision-body">
+      <p>{item.confidence === "none" ? "No confidence recorded" : `${item.confidence[0].toUpperCase()}${item.confidence.slice(1)} confidence`} · {item.context.consideredMessageCount.toLocaleString()} of {item.context.returnedMessageCount.toLocaleString()} returned messages considered.</p>
+      {item.reasonCode && <p><strong>Reason:</strong> {item.reasonCode}</p>}
+      {decision && <><p><strong>Route:</strong> {decision.route.replaceAll("_", " ")}</p><p><strong>Intent:</strong> {decision.intent.replaceAll("_", " ")}{decision.risk === null ? "" : ` · risk ${(decision.risk * 100).toFixed(0)}%`}</p>{decision.deterministicRules.length > 0 && <p><strong>Safety rules:</strong> {decision.deterministicRules.join(", ")}</p>}{decision.reason && <p><strong>Decision:</strong> {decision.reason}</p>}</>}
+      {item.evidence.length > 0 && <dl>{item.evidence.map(entry => <div key={`${entry.label}:${entry.value}`}><dt>{entry.label}</dt><dd>{entry.value}</dd></div>)}</dl>}
+      {item.limitations.length > 0 && <ul>{item.limitations.slice(0, 4).map(limitation => <li key={limitation}>{limitation}</li>)}</ul>}
     </div>
   </details>;
 }
 
-function AssistQueueRow({ item, target, onSelect }: { item: MessageAssistItem; target?: License; onSelect: (license: License, autoAssist?: boolean) => void }) {
-  const bucket = assistBucket(item.state);
-  const escalation = item.escalation;
-  const requestedFacts = escalation?.requestedFacts ?? [];
-  const verifiedFacts = escalation?.verifiedFacts ?? [];
-  const ready = item.state === "ready" && Boolean(item.draft);
-  return <article className="message-assist-queue-row">
-    <div className="message-assist-queue-copy">
-      <div className="message-assist-queue-row-heading"><strong>{item.alias || target?.alias || "Unnamed license"}</strong><Badge variant={bucket.variant}>{bucket.label}</Badge>{item.risk === "review" && item.state !== "hold" && item.state !== "escalation" && <Badge variant="muted">Review before send</Badge>}</div>
-      <span>{shortId(item.licenseId)} · {item.summary}</span>
-      {ready && item.draft && <p>{item.draft}</p>}
-      {escalation && <div className="message-assist-queue-escalation" role="note">
-        <ShieldAlert size={14} aria-hidden="true" />
-        <div>
-          <p>Unetwork&apos;s own support team owns this case. NodeHub has not contacted them.</p>
-          {requestedFacts.length > 0 && <p className="message-assist-queue-escalation-facts">Ask the ULO for {requestedFacts.map(escalationFactLabel).join(", ")}.</p>}
-        </div>
-      </div>}
-      <details className="message-assist-queue-why">
-        <summary>Why this suggestion</summary>
-        <div className="message-assist-queue-why-body">
-          <p className="message-assist-limitations">{CONFIDENCE_LABELS[item.confidence]}{item.reasonCode ? ` · Reason code ${item.reasonCode}` : ""} · considered {item.context.consideredMessageCount.toLocaleString()} of {item.context.returnedMessageCount.toLocaleString()} returned messages, latest from {LATEST_FROM_LABELS[item.context.latestFrom]}</p>
-          {item.evidence.length > 0 && <div className="message-assist-evidence"><div className="message-assist-section-label">Verified context used</div><dl>{item.evidence.map(evidence => <div key={`${evidence.label}:${evidence.value}`}><dt>{evidence.label}</dt><dd>{evidence.value}</dd></div>)}</dl></div>}
-          {verifiedFacts.length > 0 && <div className="message-assist-evidence"><div className="message-assist-section-label">Verified from this account</div><dl>{verifiedFacts.map(fact => <div key={`${fact.label}:${fact.value}`}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}</dl></div>}
-          {escalation && <p className="message-assist-limitations">Escalation destination: {escalation.destination}{escalation.reasonCode ? ` · ${escalation.reasonCode}` : ""}</p>}
-          {item.limitations.length > 0 && <div><div className="message-assist-section-label">Limitations</div><ul className="message-assist-queue-why-list">{item.limitations.map(limitation => <li key={limitation}>{limitation}</li>)}</ul></div>}
-        </div>
-      </details>
-    </div>
-    <Button size="sm" variant={ready ? "default" : "outline"} disabled={!target} onClick={() => target && onSelect({ ...target, preparedAssist: item }, false)}><FileText size={14} aria-hidden="true" />{ready ? "Open draft" : item.state === "escalation" ? "Open conversation" : "Open target"}</Button>
-  </article>;
+function SearchPanel({ search, selectedId, onSelect, historyContext, focusOnMount = false }: { search: SearchState; selectedId: string | null; onSelect: (license: License) => void; historyContext?: HistoryContext; focusOnMount?: boolean }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const active = search.query.trim().length > 0;
+  useLayoutEffect(() => { if (focusOnMount) inputRef.current?.focus(); }, [focusOnMount]);
+  const result = useLicenseDirectorySearch({
+    query: search.query,
+    page: search.page,
+    pageSize: 20,
+    leasedOnly: true,
+    identity: historyContext?.identity,
+    revision: (historyContext?.revision ?? 0) + search.retry,
+    enabled: Boolean(historyContext?.identity && active),
+    onUnauthorized: historyContext?.onUnauthorized,
+  });
+  const pending = active && Boolean(!result || result.loading || result.data?.coverage.state === "building");
+  const matches = active ? result?.data?.licenses ?? [] : [];
+  const incomplete = Boolean(active && !result?.error && (result?.partial || (result?.missing?.length ?? 0) > 0));
+  const clear = () => { search.onQuery(""); search.onPage(1); inputRef.current?.focus(); };
+  return <div className="message-inbox-search">
+    <label className="message-search-field"><span className="sr-only">Search all conversations</span><Input ref={inputRef} type="search" name="message-search" autoComplete="off" maxLength={120} placeholder="Search all licenses by alias or ID" aria-label="Search all conversations" aria-controls="message-target-results" value={search.query} onChange={event => { search.onQuery(event.target.value); search.onPage(1); }} onKeyDown={event => { if (event.key === "Escape" && search.query) { event.preventDefault(); clear(); } }} /><Search size={15} aria-hidden="true" /></label>
+    {search.query && <Button size="icon" variant="ghost" aria-label="Clear conversation search" onClick={clear}><X size={15} aria-hidden="true" /></Button>}
+    {active && <div id="message-target-results" className="message-search-results" aria-live="polite" aria-busy={pending}>
+      <p>{pending ? "Searching the account…" : `${result?.data?.pagination.totalCount?.toLocaleString() ?? 0} matching operators`}</p>
+      {result?.error && <div className="message-inline-error" role="alert"><span>{result.error}</span><Button size="sm" variant="outline" onClick={search.onRetry}>Retry search</Button></div>}
+      {!pending && !result?.error && matches.length === 0 && <p>{incomplete ? "Search coverage is incomplete. Retry before treating this as empty." : "No matching operators."}</p>}
+      {matches.map(license => <button key={license.id} type="button" className={`message-search-result ${selectedId === license.id ? "is-selected" : ""}`} onClick={() => onSelect(license)}><span><strong>{license.alias || "Unnamed operator"}</strong><small>{compactId(license.id)}</small></span><ChevronRight size={15} aria-hidden="true" /></button>)}
+      {active && <LicenseDirectoryPagination label="Conversation search" info={result?.data?.pagination} loading={pending} onChange={search.onPage} />}
+    </div>}
+  </div>;
 }
 
-function MessageAssistQueue({ data, missing, loading, identity, revision, onUnauthorized, onSelect }: { data?: LicensesOverview | null; missing: string[]; loading: boolean; identity: string; revision: number; onUnauthorized: () => void; onSelect: (license: License, autoAssist?: boolean) => void }) {
-  const page = data?.pagination?.page ?? 1;
-  const [requested, setRequested] = useState(false);
-  const [retry, setRetry] = useState(0);
-  const [resource, setResource] = useState<Resource<MessageAssistBatch> | null>(null);
-  const key = [identity, page, revision, retry].join(":");
-  const inventory = data?.licenses ?? [];
-  const byId = useMemo(() => new Map(inventory.map(license => [license.id, license])), [inventory]);
-  const leasedCount = inventory.filter(license => license.isLeased === true).length;
-  const canPrepare = !loading && !missing.includes("licenses.list") && leasedCount > 0;
+function ConversationRow({ item, target, selected, onSelect }: { item: MessageAssistItem; target?: License; selected: boolean; onSelect: (item: MessageAssistItem, target?: License) => void }) {
+  const title = item.alias || target?.alias || "Unnamed operator";
+  return <button type="button" className={`message-conversation-row ${selected ? "is-selected" : ""}`} aria-current={selected ? "true" : undefined} onClick={() => onSelect(item, target)}>
+    <span className="message-conversation-row-main"><span className="message-conversation-row-title"><strong>{title}</strong><Badge variant={statusVariant(item)}>{statusLabel(item)}</Badge></span><span className="message-conversation-row-summary">{item.summary}</span><span className="message-conversation-row-meta"><span>{compactId(item.licenseId)}</span><span>{activity(item.latestMessageAt)}</span></span></span>
+    <ChevronRight size={16} aria-hidden="true" />
+  </button>;
+}
 
-  useEffect(() => {
-    if (!requested) return;
-    return startResourceRead(key, signal => getMessageAssistBatch(page, 12, undefined, signal), setResource, onUnauthorized);
-  }, [key, onUnauthorized, page, requested]);
-  useEffect(() => {
-    setRequested(false);
-    setRetry(0);
-    setResource(null);
-  }, [identity, revision, page]);
-
-  const prepare = () => {
-    if (!canPrepare) return;
-    setRequested(true);
-    setRetry(value => value + 1);
-    setResource(null);
-  };
-  const items = resource?.data?.items ?? [];
-  const groups = ASSIST_BUCKETS.map(bucket => ({ bucket, items: items.filter(item => assistBucket(item.state).key === bucket.key) }));
-
-  return <Card className="message-assist-queue" aria-label="Reply triage queue">
-    <CardHeader className="message-panel-header"><div><CardTitle className="flex items-center gap-2"><Sparkles size={16} aria-hidden="true" />Reply triage queue</CardTitle><p className="panel-note mt-1">Prepare conservative, source-backed replies for the leased licenses on the current returned page. Each target is revalidated independently.</p></div><Badge variant="info">Current page · max 12</Badge></CardHeader>
-    <CardContent>
-      <div className="message-assist-queue-toolbar"><div className="message-assist-queue-stats" aria-live="polite">{resource?.data ? groups.map(({ bucket, items: bucketItems }) => <span key={bucket.key}><strong>{bucketItems.length}</strong> {bucket.short}</span>) : <span>{leasedCount.toLocaleString()} leased target{leasedCount === 1 ? "" : "s"} available on this page</span>}</div><Button size="sm" variant="outline" disabled={!canPrepare || resource?.loading === true} onClick={prepare}>{resource?.loading ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}{requested ? "Refresh this queue" : "Prepare replies for this queue"}</Button></div>
-      {loading ? <p role="status" className="loading-line">Loading the returned license page before preparing replies…</p> : !canPrepare && !requested ? <div className="message-assist-queue-empty" role="status"><LockKeyhole size={16} aria-hidden="true" /><span>{missing.includes("licenses.list") ? "License inventory is unavailable, so NodeHub cannot prepare a reply queue." : "No leased licenses were returned on this provider page."}</span></div> : null}
-      {resource?.loading && <p role="status" className="message-assist-queue-progress"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Reading up to 12 targets with a bounded three-at-a-time context window…</p>}
-      {resource?.error && !resource.data && <div className="message-assist-queue-error" role="alert"><span>{resource.error}</span><Button size="sm" variant="outline" onClick={prepare}><RefreshCw size={14} aria-hidden="true" />Retry</Button></div>}
-      {resource?.data && <div className="message-assist-queue-list" aria-label="Prepared replies">{items.length ? groups.map(({ bucket, items: bucketItems }) => {
-        const Icon = bucket.icon;
-        return <section key={bucket.key} className="message-assist-group" aria-labelledby={`message-assist-group-${bucket.key}`}>
-          <h3 id={`message-assist-group-${bucket.key}`} className="message-assist-group-heading"><Icon size={14} aria-hidden="true" />{bucket.label}<span className="message-assist-group-count">{bucketItems.length.toLocaleString()}</span></h3>
-          {bucketItems.length ? <div className="message-assist-group-rows">{bucketItems.map(item => <AssistQueueRow key={item.licenseId} item={item} target={byId.get(item.licenseId)} onSelect={onSelect} />)}</div> : <p className="message-assist-group-empty">None in this queue.</p>}
-        </section>;
-      }) : <div className="message-assist-queue-empty" role="status"><MessageSquare size={16} aria-hidden="true" /><span>No leased targets were returned on this provider page.</span></div>}</div>}
-      <p className="message-target-boundary">This queue is intentionally bounded to the current returned provider page. It does not scan thousands of licenses, enumerate an account-wide inbox, or send messages automatically.</p>
-    </CardContent>
-  </Card>;
+function ScanNotice({ scan, onRetry, onRetryFailed }: { scan: ScanState; onRetry: () => void; onRetryFailed?: () => void }) {
+  if (scan.status === "idle") return <p className="message-coverage-note">Scan is manual and requires an active NodeHub session. Coverage is reported explicitly when the provider summary is unavailable.</p>;
+  if (scan.status === "loading") return <p className="message-coverage-note" role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Scanning account conversations…</p>;
+  if (scan.status === "error") return <div className="message-inline-error" role="alert"><span>{scan.error ?? "The message scan could not be completed."}</span><Button size="sm" variant="outline" onClick={onRetry}><RefreshCw size={14} aria-hidden="true" />Retry scan</Button></div>;
+  const run = scan.data?.run;
+  if (!run) return null;
+  const coverage = run.coverage.state === "complete" ? "complete account summary" : run.coverage.state === "partial" ? "partial provider coverage" : "account-wide discovery unavailable";
+  return <div className="message-coverage-note" role="status"><span>Scan {run.state} · {run.processedCount.toLocaleString()} of {run.candidateCount.toLocaleString()} processed · {coverage}{run.coverage.reason ? ` (${run.coverage.reason})` : ""}</span>{run.failureCount > 0 && onRetryFailed && <Button size="sm" variant="outline" onClick={onRetryFailed}><RefreshCw size={14} aria-hidden="true" />Retry failed ({run.failureCount})</Button>}</div>;
 }
 
 export function MessagesWorkspace({ data, missing, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading = false, targetPagination, historyContext }: { data?: AccountStatus | null; missing: string[]; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
-  const [selectedTarget, setSelectedTarget] = useState<License | null>(null);
-  const [autoAssistTargetId, setAutoAssistTargetId] = useState<string | null>(null);
-  const [broadcastOpen, setBroadcastOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchPage, setSearchPage] = useState(1);
-  const [searchRetry, setSearchRetry] = useState(0);
-  const [focusSearchOnReturn, setFocusSearchOnReturn] = useState(false);
-  const focusHeadingOnMount = useRef(false);
-  // A callback ref focuses in the same commit as the mode change, so opening a
-  // conversation moves focus without waiting for the next animation frame.
-  const attachConversationHeading = useCallback((node: HTMLHeadingElement | null) => {
-    if (node && focusHeadingOnMount.current) {
-      focusHeadingOnMount.current = false;
-      node.focus({ preventScroll: true });
-    }
-  }, []);
+  const [mode, setMode] = useState<MessagesMode>("inbox");
+  const [filter, setFilter] = useState<InboxFilter>("needs_you");
+  const [selected, setSelected] = useState<License | null>(null);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [focusSearch, setFocusSearch] = useState(false);
+  const [scan, setScan] = useState<ScanState>({ status: "idle", data: null, error: null });
+  const [scanAttempt, setScanAttempt] = useState(0);
+  const [scanItems, setScanItems] = useState<MessageAssistItem[]>([]);
+  const [lastScanRunId, setLastScanRunId] = useState<string | null>(null);
+  const scanController = useRef<AbortController | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedIdentity = useRef(historyContext?.identity);
+  const targets = useMemo(() => new Map((licenses?.licenses ?? []).map(license => [license.id, license])), [licenses?.licenses]);
+  const items = scanItems;
+  const counts = useMemo(() => ({
+    needs_you: items.filter(item => statusFor(item) === "needs_you").length,
+    drafts_ready: items.filter(item => statusFor(item) === "drafts_ready").length,
+    waiting: items.filter(item => statusFor(item) === "waiting").length,
+    all: items.length,
+  }), [items]);
+  const visibleItems = useMemo(() => filter === "all" ? items : items.filter(item => statusFor(item) === filter), [filter, items]);
+  const selectedItem = selected ? items.find(item => item.licenseId === selected.id) : undefined;
+
+  useEffect(() => () => scanController.current?.abort(), []);
   useEffect(() => {
-    if (focusSearchOnReturn) setFocusSearchOnReturn(false);
-  }, [focusSearchOnReturn]);
-  useEffect(() => {
-    if (selectedIdentity.current !== historyContext?.identity) {
-      selectedIdentity.current = historyContext?.identity;
-      setSelectedTarget(null);
-      setAutoAssistTargetId(null);
-      setBroadcastOpen(false);
-      setSearchQuery("");
-      setSearchPage(1);
-      setSearchRetry(0);
-      setFocusSearchOnReturn(false);
-    }
+    if (selectedIdentity.current === historyContext?.identity) return;
+    selectedIdentity.current = historyContext?.identity;
+    scanController.current?.abort();
+    setSelected(null); setScanItems([]); setScan({ status: "idle", data: null, error: null }); setLastScanRunId(null); setMode("inbox"); setFilter("needs_you"); setQuery(""); setPage(1); setRetry(0);
   }, [historyContext?.identity]);
-  // Exactly one mode renders at a time: broadcast wins over a selected
-  // conversation so an account-wide send is never reviewed beside it, and the
-  // inbox is what remains when nothing is open.
-  const mode: MessagesMode = historyContext && broadcastOpen ? "broadcast" : historyContext && selectedTarget ? "conversation" : "inbox";
-  const selectTarget = (license: License, autoAssist = false) => {
-    setBroadcastOpen(false);
-    setSelectedTarget({ ...license, preparedRevision: historyContext?.revision });
-    setAutoAssistTargetId(autoAssist ? license.id : null);
-    focusHeadingOnMount.current = true;
+  useEffect(() => { if (focusSearch) setFocusSearch(false); }, [focusSearch]);
+  useEffect(() => {
+    if (!historyContext?.identity) return;
+    let runId = null;
+    try { runId = window.sessionStorage.getItem(`nodehub:message-scan:${historyContext.identity}`); } catch { /* storage can be disabled */ }
+    if (!runId) return;
+    const controller = new AbortController();
+    void getMessageScanStatus(runId, undefined, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setScan({ status: result.run.state === "running" ? "loading" : "complete", data: result, error: null });
+      setLastScanRunId(result.run.runId); setScanItems(result.items.map(scanItemToAssist));
+    }).catch(() => { /* a stale/expired run is not an inbox error */ });
+    return () => controller.abort();
+  }, [historyContext?.identity]);
+  useLayoutEffect(() => { if (selected && mode === "inbox") headingRef.current?.focus(); }, [selected, mode]);
+
+  const scanMessages = useCallback(async () => {
+    if (!historyContext || scan.status === "loading") return;
+    scanController.current?.abort();
+    const controller = new AbortController(); scanController.current = controller;
+    setScan({ status: "loading", data: null, error: null }); setScanAttempt(value => value + 1);
+    try {
+      const result = await startMessageScan(undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      setScan({ status: "complete", data: result, error: null });
+      setLastScanRunId(result.run.runId);
+      setScanItems(result.items.map(scanItemToAssist));
+      try { if (historyContext?.identity) window.sessionStorage.setItem(`nodehub:message-scan:${historyContext.identity}`, result.run.runId); } catch { /* storage can be disabled */ }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setScan({ status: "error", data: null, error: error instanceof Error ? error.message : "The message scan could not be completed." });
+    }
+  }, [historyContext, scan.status]);
+
+  const retryFailed = useCallback(async () => {
+    if (!historyContext || !lastScanRunId || scan.status === "loading") return;
+    const controller = new AbortController(); scanController.current = controller;
+    setScan({ status: "loading", data: scan.data, error: null });
+    try {
+      const result = await retryMessageScan(lastScanRunId, undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      setScan({ status: "complete", data: result, error: null }); setLastScanRunId(result.run.runId); setScanItems(result.items.map(scanItemToAssist));
+      try { if (historyContext?.identity) window.sessionStorage.setItem(`nodehub:message-scan:${historyContext.identity}`, result.run.runId); } catch { /* storage can be disabled */ }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setScan({ status: "error", data: scan.data, error: error instanceof Error ? error.message : "The failed items could not be retried." });
+    }
+  }, [historyContext, lastScanRunId, scan.status, scan.data]);
+
+  const openConversation = (itemOrTarget?: MessageAssistItem | License, explicitTarget?: License) => {
+    const isAssist = Boolean(itemOrTarget && "state" in itemOrTarget);
+    const item = isAssist ? itemOrTarget as MessageAssistItem : undefined;
+    const fallback = isAssist && item ? { id: item.licenseId, alias: item.alias, isLeased: true, sourcePage: 1 } : undefined;
+    const next = explicitTarget ?? (isAssist ? (item ? targets.get(item.licenseId) ?? fallback : undefined) : itemOrTarget as License | undefined);
+    if (!next) return;
+    setSelected({ ...next, preparedAssist: item });
+    setMode("inbox");
   };
-  const closeConversation = () => {
-    setFocusSearchOnReturn(true);
-    setSelectedTarget(null); setAutoAssistTargetId(null);
-  };
-  const closeBroadcast = () => {
-    setBroadcastOpen(false);
-    window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-message-broadcast-toggle="true"]')?.focus({ preventScroll: true }));
-  };
-  return <div className="messages-workspace" data-message-mode={mode}>
-    <div className="message-context-line">
-      <p>Private conversations with your operators. Every send starts with your review.</p>
-      {data?.optedIn === false && <Badge variant="warning">Messaging opt-in required</Badge>}
-      {data?.messaging && !missing.includes("messaging.conversations") && <span>{count(data.messaging.conversationCount)} {data.messaging.conversationCount === 1 ? "conversation" : "conversations"} · {count(data.messaging.unreadCount)} unread · Last activity {messageActivity(data.messaging.lastMessageAt)}</span>}
-      {historyContext && <Button data-message-broadcast-toggle="true" size="sm" variant={mode === "broadcast" ? "default" : "outline"} aria-pressed={mode === "broadcast"} onClick={() => mode === "broadcast" ? closeBroadcast() : setBroadcastOpen(true)}><Megaphone size={14} aria-hidden="true" />Broadcast to ULOs</Button>}
-    </div>
-    {accountError && <div className="message-context-line" role="status">
-      <p>Account-level signals are unavailable right now. Operator search and conversations below are unaffected.</p>
-      {onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry account summary</Button>}
-    </div>}
-    {mode === "inbox" && <section className="message-inbox" aria-label="Support inbox">
-      <h2>Support inbox</h2>
-      <p className="message-mode-note">Search by alias or license ID, triage the reply queue, then open one conversation at a time. Nothing sends automatically.</p>
-      <OperatorSearch search={{ query: searchQuery, page: searchPage, retry: searchRetry, onQuery: setSearchQuery, onPage: setSearchPage, onRetry: () => setSearchRetry(value => value + 1) }} selectedId={null} onSelect={selectTarget} historyContext={historyContext} focusOnMount={focusSearchOnReturn} />
-      {historyContext && <MessageAssistQueue data={licenses} missing={licensesMissing} loading={licensesLoading} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onSelect={selectTarget} />}
-      <LeasedOperatorBrowser data={licenses} missing={licensesMissing} loading={licensesLoading} selectedId={null} onSelect={selectTarget} pagination={targetPagination} />
-    </section>}
-    {mode === "conversation" && selectedTarget && historyContext && <section className="message-target-workspace" aria-label="Conversation with the selected operator">
-      <div className="message-target-workspace-header"><div><Button className="message-back-button" variant="ghost" size="sm" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Operators</Button><h2 ref={attachConversationHeading} tabIndex={-1}>{selectedTarget.alias || "Unnamed license"}</h2><p className="panel-note">{shortId(selectedTarget.id)}</p></div><Button variant="ghost" size="icon" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div>
-      <LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}`} licenseId={selectedTarget.id} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedRevision === historyContext.revision ? selectedTarget.preparedAssist : undefined} autoAssist={autoAssistTargetId === selectedTarget.id} {...historyContext} />
-    </section>}
-    {mode === "broadcast" && historyContext && <section className="message-broadcast-mode" aria-label="Broadcast to ULOs">
-      <MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={closeBroadcast} />
-    </section>}
+  const closeConversation = () => { setSelected(null); setFocusSearch(true); };
+  const selectedTarget = selected ? { ...selected, preparedAssist: selectedItem ?? selected.preparedAssist } : null;
+
+  return <div className="messages-workspace" aria-label="Support inbox" data-message-mode={mode} data-message-selected={selected ? "true" : "false"}>
+    <header className="message-inbox-header">
+      <div><p className="message-inbox-kicker">Support inbox</p><h2>Support inbox</h2><p className="message-inbox-subtitle">Review the conversations that need you, then work through drafts one at a time. Nothing sends automatically.</p></div>
+      <div className="message-inbox-header-actions"><Button size="sm" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading"}><MessageSquare size={15} aria-hidden="true" />{scan.status === "loading" ? "Scanning…" : "Scan messages"}</Button>{historyContext && <Button size="sm" variant="outline" onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />New broadcast</Button>}</div>
+    </header>
+    <div className="message-inbox-summary" aria-label="Inbox summary"><span><strong>{counts.needs_you}</strong> Needs you</span><span><strong>{counts.drafts_ready}</strong> Drafts ready</span><span><strong>{counts.waiting}</strong> Waiting</span><span className="message-summary-boundary">{data?.messaging ? `${data.messaging.unreadCount.toLocaleString()} unread reported by account summary` : "Unread summary unavailable"}</span></div>
+    {accountError && <div className="message-inline-error" role="status"><span>Account summary is unavailable; the conversation workspace can still be used.</span>{onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry summary</Button>}</div>}
+    {mode === "broadcast" && historyContext ? <section className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
+      <div className="message-inbox-toolbar"><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} /><ScanNotice scan={scan} onRetry={() => { void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></div>
+      <div className="message-inbox-split">
+        <aside className="message-inbox-list" aria-label="Conversation list">
+          <nav className="message-inbox-filters" aria-label="Conversation filters">{FILTERS.map(option => <button key={option.id} type="button" className={filter === option.id ? "is-active" : ""} aria-current={filter === option.id ? "page" : undefined} onClick={() => setFilter(option.id)}>{option.label}<span>{counts[option.id]}</span></button>)}</nav>
+          {licensesLoading && <p className="message-list-state" role="status">Loading available conversations…</p>}
+          {!licensesLoading && licensesMissing.length > 0 && <p className="message-list-state">Some provider reads are unavailable. Results may be incomplete.</p>}
+          {!licensesLoading && visibleItems.length === 0 && <div className="message-list-empty"><MessageSquare size={20} aria-hidden="true" /><strong>{scan.status === "idle" ? "Scan messages to populate the inbox" : filter === "needs_you" ? "Nothing needs you right now" : "No conversations in this view"}</strong><p>{scan.status === "idle" ? "The scan is manual and will only show verified provider-page coverage." : "Try another inbox view or search for an operator."}</p>{scan.status === "idle" && <Button size="sm" variant="outline" onClick={() => void scanMessages()} disabled={!historyContext}><MessageSquare size={14} aria-hidden="true" />Scan messages</Button>}</div>}
+          <div className="message-conversation-list">{visibleItems.map(item => <ConversationRow key={item.licenseId} item={item} target={targets.get(item.licenseId)} selected={selected?.id === item.licenseId} onSelect={openConversation} />)}</div>
+          {scan.status === "idle" && licenses?.licenses?.length ? <details className="message-browse-disclosure"><summary>Browse leased operators</summary><div><p>Search or scan before opening a conversation. Provider-page browsing is a fallback, not the inbox.</p>{licenses.licenses.filter(license => license.isLeased === true).slice(0, 12).map(license => <button key={license.id} type="button" className="message-search-result" onClick={() => openConversation(undefined, license)}><span><strong>{license.alias || "Unnamed operator"}</strong><small>{compactId(license.id)}</small></span><ChevronRight size={15} aria-hidden="true" /></button>)}{targetPagination}</div></details> : null}
+        </aside>
+        <section className={`message-conversation-panel ${selected ? "has-selection" : ""}`} aria-label={selected ? "Selected conversation" : "Conversation workspace"}>
+          {!selectedTarget && <div className="message-conversation-placeholder"><MessageSquare size={24} aria-hidden="true" /><h3>Select a conversation</h3><p>Choose a row from the inbox to review its message history, draft, and send protections.</p></div>}
+          {selectedTarget && historyContext && <><div className="message-conversation-header"><div><Button size="sm" variant="ghost" className="message-back-button" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Back to inbox</Button><h3 ref={headingRef} tabIndex={-1}>{selectedTarget.alias || "Unnamed operator"}</h3><p>{compactId(selectedTarget.id)}</p></div><Button size="icon" variant="ghost" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div><LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}`} licenseId={selectedTarget.id} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedAssist} autoAssist={false} {...historyContext} />{selectedTarget.preparedAssist && <DecisionDetails item={selectedTarget.preparedAssist} />}</>}
+        </section>
+      </div>
+    </>}
+    <span className="sr-only" aria-live="polite">{scanAttempt > 0 && scan.status === "complete" ? `${scan.data?.run.processedCount ?? 0} conversations processed` : ""}</span>
   </div>;
 }

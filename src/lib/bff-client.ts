@@ -180,6 +180,8 @@ export type MessageAssistItem = {
   latestMessageAt: string | null;
   context: { returnedMessageCount: number; consideredMessageCount: number; latestFrom: "ulo" | "you" | "none" };
   fetchedAt: string;
+  /** Normalized TypeSafe/Jev decision when the Support Brain prepared this item. */
+  decision?: SupportDecision | null;
 };
 
 export type MessageAssistBatch = {
@@ -190,6 +192,135 @@ export type MessageAssistBatch = {
   returnedCount: number;
   items: MessageAssistItem[];
   fetchedAt: string;
+};
+
+export type MessageScanCoverage = {
+  state: "complete" | "partial" | "unavailable";
+  source: string | null;
+  reason: string | null;
+  discoveredAt: string | null;
+};
+export type MessageScanRun = {
+  tenantId: string;
+  runId: string;
+  startedBy: string;
+  startedAt: string;
+  completedAt: string | null;
+  updatedAt: string;
+  state: "running" | "completed" | "partial" | "failed";
+  mode: string;
+  coverage: MessageScanCoverage;
+  candidateCount: number;
+  processedCount: number;
+  draftCount: number;
+  reviewCount: number;
+  escalationCount: number;
+  noActionCount: number;
+  failureCount: number;
+  skippedCount: number;
+  errorCode: string | null;
+};
+export type MessageScanItem = {
+  tenantId: string;
+  runId: string;
+  dedupeKey: string;
+  providerMessageId: string | null;
+  conversationId: string | null;
+  licenseId: string | null;
+  alias: string | null;
+  unreadCount: number;
+  latestActivityAt: string | null;
+  state: "drafts_ready" | "needs_you" | "waiting";
+  summary: string;
+  draft: string | null;
+  reasonCode: string | null;
+  decision: SupportDecision | null;
+  source: string | null;
+  candidate: Record<string, unknown>;
+  attempts: number;
+  failureCode: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+export type MessageScanResult = { run: MessageScanRun; items: MessageScanItem[] };
+
+export type SupportBrainContextMessage = {
+  id: string;
+  body: string;
+  sentAt: string;
+  isMine: boolean;
+};
+export type SupportBrainContext = {
+  tenantId: string;
+  threadId: string;
+  conversationId: string | null;
+  licenseId: string | null;
+  participantIdentity: string | null;
+  recentMessages: SupportBrainContextMessage[];
+  durableSummary: {
+    issueHistory: string[];
+    troubleshooting: string[];
+    commitments: string[];
+    escalationStatus: string;
+    unresolvedIssue: string | null;
+    text: string;
+  };
+  unresolvedIssue: string | null;
+  previousGuidance: string | null;
+  supportTicketNumber: string | null;
+  lastOperatorResponse: string | null;
+  latestInboundMessageId: string | null;
+  latestInboundAt: string | null;
+  lastProcessedMessageId: string | null;
+  updatedAt: string;
+};
+export type SupportBrainDraft = {
+  version: 1;
+  source: "support-brain";
+  state: "ready" | "hold" | "unavailable";
+  context: SupportBrainContext;
+  intent: string;
+  summary: string;
+  draft: string | null;
+  confidence: "high" | "medium" | "low" | "none";
+  escalationRecommendation: { recommended: boolean; reason: string | null };
+  missingFacts: string[];
+  decision: SupportDecision | null;
+  provenance: {
+    provider: string;
+    modelVersion: string;
+    policyVersionIds: string[];
+    evidenceIds: string[];
+    retrievedExampleIds: string[];
+    inputMessageId: string | null;
+    generatedAt: string;
+    classification: Record<string, unknown>;
+    draftId: string;
+  };
+  decisionDetails: {
+    policy: Array<Record<string, unknown>>;
+    evidence: Array<Record<string, unknown>>;
+    examples: Array<Record<string, unknown>>;
+  };
+};
+export type SupportDecision = {
+  route: "ready" | "review" | "escalation" | "no_action" | "blocked";
+  intent: string;
+  risk: number | null;
+  confidence: "high" | "medium" | "low" | "none";
+  deterministicRules: string[];
+  jev: Record<string, unknown>;
+  policyVersion: string;
+  reason: string | null;
+  evaluatedAt: string;
+};
+export type SupportBrainFeedback = {
+  version: 1;
+  state: "approved" | "rejected";
+  decision: "approved_unchanged" | "approved_edited" | "rejected";
+  draftId: string;
+  exampleId: string | null;
+  eligibleForRetrieval: boolean;
 };
 
 export type EarningLicenseCounts = {
@@ -398,6 +529,89 @@ export function getMessageAssistBatch(page = 1, limit = 12, fetcher?: typeof fet
   return readEnvelope<MessageAssistBatch>(path, fetcher, signal).then(envelope => validateMessageAssistEnvelope(envelope, validateMessageAssistBatch));
 }
 
+function validateMessageScanResult(value: unknown): MessageScanResult {
+  if (!isRecord(value) || !isRecord(value.run) || !Array.isArray(value.items)) throw new BffClientError("MESSAGE_SCAN_RESULT_INVALID", 502);
+  const run = value.run;
+  const coverage = isRecord(run.coverage) ? run.coverage : null;
+  if (typeof run.tenantId !== "string" || typeof run.runId !== "string" || typeof run.startedAt !== "string" || typeof run.updatedAt !== "string" || !["running", "completed", "partial", "failed"].includes(String(run.state)) || !coverage || !["complete", "partial", "unavailable"].includes(String(coverage.state)) || !Number.isSafeInteger(run.candidateCount) || !Number.isSafeInteger(run.processedCount)) throw new BffClientError("MESSAGE_SCAN_RESULT_INVALID", 502);
+  for (const item of value.items) {
+    if (!isRecord(item) || typeof item.tenantId !== "string" || typeof item.runId !== "string" || typeof item.dedupeKey !== "string" || !["drafts_ready", "needs_you", "waiting"].includes(String(item.state)) || typeof item.summary !== "string" || !Number.isSafeInteger(item.unreadCount)) throw new BffClientError("MESSAGE_SCAN_RESULT_INVALID", 502);
+  }
+  return value as MessageScanResult;
+}
+
+async function messageScanRequest(path: string, method: "GET" | "POST", body: object | undefined, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<MessageScanResult> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 120000);
+  try {
+    controller.signal.throwIfAborted();
+    const response = await fetcher(path, { method, credentials: "same-origin", cache: "no-store", signal: controller.signal, headers: body ? { "content-type": "application/json", accept: "application/json" } : { accept: "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    let result: any;
+    try { result = await response.json(); } catch { throw new BffClientError("MESSAGE_SCAN_RESULT_INVALID", response.status || 502); }
+    if (!response.ok || result?.version !== 1 || result?.ok !== true || !result?.data) throw new BffClientError(result?.error?.code ?? "MESSAGE_SCAN_REQUEST_FAILED", response.status || 502);
+    return validateMessageScanResult(result.data);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (error instanceof BffClientError) throw error;
+    throw new BffClientError("MESSAGE_SCAN_REQUEST_FAILED", 503);
+  } finally {
+    clearTimeout(timer); signal?.removeEventListener("abort", cancel);
+  }
+}
+
+export function startMessageScan(fetcher?: typeof fetch, signal?: AbortSignal) {
+  return messageScanRequest("/api/licenses/messaging/scan", "POST", {}, fetcher, signal);
+}
+
+export function getMessageScanStatus(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return messageScanRequest(`/api/licenses/messaging/scan/status?runId=${encodeURIComponent(runId)}`, "GET", undefined, fetcher, signal);
+}
+
+export function retryMessageScan(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return messageScanRequest("/api/licenses/messaging/scan/retry", "POST", { runId }, fetcher, signal);
+}
+
+function supportBrainInvalid() {
+  return new BffClientError("SUPPORT_BRAIN_RESULT_INVALID", 502);
+}
+
+function validateSupportBrainContext(value: unknown): SupportBrainContext {
+  if (!isRecord(value) || typeof value.tenantId !== "string" || typeof value.threadId !== "string" || !Array.isArray(value.recentMessages) || !isRecord(value.durableSummary) || typeof value.updatedAt !== "string") throw supportBrainInvalid();
+  if (value.recentMessages.length > 16 || value.recentMessages.some(message => !isRecord(message) || typeof message.id !== "string" || typeof message.body !== "string" || typeof message.sentAt !== "string" || typeof message.isMine !== "boolean")) throw supportBrainInvalid();
+  const summary = value.durableSummary;
+  if (!Array.isArray(summary.issueHistory) || !Array.isArray(summary.troubleshooting) || !Array.isArray(summary.commitments) || typeof summary.escalationStatus !== "string" || (summary.unresolvedIssue !== null && typeof summary.unresolvedIssue !== "string") || typeof summary.text !== "string") throw supportBrainInvalid();
+  return value as SupportBrainContext;
+}
+
+function validateSupportBrainDraft(value: unknown): SupportBrainDraft {
+  if (!isRecord(value) || value.version !== 1 || value.source !== "support-brain" || !["ready", "hold", "unavailable"].includes(String(value.state)) || !isRecord(value.context) || typeof value.intent !== "string" || typeof value.summary !== "string" || (value.draft !== null && typeof value.draft !== "string") || !["high", "medium", "low", "none"].includes(String(value.confidence)) || !isRecord(value.escalationRecommendation) || typeof value.escalationRecommendation.recommended !== "boolean" || (value.escalationRecommendation.reason !== null && typeof value.escalationRecommendation.reason !== "string") || !Array.isArray(value.missingFacts) || !isRecord(value.provenance) || !Array.isArray(value.provenance.policyVersionIds) || !Array.isArray(value.provenance.evidenceIds) || !Array.isArray(value.provenance.retrievedExampleIds) || typeof value.provenance.draftId !== "string" || !isRecord(value.decisionDetails)) throw supportBrainInvalid();
+  validateSupportBrainContext(value.context);
+  if (value.decision !== null) {
+    if (!isRecord(value.decision) || !["ready", "review", "escalation", "no_action", "blocked"].includes(String(value.decision.route)) || typeof value.decision.intent !== "string" || (value.decision.risk !== null && typeof value.decision.risk !== "number") || !["high", "medium", "low", "none"].includes(String(value.decision.confidence)) || !Array.isArray(value.decision.deterministicRules) || typeof value.decision.policyVersion !== "string" || (value.decision.reason !== null && typeof value.decision.reason !== "string") || typeof value.decision.evaluatedAt !== "string") throw supportBrainInvalid();
+  }
+  return value as SupportBrainDraft;
+}
+
+export function getSupportBrainDraft(licenseId: string, page: number, threadId?: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  const suffix = threadId ? `&threadId=${encodeURIComponent(threadId)}` : "";
+  const path = `/api/licenses/messaging/support-brain/draft?licenseId=${encodeURIComponent(licenseId)}&page=${page}${suffix}`;
+  return readEnvelope<SupportBrainDraft>(path, fetcher, signal).then(envelope => validateMessageAssistEnvelope(envelope, validateSupportBrainDraft));
+}
+
+export function getSupportBrainContext(threadId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  const path = `/api/licenses/messaging/support-brain/context?threadId=${encodeURIComponent(threadId)}`;
+  return readEnvelope<SupportBrainContext>(path, fetcher, signal).then(envelope => validateMessageAssistEnvelope(envelope, validateSupportBrainContext));
+}
+
+export function submitSupportBrainFeedback(draftId: string, decision: SupportBrainFeedback["decision"], finalReply: string | null, signal?: AbortSignal, fetcher?: typeof fetch) {
+  return messagingCommand<SupportBrainFeedback>("/api/licenses/messaging/support-brain/feedback", { draftId, decision, finalReply }, result => {
+    if (!isRecord(result) || !isRecord(result.data) || result.data.version !== 1 || typeof result.data.draftId !== "string" || result.data.draftId !== draftId || !["approved", "rejected"].includes(String(result.data.state)) || !["approved_unchanged", "approved_edited", "rejected"].includes(String(result.data.decision)) || typeof result.data.eligibleForRetrieval !== "boolean" || (result.data.exampleId !== null && typeof result.data.exampleId !== "string")) throw supportBrainInvalid();
+    return result.data as SupportBrainFeedback;
+  }, signal, fetcher);
+}
+
 export type BridgeChain = {
   bridgeAddress: string;
   chainId: number;
@@ -467,8 +681,11 @@ export type LicenseDirectoryCoverage =
     // companion is unavailable. This marker keeps that distinction explicit for
     // consumers that inspect coverage rather than the outer envelope state.
     metadataComplete?: boolean;
+    // A durable membership seed contains every owned ID while the detailed
+    // `licenses.list` projection is still being built behind it.
+    detailsComplete?: boolean;
   }
-  | { state: "building"; indexedCount: number; providerTotal: number | null; indexedAt: null; metadataComplete?: boolean };
+  | { state: "building"; indexedCount: number; providerTotal: number | null; indexedAt: null; metadataComplete?: boolean; detailsComplete?: boolean };
 export type LicenseDirectoryStatus = "all" | "reporting" | "leased" | "bound" | "flagged" | "transit";
 export type LicenseDirectoryFilters = { status?: LicenseDirectoryStatus; attestedOnly?: boolean; onlineOnly?: boolean; inTransitOnly?: boolean };
 export type LicenseDirectoryCounts = Record<"all" | "reporting" | "leased" | "bound" | "flagged" | "transit", number | null>;
@@ -1108,7 +1325,7 @@ function validateLicenseInventorySnapshot(value: unknown): LicenseInventorySnaps
   const indexedCount = Number.isSafeInteger(indexedRaw) && (indexedRaw as number) >= 0 ? indexedRaw as number : null;
   const providerRaw = coverage.providerTotal;
   const providerTotal = providerRaw === null ? null : Number.isSafeInteger(providerRaw) && (providerRaw as number) >= 0 ? providerRaw as number : undefined;
-  if ((coverage.state !== "complete" && coverage.state !== "building") || indexedCount === null || providerTotal === undefined || (coverage.metadataComplete !== undefined && typeof coverage.metadataComplete !== "boolean") || (coverage.state === "complete" && (typeof coverage.indexedAt !== "string" || !Number.isFinite(Date.parse(coverage.indexedAt)) || value.licenses.length !== indexedCount || providerTotal !== indexedCount)) || (coverage.state === "building" && coverage.indexedAt !== null) || (value.providerTotal !== providerTotal) || (value.indexedAt !== (coverage.state === "complete" ? coverage.indexedAt : null))) throw invalid();
+  if ((coverage.state !== "complete" && coverage.state !== "building") || indexedCount === null || providerTotal === undefined || (coverage.metadataComplete !== undefined && typeof coverage.metadataComplete !== "boolean") || (coverage.detailsComplete !== undefined && typeof coverage.detailsComplete !== "boolean") || (coverage.state === "complete" && (typeof coverage.indexedAt !== "string" || !Number.isFinite(Date.parse(coverage.indexedAt)) || value.licenses.length !== indexedCount || providerTotal !== indexedCount)) || (coverage.state === "building" && coverage.indexedAt !== null) || (value.providerTotal !== providerTotal) || (value.indexedAt !== (coverage.state === "complete" ? coverage.indexedAt : null))) throw invalid();
   if (coverage.state === "complete" && coverage.indexing !== undefined) {
     const indexing = coverage.indexing;
     const indexingCountRaw = isRecord(indexing) ? indexing.indexedCount : undefined;

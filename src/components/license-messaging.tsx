@@ -126,7 +126,7 @@ function MessageAssistPanel({ resource, context, onRefresh, onUseDraft, onDraftE
     {ready && <blockquote className="message-assist-draft" data-message-assist-draft="true">{assist.draft}</blockquote>}
     {escalated && <EscalationPanel assist={assist} context={context} escalation={escalation ?? { recommended: true, destination: "support@unetwork.io", reasonCode: assist.reasonCode ?? "ESCALATION_RECOMMENDED", verifiedFacts: [], requestedFacts: [] }} onDraft={onDraftEscalation} />}
     <div className="text-[11px] font-semibold text-[var(--text-muted)]"><details className="message-assist-why">
-      <summary>Why this suggestion</summary>
+      <summary>Decision details</summary>
       <div className="mt-3 grid gap-3">
         <p className="message-assist-limitations">{CONFIDENCE_LABELS[assist.confidence]}{assist.reasonCode ? ` · Reason code ${assist.reasonCode}` : ""} · considered {assist.context.consideredMessageCount.toLocaleString()} of {assist.context.returnedMessageCount.toLocaleString()} returned messages, latest from {LATEST_FROM_LABELS[assist.context.latestFrom]}</p>
         <div className="message-assist-evidence"><div className="message-assist-section-label">Verified context used</div><dl>{assist.evidence.map(item => <div key={`${item.label}:${item.value}`}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl></div>

@@ -77,6 +77,10 @@ test("the current snapshot decides eligibility, not the handoff that produced it
 test("snapshot precedence keeps a building index out of the local selection path", () => {
   assert.equal(isCompleteLicenseSnapshot({ state: "complete" }), true);
   assert.equal(isCompleteLicenseSnapshot({ state: "complete", indexing: { indexedCount: 2, providerTotal: 4 } }), true);
+  assert.equal(isCompleteLicenseSnapshot({ state: "complete", detailsComplete: false, indexing: { indexedCount: 0, providerTotal: 4 } }), false);
+  // Optional summary/group/credit metadata can be partial without making the
+  // account's detailed license rows unsafe for pass revalidation.
+  assert.equal(isCompleteLicenseSnapshot({ state: "complete", metadataComplete: false }), true);
   assert.equal(isCompleteLicenseSnapshot({ state: "building" }), false);
   assert.equal(isCompleteLicenseSnapshot(null), true); // legacy synthetic rows have no coverage marker
 });
