@@ -53,13 +53,14 @@ const DEFAULT_ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173
 // before its request clock is available. Keep the public fixture relative to
 // the request day so a prewarmed epoch snapshot can never publish stale dates
 // that the chart must reject as an incomplete history.
-let demoFixture = demoFixtureSeed;
+const demoFixture = demoFixtureSeed;
 function refreshDemoFixture(now = Date.now()) {
-  if (!Number.isFinite(now)) return demoFixture;
+  if (!Number.isFinite(now)) return false;
   const currentDay = new Date(now).toISOString().slice(0, 10);
   const fixtureDay = demoFixture?.statistics?.licenseDaily?.at(-1)?.date;
-  if (fixtureDay !== currentDay) demoFixture = createDemoFixture(now);
-  return demoFixture;
+  if (fixtureDay === currentDay) return false;
+  Object.assign(demoFixture, createDemoFixture(now));
+  return true;
 }
 // Environment configuration is not sufficient authority for a real-account
 // mutation. This remains false until the provider's authorization, side-effect,
@@ -1222,6 +1223,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const isDemoSessionContext = (context) => runtimeConfig.mode === "fixture"
     || (runtimeConfig.publicDemoEnabled === true && typeof context?.origin === "string" && hasPublicDemoCookie(context.origin, context.cookieHeader));
+  const isPublicDemoContext = (context) => runtimeConfig.publicDemoEnabled === true
+    && typeof context?.origin === "string"
+    && hasPublicDemoCookie(context.origin, context.cookieHeader);
   /**
    * The account-scoped license rows the pool and the activation readback are
    * judged against. `licenses.ids` is the read that carries the bound/leased
@@ -1358,17 +1362,25 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         ? fixtureSession
         : await walletSessions.requireSession(context);
       if (isDemoSessionContext(context)) {
-        const detail = authenticatedFixture.messagingDetail.conversation;
-        const latestInbound = [...(detail.messages ?? [])].reverse().find(message => message.senderUserId !== fixtureSession.subjectId) ?? null;
+        const publicDemo = isPublicDemoContext(context);
+        const fixture = publicDemo ? demoFixture : authenticatedFixture;
+        const summary = publicDemo
+          ? fixture.messaging.find(row => row.isArchived !== true && row.unreadCount > 0) ?? fixture.messaging[0] ?? null
+          : null;
+        const target = publicDemo
+          ? summary ? fixtureMessagingTarget(new URLSearchParams({ licenseId: summary.licenseId, page: "1" }), fixture) : null
+          : fixtureMessagingTarget(new URLSearchParams({ licenseId: FIXTURE_MESSAGING_LICENSE_ID, page: "1" }), fixture);
+        const detail = target?.conversationRecord ?? null;
+        const latestInbound = [...(detail?.messages ?? [])].reverse().find(message => message.senderUserId !== fixtureSession.subjectId) ?? null;
         return {
           coverage: { state: "complete", source: "synthetic-fixture", reason: null },
-          candidates: latestInbound ? [{
+          candidates: latestInbound && target ? [{
             conversationId: detail.conversation.id,
             providerMessageId: latestInbound.id,
             latestMessageId: latestInbound.id,
             licenseId: detail.conversation.licenseId,
-            alias: authenticatedFixture.licenses.list.find(row => row.id === detail.conversation.licenseId)?.alias ?? null,
-            unreadCount: authenticatedFixture.messaging[0]?.unreadCount ?? 1,
+            alias: target.alias,
+            unreadCount: publicDemo ? summary?.unreadCount ?? 1 : fixture.messaging[0]?.unreadCount ?? 1,
             latestActivityAt: latestInbound.sentAt,
           }] : [],
         };
@@ -1388,8 +1400,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       let target;
       let conversation;
       if (isDemoSessionContext(context)) {
-        target = fixtureMessagingTarget(new URLSearchParams({ licenseId: candidate.licenseId, page: "1" }));
-        conversation = authenticatedFixture.messagingDetail.conversation;
+        const fixture = isPublicDemoContext(context) ? demoFixture : authenticatedFixture;
+        target = fixtureMessagingTarget(new URLSearchParams({ licenseId: candidate.licenseId, page: "1" }), fixture);
+        conversation = target.conversationRecord;
       } else {
         target = await liveData.readOwnedMessagingTarget(session, { licenseId: candidate.licenseId, page: 1 });
         conversation = target.conversationId ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
@@ -1438,7 +1451,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   };
 
   const handleRequest = async function bffRequestHandler(req, res) {
-    refreshDemoFixture();
+    if (refreshDemoFixture()) demoLicenseDirectory.invalidate(fixtureSession);
     const requestId = randomUUID();
     const requestOrigin = req.headers.origin;
     // Parsed before the origin check because the License Pass Widget is claimed

@@ -132,11 +132,25 @@ test("the HTTPS public demo cookie keeps live mode on synthetic reads", async t 
     call(base, "/api/licenses/inventory", { headers: demoHeaders }).then(response => response.json()),
   ]);
   const currentDay = new Date().toISOString().slice(0, 10);
+  const expectedLeaseTo = new Date(Date.parse(`${currentDay}T00:00:00.000Z`) + 120 * 86_400_000).toISOString();
   assert.equal(summary.data.source, "synthetic-fixture");
   assert.equal(statistics.data.source, "synthetic-fixture");
   assert.equal(statistics.data.licenseDaily.at(-1).date, currentDay);
   assert.equal(inventory.data.source, "synthetic-fixture");
+  assert.equal(inventory.data.licenses.find(row => row.id === "fixture-license-1")?.leaseTo, expectedLeaseTo);
   assert.equal(upstreamCalls, 0);
+
+  const scanStart = await call(base, "/api/licenses/messaging/scan", { method: "POST", headers: { ...demoHeaders, "content-type": "application/json" }, body: "{}" }).then(response => response.json());
+  assert.equal(scanStart.data.run.state, "running");
+  let scanStatus;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    scanStatus = await call(base, `/api/licenses/messaging/scan/status?runId=${encodeURIComponent(scanStart.data.run.runId)}`, { headers: demoHeaders }).then(response => response.json());
+    if (scanStatus.data.run.state !== "running") break;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  assert.equal(scanStatus.data.run.state, "completed");
+  assert.equal(scanStatus.data.items[0].licenseId, "fixture-license-1");
+  assert.match(scanStatus.data.items[0].alias, /^Synthetic license/);
 
   const clearResponse = await call(base, "/api/demo/session", { method: "DELETE", headers: demoHeaders });
   assert.equal(clearResponse.status, 200);
