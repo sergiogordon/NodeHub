@@ -1141,6 +1141,8 @@ describe("fixture demo session guard", () => {
     assert.equal(readBody.data.source, "synthetic-fixture");
     assert.equal(readBody.data.licenseId, "fixture-license-1");
     assert.equal(readBody.data.conversation.messages.length, 1);
+    assert.match(readBody.data.conversation.messages[0].body, /my node went offline/);
+    assert.doesNotMatch(readBody.data.conversation.messages[0].body, /REDACTED/);
     assert.equal(readBody.data.conversation.unreadCount, 1);
     for (const secret of ["fixture-lease-code", "fixture-conversation-1", "fixture-uno-user-1", "fixture-ulo-user-1"]) assert.doesNotMatch(JSON.stringify(readBody), new RegExp(secret));
 

@@ -581,7 +581,15 @@ export function App() {
   };
   const refresh = useCallback(async () => {
     await refreshWallet();
-    try { setSession(await getAccountSession()); setRevision(v => v + 1); }
+    try {
+      const next = await getAccountSession();
+      setSession(next);
+      // A successful check clears an earlier failure banner. Without this a
+      // stale "took too long" message survives every later successful refresh
+      // and only disappears on a full page reload.
+      if (next.authenticated) { setAuthErrorCode(null); setAuthError(null); }
+      setRevision(v => v + 1);
+    }
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
   const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || fleet.resource?.loading === true || nodes.loading || bridge.loading || account.loading || taskLoading;

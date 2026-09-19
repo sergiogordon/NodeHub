@@ -143,13 +143,13 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
             </div>{authenticated ? <Button size="sm" variant="outline" onClick={onLogout} disabled={busy} aria-label={demoMode ? "Exit demo session" : "Sign out of Unetwork"}><LogOut size={15} aria-hidden="true" /><span className="hidden sm:inline">{demoMode ? "Exit demo" : "Sign out"}</span></Button> : <Button size="sm" onClick={onConnect} disabled={busy} aria-label="Connect wallet"><WalletCards size={15} aria-hidden="true" /><span className="hidden sm:inline">Connect wallet</span></Button>}</div>
         </header>
         <main id="main-content" className="main-content mx-auto p-5 md:p-8">
-          <div className="page-intro mb-6 flex items-start justify-between gap-4">
+          <div className={active === "Messages" && authenticated ? "sr-only" : "page-intro mb-6 flex items-start justify-between gap-4"}>
             <div className="min-w-0"><h1 ref={heading} tabIndex={-1} className="page-heading">{active}</h1><p className="page-description mt-2">{page.description}</p></div>
             <div className="page-actions shrink-0 text-right"><Button variant="outline" size="sm" onClick={refresh} disabled={loading || busy || refreshing} aria-label={authenticated ? "Refresh account" : "Check connection"}>
               <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className="hidden sm:inline">{authenticated ? "Refresh" : "Check connection"}</span>
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
-          {!["Settings", "Security", "Bridge", "Licenses"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
+          {!["Settings", "Security", "Bridge", "Licenses", "Messages"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
           {children}
           <footer className="shell-footer mt-10 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{demoMode ? "Synthetic fixture data · Local demo" : authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
         </main>

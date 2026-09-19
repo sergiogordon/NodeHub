@@ -184,7 +184,7 @@ export function LicenseDetail({
     <div className="license-detail-state-grid" role="group" aria-label="License state summary">
       <div><span className="metric-label">Connection</span><strong>{connection}</strong><small>{license.isOnline == null ? "Provider status unavailable" : "Live status"}</small></div>
       <div><span className="metric-label">Ownership</span><strong>{binding}</strong><small>{license.isBound == null ? "Provider state unavailable" : "Account binding"}</small></div>
-      <div><span className="metric-label">Lease</span><strong>{lease}</strong><small>{license.isLeased == null ? "Provider state unavailable" : formatDate(license.leaseTo)}</small></div>
+      <div><span className="metric-label">Lease</span><strong>{lease}</strong><small>{license.isLeased == null ? "Provider state unavailable" : license.leaseTo ? formatDate(license.leaseTo) : "Lease end not returned"}</small></div>
       <div><span className="metric-label">Attention</span><strong>{license.flagged ? "Flagged" : license.inTransit ? "In transit" : "None reported"}</strong><small>{license.flagged ? (license.flagReason || "Review required") : license.inTransit ? "Movement reported" : "No active flag"}</small></div>
     </div>
 
@@ -205,7 +205,7 @@ export function LicenseDetail({
       { label: "Total earnings", value: performance ? formatRewardsUsd(performance.upsAllMicros) : "Not returned", details: [performance ? "Provider-reported lifetime" : "No live performance row", pendingValue ? `Pending ${formatRewardsUsd(pendingValue)} · ${unlockNote}` : "No pending rewards"] },
       { label: "Last day", value: performance ? formatRewardsUsd(performance.ups24hMicros) : "Not returned", details: ["UTC day"] },
       { label: "Last 7 days", value: performance ? formatRewardsUsd(performance.ups7dMicros) : "Not returned", details: ["Rolling window"] },
-      { label: "7D uptime", value: formatUptime(performance?.uptime7d ?? license.uptime), details: [performance?.uptime7d != null ? "Live performance" : license.uptime != null ? "License snapshot" : "Not returned"] },
+      { label: "7D uptime", value: (performance?.uptime7d ?? license.uptime) == null ? "Not returned" : formatUptime(performance?.uptime7d ?? license.uptime), details: [performance?.uptime7d != null ? "Live performance" : license.uptime != null ? "License snapshot" : "Not returned"] },
     ]} />
 
     <div role="tablist" aria-label="License detail sections" className="detail-tabs license-detail-tabs">
@@ -221,7 +221,10 @@ export function LicenseDetail({
       </section>
       <div className="grid gap-5 xl:grid-cols-2">
         <Facts title="Device & validation" rows={[["Device", license.deviceName], ["Last successful validation", checkIn ? formatTimestampUtc(checkIn) : null], ["Last check-in", checkIn ? formatRelativeTime(checkIn, now) : null], ["Reported uptime", formatUptime(performance?.uptime7d ?? license.uptime)], ["Bound", status(license.isBound)], ["Leased", status(license.isLeased)], ["Attested", status(license.attested)], ["Attestation tier", license.attestationTier]]} />
-        <Facts title="Lease & activation" rows={[["Lease start", formatDate(license.leaseFrom)], ["Lease end", formatDate(license.leaseTo)], ["Activation start", formatDate(license.activationStartAt)], ["Activation end", formatDate(license.activationEndAt)]]} />
+        {/* Facts renders a null as "Not reported", so a missing date has to stay
+            null here. Passing formatDate(null) across as "—" made two rows in
+            this panel contradict the convention the rest of it follows. */}
+        <Facts title="Lease & activation" rows={[["Lease start", license.leaseFrom ? formatDate(license.leaseFrom) : null], ["Lease end", license.leaseTo ? formatDate(license.leaseTo) : null], ["Activation start", license.activationStartAt ? formatDate(license.activationStartAt) : null], ["Activation end", license.activationEndAt ? formatDate(license.activationEndAt) : null]]} />
         <Facts title="Earnings share" rows={[["UNO share", split ? split.unoPercentage + "%" : null], ["ULO share", split ? split.uloPercentage + "%" : null], ["Split source", split ? (split.source === "active-lease" ? "Active lease" : "License default") : null], ["Groups", groups == null ? "Unavailable" : groups.length ? groups.length.toLocaleString() + (groups.length === 1 ? " group" : " groups") : "No groups reported"]]} />
         {(license.flagged || license.inTransit) && <Facts title="Attention" rows={[["Flagged", status(license.flagged)], ["Flag reason", license.flagReason], ["In transit", status(license.inTransit)]]} />}
       </div>

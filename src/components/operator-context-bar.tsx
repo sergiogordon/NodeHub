@@ -1,6 +1,6 @@
 import { Focus, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "./ui/button";
-import { DEFAULT_OPERATOR_CONTEXT, operatorWindowToEarningsRange, OPERATOR_WINDOWS, useOperatorContext, type OperatorWindow } from "../lib/operator-context";
+import { DEFAULT_OPERATOR_CONTEXT, useOperatorContext, type OperatorWindow } from "../lib/operator-context";
 
 const windowLabels: Record<OperatorWindow, string> = {
   "24h": "1D",
@@ -27,13 +27,7 @@ export function OperatorContextBar({ authenticated, compact = false }: { authent
   return <section className="operator-context-bar" aria-label="Operator workspace context">
     <div className="operator-context-copy">
       <div className="operator-context-title"><SlidersHorizontal size={14} aria-hidden="true" />Workspace context</div>
-      <p>Window and license focus follow you across NodeHub pages.</p>
-    </div>
-    <div className="operator-context-controls">
-      <span className="operator-context-label">Reward window</span>
-      <div className="operator-context-windows" role="group" aria-label="Workspace reward window">
-        {OPERATOR_WINDOWS.map(value => <Button key={value} variant={context.window === value ? "secondary" : "ghost"} size="sm" aria-pressed={context.window === value} onClick={() => updateContext({ window: value })} title={`Use ${operatorWindowToEarningsRange(value)} views across the workspace`}>{windowLabels[value]}</Button>)}
-      </div>
+      <p>License focus follows you across NodeHub pages.</p>
     </div>
     <div className="operator-context-focus">
       <Focus size={14} aria-hidden="true" />

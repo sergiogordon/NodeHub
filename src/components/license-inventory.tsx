@@ -102,6 +102,11 @@ function useInventoryVirtualWindow(viewport: RefObject<HTMLDivElement | null>, c
 
 const normalize = (value: string | null | undefined) => value?.toLocaleLowerCase() ?? "";
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString();
+// A gated summary metric says why it has no number. An operator cannot tell a
+// count that is still indexing from one the provider never returned if both
+// render as a dash, so the pending state names itself.
+const gatedValue = (ready: boolean, catalogReady: boolean, value: number | null | undefined) => ready ? count(value) : catalogReady ? "Indexing" : "—";
+const gatedDetail = (ready: boolean, catalogReady: boolean, detail: string | null, live: string) => ready ? (detail ? [detail, live] : [live]) : catalogReady ? ["Counted once detailed license metadata finishes indexing"] : ["Snapshot not ready"];
 
 function rewardValue(performance: Performance | undefined, window: RewardWindow): string | number | null {
   if (!performance) return null;
@@ -157,8 +162,8 @@ function evaluationStateLabel(outcome: LicenseEvaluationOutcome) {
   return "Holder reported without a proxy flag";
 }
 
-function FilterChip({ active, label, count: value, disabled = false, onClick }: { active: boolean; label: string; count: number | null; disabled?: boolean; onClick: () => void }) {
-  return <button type="button" className={`license-filter-chip${active ? " is-active" : ""}`} aria-pressed={active} disabled={disabled} onClick={onClick}><span className="license-chip-dot" aria-hidden="true" />{label}<span className="license-chip-count">{value == null ? "—" : value.toLocaleString()}</span></button>;
+function FilterChip({ active, label, count: value, disabled = false, pending = false, onClick }: { active: boolean; label: string; count: number | null; disabled?: boolean; pending?: boolean; onClick: () => void }) {
+  return <button type="button" className={`license-filter-chip${active ? " is-active" : ""}`} aria-pressed={active} disabled={disabled} onClick={onClick}><span className="license-chip-dot" aria-hidden="true" />{label}<span className="license-chip-count">{pending ? "Indexing" : value == null ? "—" : value.toLocaleString()}</span></button>;
 }
 
 /**
@@ -559,17 +564,21 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   return <div className="space-y-5">
     <MetricStrip label="License summary" items={[
       { label: "Total inventory", value: count(catalogReady ? providerTotal ?? inventory.length : null), details: catalogReady && snapshotAge ? [`Snapshot ${snapshotAge}`] : ["Snapshot not ready"] },
-      { label: "Available to pass", value: count(catalogReady ? chipCountByKey.get("available") : null), details: ["Unleased and unassigned", liveSummaryDetail] },
-      { label: "Unassigned", value: count(catalogReady ? chipCountByKey.get("unassigned") : null), details: ["No device attached", liveSummaryDetail] },
-      { label: "Leased", value: count(catalogReady ? chipCountByKey.get("leased") : null), details: [liveSummaryDetail] },
+      { label: "Available to pass", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("available")), details: gatedDetail(catalogFactsReady, catalogReady, "Unleased and unassigned", liveSummaryDetail) },
+      { label: "Unassigned", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("unassigned")), details: gatedDetail(catalogFactsReady, catalogReady, "No device attached", liveSummaryDetail) },
+      { label: "Leased", value: gatedValue(catalogFactsReady, catalogReady, chipCountByKey.get("leased")), details: gatedDetail(catalogFactsReady, catalogReady, null, liveSummaryDetail) },
     ]} />
     <div className="license-workbench-layout">
     <Card className="license-ops-panel">
-      <CardHeader className="license-ops-header"><div><CardTitle>License inventory</CardTitle><p className="panel-note mt-1">Search and prepare licenses from this account.</p></div><div className="license-header-actions"><Button variant="ghost" size="icon" onClick={onRefreshInventory} disabled={rebuilding} aria-label="Refresh inventory" title="Rebuild the cached account inventory snapshot"><RefreshCw size={16} aria-hidden="true" className={rebuilding ? "animate-spin" : undefined} /></Button><Button variant="ghost" size="icon" onClick={exportCsv} disabled={visibleInventory.length === 0} aria-label="Export CSV" title="Export the filtered rows as CSV"><Download size={16} aria-hidden="true" /></Button></div></CardHeader>
+      <CardHeader className="license-ops-header"><div><CardTitle>License inventory</CardTitle><p className="panel-note mt-1">Search and prepare licenses from this account.</p></div><div className="license-header-actions">{/* The walk owns the account catalog end to end, so a second press would
+        restart it and spend provider calls rather than speed anything up. The
+        control stays locked for the length of the walk but has to say so: it is
+        disabled here while the row list is already on screen and readable. */}
+      <Button variant="ghost" size="icon" onClick={onRefreshInventory} disabled={rebuilding} aria-busy={rebuilding ? true : undefined} aria-label={rebuilding ? "Rebuilding the inventory snapshot" : "Refresh inventory"} title={rebuilding ? "The account catalog is still rebuilding; this unlocks when the walk finishes" : "Rebuild the cached account inventory snapshot"}><RefreshCw size={16} aria-hidden="true" className={rebuilding ? "animate-spin" : undefined} /></Button><Button variant="ghost" size="icon" onClick={exportCsv} disabled={visibleInventory.length === 0} aria-label="Export CSV" title="Export the filtered rows as CSV"><Download size={16} aria-hidden="true" /></Button></div></CardHeader>
       <CardContent>
         <div className="license-rail" role="search" aria-label="License inventory filters">
         <div className="license-filter-bar"><label className="license-search-field"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input aria-label="Search all licenses by alias, ID, node, or device" name="license-search" autoComplete="off" type="search" placeholder={searchPlaceholder} value={query} onChange={event => updateQuery(event.target.value)} /><Search className="license-search-icon" size={16} aria-hidden="true" /></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => updateSort(event.target.value as SortKey)}><option value="alias">Alias</option><option value="uptime">Highest uptime</option><option value="rewards">Highest rewards</option><option value="leaseEnd">Lease ending soon</option></select></label><label className="inline-flex min-h-10 items-center gap-2 text-xs text-[var(--text-muted)]"><input type="checkbox" checked={masked} onChange={event => setMasked(event.target.checked)} aria-label="Mask license IDs" />Mask IDs</label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear <X size={14} aria-hidden="true" /></Button>}</div>
-        <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} disabled={detailsPending && key !== "all"} onClick={() => changeStatusFilter(key)} />)}</div>
+        <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} disabled={detailsPending && key !== "all"} pending={detailsPending && key !== "all"} onClick={() => changeStatusFilter(key)} />)}</div>
         <div className="license-rail-row license-rail-secondary"><div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>1D</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div><span className="license-view-label">Reward window · UNO</span></div>
         </div>
       {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => updateSelected(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Open License Pass with these licenses ready to configure in the durable dispenser pool." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Add to pool</Button><LicenseActionsToolbar items={selectionItems} busy={evaluateBusy} onSelect={action => runLicenseAction(action, selectedRows)} /></div></div>}

@@ -252,10 +252,10 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     : null;
   return <div className="space-y-5">
     <MetricStrip label="Dispenser pool" items={[
-      { label: "Configured", value: count(config?.pool.total), details: ["Durable pool membership"] },
-      { label: "Allocatable", value: count(config?.pool.available), details: ["Configured and provider-reported free"] },
-      { label: "Reserved", value: count(config?.pool.reserved), details: ["Held by active requests"] },
-      { label: "Needs review", value: count(ambiguous.length), details: ["Ambiguous provider outcomes"] },
+      { label: "Configured", value: config ? count(config.pool.total) : "Loading", details: ["Durable pool membership"] },
+      { label: "Allocatable", value: config ? count(config.pool.available) : "Loading", details: ["Configured and provider-reported free"] },
+      { label: "Reserved", value: config ? count(config.pool.reserved) : "Loading", details: ["Held by active requests"] },
+      { label: "Needs review", value: config ? count(ambiguous.length) : "Loading", details: ["Ambiguous provider outcomes"] },
     ]} />
 
     {error && <p className="state-callout" role="alert">{error}</p>}

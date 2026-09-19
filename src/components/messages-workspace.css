@@ -1,6 +1,8 @@
 /* Messaging owns one decision at a time: triage the inbox, review one
    conversation, or prepare one broadcast. Those are exclusive modes. */
 .messages-workspace {
+  --message-reading-size: .9375rem;
+  --message-reading-line: 1.65;
   --message-gap: 1rem;
   --message-small-gap: .5rem;
   --message-panel-padding: 1.25rem;
@@ -133,6 +135,19 @@
 /* PR16 support-inbox surface. The older message primitives remain available to
    the conversation composer, while the inbox itself is intentionally quieter:
    rows carry only triage facts and engineering evidence lives in a disclosure. */
+.message-conversation-body { display: flex; flex-direction: column; gap: var(--message-gap); min-width: 0; }
+.message-conversation-content { min-width: 0; }
+.message-optional-details, .message-history-tools { color: var(--text-muted); font-size: .8125rem; }
+.message-optional-details > summary, .message-history-tools > summary { cursor: pointer; padding-block: var(--message-small-gap); }
+.message-optional-details[open] > summary { margin-bottom: var(--message-small-gap); }
+.messages-workspace .message-thread { border: 0; background: transparent; padding: 0; }
+.messages-workspace .message-thread-meta { display: none; }
+.messages-workspace .message-bubble > p:not(.message-read-at) { font-size: var(--message-reading-size); line-height: var(--message-reading-line); }
+.messages-workspace .message-thread-list { min-height: 6rem; padding: var(--message-small-gap) 0; }
+.messages-workspace .message-bubble.is-unread { border-color: var(--border); box-shadow: none; }
+.messages-workspace .message-composer { border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; padding: var(--message-gap) 0 0; }
+.messages-workspace .message-composer-input { font-size: var(--message-reading-size); }
+.messages-workspace .message-conversation-panel { border-left: 1px solid var(--border); }
 .message-inbox-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1.25rem; }
 .message-inbox-header h2 { color: var(--text-strong); font-size: 1.35rem; font-weight: 650; letter-spacing: -.02em; }
 .message-inbox-kicker { color: var(--accent-strong); font-size: .6875rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
@@ -154,8 +169,8 @@
 .message-search-result small { overflow: hidden; color: var(--text-subtle); font-family: var(--font-mono); font-size: .625rem; text-overflow: ellipsis; white-space: nowrap; }
 .message-coverage-note { display: flex; align-items: center; gap: .4rem; color: var(--text-subtle); font-size: .6875rem; line-height: 1.45; }
 .message-inline-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; border: 1px solid color-mix(in srgb, var(--warning) 52%, var(--border)); border-radius: .55rem; background: color-mix(in srgb, var(--warning-soft) 35%, var(--surface)); padding: .55rem .7rem; color: var(--text-muted); font-size: .75rem; line-height: 1.45; }
-.message-inbox-split { display: grid; grid-template-columns: minmax(17rem, 23rem) minmax(0, 1fr); gap: 1rem; min-width: 0; }
-.message-inbox-list, .message-conversation-panel { min-width: 0; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); }
+.message-inbox-split { display: grid; grid-template-columns: minmax(15rem, 19rem) minmax(0, 1fr); gap: 0; min-width: 0; border-top: 1px solid var(--border); }
+.message-inbox-list, .message-conversation-panel { min-width: 0; border: 0; border-radius: 0; background: var(--surface); }
 .message-inbox-list { display: grid; align-content: start; overflow: hidden; }
 .message-inbox-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--border-soft); padding: .45rem; }
 .message-inbox-filters button { display: flex; align-items: center; justify-content: space-between; gap: .4rem; border-radius: .45rem; padding: .55rem .6rem; color: var(--text-muted); font-size: .6875rem; text-align: left; }

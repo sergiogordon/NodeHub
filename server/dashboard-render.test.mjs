@@ -726,10 +726,10 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   // Messages keeps one honest status line per read: a signed-out summary is
   // never rendered as "no messages".
   const messages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [] });
-  assert.match(messages, /Search all licenses by alias or ID/); assert.match(messages, /Nothing sends automatically/);
+  assert.match(messages, /Search all licenses by alias or ID/);
   assert.match(messages, /Support inbox/);
   assert.match(messages, /Needs you/); assert.match(messages, /Drafts ready/); assert.match(messages, /Waiting/); assert.match(messages, /All conversations/);
-  assert.match(messages, /1 unread reported by account summary/);
+  assert.doesNotMatch(messages, /unread reported by account summary/);
   assert.doesNotMatch(messages, /2 conversations|Last activity|Message counts are unavailable|Messaging status/);
 
   const incentives = render("NetworkIncentivesWorkspace", { summary, summaryMissing: [], statistics, statisticsMissing: [], earningCounts: null });
@@ -755,8 +755,8 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   // centered placeholder. Search leads; the provider page is a fallback.
   assert.match(inbox, /data-message-mode="inbox"/);
   assert.match(inbox, /aria-label="Support inbox"/);
-  assert.match(inbox, /<h2>Support inbox<\/h2>/);
-  assert.match(inbox, /Nothing sends automatically/);
+  assert.match(inbox, /<h2>Messages<\/h2>/);
+  assert.doesNotMatch(inbox, /message-inbox-summary|message-inbox-kicker/);
   assert.doesNotMatch(inbox, /Your next conversation starts here/);
   // Exactly one mode renders: the conversation and broadcast panels are absent
   // while the inbox is open, so an account-wide send is never reviewed beside a
@@ -807,7 +807,7 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   assert.match(messagingSource, /refreshError/);
   assert.match(messagingSource, /\{ previous: resultRef\.current \}/);
   assert.doesNotMatch(messagingSource, /\{ previous: result\.current \}/);
-  assert.match(messagingSource, /Suggest a reply/); assert.match(messagingSource, /Use this draft/);
+  assert.match(messagingSource, /Suggest reply/); assert.match(messagingSource, /Use this draft/);
   assert.match(messagingSource, /NodeHub never sends automatically/); assert.match(messagingSource, /autoAssist/);
 
   // Broadcast is its own mode: the panel names the audience before any draft,

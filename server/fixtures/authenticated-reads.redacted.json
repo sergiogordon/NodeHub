@@ -198,7 +198,7 @@
       "messages": [
         {
           "id": "fixture-message-1",
-          "body": "REDACTED",
+          "body": "Hi, my node went offline after I restarted my router. The app is open and connected to Wi-Fi now. What should I check next?",
           "sentAt": "2026-09-10T12:00:00.000Z",
           "senderUserId": "fixture-ulo-user-1",
           "readAt": null

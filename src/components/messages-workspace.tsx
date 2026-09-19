@@ -70,20 +70,6 @@ const statusVariant = (item: ScanAssistItem) => item.decision?.route === "ready"
 
 type SearchState = { query: string; page: number; retry: number; onQuery: (value: string) => void; onPage: (value: number) => void; onRetry: () => void };
 
-function DecisionDetails({ item }: { item: MessageAssistItem }) {
-  const decision = item.decision;
-  return <details className="message-decision-details">
-    <summary>Decision details</summary>
-    <div className="message-decision-body">
-      <p>{item.confidence === "none" ? "No confidence recorded" : `${item.confidence[0].toUpperCase()}${item.confidence.slice(1)} confidence`} · {item.context.consideredMessageCount.toLocaleString()} of {item.context.returnedMessageCount.toLocaleString()} returned messages considered.</p>
-      {item.reasonCode && <p><strong>Reason:</strong> {item.reasonCode}</p>}
-      {decision && <><p><strong>Route:</strong> {decision.route.replaceAll("_", " ")}</p><p><strong>Intent:</strong> {decision.intent.replaceAll("_", " ")}{decision.risk === null ? "" : ` · risk ${(decision.risk * 100).toFixed(0)}%`}</p>{decision.deterministicRules.length > 0 && <p><strong>Safety rules:</strong> {decision.deterministicRules.join(", ")}</p>}{decision.reason && <p><strong>Decision:</strong> {decision.reason}</p>}</>}
-      {item.evidence.length > 0 && <dl>{item.evidence.map(entry => <div key={`${entry.label}:${entry.value}`}><dt>{entry.label}</dt><dd>{entry.value}</dd></div>)}</dl>}
-      {item.limitations.length > 0 && <ul>{item.limitations.slice(0, 4).map(limitation => <li key={limitation}>{limitation}</li>)}</ul>}
-    </div>
-  </details>;
-}
-
 function SearchPanel({ search, selectedId, onSelect, historyContext, focusOnMount = false }: { search: SearchState; selectedId: string | null; onSelect: (license: License) => void; historyContext?: HistoryContext; focusOnMount?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const active = search.query.trim().length > 0;
@@ -119,7 +105,7 @@ function ConversationRow({ item, target, selected, onSelect }: { item: ScanAssis
   const title = item.alias || target?.alias || "Unnamed operator";
   const targetVerified = Boolean(item.licenseId && target?.id === item.licenseId);
   return <button type="button" className={`message-conversation-row ${selected ? "is-selected" : ""}`} aria-current={selected ? "true" : undefined} disabled={!targetVerified} title={targetVerified ? undefined : "A verified license target is required before opening this conversation."} onClick={() => { if (targetVerified) onSelect(item, target); }}>
-    <span className="message-conversation-row-main"><span className="message-conversation-row-title"><strong>{title}</strong><Badge variant={statusVariant(item)}>{statusLabel(item)}</Badge></span><span className="message-conversation-row-summary">{item.summary}</span><span className="message-conversation-row-meta"><span>{compactId(item.licenseId)}</span><span>{activity(item.latestMessageAt)}</span></span></span>
+    <span className="message-conversation-row-main"><span className="message-conversation-row-title"><strong>{title}</strong><Badge variant={statusVariant(item)}>{statusLabel(item)}</Badge></span><span className="message-conversation-row-summary">{item.summary}</span><span className="message-conversation-row-meta"><span>{activity(item.latestMessageAt)}</span></span></span>
     <ChevronRight size={16} aria-hidden="true" />
   </button>;
 }
@@ -275,16 +261,18 @@ export function MessagesWorkspace({ data, missing, accountError, onRetryAccount,
 
   return <div className="messages-workspace" aria-label="Support inbox" data-message-mode={mode} data-message-selected={selected ? "true" : "false"}>
     <header className="message-inbox-header">
-      <div><p className="message-inbox-kicker">Support inbox</p><h2>Support inbox</h2><p className="message-inbox-subtitle">Review the conversations that need you, then work through drafts one at a time. Nothing sends automatically.</p></div>
+      <div><h2>Messages</h2></div>
       <div className="message-inbox-header-actions"><Button size="sm" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading"}><MessageSquare size={15} aria-hidden="true" />{scan.status === "loading" ? "Scanning…" : "Scan messages"}</Button>{historyContext && <Button size="sm" variant="outline" onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />New broadcast</Button>}</div>
     </header>
-    <div className="message-inbox-summary" aria-label="Inbox summary"><span><strong>{counts.needs_you}</strong> Needs you</span><span><strong>{counts.drafts_ready}</strong> Drafts ready</span><span><strong>{counts.waiting}</strong> Waiting</span><span className="message-summary-boundary">{data?.messaging ? `${data.messaging.unreadCount.toLocaleString()} unread reported by account summary` : "Unread summary unavailable"}</span></div>
     {accountError && <div className="message-inline-error" role="status"><span>Account summary is unavailable; the conversation workspace can still be used.</span>{onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry summary</Button>}</div>}
     {mode === "broadcast" && historyContext ? <section className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
       <div className="message-inbox-toolbar"><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} /><ScanNotice scan={scan} onRetry={() => { if (savedRunId.current && (!scan.data || scan.data.run.state === "running")) { scanController.current?.abort(); const controller = new AbortController(); scanController.current = controller; void pollScanStatus(savedRunId.current, controller); } else void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></div>
       <div className="message-inbox-split">
         <aside className="message-inbox-list" aria-label="Conversation list">
-          <nav className="message-inbox-filters" aria-label="Conversation filters">{FILTERS.map(option => <button key={option.id} type="button" className={filter === option.id ? "is-active" : ""} aria-current={filter === option.id ? "page" : undefined} onClick={() => setFilter(option.id)}>{option.label}<span>{counts[option.id]}</span></button>)}</nav>
+          {/* Every one of these counts comes from a completed scan. Before one
+              runs they are unknown, not zero, and a zero next to a populated
+              browse list reads as "no conversations exist". */}
+          <nav className="message-inbox-filters" aria-label="Conversation filters">{FILTERS.map(option => <button key={option.id} type="button" className={filter === option.id ? "is-active" : ""} aria-current={filter === option.id ? "page" : undefined} onClick={() => setFilter(option.id)}>{option.label}<span title={scan.status === "idle" ? "Counted when a message scan completes" : undefined}>{scan.status === "idle" ? "—" : counts[option.id]}</span></button>)}</nav>
           {licensesLoading && <p className="message-list-state" role="status">Loading available conversations…</p>}
           {!licensesLoading && licensesMissing.length > 0 && <p className="message-list-state">Some provider reads are unavailable. Results may be incomplete.</p>}
           {!licensesLoading && visibleItems.length === 0 && <div className="message-list-empty"><MessageSquare size={20} aria-hidden="true" /><strong>{scan.status === "idle" ? "Scan messages to populate the inbox" : scan.status === "error" ? "Message scan failed; retry before treating the inbox as empty" : filter === "needs_you" ? "Nothing needs you right now" : "No conversations in this view"}</strong><p>{scan.status === "idle" ? "The scan is manual and will only show verified provider-page coverage." : scan.status === "error" ? "The saved scan result is not a confirmed empty inbox." : "Try another inbox view or search for an operator."}</p>{scan.status === "idle" && <Button size="sm" variant="outline" onClick={() => void scanMessages()} disabled={!historyContext}><MessageSquare size={14} aria-hidden="true" />Scan messages</Button>}</div>}
@@ -292,8 +280,8 @@ export function MessagesWorkspace({ data, missing, accountError, onRetryAccount,
           {scan.status === "idle" && licenses?.licenses?.length ? <details className="message-browse-disclosure"><summary>Browse leased operators</summary><div><p>Search or scan before opening a conversation. Provider-page browsing is a fallback, not the inbox.</p>{licenses.licenses.filter(license => license.isLeased === true).slice(0, 12).map(license => <button key={license.id} type="button" className="message-search-result" onClick={() => openConversation(undefined, license)}><span><strong>{license.alias || "Unnamed operator"}</strong><small>{compactId(license.id)}</small></span><ChevronRight size={15} aria-hidden="true" /></button>)}{targetPagination}</div></details> : null}
         </aside>
         <section className={`message-conversation-panel ${selected ? "has-selection" : ""}`} aria-label={selected ? "Selected conversation" : "Conversation workspace"}>
-          {!selectedTarget && <div className="message-conversation-placeholder"><MessageSquare size={24} aria-hidden="true" /><h3>Select a conversation</h3><p>Choose a row from the inbox to review its message history, draft, and send protections.</p></div>}
-          {selectedTarget && historyContext && <><div className="message-conversation-header"><div><Button size="sm" variant="ghost" className="message-back-button" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Back to inbox</Button><h3 ref={headingRef} tabIndex={-1}>{selectedTarget.alias || "Unnamed operator"}</h3><p>{compactId(selectedTarget.id)}</p></div><Button size="icon" variant="ghost" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div><LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}`} licenseId={selectedTarget.id} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedAssist} autoAssist={false} {...historyContext} />{selectedTarget.preparedAssist && <DecisionDetails item={selectedTarget.preparedAssist} />}</>}
+          {!selectedTarget && <div className="message-conversation-placeholder"><MessageSquare size={24} aria-hidden="true" /><h3>Select a conversation</h3><p>Choose someone from the inbox to read and reply.</p></div>}
+          {selectedTarget && historyContext && <><div className="message-conversation-header"><div><Button size="sm" variant="ghost" className="message-back-button" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Back to inbox</Button><h3 ref={headingRef} tabIndex={-1}>{selectedTarget.alias || "Unnamed operator"}</h3><p>ULO conversation · {selectedTarget.alias ? "license alias" : "name not provided"}</p></div><Button size="icon" variant="ghost" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div><LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}`} licenseId={selectedTarget.id} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedAssist} autoAssist={false} {...historyContext} /></>}
         </section>
       </div>
     </>}
