@@ -1,7 +1,8 @@
 # Operator console audit - every route, every control
 
 Account audited: `0x15f8...2a51` on chain 1, 5,005 licenses, at
-`https://manage.unetworknodes.io` (build `cb376f9` plus the working tree).
+`https://manage.unetworknodes.io` (production commit `3791522` plus the
+working tree).
 
 Method: the source tree was enumerated first (`src/lib/navigation.ts` is the
 route table; each page's workspace component was read), then all 12 routes were
@@ -9,6 +10,41 @@ crawled in a real signed-in Chrome session listing every button, input, select,
 link, tab and menu item. Every BFF endpoint the console calls was traced, and
 the Cloudflare Worker was tailed in production while the failing routes were
 driven. Verdicts below are `keep`, `fix`, or `remove`.
+
+## Current signed-in recheck - September 19, 2026
+
+This pass re-exercised the production routes and detail surfaces after the
+earlier release. The account stayed signed in as `0x15f8...2a51`; no provider
+write, withdrawal, lease, message send, bridge transfer, pool mutation, or
+settings save was submitted.
+
+- Licenses now keeps the complete snapshot visible while `Refresh inventory`
+  rebuilds it, and both the toolbar and right-click/keyboard context menu expose
+  the same six actions. Unleased rows correctly disable lease actions with
+  explicit reasons. The live overlay honestly reports when it is unavailable and
+  falls back to snapshot values.
+- Rewards withdrawals and allocations both returned real page rows; CSV export
+  and previous/next pagination were exercised without submitting a withdrawal.
+- Messages scan completed with an explicit provider-size boundary
+  (`PROVIDER_RESPONSE_TOO_LARGE`), zero processed conversations, and a disabled
+  broadcast review while the audience was incomplete. Search, all four inbox
+  filters, exclusion inspection, and close mode all behaved as read-only.
+- License Pass showed the complete 5,005-row snapshot and 1,321 currently
+  eligible rows. A temporary eligible selection enabled the local “add to pool”
+  state and was cleared; the durable pool/provider write itself was not run.
+- Tasks page 1/2 returned `Caller ID Testing` (`taskKey: cli_task`); page 10
+  returned `Telemetry` rows with provider unlock dates (the missing-key family
+  used by U-Dash for Extended Telemetry). The verified upstream read is
+  `rewards_get_allocations` with `{skip, take}` pagination. NodeHub keeps the
+  family card and records page-scoped until its separate bounded walk completes,
+  so it does not imply account-wide totals from one page.
+- Bridge, Security, and Settings controls were exercised. Security now needs to
+  say `Verification date was not returned` when the provider supplies a status
+  without a timestamp; that copy change is in the current working tree.
+
+The working tree also contains the in-flight progressive inventory read changes
+and the lease-date consistency fix. They are verified locally but are not in the
+production build until the next reviewed commit and workflow publish.
 
 ## Route by route
 

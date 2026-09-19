@@ -575,6 +575,9 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(html, /Loading lease details/);
   const sourceText = readFileSync(new URL("../src/components/license-management.tsx", import.meta.url), "utf8");
   assert.match(sourceText, /data\?\.isLeased == null \? "Not reported"/);
+  assert.match(sourceText, /function formatReportedDate/);
+  assert.match(sourceText, /\["Lease start", formatReportedDate\(lease\?\.startAt\)\]/);
+  assert.match(sourceText, /\["Lease end", formatReportedDate\(lease\?\.endAt\)\]/);
   assert.match(sourceText, /settings\?\.marketplaceOn == null \? "Not reported"/);
   assert.match(sourceText, /current\.partial \|\| current\.error/);
   assert.match(sourceText, /ManagementActions/);
@@ -1146,6 +1149,9 @@ test("Security and Settings distinguish failed sources from missing account data
   assert.match(security, /Verification status is temporarily unavailable/);
   assert.match(security, /Message counts are temporarily unavailable/);
   assert.doesNotMatch(security, /No verification status returned|Last verified|unread|conversations<\//);
+  const passedWithoutDate = render("Account", { data: { kyc: { status: "passed", verifiedAt: null }, wallet: null, messaging: null }, settings: false, missing: ["messaging.conversations"] });
+  assert.match(passedWithoutDate, /Verification date was not returned/);
+  assert.doesNotMatch(passedWithoutDate, /Last verified: —/);
   const settings = render("Account", { data, settings: true, missing: ["wallet.settings"] });
   assert.match(settings, /temporarily unavailable/);
   assert.doesNotMatch(settings, /Default share|Disabled/);

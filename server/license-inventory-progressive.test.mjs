@@ -116,3 +116,30 @@ test("a durable outage keeps walked rows on screen, and a rowless build still st
   assert.equal(carrying.data.coverage.state, "building");
   assert.equal(carrying.data.licenses.length, 0);
 });
+
+test("a transient inventory poll keeps backend refresh progress until the retry budget is exhausted", () => {
+  const refreshing = resource({
+    ...prefixSnapshot,
+    licenses: PREFIX_ROWS,
+    counts: countLicenseInventory(PREFIX_ROWS),
+    providerTotal: TOTAL,
+    indexedAt: AS_OF,
+    coverage: {
+      state: "complete",
+      indexedCount: TOTAL,
+      providerTotal: TOTAL,
+      indexedAt: AS_OF,
+      indexing: { indexedCount: 2_900, providerTotal: TOTAL },
+    },
+  });
+
+  const retriable = mergeLicenseInventoryRead(refreshing, outage, KEY);
+  assert.deepEqual(retriable.data.coverage.indexing, { indexedCount: 2_900, providerTotal: TOTAL });
+  assert.equal(licenseInventoryStatus(true, retriable).refreshing, true);
+
+  // Once the bounded poll sequence is exhausted, the marker is removed and the
+  // known-good snapshot becomes a terminal refresh failure that the UI can name.
+  const terminal = mergeLicenseInventoryRead(refreshing, outage, KEY, { attemptsExhausted: true });
+  assert.equal(terminal.data.coverage.indexing, undefined);
+  assert.equal(licenseInventoryStatus(true, terminal).refreshing, false);
+});

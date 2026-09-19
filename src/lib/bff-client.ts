@@ -1,6 +1,5 @@
 import { createDailyAllocationScan, parseDailyAllocationBatch, parseDailyAllocations, type DailyAllocations } from "./daily-allocations.ts";
 import type { EarningLicenseSnapshot } from "./earning-license-series";
-import { LICENSE_INVENTORY_BATCH_ROUTE } from "./license-inventory-batch.ts";
 
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
@@ -1349,21 +1348,6 @@ export function getLicenseInventorySnapshot(refresh = false, fetcher?: typeof fe
 
 export function getLicensePendingRewards(fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<LicensePendingRewards>("/api/licenses/pending-rewards", fetcher, signal);
-}
-
-/**
- * One bounded batch of the complete account catalog.
- *
- * The walk owns the cursor and the folding, so this only has to read one route
- * and hand back its payload. Each call is a single provider page, which is what
- * keeps the whole-catalog read inside one invocation's subrequest ceiling even
- * though an account can hold thousands of licenses.
- */
-export async function readLicenseInventoryBatchPage(query: URLSearchParams | null, fetcher?: typeof fetch, signal?: AbortSignal) {
-  const path = query && [...query.keys()].length > 0 ? `${LICENSE_INVENTORY_BATCH_ROUTE}?${query.toString()}` : LICENSE_INVENTORY_BATCH_ROUTE;
-  const envelope = await readEnvelope<unknown>(path, fetcher, signal, 30000);
-  if ((envelope.state !== "ok" && envelope.state !== "partial") || envelope.data == null) throw new BffClientError(envelope.reason ?? "LICENSE_INVENTORY_BATCH_FAILED", 502, envelope.requestId);
-  return envelope.data;
 }
 export function getBridgeOverview(fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<BridgeOverview>("/api/bridge", fetcher, signal);

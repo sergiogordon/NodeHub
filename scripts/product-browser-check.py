@@ -133,6 +133,12 @@ def boot(page, theme, scenario=False):
     else:
         page.add_init_script(init)
         page.goto(BASE, wait_until="networkidle")
+        # The public entry intentionally opens on the landing page. Follow the
+        # same user-visible path as an operator: start the synthetic session
+        # through the landing-page demo button before asserting workspace state.
+        demo_button = page.get_by_role("button", name="View demo").first
+        if demo_button.is_visible():
+            demo_button.click()
     expect(page.get_by_role("button", name="Exit demo session")).to_be_visible(timeout=10000)
 
 def navigate(page, route, expected=None):
@@ -156,7 +162,7 @@ try:
                     unnamed = page.locator("main button").evaluate_all("elements => elements.filter(el=>el.getClientRects().length && ![el.getAttribute('aria-label'),el.getAttribute('title'),el.textContent].some(text=>text?.trim())).length")
                     check(f"{route}/{width}/{theme}: named buttons", unnamed == 0)
                     report["routes"].append({"route":route,"width":width,"theme":theme,"height":page.locator("main").evaluate("el=>el.scrollHeight")})
-                    page.screenshot(path=str(OUT / f"{route}-{width}-{theme}.png"), full_page=True)
+                    page.screenshot(path=str(OUT / f"{route}-{width}-{theme}.png"))
                 for route, expected in DETAIL_ROUTES:
                     navigate(page, route, expected)
                     check(f"{route}/{width}/{theme}: one page heading", page.locator("main h1").count() == 1)
@@ -165,7 +171,7 @@ try:
                     check(f"{route}/{width}/{theme}: duplicate network summary blocks removed", page.get_by_role("heading", name="Incentive actions", exact=True).count() == 0 and page.get_by_role("heading", name="Earning licenses", exact=True).count() == 0)
                     check(f"{route}/{width}/{theme}: no page overflow", page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"))
                     report["routes"].append({"route":route,"width":width,"theme":theme,"height":page.locator("main").evaluate("el=>el.scrollHeight")})
-                    page.screenshot(path=str(OUT / f"insights-network-{width}-{theme}.png"), full_page=True)
+                    page.screenshot(path=str(OUT / f"insights-network-{width}-{theme}.png"))
                 for alias, canonical in ALIASES:
                     page.goto(f"{BASE}/#/{alias}", wait_until="domcontentloaded")
                     page.wait_for_timeout(350)
@@ -188,7 +194,7 @@ try:
             navigate(page, "messages")
             # Messages opens as a support inbox: no operator is selected, the
             # account search leads, and the provider's page is a fallback.
-            expect(page.get_by_role("heading", name="Support inbox", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="Messages", exact=True)).to_be_visible()
             search = page.get_by_role("searchbox", name="Search all licenses by alias or ID")
             expect(search).to_be_visible()
             expect(page.get_by_text("Nothing sends automatically", exact=False)).to_be_visible()
@@ -250,7 +256,7 @@ try:
             expect(page.get_by_text("Sending is not enabled in this deployment.", exact=False)).to_be_visible()
             check(f"{width}/{theme}: keyboard shortcut reviews but does not send")
             page.get_by_role("button", name="Back to editing", exact=True).click()
-            page.screenshot(path=str(OUT / f"conversation-{width}-{theme}.png"), full_page=True)
+            page.screenshot(path=str(OUT / f"conversation-{width}-{theme}.png"))
             # A failed revalidation keeps the last verified thread on screen and
             # announces the failure instead of replacing the conversation.
             page.evaluate("window.__product.failure='MESSAGING_NO_ACTIVE_LEASE'")
@@ -258,7 +264,7 @@ try:
             refresh_alert = page.locator(".state-callout-refresh")
             expect(refresh_alert).to_contain_text("The latest data could not be refreshed", timeout=15000)
             expect(page.get_by_text("Hello, could you help with my rewards?", exact=False)).to_be_visible()
-            page.screenshot(path=str(OUT / f"messaging-error-{width}-{theme}.png"), full_page=True)
+            page.screenshot(path=str(OUT / f"messaging-error-{width}-{theme}.png"))
             check(f"{width}/{theme}: failed conversation refresh keeps the prior thread visible")
             page.evaluate("window.__product.failure=null")
             page.get_by_role("button", name="Refresh conversation").click()
@@ -334,7 +340,7 @@ try:
             # equivalent width so the inbox is exercised in the same stacked
             # layout without relying on a browser-specific zoom API.
             navigate(page, "messages")
-            expect(page.get_by_role("heading", name="Support inbox", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="Messages", exact=True)).to_be_visible()
             page.set_viewport_size({"width": max(384, width // 2), "height": 1000})
             page.wait_for_timeout(150)
             check(f"{width}/{theme}: Messages stays contained at 200% zoom", page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"))
@@ -377,7 +383,7 @@ try:
             expect(dialog).not_to_be_visible()
             expect(page.get_by_label("Broadcast message")).to_have_value("Scheduled maintenance tonight at 22:00 UTC.")
             check(f"{width}/{theme}: broadcast confirmation dialog closes with Escape and keeps the draft")
-            page.screenshot(path=str(OUT / f"broadcast-{width}-{theme}.png"), full_page=True)
+            page.screenshot(path=str(OUT / f"broadcast-{width}-{theme}.png"))
             page.get_by_role("button", name="Close broadcast").click()
             expect(page.get_by_role("heading", name="Support inbox", exact=True)).to_be_visible()
             check(f"{width}/{theme}: closing broadcast returns to the inbox")
@@ -432,7 +438,7 @@ try:
                 page.keyboard.press("Home")
                 expect(public_format).to_have_attribute("aria-checked", "true")
                 check(f"distribution/{width}/{theme}: delivery format is keyboard operable")
-                page.screenshot(path=str(OUT / f"distribution-{width}-{theme}.png"), full_page=True)
+                page.screenshot(path=str(OUT / f"distribution-{width}-{theme}.png"))
                 page.get_by_role("button", name="Remove Operator Alpha from this handoff").click()
                 expect(handoff_list.get_by_text("Already assigned to another device.", exact=True)).to_have_count(0)
                 expect(page.get_by_text("1 of 1 pass-ready", exact=True)).to_be_visible()

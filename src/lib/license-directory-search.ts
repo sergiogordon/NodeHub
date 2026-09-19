@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, readLicenseInventoryBatchPage, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
-import { mergeInventoryWalkPrefixSnapshot, mergeInventoryWalkSnapshot, walkLicenseInventoryBatches, type LicenseInventoryWalkPrefix } from "./license-inventory-batch";
+import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
 import { LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS, licenseDirectoryStatus, mergeLicenseDirectoryRead } from "./license-directory-status";
 import { startResourceRead, type Resource } from "./resource-state";
 
@@ -186,6 +185,10 @@ export function mergeLicenseInventoryRead(
   // continue filtering and inspecting it instead of mistaking a transient
   // refresh failure for an empty account.
   if (!next && value.error && before?.coverage.state === "complete") {
+    // A transient poll failure must not make a live server-side rebuild look
+    // finished. Keep the backend's progress marker so the next bounded poll can
+    // rejoin the durable build; only the exhausted attempt is terminal.
+    if (before.coverage.indexing && !attemptsExhausted) return { ...value, data: before };
     // A terminal refresh failure must leave the known-good catalog ready for a
     // retry, not carry the in-flight `coverage.indexing` marker forever.
     const { indexing: _indexing, ...stableCoverage } = before.coverage;
@@ -347,60 +350,6 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
       resultRef.current = onScreen;
       setResult(onScreen);
     };
-    // The client-driven catalog walk. The durable index answers outright on a
-    // warm account, but on a cold one it assembles the same catalog across
-    // several invocations and the first complete paint waits 20-25 seconds. The
-    // walk folds the identical provider pages in a handful of concurrent waves,
-    // so both reads start together and whichever answers a whole catalog first
-    // wins. A complete durable answer aborts the walk rather than paying for the
-    // same rows twice. Until then the walk publishes its contiguous prefix, so
-    // the table paints the account's first pages in about a wave instead of
-    // staying empty for the whole walk - as a `building` snapshot, which the page
-    // renders as rows plus progress, never as the whole account.
-    const walker = new AbortController();
-    let walked = false;
-    const walkCatalog = async () => {
-      if (walked) return;
-      walked = true;
-      const generation = currentInventoryCacheGeneration(key);
-      // A prefix belongs only to the account the walk started under: a superseded
-      // account, a left page, or an aborted walk publishes nothing, exactly as the
-      // completed walk is discarded below.
-      const publishPrefix = (prefix: LicenseInventoryWalkPrefix) => {
-        if (cancelled || walker.signal.aborted || generation !== currentInventoryCacheGeneration(key)) return;
-        const current = resultRef.current?.identity === key ? resultRef.current : null;
-        // A durable read that already answered a whole catalog is the account, and
-        // the walk behind it has nothing to add. This is also the state the walker
-        // is aborted in below, so the race is only the pages already in flight.
-        if (current?.data?.coverage.state === "complete") return;
-        publish({
-          identity: key,
-          data: mergeInventoryWalkPrefixSnapshot(current?.data ?? null, prefix),
-          loading: false,
-          error: null,
-          partial: false,
-          missing: [],
-        }, { settle: false });
-      };
-      try {
-        const walk = await walkLicenseInventoryBatches({
-          readBatch: query => readLicenseInventoryBatchPage(query, undefined, walker.signal),
-          signal: walker.signal,
-          onPrefix: publishPrefix,
-        });
-        // A walk that finished for a superseded account, or after the page was
-        // left, is discarded: only the account still on screen may take its rows.
-        if (cancelled || walker.signal.aborted || generation !== currentInventoryCacheGeneration(key)) return;
-        const data = mergeInventoryWalkSnapshot(resultRef.current?.identity === key ? resultRef.current.data : null, walk);
-        if (currentInventoryCacheGeneration(key) === generation) inventoryCache.set(key, { data, storedAt: Date.now(), partial: false, missing: [] });
-        publish({ identity: key, data, loading: false, error: null, partial: false, missing: [] });
-      } catch {
-        // The durable index remains the source of truth and its poll carries on.
-        // A failed, aborted, or superseded walk publishes no catalog: only the
-        // contiguous prefixes it had already folded stay on screen, and a
-        // complete durable answer still replaces them.
-      }
-    };
     const read = () => {
       attempts += 1;
       // Only the first attempt of a rebuild asks the server to reindex; the polls
@@ -415,24 +364,18 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
         // must keep polling until the replacement is complete.
         if (value.data?.coverage.state === "complete" && !value.data.coverage.indexing && !value.error && currentInventoryCacheGeneration(key) === requestGeneration) inventoryCache.set(key, { data: value.data, storedAt: Date.now(), partial: value.partial, missing: value.missing.slice() });
         publish(value);
-        // A durable answer that is already whole leaves the walk nothing to add.
-        if (value.data?.coverage.state === "complete" && !value.data.coverage.indexing) walker.abort();
         if (cancelled || value.loading || exhausted()) return;
         const currentStatus = licenseInventoryStatus(true, onScreen);
         if (currentStatus.phase !== "building" && !currentStatus.refreshing) return;
         timer = window.setTimeout(read, INVENTORY_BUILD_POLL_MS);
       }, onUnauthorized);
     };
-    // A cached catalog is already the whole answer, so neither read runs again.
-    // Anything else starts both: the durable snapshot read and the concurrent
-    // walk that can complete the catalog long before the server-side build does.
-    if (forced || !onScreen) {
-      read();
-      void walkCatalog();
-    }
+    // The server-owned durable index is the only catalog builder. The browser
+    // reads its snapshot and polls the backend's progress; it never fans out
+    // provider pagination requests or races a second index into existence.
+    if (forced || !onScreen) read();
     return () => {
       cancelled = true;
-      walker.abort();
       window.clearTimeout(timer);
       stop?.();
       // Keep an unsettled marker through a normal effect cleanup so a remount can

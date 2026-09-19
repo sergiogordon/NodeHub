@@ -16,6 +16,11 @@ function Facts({ title, rows }: { title: string; rows: Array<[string, string]> }
   return <Card><CardHeader><CardTitle>{title}</CardTitle></CardHeader><CardContent><dl className="grid gap-4 sm:grid-cols-2">{rows.map(([label, content]) => <div key={label}><dt className="text-xs text-[var(--text-subtle)]">{label}</dt><dd className="mt-1 text-sm font-medium tabular-nums text-[var(--text-strong)]">{content}</dd></div>)}</dl></CardContent></Card>;
 }
 
+function formatReportedDate(value?: string | null) {
+  const formatted = formatDate(value);
+  return formatted === "—" ? "Not reported" : formatted;
+}
+
 const extensionDurations = Array.from({ length: 12 }, (_, index) => index + 1);
 type ReviewAction = "end" | "extend" | "request" | "settings";
 
@@ -24,13 +29,13 @@ function ActionPreview({ review, preview, busy, confirmed, onConfirmed, onConfir
   if (review === "end") {
     rows = rows.concat([
       ["Current state", preview.before.isLeased == null ? "Not reported" : preview.before.isLeased ? "Leased" : "Not leased"],
-      ["Current lease end", formatDate(preview.before.leaseEndAt)],
+      ["Current lease end", formatReportedDate(preview.before.leaseEndAt)],
     ]);
   } else if (review === "extend" || review === "request") {
     rows = rows.concat([
       [review === "request" ? "Requested duration" : "Additional duration", `${(preview.proposed.additionalDurationMonths ?? preview.proposed.requestedDurationMonths)?.toFixed(2) ?? "—"} months`],
-      ["Current lease end", formatDate(preview.before.leaseEndAt)],
-      ...(review === "request" ? [["Result", "Pending provider request state"] as [string, string]] : [["Tentative end", formatDate(preview.proposed.tentativeLeaseEndAt)] as [string, string]]),
+      ["Current lease end", formatReportedDate(preview.before.leaseEndAt)],
+      ...(review === "request" ? [["Result", "Pending provider request state"] as [string, string]] : [["Tentative end", formatReportedDate(preview.proposed.tentativeLeaseEndAt)] as [string, string]]),
     ]);
   } else {
     rows = rows.concat([["Scope", "Future lease defaults and marketplace visibility"]]);
@@ -131,7 +136,7 @@ export function LicenseManagement({ licenseId, page, identity, revision, onUnaut
     {current.refreshError && <div role="alert" className="state-callout p-3 text-sm"><span>{current.refreshError}</span><Button className="ml-3" variant="outline" size="sm" disabled={current.loading} onClick={() => setRetry(number => number + 1)}>Retry lease details</Button></div>}
     {(current.partial || current.error) && <p role="status" className="state-callout p-3 text-sm">Some lease details are unavailable. NodeHub is showing only the records that were returned.</p>}
     <div className="grid gap-5 xl:grid-cols-2">
-      <Facts title="Current lease" rows={[["Status", data?.isLeased == null ? "Not reported" : data.isLeased ? "Leased" : "Not leased"], ["Lease start", formatDate(lease?.startAt)], ["Lease end", formatDate(lease?.endAt)], ["Time remaining", lease ? formatLeaseRemaining(lease.endAt) : "Not reported"], ["Reward share", lease ? `${lease.sharePercentage.toFixed(2)}%` : "Not reported"], ["Reported uptime", formatUptime(reportedUptime)], ["Required uptime", lease ? `${lease.minUptimePercentage.toFixed(2)}%` : "Not reported"], ["Uptime status", lease ? formatUptimeCompliance(reportedUptime, lease.minUptimePercentage) : "No active requirement"]]} />
+      <Facts title="Current lease" rows={[["Status", data?.isLeased == null ? "Not reported" : data.isLeased ? "Leased" : "Not leased"], ["Lease start", formatReportedDate(lease?.startAt)], ["Lease end", formatReportedDate(lease?.endAt)], ["Time remaining", lease ? formatLeaseRemaining(lease.endAt) : "Not reported"], ["Reward share", lease ? `${lease.sharePercentage.toFixed(2)}%` : "Not reported"], ["Reported uptime", formatUptime(reportedUptime)], ["Required uptime", lease ? `${lease.minUptimePercentage.toFixed(2)}%` : "Not reported"], ["Uptime status", lease ? formatUptimeCompliance(reportedUptime, lease.minUptimePercentage) : "No active requirement"]]} />
       <Facts title="Future lease defaults" rows={[["Marketplace", settings?.marketplaceOn == null ? "Not reported" : settings.marketplaceOn ? "Visible" : "Hidden"], ["Default duration", settings ? `${settings.leaseDefaultDurationMonths.toFixed(2)} months` : "Not reported"], ["Default reward share", settings ? `${settings.leaseDefaultSharePercentage.toFixed(2)}%` : "Not reported"], ["Default minimum uptime", settings ? `${settings.leaseDefaultMinUptimePercentage.toFixed(2)}%` : "Not reported"], ["Observed (UTC)", data ? formatTimestampUtc(data.observedAt) : "Not reported"]]} />
     </div>
     <ManagementActions licenseId={licenseId} page={page} isLeased={data?.isLeased} lease={lease ?? null} settings={settings ?? null} onUnauthorized={onUnauthorized} onChanged={() => setRetry(number => number + 1)} />

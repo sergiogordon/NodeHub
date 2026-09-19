@@ -322,7 +322,7 @@ function Account({ data, settings, missing = [], accent = "#0b8f4e", onAccentCol
     <Card><CardHeader><CardTitle>Identity verification</CardTitle></CardHeader><CardContent>
       {missing.includes("kyc.status") ? <Empty>Verification status is temporarily unavailable.</Empty> : <>
         <p className="text-xl font-semibold text-[var(--text-strong)]">{data.kyc?.status ?? "No verification status returned"}</p>
-        <p className="mt-2 text-sm text-[var(--text-muted)]">Last verified: {dateLabel(data.kyc?.verifiedAt)}</p>
+        {data.kyc?.verifiedAt ? <p className="mt-2 text-sm text-[var(--text-muted)]">Last verified: {dateLabel(data.kyc.verifiedAt)}</p> : <p className="mt-2 text-sm text-[var(--text-muted)]">Verification date was not returned.</p>}
       </>}
     </CardContent></Card>
     <Card><CardHeader><CardTitle>Messages</CardTitle></CardHeader><CardContent>

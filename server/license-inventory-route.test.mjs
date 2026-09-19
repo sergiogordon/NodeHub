@@ -101,6 +101,14 @@ test("the inventory route is registered with the sources its envelope names", ()
   assert.deepEqual(APP_READ_ROUTES[LICENSE_INVENTORY_ROUTE].sources, ["licenses.activation-credits", "licenses.groups", "licenses.ids", "licenses.list", "licenses.uno-summary"]);
 });
 
+test("the browser inventory reader delegates catalog construction to the backend", () => {
+  const inventoryReader = readFileSync(new URL("../src/lib/license-directory-search.ts", import.meta.url), "utf8");
+  const bffClient = readFileSync(new URL("../src/lib/bff-client.ts", import.meta.url), "utf8");
+  for (const source of [inventoryReader, bffClient]) {
+    assert.doesNotMatch(source, /readLicenseInventoryBatchPage|walkLicenseInventoryBatches|\/api\/licenses\/inventory\/batch/);
+  }
+});
+
 test("the live inventory route answers the whole account, not one provider page", async () => {
   const { live } = harness();
   const result = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
