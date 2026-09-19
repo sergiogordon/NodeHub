@@ -65,8 +65,15 @@ because the unauthenticated path returns immediately.
 
 `refresh()` in `src/App.tsx` set an error banner on failure but never cleared it
 on success, so "NodeHub's sign-in service took too long to respond" survived
-every later successful refresh and only disappeared on a full reload. A
-successful check now clears the banner.
+every later successful refresh and only disappeared on a full reload.
+
+The first pass at this cleared the banner only when the check came back with an
+authenticated session. Live production on the deployed build showed the hole:
+with the account signed out, `Check connection` answered "Connection checked."
+and the timeout banner stayed on screen, because a signed-out reply counted as
+"not a success" for banner purposes even though the sign-in service had plainly
+answered. A successful check now clears the banner whatever session it reports,
+and a source-level test fails if the `authenticated` gate returns.
 
 ### 3. Nodes rendered the same row action twice (fixed)
 

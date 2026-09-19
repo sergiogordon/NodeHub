@@ -1180,6 +1180,17 @@ test("a current unauthorized account read clears data and invalidates displayed 
   assert.match(source, /<History[^>]*onUnauthorized=\{expireSession\}/);
 });
 
+test("a successful session check clears a stale failure banner, signed out or not", () => {
+  // Live production showed the gap this guards: "Check connection" answered with
+  // a signed-out session - a successful read - and the timeout banner from an
+  // earlier attempt stayed on screen because the clear was gated on
+  // `authenticated`. A successful check is a success either way.
+  const refresh = source.match(/const refresh = useCallback\(async \(\) => \{[\s\S]*?\n {2}\}, \[refreshWallet\]\);/);
+  assert.ok(refresh, "the App refresh callback should be present in source");
+  assert.doesNotMatch(refresh[0], /next\.authenticated/);
+  assert.match(refresh[0], /setAuthErrorCode\(null\);\s+setAuthError\(null\);/);
+});
+
 test("canceled account reads cannot restore data or invalidate a newer account", async () => {
   for (const fails of [false, true]) {
     let resolveRead, rejectRead, invalidations = 0;

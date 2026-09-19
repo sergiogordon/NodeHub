@@ -584,10 +584,13 @@ export function App() {
     try {
       const next = await getAccountSession();
       setSession(next);
-      // A successful check clears an earlier failure banner. Without this a
-      // stale "took too long" message survives every later successful refresh
-      // and only disappears on a full page reload.
-      if (next.authenticated) { setAuthErrorCode(null); setAuthError(null); }
+      // The check itself succeeded, so an earlier failure banner is stale. That
+      // is true for a signed-out answer too, and gating this on `authenticated`
+      // is what left "took too long to respond" on screen after a signed-out
+      // account had already been answered: the service replied, so nothing on
+      // screen still described a timeout.
+      setAuthErrorCode(null);
+      setAuthError(null);
       setRevision(v => v + 1);
     }
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
