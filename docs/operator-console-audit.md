@@ -200,7 +200,8 @@ purposeless copy this audit removes. Removing an explanation enables no write.
 
 Every visible control on all 12 production routes, captured in the signed-in
 session (`0x15f8...2a51`, 5,005 licenses) with its disabled state. Production
-serves `cb376f9`, so this is the state *before* the working-tree fixes above.
+served `cb376f9` when this trace was taken, so it is the state *before* the
+fixes above.
 
 | Route | Enabled controls | Disabled controls | Dashes | Unknown wording |
 |---|---|---|---|---|
@@ -331,3 +332,17 @@ session:
 - The signed-in re-check of the working-tree fixes: the capture above is the
   pre-fix production build (`cb376f9`), so the fixes themselves are proven on
   the local build and in the rendered sweep, not yet on production.
+
+## Release
+
+The fixes landed as `2b33117` on `main` and published through the repository's
+own workflow (run 35423098257): staging verified, the wallet-signed acceptance
+passed, production deployed and the origin smoke passed.
+
+- The production entry chunk changed from `index-DkEL4SYW.js` to
+  `index-9HZdqnrW.js`, so the origin is serving a new build rather than the one
+  this audit walked.
+- The served bundle contains the new withheld-count wording
+  (`fleet-wide count needs a complete fleet scan`) and no longer contains
+  `Preference guardrails`, which is the removal above, confirmed on the
+  published artifact rather than on the working tree.
