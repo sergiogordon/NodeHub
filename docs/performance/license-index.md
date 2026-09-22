@@ -212,6 +212,38 @@ adds `/api/licenses/inventory`, `/api/licenses/index` and
 `/api/licenses/search?q=zzz` to its signed-in reads, so a staging acceptance run
 fails if the build or serve path regresses. That run reports 33 of 33 checks.
 
+### Authenticated read on production
+
+The production origin was measured the same way on the verification revision,
+with a real wallet-signed session rather than the demo fixture. It signs in a
+throwaway identity that owns no licenses, so it proves the deployed production
+Worker serves authenticated index reads, not the 5,005-license scale:
+
+| Read | Production |
+| --- | ---: |
+| `GET /api/licenses/inventory` | 692 ms (0 rows, complete) |
+| `GET /api/licenses/inventory` again | 189 ms |
+| `GET /api/licenses/search` | 47 ms |
+| `GET /api/licenses/groups` | 20 ms |
+
+That run adds one throwaway account and session to production D1, the same way
+the staging lane does; `accounts` went to 35 and `sessions` to 4. The operator's
+own `license_index_state` row was re-read afterwards and still holds
+`complete = 1, indexed_count = 5005, provider_total = 5005`, so the measurement
+did not disturb the account the index exists for.
+
+Two rows in `license_index_state` describe the operator's account. The base slot
+is the complete 5,005-row snapshot; the `:refresh` slot holds `indexed_count =
+2500, complete = 0`, which is the durable progress of a forced rebuild that was
+started during the architecture work and stopped on its segment budget. Because
+`updated_at` is later than `indexed_at`, the next authenticated read of that
+account is owed a refresh: it will answer from the complete 5,005 rows and resume
+the replacement behind the response. That is the designed behaviour for an
+interrupted rebuild, and it is self-healing once one segment finishes, but it
+does mean the operator's next visit pays one account-wide provider walk in the
+background. No build lease is held (`license_index_build_leases` is empty), so
+nothing blocks that resume.
+
 What the deployed Worker can be timed on without the operator's session is the
 public demo fixture: `GET /api/demo/session` sets the demo cookie, and three
 consecutive reads of `/api/licenses/inventory` then answered `200` with the
