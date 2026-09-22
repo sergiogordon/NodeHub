@@ -72,8 +72,29 @@ approval in the contract audit does not open that flow.
 
 ## Live acceptance
 
-Fill in with the real signed-in account checks before this PR is considered
-accepted:
+Run on 2026-09-22 against `https://manage.unetworknodes.io` with the operator's
+signed-in wallet session, after this commit deployed:
 
-- [ ] Alias rename on a chosen license, confirmed by readback.
-- [ ] Lease-settings change on a chosen license, confirmed by readback.
+- [x] Alias rename, confirmed by readback. License
+  `0x3c99f9…34ad86` renamed to a distinct value and reported `Alias saved and
+  verified with Unetwork.`, then renamed back to the operator's intended
+  `Pixel-serg` and verified again. Two out-and-back cycles, four verified
+  writes; the inventory row picked up the new alias through the directory
+  invalidation.
+- [x] Lease-settings change, confirmed by readback. `Default minimum uptime`
+  moved `50.00%` -> `55.00%` and was verified, then back to `50.00%` and
+  verified again, so no lasting change was left behind.
+
+One of the five alias confirmations failed with
+`ALIAS_CONFIRMATION_INVALID` ("This confirmation expired or was already used")
+while the alias was still unchanged; a fresh preview then succeeded. The
+confirmation never reported success and never wrote, so the fail-closed path
+held. The likely cause is that the pending preview is per-isolate memory
+(`server/cloudflare-worker.mjs` caches the runtime per isolate), so a
+confirmation served by a different isolate cannot find it. That affects every
+preview/confirm surface in this app, not just the alias editor. Making the
+confirmation durable or self-contained (for example a signed, stateless
+confirmation token, or a D1-backed pending-confirmation row) is the follow-up
+that would remove the intermittent retry; it changes the shared preview
+mechanism and the session-binding contract, so it is deliberately not part of
+this change.
