@@ -1,0 +1,41 @@
+.public-document-page { min-height: 100vh; background: var(--surface); color: var(--text); }
+.public-document-skip { position: fixed; top: 12px; left: 12px; z-index: 20; transform: translateY(-180%); border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-raised); color: var(--text-strong); padding: 10px 12px; font-size: 12px; font-weight: 650; text-decoration: none; }
+.public-document-skip:focus-visible { transform: translateY(0); outline: 2px solid var(--focus); outline-offset: 3px; }
+.public-document-header, .public-document-footer { width: min(100% - 40px, 980px); margin-inline: auto; }
+.public-document-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 84px; }
+.public-document-brand { display: inline-flex; align-items: center; gap: 8px; color: var(--text-strong); font-size: 18px; font-weight: 700; letter-spacing: -.035em; text-decoration: none; }
+.public-document-mark { width: 18px; height: 23px; }
+.public-document-header nav { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
+.public-document-header nav a, .public-document-footer a { color: var(--text-muted); font-size: 13px; text-underline-offset: 3px; }
+.public-document-header nav a:hover, .public-document-footer a:hover { color: var(--accent-strong); }
+.public-document-header nav a[aria-current="page"] { color: var(--text-strong); font-weight: 650; }
+.public-document { width: min(100% - 40px, 760px); margin-inline: auto; padding: 40px 0 76px; }
+.public-document:focus { outline: none; }
+.public-document h1, .public-document h2 { color: var(--text-strong); letter-spacing: -.035em; text-wrap: balance; }
+.public-document h1 { max-width: 15ch; font-size: clamp(36px, 6vw, 58px); line-height: 1.03; }
+.public-document h2 { margin-top: 38px; font-size: clamp(21px, 3vw, 28px); line-height: 1.15; scroll-margin-top: 24px; }
+.public-document-kicker { color: var(--accent-strong); font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.public-document-lede { max-width: 58ch; margin-top: 20px; color: var(--text-muted); font-size: clamp(17px, 2.2vw, 20px); line-height: 1.55; }
+.public-document-updated { margin-top: 18px; color: var(--text-subtle); font-size: 12px; }
+.public-document section { border-top: 1px solid var(--border-soft); }
+.public-document section[id] { scroll-margin-top: 24px; }
+.public-document section:first-of-type { margin-top: 44px; }
+.public-document section p, .public-document section li { color: var(--text-muted); font-size: 15px; line-height: 1.7; }
+.public-document section p { margin-top: 12px; }
+.public-document section ul { display: grid; gap: 10px; margin: 14px 0 0; padding-left: 22px; }
+.public-document section strong { color: var(--text-strong); font-weight: 650; }
+.public-document-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; border-top: 1px solid var(--border-soft); padding: 18px 0 28px; color: var(--text-subtle); font-size: 11px; }
+
+/* The 404 page's only action sits in the muted "updated" line, so it needs its
+   own treatment to read as the primary way back. */
+.public-not-found-link { color: var(--accent-strong); font-size: 14px; font-weight: 650; text-underline-offset: 3px; }
+.public-not-found-link:hover { color: var(--text-strong); }
+.public-not-found-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+@media (max-width: 640px) {
+  .public-document-header, .public-document-footer { width: min(100% - 28px, 760px); }
+  .public-document-header { align-items: flex-start; flex-direction: column; gap: 12px; padding: 20px 0 8px; }
+  .public-document-header nav { gap: 14px; }
+  .public-document { width: min(100% - 28px, 760px); padding-top: 28px; }
+  .public-document section:first-of-type { margin-top: 34px; }
+}

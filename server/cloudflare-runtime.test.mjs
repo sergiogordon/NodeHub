@@ -21,7 +21,9 @@ function fakeAssets(files = {}) {
 }
 
 const builtAssets = fakeAssets({
-  "/index.html": { body: "<!doctype html><html><body><script>boot()</script></body></html>", headers: { "content-type": "text/html" } },
+  "/index.html": { body: "<!doctype html><html><body><div id=\"root\"></div><script>boot()</script></body></html>", headers: { "content-type": "text/html" } },
+  "/robots.txt": { body: "User-agent: *\nDisallow: /api/", headers: { "content-type": "text/plain" } },
+  "/sitemap.xml": { body: "<urlset />", headers: { "content-type": "application/xml" } },
   "/assets/app-abc123.js": { body: "console.log(1)", headers: { "content-type": "text/javascript" } },
   "/assets/landing/overview-light-v1.webp": { body: new Uint8Array([82, 73, 70, 70]) },
 });
@@ -136,9 +138,14 @@ test("static hosting serves the entry document and build assets with no SPA fall
   assert.equal(index.headers.get("cache-control"), "no-store");
   assert.equal(index.headers.get("x-frame-options"), "DENY");
   assert.match(index.headers.get("content-security-policy"), /^default-src 'self'; script-src 'self' 'sha256-[A-Za-z0-9+/=]+' https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js\/; /);
+  assert.match(index.headers.get("content-security-policy"), /upgrade-insecure-requests/);
+  assert.equal(index.headers.get("permissions-policy"), "camera=(), geolocation=(), microphone=()");
   assert.match(await index.text(), /boot\(\)/);
 
   assert.equal((await runtime.fetch(new Request(`${ORIGIN}/index.html`))).status, 200);
+  assert.equal((await runtime.fetch(new Request(`${ORIGIN}/privacy`))).status, 200);
+  assert.equal(await (await runtime.fetch(new Request(`${ORIGIN}/robots.txt`))).text(), "User-agent: *\nDisallow: /api/");
+  assert.equal(await (await runtime.fetch(new Request(`${ORIGIN}/sitemap.xml`))).text(), "<urlset />");
   const head = await runtime.fetch(new Request(`${ORIGIN}/`, { method: "HEAD" }));
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");
@@ -163,7 +170,15 @@ test("static hosting serves the entry document and build assets with no SPA fall
   }
 
   // No source, no unknown asset, no SPA fallback for an unknown route.
-  for (const path of ["/settings", "/src/main.tsx", "/assets/", "/assets/missing.js"]) {
+  const missingPage = await runtime.fetch(new Request(`${ORIGIN}/settings`));
+  assert.equal(missingPage.status, 404);
+  assert.match(await missingPage.text(), /id="root"/);
+  // An extensionless miss under /assets/ stays an empty 404 rather than
+  // becoming a page-shaped response with the entry document.
+  const missingAssetPage = await runtime.fetch(new Request(`${ORIGIN}/assets/missing`));
+  assert.equal(missingAssetPage.status, 404);
+  assert.equal(await missingAssetPage.text(), "");
+  for (const path of ["/src/main.tsx", "/assets/", "/assets/missing.js", "/assets/missing"]) {
     assert.equal((await runtime.fetch(new Request(`${ORIGIN}${path}`))).status, 404, path);
   }
   const posted = await runtime.fetch(new Request(`${ORIGIN}/`, { method: "POST" }));

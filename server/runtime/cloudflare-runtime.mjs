@@ -37,7 +37,14 @@ const STATIC_SECURITY_HEADERS = Object.freeze({
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "x-frame-options": "DENY",
+  "permissions-policy": "camera=(), geolocation=(), microphone=()",
 });
+
+const ROOT_ASSETS = Object.freeze({
+  "/robots.txt": Object.freeze({ type: "text/plain; charset=utf-8", cache: "public, max-age=3600" }),
+  "/sitemap.xml": Object.freeze({ type: "application/xml; charset=utf-8", cache: "public, max-age=3600" }),
+});
+const ENTRY_PATHS = new Set(["/", "/index.html", "/privacy", "/privacy/", "/terms", "/terms/"]);
 
 const encoder = new TextEncoder();
 
@@ -99,14 +106,32 @@ export function createCloudflareAssetSite({ assets }) {
     } catch {
       return new Response(null, { status: 400, headers });
     }
-    if (pathname === "/" || pathname === "/index.html") {
+    if (ENTRY_PATHS.has(pathname)) {
       const html = await indexDocument();
       headers.set("content-type", "text/html; charset=utf-8");
       headers.set("cache-control", "no-store");
       return new Response(request.method === "HEAD" ? null : html, { status: 200, headers });
     }
+    const rootAsset = ROOT_ASSETS[pathname];
+    if (rootAsset) {
+      const asset = await assets.fetch(new Request(new URL(pathname, request.url), { method: "GET", headers: { accept: "*/*" } }));
+      if (!asset.ok) return new Response(null, { status: 404, headers });
+      headers.set("content-type", asset.headers.get("content-type") ?? rootAsset.type);
+      headers.set("cache-control", rootAsset.cache);
+      return new Response(request.method === "HEAD" ? null : asset.body, { status: 200, headers });
+    }
     const type = ASSET_TYPES[extensionOf(pathname)];
-    if (!pathname.startsWith("/assets/") || !type) return new Response(null, { status: 404, headers });
+    if (!pathname.startsWith("/assets/") || !type) {
+      // Render the app's branded 404 for page-like URLs while keeping source,
+      // secret, and missing-asset requests as empty 404s.
+      if (!extensionOf(pathname) && !pathname.startsWith("/assets/")) {
+        const html = await indexDocument();
+        headers.set("content-type", "text/html; charset=utf-8");
+        headers.set("cache-control", "no-store");
+        return new Response(request.method === "HEAD" ? null : html, { status: 404, headers });
+      }
+      return new Response(null, { status: 404, headers });
+    }
     const asset = await assets.fetch(new Request(new URL(pathname, request.url), { method: "GET", headers: { accept: "*/*" } }));
     if (!asset.ok) return new Response(null, { status: 404, headers });
     headers.set("content-type", asset.headers.get("content-type") ?? type);

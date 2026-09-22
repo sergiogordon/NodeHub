@@ -8,8 +8,9 @@
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f7f4" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050706" />
     <!-- Vite emits this into the build as a hashed `/assets/*.svg`. The deployed
-         Worker publishes `/` and `/assets/*` only, so an icon left in `public/`
-         would never be reachable and every load would log a 404. -->
+         Worker serves the built entry document, public metadata files, and
+         `/assets/*`; keeping the icon in the source graph gives it an immutable
+         hashed URL instead of a second unversioned copy. -->
     <link rel="icon" type="image/svg+xml" href="/src/assets/favicon.svg" />
     <title>NodeHub | Operations for Unetwork Node Operators</title>
     <meta name="description" content="Review fleet health, search your license inventory, track reward trends, and manage ULO conversations in one NodeHub operations workspace." />

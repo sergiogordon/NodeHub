@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contentSecurityPolicy, WEB_ANALYTICS_CONNECT_SOURCE, WEB_ANALYTICS_SCRIPT_SOURCES } from "./static-policy.mjs";
 
-const WITHOUT_HASHES = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com/cdn-cgi/rum; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+const WITHOUT_HASHES = "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com/cdn-cgi/rum; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests";
 
 test("the document policy is exactly these directives", () => {
   assert.equal(contentSecurityPolicy(), WITHOUT_HASHES);
@@ -25,5 +25,5 @@ test("no source is trusted beyond the app's own and the beacon's exact paths", (
   assert.equal(policy.includes("*"), false);
   assert.equal(policy.includes("'unsafe-eval'"), false);
   assert.equal(policy.includes("http://"), false);
-  assert.match(policy, /object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'$/);
+  assert.match(policy, /object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests$/);
 });

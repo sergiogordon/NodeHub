@@ -36,5 +36,6 @@ export function contentSecurityPolicy(scriptHashes = []) {
     "base-uri 'none'",
     "frame-ancestors 'none'",
     "form-action 'self'",
+    "upgrade-insecure-requests",
   ].join("; ");
 }

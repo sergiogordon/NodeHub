@@ -9,10 +9,12 @@ import { createStaticSite } from "./static-site.mjs";
 test("production static handler isolates build assets and hashes inline bootstrap scripts", async t => {
   const dir = mkdtempSync(join(tmpdir(), "nodehub-static-"));
   mkdirSync(join(dir, "assets"));
-  writeFileSync(join(dir, "index.html"), '<script>window.theme="dark"</script>');
+  writeFileSync(join(dir, "index.html"), '<div id="root"></div><script>window.theme="dark"</script>');
   writeFileSync(join(dir, "assets", "app-test.js"), "export default 1;");
   mkdirSync(join(dir, "assets", "landing"));
   writeFileSync(join(dir, "assets", "landing", "overview-light-v1.webp"), Buffer.from("RIFF-test-WEBP"));
+  writeFileSync(join(dir, "robots.txt"), "User-agent: *\nDisallow: /api/\n");
+  writeFileSync(join(dir, "sitemap.xml"), "<urlset />");
   writeFileSync(join(dir, "private.env"), "SECRET");
   const server = createServer(createStaticSite(dir));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -24,7 +26,21 @@ test("production static handler isolates build assets and hashes inline bootstra
   const policy = index.headers.get("content-security-policy");
   assert.match(policy, /script-src 'self' 'sha256-[A-Za-z0-9+/=]+' https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js/);
   assert.match(policy, /connect-src 'self' https:\/\/cloudflareinsights\.com\/cdn-cgi\/rum;/);
-  for (const path of ["/private.env", "/assets/missing.js", "/assets/../private.env", "/assets/app.js.map"]) assert.equal((await fetch(url + path)).status, 404, path);
+  assert.match(policy, /upgrade-insecure-requests/);
+  assert.equal(index.headers.get("permissions-policy"), "camera=(), geolocation=(), microphone=()");
+  assert.equal((await fetch(url + "/privacy")).status, 200);
+  assert.equal((await fetch(url + "/terms")).status, 200);
+  assert.equal(await (await fetch(url + "/robots.txt")).text(), "User-agent: *\nDisallow: /api/\n");
+  assert.equal(await (await fetch(url + "/sitemap.xml")).text(), "<urlset />");
+  const missingPage = await fetch(url + "/missing-page");
+  assert.equal(missingPage.status, 404);
+  assert.match(await missingPage.text(), /id="root"/);
+  // An extensionless miss under /assets/ stays an empty 404 rather than
+  // becoming a page-shaped response with the entry document.
+  const missingAssetPage = await fetch(url + "/assets/missing");
+  assert.equal(missingAssetPage.status, 404);
+  assert.equal(await missingAssetPage.text(), "");
+  for (const path of ["/private.env", "/assets/missing.js", "/assets/missing", "/assets/../private.env", "/assets/app.js.map"]) assert.equal((await fetch(url + path)).status, 404, path);
   assert.equal((await fetch(url, { method: "POST" })).status, 405);
   const asset = await fetch(url + "/assets/app-test.js");
   assert.match(asset.headers.get("cache-control"), /immutable/);
