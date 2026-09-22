@@ -104,6 +104,13 @@ const ACCOUNT_READS = [
   "/api/account/status",
   "/api/dashboard/summary",
   "/api/licenses?page=1",
+  // The account-wide catalog and the compact progress route the Licenses page
+  // actually reads. Without these the wallet-signed lane never touched the
+  // durable index it is supposed to gate, and a broken build/serve path would
+  // have shipped behind a green acceptance run.
+  "/api/licenses/inventory",
+  "/api/licenses/index",
+  "/api/licenses/search?q=zzz",
   "/api/rewards/allocations?page=1",
   "/api/rewards/withdrawals?page=1",
   "/api/statistics/earning-licenses",

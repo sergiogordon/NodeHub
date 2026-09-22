@@ -155,6 +155,32 @@ Read on 2026-09-22 after the architecture landed:
 Those three are revision, schema, and stored-row evidence. They are not an
 authenticated timing of the live account.
 
+### Authenticated read on staging
+
+The staging origin can be measured end to end today, because the acceptance lane
+provisions a real wallet-signed tenant there. Read on 2026-09-22 with
+`node scripts/license-index-live-check.mjs https://staging.unetworknodes.io`
+(wired as `npm run test:live:index`):
+
+| Read | First, durable index already complete | Forced `refresh=1` |
+| --- | ---: | ---: |
+| `GET /api/licenses/inventory` | 752 ms (0 rows, complete) | 798 ms, `state=partial` with the previous snapshot plus `indexing` |
+| `GET /api/licenses/inventory` again | 208 ms | 191 ms, promoted replacement |
+| `GET /api/licenses/search` | 43 ms | 46 ms |
+| `GET /api/licenses/groups` | 23 ms | 29 ms |
+
+Two things that matter are visible in that table rather than inferred. A forced
+refresh answers 798 ms with the snapshot that already existed and a progress
+marker beside it, instead of holding the operator for the whole rebuild; and the
+repeat read afterwards is 191 ms against the promoted replacement. This is a
+deployed Worker, real D1, and a real session, but the tenant owns no licenses, so
+it proves the machinery and not the 5,005-license scale.
+
+The deploy gate now covers these routes as well: `scripts/cloudflare-acceptance.mjs`
+adds `/api/licenses/inventory`, `/api/licenses/index` and
+`/api/licenses/search?q=zzz` to its signed-in reads, so a staging acceptance run
+fails if the build or serve path regresses. That run reports 33 of 33 checks.
+
 What the deployed Worker can be timed on without the operator's session is the
 public demo fixture: `GET /api/demo/session` sets the demo cookie, and three
 consecutive reads of `/api/licenses/inventory` then answered `200` with the
@@ -167,4 +193,14 @@ Live cold and warm timings for the real 5,005-license account therefore remain
 unobserved. The wallet-signed acceptance harness signs in with a throwaway key
 that owns no licenses, and the operator's own session is not available to this
 environment, so the controlled benchmark and the browser numbers above must not
-be read as substitutes for them.
+be read as substitutes for them. The measurement itself is one command once that
+session exists: point `LIVE_CHECK_STATE_FILE` at a saved cookie jar for the
+account, or sign in a wallet that owns it, and run
+
+    LIVE_CHECK_ALLOW_PRODUCTION=1 LIVE_CHECK_REFRESH=1 \
+      node scripts/license-index-live-check.mjs https://manage.unetworknodes.io
+
+which records the forced cold read, the promoted replacement, the warm repeat,
+and a warm search against the live account. `LIVE_CHECK_REFRESH=1` is an
+account-wide provider walk, so it stays an explicit opt-in and the script refuses
+the production origin without `LIVE_CHECK_ALLOW_PRODUCTION=1`.
