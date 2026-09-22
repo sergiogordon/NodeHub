@@ -161,19 +161,21 @@ workerd; per-invocation budgeting is covered by the separate metered test.
 
 ## Production state
 
-Read on 2026-09-22 after the architecture landed:
+Read on 2026-09-22 after the architecture landed, and re-read after the
+verification commit (`8202b6d515b648d8c94b264160bcb83b0db1cbfa`) deployed:
 
-  * the production deployment `b0cf222a-a79e-4678-a4b4-a3f88eb93fc5` carries the
-    message `5bd6e144923197ea1d1839d4301a08e72f8bfab3`, which is `main` at the
-    time of writing, so the deployed revision is the reviewed one;
+  * the production deployment `6f9f1e4e-146c-4fae-99e8-de616435b0b2` carries
+    the message `8202b6d515b648d8c94b264160bcb83b0db1cbfa`, which is `main` at
+    the time of writing, so the deployed revision is the reviewed one;
   * `wrangler d1 migrations list nodehub-production --remote` reports no
     migrations to apply, including `0011_license_index_coordination.sql`;
   * `license_index_state` holds the operator's account as
     `complete = 1, indexed_count = 5005, provider_total = 5005`, so a whole
     account-wide index is durable in production rather than rebuilt per read.
-  * `license_index_records` for that account holds 26 chunks with contiguous
-    indexes 0..25 and 5,005 records totalling 3,222,683 bytes, which is the
-    stored row set the search serves rather than a claim about it.
+  * `license_index_records` for that account still holds 26 chunks with
+    contiguous indexes 0..25 and 5,005 records, which is the stored row set the
+    search serves rather than a claim about it. The deploy did not rebuild or
+    clear it.
 
 Those three are revision, schema, and stored-row evidence. They are not an
 authenticated timing of the live account.
@@ -183,14 +185,16 @@ authenticated timing of the live account.
 The staging origin can be measured end to end today, because the acceptance lane
 provisions a real wallet-signed tenant there. Read on 2026-09-22 with
 `node scripts/license-index-live-check.mjs https://staging.unetworknodes.io`
-(wired as `npm run test:live:index`):
+(wired as `npm run test:live:index`); the durable column was re-read after the
+verification commit deployed, and the forced-refresh column is the earlier run
+on the architecture commit:
 
 | Read | First, durable index already complete | Forced `refresh=1` |
 | --- | ---: | ---: |
-| `GET /api/licenses/inventory` | 752 ms (0 rows, complete) | 798 ms, `state=partial` with the previous snapshot plus `indexing` |
-| `GET /api/licenses/inventory` again | 208 ms | 191 ms, promoted replacement |
-| `GET /api/licenses/search` | 43 ms | 46 ms |
-| `GET /api/licenses/groups` | 23 ms | 29 ms |
+| `GET /api/licenses/inventory` | 848 ms (0 rows, complete) | 798 ms, `state=partial` with the previous snapshot plus `indexing` |
+| `GET /api/licenses/inventory` again | 219 ms | 191 ms, promoted replacement |
+| `GET /api/licenses/search` | 44 ms | 46 ms |
+| `GET /api/licenses/groups` | 29 ms | 29 ms |
 
 Two things that matter are visible in that table rather than inferred. A forced
 refresh answers 798 ms with the snapshot that already existed and a progress
@@ -207,10 +211,10 @@ fails if the build or serve path regresses. That run reports 33 of 33 checks.
 What the deployed Worker can be timed on without the operator's session is the
 public demo fixture: `GET /api/demo/session` sets the demo cookie, and three
 consecutive reads of `/api/licenses/inventory` then answered `200` with the
-1,000-license fixture in 0.96 s, 0.82 s and 1.14 s (441 KB each). That measures
-the deployed revision's HTTP and JSON path, not the durable index: the demo
-serves a fixture directory, and its account is 1,000 licenses rather than the
-operator's 5,005.
+1,000-license fixture in 1.22 s, 0.96 s and 0.89 s (441 KB each) on the
+verification commit. That measures the deployed revision's HTTP and JSON path,
+not the durable index: the demo serves a fixture directory, and its account is
+1,000 licenses rather than the operator's 5,005.
 
 Live cold and warm timings for the real 5,005-license account therefore remain
 unobserved. The wallet-signed acceptance harness signs in with a throwaway key
