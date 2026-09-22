@@ -1354,6 +1354,30 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     // fail-closed contract until that replacement is complete, so a direct
     // provider lookup remains the instant path for simple non-empty queries.
     if (loaded.detailsComplete === false) return buildingResult(selection, loaded.refreshing ?? { indexedCount: 0, providerTotal: loaded.index?.totalCount ?? null });
+    return searchIndex(loaded, selection);
+  }
+
+  // Interactive directory consumers should reuse a ready catalog before doing
+  // a provider lookup. This read never starts a whole-fleet build on a cold key.
+  async function searchIfReady(session, params = new URLSearchParams()) {
+    const selection = parseLicenseDirectoryQuery(params);
+    const key = sessionKey(session);
+    let loaded;
+    if (store) {
+      const persisted = await (store.loadFresh ? store.loadFresh(key) : store.load(key));
+      if (!persisted?.state.complete || detailsPending(persisted.state)
+        || persisted.state.updatedAt !== persisted.state.indexedAt
+        || now() - Date.parse(persisted.state.indexedAt) > ttlMs) return null;
+      loaded = { index: snapshotIndex(key, persisted), detailsComplete: true };
+    } else {
+      const cached = cache.get(key);
+      if (!cached?.result || cached.expires <= now() || cached.result.detailsComplete === false || cached.result.refreshing) return null;
+      loaded = cached.result;
+    }
+    return searchIndex(loaded, selection);
+  }
+
+  function searchIndex(loaded, selection) {
     const index = loaded.index;
     let candidateIds;
     if (!selection.query) {
@@ -1430,5 +1454,5 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     store?.reset(refreshSlot(key));
   }
 
-  return Object.freeze({ load, snapshot, progress, search, groups, invalidate });
+  return Object.freeze({ load, snapshot, progress, search, searchIfReady, groups, invalidate });
 }

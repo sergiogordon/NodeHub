@@ -168,6 +168,20 @@ test("the live inventory route answers the whole account, not one provider page"
   assert.deepEqual(result.sources.map(source => source.state), ["ok", "ok", "ok", "ok", "ok"]);
 });
 
+test("interactive directory searches reuse a ready account catalog without another provider lookup", async () => {
+  const { live, calls, state } = harness();
+  await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  calls.length = 0;
+  const found = await live.load("/api/licenses/search", {}, new URLSearchParams({ q: "node 119" }));
+  assert.equal(found.data.licenses.length, 1);
+  assert.equal(found.data.licenses[0].id, "owner-a-license-119");
+  assert.equal(found.data.coverage.indexedCount, FLEET);
+  assert.equal(calls.length, 0);
+  state.session = ownerB;
+  await live.load("/api/licenses/search", {}, new URLSearchParams({ q: "node 119" }));
+  assert.ok(calls.length > 0, "a different account cannot reuse the first account's catalog");
+});
+
 test("the durable inventory route shows membership rows before detailed list metadata finishes", async () => {
   const licenseIndexStore = memoryIndexStore();
   const { live, listReads } = harness({ licenseIndexStore });

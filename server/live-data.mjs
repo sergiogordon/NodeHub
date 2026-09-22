@@ -172,7 +172,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     if (pathname === LICENSE_DIRECTORY_SEARCH_ROUTE) {
       const selection = parseLicenseDirectoryQuery(params);
       const direct = supportsDirectLookup(selection);
-      const data = await (direct ? licenseLookup : licenseDirectory).search(session, params, { background });
+      const indexed = direct ? await licenseDirectory.searchIfReady(session, params) : null;
+      const data = indexed ?? await (direct ? licenseLookup : licenseDirectory).search(session, params, { background });
       const currentSession = await sessions.requireSession(context);
       if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() }, sources: ["licenses.ids", "licenses.list"].map(id => ({ id, state: "ok" })) });
