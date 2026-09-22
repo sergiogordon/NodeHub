@@ -1,0 +1,506 @@
+"""Browser check for the account-wide license inventory at 5,005 licenses.
+
+`scripts/license-index-benchmark.mjs` measures the provider walk and the durable
+writes on Node with real SQLite. It cannot measure the browser half: the first
+paint a partial prefix buys, whether search answers while detailed metadata is
+still arriving, and whether the table stays inside the viewport at the four
+widths this product is designed for.
+
+This script drives the Licenses page against a local fixture BFF and answers
+that half. It intercepts the inventory and index-progress routes with a
+synthetic 5,005-license account, sized to the real 100-row provider cap, and runs
+the two arrangements the server can serve:
+
+  * `cold` - no complete snapshot yet, so the read answers a contiguous prefix
+    under a `building` coverage and the page polls until the row-complete
+    snapshot arrives;
+  * `refresh` - a complete snapshot inside its refresh interval that is being
+    rebuilt behind the answer, so the rows are served as-is while the compact
+    progress route reports the enrichment.
+
+Every other route stays the fixture server's, so the shell, session, and layout
+under test are the app's own.
+
+Run against a local Vite server plus a `BFF_MODE=fixture BFF_DEMO_SESSION=1` BFF:
+
+    npm run dev:bff:demo &
+    npm run dev &
+    python3 scripts/license-inventory-browser-check.py
+
+Outputs `artifacts/license-inventory-browser/report.json` and one screenshot per
+scenario and width. The check refuses non-loopback origins: it is a fixture pass,
+never a signed-in provider read.
+"""
+
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import expect, sync_playwright
+
+BASE = os.getenv("NODEHUB_TEST_URL", "http://127.0.0.1:5173")
+if urlparse(BASE).hostname not in ("127.0.0.1", "localhost"):
+    raise RuntimeError("This fixture check refuses non-loopback origins")
+
+OUT = Path(os.getenv("NODEHUB_TEST_OUT", "artifacts/license-inventory-browser"))
+OUT.mkdir(parents=True, exist_ok=True)
+
+WIDTHS = [375, 768, 1280, 1440]
+HEIGHT = 900
+TOTAL = 5005
+# The cold read answers a contiguous prefix, the way a resumable durable build
+# answers before it reaches the provider's own total.
+PREFIX = 500
+POLL_MS = 250
+READY_AFTER_POLLS = 6
+NODE_NAMES = ["Northstar", "Harbor", "Summit", "Cedar", "Orbit"]
+STAMP = "2026-09-22T16:00:00.000Z"
+
+
+def alias_for(index):
+    return f"{NODE_NAMES[index // 1001]} \u00b7 License {index + 1:04d}"
+
+
+def license_id(index):
+    return f"0x{index:040x}"
+
+
+ALL_ROWS = [
+    {
+        "id": license_id(index),
+        "alias": alias_for(index),
+        "isLeased": index % 2 == 0,
+        "isBound": index % 3 == 0,
+        "flagged": index % 501 == 0,
+        "inTransit": False,
+        "isOnline": index % 4 == 0,
+        "uptime": 0.8 + (index % 200) / 1000,
+        "nodeId": f"node-{index // 1001}",
+        "deviceName": f"device-{index % 97}",
+        "attested": index % 5 == 0,
+    }
+    for index in range(TOTAL)
+]
+
+
+def counts_for(prefix_rows):
+    return {
+        "all": len(prefix_rows),
+        "reporting": len(prefix_rows),
+        "leased": sum(1 for row in prefix_rows if row["isLeased"]),
+        "bound": sum(1 for row in prefix_rows if row["isBound"]),
+        "flagged": sum(1 for row in prefix_rows if row["flagged"]),
+        "transit": sum(1 for row in prefix_rows if row["inTransit"]),
+    }
+
+
+# The measurement starts at the document, not at the first Playwright call, so
+# `firstRowMs` is the time from navigation start to the first mounted inventory
+# row, which is the number a user experiences.
+INIT_SCRIPT = """
+(() => {
+  window.__lic = { firstRowMs: null, completeMs: null };
+  const started = performance.now();
+  const observer = new MutationObserver(() => {
+    const state = window.__lic;
+    if (state.firstRowMs === null && document.querySelector('[role="row"][aria-rowindex]:not([aria-rowindex="1"])')) {
+      state.firstRowMs = performance.now() - started;
+    }
+    if (state.completeMs === null && document.body && /5,005 of 5,005 licenses shown/.test(document.body.innerText)) {
+      state.completeMs = performance.now() - started;
+    }
+  });
+  observer.observe(document, { childList: true, subtree: true, characterData: true });
+})();
+"""
+
+
+def envelope(route, data, state="ok"):
+    return {
+        "version": 1,
+        "route": route,
+        "state": state,
+        "data": data,
+        "sources": [{"id": "licenses.list", "state": "ok"}],
+    }
+
+
+def inventory_body(prefix_rows, coverage):
+    state = coverage["state"]
+    return envelope(
+        "/api/licenses/inventory",
+        {
+            "source": "synthetic-fixture",
+            "licenses": prefix_rows,
+            "summary": None,
+            "groups": [],
+            "groupsError": None,
+            "activationCredits": None,
+            "providerTotal": TOTAL,
+            "indexedAt": STAMP if state == "complete" else None,
+            "coverage": coverage,
+            "counts": counts_for(prefix_rows),
+            "fetchedAt": STAMP,
+        },
+        state="ok" if state == "complete" else "partial",
+    )
+
+
+def building_coverage():
+    return {
+        "state": "building",
+        "strategy": "provider-pages",
+        "indexedCount": PREFIX,
+        "providerTotal": TOTAL,
+        "indexedAt": None,
+        "detailsComplete": False,
+    }
+
+
+def complete_coverage(indexing=None):
+    coverage = {
+        "state": "complete",
+        "strategy": "provider-pages",
+        "indexedCount": TOTAL,
+        "providerTotal": TOTAL,
+        "indexedAt": STAMP,
+        "detailsComplete": indexing is None,
+        "metadataComplete": indexing is None,
+    }
+    if indexing is not None:
+        coverage["indexing"] = indexing
+    return coverage
+
+
+def install_routes(page, state, scenario):
+    """Serve the two arrangements the server can answer with."""
+
+    def handle_inventory(route):
+        state["inventoryCalls"] += 1
+        first = state["inventoryCalls"] == 1
+        if first and scenario == "cold":
+            body = inventory_body(ALL_ROWS[:PREFIX], building_coverage())
+        elif first and scenario == "refresh":
+            body = inventory_body(ALL_ROWS, complete_coverage({"indexedCount": PREFIX, "providerTotal": TOTAL}))
+        else:
+            body = inventory_body(ALL_ROWS, complete_coverage())
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    def handle_progress(route):
+        state["polls"] += 1
+        ready = state["polls"] >= READY_AFTER_POLLS
+        body = envelope(
+            "/api/licenses/index",
+            {
+                "source": "synthetic-fixture",
+                "phase": "ready" if ready else "indexing",
+                "indexedCount": TOTAL if ready else min(TOTAL, PREFIX + state["polls"] * 800),
+                "providerTotal": TOTAL,
+                "indexedAt": STAMP if ready else None,
+                "detailsComplete": ready,
+                "pollAfterMs": None if ready else POLL_MS,
+                "fetchedAt": STAMP,
+            },
+        )
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route("**/api/licenses/inventory*", handle_inventory)
+    page.route("**/api/licenses/index*", handle_progress)
+
+
+def set_search(page, text):
+    page.evaluate(
+        """
+        (text) => {
+          const input = document.querySelector('input[name="license-search"]');
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+          setter.call(input, text);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        """,
+        text,
+    )
+
+
+def measure_search(page, text, expected):
+    """Type into the inventory search and return the filter latency in ms."""
+    return page.evaluate(
+        """
+        async ({ text, expected }) => {
+          const input = document.querySelector('input[name="license-search"]');
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+          const started = performance.now();
+          setter.call(input, text);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          const deadline = started + 5000;
+          const read = () => (document.body.innerText.match(/[\\d,]+ of [\\d,]+ licenses shown/) || [""])[0];
+          while (performance.now() < deadline) {
+            const shown = read();
+            if (shown.startsWith(expected)) return { ms: performance.now() - started, shown };
+            await new Promise(requestAnimationFrame);
+          }
+          throw new Error(`search ${text} never reached ${expected}; saw ${read()}`);
+        }
+        """,
+        {"text": text, "expected": expected},
+    )
+
+
+def measure_chip(page, label, expected):
+    return page.evaluate(
+        """
+        async ({ label, expected }) => {
+          const chip = [...document.querySelectorAll("button")].find(node => node.textContent.trim().startsWith(label));
+          const started = performance.now();
+          chip.click();
+          const deadline = started + 5000;
+          const read = () => (document.body.innerText.match(/[\\d,]+ of [\\d,]+ licenses shown/) || [""])[0];
+          while (performance.now() < deadline) {
+            const shown = read();
+            if (shown.startsWith(expected)) return { ms: performance.now() - started, shown };
+            await new Promise(requestAnimationFrame);
+          }
+          throw new Error(`chip ${label} never reached ${expected}; saw ${read()}`);
+        }
+        """,
+        {"label": label, "expected": expected},
+    )
+
+
+def snapshot_layout(page):
+    return page.evaluate(
+        """
+        () => {
+          const text = document.body.innerText;
+          // The progress line is split across elements and the stat cards also
+          // read "Indexing", so match the one line that names the row counts.
+          const flat = text.replace(/\\s+/g, " ").trim();
+          const progress = flat.match(/Indexing [\\d,]+ of [\\d,]+ licenses[^.]*\\./);
+          return {
+            firstRowMs: window.__lic.firstRowMs,
+            completeMs: window.__lic.completeMs,
+            status: progress ? progress[0] : null,
+            shown: (text.match(/[\\d,]+ of [\\d,]+ licenses shown/) || [null])[0],
+            rowcount: document.querySelector('[aria-rowcount]')?.getAttribute('aria-rowcount') ?? null,
+            mounted: document.querySelectorAll('[role="row"][aria-rowindex]').length,
+            overflowPx: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          };
+        }
+        """
+    )
+
+
+def open_scenario(browser, width, scenario):
+    state = {"inventoryCalls": 0, "polls": 0}
+    context = browser.new_context(viewport={"width": width, "height": HEIGHT})
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(INIT_SCRIPT)
+    install_routes(page, state, scenario)
+    page.goto(f"{BASE}/#/licenses", wait_until="domcontentloaded")
+    return context, page, state, errors
+
+
+def check_layout(name, width, report, layout, ok):
+    report["checks"].append({"scenario": name, "width": width, "name": "layout stays inside the viewport", "ok": ok, "overflowPx": layout["overflowPx"]})
+
+
+def run_cold(browser, width, report):
+    context, page, state, errors = open_scenario(browser, width, "cold")
+    # The partial answer names the rows it already holds, not an account-wide
+    # count it has not finished reading.
+    expect(page.get_by_text(f"Indexing {PREFIX} of 5,005", exact=False)).to_be_visible(timeout=15000)
+    partial = snapshot_layout(page)
+    report["checks"].append(
+        {
+            "scenario": "cold",
+            "width": width,
+            "name": "prefix paints rows before the account-wide snapshot lands",
+            "ok": bool(partial["firstRowMs"]) and partial["mounted"] > 1,
+            "firstRowMs": partial["firstRowMs"],
+            "mounted": partial["mounted"],
+        }
+    )
+    report["checks"].append(
+        {
+            "scenario": "cold",
+            "width": width,
+            "name": "prefix coverage is labelled partial",
+            "ok": bool(partial["status"]) and "5,005" in partial["status"] and partial["shown"] == f"{PREFIX} of {PREFIX} licenses shown",
+            "status": partial["status"],
+            "shown": partial["shown"],
+        }
+    )
+    # Search answers from the rows already indexed, not from the whole account
+    # the build has not finished reading.
+    pending = measure_search(page, alias_for(42), "1 of")
+    report["checks"].append(
+        {
+            "scenario": "cold",
+            "width": width,
+            "name": "alias search answers from the pending prefix",
+            "ok": pending["ms"] < 1000,
+            **pending,
+        }
+    )
+    set_search(page, "")
+
+    expect(page.get_by_text("5,005 of 5,005 licenses shown", exact=False)).to_be_visible(timeout=30000)
+    complete = snapshot_layout(page)
+    report["checks"].append(
+        {
+            "scenario": "cold",
+            "width": width,
+            "name": "complete snapshot declares the account-wide row count",
+            "ok": complete["rowcount"] == str(TOTAL + 1),
+            "rowcount": complete["rowcount"],
+        }
+    )
+    report["checks"].append(
+        {
+            "scenario": "cold",
+            "width": width,
+            "name": "virtualization bounds the mounted rows",
+            "ok": complete["mounted"] < 60,
+            "mounted": complete["mounted"],
+        }
+    )
+    check_layout("cold", width, report, complete, complete["overflowPx"] <= 1)
+    page.screenshot(path=str(OUT / f"cold-{width}.png"), full_page=False)
+
+    warm_alias = measure_search(page, alias_for(4999), "1 of")
+    report["checks"].append(
+        {"scenario": "cold", "width": width, "name": "warm alias search answers across the complete index", "ok": warm_alias["ms"] < 500, **warm_alias}
+    )
+    warm_id = measure_search(page, license_id(4998), "1 of")
+    report["checks"].append(
+        {"scenario": "cold", "width": width, "name": "warm license ID search answers across the complete index", "ok": warm_id["ms"] < 500, **warm_id}
+    )
+    set_search(page, "")
+    warm_chip = measure_chip(page, "Leased", "2,503 of")
+    report["checks"].append(
+        {"scenario": "cold", "width": width, "name": "warm status filter answers locally", "ok": warm_chip["ms"] < 500, **warm_chip}
+    )
+
+    report["runs"].append(
+        {
+            "scenario": "cold",
+            "width": width,
+            "firstRowMs": round(partial["firstRowMs"], 1) if partial["firstRowMs"] else None,
+            "completeMs": round(complete["completeMs"], 1) if complete["completeMs"] else None,
+            "pendingAliasSearchMs": round(pending["ms"], 1),
+            "warmAliasSearchMs": round(warm_alias["ms"], 1),
+            "warmIdSearchMs": round(warm_id["ms"], 1),
+            "warmFilterMs": round(warm_chip["ms"], 1),
+            "mountedRows": complete["mounted"],
+            "inventoryCalls": state["inventoryCalls"],
+            "polls": state["polls"],
+            "errors": errors,
+        }
+    )
+    context.close()
+
+
+def run_refresh(browser, width, report):
+    context, page, state, errors = open_scenario(browser, width, "refresh")
+    # A complete snapshot inside its refresh interval is served as-is: the whole
+    # account is searchable while the replacement builds beside the answer.
+    expect(page.get_by_text("5,005 of 5,005 licenses shown", exact=False)).to_be_visible(timeout=15000)
+    served = snapshot_layout(page)
+    report["checks"].append(
+        {
+            "scenario": "refresh",
+            "width": width,
+            "name": "stale snapshot keeps the whole account on screen",
+            "ok": served["rowcount"] == str(TOTAL + 1) and bool(served["status"]) and "5,005" in served["status"],
+            "rowcount": served["rowcount"],
+            "status": served["status"],
+            "firstRowMs": served["firstRowMs"],
+        }
+    )
+    # The rebuild is reported as progress beside the answer, and the compact
+    # progress route is the read that carries it.
+    expect(page.get_by_text("Indexing", exact=False).first).to_be_visible(timeout=10000)
+    # Capture the arrangement this scenario is about: the whole account on
+    # screen with the replacement's progress beside it.
+    page.screenshot(path=str(OUT / f"refresh-{width}.png"), full_page=False)
+    during = measure_search(page, alias_for(4999), "1 of")
+    report["checks"].append(
+        {
+            "scenario": "refresh",
+            "width": width,
+            "name": "search answers across the served snapshot while it refreshes",
+            "ok": during["ms"] < 500,
+            **during,
+        }
+    )
+    set_search(page, "")
+    expect(page.get_by_text("Indexing", exact=False).first).to_be_hidden(timeout=30000)
+    settled = snapshot_layout(page)
+    report["checks"].append(
+        {
+            "scenario": "refresh",
+            "width": width,
+            "name": "the promoted replacement settles without dropping rows",
+            "ok": settled["rowcount"] == str(TOTAL + 1) and settled["mounted"] < 60,
+            "rowcount": settled["rowcount"],
+            "mounted": settled["mounted"],
+        }
+    )
+    check_layout("refresh", width, report, settled, settled["overflowPx"] <= 1)
+    report["checks"].append(
+        {
+            "scenario": "refresh",
+            "width": width,
+            "name": "the refresh read the compact progress route",
+            "ok": state["polls"] > 0,
+            "polls": state["polls"],
+        }
+    )
+
+    report["runs"].append(
+        {
+            "scenario": "refresh",
+            "width": width,
+            "servedMs": round(served["firstRowMs"], 1) if served["firstRowMs"] else None,
+            "refreshSearchMs": round(during["ms"], 1),
+            "mountedRows": settled["mounted"],
+            "inventoryCalls": state["inventoryCalls"],
+            "polls": state["polls"],
+            "errors": errors,
+        }
+    )
+    context.close()
+
+
+def main():
+    report = {"baseUrl": BASE, "widths": WIDTHS, "runs": [], "checks": []}
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            for width in WIDTHS:
+                run_cold(browser, width, report)
+                run_refresh(browser, width, report)
+        finally:
+            browser.close()
+    failures = [check for check in report["checks"] if not check["ok"]]
+    report["failures"] = len(failures)
+    (OUT / "report.json").write_text(json.dumps(report, indent=2))
+    print(
+        json.dumps(
+            {
+                "widths": WIDTHS,
+                "runs": report["runs"],
+                "failures": [f"{check['scenario']}/{check['name']}/{check['width']}" for check in failures],
+            },
+            indent=2,
+        )
+    )
+    if failures:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

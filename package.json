@@ -33,6 +33,8 @@
     "ocr:notify": "node scripts/ocr-ci-notify.mjs",
     "review:range": "node scripts/nightly-review-range.mjs",
     "perf:benchmark": "node server/performance-benchmark.mjs",
+    "perf:index": "node scripts/license-index-benchmark.mjs --progress",
+    "test:browser:licenses": "python3 scripts/license-inventory-browser-check.py",
     "cf:dev": "wrangler dev",
     "cf:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
     "cf:accept": "node scripts/cloudflare-acceptance.mjs",

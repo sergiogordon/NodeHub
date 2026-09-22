@@ -1,0 +1,542 @@
+{
+  "baseUrl": "http://127.0.0.1:5173",
+  "widths": [
+    375,
+    768,
+    1280,
+    1440
+  ],
+  "runs": [
+    {
+      "scenario": "cold",
+      "width": 375,
+      "firstRowMs": 518.7,
+      "completeMs": 2051.3,
+      "pendingAliasSearchMs": 44.8,
+      "warmAliasSearchMs": 98.6,
+      "warmIdSearchMs": 11.4,
+      "warmFilterMs": 40.1,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 0,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "servedMs": 534.7,
+      "refreshSearchMs": 153.6,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 6,
+      "errors": []
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "firstRowMs": 533.7,
+      "completeMs": 2072.1,
+      "pendingAliasSearchMs": 25.1,
+      "warmAliasSearchMs": 98.9,
+      "warmIdSearchMs": 10.2,
+      "warmFilterMs": 39.1,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 0,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "servedMs": 523.7,
+      "refreshSearchMs": 141.3,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 6,
+      "errors": []
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "firstRowMs": 501.7,
+      "completeMs": 2058,
+      "pendingAliasSearchMs": 39,
+      "warmAliasSearchMs": 129,
+      "warmIdSearchMs": 22.8,
+      "warmFilterMs": 91.4,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 0,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "servedMs": 655,
+      "refreshSearchMs": 167.6,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 6,
+      "errors": []
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "firstRowMs": 542.8,
+      "completeMs": 2124,
+      "pendingAliasSearchMs": 38.7,
+      "warmAliasSearchMs": 97.4,
+      "warmIdSearchMs": 10.1,
+      "warmFilterMs": 27.7,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 0,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "servedMs": 559,
+      "refreshSearchMs": 84.1,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 6,
+      "errors": []
+    }
+  ],
+  "checks": [
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "prefix paints rows before the account-wide snapshot lands",
+      "ok": true,
+      "firstRowMs": 518.7000000476837,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "prefix coverage is labelled partial",
+      "ok": true,
+      "status": "Indexing 500 of 5,005 licenses\u2026 The loaded records remain visible while it finishes.",
+      "shown": "500 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "alias search answers from the pending prefix",
+      "ok": true,
+      "ms": 44.800000071525574,
+      "shown": "1 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "complete snapshot declares the account-wide row count",
+      "ok": true,
+      "rowcount": "5006"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "virtualization bounds the mounted rows",
+      "ok": true,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "warm alias search answers across the complete index",
+      "ok": true,
+      "ms": 98.60000002384186,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "warm license ID search answers across the complete index",
+      "ok": true,
+      "ms": 11.399999976158142,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "warm status filter answers locally",
+      "ok": true,
+      "ms": 40.10000002384186,
+      "shown": "2,503 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "stale snapshot keeps the whole account on screen",
+      "ok": true,
+      "rowcount": "5006",
+      "status": "Indexing 2,100 of 5,005 licenses\u2026 License IDs remain visible while detailed health data finishes.",
+      "firstRowMs": 534.6999999284744
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "search answers across the served snapshot while it refreshes",
+      "ok": true,
+      "ms": 153.60000002384186,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "the promoted replacement settles without dropping rows",
+      "ok": true,
+      "rowcount": "5006",
+      "mounted": 18
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "the refresh read the compact progress route",
+      "ok": true,
+      "polls": 6
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "prefix paints rows before the account-wide snapshot lands",
+      "ok": true,
+      "firstRowMs": 533.7000000476837,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "prefix coverage is labelled partial",
+      "ok": true,
+      "status": "Indexing 500 of 5,005 licenses\u2026 The loaded records remain visible while it finishes.",
+      "shown": "500 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "alias search answers from the pending prefix",
+      "ok": true,
+      "ms": 25.09999990463257,
+      "shown": "1 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "complete snapshot declares the account-wide row count",
+      "ok": true,
+      "rowcount": "5006"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "virtualization bounds the mounted rows",
+      "ok": true,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "warm alias search answers across the complete index",
+      "ok": true,
+      "ms": 98.89999997615814,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "warm license ID search answers across the complete index",
+      "ok": true,
+      "ms": 10.200000047683716,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "warm status filter answers locally",
+      "ok": true,
+      "ms": 39.10000002384186,
+      "shown": "2,503 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "stale snapshot keeps the whole account on screen",
+      "ok": true,
+      "rowcount": "5006",
+      "status": "Indexing 2,100 of 5,005 licenses\u2026 License IDs remain visible while detailed health data finishes.",
+      "firstRowMs": 523.7000000476837
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "search answers across the served snapshot while it refreshes",
+      "ok": true,
+      "ms": 141.29999995231628,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "the promoted replacement settles without dropping rows",
+      "ok": true,
+      "rowcount": "5006",
+      "mounted": 18
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "the refresh read the compact progress route",
+      "ok": true,
+      "polls": 6
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "prefix paints rows before the account-wide snapshot lands",
+      "ok": true,
+      "firstRowMs": 501.7000000476837,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "prefix coverage is labelled partial",
+      "ok": true,
+      "status": "Indexing 500 of 5,005 licenses\u2026 The loaded records remain visible while it finishes.",
+      "shown": "500 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "alias search answers from the pending prefix",
+      "ok": true,
+      "ms": 39,
+      "shown": "1 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "complete snapshot declares the account-wide row count",
+      "ok": true,
+      "rowcount": "5006"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "virtualization bounds the mounted rows",
+      "ok": true,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "warm alias search answers across the complete index",
+      "ok": true,
+      "ms": 129,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "warm license ID search answers across the complete index",
+      "ok": true,
+      "ms": 22.800000071525574,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "warm status filter answers locally",
+      "ok": true,
+      "ms": 91.39999997615814,
+      "shown": "2,503 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "stale snapshot keeps the whole account on screen",
+      "ok": true,
+      "rowcount": "5006",
+      "status": "Indexing 2,100 of 5,005 licenses\u2026 License IDs remain visible while detailed health data finishes.",
+      "firstRowMs": 655
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "search answers across the served snapshot while it refreshes",
+      "ok": true,
+      "ms": 167.60000002384186,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "the promoted replacement settles without dropping rows",
+      "ok": true,
+      "rowcount": "5006",
+      "mounted": 18
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "the refresh read the compact progress route",
+      "ok": true,
+      "polls": 6
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "prefix paints rows before the account-wide snapshot lands",
+      "ok": true,
+      "firstRowMs": 542.7999999523163,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "prefix coverage is labelled partial",
+      "ok": true,
+      "status": "Indexing 500 of 5,005 licenses\u2026 The loaded records remain visible while it finishes.",
+      "shown": "500 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "alias search answers from the pending prefix",
+      "ok": true,
+      "ms": 38.699999928474426,
+      "shown": "1 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "complete snapshot declares the account-wide row count",
+      "ok": true,
+      "rowcount": "5006"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "virtualization bounds the mounted rows",
+      "ok": true,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "warm alias search answers across the complete index",
+      "ok": true,
+      "ms": 97.39999997615814,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "warm license ID search answers across the complete index",
+      "ok": true,
+      "ms": 10.100000023841858,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "warm status filter answers locally",
+      "ok": true,
+      "ms": 27.699999928474426,
+      "shown": "2,503 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "stale snapshot keeps the whole account on screen",
+      "ok": true,
+      "rowcount": "5006",
+      "status": "Indexing 2,100 of 5,005 licenses\u2026 License IDs remain visible while detailed health data finishes.",
+      "firstRowMs": 559
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "search answers across the served snapshot while it refreshes",
+      "ok": true,
+      "ms": 84.09999990463257,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "the promoted replacement settles without dropping rows",
+      "ok": true,
+      "rowcount": "5006",
+      "mounted": 18
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "the refresh read the compact progress route",
+      "ok": true,
+      "polls": 6
+    }
+  ],
+  "failures": 0
+}

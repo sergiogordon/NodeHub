@@ -58,9 +58,66 @@ compression. Write bytes measure bound arguments, not Cloudflare billing units.
 
 These results measure polling and persistence overhead with a controlled provider;
 they do not establish production latency or reduce the number of provider pages.
-They exclude HTTP transport and browser rendering. A separate browser check with
-a synthetic 5,005-row response displayed the inventory in approximately 0.66 s
-and allowed alias filtering while details were pending.
+They exclude HTTP transport and browser rendering. The browser half is measured
+separately, below.
+
+## Browser check
+
+`python3 scripts/license-inventory-browser-check.py` (wired as
+`npm run test:browser:licenses`) drives the built page against a local fixture
+BFF at 375, 768, 1280 and 1440 px. It serves a synthetic 5,005-license account
+through the inventory and index-progress routes and exercises both arrangements
+the server can answer with:
+
+  * `cold` - nothing complete is stored, so the read answers a contiguous
+    500-row prefix under a `building` coverage and the page polls until the
+    row-complete snapshot lands;
+  * `refresh` - a complete snapshot inside its refresh interval is served as-is
+    while the replacement builds beside it, reported through the compact
+    progress route.
+
+Each width asserts that the prefix paints rows before the account-wide snapshot
+lands, that the partial answer is labelled with the provider's own total rather
+than an account-wide count it has not read, that virtualization keeps fewer than
+60 rows mounted, and that the layout stays inside the viewport. Reported
+milestones, in milliseconds:
+
+| Scenario | Measure | 375 | 768 | 1280 | 1440 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| cold | first row mounted | 519 | 534 | 502 | 543 |
+| cold | account-wide snapshot complete | 2,051 | 2,072 | 2,058 | 2,124 |
+| cold | alias search inside the 500-row prefix | 45 | 25 | 39 | 39 |
+| cold | warm alias search over 5,005 | 99 | 99 | 129 | 97 |
+| cold | warm license-ID search over 5,005 | 11 | 10 | 23 | 10 |
+| cold | warm status filter over 5,005 | 40 | 39 | 91 | 28 |
+| refresh | stale snapshot served | 535 | 524 | 655 | 559 |
+| refresh | search while the replacement builds | 154 | 141 | 168 | 84 |
+
+Every milestone is a browser measurement on the fixture payload, not a live
+provider timing. The table is the run published in
+`docs/performance/license-inventory-browser/report.json`, with the eight
+screenshots beside it; a local run writes the same files to the ignored
+`artifacts/license-inventory-browser/` instead.
+
+## Reuse on the other workspaces
+
+The same index answers the other pages that search the account's licenses, so
+the fix is not specific to the Licenses table:
+
+  * `src/components/nodes-workspace.tsx` searches through
+    `useLicenseDirectorySearch`, and an incomplete index is labelled
+    `Indexing N of M licenses… current rows remain visible` rather than being
+    presented as an empty fleet;
+  * `src/components/dispenser-workspace.tsx` (License Pass) and
+    `src/components/messages-workspace.tsx` use the same hook;
+  * `server/live-data.mjs` serves `/api/licenses/search` from the stored
+    complete index through `searchIfReady` and only falls back to a direct
+    provider lookup when no ready index exists, which is what keeps those
+    searches off the provider walk.
+
+Pages whose reads are bounded provider pages rather than an account-wide walk
+(messaging threads, rewards, settings) were left alone: they do not share this
+bottleneck.
 
 ## Verification boundaries
 
@@ -81,3 +138,23 @@ two independent directory/store instances. It returned 5,005 initial and final
 rows, complete metadata, and exactly 51 distinct 100-row page reads (last offset
 5,000). This checks D1 lease, `RETURNING`, and transactional batch behavior in
 workerd; per-invocation budgeting is covered by the separate metered test.
+
+## Production state
+
+Read on 2026-09-22 after the architecture landed:
+
+  * the production deployment `f08b40f8-0fd2-4169-9b2b-a2d555a6c7b1` carries the
+    message `3b1ef8e3c8d1150d0e4461a1b5a870c03c9c9a80`, which is `main` at the
+    time of writing, so the deployed revision is the reviewed one;
+  * `wrangler d1 migrations list nodehub-production --remote` reports no
+    migrations to apply, including `0011_license_index_coordination.sql`;
+  * `license_index_state` holds the operator's account as
+    `complete = 1, indexed_count = 5005, provider_total = 5005`, so a whole
+    account-wide index is durable in production rather than rebuilt per read.
+
+Those three are revision, schema, and stored-row evidence. They are not an
+authenticated timing of the live account: the wallet-signed acceptance harness
+signs in with a throwaway key that owns no licenses, and the operator's own
+session is not available to this environment. Live cold and warm timings for the
+5,005-license account therefore remain unobserved, and the controlled benchmark
+and browser numbers above must not be read as substitutes for them.
