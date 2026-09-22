@@ -19,15 +19,18 @@ describe("contract registry audit", () => {
       "auth_transport_policy_verified",
       "session_cookie_design_approved",
     ]);
+    // Exactly two provider writes are approved for live submission. Every other
+    // command in every registry must stay review-only, so promoting one is a
+    // deliberate edit here rather than a quiet flag flip.
     assert.deepEqual(result.sessionWriteCommands, [
-      { id: "licenses.update-alias", liveAccepted: false },
+      { id: "licenses.update-alias", liveAccepted: true },
       { id: "licenses.end-lease", liveAccepted: false },
       { id: "lease.extension.extend", liveAccepted: false },
       { id: "lease.extension.request", liveAccepted: false },
       { id: "lease.extension.approve", liveAccepted: false },
       { id: "lease.extension.decline", liveAccepted: false },
       { id: "lease.extension.cancel", liveAccepted: false },
-      { id: "licenses.save-settings", liveAccepted: false },
+      { id: "licenses.save-settings", liveAccepted: true },
       { id: "licenses.delete-settings", liveAccepted: false },
       { id: "licenses.create-lease", liveAccepted: false },
     ]);

@@ -298,8 +298,13 @@ describe("BFF origin policy", () => {
     assert.deepEqual(configFromEnv({}).allowedOrigins, ["http://localhost:5173", "http://127.0.0.1:5173"]);
   });
 
-  it("keeps real-account mutations disabled even when the environment flag is set", () => {
-    assert.equal(configFromEnv({ UNETWORK_LIVE_MUTATIONS: "1" }).liveMutationsAccepted, false);
+  it("treats the environment flag as deployment intent, not as write approval", () => {
+    // The flag alone only expresses intent. The source-controlled per-command
+    // approval in the command registries is what decides whether a specific
+    // write may reach the provider, so a stray environment value cannot enable
+    // a command that was never approved in code.
+    assert.equal(configFromEnv({}).providerWritesOptedIn, false);
+    assert.equal(configFromEnv({ UNETWORK_LIVE_MUTATIONS: "1" }).providerWritesOptedIn, true);
   });
 
   it("normalizes exact origin entries and removes duplicates", () => {

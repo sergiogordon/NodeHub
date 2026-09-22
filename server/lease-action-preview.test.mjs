@@ -34,15 +34,12 @@ function executionHarness({ liveAccepted = true, data = structuredClone(baseData
     request: async (path, options) => {
       state.writes++;
       state.bodies.push({ path, options });
-      if (writeMode === "no-change") return null;
-      if (writeMode === "lost-response") {
-        if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: "2028-09-09T00:00:00.000Z" } };
+      if (writeMode !== "no-change") {
+        if (Object.hasOwn(options.body, "marketplaceOn")) state.data = { ...state.data, settings: { leaseDefaultDurationMonths: options.body.leaseDefaultDurationMonths, leaseDefaultMinUptimePercentage: options.body.leaseDefaultMinUptimePercentage, leaseDefaultSharePercentage: options.body.leaseDefaultSharePercentage, marketplaceOn: options.body.marketplaceOn } };
+        else if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: "2028-09-09T00:00:00.000Z" } };
         else state.data = { ...state.data, isLeased: false };
-        throw new Error("response lost after commit");
       }
-      if (options.body.licenseId && Object.hasOwn(options.body, "marketplaceOn")) state.data = { ...state.data, settings: { ...state.data.settings, leaseDefaultDurationMonths: options.body.leaseDefaultDurationMonths, leaseDefaultMinUptimePercentage: options.body.leaseDefaultMinUptimePercentage, leaseDefaultSharePercentage: options.body.leaseDefaultSharePercentage, marketplaceOn: options.body.marketplaceOn } };
-      else if (options.body.p_licenseId) state.data = { ...state.data, lease: { ...state.data.lease, endAt: "2028-09-09T00:00:00.000Z" } };
-      else state.data = { ...state.data, isLeased: false };
+      if (writeMode === "lost-response") throw new Error("response lost after commit");
       return null;
     },
   });
@@ -100,24 +97,40 @@ test("lease previews fail closed when required current facts are unavailable", a
   await assert.rejects(harness({ ...baseData }).run({ action: "end", licenseId: "other-license", page: 1 }), { code: "LEASE_ACTION_DATA_UNAVAILABLE" });
 });
 
-test("accepted lease actions use exact source bodies once and verify a fresh readback", async () => {
+test("the approved settings command uses its exact source body once and verifies a fresh readback", async () => {
   const h = executionHarness();
-  const preview = await h.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 });
+  const preview = await h.run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false });
   assert.equal(preview.liveAccepted, true);
   const result = await h.confirm({ confirmationId: preview.confirmationId });
   assert.equal(result.state, "verified");
   assert.equal(h.state.writes, 1);
   assert.equal(h.state.reads, 3);
-  assert.equal(h.state.bodies[0].path, "/rest/v1/rpc/lease_extension_extend");
-  assert.deepEqual(h.state.bodies[0].options.body, { p_licenseId: "owned-license", p_durationMonths: 2 });
+  assert.equal(h.state.bodies[0].path, "/rest/v1/rpc/licenses_save_license_settings");
+  assert.deepEqual(h.state.bodies[0].options.body, { leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, licenseId: "owned-license", marketplaceOn: false });
   assert.equal(h.state.bodies[0].options.accessToken, "secret-token");
   await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LEASE_ACTION_CONFIRMATION_INVALID" });
   assert.equal(h.state.writes, 1);
 });
 
+test("lease lifecycle commands stay review-only even when the deployment opts in", async () => {
+  for (const body of [
+    { action: "end", licenseId: "owned-license", page: 1 },
+    { action: "extend", licenseId: "owned-license", page: 1, durationMonths: 2 },
+    { action: "request", licenseId: "owned-license", page: 1, durationMonths: 2 },
+  ]) {
+    const h = executionHarness();
+    const preview = await h.run(body);
+    // The deployment opt-in is true here, so this proves the per-command
+    // registry approval is the thing keeping these review-only.
+    assert.equal(preview.liveAccepted, false, body.action);
+    await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
+    assert.equal(h.state.writes, 0, body.action);
+  }
+});
+
 test("lease confirmation never retries an ambiguous write and accepts only verified readback", async () => {
   const h = executionHarness({ writeMode: "lost-response" });
-  const preview = await h.run({ action: "end", licenseId: "owned-license", page: 1 });
+  const preview = await h.run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false });
   const result = await h.confirm({ confirmationId: preview.confirmationId });
   assert.equal(result.state, "verified");
   assert.equal(h.state.writes, 1);
@@ -133,8 +146,8 @@ test("changed lease facts and the disabled gate stop before any mutation", async
   await assert.rejects(h.confirm({ confirmationId: preview.confirmationId }), { code: "LIVE_MUTATION_NOT_ACCEPTED" });
   assert.equal(h.state.writes, 0);
   const changed = executionHarness();
-  const next = await changed.run({ action: "extend", licenseId: "owned-license", page: 1, durationMonths: 1 });
-  changed.state.data = { ...changed.state.data, lease: { ...changed.state.data.lease, endAt: "2030-01-01T00:00:00.000Z" } };
+  const next = await changed.run({ action: "settings", licenseId: "owned-license", page: 1, leaseDefaultDurationMonths: 6, leaseDefaultMinUptimePercentage: 55, leaseDefaultSharePercentage: 35, marketplaceOn: false });
+  changed.state.data = { ...changed.state.data, settings: { ...changed.state.data.settings, marketplaceOn: false } };
   await assert.rejects(changed.confirm({ confirmationId: next.confirmationId }), { code: "LEASE_ACTION_CHANGED_SINCE_PREVIEW" });
   assert.equal(changed.state.writes, 0);
 });

@@ -2,7 +2,13 @@ import { randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
 
 export const ALIAS_ROUTES = new Set(["/api/licenses/alias/preview", "/api/licenses/alias/confirm", "/api/licenses/alias/status"]);
-export const ALIAS_COMMAND_CONTRACT = Object.freeze({ id: "licenses.update-alias", path: "/rest/v1/rpc/licenses_update_license_alias", method: "POST", maxLength: 24, confirmationRequired: true, readbackRequired: true, liveAccepted: false });
+// Source-controlled approval (2026-09-22). The alias command is accepted for
+// live use: the body is source-observed, the route is owner-scoped, and the
+// confirmation path makes exactly one attempt followed by a fresh owned
+// readback, so a rename is reported as `verified` only when the new alias reads
+// back. `UNETWORK_LIVE_MUTATIONS=1` remains a second, independent gate at the
+// deployment boundary.
+export const ALIAS_COMMAND_CONTRACT = Object.freeze({ id: "licenses.update-alias", path: "/rest/v1/rpc/licenses_update_license_alias", method: "POST", maxLength: 24, confirmationRequired: true, readbackRequired: true, liveAccepted: true });
 const TTL = 120000;
 function exact(body, keys) {
   if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== keys.length || keys.some(k => !Object.hasOwn(body, k))) throw new ProviderError("ALIAS_REQUEST_INVALID", 400);

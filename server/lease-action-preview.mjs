@@ -183,7 +183,11 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, l
         expiresAt: new Date(expires).toISOString(),
         confirmationRequired: command.confirmationRequired,
         readbackRequired: command.readbackRequired,
-        liveAccepted: liveAccepted === true,
+        // A preview is submittable only when the deployment opted in *and* the
+        // command itself carries source-controlled approval. Review-only
+        // commands (end/extend/request) stay false even when the deployment
+        // enables the approved settings command.
+        liveAccepted: liveAccepted === true && command.liveAccepted === true,
       };
     },
     async confirm(context, body) {
@@ -195,7 +199,7 @@ export function createLeaseActionPreviews({ sessions, readManagement, request, l
       if (!preview || preview.session !== session || preview.expires <= now()) throw new ProviderError("LEASE_ACTION_CONFIRMATION_INVALID", 409);
       previews.delete(body.confirmationId);
       const command = getLeaseWriteCommand(ACTION_COMMANDS[preview.selection.action]);
-      if (!command || liveAccepted !== true) throw new ProviderError("LIVE_MUTATION_NOT_ACCEPTED", 503);
+      if (!command || command.liveAccepted !== true || liveAccepted !== true) throw new ProviderError("LIVE_MUTATION_NOT_ACCEPTED", 503);
       if (busy.has(preview.selection.licenseId)) throw new ProviderError("LEASE_ACTION_IN_PROGRESS", 409);
       busy.add(preview.selection.licenseId);
       try {

@@ -13,7 +13,11 @@ function command(value) {
     bodyKeys: Object.freeze([...value.bodyKeys]),
     confirmationRequired: true,
     readbackRequired: true,
-    liveAccepted: false,
+    // Every command defaults to review-only. A command is accepted for live
+    // submission only by setting `liveAccepted: true` on its own entry below,
+    // as part of a reviewed change, and only when the deployment also opts in
+    // with `UNETWORK_LIVE_MUTATIONS=1`.
+    liveAccepted: value.liveAccepted === true,
   });
 }
 
@@ -74,6 +78,13 @@ export const LEASE_WRITE_COMMANDS = Object.freeze([
       "marketplaceOn",
     ],
     effect: "Changes future lease defaults and marketplace visibility; whether active terms change is unverified.",
+    // Source-controlled approval (2026-09-22). The settings body is
+    // source-observed, the preview re-reads the selected record, and the
+    // confirmation makes exactly one attempt followed by a fresh owned
+    // readback that must match every requested field. It is labeled as future
+    // lease defaults and marketplace visibility, never as a change to an
+    // already-active lease's agreed terms.
+    liveAccepted: true,
   }),
   command({
     id: "licenses.delete-settings",

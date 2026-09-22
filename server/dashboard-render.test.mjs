@@ -395,7 +395,7 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.match(detailSource, /Masked display/);
   const editable = render("LicenseDetail", { license, onBack() {}, onAliasSaved() {}, historyContext: { identity: "test-account", revision: 0, onUnauthorized() {} } });
   assert.match(editable, /Edit alias/);
-  assert.match(editable, /Review only/);
+  assert.match(editable, /Guarded/);
   assert.match(editable, /license-alias-inline/);
   assert.doesNotMatch(editable, /license=owned-full-license-identifier/);
   assert.match(editable, /license=lr_[A-Za-z0-9]+/);
@@ -581,7 +581,7 @@ test("license workspace reports lease details and never turns missing booleans i
   assert.match(sourceText, /settings\?\.marketplaceOn == null \? "Not reported"/);
   assert.match(sourceText, /current\.partial \|\| current\.error/);
   assert.match(sourceText, /ManagementActions/);
-  assert.match(sourceText, /Verification pending/);
+  assert.match(sourceText, /Guarded/);
   assert.match(sourceText, /Lease extension duration/);
   assert.match(sourceText, /min="0" max="100" step="1"/);
   assert.match(sourceText, /min="1" max="12" step="1"/);

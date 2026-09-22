@@ -68,6 +68,12 @@
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
+        // Deployment intent for the two source-approved provider writes
+        // (alias rename and future-lease-default saves). It is inert on its
+        // own: each command also carries a source-controlled approval, and
+        // every write still confirms once and verifies with a fresh readback.
+        // Review-only lease lifecycle commands stay fail-closed regardless.
+        "UNETWORK_LIVE_MUTATIONS": "1",
         // The Worker host check uses the first allowlist entry as the canonical
         // origin, so this must be the URL the staging Worker is actually served
         // from: the custom domain attached above. `custom_domain` creates the
@@ -104,6 +110,12 @@
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
+        // Deployment intent for the two source-approved provider writes
+        // (alias rename and future-lease-default saves). It is inert on its
+        // own: each command also carries a source-controlled approval, and
+        // every write still confirms once and verifies with a fresh readback.
+        // Review-only lease lifecycle commands stay fail-closed regardless.
+        "UNETWORK_LIVE_MUTATIONS": "1",
         // The Worker host check uses the first allowlist entry as the canonical
         // origin, so this must be the URL the production Worker is actually
         // served from: the custom domain attached above. Leaving the workers.dev

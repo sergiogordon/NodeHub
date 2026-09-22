@@ -54,11 +54,14 @@ subscription billing is enabled. See [multi-tenant SaaS foundation](docs/multi-t
   by default and only permits one exact upstream send after a fresh review,
   explicit confirmation, and server-side readback.
 - `UNETWORK_LIVE_MUTATIONS=1` is only a deployment intent flag for the typed
-  alias/lease executor. It cannot enable writes by itself: a source-controlled
-  provider mutation approval remains false until authorization, side effects,
-  idempotency, and readback are accepted. Each future action will still require
-  a fresh preview, action-time confirmation, one request, and verified account
-  readback.
+  alias/lease executor. It cannot enable a write by itself: each command also
+  carries a source-controlled `liveAccepted` approval in its registry
+  (`server/license-alias.mjs`, `server/lease-actions.mjs`), and only
+  `licenses.update-alias` and `licenses.save-settings` are approved today.
+  Every approved action still requires a fresh preview, action-time
+  confirmation, exactly one request, and a verified account readback. The lease
+  lifecycle commands (end/extend/request/approve/decline/cancel) and the
+  settings reset stay review-only.
 - `npm run dev:bff:fixture`: synthetic HTTP contract testing only. These
   responses cannot establish the real session required by the product UI.
 - `npm run dev:bff:local-auth`: legacy isolated local signing harness only.

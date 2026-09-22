@@ -31,9 +31,15 @@ export function assertProductionConfig(env, config, { durableStores = {} } = {})
   const origin = new URL(config.allowedOrigins[0]);
   if (origin.protocol !== "https:" || isLoopback(origin.hostname)) throw new Error("PRODUCTION_HTTPS_REQUIRED");
 
-  // Reported before the storage shape so a deployment that enables a write or
-  // demo mode is told that, rather than being told about a missing binding.
-  if (config.demoSessionEnabled || config.localAuthEnabled || config.messagingLiveAccepted || config.liveMutationsAccepted) throw new Error("PRODUCTION_WRITE_OR_DEMO_MODE_FORBIDDEN");
+  // Reported before the storage shape so a deployment that enables an
+  // unapproved write or a demo mode is told that, rather than being told about
+  // a missing binding. The two approved provider writes
+  // (`licenses.update-alias`, `licenses.save-settings`) are allowed in
+  // production: their authority is the per-command source approval plus the
+  // `UNETWORK_LIVE_MUTATIONS` opt-in, both enforced at the write site, not a
+  // hosting-time refusal. Messaging sends and the local-auth/demo seams stay
+  // forbidden here.
+  if (config.demoSessionEnabled || config.localAuthEnabled || config.messagingLiveAccepted) throw new Error("PRODUCTION_WRITE_OR_DEMO_MODE_FORBIDDEN");
 
   if (deployment === CLOUDFLARE_DEPLOYMENT) {
     const db = env.DB;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getLeaseWriteCommand, LEASE_WRITE_COMMANDS } from "./lease-actions.mjs";
 
-test("lease mutation inventory is explicit, confirmation-gated, and disabled", () => {
+test("lease mutation inventory is explicit, confirmation-gated, and review-only except the approved settings command", () => {
   assert.deepEqual(LEASE_WRITE_COMMANDS.map(command => command.id), [
     "licenses.end-lease",
     "lease.extension.extend",
@@ -17,7 +17,10 @@ test("lease mutation inventory is explicit, confirmation-gated, and disabled", (
     assert.equal(command.method, "POST");
     assert.equal(command.confirmationRequired, true);
     assert.equal(command.readbackRequired, true);
-    assert.equal(command.liveAccepted, false);
+    // Only future-lease-default saves are approved for live submission; the
+    // lease lifecycle commands (end/extend/request/approve/decline/cancel) and
+    // the settings reset stay review-only.
+    assert.equal(command.liveAccepted, command.id === "licenses.save-settings");
     assert.ok(command.path.startsWith("/rest/v1/rpc/"));
     assert.ok(command.bodyKeys.length > 0);
     assert.match(command.effect, /unverified/);

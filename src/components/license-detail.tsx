@@ -216,7 +216,7 @@ export function LicenseDetail({
     {section === "overview" && <section id={panelId("overview")} role="tabpanel" tabIndex={0} aria-labelledby={tabId("overview")} className="license-detail-tabpanel space-y-5">
       <div className="license-detail-panel-heading"><div><h3>Overview</h3><p>Current lease state, device facts, and the account signals that need attention.</p></div><span className="license-detail-panel-marker">Default view</span></div>
       <section className="license-detail-lease-workflow" aria-labelledby="license-lease-heading">
-        <div className="license-detail-section-heading"><div><h3 id="license-lease-heading">Lease management</h3><p>Provider-reported lease details and guarded review actions stay together here.</p></div><Badge variant="muted">Review only</Badge></div>
+        <div className="license-detail-section-heading"><div><h3 id="license-lease-heading">Lease management</h3><p>Provider-reported lease details and guarded, readback-verified actions stay together here.</p></div><Badge variant="muted">Guarded</Badge></div>
         {historyContext ? <LicenseManagement licenseId={license.id} page={inventoryPage} reportedUptime={performance?.uptime7d ?? license.uptime} {...historyContext} /> : <p className="state-callout p-4 text-sm">Sign in to load lease details and guarded actions for this license.</p>}
       </section>
       <div className="grid gap-5 xl:grid-cols-2">

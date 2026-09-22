@@ -16,6 +16,15 @@ import { MESSAGING_COMMAND_CONTRACT } from "./license-messaging.mjs";
 import { LEASE_WRITE_COMMANDS } from "./lease-actions.mjs";
 import { LICENSE_PASS_WRITE_COMMANDS } from "./license-pass-provider.mjs";
 
+// The only provider writes approved for live submission. Every other command in
+// every registry must stay `liveAccepted: false`, so promoting a new write to
+// live requires editing this allowlist in a reviewed change rather than only
+// flipping a flag next to the command.
+const APPROVED_LIVE_WRITE_COMMANDS = Object.freeze(new Set([
+  "licenses.update-alias",
+  "licenses.save-settings",
+]));
+
 const ENABLED_FIXTURES = Object.freeze({
   "bridge.config": Object.freeze({
     path: new URL("./fixtures/bridge-config.redacted.json", import.meta.url),
@@ -160,28 +169,43 @@ export function runContractAudit() {
   const authStatus = authContractStatus(OBSERVED_AUTH_EVIDENCE);
   const aliasSource = SOURCE_ONLY_UPSTREAM_ROUTES[ALIAS_COMMAND_CONTRACT.id];
   if (aliasSource?.path !== ALIAS_COMMAND_CONTRACT.path || aliasSource?.method !== ALIAS_COMMAND_CONTRACT.method || !ALIAS_COMMAND_CONTRACT.confirmationRequired || !ALIAS_COMMAND_CONTRACT.readbackRequired) addError(errors, "ALIAS_COMMAND_CONTRACT_INVALID");
+  if (ALIAS_COMMAND_CONTRACT.liveAccepted !== APPROVED_LIVE_WRITE_COMMANDS.has(ALIAS_COMMAND_CONTRACT.id)) addError(errors, "ALIAS_COMMAND_APPROVAL_MISMATCH");
   const messagingSource = SOURCE_ONLY_UPSTREAM_ROUTES[MESSAGING_COMMAND_CONTRACT.id];
   if (messagingSource?.path !== MESSAGING_COMMAND_CONTRACT.path || messagingSource?.method !== MESSAGING_COMMAND_CONTRACT.method || messagingSource?.safety !== "write-unknown") addError(errors, "MESSAGING_COMMAND_CONTRACT_INVALID");
-  if (!MESSAGING_COMMAND_CONTRACT.confirmationRequired || !MESSAGING_COMMAND_CONTRACT.readbackRequired || MESSAGING_COMMAND_CONTRACT.liveAccepted !== false) addError(errors, "MESSAGING_COMMAND_GATE_INVALID");
+  if (!MESSAGING_COMMAND_CONTRACT.confirmationRequired || !MESSAGING_COMMAND_CONTRACT.readbackRequired || MESSAGING_COMMAND_CONTRACT.liveAccepted !== APPROVED_LIVE_WRITE_COMMANDS.has(MESSAGING_COMMAND_CONTRACT.id)) addError(errors, "MESSAGING_COMMAND_GATE_INVALID");
   for (const command of LEASE_WRITE_COMMANDS) {
     const source = SOURCE_ONLY_UPSTREAM_ROUTES[command.id];
     if (source?.path !== command.path || source?.method !== command.method || source?.safety !== "write-unknown") addError(errors, "LEASE_COMMAND_CONTRACT_INVALID", command.id);
-    if (!command.confirmationRequired || !command.readbackRequired || command.liveAccepted !== false) addError(errors, "LEASE_COMMAND_GATE_INVALID", command.id);
+    if (!command.confirmationRequired || !command.readbackRequired) addError(errors, "LEASE_COMMAND_GATE_INVALID", command.id);
+    if (command.liveAccepted !== APPROVED_LIVE_WRITE_COMMANDS.has(command.id)) addError(errors, "LEASE_COMMAND_APPROVAL_MISMATCH", command.id);
   }
   for (const command of LICENSE_PASS_WRITE_COMMANDS) {
     const source = SOURCE_ONLY_UPSTREAM_ROUTES[command.id];
     if (source?.path !== command.path || source?.method !== command.method || source?.safety !== "write-unknown") addError(errors, "LICENSE_PASS_COMMAND_CONTRACT_INVALID", command.id);
-    if (!command.confirmationRequired || !command.readbackRequired || command.liveAccepted !== false) addError(errors, "LICENSE_PASS_COMMAND_GATE_INVALID", command.id);
+    if (!command.confirmationRequired || !command.readbackRequired) addError(errors, "LICENSE_PASS_COMMAND_GATE_INVALID", command.id);
+    // The License Pass sequence is not approved: it shares the
+    // `licenses.save-settings` id with the lease-settings editor, but it is only
+    // reachable inside the two-write generate-lease flow, which stays behind its
+    // own `LICENSE_PASS_WRITE_APPROVED` gate. So every command here must remain
+    // `liveAccepted: false`, even the one whose id is approved elsewhere.
+    if (command.liveAccepted !== false) addError(errors, "LICENSE_PASS_COMMAND_APPROVAL_MISMATCH", command.id);
   }
   for (const id of SESSION_READ_IDS) {
     const contract = AUTHENTICATED_READ_CONTRACTS[id];
     if (!contract || contract.readOnly !== true || !Object.hasOwn(AUTHENTICATED_FIXTURE_BODIES, id)) addError(errors, "SESSION_READ_CONTRACT_MISSING", id);
     if (sourceOnlyIds.has(id) || OBSERVED_UPSTREAM_ROUTES[id]?.safety === "write-unknown") addError(errors, "SESSION_READ_UNSAFE", id);
   }
-  const sessionWriteCommands = [...new Map([
-    ...LEASE_WRITE_COMMANDS,
-    ...LICENSE_PASS_WRITE_COMMANDS,
-  ].map(command => [command.id, { id: command.id, liveAccepted: command.liveAccepted }])).values()];
+  // Two registries can name the same provider command (`licenses.save-settings`
+  // appears in both the lease-settings editor and the License Pass sequence).
+  // Report at the command-id level and keep first-seen order, but treat an id as
+  // approved when any registry that owns a live path approves it; the
+  // per-registry checks above are what keep the unapproved path fail-closed.
+  const sessionWriteCommandMap = new Map();
+  for (const command of [...LEASE_WRITE_COMMANDS, ...LICENSE_PASS_WRITE_COMMANDS]) {
+    const previous = sessionWriteCommandMap.get(command.id);
+    sessionWriteCommandMap.set(command.id, { id: command.id, liveAccepted: (previous?.liveAccepted ?? false) || command.liveAccepted === true });
+  }
+  const sessionWriteCommands = [...sessionWriteCommandMap.values()];
   return Object.freeze({
     ok: errors.length === 0,
     errors: Object.freeze(errors),

@@ -1,5 +1,17 @@
 # License management: discovered requests and remaining acceptance
 
+> Approval update (2026-09-22): exactly two provider writes are now approved
+> for live submission — `licenses.update-alias` and
+> `licenses.save-settings`. Their authority is the per-command
+> `liveAccepted: true` flag in `server/license-alias.mjs` and
+> `server/lease-actions.mjs` combined with the `UNETWORK_LIVE_MUTATIONS=1`
+> deployment opt-in, and `server/contract-audit.mjs` pins that allowlist so any
+> other command stays `liveAccepted: false`. Both approved paths still confirm
+> once and verify with a fresh owned readback. Every lease lifecycle command
+> (end/extend/request/approve/decline/cancel) and the settings reset remain
+> review-only, and the License Pass generate-lease sequence remains behind its
+> own `LICENSE_PASS_WRITE_APPROVED` gate.
+
 > PR #15 update (2026-09-17): a controlled safe-test lease generation was
 > captured and is documented in
 > [provider-lease-code-contract.md](../provider-lease-code-contract.md). The
@@ -13,11 +25,11 @@ https://manage.unetwork.io/assets/index-BhQmc21Z.js
 These are request contracts from the shipped client, not successful mutation
 captures. No alias was renamed, lease was revoked or extended, or license
 settings were saved during this investigation; no persistent lease change was
-observed in the controlled read-only checks. Live mutations remain disabled by
-default. NodeHub now has
-the complete opt-in confirmation/readback executor, but it must not be enabled
-until a designated target and the provider-side authorization/side-effect
-contract have been accepted with controlled evidence.
+observed in the controlled read-only checks. NodeHub now has the complete opt-in
+confirmation/readback executor, and the two commands named in the approval
+update above are enabled behind it; every other mutation stays disabled until a
+designated target and the provider-side authorization/side-effect contract have
+been accepted with controlled evidence.
 
 ## Implemented lease detail read
 
@@ -57,10 +69,12 @@ the public client.
 
 The repository keeps these lease commands in an explicit disabled registry in
 `server/lease-actions.mjs`. The registry records the source-derived body keys
-and the portal's 1–12 month extension control bounds, but it is not a live
-adapter: every command remains `liveAccepted: false` until role authorization,
-side effects, idempotency, error behavior, and exact post-write readback are
-validated against a designated account and target.
+and the portal's 1–12 month extension control bounds. Only
+`licenses.save-settings` is `liveAccepted: true` today; every lifecycle command
+(end/extend/request/approve/decline/cancel) and the settings reset stay
+`liveAccepted: false` until role authorization, side effects, idempotency,
+error behavior, and exact post-write readback are validated against a
+designated account and target.
 
 The provider's selected-license settings editor was opened read-only in Comet
 on 2026-09-13. Its visible controls are `Share % (ULO)` with a `0–100` range,
@@ -164,11 +178,12 @@ Three same-origin POST routes exist only in loopback live mode:
 - `/api/licenses/alias/confirm`: `{ confirmationId }`. Consumes the random
   confirmation once, verifies it belongs to this exact server session, rechecks
   ownership/current alias, and makes one upstream RPC attempt only after the
-  command contract is explicitly marked live-accepted. The current contract is
-  `liveAccepted: false`, so this route fails closed with
-  `LIVE_MUTATION_NOT_ACCEPTED`; a readback will be required before returning
-  `verified` when live acceptance is eventually granted. An ambiguous result
-  is `unconfirmed`.
+  command contract is explicitly marked live-accepted. `licenses.update-alias`
+  is approved (`liveAccepted: true`) and the deployment opts in with
+  `UNETWORK_LIVE_MUTATIONS=1`, so a confirmed rename is submitted and then
+  verified by readback before it can report `verified`; either gate missing
+  keeps the route failing closed with `LIVE_MUTATION_NOT_ACCEPTED`. An ambiguous
+  result is `unconfirmed`.
 - `/api/licenses/alias/status`: `{ licenseId, page }`. Performs an owned read
   without another mutation, for resolving an ambiguous save.
 
@@ -188,21 +203,23 @@ preview ID bound to the server session and exact target. It returns only
 redacted before/proposed facts; it never returns a provider token or lease code
 and never calls a mutation RPC. The response carries
 `confirmationRequired: true`, `readbackRequired: true`, and an explicit
-`liveAccepted` flag. The default is `false`, so the UI renders a review without
-implying that the provider has been changed.
+`liveAccepted` flag. That flag is per action: it is `true` for `settings` (the
+approved `licenses.save-settings` command) and `false` for `end`, `extend`, and
+`request`, so those three still render a review without implying that the
+provider has been changed.
 
 `POST /api/licenses/management/confirm` accepts only `{ confirmationId }`.
 The `UNETWORK_LIVE_MUTATIONS=1` value is only a deployment intent flag. It is
-not sufficient to enable the executor: a source-controlled approval constant
-also remains false until provider authorization, side effects, idempotency, and
-readback evidence are accepted. After that approval exists, the server will
-consume the one-use preview, re-read the exact management record, reject any
-changed before-state, submit the one typed RPC body, and perform one
-account-scoped readback. The response is `verified` only when the requested
-transition is visible in that readback; otherwise it is `unconfirmed`, and the
-browser is told not to retry automatically. Until both gates are open,
-confirmation fails with `LIVE_MUTATION_NOT_ACCEPTED` before an upstream write
-is attempted.
+not sufficient to enable the executor: the command itself must also carry a
+source-controlled approval, and only `licenses.save-settings` does today. With
+both gates open, the server consumes the one-use preview, re-reads the exact
+management record, rejects any changed before-state, submits the one typed RPC
+body, and performs one account-scoped readback. The response is `verified` only
+when the requested transition is visible in that readback; otherwise it is
+`unconfirmed`, and the browser is told not to retry automatically. For `end`,
+`extend`, and `request`, the per-command approval is still false, so
+confirmation fails with `LIVE_MUTATION_NOT_ACCEPTED` before an upstream write is
+attempted.
 
 The same design is used by the alias confirmation route. The browser requires
 an action-time checkbox before either executor can submit, while the server

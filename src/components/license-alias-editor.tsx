@@ -100,16 +100,16 @@ export function LicenseAliasEditor({ licenseId, currentAlias, page, onSaved, onU
   if (!opened) return <div className={mode === "inline" ? "license-alias-inline" : "flex flex-wrap items-center gap-2"}>
     {mode === "inline" && <span className="license-alias-inline-value">{currentAlias || "Unnamed License"}</span>}
     <span ref={editButtonHost}><Button variant="outline" size="sm" onClick={() => { setDraft(currentAlias); setOpened(true); }}>Edit alias</Button></span>
-    {mode === "panel" && <Badge variant="muted">Review only</Badge>}
+    {mode === "panel" && <Badge variant="muted">Guarded</Badge>}
   </div>;
 
   if (mode === "inline") return <div className="license-alias-inline license-alias-inline-open" role="group" aria-label="Edit license alias">
-    <div className="license-alias-inline-heading"><span className="metric-label">Edit alias</span><Badge variant="muted">Review only</Badge></div>
+    <div className="license-alias-inline-heading"><span className="metric-label">Edit alias</span><Badge variant="muted">Guarded</Badge></div>
     {body}
   </div>;
 
-  return <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle>Edit license alias</CardTitle><Badge variant="muted">Review only</Badge></div></CardHeader><CardContent className="space-y-4">
-    <p className="panel-note">Review a proposed alias for this license. NodeHub will show a final confirmation only when the provider write contract is explicitly accepted; no lease, reward, or wallet permission changes are made by this editor.</p>
+  return <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><CardTitle>Edit license alias</CardTitle><Badge variant="muted">Guarded</Badge></div></CardHeader><CardContent className="space-y-4">
+    <p className="panel-note">Rename this license. NodeHub shows a before/after review, makes one upstream request only after your explicit confirmation, and verifies the new alias with a fresh account read. No lease, reward, or wallet permission is changed by this editor.</p>
     {body}
   </CardContent></Card>;
 }

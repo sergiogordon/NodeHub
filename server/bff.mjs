@@ -69,9 +69,14 @@ function refreshDemoFixture(now = Date.now()) {
   return true;
 }
 // Environment configuration is not sufficient authority for a real-account
-// mutation. This remains false until the provider's authorization, side-effect,
-// idempotency, and readback evidence is reviewed in source control.
-const LIVE_MUTATION_CONTRACT_APPROVED = false;
+// mutation. Two independent gates are required: the per-command
+// source-controlled approval in the command registries (`license-alias.mjs`
+// approves `licenses.update-alias`; `lease-actions.mjs` approves only
+// `licenses.save-settings`) and the `UNETWORK_LIVE_MUTATIONS=1` deployment
+// opt-in read here. An environment flag alone can never reach the provider, and
+// an approval alone can never reach it in an un-opted-in deployment. Every
+// approved command still confirms once and verifies with a fresh owned
+// readback; review-only commands stay fail-closed in the registry.
 // Messaging has an exact source-observed request and a bounded adapter, but
 // remains an explicit loopback-only test opt-in until production hosting and
 // provider idempotency evidence are accepted.
@@ -865,10 +870,12 @@ export function configFromEnv(env) {
 
   return {
     mode: ["fixture", "public", "live"].includes(env.BFF_MODE) ? env.BFF_MODE : "disabled",
-    // Deliberately opt-in: this switch is only usable with loopback origins
-    // and the loopback request guard below. It is never a substitute for
-    // provider authentication.
-    liveMutationsAccepted: LIVE_MUTATION_CONTRACT_APPROVED && env.UNETWORK_LIVE_MUTATIONS === "1",
+    // Deployment intent only. It is never a substitute for provider
+    // authentication, and it is never sufficient on its own: each approved
+    // command also carries a source-controlled `liveAccepted` flag in its
+    // registry, so this opt-in can only enable writes that were approved in
+    // code.
+    providerWritesOptedIn: env.UNETWORK_LIVE_MUTATIONS === "1",
     messagingLiveAccepted: LIVE_MESSAGING_COMMAND_IMPLEMENTED
       && localEnvironment
       && env.UNETWORK_LIVE_MESSAGING === "1"
@@ -1305,7 +1312,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const fixtureMessageAssist = createFixtureMessageAssist(authenticatedFixture);
   const demoMessageAssist = createFixtureMessageAssist(demoFixture);
-  const aliasCommands = createAliasCommands({ request: providerRequest, sessions: accountSessions, readOwnedLicense: liveData.readOwnedLicense, invalidateLicenseDirectory: liveData.invalidateLicenseDirectory, commandContract: { ...ALIAS_COMMAND_CONTRACT, liveAccepted: runtimeConfig.liveMutationsAccepted } });
+  // Both gates must hold for a live alias rename: the registry approval and the
+  // deployment opt-in. The `&&` keeps either one alone inert.
+  const aliasCommands = createAliasCommands({ request: providerRequest, sessions: accountSessions, readOwnedLicense: liveData.readOwnedLicense, invalidateLicenseDirectory: liveData.invalidateLicenseDirectory, commandContract: { ...ALIAS_COMMAND_CONTRACT, liveAccepted: ALIAS_COMMAND_CONTRACT.liveAccepted === true && runtimeConfig.providerWritesOptedIn === true } });
   // The selection action surface. Evaluate only reads the provider's holder
   // check; the group commands read the account's groups and keep the membership
   // write behind their own source-controlled gate.
@@ -1314,7 +1323,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const leaseActionPreviews = createLeaseActionPreviews({
     sessions: accountSessions,
     request: providerRequest,
-    liveAccepted: runtimeConfig.liveMutationsAccepted,
+    liveAccepted: runtimeConfig.providerWritesOptedIn,
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
   const licenseMessaging = createLicenseMessaging({
