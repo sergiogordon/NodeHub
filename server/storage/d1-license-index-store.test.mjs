@@ -420,7 +420,7 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     const first = isolateOver(db, datasets, firstCalls, {
       pageCap: 100,
       store: { now: () => Date.parse(STAMP) },
-      directory: { subrequestBudget: 16, now: () => Date.parse(STAMP), log: () => {} },
+      directory: { subrequestBudget: 20, now: () => Date.parse(STAMP), log: () => {} },
     });
     const partial = await first.directory.search(ownerA, new URLSearchParams());
     assert.equal(partial.coverage.state, "building");
@@ -484,7 +484,7 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     await db.prepare("UPDATE license_index_state SET indexed_count = 5, next_offset = 5, complete = 0, indexed_at = NULL WHERE account_id = ?").bind(key).run();
     const reopened = storeOver(db);
     assert.equal(await reopened.load(key), null);
-    await reopened.flush();
+    await reopened.withBuildLease(key, () => reopened.load(key));
     assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_records WHERE account_id = ?", key), [{ rows: 0 }]);
     assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_state WHERE account_id = ?", key), [{ rows: 0 }]);
   });
@@ -757,7 +757,10 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     // cause is kept, because the caller surfaces its own error rather than this
     // one, and whoever reads the log needs to know what D1 refused.
     const refusal = new Error("D1_WRITE_REFUSED");
-    const unwritable = { prepare: sql => db.prepare(sql), batch: async () => { throw refusal; } };
+    const unwritable = { prepare: sql => db.prepare(sql), batch: async statements => {
+      if (statements.some(statement => !statement.__sql.startsWith("SELECT"))) throw refusal;
+      return db.batch(statements);
+    } };
     const offline = storeOver(unwritable);
     await offline.load(accountKey(ownerB));
     offline.append(accountKey(ownerB), { records: [record(0, "b")], pageSize: 100, providerTotal: 1, startedAt: STAMP, updatedAt: STAMP });
@@ -775,7 +778,7 @@ describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "no
     await db.prepare("UPDATE license_index_records SET records = ? WHERE account_id = ?").bind('[{"alias":"not a license"}]', accountKey(ownerA)).run();
     const reopened = storeOver(db);
     assert.equal(await reopened.load(accountKey(ownerA)), null);
-    await reopened.flush();
+    await reopened.withBuildLease(accountKey(ownerA), () => reopened.load(accountKey(ownerA)));
     assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_records WHERE account_id = ?", accountKey(ownerA)), [{ rows: 0 }]);
     assert.deepEqual(await rowsOf(db, "SELECT COUNT(*) AS rows FROM license_index_state WHERE account_id = ?", accountKey(ownerA)), [{ rows: 0 }]);
 

@@ -19,13 +19,27 @@ for (let run = 0; run < profile.runs; run++) {
   const sqlite = createSqliteD1();
   sqlite.exec(readMigrationSql());
   const metrics = { providerReads: 0, providerMs: 0, persistenceMs: 0, writtenBytes: 0, statements: 0, polls: 0, payloadBytes: 0 };
-  const db = { ...sqlite, async batch(statements) {
+  const measureDirectWrite = async statement => {
+    if (!/^(INSERT|UPDATE|DELETE)/.test(statement.__sql)) return;
     const started = performance.now();
     await delay(profile.persistenceMs);
-    metrics.statements += statements.length;
-    metrics.writtenBytes += statements.reduce((sum, statement) => sum + Buffer.byteLength(JSON.stringify(statement.__params)), 0);
-    const result = await sqlite.batch(statements);
+    metrics.statements++;
+    metrics.writtenBytes += Buffer.byteLength(JSON.stringify(statement.__params));
     metrics.persistenceMs += performance.now() - started;
+  };
+  const wrap = statement => ({ ...statement,
+    bind: (...args) => wrap(statement.bind(...args)),
+    first: async () => { await measureDirectWrite(statement); return statement.first(); },
+    run: async () => { await measureDirectWrite(statement); return statement.run(); },
+  });
+  const db = { ...sqlite, prepare: sql => wrap(sqlite.prepare(sql)), async batch(statements) {
+    const started = performance.now();
+    const writes = statements.filter(statement => !statement.__sql.startsWith("SELECT"));
+    if (writes.length) await delay(profile.persistenceMs);
+    metrics.statements += writes.length;
+    metrics.writtenBytes += writes.reduce((sum, statement) => sum + Buffer.byteLength(JSON.stringify(statement.__params)), 0);
+    const result = await sqlite.batch(statements);
+    if (writes.length) metrics.persistenceMs += performance.now() - started;
     return result;
   } };
   const provider = async (value) => {

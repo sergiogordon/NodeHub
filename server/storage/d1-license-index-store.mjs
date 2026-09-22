@@ -96,7 +96,7 @@ export const RECORDS_PER_CHUNK = 200;
 /** The hard ceiling on a serialized chunk, matched by the migration's CHECK. */
 export const MAX_CHUNK_CHARS = 262144;
 /** How long a row may go without an update before the sweep removes it. */
-export const MAX_INDEX_AGE_MS = 24 * 60 * 60 * 1000;
+export const MAX_INDEX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
 /**
  * How many complete indexes one isolate keeps loaded. A build in flight is never
  * evicted, so this bounds the cache, not the work in progress.
@@ -111,9 +111,9 @@ const LICENSE_RECORD_ID = /^[^\u0000-\u001F\u007F]{1,128}$/;
 const FIXED_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 const STATE_COLUMNS = "account_id, next_offset, page_size, provider_total, indexed_count, complete, started_at, indexed_at, updated_at";
-const STATE_SELECT = `SELECT ${STATE_COLUMNS} FROM license_index_state WHERE account_id = ? LIMIT 1`;
+const STATE_SELECT = `SELECT ${STATE_COLUMNS}, revision FROM license_index_state WHERE account_id = ? LIMIT 1`;
 const CHUNK_SELECT = "SELECT chunk_index, records FROM license_index_records WHERE account_id = ? ORDER BY chunk_index LIMIT ?";
-const STATE_UPSERT = `INSERT INTO license_index_state (${STATE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+const STATE_UPSERT = `INSERT INTO license_index_state (${STATE_COLUMNS}, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (account_id) DO UPDATE SET
   next_offset = excluded.next_offset,
   page_size = excluded.page_size,
@@ -122,7 +122,19 @@ ON CONFLICT (account_id) DO UPDATE SET
   complete = excluded.complete,
   started_at = excluded.started_at,
   indexed_at = excluded.indexed_at,
-  updated_at = excluded.updated_at`;
+  updated_at = excluded.updated_at,
+  revision = excluded.revision`;
+const LEASE_MS = 45_000;
+const LEASE_CLAIM = `INSERT INTO license_index_build_leases (account_id, owner, expires_at) VALUES (?, ?, ?)
+ON CONFLICT (account_id) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
+WHERE license_index_build_leases.expires_at <= ? RETURNING owner`;
+const LEASE_RELEASE = "DELETE FROM license_index_build_leases WHERE account_id = ? AND owner = ?";
+// A failed assertion violates the positive-expiry CHECK and rolls back the
+// entire batch, including chunk deletes/upserts and the state that names them.
+const LEASE_ASSERT = `INSERT INTO license_index_build_leases (account_id, owner, expires_at)
+SELECT ?, 'expired', -1 WHERE NOT EXISTS (
+  SELECT 1 FROM license_index_build_leases WHERE account_id = ? AND owner = ? AND expires_at > ?
+)`;
 const CHUNK_UPSERT = `INSERT INTO license_index_records (account_id, chunk_index, records) VALUES (?, ?, ?)
 ON CONFLICT (account_id, chunk_index) DO UPDATE SET records = excluded.records`;
 const STATE_DELETE = "DELETE FROM license_index_state WHERE account_id = ?";
@@ -312,6 +324,8 @@ export function createD1LicenseIndexStore({
   // a flush writes both, the buffer as a final row of its own, so the state row's
   // count is always backed by the rows beside it.
   const accounts = new Map();
+  const leases = new Map();
+  const slotLeases = new Map();
   let hydration = null;
   let draining = false;
   let flushing = null;
@@ -338,6 +352,8 @@ export function createD1LicenseIndexStore({
       persistedChunks: [],
       generation: 0,
       view: null,
+      revision: null,
+      lease: slotLeases.get(accountId) ?? null,
       touchedAt: ++touchCounter,
     };
   }
@@ -374,6 +390,7 @@ export function createD1LicenseIndexStore({
 
   function entryFor(accountId) {
     assertString(accountId, ACCOUNT_ID);
+    if (slotLeases.get(accountId)?.cancelled) throw storageError("LICENSE_INDEX_LEASE_LOST");
     let entry = accounts.get(accountId);
     if (!entry) {
       evictIfNeeded();
@@ -407,23 +424,27 @@ export function createD1LicenseIndexStore({
     const records = [];
     for (const json of entry.chunks) for (const record of decodeChunk(json)) records.push(record);
     for (const record of entry.buffer) records.push(record);
-    entry.view = Object.freeze({ state: Object.freeze({ ...entry.state }), records: Object.freeze(records) });
+    entry.view = Object.freeze({ state: Object.freeze({ ...entry.state }), records: Object.freeze(records), revision: entry.revision });
     return entry.view;
   }
 
   /**
    * Read one account's persisted progress and records.
    *
-   * A row set this file cannot read is not served and not left in place: the
-   * account is queued for deletion and reported as absent, so the next build
-   * rewrites it. That is deliberately different from the session and tenant
+   * A row set this file cannot read is not served. Its next lease holder queues
+   * deletion and rebuilds it; readers alone cannot delete another builder's
+   * working set. That is deliberately different from the session and tenant
    * adapters, which leave an unreadable row for an operator: a license index is
    * derived state that anything can rebuild, and leaving an unreadable one means
    * every later request reads the same unreadable row.
    */
   async function readAccount(accountId, entry) {
-    const stateRow = rowsOf(await db.prepare(STATE_SELECT).bind(accountId).all())[0] ?? null;
-    const chunkRows = rowsOf(await db.prepare(CHUNK_SELECT).bind(accountId, maxChunks + 1).all());
+    const results = await db.batch([
+      db.prepare(STATE_SELECT).bind(accountId),
+      db.prepare(CHUNK_SELECT).bind(accountId, maxChunks + 1),
+    ]);
+    const stateRow = rowsOf(results[0])[0] ?? null;
+    const chunkRows = rowsOf(results[1]);
     if (!stateRow && chunkRows.length === 0) {
       entry.settled = true;
       return;
@@ -446,6 +467,7 @@ export function createD1LicenseIndexStore({
       // serve or resume from.
       if (records !== state.indexedCount) throw invalid();
       entry.state = state;
+      entry.revision = stateRow.revision;
       entry.chunks = chunks.map(encodeChunk);
       entry.persistedChunks = [...entry.chunks];
       entry.buffer = [];
@@ -458,7 +480,13 @@ export function createD1LicenseIndexStore({
       // count and the code are logged, never an account or a license id.
       unreadable += 1;
       counters.unreadable += 1;
-      reset(accountId);
+      if (slotLeases.has(accountId)) reset(accountId);
+      else {
+        // Readers cannot delete a generation another isolate may be repairing.
+        // The next lease holder re-reads and removes corrupt derived rows.
+        entry.state = null;
+        entry.revision = null;
+      }
       entry.settled = true;
       console.error(JSON.stringify({ event: "license_index_storage_rows_unreadable", rows: unreadable, code: error?.code ?? error?.message ?? "LICENSE_INDEX_STORAGE_INVALID" }));
     }
@@ -482,10 +510,83 @@ export function createD1LicenseIndexStore({
     return entry.state ? viewOf(entry) : null;
   }
 
+  async function loadFresh(accountId) {
+    const entry = accounts.get(accountId);
+    // An active local lease owns this working set. Its pending rows are flushed
+    // at the request boundary and again before the lease is released.
+    if (entry?.dirty || slotLeases.has(accountId)) return load(accountId);
+    if (entry?.settled) {
+      const stateRow = rowsOf(await db.prepare(STATE_SELECT).bind(accountId).all())[0] ?? null;
+      // Compare the state too during a rolling deployment: an older Worker
+      // does not yet rotate the additive revision column on its final writes.
+      try {
+        if (stateRow && stateRow.revision === entry.revision && JSON.stringify(rowState(stateRow, maxRecords)) === JSON.stringify(entry.state)) return load(accountId);
+      } catch { /* Re-read and validate the complete row set below. */ }
+      if (!stateRow && entry.state === null) return null;
+      accounts.delete(accountId);
+    }
+    return load(accountId);
+  }
+
+  async function withBuildLease(accountId, run) {
+    assertString(accountId, ACCOUNT_ID);
+    if (leases.has(accountId)) return { acquired: false };
+    const lease = { accountId, owner: globalThis.crypto.randomUUID(), cancelled: false };
+    const slots = [accountId, `${accountId}:refresh`];
+    leases.set(accountId, lease);
+    let acquired = false;
+    let succeeded = false;
+    try {
+      const timestamp = Date.parse(nowIso());
+      const row = await db.prepare(LEASE_CLAIM).bind(accountId, lease.owner, timestamp + LEASE_MS, timestamp).first();
+      if (row?.owner !== lease.owner) return { acquired: false };
+      acquired = true;
+      for (const slot of slots) {
+        // Lease acquisition always resumes authoritative persisted progress.
+        // Prior failed writes must never become a new owner's starting state.
+        accounts.delete(slot);
+        slotLeases.set(slot, lease);
+      }
+      const value = await run();
+      if (lease.cancelled) throw storageError("LICENSE_INDEX_LEASE_LOST");
+      await flush();
+      succeeded = true;
+      return { acquired: true, value };
+    } finally {
+      if (acquired) {
+        try {
+          await db.prepare(LEASE_RELEASE).bind(accountId, lease.owner).run();
+        } finally {
+          leases.delete(accountId);
+          for (const slot of slots) {
+            slotLeases.delete(slot);
+            if (!succeeded || lease.cancelled) accounts.delete(slot);
+            else if (accounts.get(slot)) accounts.get(slot).lease = null;
+          }
+        }
+      }
+      leases.delete(accountId);
+    }
+  }
+
+  async function invalidateAccount(accountId) {
+    assertString(accountId, ACCOUNT_ID);
+    const lease = leases.get(accountId);
+    if (lease) lease.cancelled = true;
+    // Revoking the lease and removing both generations is one transaction. A
+    // delayed builder's guarded batch can no longer restore the obsolete rows.
+    await db.batch([
+      db.prepare("DELETE FROM license_index_build_leases WHERE account_id = ?").bind(accountId),
+      ...[accountId, `${accountId}:refresh`].flatMap(slot => [db.prepare(CHUNK_DELETE).bind(slot), db.prepare(STATE_DELETE).bind(slot)]),
+    ]);
+    for (const slot of [accountId, `${accountId}:refresh`]) accounts.delete(slot);
+  }
+
   /** The account's entry, or a loud failure when it was never loaded. */
   function loadedEntry(accountId) {
     assertString(accountId, ACCOUNT_ID);
     const entry = accounts.get(accountId);
+    if (slotLeases.get(accountId)?.cancelled) throw storageError("LICENSE_INDEX_LEASE_LOST");
     if (!entry) throw invalid();
     entry.touchedAt = ++touchCounter;
     return entry;
@@ -620,6 +721,7 @@ export function createD1LicenseIndexStore({
     const rows = partial === null ? [...entry.chunks] : [...entry.chunks, partial];
     if (rows.length > maxChunks) throw capacity();
     const state = entry.state;
+    const revision = globalThis.crypto.randomUUID();
     const generation = entry.generation;
     const resetPending = entry.reset;
     const statements = [];
@@ -634,12 +736,17 @@ export function createD1LicenseIndexStore({
         written += 1;
       }
     });
-    if (state) statements.push(db.prepare(STATE_UPSERT).bind(...stateValues(state)));
+    if (state) statements.push(db.prepare(STATE_UPSERT).bind(...stateValues(state), revision));
     // Cleared before the write, so a mutation that arrives while this is
     // suspended leaves the account dirty for the next pass. Restored on failure.
     entry.dirty = false;
     try {
-      for (const group of chunk(statements, STATEMENTS_PER_BATCH)) await db.batch(group);
+      for (const group of chunk(statements, STATEMENTS_PER_BATCH - 1)) {
+        const lease = entry.lease;
+        if (lease?.cancelled) throw storageError("LICENSE_INDEX_LEASE_LOST");
+        const guard = lease ? [db.prepare(LEASE_ASSERT).bind(lease.accountId, lease.accountId, lease.owner, Date.parse(nowIso()))] : [];
+        await db.batch([...guard, ...group]);
+      }
     } catch (error) {
       entry.dirty = true;
       throw storageError("LICENSE_INDEX_STORAGE_UNAVAILABLE", { cause: error });
@@ -647,6 +754,8 @@ export function createD1LicenseIndexStore({
     if (entry.generation === generation) {
       entry.reset = false;
       entry.persistedChunks = rows;
+      entry.revision = state ? revision : null;
+      entry.view = null;
     }
     counters.written += written;
   }
@@ -684,7 +793,10 @@ export function createD1LicenseIndexStore({
     const timestamp = typeof now === "function" ? now() : now;
     if (!Number.isFinite(timestamp)) throw invalid();
     const cutoff = new Date(timestamp - maxAgeMs).toISOString();
-    await db.batch([db.prepare(SWEEP_RECORDS).bind(cutoff), db.prepare(SWEEP_STATE).bind(cutoff)]);
+    await db.batch([
+      db.prepare(SWEEP_RECORDS).bind(cutoff), db.prepare(SWEEP_STATE).bind(cutoff),
+      db.prepare("DELETE FROM license_index_build_leases WHERE expires_at <= ?").bind(timestamp),
+    ]);
     counters.sweeps += 1;
   }
 
@@ -703,6 +815,9 @@ export function createD1LicenseIndexStore({
 
   return Object.freeze({
     load,
+    loadFresh,
+    withBuildLease,
+    invalidateAccount,
     append,
     complete,
     reset,

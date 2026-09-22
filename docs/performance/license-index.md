@@ -12,6 +12,22 @@ accumulated chunk on each flush. Its persisted baseline advances only after a
 successful write. Reset generations prevent an in-flight flush from clearing a
 newer reset. Unchanged stored views and their search indexes are reused.
 
+`0011_license_index_coordination.sql` adds account build leases and state
+revisions. An isolate acquires a 45-second lease before building, reloads the
+durable prefix, and flushes before releasing ownership. Each write batch asserts
+that ownership inside its transaction; an expired or invalidated builder cannot
+overwrite a newer generation. Reads check a small revision before reusing an
+in-memory catalog. State and chunks are read in one transaction when it changes.
+Build segments stop starting new provider batches after ten seconds and reserve
+four additional requests for coordination. Alias invalidation revokes ownership
+and removes the obsolete generations atomically.
+
+The durable catalog now matches the client's seven-day retention policy rather
+than rebuilding on navigation after two minutes. Explicit inventory refresh
+persists a refresh marker before answering and keeps the previous snapshot
+visible. Check-in/health values retain their snapshot timestamp; live fleet
+analysis remains separately requested. Storage sweeps at eight days.
+
 ## Controlled benchmark
 
 Run `node scripts/license-index-benchmark.mjs --progress` on Node with
@@ -23,7 +39,7 @@ directory and D1 adapter.
 Both measurements use 5,005 synthetic licenses, a 100-row provider page cap,
 80 ms latency per provider read, 10 ms per SQLite batch, and three cold runs.
 The original client polling delay is 1,500 ms; compact progress supplies its own
-500 ms interval. Provider concurrency and page size are unchanged.
+250 ms interval. Provider concurrency and page size are unchanged.
 
 | Metric | Original | Compact progress + changed chunks |
 | --- | ---: | ---: |
@@ -48,12 +64,14 @@ and allowed alias filtering while details were pending.
 
 ## Verification boundaries
 
-The first implementation passes `npm run verify` (1,018 server/client tests and
+The first implementation passed `npm run verify` (1,018 server/client tests and
 112 script tests), typecheck, lint, and `git diff --check`. Focused tests cover
 compact progress, session ownership revalidation, malformed progress, persisted
 delta retries, resets during writes, and the existing fresh-isolate resume path.
 
-Cross-isolate writer deduplication is still required: the existing in-memory
-refresh registry coordinates only one Worker isolate. Live provider timings,
-production deployment, and the complete architectural goal are not established
-by this benchmark.
+`server/storage/license-index-coordination.test.mjs` additionally verifies
+independent builder deduplication, exact resume offsets in a fresh isolate, late
+expired-writer rejection, concurrent invalidation, revision changes with equal
+timestamps, forced-refresh marker durability, and 5,005 licenses with oversized
+probe refusals inside the request budget. Live provider timings and production
+deployment are not established by the controlled benchmark.

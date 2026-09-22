@@ -34,7 +34,7 @@ function statementHandle(database, sql) {
       return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
     },
     /** Used by `batch()`: the same statement, executed synchronously. */
-    __execute: () => statement.run(...asBindings(params)),
+    __execute: () => statement.all(...asBindings(params)),
   });
   return build([]);
 }
@@ -52,17 +52,18 @@ export function createSqliteD1({ filePath = ":memory:" } = {}) {
      */
     async batch(statements) {
       database.exec("BEGIN");
+      const results = [];
       try {
         for (const item of statements) {
           if (typeof item?.__execute !== "function") throw new Error("D1_SHIM_BATCH_ITEM_INVALID");
-          item.__execute();
+          results.push({ success: true, results: item.__execute() });
         }
         database.exec("COMMIT");
       } catch (error) {
         try { database.exec("ROLLBACK"); } catch { /* the original failure is what matters */ }
         throw error;
       }
-      return statements.map(() => ({ success: true }));
+      return results;
     },
     /** Applies a migration file, which is a multi-statement script. */
     exec: (sql) => { database.exec(sql); return { count: 1, duration: 0 }; },

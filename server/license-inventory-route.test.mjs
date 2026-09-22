@@ -110,7 +110,7 @@ test("compact progress resumes enrichment without downloading rows or reading co
   const progress = await live.load(LICENSE_INDEX_PROGRESS_ROUTE, {}, new URLSearchParams(), { background: work => pending.push(work) });
   assert.equal(progress.data.phase, "indexing");
   assert.equal(progress.data.providerTotal, FLEET);
-  assert.equal(progress.data.pollAfterMs, 500);
+  assert.equal(progress.data.pollAfterMs, 250);
   assert.equal("licenses" in progress.data, false);
   assert.ok(JSON.stringify(progress.data).length < 300);
   assert.equal(progress.state, "partial");
