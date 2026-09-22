@@ -143,8 +143,8 @@ workerd; per-invocation budgeting is covered by the separate metered test.
 
 Read on 2026-09-22 after the architecture landed:
 
-  * the production deployment `f08b40f8-0fd2-4169-9b2b-a2d555a6c7b1` carries the
-    message `3b1ef8e3c8d1150d0e4461a1b5a870c03c9c9a80`, which is `main` at the
+  * the production deployment `b0cf222a-a79e-4678-a4b4-a3f88eb93fc5` carries the
+    message `5bd6e144923197ea1d1839d4301a08e72f8bfab3`, which is `main` at the
     time of writing, so the deployed revision is the reviewed one;
   * `wrangler d1 migrations list nodehub-production --remote` reports no
     migrations to apply, including `0011_license_index_coordination.sql`;
@@ -153,8 +153,18 @@ Read on 2026-09-22 after the architecture landed:
     account-wide index is durable in production rather than rebuilt per read.
 
 Those three are revision, schema, and stored-row evidence. They are not an
-authenticated timing of the live account: the wallet-signed acceptance harness
-signs in with a throwaway key that owns no licenses, and the operator's own
-session is not available to this environment. Live cold and warm timings for the
-5,005-license account therefore remain unobserved, and the controlled benchmark
-and browser numbers above must not be read as substitutes for them.
+authenticated timing of the live account.
+
+What the deployed Worker can be timed on without the operator's session is the
+public demo fixture: `GET /api/demo/session` sets the demo cookie, and three
+consecutive reads of `/api/licenses/inventory` then answered `200` with the
+1,000-license fixture in 0.96 s, 0.82 s and 1.14 s (441 KB each). That measures
+the deployed revision's HTTP and JSON path, not the durable index: the demo
+serves a fixture directory, and its account is 1,000 licenses rather than the
+operator's 5,005.
+
+Live cold and warm timings for the real 5,005-license account therefore remain
+unobserved. The wallet-signed acceptance harness signs in with a throwaway key
+that owns no licenses, and the operator's own session is not available to this
+environment, so the controlled benchmark and the browser numbers above must not
+be read as substitutes for them.
