@@ -484,7 +484,29 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return { id: row.id, alias: row.alias ?? "", isLeased: identity?.isLeased ?? row.isLeased ?? null, isBound: identity?.isBound ?? row.isBound ?? null };
   }
 
-  async function readOwnedMessagingTarget(session, { licenseId }) {
+  async function readOwnedMessagingTarget(session, { licenseId, conversationId }) {
+    if (conversationId) {
+      // Historical threads remain readable after a lease changes. Bind the
+      // actual conversation to this UNO subject before projecting any content.
+      const record = await readSource("messaging.conversation", session, undefined, { conversationId, take: 100 });
+      if (record.conversation.id !== conversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+      if (record.conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      if (record.conversation.licenseId && record.conversation.licenseId !== licenseId) throw new ProviderError("MESSAGING_LICENSE_MISMATCH", 502);
+      if (!record.conversation.licenseId) {
+        // The live detail RPC may omit licenseId. Bind that optional field
+        // through the account-scoped summary instead of rejecting every thread
+        // or trusting a client-supplied license identity.
+        const rows = await request(`/rest/v1/rpc/messaging_conversations_list?select=id,licenseId&limit=2&id=eq.${conversationId}&licenseId=eq.${licenseId}`, { method: "POST", accessToken: session.accessToken, body: {} });
+        if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== conversationId || rows[0]?.licenseId !== licenseId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+      }
+      const eligibilityRows = await readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
+      const active = eligibilityRows.find(row => row.conversationId === conversationId && row.activeLeaseId === record.conversation.leaseId && row.unoUserId === session.subjectId);
+      return {
+        licenseId, alias: record.conversation.licenseAlias ?? null, leaseId: record.conversation.leaseId,
+        conversationId, conversation: record.conversation, conversationRecord: record,
+        eligibility: active ?? { isEligible: false, reason: "HISTORICAL_CONVERSATION", unoOptedIn: record.myOptIn === true, uloOptedIn: record.theirOptIn === true },
+      };
+    }
     const { row, identity } = await readOwnedLicenseRow(session, licenseId);
     // Captured `licenses.list` rows do not carry the bound/leased flags; they are
     // joined from the validated identity list by exact license ID. Gating on the
@@ -594,7 +616,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
 
   async function readMessagingConversation(session, target) {
     if (!target?.conversationId) return null;
-    const body = await readSource("messaging.conversation", session, undefined, { conversationId: target.conversationId, take: 100 });
+    const body = target.conversationRecord ?? await readSource("messaging.conversation", session, undefined, { conversationId: target.conversationId, take: 100 });
     if (body.conversation.id !== target.conversationId || body.conversation.leaseId !== target.leaseId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
     if (body.conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     if (body.conversation.licenseId && body.conversation.licenseId !== target.licenseId) throw new ProviderError("MESSAGING_LICENSE_MISMATCH", 502);

@@ -1,3 +1,4 @@
+import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
@@ -1757,6 +1758,29 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "LEASE_ACTION_PREVIEW_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === MESSAGE_INBOX_ROUTE) {
+      try {
+        if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if ((!fixtureRequest && (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin))) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (fixtureRequest && !demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+        if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        const session = fixtureRequest ? fixtureSession : await walletSessions.requireSession(sessionContext);
+        if (!fixtureRequest) authorizeAccount(session, "account.read");
+        const query = parseInboxQuery(url.searchParams);
+        const data = fixtureRequest
+          ? fixtureInboxPage(isPublicDemoContext(sessionContext) ? demoFixture.messaging : authenticatedFixture.messaging.map(row => ({
+            ...row, id: "fixture-conversation-1", licenseId: FIXTURE_MESSAGING_LICENSE_ID,
+            lastMessageAt: new Date(Date.now() - 3600000).toISOString(), lastMessageBody: "Synthetic recent conversation",
+          })), session, query)
+          : await readInboxPage(providerRequest, session, query);
+        if (!fixtureRequest && await walletSessions.requireSession(sessionContext) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+        json(res, 200, { version: 1, route: MESSAGE_INBOX_ROUTE, state: "ok", data, sources: [{ id: "messaging.conversations", state: "ok" }] }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_INBOX_READ_FAILED"), requestId, allowedOrigin);
       }
       return;
     }

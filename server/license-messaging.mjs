@@ -46,10 +46,13 @@ function parseTarget(body, errorCode = "MESSAGING_TARGET_INVALID") {
 export function parseMessagingQuery(params = new URLSearchParams()) {
   if (!(params instanceof URLSearchParams)) throw new ProviderError("MESSAGING_QUERY_INVALID", 400);
   for (const key of params.keys()) {
-    if (!["licenseId", "page"].includes(key) || params.getAll(key).length !== 1) throw new ProviderError("MESSAGING_QUERY_INVALID", 400);
+    if (!["licenseId", "page", "conversationId"].includes(key) || params.getAll(key).length !== 1) throw new ProviderError("MESSAGING_QUERY_INVALID", 400);
   }
   if (params.get("licenseId") === null || params.get("page") === null) throw new ProviderError("MESSAGING_QUERY_INVALID", 400);
-  return parseTarget({ licenseId: params.get("licenseId"), page: Number(params.get("page")) }, "MESSAGING_QUERY_INVALID");
+  const target = parseTarget({ licenseId: params.get("licenseId"), page: Number(params.get("page")) }, "MESSAGING_QUERY_INVALID");
+  const conversationId = params.get("conversationId");
+  if (conversationId !== null && !LICENSE_ID.test(conversationId)) throw new ProviderError("MESSAGING_QUERY_INVALID", 400);
+  return conversationId ? { ...target, conversationId } : target;
 }
 
 export function normalizeMessageBody(body) {

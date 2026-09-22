@@ -440,8 +440,8 @@ export function getLicenseManagement(licenseId: string, page: number, fetcher?: 
   return readEnvelope<LicenseManagementData>(`/api/licenses/management?licenseId=${encodeURIComponent(licenseId)}&page=${page}`, fetcher, signal);
 }
 
-export function getLicenseMessaging(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal) {
-  return readEnvelope<LicenseMessagingData>(`/api/licenses/messaging?licenseId=${encodeURIComponent(licenseId)}&page=${page}`, fetcher, signal);
+export function getLicenseMessaging(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal, conversationId?: string) {
+  return readEnvelope<LicenseMessagingData>(`/api/licenses/messaging?licenseId=${encodeURIComponent(licenseId)}&page=${page}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ""}`, fetcher, signal);
 }
 
 const MESSAGE_ASSIST_STATES = new Set<MessageAssistState>(["ready", "hold", "unavailable", "no_action", "escalation"]);
