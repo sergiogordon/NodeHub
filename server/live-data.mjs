@@ -475,8 +475,16 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       // Historical threads remain readable after a lease changes. Bind the
       // actual conversation to this UNO subject before projecting any content.
       const record = await readSource("messaging.conversation", session, undefined, { conversationId, take: 100 });
-      if (record.conversation.id !== conversationId || record.conversation.licenseId !== licenseId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+      if (record.conversation.id !== conversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
       if (record.conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      if (record.conversation.licenseId && record.conversation.licenseId !== licenseId) throw new ProviderError("MESSAGING_LICENSE_MISMATCH", 502);
+      if (!record.conversation.licenseId) {
+        // The live detail RPC may omit licenseId. Bind that optional field
+        // through the account-scoped summary instead of rejecting every thread
+        // or trusting a client-supplied license identity.
+        const rows = await request(`/rest/v1/rpc/messaging_conversations_list?select=id,licenseId&limit=2&id=eq.${conversationId}&licenseId=eq.${licenseId}`, { method: "POST", accessToken: session.accessToken, body: {} });
+        if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== conversationId || rows[0]?.licenseId !== licenseId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+      }
       const eligibilityRows = await readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
       const active = eligibilityRows.find(row => row.conversationId === conversationId && row.activeLeaseId === record.conversation.leaseId && row.unoUserId === session.subjectId);
       return {

@@ -180,12 +180,20 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     setLastScanRunId(result.run.runId);
     setScanItems(result.items.map(scanItemToAssist));
   }, []);
-  const pollScanStatus = useCallback(async (runId: string, controller: AbortController) => {
+  const pollScanStatus = useCallback(async (runId: string, controller: AbortController, restoring = false) => {
     let polls = 0;
     while (!controller.signal.aborted) {
       try {
         const result = await getMessageScanStatus(runId, undefined, controller.signal);
         if (controller.signal.aborted) return;
+        // A failed discovery from the old manual-only inbox has no reusable
+        // results. Do not revive its warning beside successfully loaded history.
+        // Active runs and useful saved drafts still resume normally.
+        if (restoring && result.run.state !== "running" && result.run.coverage.state !== "complete" && result.items.length === 0) {
+          setScan({ status: "idle", data: null, error: null });
+          clearSavedRun();
+          return;
+        }
         applyScanResult(result);
         if (result.run.state !== "running") return;
         polls += 1;
@@ -226,7 +234,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     setLastScanRunId(runId);
     const controller = new AbortController();
     scanController.current = controller;
-    void pollScanStatus(runId, controller);
+    void pollScanStatus(runId, controller, true);
     return () => { controller.abort(); if (scanController.current === controller) scanController.current = null; };
   }, [historyContext?.identity, pollScanStatus]);
   useLayoutEffect(() => { if (selected && mode === "inbox") headingRef.current?.focus(); }, [selected, mode]);

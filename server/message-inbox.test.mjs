@@ -121,7 +121,7 @@ test('historical conversation reads bind both license and subject and never enab
   await live.readMessagingConversation({ subjectId: 'uno' }, target);
   assert.equal(calls.length, 2);
   await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'other' }, { licenseId: 'license', conversationId: 'thread' }), /UPSTREAM_SUBJECT_MISMATCH/);
-  await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'other', conversationId: 'thread' }), /MESSAGING_CONVERSATION_MISMATCH/);
+  await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'other', conversationId: 'thread' }), /MESSAGING_LICENSE_MISMATCH/);
 });
 
 test('pagination preserves PostgreSQL microseconds instead of skipping the remainder of a millisecond', () => {
@@ -131,4 +131,23 @@ test('pagination preserves PostgreSQL microseconds instead of skipping the remai
   const selection = parseInboxQuery(new URLSearchParams({ asOf: query.asOf, cutoff: query.cutoff, ...first.next }), NOW);
   assert.equal(projectInboxPage([rows[100]], selection, 'uno').items.length, 1);
   assert.match(inboxProviderPath(selection), /100900Z/);
+});
+
+test('live details without licenseId use a bounded account summary binding', async () => {
+  const record = { conversation: { id: 'thread', leaseId: 'previous', unoUserId: 'uno', uloUserId: 'ulo' }, messages: [] };
+  let matched = true;
+  const live = createLiveData({ request: async path => {
+    if (path.endsWith('messaging_conversation_get')) return record;
+    if (path.includes('messaging_conversations_list?')) {
+      assert.match(path, /select=id,licenseId&limit=2&id=eq.thread&licenseId=eq.license$/);
+      return matched ? [{ id: 'thread', licenseId: 'license' }] : [];
+    }
+    if (path.includes('eligibility')) return [];
+    throw new Error(path);
+  } });
+  const target = await live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'license', conversationId: 'thread' });
+  assert.equal(target.licenseId, 'license');
+  assert.equal(target.eligibility.isEligible, false);
+  matched = false;
+  await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'license', conversationId: 'thread' }), /MESSAGING_CONVERSATION_MISMATCH/);
 });
