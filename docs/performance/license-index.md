@@ -162,11 +162,15 @@ workerd; per-invocation budgeting is covered by the separate metered test.
 ## Production state
 
 Read on 2026-09-22 after the architecture landed, and re-read after the
-verification commit (`8202b6d515b648d8c94b264160bcb83b0db1cbfa`) deployed:
+verification commit deployed:
 
-  * the production deployment `6f9f1e4e-146c-4fae-99e8-de616435b0b2` carries
-    the message `8202b6d515b648d8c94b264160bcb83b0db1cbfa`, which is `main` at
-    the time of writing, so the deployed revision is the reviewed one;
+  * the production deployment carries the head of `main`. When the architecture
+    and its verification commit landed that was
+    `8202b6d515b648d8c94b264160bcb83b0db1cbfa` (deployment
+    `6f9f1e4e-146c-4fae-99e8-de616435b0b2`), so the deployed revision is the
+    reviewed one. Documentation-only commits after it do not change the served
+    code, and `npx wrangler deployments status --name nodehub --env production`
+    re-confirms which revision is live;
   * `wrangler d1 migrations list nodehub-production --remote` reports no
     migrations to apply, including `0011_license_index_coordination.sql`;
   * `license_index_state` holds the operator's account as
