@@ -10,42 +10,43 @@
   "protocol": "progress",
   "results": [
     {
-      "firstCatalogMs": 208.75162500000002,
-      "completeMs": 1910.543292,
-      "warmQueryMs": 0.43408399999998437,
+      "firstCatalogMs": 199.85504200000003,
+      "completeMs": 1991.410375,
+      "warmQueryMs": 0.6620829999997113,
       "providerReads": 55,
-      "providerMs": 4462.433711,
-      "persistenceMs": 111.44558300000011,
-      "writtenBytes": 2073634,
-      "statements": 77,
-      "polls": 4,
-      "payloadBytes": 1336960
+      "providerMs": 4807.147297000003,
+      "persistenceMs": 191.87220800000011,
+      "writtenBytes": 2396303,
+      "statements": 108,
+      "polls": 7,
+      "payloadBytes": 1337385
     },
     {
-      "firstCatalogMs": 201.45049999999992,
-      "completeMs": 1847.311208,
-      "warmQueryMs": 0.14329099999986283,
+      "firstCatalogMs": 169.52783299999965,
+      "completeMs": 1910.4408329999997,
+      "warmQueryMs": 0.23958399999992253,
       "providerReads": 55,
-      "providerMs": 4448.569076000003,
-      "persistenceMs": 96.6255000000001,
-      "writtenBytes": 2073634,
-      "statements": 77,
-      "polls": 4,
-      "payloadBytes": 1336960
+      "providerMs": 4639.3765029999995,
+      "persistenceMs": 180.8528349999997,
+      "writtenBytes": 2396303,
+      "statements": 108,
+      "polls": 7,
+      "payloadBytes": 1337385
     },
     {
-      "firstCatalogMs": 206.84479199999987,
-      "completeMs": 1868.3922080000002,
-      "warmQueryMs": 0.08483300000079907,
+      "firstCatalogMs": 156.44533400000046,
+      "completeMs": 1921.4102090000001,
+      "warmQueryMs": 0.34291600000051403,
       "providerReads": 55,
-      "providerMs": 4454.137456999999,
-      "persistenceMs": 90.54054300000143,
-      "writtenBytes": 2073634,
-      "statements": 77,
-      "polls": 4,
-      "payloadBytes": 1336960
+      "providerMs": 4737.860662,
+      "persistenceMs": 187.53520999999864,
+      "writtenBytes": 2396303,
+      "statements": 108,
+      "polls": 7,
+      "payloadBytes": 1337385
     }
   ],
   "baselineCommit": "700039f3722aa3ac26c6d9d9ca64433c59e73a4d",
+  "implementationCommit": "992ef6b3bff1c4d52a35ac9aacc296c89bb64672",
   "measurement": "Controlled synthetic provider with real SQLite; excludes HTTP transport and browser rendering"
 }

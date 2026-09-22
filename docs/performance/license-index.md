@@ -43,13 +43,13 @@ The original client polling delay is 1,500 ms; compact progress supplies its own
 
 | Metric | Original | Compact progress + changed chunks |
 | --- | ---: | ---: |
-| Complete index observed | 4.83–4.87 s | 1.85–1.91 s |
-| Initial catalog | 0.20–0.21 s | 0.20–0.21 s |
+| Complete index observed | 4.83–4.87 s | 1.91–1.99 s |
+| Initial catalog | 0.20–0.21 s | 0.16–0.20 s |
 | Warm exact alias query | <1 ms | <1 ms |
 | Provider reads | 55 | 55 |
-| Serialized response bytes | 2,419,779 | 1,336,960 |
-| Bound database-write bytes | 3,262,199 | 2,073,634 |
-| Database statements | 129 | 77 |
+| Serialized response bytes | 2,419,779 | 1,337,385 |
+| Bound database-write bytes | 3,262,199 | 2,396,303 |
+| Database write statements | 129 | 108 |
 
 Raw results are in `license-index-baseline.json` and
 `license-index-progress.json`. Provider milliseconds are summed across concurrent
@@ -64,7 +64,7 @@ and allowed alias filtering while details were pending.
 
 ## Verification boundaries
 
-The first implementation passed `npm run verify` (1,018 server/client tests and
+The coordinated implementation passed `npm run verify` (1,036 server/client tests and
 112 script tests), typecheck, lint, and `git diff --check`. Focused tests cover
 compact progress, session ownership revalidation, malformed progress, persisted
 delta retries, resets during writes, and the existing fresh-isolate resume path.
@@ -75,3 +75,9 @@ expired-writer rejection, concurrent invalidation, revision changes with equal
 timestamps, forced-refresh marker durability, and 5,005 licenses with oversized
 probe refusals inside the request budget. Live provider timings and production
 deployment are not established by the controlled benchmark.
+
+A separate local workerd/D1 run exercised the actual Worker binding API with
+two independent directory/store instances. It returned 5,005 initial and final
+rows, complete metadata, and exactly 51 distinct 100-row page reads (last offset
+5,000). This checks D1 lease, `RETURNING`, and transactional batch behavior in
+workerd; per-invocation budgeting is covered by the separate metered test.
