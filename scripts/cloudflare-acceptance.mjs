@@ -117,6 +117,10 @@ const ACCOUNT_READS = [
   "/api/statistics/fleet-performance",
   "/api/reference/bridge-config",
   "/api/reference/kyc-countries",
+  // The account-owned Overview layouts. This is the one route the operator
+  // writes, so the round trip below is what proves the deployed Worker and D1
+  // actually store and return it rather than only answering the read.
+  "/api/dashboard-layouts",
 ];
 
 console.log(targetHeader());
@@ -321,6 +325,60 @@ if (signedIn) {
       `GET ${path} answers for the signed-in account`,
       read.status === 200,
       `status=${read.status} state=${read.json?.state ?? read.json?.error?.code ?? "unknown"}`,
+    );
+  }
+
+  // A layout save is the only write this lane performs, and it is the only way
+  // to see that the deployed D1 store really round-trips account state. The
+  // stale-revision call afterwards is what keeps the CAS honest: a save that
+  // silently overwrote a newer revision would pass every other check here.
+  const layouts = await call("/api/dashboard-layouts", { cookie: browser.header() });
+  const layoutRecord = layouts.json?.data;
+  const layoutReadable = layouts.status === 200
+    && Number.isSafeInteger(layoutRecord?.revision)
+    && Array.isArray(layoutRecord?.config?.dashboards);
+  record(
+    "GET /api/dashboard-layouts returns the account's layout collection",
+    layoutReadable,
+    `status=${layouts.status} revision=${layoutRecord?.revision ?? "?"} dashboards=${layoutRecord?.config?.dashboards?.length ?? "?"}`,
+  );
+
+  if (layoutReadable) {
+    const savedConfig = layoutRecord.config;
+    const mutationId = `acceptance-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const save = await call("/api/dashboard-layouts", {
+      method: "POST",
+      cookie: browser.header(),
+      body: { expectedRevision: layoutRecord.revision, mutationId, config: savedConfig },
+    });
+    const savedRecord = save.json?.data;
+    record(
+      "POST /api/dashboard-layouts persists the layout collection",
+      save.status === 200
+        && savedRecord?.revision === layoutRecord.revision + 1
+        && JSON.stringify(savedRecord.config) === JSON.stringify(savedConfig),
+      `status=${save.status} revision=${savedRecord?.revision ?? "?"} state=${save.json?.state ?? save.json?.error?.code ?? "unknown"}`,
+    );
+
+    const readback = await call("/api/dashboard-layouts", { cookie: browser.header() });
+    const durable = readback.json?.data;
+    record(
+      "the saved layout collection survives a fresh read",
+      readback.status === 200
+        && durable?.revision === layoutRecord.revision + 1
+        && JSON.stringify(durable.config) === JSON.stringify(savedConfig),
+      `status=${readback.status} revision=${durable?.revision ?? "?"}`,
+    );
+
+    const stale = await call("/api/dashboard-layouts", {
+      method: "POST",
+      cookie: browser.header(),
+      body: { expectedRevision: layoutRecord.revision, mutationId: `${mutationId}-stale`, config: savedConfig },
+    });
+    record(
+      "a stale layout revision is refused instead of overwriting a newer save",
+      stale.status === 409 && stale.json?.error?.code === "DASHBOARD_LAYOUT_CONFLICT",
+      `status=${stale.status} code=${stale.json?.error?.code ?? "?"}`,
     );
   }
 

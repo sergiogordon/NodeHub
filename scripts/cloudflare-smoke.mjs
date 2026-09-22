@@ -60,12 +60,19 @@ export const MAX_RESPONSE_BYTES = 256 * 1024;
 // `server/cloudflare-routes.test.mjs` pins it at 401 `SIGN_IN_REQUIRED`.
 export const ANONYMOUS_READ_PATH = "/api/account/status";
 
+// The Overview layouts are account-owned state the operator can write, so an
+// anonymous read has to be refused for the same reason as any other account
+// read. It gets its own check because a route added ahead of the session gate
+// would leak one account's saved dashboards to every visitor.
+export const ANONYMOUS_LAYOUTS_PATH = "/api/dashboard-layouts";
+
 export const SMOKE_CHECKS = Object.freeze([
   "GET /api/health reports live mode with a session-required upstream",
   "GET / serves the built app behind the static security policy",
   "an anonymous API read is refused with SIGN_IN_REQUIRED",
   "GET /server/bff.mjs is not served",
   "GET /api/definitely-not-a-route is answered by the API boundary",
+  "an anonymous layout read is refused with SIGN_IN_REQUIRED",
 ]);
 
 // A 404 for a source path carries no body. Anything that looks like a module
@@ -294,6 +301,13 @@ export async function runSmoke({
     const code = json?.error?.code ?? "";
     const ok = status === 404 && code.length > 0;
     return { ok, detail: `status=${status} code=${code || "missing"}` };
+  });
+
+  await record(SMOKE_CHECKS[5], async () => {
+    const { status, json } = await get(ANONYMOUS_LAYOUTS_PATH);
+    const code = json?.error?.code ?? "";
+    const ok = status === 401 && code === "SIGN_IN_REQUIRED";
+    return { ok, detail: `${ANONYMOUS_LAYOUTS_PATH} status=${status} code=${code || "missing"}` };
   });
 
   const failed = results.filter((result) => !result.ok);

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { PRODUCTION_BASE_URL } from "./acceptance-target.mjs";
 import {
+  ANONYMOUS_LAYOUTS_PATH,
   ANONYMOUS_READ_PATH,
   DEFAULT_TIMEOUT_MS,
   MAX_RESPONSE_BYTES,
@@ -15,7 +16,7 @@ import {
   sanitizeLogField,
 } from "./cloudflare-smoke.mjs";
 
-// A stand-in for the deployed origin: it answers the five routes the way
+// A stand-in for the deployed origin: it answers the six routes the way
 // production does, and each failure mode is flipped on through `fault`. The
 // point of the negative half is that every check has to be able to go red —
 // a smoke run that cannot fail is worth nothing on a publish gate.
@@ -90,6 +91,12 @@ function handle(req, res) {
     }
     return send(res, 401, JSON_HEADERS, JSON.stringify({ version: 1, error: { code: "SIGN_IN_REQUIRED", message: "SIGN_IN_REQUIRED" } }));
   }
+  if (path === ANONYMOUS_LAYOUTS_PATH) {
+    if (fault === "anonymous-layouts") {
+      return send(res, 200, JSON_HEADERS, JSON.stringify({ version: 1, route: ANONYMOUS_LAYOUTS_PATH, state: "ok", data: { revision: 0, config: { version: 1, defaultDashboardId: "main", dashboards: [] } } }));
+    }
+    return send(res, 401, JSON_HEADERS, JSON.stringify({ version: 1, error: { code: "SIGN_IN_REQUIRED", message: "SIGN_IN_REQUIRED" } }));
+  }
   if (path === "/server/bff.mjs") {
     if (fault === "server-source") {
       return send(res, 200, { "content-type": "text/javascript; charset=utf-8", "strict-transport-security": "max-age=31536000" }, SERVER_SOURCE);
@@ -140,7 +147,7 @@ test("an honest origin passes every check", async () => {
   assert.deepEqual(outcome.results.map((result) => result.ok), SMOKE_CHECKS.map(() => true));
   assert.equal(lines.filter((line) => line.startsWith("PASS  ")).length, SMOKE_CHECKS.length);
   assert.equal(lines.filter((line) => line.startsWith("FAIL  ")).length, 0);
-  assert.match(lines.at(-1).trim(), /^5\/5 checks passed, 0 failed on http:\/\/127\.0\.0\.1:\d+\.$/);
+  assert.match(lines.at(-1).trim(), /^6\/6 checks passed, 0 failed on http:\/\/127\.0\.0\.1:\d+\.$/);
 });
 
 // One negative per check: the response is wrong in exactly one way and only
@@ -151,6 +158,7 @@ const NEGATIVES = Object.freeze([
   Object.freeze({ check: 2, fault: "anonymous-read", description: "an anonymous read answers 200" }),
   Object.freeze({ check: 3, fault: "server-source", description: "a server source file is served" }),
   Object.freeze({ check: 4, fault: "unknown-route", description: "an unknown API route answers 200" }),
+  Object.freeze({ check: 5, fault: "anonymous-layouts", description: "an anonymous layout read answers 200" }),
 ]);
 
 for (const { check, fault, description } of NEGATIVES) {
@@ -165,7 +173,7 @@ for (const { check, fault, description } of NEGATIVES) {
       assert.equal(failedLines.length, 1);
       assert.ok(failedLines[0].startsWith(`FAIL  ${SMOKE_CHECKS[check]} - `), failedLines[0]);
       assert.equal(lines.filter((line) => line.startsWith("PASS  ")).length, SMOKE_CHECKS.length - 1);
-      assert.match(lines.at(-1).trim(), /^4\/5 checks passed, 1 failed on /);
+      assert.match(lines.at(-1).trim(), /^5\/6 checks passed, 1 failed on /);
     } finally {
       ORIGIN_STATE.fault = null;
     }
@@ -196,6 +204,7 @@ test("every request the module makes is an explicit GET", async () => {
     ANONYMOUS_READ_PATH,
     "/server/bff.mjs",
     "/api/definitely-not-a-route",
+    ANONYMOUS_LAYOUTS_PATH,
   ]);
 
   // And there is no second way out: the module reaches the network only through

@@ -7,6 +7,7 @@ restricted review environment; the report always names which mode was used.
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
@@ -146,6 +147,147 @@ def navigate(page, route, expected=None):
     expect(page.locator("main h1")).to_have_text(expected or route.replace("-", " "), ignore_case=True)
     page.wait_for_timeout(350)
 
+
+REWARD_LABELS = (("AVAILABLE REWARDS", "available"), ("PENDING REWARDS", "pending"), ("LIFETIME RECORDED REWARDS", "recorded"))
+
+
+def reward_values(text):
+    """Pull the three reward balances out of a page the way an operator reads them."""
+    found = {}
+    for label, key in REWARD_LABELS:
+        at = text.find(label)
+        match = re.search(r"\$[\d,]+\.\d\d", text[at:at + 240]) if at >= 0 else None
+        found[key] = match.group(0) if match else None
+    return found
+
+
+def widget_ids(page):
+    return page.locator(".dashboard-widget").evaluate_all("els => els.map(el => el.dataset.widgetId)")
+
+
+def dashboard_checks(page, width, theme):
+    """Drive the configurable Overview: defaults, Add Metrics, editing, dashboards."""
+    tag = f"overview-builder/{width}/{theme}"
+    navigate(page, "overview")
+    expect(page.get_by_role("heading", name="Overview", exact=True)).to_be_visible()
+
+    # The three reward balances lead the dashboard and read exactly as the
+    # Rewards page renders them. Parity is the requirement, so the values are
+    # compared across the two surfaces instead of being pinned to fixture data.
+    labels = page.locator(".dashboard-widget").evaluate_all("els => els.map(el => el.getAttribute('aria-label'))")
+    check(f"{tag}: rewards lead the default layout", labels[:3] == ["Available rewards widget", "Pending rewards widget", "Lifetime recorded rewards widget"])
+    overview_values = reward_values(page.locator("main").inner_text())
+    check(f"{tag}: default rewards render values", all(overview_values.values()))
+    navigate(page, "rewards")
+    rewards_values = reward_values(page.locator("main").inner_text())
+    check(f"{tag}: reward parity with Rewards", overview_values == rewards_values)
+    navigate(page, "overview")
+
+    # Add Metrics: search the library, pick a metric, confirm the preview, and
+    # commit. Cancel has to leave the dashboard untouched.
+    before = widget_ids(page)
+    page.get_by_role("button", name="Add Metrics").click()
+    dialog = page.get_by_role("dialog", name="Add Metrics")
+    expect(dialog).to_be_visible()
+    check(f"{tag}: metric categories are offered", dialog.locator(".dashboard-categories button").count() == 4)
+    dialog.get_by_placeholder("Search metrics").fill("uptime")
+    expect(dialog.locator(".dashboard-library-option").first).to_be_visible()
+    check(f"{tag}: metric search filters the library", "uptime" in dialog.locator(".dashboard-library-option strong").first.inner_text().lower())
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).not_to_be_visible()
+    check(f"{tag}: cancelling the metric dialog adds nothing", widget_ids(page) == before)
+
+    page.get_by_role("button", name="Add Metrics").click()
+    dialog = page.get_by_role("dialog", name="Add Metrics")
+    expect(dialog).to_be_visible()
+    dialog.get_by_placeholder("Search metrics").fill("uptime")
+    # Name the metric instead of taking whatever sorts first: a repeat title
+    # would make the grid's per-widget controls ambiguous, which is a test
+    # defect that hides the real one.
+    dialog.locator(".dashboard-library-option").filter(has_text="Average 7D uptime").click()
+    expect(dialog.locator(".dashboard-preview .ui-panel")).to_have_count(1)
+    check(f"{tag}: choosing a metric renders a live preview")
+    dialog.get_by_role("button", name="Add metric", exact=True).click()
+    expect(dialog).not_to_be_visible()
+    added = widget_ids(page)
+    check(f"{tag}: adding a metric appends one widget", len(added) == len(before) + 1 and set(before) < set(added))
+    expect(page.locator(f"[data-widget-id='{added[-1]}']")).to_have_attribute("aria-label", "Average 7D uptime widget")
+    check(f"{tag}: no overflow after adding a widget", page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"))
+
+    # Edit mode: pointer handles for reordering, keyboard controls for moving
+    # and sizing, configure/duplicate/remove, and Undo.
+    page.get_by_role("button", name="Edit dashboard").click()
+    expect(page.locator(".dashboard-widget-tools")).to_have_count(len(added))
+    check(f"{tag}: edit mode exposes a drag handle per widget", page.locator(".dashboard-drag-handle").count() == len(added))
+    page.get_by_role("button", name="Move Available rewards later").click()
+    expect(page.locator(".dashboard-widget").first).to_have_attribute("data-widget-id", before[1])
+    check(f"{tag}: keyboard move reorders the grid", widget_ids(page)[:2] == [before[1], before[0]])
+    size = page.get_by_label("Available rewards size")
+    size.select_option("wide")
+    expect(page.locator(f"[data-widget-id='{before[0]}']")).to_have_attribute("data-size", "wide")
+    check(f"{tag}: size menu resizes a widget")
+    page.get_by_role("button", name="Configure Available rewards").click()
+    configure = page.get_by_role("dialog", name="Configure metric")
+    expect(configure).to_be_visible()
+    configure.get_by_role("button", name="Apply changes").click()
+    expect(configure).not_to_be_visible()
+    check(f"{tag}: configure applies without changing the widget count", len(widget_ids(page)) == len(added))
+    page.get_by_role("button", name="Remove Available rewards").click()
+    expect(page.locator(".dashboard-widget")).to_have_count(len(added) - 1)
+    check(f"{tag}: remove drops the widget")
+    page.get_by_role("button", name="Undo").click()
+    expect(page.locator(".dashboard-widget")).to_have_count(len(added))
+    check(f"{tag}: undo restores the removed widget")
+    page.get_by_role("button", name="Done").click()
+    expect(page.locator(".dashboard-widget-tools")).to_have_count(0)
+    check(f"{tag}: Done leaves edit mode")
+
+    # Named dashboards: create an empty one, rename it, make it the default,
+    # then delete it. The demo keeps layouts in the browser, never on a tenant.
+    selector = page.locator(".dashboard-toolbar select").first
+    page.locator(".dashboard-manage summary").click()
+    page.get_by_role("button", name="New dashboard").click()
+    create = page.get_by_role("dialog", name="New dashboard")
+    create.get_by_label("Dashboard name").fill("Fleet watch")
+    create.get_by_role("button", name="Create dashboard").click()
+    expect(create).not_to_be_visible()
+    check(f"{tag}: a named dashboard can be created", selector.locator("option").count() == 2)
+    expect(page.get_by_text("Make this dashboard yours")).to_be_visible()
+    check(f"{tag}: an empty dashboard offers Add Metrics and starter templates")
+    page.get_by_role("button", name="Rewards", exact=True).click()
+    expect(page.locator(".dashboard-widget")).to_have_count(7)
+    check(f"{tag}: a starter template fills an empty dashboard")
+    page.locator(".dashboard-manage summary").click()
+    page.get_by_role("button", name="Rename dashboard").click()
+    rename = page.get_by_role("dialog", name="Rename dashboard")
+    rename.get_by_label("Dashboard name").fill("Fleet watch daily")
+    rename.get_by_role("button", name="Rename", exact=True).click()
+    expect(rename).not_to_be_visible()
+    check(f"{tag}: a dashboard can be renamed", "Fleet watch daily" in selector.locator("option:checked").inner_text())
+    page.locator(".dashboard-manage summary").click()
+    page.get_by_role("button", name="Set as default").click()
+    expect(page.locator(".dashboard-toolbar")).to_contain_text("Saved in this browser")
+    check(f"{tag}: demo layouts stay browser-local", "Default" in selector.locator("option:checked").inner_text())
+    page.locator(".dashboard-manage summary").click()
+    page.get_by_role("button", name="Delete dashboard").click()
+    delete = page.get_by_role("dialog", name="Delete dashboard")
+    delete.get_by_role("button", name="Delete dashboard", exact=True).click()
+    expect(delete).not_to_be_visible()
+    check(f"{tag}: a dashboard can be deleted", selector.locator("option").count() == 1)
+    check(f"{tag}: no overflow after dashboard edits", page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"))
+    page.screenshot(path=str(OUT / f"overview-builder-{width}-{theme}.png"))
+
+    # The metric dialog is the one modal flow an operator meets on a phone, so
+    # it has to open, stay inside the viewport, and close with Escape.
+    if width < 1024:
+        page.get_by_role("button", name="Add Metrics").click()
+        dialog = page.get_by_role("dialog", name="Add Metrics")
+        expect(dialog).to_be_visible()
+        check(f"{tag}: the metric dialog stays inside the viewport", page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"))
+        page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+        check(f"{tag}: Escape closes the metric dialog")
+
 try:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(**({"executable_path": os.environ["CHROMIUM_PATH"]} if os.getenv("CHROMIUM_PATH") else {}), args=["--no-sandbox"])
@@ -185,6 +327,7 @@ try:
                     page.keyboard.press("Escape")
                     expect(page.get_by_role("dialog", name="Navigation")).not_to_be_visible()
                     check(f"{width}/{theme}: mobile navigation opens and Escape closes")
+                dashboard_checks(page, width, theme)
                 context.close()
         for theme, width in ((theme, width) for theme in ("dark", "light") for width in (375, 768, 1280, 1440)):
             context = browser.new_context(viewport={"width":width,"height":1000}, color_scheme=theme, reduced_motion="reduce")
