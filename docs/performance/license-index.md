@@ -151,6 +151,9 @@ Read on 2026-09-22 after the architecture landed:
   * `license_index_state` holds the operator's account as
     `complete = 1, indexed_count = 5005, provider_total = 5005`, so a whole
     account-wide index is durable in production rather than rebuilt per read.
+  * `license_index_records` for that account holds 26 chunks with contiguous
+    indexes 0..25 and 5,005 records totalling 3,222,683 bytes, which is the
+    stored row set the search serves rather than a claim about it.
 
 Those three are revision, schema, and stored-row evidence. They are not an
 authenticated timing of the live account.
