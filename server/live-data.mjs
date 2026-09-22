@@ -12,7 +12,7 @@ import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, parseDailyAllocationsQuery, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, parseLicenseInventoryBatchQuery, readLicenseInventoryBatch } from "./license-inventory-batch.mjs";
-import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
@@ -155,6 +155,20 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
   // flushing the durable writes it makes afterwards.
   async function load(pathname, context, params, { background = null } = {}) {
     const session = await sessions.requireSession(context);
+    if (pathname === LICENSE_INDEX_PROGRESS_ROUTE) {
+      const data = await licenseDirectory.progress(session, params, { background });
+      const currentSession = await sessions.requireSession(context);
+      if (currentSession.subjectId !== session.subjectId || currentSession.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      const ready = data.phase === "ready";
+      return assertAppEnvelope(pathname, {
+        version: 1, route: pathname, state: ready ? "ok" : "partial",
+        data: { source: "upstream", ...data, fetchedAt: new Date().toISOString() },
+        sources: [
+          { id: "licenses.ids", state: "ok" },
+          { id: "licenses.list", state: data.detailsComplete ? "ok" : "unavailable", ...(data.detailsComplete ? {} : { code: "LICENSE_INVENTORY_BUILDING" }) },
+        ],
+      });
+    }
     if (pathname === LICENSE_DIRECTORY_SEARCH_ROUTE) {
       const selection = parseLicenseDirectoryQuery(params);
       const direct = supportsDirectLookup(selection);

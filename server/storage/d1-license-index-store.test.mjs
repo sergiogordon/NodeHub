@@ -177,6 +177,78 @@ function handoff() {
 }
 
 describe("D1 license index against real SQLite", { skip: sqliteUnavailable ? "node:sqlite unavailable" : undefined }, () => {
+  it("writes only changed chunks and persists state-only progress without rewriting inventory", async () => {
+    const db = database();
+    const store = storeOver(db);
+    const key = accountKey(ownerA);
+    await store.load(key);
+    store.append(key, { records: Array.from({ length: 405 }, (_, i) => record(i)), pageSize: 100, providerTotal: 410 });
+    await store.flush();
+    const initialWrites = Math.ceil(405 / RECORDS_PER_CHUNK);
+    assert.equal(store.stats().written, initialWrites);
+    store.append(key, { records: Array.from({ length: 5 }, (_, i) => record(405 + i)), pageSize: 100, providerTotal: 410 });
+    await store.flush();
+    assert.equal(store.stats().written, initialWrites + 1, "the complete chunks are not rewritten");
+    store.complete(key);
+    await store.flush();
+    assert.equal(store.stats().written, initialWrites + 1, "packing the remainder does not change its persisted JSON");
+    store.complete(key, { updatedAt: new Date(Date.now() + 1).toISOString() });
+    await store.flush();
+    assert.equal(store.stats().written, initialWrites + 1, "refresh bookkeeping writes only state");
+    const loaded = await storeOver(db).load(key);
+    assert.equal(loaded.state.complete, true);
+    assert.equal(loaded.records.length, 410);
+    db.close();
+  });
+
+  it("retains a reset arriving during a flush and removes chunks from the older generation", async () => {
+    const db = database();
+    const gate = deferredGate();
+    let writing;
+    const started = new Promise(resolve => { writing = resolve; });
+    let hold = false;
+    const store = storeOver({ ...db, async batch(statements) {
+      if (hold) { hold = false; writing(); await gate.promise; }
+      return db.batch(statements);
+    } });
+    const key = accountKey(ownerA);
+    await store.load(key);
+    store.append(key, { records: Array.from({ length: 805 }, (_, i) => record(i)), pageSize: 100, providerTotal: 805 });
+    store.complete(key);
+    hold = true;
+    const flushing = store.flush();
+    await started;
+    store.reset(key);
+    store.append(key, { records: [record(900)], pageSize: 100, providerTotal: 1 });
+    store.complete(key);
+    gate.release();
+    await flushing;
+    const loaded = await storeOver(db).load(key);
+    assert.deepEqual(loaded.records.map(row => row.id), [record(900).id]);
+    assert.equal(loaded.state.complete, true);
+    db.close();
+  });
+
+  it("retries a failed delta without accepting it as the persisted baseline", async () => {
+    const db = database();
+    let fail = false;
+    const store = storeOver({ ...db, async batch(statements) {
+      if (fail) { fail = false; throw new Error("temporary outage"); }
+      return db.batch(statements);
+    } });
+    const key = accountKey(ownerA);
+    await store.load(key);
+    store.append(key, { records: [record(0)], pageSize: 100, providerTotal: 2 });
+    await store.flush();
+    store.append(key, { records: [record(1)], pageSize: 100, providerTotal: 2 });
+    store.complete(key);
+    fail = true;
+    await assert.rejects(store.flush(), { code: "LICENSE_INDEX_STORAGE_UNAVAILABLE" });
+    await store.flush();
+    assert.equal((await storeOver(db).load(key)).records.length, 2);
+    db.close();
+  });
+
   it("round-trips projected records through bounded chunks, in order", async () => {
     const db = database();
     const store = storeOver(db);

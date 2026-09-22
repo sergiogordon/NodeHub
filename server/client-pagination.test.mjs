@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, getEarningLicenseCounts, getFleetPerformanceScan, getLicenseInventorySnapshot, readEnvelope } from "../src/lib/bff-client.ts";
+import { getLicensesOverview, getStatisticsOverview, getRewardsAllocations, getRewardsWithdrawals, getEarningLicenseCounts, getFleetPerformanceScan, getLicenseInventorySnapshot, getLicenseIndexProgress, readEnvelope } from "../src/lib/bff-client.ts";
+
+test("compact index progress rejects invalid completion and unsafe polling intervals", async () => {
+  const progress = { phase: "indexing", indexedCount: 100, providerTotal: 5005, indexedAt: "2026-09-22T00:00:00.000Z", detailsComplete: false, pollAfterMs: 500, fetchedAt: "2026-09-22T00:00:00.000Z" };
+  const response = data => async () => Response.json({ version: 1, route: "/api/licenses/index", state: "partial", data, sources: [{ id: "licenses.list", state: "unavailable" }] });
+  assert.deepEqual((await getLicenseIndexProgress(response(progress))).data, progress);
+  for (const change of [
+    { phase: "ready" }, { indexedCount: -1 }, { indexedCount: 6000 }, { providerTotal: 0 },
+    { pollAfterMs: 0 }, { pollAfterMs: 20000 }, { pollAfterMs: null }, { indexedAt: "invalid" },
+    { phase: "ready", detailsComplete: true, pollAfterMs: null }, { fetchedAt: null },
+  ]) await assert.rejects(getLicenseIndexProgress(response({ ...progress, ...change })), { code: "BFF_ENVELOPE_INVALID" });
+});
 
 test("browser readers request only the selected page through same-origin BFF routes", async () => {
   for (const [read, path] of [[getLicensesOverview, "/api/licenses"], [getStatisticsOverview, "/api/statistics"], [getRewardsAllocations, "/api/rewards/allocations"], [getRewardsWithdrawals, "/api/rewards/withdrawals"]]) {

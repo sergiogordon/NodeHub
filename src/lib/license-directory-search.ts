@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
+import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, getLicenseIndexProgress, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
 import { LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS, licenseDirectoryStatus, mergeLicenseDirectoryRead } from "./license-directory-status";
 import { startResourceRead, type Resource } from "./resource-state";
 
@@ -29,7 +29,7 @@ export const LICENSE_INVENTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // One account-wide snapshot build can span several provider reads. Poll at a
 // bounded rate until it completes, or until this attempt budget is spent.
 const INVENTORY_BUILD_POLL_MS = 1500;
-export const LICENSE_INVENTORY_BUILD_MAX_ATTEMPTS = 40;
+export const LICENSE_INVENTORY_BUILD_MAX_ATTEMPTS = 600;
 
 export type LicenseInventoryPhase = "idle" | "building" | "ready" | "unavailable";
 
@@ -225,7 +225,21 @@ export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, lea
     };
     const read = () => {
       attempts += 1;
-      stop = startResourceRead(key, signal => getLicenseDirectorySearch(normalizedQuery, page, pageSize, leasedOnly, requestFilters, undefined, signal), value => {
+      let pollAfterMs = INDEX_BUILD_POLL_MS;
+      const current = onScreen?.data;
+      stop = startResourceRead(key, async signal => {
+        if (current && (current.coverage.state === "building" || current.coverage.indexing)) {
+          const progress = await getLicenseIndexProgress(undefined, signal);
+          if (progress.data?.phase === "indexing") {
+            pollAfterMs = progress.data.pollAfterMs ?? INDEX_BUILD_POLL_MS;
+            const counts = { indexedCount: progress.data.indexedCount, providerTotal: progress.data.providerTotal };
+            return { ...progress, data: { ...current, coverage: current.coverage.state === "building"
+              ? { ...current.coverage, ...counts }
+              : { ...current.coverage, indexing: counts } } };
+          }
+        }
+        return getLicenseDirectorySearch(normalizedQuery, page, pageSize, leasedOnly, requestFilters, undefined, signal);
+      }, value => {
         publish(value);
         // Poll while an index is still being built, including across an attempt
         // that failed mid-build: the build continues in another isolate, so the
@@ -233,7 +247,7 @@ export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, lea
         if (cancelled || value.loading || attempts >= LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS) return;
         const currentStatus = licenseDirectoryStatus(true, onScreen);
         if (currentStatus.phase !== "building" && !currentStatus.refreshing) return;
-        timer = window.setTimeout(read, INDEX_BUILD_POLL_MS);
+        timer = window.setTimeout(read, value.error ? INDEX_BUILD_POLL_MS : pollAfterMs);
       }, onUnauthorized);
     };
     timer = window.setTimeout(read, normalizedQuery ? 180 : 0);
@@ -355,7 +369,23 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
       // Only the first attempt of a rebuild asks the server to reindex; the polls
       // that follow a resumable build read the progress the build already made.
       const rebuild = forced && attempts === 1;
-      stop = startResourceRead(key, signal => getLicenseInventorySnapshot(rebuild, undefined, signal), value => {
+      let pollAfterMs = INVENTORY_BUILD_POLL_MS;
+      const current = onScreen?.data;
+      stop = startResourceRead(key, async signal => {
+        // Once IDs are on screen, advance the index through a compact status
+        // read. Download the catalog again only when the replacement is ready.
+        if (!rebuild && current?.coverage.state === "complete" && current.coverage.indexing) {
+          const progress = await getLicenseIndexProgress(undefined, signal);
+          if (progress.data?.phase === "indexing") {
+            pollAfterMs = progress.data.pollAfterMs ?? INVENTORY_BUILD_POLL_MS;
+            return { ...progress, data: { ...current, coverage: { ...current.coverage, indexing: { indexedCount: progress.data.indexedCount, providerTotal: progress.data.providerTotal } } } };
+          }
+        }
+        const snapshot = await getLicenseInventorySnapshot(rebuild, undefined, signal);
+        // Start the first enrichment segment as soon as the catalog arrives.
+        if (snapshot.data?.coverage.state === "complete" && snapshot.data.coverage.indexing) pollAfterMs = 0;
+        return snapshot;
+      }, value => {
         // Cache a complete, non-indexing row set for seven days even when an
         // optional companion read was partial. The partial/missing markers ride
         // with the cache entry, so a remounted tab can reuse the expensive
@@ -367,7 +397,7 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
         if (cancelled || value.loading || exhausted()) return;
         const currentStatus = licenseInventoryStatus(true, onScreen);
         if (currentStatus.phase !== "building" && !currentStatus.refreshing) return;
-        timer = window.setTimeout(read, INVENTORY_BUILD_POLL_MS);
+        timer = window.setTimeout(read, value.error ? INVENTORY_BUILD_POLL_MS : pollAfterMs);
       }, onUnauthorized);
     };
     // The server-owned durable index is the only catalog builder. The browser

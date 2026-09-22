@@ -512,7 +512,14 @@ export function App() {
   // and Trends. Keeping it above route changes retains a completed result while
   // avoiding a full-fleet request merely because a route mounted.
   const fleet = useFleetPerformanceScan(authenticated ? identity : "signed-out", revision, expireSession);
-  const inventory = useLicenseInventorySnapshot({ identity, enabled: inventoryActive, onUnauthorized: expireSession });
+  // Once requested, retain the account's catalog resource across navigation so
+  // leaving Licenses does not suspend a build until the operator comes back.
+  const [inventoryOwner, setInventoryOwner] = useState<string | null>(null);
+  useEffect(() => {
+    if (inventoryActive) setInventoryOwner(identity);
+    else if (!authenticated) setInventoryOwner(null);
+  }, [authenticated, identity, inventoryActive]);
+  const inventory = useLicenseInventorySnapshot({ identity, enabled: inventoryActive || (authenticated && inventoryOwner === identity), onUnauthorized: expireSession });
   const nodes = useResource(authenticated && ["Overview", "Nodes", "Trends", "Insights"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession, { cacheKey: `nodes:${identity}:${nodePage}`, scopeKey: sessionKey });
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession, { cacheKey: `bridge:${identity}`, scopeKey: sessionKey });
   const account = useResource(authenticated && ["Security", "Settings", "Messages", "License Pass"].includes(active), loadAccount, identity, revision, expireSession, { cacheKey: `account:${identity}`, scopeKey: sessionKey });

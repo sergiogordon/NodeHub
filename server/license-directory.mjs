@@ -7,6 +7,7 @@ export const LICENSE_DIRECTORY_GROUPS_ROUTE = "/api/licenses/groups";
 // index: it answers the whole projected row set once, so the client can hold one
 // snapshot and filter locally instead of re-reading the provider per page.
 export const LICENSE_INVENTORY_ROUTE = "/api/licenses/inventory";
+export const LICENSE_INDEX_PROGRESS_ROUTE = "/api/licenses/index";
 
 // The first read of every build asks for the largest page the request contract
 // admits; every later read reuses whatever size that probe proved the provider
@@ -298,6 +299,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
   // the same fail-closed budget code when the fleet cannot fit in one invocation.
   if (store !== null && (typeof store.load !== "function" || typeof store.append !== "function" || typeof store.complete !== "function" || typeof store.reset !== "function")) throw new Error("LICENSE_DIRECTORY_STORE_INVALID");
   const cache = new Map();
+  const snapshotIndexes = new WeakMap();
   const groupCache = new Map();
   // The isolate's record of the replacement building behind an answer, one entry
   // per account key. `running` marks the segment in flight, `state` is that
@@ -484,7 +486,11 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
 
   /** One account's stored snapshot, in the shape a search serves it. */
   function snapshotIndex(key, persisted) {
-    return assembleIndex(key, persisted.records, persisted.state.providerTotal ?? persisted.records.length, persisted.state.indexedAt);
+    const cached = snapshotIndexes.get(persisted.records);
+    if (cached?.key === key && cached.indexedAt === persisted.state.indexedAt) return cached.index;
+    const index = assembleIndex(key, persisted.records, persisted.state.providerTotal ?? persisted.records.length, persisted.state.indexedAt);
+    snapshotIndexes.set(persisted.records, { key, indexedAt: persisted.state.indexedAt, index });
+    return index;
   }
 
   /**
@@ -586,7 +592,9 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     // already here. The stamp below records durably that this snapshot was served
     // old, and the replacement is handed to the request boundary through
     // `background` because it outlives the response that started it.
-    store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: nextRefreshStamp(persisted.state.indexedAt) });
+    if (persisted.state.updatedAt === persisted.state.indexedAt) {
+      store.complete(key, { indexedAt: persisted.state.indexedAt, updatedAt: nextRefreshStamp(persisted.state.indexedAt) });
+    }
     const entry = beginRefresh(session, key, persisted, background);
     return Object.freeze({
       complete: true,
@@ -1255,6 +1263,22 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     };
   }
 
+  // Progress has its own small response. Polling it can resume a durable segment
+  // without serializing the fleet or re-reading groups, credits, and summaries.
+  async function progress(session, params = new URLSearchParams(), { background = null } = {}) {
+    assertAllowedKeys(params, []);
+    const loaded = await load(session, { seed: true, background });
+    const pending = loaded.state === "building" ? loaded.progress : loaded.refreshing;
+    return {
+      phase: pending || loaded.detailsComplete === false ? "indexing" : "ready",
+      indexedCount: pending?.indexedCount ?? loaded.index?.records.length ?? 0,
+      providerTotal: pending?.providerTotal ?? loaded.index?.totalCount ?? null,
+      indexedAt: loaded.index?.indexedAt ?? null,
+      detailsComplete: loaded.state === "ready" && loaded.detailsComplete !== false,
+      pollAfterMs: pending || loaded.detailsComplete === false ? 500 : null,
+    };
+  }
+
   async function search(session, params = new URLSearchParams(), { background = null } = {}) {
     const selection = parseLicenseDirectoryQuery(params);
     const loaded = await load(session, { background });
@@ -1339,5 +1363,5 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     store?.reset(refreshSlot(key));
   }
 
-  return Object.freeze({ load, snapshot, search, groups, invalidate });
+  return Object.freeze({ load, snapshot, progress, search, groups, invalidate });
 }

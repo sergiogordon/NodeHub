@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createLiveData } from "./live-data.mjs";
-import { LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
+import { LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
 import { APP_READ_ROUTES } from "./route-registry.mjs";
 import { ProviderError } from "./provider-http.mjs";
 
@@ -99,6 +99,40 @@ function harness({ listRows = true, licenseIndexStore = null } = {}) {
 test("the inventory route is registered with the sources its envelope names", () => {
   assert.equal(LICENSE_INVENTORY_ROUTE, "/api/licenses/inventory");
   assert.deepEqual(APP_READ_ROUTES[LICENSE_INVENTORY_ROUTE].sources, ["licenses.activation-credits", "licenses.groups", "licenses.ids", "licenses.list", "licenses.uno-summary"]);
+});
+
+test("compact progress resumes enrichment without downloading rows or reading companion sources", async () => {
+  const { live, calls } = harness({ licenseIndexStore: memoryIndexStore() });
+  const seeded = await live.load(LICENSE_INVENTORY_ROUTE, {}, new URLSearchParams());
+  assert.equal(seeded.data.coverage.detailsComplete, false);
+  calls.length = 0;
+  const pending = [];
+  const progress = await live.load(LICENSE_INDEX_PROGRESS_ROUTE, {}, new URLSearchParams(), { background: work => pending.push(work) });
+  assert.equal(progress.data.phase, "indexing");
+  assert.equal(progress.data.providerTotal, FLEET);
+  assert.equal(progress.data.pollAfterMs, 500);
+  assert.equal("licenses" in progress.data, false);
+  assert.ok(JSON.stringify(progress.data).length < 300);
+  assert.equal(progress.state, "partial");
+  await Promise.all(pending);
+  const complete = await live.load(LICENSE_INDEX_PROGRESS_ROUTE, {}, new URLSearchParams());
+  assert.equal(complete.data.phase, "ready");
+  assert.equal(complete.data.indexedCount, FLEET);
+  assert.equal(complete.data.detailsComplete, true);
+  assert.equal(complete.data.pollAfterMs, null);
+  assert.ok(calls.every(call => /licenses_get_licenses|all_ids/.test(call.path)));
+});
+
+test("progress rejects unexpected queries before accessing the provider", async () => {
+  const { live, calls } = harness({ licenseIndexStore: memoryIndexStore() });
+  await assert.rejects(live.load(LICENSE_INDEX_PROGRESS_ROUTE, {}, new URLSearchParams({ refresh: "1" })), { code: "LICENSE_DIRECTORY_QUERY_INVALID" });
+  assert.equal(calls.length, 0);
+});
+
+test("progress revalidates session ownership before returning account state", async () => {
+  const { live, state } = harness();
+  state.flipOnListRead = true;
+  await assert.rejects(live.load(LICENSE_INDEX_PROGRESS_ROUTE, {}, new URLSearchParams()), { code: "UPSTREAM_SUBJECT_MISMATCH" });
 });
 
 test("the browser inventory reader delegates catalog construction to the backend", () => {

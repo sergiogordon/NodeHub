@@ -335,6 +335,9 @@ export function createD1LicenseIndexStore({
       reset: false,
       settled: false,
       dirty: false,
+      persistedChunks: [],
+      generation: 0,
+      view: null,
       touchedAt: ++touchCounter,
     };
   }
@@ -400,10 +403,12 @@ export function createD1LicenseIndexStore({
   }
 
   function viewOf(entry) {
+    if (entry.view) return entry.view;
     const records = [];
     for (const json of entry.chunks) for (const record of decodeChunk(json)) records.push(record);
     for (const record of entry.buffer) records.push(record);
-    return Object.freeze({ state: Object.freeze({ ...entry.state }), records: Object.freeze(records) });
+    entry.view = Object.freeze({ state: Object.freeze({ ...entry.state }), records: Object.freeze(records) });
+    return entry.view;
   }
 
   /**
@@ -442,6 +447,7 @@ export function createD1LicenseIndexStore({
       if (records !== state.indexedCount) throw invalid();
       entry.state = state;
       entry.chunks = chunks.map(encodeChunk);
+      entry.persistedChunks = [...entry.chunks];
       entry.buffer = [];
       entry.count = records;
       entry.reset = false;
@@ -494,6 +500,7 @@ export function createD1LicenseIndexStore({
    */
   function append(accountId, { records, pageSize = null, providerTotal = null, startedAt = null, updatedAt = nowIso() } = {}) {
     const entry = loadedEntry(accountId);
+    entry.view = null;
     if (!Array.isArray(records)) throw invalid();
     // A zero-record append is allowed only as the precise statement that the
     // provider reported this account as empty. Every other zero-record append is
@@ -535,6 +542,7 @@ export function createD1LicenseIndexStore({
    */
   function complete(accountId, { indexedAt = nowIso(), updatedAt = nowIso() } = {}) {
     const entry = loadedEntry(accountId);
+    entry.view = null;
     const providerTotal = entry.state?.providerTotal ?? null;
     // A slot holding no records is completed only when the entry's own state says
     // the provider reported the account as empty. Any other zero-count completion
@@ -564,6 +572,9 @@ export function createD1LicenseIndexStore({
    */
   function reset(accountId) {
     const entry = entryFor(accountId);
+    entry.generation += 1;
+    entry.persistedChunks = [];
+    entry.view = null;
     entry.state = null;
     entry.chunks = [];
     entry.buffer = [];
@@ -598,12 +609,10 @@ export function createD1LicenseIndexStore({
    * keeps the resume boundary exact instead: a resumed build starts at the number
    * of records actually stored, so no record is read twice and none is skipped.
    *
-   * Every row is rewritten rather than diffed, and that is deliberate. A chunk is
-   * content-addressed by its index and the buffer row grows as it fills, so a
-   * rewrite is an upsert of the same value or the value the buffer now holds; the
-   * alternative - remembering which row D1 holds - is exactly the bookkeeping that
-   * would let the state row and the rows beside it drift apart. The statements are
-   * idempotent, so a batch that partly landed can be re-sent as it stands.
+   * Only changed chunks are written. The persisted baseline advances after all
+   * batches succeed, so a failed drain retries every outstanding upsert. A reset
+   * has its own generation: a reset during an awaited write must retain its
+   * deletion and cannot inherit the previous generation's baseline.
    */
   async function writeEntry(entry) {
     const accountId = entry.accountId;
@@ -611,12 +620,20 @@ export function createD1LicenseIndexStore({
     const rows = partial === null ? [...entry.chunks] : [...entry.chunks, partial];
     if (rows.length > maxChunks) throw capacity();
     const state = entry.state;
+    const generation = entry.generation;
+    const resetPending = entry.reset;
     const statements = [];
     if (entry.reset) {
       statements.push(db.prepare(CHUNK_DELETE).bind(accountId));
       statements.push(db.prepare(STATE_DELETE).bind(accountId));
     }
-    rows.forEach((json, index) => statements.push(db.prepare(CHUNK_UPSERT).bind(accountId, index, json)));
+    let written = 0;
+    rows.forEach((json, index) => {
+      if (resetPending || entry.persistedChunks[index] !== json) {
+        statements.push(db.prepare(CHUNK_UPSERT).bind(accountId, index, json));
+        written += 1;
+      }
+    });
     if (state) statements.push(db.prepare(STATE_UPSERT).bind(...stateValues(state)));
     // Cleared before the write, so a mutation that arrives while this is
     // suspended leaves the account dirty for the next pass. Restored on failure.
@@ -627,8 +644,11 @@ export function createD1LicenseIndexStore({
       entry.dirty = true;
       throw storageError("LICENSE_INDEX_STORAGE_UNAVAILABLE", { cause: error });
     }
-    entry.reset = false;
-    counters.written += rows.length;
+    if (entry.generation === generation) {
+      entry.reset = false;
+      entry.persistedChunks = rows;
+    }
+    counters.written += written;
   }
 
   async function runFlush() {

@@ -107,6 +107,7 @@ export const NODEHUB_LOCAL_ROUTES = Object.freeze({
 });
 
 export const APP_READ_ROUTES = Object.freeze({
+  "/api/licenses/index": Object.freeze({ sources: Object.freeze(["licenses.ids", "licenses.list"]) }),
   "/api/licenses/search": Object.freeze({ sources: Object.freeze(["licenses.ids", "licenses.list"]) }),
   "/api/licenses/groups": Object.freeze({ sources: Object.freeze(["licenses.groups"]) }),
   "/api/licenses/management": Object.freeze({ sources: Object.freeze(["licenses.ids", "licenses.list", "licenses.settings", "lease.id-by-license"]) }),

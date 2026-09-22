@@ -28,7 +28,7 @@ const IDLE: LicenseDirectoryStatus = Object.freeze({ phase: "idle", progress: nu
  * polls a running build this many times and then stops, so the mapping below can
  * tell an attempt a later poll will follow from the last attempt of the sequence.
  */
-export const LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS = 20;
+export const LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS = 600;
 
 export function licenseDirectoryStatus(
   enabled: boolean,

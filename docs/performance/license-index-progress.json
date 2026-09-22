@@ -1,0 +1,51 @@
+{
+  "profile": {
+    "count": 5005,
+    "pageSize": 100,
+    "providerMs": 80,
+    "persistenceMs": 10,
+    "pollMs": 1500,
+    "runs": 3
+  },
+  "protocol": "progress",
+  "results": [
+    {
+      "firstCatalogMs": 208.75162500000002,
+      "completeMs": 1910.543292,
+      "warmQueryMs": 0.43408399999998437,
+      "providerReads": 55,
+      "providerMs": 4462.433711,
+      "persistenceMs": 111.44558300000011,
+      "writtenBytes": 2073634,
+      "statements": 77,
+      "polls": 4,
+      "payloadBytes": 1336960
+    },
+    {
+      "firstCatalogMs": 201.45049999999992,
+      "completeMs": 1847.311208,
+      "warmQueryMs": 0.14329099999986283,
+      "providerReads": 55,
+      "providerMs": 4448.569076000003,
+      "persistenceMs": 96.6255000000001,
+      "writtenBytes": 2073634,
+      "statements": 77,
+      "polls": 4,
+      "payloadBytes": 1336960
+    },
+    {
+      "firstCatalogMs": 206.84479199999987,
+      "completeMs": 1868.3922080000002,
+      "warmQueryMs": 0.08483300000079907,
+      "providerReads": 55,
+      "providerMs": 4454.137456999999,
+      "persistenceMs": 90.54054300000143,
+      "writtenBytes": 2073634,
+      "statements": 77,
+      "polls": 4,
+      "payloadBytes": 1336960
+    }
+  ],
+  "baselineCommit": "700039f3722aa3ac26c6d9d9ca64433c59e73a4d",
+  "measurement": "Controlled synthetic provider with real SQLite; excludes HTTP transport and browser rendering"
+}

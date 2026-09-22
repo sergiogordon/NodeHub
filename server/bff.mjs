@@ -31,7 +31,7 @@ import { MESSAGING_CONFIRM_ROUTE, MESSAGING_IDEMPOTENCY_ACCEPTED, MESSAGING_PREV
 import { MESSAGING_BROADCAST_AUDIENCE_ROUTE, MESSAGING_BROADCAST_CONFIRM_ROUTE, MESSAGING_BROADCAST_PREVIEW_ROUTE, MESSAGING_BROADCAST_ROUTES, createMessagingBroadcast } from "./license-broadcast.mjs";
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
-import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
@@ -2249,6 +2249,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             },
             sources,
           }, requestId, allowedOrigin);
+        } else if (url.pathname === LICENSE_INDEX_PROGRESS_ROUTE) {
+          const data = await (demoSessionForRequest ? demoLicenseDirectory : fixtureLicenseDirectory).progress(fixtureSession, url.searchParams);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { source: "synthetic-fixture", ...data, fetchedAt: new Date().toISOString() }, sources: fixtureSourceStatus(url.pathname) }, requestId, allowedOrigin);
         } else if ([LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_DIRECTORY_GROUPS_ROUTE].includes(url.pathname)) {
           const data = url.pathname === LICENSE_DIRECTORY_SEARCH_ROUTE
             ? await (demoSessionForRequest ? demoLicenseDirectory : fixtureLicenseDirectory).search(fixtureSession, url.searchParams)

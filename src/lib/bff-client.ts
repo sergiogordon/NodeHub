@@ -696,6 +696,31 @@ export type LicenseDirectoryGroups = { source: "synthetic-fixture" | "upstream";
 // The catalog it carries is the part of the Licenses table that barely moves, so
 // the browser keeps it and re-reads only when the operator asks for a rebuild.
 export const LICENSE_INVENTORY_ROUTE = "/api/licenses/inventory";
+export type LicenseIndexProgress = {
+  phase: "indexing" | "ready";
+  indexedCount: number;
+  providerTotal: number | null;
+  indexedAt: string | null;
+  detailsComplete: boolean;
+  pollAfterMs: number | null;
+  fetchedAt: string;
+};
+
+export async function getLicenseIndexProgress(fetcher?: typeof fetch, signal?: AbortSignal) {
+  const envelope = await readEnvelope<LicenseIndexProgress>("/api/licenses/index", fetcher, signal);
+  const data = envelope.data;
+  if (data && (
+    !["indexing", "ready"].includes(data.phase)
+    || !Number.isSafeInteger(data.indexedCount) || data.indexedCount < 0
+    || (data.providerTotal !== null && (!Number.isSafeInteger(data.providerTotal) || data.providerTotal < data.indexedCount))
+    || typeof data.detailsComplete !== "boolean"
+    || (data.indexedAt !== null && (typeof data.indexedAt !== "string" || !Number.isFinite(Date.parse(data.indexedAt))))
+    || typeof data.fetchedAt !== "string" || !Number.isFinite(Date.parse(data.fetchedAt))
+    || (data.phase === "ready" && (!data.detailsComplete || data.pollAfterMs !== null || data.indexedAt === null || (data.providerTotal !== null && data.indexedCount !== data.providerTotal)))
+    || (data.phase === "indexing" && (!Number.isSafeInteger(data.pollAfterMs) || data.pollAfterMs! < 250 || data.pollAfterMs! > 5000))
+  )) throw new BffClientError("BFF_ENVELOPE_INVALID", 502);
+  return envelope;
+}
 
 export type LicenseInventoryCoverage = LicenseDirectoryCoverage;
 
