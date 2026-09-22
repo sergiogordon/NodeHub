@@ -70,7 +70,7 @@ export function AttentionCenter({ onRetry, ...inputs }: AttentionInputs & { onRe
   const items = buildAttentionItems(inputs);
   const pending = inputs.statisticsLoading && !inputs.statistics;
   const refreshNotice = inputs.statisticsRefreshError ?? (inputs.statisticsError && inputs.statistics ? "Fleet performance could not be refreshed. Showing the last successful snapshot." : null);
-  return <Card className="attention-center" aria-label="Operator attention center">
+  return <Card className="attention-center" role="region" aria-label="Operator attention center">
     <CardHeader className="attention-center-header"><div><div className="attention-center-title"><CardTitle>Needs attention</CardTitle>{items.length > 0 ? <span className="attention-count">{items.length}</span> : null}</div><p className="panel-note mt-1">Exceptions and incomplete reads in the account data NodeHub has already returned.</p></div><span className="attention-source"><Database size={13} aria-hidden="true" />Current account reads</span></CardHeader>
     <CardContent>
       {/* Summary-derived items stay visible while the statistics read is pending. */}

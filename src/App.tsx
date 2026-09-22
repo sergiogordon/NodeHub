@@ -1,3 +1,6 @@
+import { useDashboardLayouts } from "./lib/dashboard-layouts";
+import { widgetDefinition } from "./lib/dashboard-schema.mjs";
+import { rewardBalanceItems } from "./lib/dashboard-metrics";
 import { clearMessageInboxCache } from './lib/message-inbox';
 import { createElement, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Download, LoaderCircle, RefreshCw } from "lucide-react";
@@ -200,14 +203,8 @@ function Empty({ children }: { children: ReactNode }) { return <p className="py-
 // The account 24H and 7D totals stay on Overview and the daily series stays in
 // Trends, so a repeated reward metric is not rendered three times.
 function Rewards({ data, missing }: { data: DashboardSummary; missing: string[] }) {
-  const balanceUnavailable = missing.includes("rewards.balance");
-  const allocationUnavailable = missing.includes("rewards.allocations-summary");
   const hasBalances = data.balanceMicros != null || data.pendingMicros != null || data.recordedMicros != null;
-  return <><MetricStrip label="Reward balances" items={[
-    { label: "Available rewards", value: reward(data.balanceMicros), details: [balanceUnavailable ? "Temporarily unavailable" : "USD reward value", "Redeemable now"] },
-    { label: "Pending rewards", value: reward(data.pendingMicros), details: [allocationUnavailable ? "Temporarily unavailable" : "Allocations that have not completed"] },
-    { label: "Lifetime recorded rewards", value: reward(data.recordedMicros), details: [allocationUnavailable ? "Temporarily unavailable" : "USD · before withdrawal fees", "Recorded, not necessarily paid"] },
-  ]} /><RewardValuationNote />
+  return <><MetricStrip label="Reward balances" items={rewardBalanceItems(data, missing)} /><RewardValuationNote />
     <Card className="table-panel mt-5"><CardHeader><CardTitle>Pending and recorded rewards</CardTitle><p className="panel-note mt-1">Provider allocation summary in UTC · USD before withdrawal fees. A value the provider did not return stays unavailable instead of reading as zero.</p></CardHeader><CardContent>
       <p className="text-sm leading-6 text-[var(--text-muted)]">Available rewards can be redeemed now. Pending rewards are recorded allocations that have not completed yet. Recorded rewards are the lifetime total; they are not proof of payment — completed withdrawals are listed below in the record history.</p>
       <dl className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -485,6 +482,8 @@ export function App() {
     setAuthErrorCode(null);
     setAuthError("Your account session has ended. Sign in to Unetwork again to reload your data.");
   }, [identity, sessionKey]);
+  const layouts = useDashboardLayouts(sessionKey, Boolean(session.demo), authenticated && active === "Overview", expireSession);
+  const overviewNeedsStatistics = layouts.state.loaded && layouts.dashboard.widgets.some(widget => widgetDefinition(widget.type)?.dependencies.includes("statistics"));
   const [nodePage, setNodePage] = useState(1);
   const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
   const pendingLicenseRewardsLoader = useCallback((signal?: AbortSignal) => getLicensePendingRewards(undefined, signal), []);
@@ -516,7 +515,9 @@ export function App() {
     else if (!authenticated) setInventoryOwner(null);
   }, [authenticated, identity, inventoryActive]);
   const inventory = useLicenseInventorySnapshot({ identity, enabled: inventoryActive || (authenticated && inventoryOwner === identity), onUnauthorized: expireSession });
-  const nodes = useResource(authenticated && ["Overview", "Nodes", "Trends", "Insights"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession, { cacheKey: `nodes:${identity}:${nodePage}`, scopeKey: sessionKey });
+  // The Overview reads fleet statistics only for the dashboards that actually
+  // carry a statistics-dependent widget; the widget library loads the rest.
+  const nodes = useResource(authenticated && (["Nodes", "Trends", "Insights"].includes(active) || (active === "Overview" && overviewNeedsStatistics)), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession, { cacheKey: `nodes:${identity}:${nodePage}`, scopeKey: sessionKey });
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession, { cacheKey: `bridge:${identity}`, scopeKey: sessionKey });
   const account = useResource(authenticated && ["Security", "Settings", "License Pass"].includes(active), loadAccount, identity, revision, expireSession, { cacheKey: `account:${identity}`, scopeKey: sessionKey });
   // The bridge reference is only needed to decorate the signed-out wallet
@@ -607,7 +608,7 @@ export function App() {
     {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <DailyAllocationsProvider key={"account-content:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} enabled={DAILY_ALLOCATIONS_SURFACES.has(active) && !(active === "Insights" && insightsState.view === "network")}><Suspense fallback={<WorkspaceLoading />}>
       {["Settings", "Security"].includes(active) && <div className="mb-5"><LazyAccountPlanSummary session={session} /></div>}
       {["Overview", "Rewards"].includes(active) ? <>
-        <Surface value={summary} onRetry={refresh} loadingFallback={active === "Overview" ? <OverviewLoading /> : undefined}>{(data, missing) => active === "Overview" ? <LazyOverview data={data} missing={missing} demo={session.demo === true} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} statisticsError={nodes.error} statisticsRefreshError={nodes.refreshError} dataUpdatedAt={summary.updatedAt} statisticsUpdatedAt={nodes.updatedAt} onRetry={refresh} /> : <Rewards data={data} missing={missing} />}</Surface>
+        <Surface value={summary} onRetry={refresh} loadingFallback={active === "Overview" ? <OverviewLoading /> : undefined}>{(data, missing) => active === "Overview" ? <LazyOverview key={sessionKey} layouts={layouts} identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} fleet={fleet} data={data} missing={missing} demo={session.demo === true} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} statisticsError={nodes.error} statisticsRefreshError={nodes.refreshError} dataUpdatedAt={summary.updatedAt} statisticsUpdatedAt={nodes.updatedAt} onRetry={refresh} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
       </> : active === "Licenses" ? <Licenses snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(licensesActive, inventory.resource)} onRefreshInventory={inventory.refresh} scan={fleet} scanDisabled={false} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution} workingState={licenseWorkingState} onWorkingStateChange={updateLicenseWorkingState} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
       : active === "Nodes" ? <Nodes data={nodes.data} missing={nodes.missing} loading={nodes.loading} error={nodes.error} refreshError={nodes.refreshError} page={nodePage} pageInfo={nodes.data?.pagination} onPageChange={setNodePage} scan={fleet} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} /> : active === "Trends" ? <>

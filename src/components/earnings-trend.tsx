@@ -91,6 +91,7 @@ export function Trend({
   defaultRange,
   onRangeChange,
   analysisMode = false,
+  widget,
 }: {
   daily: DailyEarning[];
   unavailable?: boolean;
@@ -104,20 +105,22 @@ export function Trend({
   onRangeChange?: (range: EarningsRange) => void;
   /** Keep the chart focused on one visual and the parent summary. */
   analysisMode?: boolean;
+  widget?: { title: string; range: EarningsRange; display: "bar" | "line" | "area" };
 }) {
   const { context, updateContext } = useOperatorContext();
   const contextRange = operatorWindowToEarningsRange(context.window);
   const [internalRange, setInternalRange] = useState<EarningsRange>(boundedPeriod ? "All" : defaultRange ?? (overview ? "7D" : contextRange));
-  const range = rangeProp ?? internalRange;
+  const range = widget?.range ?? rangeProp ?? internalRange;
   const [cumulative, setCumulative] = useState(false);
-  const [chartType, setChartType] = useState<"line" | "area" | "bar">("bar");
+  const [internalChartType, setChartType] = useState<"line" | "area" | "bar">("bar");
+  const chartType = widget?.display ?? internalChartType;
   const [showData, setShowData] = useState(false);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [pinnedKey, setPinnedKey] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   useEffect(() => {
-    if (!boundedPeriod && !overview && rangeProp === undefined && defaultRange === undefined) setInternalRange(contextRange);
-  }, [boundedPeriod, contextRange, defaultRange, overview, rangeProp]);
+    if (!widget && !boundedPeriod && !overview && rangeProp === undefined && defaultRange === undefined) setInternalRange(contextRange);
+  }, [boundedPeriod, contextRange, defaultRange, overview, rangeProp, widget]);
 
   const selectRange = (nextRange: EarningsRange) => {
     if (rangeProp === undefined) setInternalRange(nextRange);
@@ -125,7 +128,7 @@ export function Trend({
     setPage(1);
     setPinnedKey(null);
     const nextWindow = earningsRangeToOperatorWindow(nextRange);
-    if (nextWindow) updateContext({ window: nextWindow });
+    if (nextWindow && !widget) updateContext({ window: nextWindow });
   };
 
   // The account-wide allocation read belongs to the account chart only. A
@@ -135,7 +138,7 @@ export function Trend({
   // Overview deliberately stays on the provider's already-returned daily
   // statistics. The account-wide allocation scan is an analytical read and is
   // owned by Rewards/Trends/Insights, not the command-center first load.
-  const allocationResource = overview || boundedPeriod ? null : dailyAllocations.resource;
+  const allocationResource = overview || boundedPeriod || widget ? null : dailyAllocations.resource;
   const allocationReady = Boolean(allocationResource && !allocationResource.loading && !allocationResource.error && !allocationResource.partial && allocationResource.data);
   const allocationFailed = Boolean(allocationResource && !allocationResource.loading && !allocationReady);
   const allocationSeries = useMemo(() => buildDailyAllocationSeries(allocationReady ? allocationResource!.data : null), [allocationReady, allocationResource]);
@@ -244,13 +247,13 @@ export function Trend({
   const previousDay = pinnedIndex > 0 ? series.points[pinnedIndex - 1] : null;
   const nextDay = pinnedIndex >= 0 && pinnedIndex < series.points.length - 1 ? series.points[pinnedIndex + 1] : null;
   const hasPlottablePoint = geometry.plot.some(point => point.y !== null) || licenseObservedPoints.length > 0;
-  const title = overview ? "Earnings trend" : allocationAvailable && !cumulative ? "Earnings & earning licenses" : "Earnings trend";
+  const title = widget?.title ?? (overview ? "Earnings trend" : allocationAvailable && !cumulative ? "Earnings & earning licenses" : "Earnings trend");
   const description = allocationAvailable
     ? cumulative
       ? "Cumulative rewards by UTC day. Each day's total already includes its pending part, so nothing is added twice."
       : "Daily rewards split into unlocked and pending, with the licenses that earned on each UTC day."
-    : overview ? "Daily reward movement across the last 7 UTC days" : "Reward movement across returned UTC records";
-  const windowNote = boundedPeriod ? `${boundedPeriod} · ` : overview ? "Last 7 days · " : range === "1D" ? openDayLabel === "partial day at read" ? "Partial day at read · " : "Today so far · " : "";
+    : widget ? "Daily reward movement · " + widget.range + " · UTC" : overview ? "Daily reward movement across the last 7 UTC days" : "Reward movement across returned UTC records";
+  const windowNote = widget ? widget.range + " · " : boundedPeriod ? `${boundedPeriod} · ` : overview ? "Last 7 days · " : range === "1D" ? openDayLabel === "partial day at read" ? "Partial day at read · " : "Today so far · " : "";
   const statusText = cumulative
     ? allocationAvailable ? "Cumulative total · pending is inside each day total" : "Cumulative total of records in this period"
     : allocationAvailable ? "Daily totals with pending split out" : "Daily rewards";

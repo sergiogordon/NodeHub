@@ -965,7 +965,7 @@ test("every account page renders its populated read projection", () => {
   const overview = render("Overview", { data: summary, missing: [] });
   for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(overview.includes(label), label);
   assert.ok(overview.includes("<title>" + today + ": $1.00 rewards</title>"), "Chart tooltips must contain accessible text");
-  assert.match(overview, /Last 7 days/);
+  assert.match(overview, /7D · UTC/);
   assert.doesNotMatch(overview, /aria-label="Chart period"|Earnings chart type|Earnings view|View earnings data/);
   assert.match(overview, /USD reward value/);
   assert.doesNotMatch(overview, /NaN|undefined|Invalid Date|NDX|manage\.unetwork\.io/);
@@ -1018,7 +1018,7 @@ test("empty account pages do not fabricate activity or balances", () => {
   }
 });
 
-test("overview leads with four primary KPIs and only contextual drilldowns", () => {
+test("overview leads with three reward balances then the existing fleet summary", () => {
   const html = render("Overview", { missing: [], data: {
     balanceMicros: "1250000", recordedMicros: "20000000", pendingMicros: "2000000",
     rewardWindows: { todayMicros: "1", thisWeekMicros: "5000000", last7DaysMicros: "7500000" },
@@ -1026,10 +1026,12 @@ test("overview leads with four primary KPIs and only contextual drilldowns", () 
     licenseSummary: { totalLicensesCount: 8, activeLicensesCount: 5, leasedLicensesCount: 4, boundLicensesCount: 3, recentlyValidLicensesCount: 2 },
   } });
   for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(html.includes(label), label);
-  for (const value of ["$0.00", "$7.50", "Bound 3"]) assert.ok(html.includes(value), value);
+  assert.ok(html.indexOf("Available rewards") < html.indexOf("Fleet summary"));
+  for (const label of ["Available rewards", "Pending rewards", "Lifetime recorded rewards"]) assert.ok(html.includes(label));
+  for (const value of ["$1.25", "$2.00", "$20.00", "$0.00", "$7.50", "Bound 3"]) assert.ok(html.includes(value), value);
   for (const page of ["nodes", "rewards"]) assert.ok(html.includes('href="#/' + page + '"'), page);
   assert.doesNotMatch(html, /href="#\/licenses\?status=flagged"/);
-  assert.doesNotMatch(html, /signal-ticker|Recent payouts|Operator shortcuts|Your network|Account summary/);
+  assert.doesNotMatch(html, /signal-ticker|Recent payouts|Operator shortcuts|Your network/);
   assert.doesNotMatch(html, /manage\.unetwork\.io|Projected|Next 30|licenses earning each day/);
   const healthy = render("Overview", { missing: [], data: { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: 0 } }, statistics: { licensePerformance: [] }, statisticsMissing: [] });
   assert.match(healthy, /All clear/);
@@ -1044,7 +1046,7 @@ test("overview keeps missing values unavailable and only opens bridge activity t
   const unavailable = render("Overview", { missing: ["licenses.uno-summary", "rewards.allocations-summary"], data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: null } } });
   for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(unavailable.includes(label), label);
   // Every primary KPI stays "—" instead of becoming a fabricated zero.
-  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 4);
+  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 7);
   assert.doesNotMatch(unavailable, /href="#\/bridge"/);
   assert.match(unavailable, /Some account data needs a retry/);
 

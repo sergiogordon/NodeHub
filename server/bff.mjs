@@ -1,4 +1,6 @@
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
+import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
+import { createD1DashboardLayoutStore } from "./storage/d1-dashboard-layout-store.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
@@ -1146,13 +1148,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // deployment boundary: D1 in Workers, an in-process store for local Node.
   const supportBrainStore = supportBrainStoreFromEnv(env);
   const messageScanStore = messageScanStoreFromEnv(env);
+  const dashboardLayoutStore = d1DatabaseFromEnv(env) ? createD1DashboardLayoutStore({ db: d1DatabaseFromEnv(env) }) : createDashboardLayoutStore();
   // Order matters: the tenant directory is flushed first so an account row
   // exists before any session references it. Every durable adapter is
   // registered here, and the registry only drives adapters that expose the
   // lifecycle, so the Node profile is unaffected.
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
-  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore]);
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, dashboardLayoutStore]);
   // Billing stays disabled unless the deployment supplies the Stripe endpoint
   // secret. Without it the boundary answers 503 rather than accepting an
   // unverified event, so a missing secret can never widen access.
@@ -1781,6 +1784,39 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, route: MESSAGE_INBOX_ROUTE, state: "ok", data, sources: [{ id: "messaging.conversations", state: "ok" }] }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_INBOX_READ_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === DASHBOARD_LAYOUTS_ROUTE) {
+      try {
+        if (!["GET", "POST"].includes(req.method)) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (url.search) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+        // Demo layouts stay in the individual browser, never in a shared demo tenant.
+        if (fixtureRequest) throw new ProviderError("DASHBOARD_DEMO_LOCAL_ONLY", 403);
+        if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, "account.read");
+        if (!session.tenantId) throw new ProviderError("ACCOUNT_NOT_FOUND", 403);
+        let data;
+        if (req.method === "POST") {
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const command = parseLayoutCommand(await readJsonBody(req, MAX_LAYOUT_BYTES));
+          // Tenant/session writes must land before the preference FK is used.
+          await flushStorage();
+          if (await walletSessions.requireSession(sessionContext) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+          const ticket = dashboardLayoutStore.stage(session.tenantId, command);
+          await flushStorage();
+          if (ticket.error) throw ticket.error;
+          if (!ticket.result) throw new ProviderError("DASHBOARD_SAVE_FAILED", 503);
+          data = ticket.result;
+        } else data = await dashboardLayoutStore.load(session.tenantId);
+        if (await walletSessions.requireSession(sessionContext) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+        json(res, 200, { version: 1, route: DASHBOARD_LAYOUTS_ROUTE, state: "ok", data }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 503, errorBody(error.code ?? "DASHBOARD_STORAGE_UNAVAILABLE"), requestId, allowedOrigin);
       }
       return;
     }

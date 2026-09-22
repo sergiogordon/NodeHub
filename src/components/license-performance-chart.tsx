@@ -95,8 +95,9 @@ function buildPoints(data: LicenseHistoryData) {
   };
 }
 
-export function LicensePerformanceChart({ data }: { data: LicenseHistoryData }) {
-  const [chartType, setChartType] = useState<ChartType>("bar");
+export function LicensePerformanceChart({ data, widget }: { data: LicenseHistoryData; widget?: { title: string; display: "bar" | "line" | "area" } }) {
+  const [internalChartType, setChartType] = useState<ChartType>("bar");
+  const chartType = widget?.display ?? internalChartType;
   const geometry = buildPoints(data);
   const plotted = geometry.points.some(point => point.rewardY !== null || point.uptimeY !== null);
   const barWidth = geometry.points.length <= 1 ? 24 : Math.max(1, Math.min(18, CHART_SPAN_X / geometry.points.length * 0.55));
@@ -104,7 +105,7 @@ export function LicensePerformanceChart({ data }: { data: LicenseHistoryData }) 
   const uptimePath = path(geometry.points, "uptimeY");
 
   return <Card className="chart-panel">
-    <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>Reward &amp; uptime correlation</CardTitle><p className="panel-note mt-1">Daily license performance across the selected UTC window.</p></div><label className="chart-control-label">Chart<select aria-label="License performance chart type" value={chartType} onChange={event => setChartType(event.target.value as ChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label></div></CardHeader>
+    <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>{widget?.title ?? "Reward & uptime correlation"}</CardTitle><p className="panel-note mt-1">Daily license performance across the selected UTC window.</p></div>{!widget && <label className="chart-control-label">Chart<select aria-label="License performance chart type" value={chartType} onChange={event => setChartType(event.target.value as ChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label>}</div></CardHeader>
     <CardContent>
       <p className="panel-note mb-3">Rewards use the left USD axis; uptime uses the right percentage axis. Gaps indicate days without a returned record.</p>
       {!plotted ? <p className="py-8 text-sm text-[var(--text-muted)]">No reward or uptime records returned for this period.</p> : <>

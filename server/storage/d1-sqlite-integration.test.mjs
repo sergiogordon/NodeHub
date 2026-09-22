@@ -140,7 +140,8 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     const names = tables.results.map((row) => row.name).filter((name) => !name.startsWith("sqlite_"));
     assert.deepEqual(names, [
       "accounts", "audit_events", "auth_challenges", "billing_events",
-      "earning_history", "fleet_scan_jobs", "license_index_build_leases", "license_index_records",
+      "dashboard_layouts", "earning_history", "fleet_scan_jobs", "license_index_build_leases",
+      "license_index_records",
       "license_index_state", "license_pass_allocations", "license_pass_configs", "license_pass_jobs",
       "license_pass_pool", "license_pass_reservations", "message_scan_items", "message_scan_runs", "organization_members",
       "organizations", "sessions", "subscriptions", "support_drafts",
