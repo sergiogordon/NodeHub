@@ -66,50 +66,69 @@ separately, below.
 `python3 scripts/license-inventory-browser-check.py` (wired as
 `npm run test:browser:licenses`) drives the built page against a local fixture
 BFF at 375, 768, 1280 and 1440 px. It serves a synthetic 5,005-license account
-through the inventory and index-progress routes and exercises both arrangements
-the server can answer with:
+through the inventory, index-progress and directory-search routes and exercises
+three arrangements:
 
   * `cold` - nothing complete is stored, so the read answers a contiguous
     500-row prefix under a `building` coverage and the page polls until the
     row-complete snapshot lands;
   * `refresh` - a complete snapshot inside its refresh interval is served as-is
     while the replacement builds beside it, reported through the compact
-    progress route.
+    progress route;
+  * `shared` - Nodes, Messages and License Pass read the same account index, so
+    a build in progress has to be named as progress rather than rendered as an
+    empty account, and a page holding a complete snapshot has to keep filtering
+    locally instead of waiting for the index.
 
 Each width asserts that the prefix paints rows before the account-wide snapshot
 lands, that the partial answer is labelled with the provider's own total rather
 than an account-wide count it has not read, that virtualization keeps fewer than
-60 rows mounted, and that the layout stays inside the viewport. Reported
-milestones, in milliseconds:
+60 rows mounted, that the layout stays inside the viewport, and that Nodes shows
+`Indexing 500 of 5,005 licenses… current rows remain visible` over the rows
+already on screen instead of the empty-fleet copy. Reported milestones, in
+milliseconds:
 
 | Scenario | Measure | 375 | 768 | 1280 | 1440 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| cold | first row mounted | 519 | 534 | 502 | 543 |
-| cold | account-wide snapshot complete | 2,051 | 2,072 | 2,058 | 2,124 |
-| cold | alias search inside the 500-row prefix | 45 | 25 | 39 | 39 |
-| cold | warm alias search over 5,005 | 99 | 99 | 129 | 97 |
-| cold | warm license-ID search over 5,005 | 11 | 10 | 23 | 10 |
-| cold | warm status filter over 5,005 | 40 | 39 | 91 | 28 |
-| refresh | stale snapshot served | 535 | 524 | 655 | 559 |
-| refresh | search while the replacement builds | 154 | 141 | 168 | 84 |
+| cold | first row mounted | 473 | 452 | 463 | 463 |
+| cold | account-wide snapshot complete | 2,016 | 2,012 | 2,009 | 1,996 |
+| cold | alias search inside the 500-row prefix | 27 | 60 | 41 | 26 |
+| cold | warm alias search over 5,005 | 79 | 89 | 90 | 92 |
+| cold | warm license-ID search over 5,005 | 12 | 9 | 10 | 10 |
+| cold | warm status filter over 5,005 | 26 | 39 | 39 | 42 |
+| refresh | stale snapshot served | 496 | 481 | 502 | 490 |
+| refresh | search while the replacement builds | 55 | 108 | 98 | 117 |
+
+The `shared` scenario records what each page did with the same index rather than
+a timing. Nodes issued one directory search and named the building index over
+the rows already mounted; Messages marked the result region busy with
+`Searching the account…` and never rendered its empty-result copy; License Pass
+filtered its complete snapshot with zero directory-search requests at all four
+widths. That is the observation behind the reuse claims below, which were
+previously inferred from the shared hook.
 
 Every milestone is a browser measurement on the fixture payload, not a live
 provider timing. The table is the run published in
-`docs/performance/license-inventory-browser/report.json`, with the eight
-screenshots beside it; a local run writes the same files to the ignored
+`docs/performance/license-inventory-browser/report.json`, with its screenshots
+beside it - four each for `cold` and `refresh`, and twelve for the three pages
+in `shared`; a local run writes the same files to the ignored
 `artifacts/license-inventory-browser/` instead.
 
 ## Reuse on the other workspaces
 
 The same index answers the other pages that search the account's licenses, so
-the fix is not specific to the Licenses table:
+the fix is not specific to the Licenses table. The `shared` scenario of the
+browser check drives each of these against the fixture account and asserts the
+behaviour named beside it:
 
   * `src/components/nodes-workspace.tsx` searches through
     `useLicenseDirectorySearch`, and an incomplete index is labelled
-    `Indexing N of M licenses… current rows remain visible` rather than being
-    presented as an empty fleet;
+    `Indexing 500 of 5,005 licenses… current rows remain visible` rather than
+    being presented as an empty fleet (observed at all four widths);
   * `src/components/dispenser-workspace.tsx` (License Pass) and
-    `src/components/messages-workspace.tsx` use the same hook;
+    `src/components/messages-workspace.tsx` use the same hook. License Pass
+    filters a complete snapshot with no directory-search request, and Messages
+    keeps its result region busy instead of showing its empty-result copy;
   * `server/live-data.mjs` serves `/api/licenses/search` from the stored
     complete index through `searchIfReady` and only falls back to a direct
     provider lookup when no ready index exists, which is what keeps those
@@ -125,6 +144,7 @@ The coordinated implementation passed `npm run verify` (1,036 server/client test
 112 script tests), typecheck, lint, and `git diff --check`. Focused tests cover
 compact progress, session ownership revalidation, malformed progress, persisted
 delta retries, resets during writes, and the existing fresh-isolate resume path.
+The browser check reports 72 of 72 checks across the four widths.
 
 `server/storage/license-index-coordination.test.mjs` additionally verifies
 independent builder deduplication, exact resume offsets in a fresh isolate, late

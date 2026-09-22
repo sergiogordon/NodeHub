@@ -56,6 +56,10 @@ POLL_MS = 250
 READY_AFTER_POLLS = 6
 NODE_NAMES = ["Northstar", "Harbor", "Summit", "Cedar", "Orbit"]
 STAMP = "2026-09-22T16:00:00.000Z"
+# The shared directory search answers `building` here while the account-wide
+# index is still being assembled, which is the state Nodes, License Pass and
+# Messages have to render honestly.
+SEARCH_PREFIX = 500
 
 
 def alias_for(index):
@@ -303,6 +307,166 @@ def open_scenario(browser, width, scenario):
     return context, page, state, errors
 
 
+def search_body(matches, state_name):
+    building = state_name == "building"
+    return envelope(
+        "/api/licenses/search",
+        {
+            "source": "synthetic-fixture",
+            "query": "orbit",
+            "licenses": matches,
+            "pagination": {
+                "page": 1,
+                "pageSize": 100,
+                "returnedCount": len(matches),
+                "totalCount": TOTAL,
+                "nextPage": None,
+                "unavailable": False,
+            },
+            "counts": counts_for(matches),
+            "coverage": {
+                "state": state_name,
+                "indexedCount": SEARCH_PREFIX if building else TOTAL,
+                "providerTotal": TOTAL,
+                "indexedAt": None if building else STAMP,
+            },
+            "fetchedAt": STAMP,
+        },
+        state="partial" if building else "ok",
+    )
+
+
+def open_shared_scenario(browser, width, route_hash, snapshot="complete"):
+    """Open a workspace whose license search reads the shared account index.
+
+    Every page here reads the same account index. The search answers a
+    `building` coverage while detailed metadata is still arriving, which is the
+    state the pages have to render honestly. Pages that keep a complete
+    snapshot of their own get one, so their local filtering is what the check
+    exercises rather than a rebuild.
+    """
+    state = {"searches": 0, "inventoryCalls": 0}
+    context = browser.new_context(viewport={"width": width, "height": HEIGHT})
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    matches = [ALL_ROWS[index] for index in (200, 400)]
+
+    def handle_search(route):
+        state["searches"] += 1
+        body = search_body(matches, "building")
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    def handle_inventory(route):
+        state["inventoryCalls"] += 1
+        if snapshot == "complete":
+            body = inventory_body(ALL_ROWS, complete_coverage())
+        else:
+            body = inventory_body(ALL_ROWS[:PREFIX], building_coverage())
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+    page.route("**/api/licenses/search*", handle_search)
+    page.route("**/api/licenses/inventory*", handle_inventory)
+    page.goto(f"{BASE}/#{route_hash}", wait_until="domcontentloaded")
+    return context, page, state, errors
+
+
+def type_search(page, selector, text):
+    # The workspace mounts after the shell, so the field can lag the document.
+    # Wait for it rather than evaluating against a null node.
+    page.wait_for_selector(selector, timeout=20000)
+    page.evaluate(
+        """
+        ({ selector, text }) => {
+          const input = document.querySelector(selector);
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+          setter.call(input, text);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        """,
+        {"selector": selector, "text": text},
+    )
+
+
+def run_shared(browser, width, report):
+    """The shared index on Nodes, License Pass and Messages, at one width.
+
+    Each page reads the same account index. What matters is that a build in
+    progress is named as progress and never rendered as an empty account, and
+    that a page holding a complete snapshot keeps filtering locally instead of
+    waiting for the index.
+    """
+    run = {"scenario": "shared", "width": width}
+
+    # --- Nodes: fleet search against a building index -----------------------
+    context, page, state, errors = open_shared_scenario(browser, width, "/nodes")
+    type_search(page, 'input[name="nodes-search"]', "Orbit")
+    progress = page.get_by_text(f"Indexing {SEARCH_PREFIX} of 5,005", exact=False)
+    progress.wait_for(state="visible", timeout=15000)
+    nodes_text = page.inner_text("body")
+    run["nodesSearches"] = state["searches"]
+    report["checks"].append(
+        {
+            "scenario": "shared",
+            "width": width,
+            "name": "Nodes names the building index over the rows already on screen",
+            "ok": "current rows remain visible" in nodes_text,
+            "searches": state["searches"],
+        }
+    )
+    report["checks"].append(
+        {
+            "scenario": "shared",
+            "width": width,
+            "name": "Nodes never reports a building index as an empty fleet",
+            "ok": "No indexed licenses match these filters." not in nodes_text,
+        }
+    )
+    page.screenshot(path=str(OUT / f"shared-nodes-{width}.png"), full_page=False)
+    context.close()
+
+    # --- Messages: conversation target search against the same index --------
+    context, page, state, errors = open_shared_scenario(browser, width, "/messages")
+    type_search(page, 'input[name="message-search"]', "Orbit")
+    results = page.locator("#message-target-results")
+    results.wait_for(state="visible", timeout=15000)
+    expect(results).to_have_attribute("aria-busy", "true", timeout=15000)
+    message_text = results.inner_text()
+    run["messageSearches"] = state["searches"]
+    report["checks"].append(
+        {
+            "scenario": "shared",
+            "width": width,
+            "name": "Messages marks a building index busy instead of empty",
+            "ok": "No matching operators." not in message_text,
+            "text": message_text[:80],
+        }
+    )
+    page.screenshot(path=str(OUT / f"shared-messages-{width}.png"), full_page=False)
+    context.close()
+
+    # --- License Pass: the snapshot keeps filtering locally -----------------
+    context, page, state, errors = open_shared_scenario(browser, width, "/license-pass")
+    expect(page.get_by_role("list", name="Dispenser pool inventory")).to_be_visible(timeout=20000)
+    type_search(page, 'input[name="pool-search"]', "Orbit")
+    pool = page.get_by_role("list", name="Dispenser pool inventory")
+    expect(pool.get_by_text("Orbit", exact=False).first).to_be_visible(timeout=5000)
+    run["licensePassSearches"] = state["searches"]
+    report["checks"].append(
+        {
+            "scenario": "shared",
+            "width": width,
+            "name": "License Pass filters its loaded snapshot without waiting for the index",
+            "ok": state["searches"] == 0,
+            "searches": state["searches"],
+        }
+    )
+    page.screenshot(path=str(OUT / f"shared-license-pass-{width}.png"), full_page=False)
+    context.close()
+
+    report["runs"].append(run)
+
+
 def check_layout(name, width, report, layout, ok):
     report["checks"].append({"scenario": name, "width": width, "name": "layout stays inside the viewport", "ok": ok, "overflowPx": layout["overflowPx"]})
 
@@ -483,6 +647,7 @@ def main():
             for width in WIDTHS:
                 run_cold(browser, width, report)
                 run_refresh(browser, width, report)
+                run_shared(browser, width, report)
         finally:
             browser.close()
     failures = [check for check in report["checks"] if not check["ok"]]
