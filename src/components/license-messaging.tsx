@@ -20,6 +20,7 @@ function reasonLabel(reason: string) {
     BLOCKED_BY_ME: "You blocked this conversation",
     BLOCKED_BY_THEM: "The ULO blocked this conversation",
     NO_ACTIVE_LEASE: "No active lease",
+    HISTORICAL_CONVERSATION: "Previous lease conversation · read only",
     UNO_USER_NOT_FOUND: "ULO contact not found",
   };
   return labels[reason] ?? reason.replaceAll("_", " ").toLocaleLowerCase();
@@ -240,7 +241,7 @@ function TemplateTools({ identity, draft, templates, onTemplatesChange, onInsert
   </div>;
 }
 
-export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revision, onUnauthorized, autoAssist = false, preparedAssist }: HistoryContext & { licenseId: string; page: number; licenseAlias?: string | null; autoAssist?: boolean; preparedAssist?: MessageAssistItem }) {
+export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias, identity, revision, onUnauthorized, autoAssist = false, preparedAssist }: HistoryContext & { licenseId: string; conversationId?: string; page: number; licenseAlias?: string | null; autoAssist?: boolean; preparedAssist?: MessageAssistItem }) {
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<Resource<LicenseMessagingData> | null>(null);
   const [draft, setDraft] = useState("");
@@ -263,7 +264,7 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
   // The read identity stays stable across a manual refresh so `startResourceRead`
   // can hand back the last good snapshot while it revalidates and keep it on
   // screen if the refresh fails. `retry` only re-triggers the effect.
-  const readIdentity = [identity, licenseId, page, revision].join(":");
+  const readIdentity = [identity, licenseId, conversationId, page, revision].join(":");
   const draftKey = `${identity}:${licenseId}`;
   const resultRef = useRef<Resource<LicenseMessagingData> | null>(null);
   resultRef.current = result;
@@ -286,7 +287,7 @@ export function LicenseMessaging({ licenseId, page, licenseAlias, identity, revi
     }
   }, [assistResult, draft, readIdentity]);
 
-  useEffect(() => startResourceRead(readIdentity, signal => getLicenseMessaging(licenseId, page, undefined, signal), setResult, onUnauthorized, { previous: resultRef.current }), [readIdentity, retry, licenseId, page, onUnauthorized]);
+  useEffect(() => startResourceRead(readIdentity, signal => getLicenseMessaging(licenseId, page, undefined, signal, conversationId), setResult, onUnauthorized, { previous: resultRef.current }), [readIdentity, retry, licenseId, conversationId, page, onUnauthorized]);
   useEffect(() => {
     if (!assistRequested) return;
     return startResourceRead(readIdentity, signal => getLicenseMessageAssist(licenseId, page, undefined, signal), setAssistResult, onUnauthorized, { previous: assistRef.current });

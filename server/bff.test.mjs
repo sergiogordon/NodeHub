@@ -1223,6 +1223,22 @@ describe("fixture demo session guard", () => {
     assert.equal(contextBody.data.latestInboundMessageId, "fixture-message-1");
   });
 
+  it("loads the recent inbox without a scan and pages older history on demand", async () => {
+    const headers = { origin: "http://localhost:5173" };
+    const result = await fetch(`${localBaseUrl}/api/licenses/messaging/inbox`, { headers });
+    const envelope = await result.json();
+    assert.equal(result.status, 200);
+    assert.equal(envelope.data.items[0].conversationId, "fixture-conversation-1");
+    assert.equal(envelope.data.items[0].licenseId, "fixture-license-1");
+    assert.equal(envelope.data.next, null);
+    const older = await fetch(`${localBaseUrl}/api/licenses/messaging/inbox?${new URLSearchParams({ asOf: envelope.data.asOf, cutoff: envelope.data.cutoff, older: "1" })}`, { headers });
+    assert.deepEqual((await older.json()).data.items, []);
+    const malformed = await fetch(`${localBaseUrl}/api/licenses/messaging/inbox?asOf=nope`, { headers });
+    assert.equal(malformed.status, 400);
+    const external = await fetch(`${externalBaseUrl}/api/licenses/messaging/inbox`, { headers: { origin: "https://preview.example.com" } });
+    assert.equal(external.status, 503);
+  });
+
   it("runs an account-wide manual scan, persists its run, and reports fixture coverage", async () => {
     const headers = { origin: "http://localhost:5173" };
     const response = await fetch(`${localBaseUrl}/api/licenses/messaging/scan`, { method: "POST", headers });

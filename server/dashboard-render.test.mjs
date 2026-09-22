@@ -544,7 +544,7 @@ test("Licenses hands an account-scoped selection to License Pass without a secon
   assert.ok(source.includes("const inventoryActive = licensesActive || licensePassActive"));
   assert.ok(source.includes("enabled: inventoryActive"));
   // The 20-row paginated catalog is no longer read for License Pass.
-  assert.ok(source.includes('const licenses = useResource(authenticated && active === "Messages", licenseLoader'));
+  assert.ok(!source.includes("const licenses = useResource("), "Messages uses the paginated inbox, not a license catalog read");
   assert.ok(!source.includes('["License Pass", "Messages"].includes(active)'));
   assert.ok(source.includes("initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution}"));
   assert.ok(source.includes("handoff={handoff} onRemoveLicenseId={removeHandoffLicense}"));
@@ -773,13 +773,13 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   assert.ok(inbox.indexOf("Search all licenses by alias or ID") < inbox.indexOf("Browse leased operators"), "search must lead the browse fallback");
   // The inbox has explicit operational filters and a manual account-wide scan;
   // it does not imply that the current provider page is the whole queue.
-  for (const label of ["Needs you", "Drafts ready", "Waiting", "All conversations", "Scan messages"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
-  assert.match(inbox, /Scan is manual and requires an active NodeHub session/);
+  for (const label of ["Needs you", "Drafts ready", "Waiting", "All conversations", "Prepare drafts", "Refresh history"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
+  assert.match(inbox, /Recent conversations load automatically when connected/);
   assert.doesNotMatch(inbox, /Reply triage queue|Prepare replies for this queue|Current page · max 12|does not scan thousands of licenses/);
   const workspaceSource = readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8");
   assert.match(workspaceSource, /data-message-mode=\{mode\}/);
   assert.match(workspaceSource, /setMode\(mode === "broadcast" \? "inbox" : "broadcast"\)/);
-  assert.match(workspaceSource, /aria-controls="message-target-results"/);
+  assert.match(workspaceSource, /aria-controls=\{active \? "message-target-results"/);
 
   // A failed account summary must not erase the inbox, and it must not read as
   // a definite empty account.

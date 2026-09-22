@@ -1,3 +1,4 @@
+import { clearMessageInboxCache } from './lib/message-inbox';
 import { createElement, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Download, LoaderCircle, RefreshCw } from "lucide-react";
 import { Badge } from "./components/ui/badge";
@@ -8,7 +9,7 @@ import { DataTable } from "./components/data-table";
 import { MetricStrip } from "./components/metric-strip";
 import { formatDate as dateLabel, formatRewardsUsd as reward, formatTimestampUtc } from "./lib/reward-format";
 import { RewardValuationNote } from "./components/reward-valuation-note";
-import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getLicensesOverview, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts, type LicenseInventorySnapshot, type LicenseRecord } from "./lib/bff-client";
+import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts, type LicenseInventorySnapshot, type LicenseRecord } from "./lib/bff-client";
 import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection, WalletRequestCancelled } from "./lib/wallet";
 import { endDemoSession, getAccountSession, signIn, signOut, signedOutSession, startDemoSession, SignInError, type AccountSession } from "./lib/session";
 import { connectionPresentation } from "./lib/connection-state";
@@ -471,24 +472,24 @@ export function App() {
   const previousSessionKey = useRef(sessionKey);
   useEffect(() => {
     if (previousSessionKey.current !== sessionKey) {
+      clearMessageInboxCache();
       clearResourceCache(previousSessionKey.current);
       previousSessionKey.current = sessionKey;
     }
   }, [sessionKey]);
   const expireSession = useCallback(() => {
     if (identity !== "signed-out") invalidateLicenseInventory(identity);
+    clearMessageInboxCache();
     clearResourceCache(sessionKey);
     setSession(signedOutSession);
     setAuthErrorCode(null);
     setAuthError("Your account session has ended. Sign in to Unetwork again to reload your data.");
   }, [identity, sessionKey]);
-  const [licensePage, setLicensePage] = useState(1), [nodePage, setNodePage] = useState(1);
+  const [nodePage, setNodePage] = useState(1);
   const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
-  const licenseLoader = useCallback((signal?: AbortSignal) => getLicensesOverview(licensePage, undefined, signal), [licensePage]);
   const pendingLicenseRewardsLoader = useCallback((signal?: AbortSignal) => getLicensePendingRewards(undefined, signal), []);
   const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(nodePage, undefined, signal), [nodePage]);
   useEffect(() => {
-    setLicensePage(1);
     setNodePage(1);
     setEarningCounts(null);
     const view = parseLicenseViewState();
@@ -502,11 +503,6 @@ export function App() {
     });
   }, []);
   const summary = useResource(authenticated && ["Overview", "Rewards", "Trends", "Insights", "Tasks"].includes(active) && !(active === "Insights" && insightsState.view === "network"), loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
-  // Licenses no longer reads the 20-row provider page: its catalog comes from the
-  // cached snapshot and its live columns from the complete fleet scan below.
-  // License Pass now reuses the complete inventory snapshot, so the 20-row
-  // paginated catalog is only read for the Messages license-target picker.
-  const licenses = useResource(authenticated && active === "Messages", licenseLoader, identity + ":licenses:" + licensePage, revision, expireSession, { cacheKey: `licenses:${identity}:${licensePage}`, scopeKey: sessionKey });
   const pendingLicenseRewards = useResource(pendingRewardsReady, pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession, { cacheKey: `pending-rewards:${identity}`, scopeKey: sessionKey });
   // One account-scoped, on-demand scan is shared by Licenses, Nodes, Insights,
   // and Trends. Keeping it above route changes retains a completed result while
@@ -515,7 +511,7 @@ export function App() {
   const inventory = useLicenseInventorySnapshot({ identity, enabled: inventoryActive, onUnauthorized: expireSession });
   const nodes = useResource(authenticated && ["Overview", "Nodes", "Trends", "Insights"].includes(active), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession, { cacheKey: `nodes:${identity}:${nodePage}`, scopeKey: sessionKey });
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession, { cacheKey: `bridge:${identity}`, scopeKey: sessionKey });
-  const account = useResource(authenticated && ["Security", "Settings", "Messages", "License Pass"].includes(active), loadAccount, identity, revision, expireSession, { cacheKey: `account:${identity}`, scopeKey: sessionKey });
+  const account = useResource(authenticated && ["Security", "Settings", "License Pass"].includes(active), loadAccount, identity, revision, expireSession, { cacheKey: `account:${identity}`, scopeKey: sessionKey });
   // The bridge reference is only needed to decorate the signed-out wallet
   // card. Avoid starting it during an already-authenticated dashboard load.
   const publicConfig = useResource(!authenticated && !checking, loadPublicConfig, "public", revision, undefined, { cacheKey: "public:config", scopeKey: "public" });
@@ -523,6 +519,7 @@ export function App() {
   useEffect(() => {
     if (session.authenticated && !session.demo && ((wallet.address && wallet.address.toLowerCase() !== session.walletAddress?.toLowerCase()) || (wallet.chainId && wallet.chainId !== session.chainId))) {
       if (identity !== "signed-out") invalidateLicenseInventory(identity);
+      clearMessageInboxCache();
       clearResourceCache(sessionKey);
       setSession(signedOutSession); void signOut().catch(() => {});
     }
@@ -565,6 +562,7 @@ export function App() {
       if (session.demo) {
         await endDemoSession();
         if (identity !== "signed-out") invalidateLicenseInventory(identity);
+        clearMessageInboxCache();
         clearResourceCache(sessionKey);
         setSession(signedOutSession);
         setRevision(v => v + 1);
@@ -572,6 +570,7 @@ export function App() {
       }
       const r = await signOut();
       if (identity !== "signed-out") invalidateLicenseInventory(identity);
+      clearMessageInboxCache();
       clearResourceCache(sessionKey);
       setSession(signedOutSession);
       if (!r.upstreamRevoked) setAuthError("You are signed out of NodeHub. Unetwork’s session revocation could not be confirmed.");
@@ -595,7 +594,7 @@ export function App() {
     }
     catch (error) { setAuthErrorCode(error instanceof SignInError ? error.code : null); setAuthError(error instanceof SignInError ? error.message : "NodeHub could not check the account session. Refresh and try again."); throw error; }
   }, [refreshWallet]);
-  const loading = summary.loading || licenses.loading || pendingLicenseRewards.loading || fleet.resource?.loading === true || nodes.loading || bridge.loading || account.loading || taskLoading;
+  const loading = summary.loading || pendingLicenseRewards.loading || fleet.resource?.loading === true || nodes.loading || bridge.loading || account.loading || taskLoading;
   return <DashboardShell active={active} connection={connection} walletLabel={session.demo ? "Demo wallet · Local chain" : wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} theme={theme.theme} onToggleTheme={theme.toggle} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
     {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <DailyAllocationsProvider key={"account-content:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} enabled={DAILY_ALLOCATIONS_SURFACES.has(active) && !(active === "Insights" && insightsState.view === "network")}><Suspense fallback={<WorkspaceLoading />}>
@@ -610,7 +609,7 @@ export function App() {
       : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <LazyInsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} scan={fleet} identity={identity} revision={revision} onUnauthorized={expireSession} view="overview" />}</Surface>
       : active === "Tasks" ? <LazyTasksWorkspace identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} accountPendingMicros={summary.data?.pendingMicros ?? null} accountPendingFetchedAt={summary.data?.fetchedAt ?? summary.receivedAt ?? null} accountPendingLoading={summary.loading} accountPendingError={summary.error ?? summary.refreshError ?? (summary.missing.includes("rewards.allocations-summary") ? "Account pending reward summary unavailable" : null)} accountPendingPartial={summary.partial} />
       : active === "License Pass" ? <LazyDispenserWorkspace snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(inventoryActive, inventory.resource)} handoff={handoff} onRemoveLicenseId={removeHandoffLicense} terms={account.data?.wallet ?? null} missing={inventory.resource?.missing ?? []} historyContext={{ identity, revision, onUnauthorized: expireSession }} onSelectionChange={updateHandoffSelection} />
-      : active === "Messages" ? <LazyMessagesWorkspace data={account.data} missing={account.missing} accountError={account.error} onRetryAccount={refresh} licenses={licenses.data} licensesMissing={licenses.error ? [...licenses.missing, "licenses.list"] : licenses.missing} licensesLoading={licenses.loading} targetPagination={<Pagination label="Messaging license targets" page={licensePage} info={licenses.data?.pagination} loading={licenses.loading} onChange={setLicensePage} />} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
+      : active === "Messages" ? <LazyMessagesWorkspace missing={[]} scopeKey={sessionKey} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
       : active === "Bridge" ? <Surface value={bridge} onRetry={refresh}>{data => <Bridge data={data} />}</Surface> : <Surface value={account} onRetry={refresh}>{(data, missing) => <Account data={data} missing={missing} settings={active === "Settings"} accent={theme.accent} onAccentColorChange={theme.setAccentColor} onAccentColorReset={theme.resetAccent} />}</Surface>}
     </Suspense></DailyAllocationsProvider>}
     {shouldRenderDeferredEarningLicenses(authenticated, active, insightsState.view) && <Suspense fallback={null}><DeferredEarningLicenses key={"earning-licenses:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} onCountsChange={setEarningCounts} initialCounts={earningCounts} daily={summary.data?.daily ?? null} rewardWindows={summary.data?.rewardWindows} dailyUnavailable={!summary.data || summary.missing.includes("rewards.daily-statistics")} sourceReady={summary.data !== null || summary.error !== null} demo={session.demo === true} /></Suspense>}
