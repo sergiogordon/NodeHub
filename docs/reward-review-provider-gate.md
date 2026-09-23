@@ -99,6 +99,12 @@ It still rejects a missing uptime field. This resolves the response-shape
 failure, but provides no evidence for owner attribution, UTC boundaries,
 or settlement semantics.
 
+PR #17 deployed the fix through staging acceptance and production smoke on
+2026-09-23. The same signed-in `ac0b` history then loaded 26 daily rows in the
+30-day view, including a September 23 reward displayed as $0.12 while uptime
+remained unknown (`—`). This is live rendering evidence for the nullable shape,
+not an exact owner-share or settlement proof.
+
 The official portal showed the September 23 `27ef` incentive at 14:21 with no
 timezone label; NodeHub's provider allocation table showed a license-owner
 entry of approximately the same amount at 19:21 UTC. The five-hour difference
@@ -135,7 +141,7 @@ API owner. No inquiry has been sent:
 ## Current rollout state
 
 Read-only Wrangler checks on 2026-09-23 found `0012_reward_review_automation.sql`
-pending in both `nodehub-staging` and `nodehub-production`. Main later merged
+pending in both `nodehub-staging` and `nodehub-production`. Main later deployed
 the nullable-uptime history fix as PR #17; this feature branch is not deployed.
 No remote migration or deployment was performed for this work. The current
 [`deploy.yml`](../.github/workflows/deploy.yml) has no staging-only input: a
