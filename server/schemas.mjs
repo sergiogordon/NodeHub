@@ -222,8 +222,12 @@ export function assertStatisticsLicenseDaily(body) {
   assertObjectArray(body, "statistics_license_daily");
   for (const row of body) {
     assertString(row.date, "statistics_license_daily_date");
-    assertNumber(row.uptime, "statistics_license_daily_uptime");
-    if (row.uptime < 0 || row.uptime > 1) throw new Error("INVALID_SCHEMA_STATISTICS_LICENSE_DAILY_UPTIME");
+    // The live RPC can return a reward row before an uptime value is reported.
+    // Preserve null as unknown; it must never be coerced to zero.
+    if (row.uptime !== null) {
+      assertNumber(row.uptime, "statistics_license_daily_uptime");
+      if (row.uptime < 0 || row.uptime > 1) throw new Error("INVALID_SCHEMA_STATISTICS_LICENSE_DAILY_UPTIME");
+    }
     assertInteger(row.sumMicros, "statistics_license_daily_sum_micros");
     assertInteger(row.allocationCount, "statistics_license_daily_allocation_count");
     if (!Array.isArray(row.buckets) || row.buckets.some((bucket) => typeof bucket !== "string")) {

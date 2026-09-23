@@ -364,7 +364,7 @@ export const observedEndpoints = [
     safety: "read-observed",
     payload: "unknown",
     requestShape: "{ licenseId, startDate, endDate }",
-    responseShape: "Array<{ date, uptime, sumMicros, allocationCount, buckets: string[] }> (daily rows may be sparse; license subject authorization and range semantics remain unverified)",
+    responseShape: "Array<{ date, uptime: number | null, sumMicros, allocationCount, buckets: string[] }> (null uptime observed on live reward rows; daily rows may be sparse; license subject authorization and range semantics remain unverified)",
   },
   {
     id: "statistics.license-events",

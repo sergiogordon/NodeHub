@@ -275,6 +275,14 @@ category mix; incidental provider fields are not exposed.
 Fixture mode deliberately returns unavailable for this route; it does not
 invent a working authenticated history.
 
+A signed-in production comparison on 2026-09-23 found that the daily RPC can
+return `uptime: null` on reward rows. The initial numeric-only validator made
+one such row fail the entire selected history window. The follow-up adapter
+accepts only numeric uptime in [0, 1] or null, preserves null as unknown, and
+keeps that day's reward and allocation values available. Missing rows and null
+uptime remain distinct from zero uptime. Owner-share, UTC boundary, pending,
+and settlement semantics are still separately gated for scheduled review.
+
 Verification after this addition: build and all 128 tests pass; client artifact,
 contract, and secret scans pass. Tests include the complete local HTTP
 authentication-to-history path with an isolated simulated provider, membership
