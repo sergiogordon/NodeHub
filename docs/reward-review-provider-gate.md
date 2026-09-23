@@ -57,11 +57,56 @@ download in the signed-in browser session. No exposed screen showed a raw
 The existing NodeHub browser session had expired. Reauthentication reached a
 Coinbase Wallet sign-message request, but the browser automation's URL policy
 blocked access to the extension prompt and explicitly prohibited alternate
-routes to it. Sign-in was cancelled. A fresh NodeHub session, completed by the
-wallet owner through the normal wallet UI, is needed to inspect the live daily
-history row. This is a read-only authentication signature, not a transfer or
-spending approval. Until then the browser comparison is useful corroboration,
-not sufficient evidence to enable scheduled reward evaluation.
+routes to it. The wallet owner later completed the normal sign-in, enabling a
+read-only live history comparison.
+
+At approximately 21:42 UTC, NodeHub's production `statistics_license_daily`
+read for the license ending `ac0b` showed the UI error mapped to
+`PROVIDER_SCHEMA_INVALID` in both the 30-day and one-day windows. A retry failed
+the same way. The record is
+therefore **Not evaluated**; its missing history must not be interpreted as
+zero earnings. A second, online leased license ending `27ef` returned 30 daily
+rows. Its September 22 row displayed 44.98% uptime and about 0.06 UP, and its
+September 23 row displayed 47.69% uptime and about 0.06 UP. NodeHub and U-Dash
+both showed a 45% UNO share for that license. The official Unetwork ledger
+showed one 0.0594 UP **License Owner Incentive** to it under September 23;
+U-Dash's 1D UNO display was also 0.0594 UP. This is a useful owner-share
+cross-check for one day, but NodeHub's UI rounds the RPC amount to cents, so it
+does not prove the exact `sumMicros` value.
+
+U-Dash showed 0.014 UP pending for `27ef`, with an expected unlock on September
+29. Neither the official ledger screen nor NodeHub's daily table identifies
+which daily `sumMicros` rows include that pending amount. There is still no
+confirmed adjacent-midnight sample or provider settlement rule. The sampled
+cross-checks and the successful 30-row response do not lift this gate.
+
+### Exact provider confirmation requested
+
+The remaining contract questions are ready to send to Unetwork Support or its
+API owner. No inquiry has been sent:
+
+> We are validating a read-only UNO reward review using
+> `statistics_license_daily(licenseId, startDate, endDate)`. Please confirm:
+>
+> 1. Is each row's `sumMicros` the amount credited to the authenticated license
+>    owner (UNO), after the applicable lease split, including for leased
+>    licenses? Can it include an operator (ULO) share or any uncredited total?
+> 2. Is `date` the UTC calendar date of allocation `completedAt`, `createdAt`,
+>    or another event? Are `startDate` and `endDate` inclusive UTC dates?
+> 3. Are allocations whose `availableAt` is in the future or whose
+>    `isCompleted` is false included in `sumMicros`? Can a completed UTC day's
+>    amount change, and what field or rule, if any, marks it final?
+> 4. Do `uptime` and `sumMicros` always cover the same license and UTC date?
+>    When a date row is omitted, does that mean unknown, zero, or something
+>    else? Can `uptime`, `sumMicros`, `allocationCount`, or `buckets` be null?
+>
+> Our signed-in account has a leased example ending `27ef` with a 45% UNO
+> share, a 0.0594 UP owner incentive on September 23, and a separate pending
+> amount. A different leased example ending `ac0b` produces a response that
+> our previously captured daily-row schema cannot validate, even for a
+> one-day range. Please provide the current response schema or a redacted
+> example for such a row. We can provide complete IDs through a private
+> support channel if needed.
 
 ## Current rollout state
 

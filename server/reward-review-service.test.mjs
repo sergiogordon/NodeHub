@@ -169,6 +169,28 @@ test("a late qualifying record from the three-day refresh enters the next mornin
   assert.equal((await fixture.service.generateDraft({ tenantId: TENANT, action: "generate" })).draftId, drafts[0].draftId);
 });
 
+test("a schema-invalid license stays not evaluated while valid findings remain available", async () => {
+  const fixture = makeService({
+    ids: [{ id: "license_invalid", alias: "Invalid history" }, { id: "license_valid", alias: "Valid history" }],
+    history: async range => {
+      if (range.licenseId === "license_invalid") throw new ProviderError("PROVIDER_SCHEMA_INVALID", 502);
+      return dateHistory({ amount: "9000" })(range);
+    },
+  });
+  await enableRewardReview(fixture.service);
+  const run = await fixture.service.manualRun({ tenantId: TENANT, kind: "reward_review" });
+  assert.equal(run.state, "partial");
+  assert.equal(run.totalLicenses, 2);
+  assert.equal(run.evaluatedCount, 4);
+  assert.equal(run.notEvaluatedCount, 4);
+  assert.equal(run.qualifyingCount, 4);
+  assert.equal((await fixture.service.listCases({ tenantId: TENANT, state: "open" })).length, 1);
+  const drafts = await fixture.service.listDrafts({ tenantId: TENANT, reportingDate: REPORT_DATE });
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].caseCount, 1);
+  assert.equal(drafts[0].evidence[0].licenseId, "license_valid");
+});
+
 test("provider history reads stay at two concurrent while evaluating two thousand licenses", async () => {
   const ids = Array.from({ length: 2000 }, (_, index) => ({ id: "license_" + String(index).padStart(4, "0"), alias: null }));
   const fixture = makeService({ ids, history: dateHistory() });
