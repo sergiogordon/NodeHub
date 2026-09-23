@@ -142,6 +142,7 @@ test("the deployed staging shape is accepted now that entitlement state is durab
     UNETWORK_ALLOWED_ORIGINS: "https://staging.nodehub.example",
     DB: fakeDb(),
     NODEHUB_STORAGE_KEY: STORAGE_KEY,
+    AUTOMATION_QUEUE: { async send() {} },
   };
 
   assert.equal(typeof createBffRequestHandler({ env }), "function");

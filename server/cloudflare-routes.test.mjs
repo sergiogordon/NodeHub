@@ -161,6 +161,7 @@ function workerEnv(db) {
     BFF_MODE: "live",
     UNETWORK_ALLOWED_ORIGINS: WORKER_ORIGIN,
     NODEHUB_STORAGE_KEY: STORAGE_KEY,
+    AUTOMATION_QUEUE: { async send() {} },
     STRIPE_WEBHOOK_SECRET: STRIPE_SECRET,
     DB: db,
     ASSETS,
@@ -361,6 +362,20 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     assert.equal(envelope.data.messaging.conversationCount, 0);
     // The wallet row is a settings projection: the address itself stays server-side.
     assert.equal("walletAddress" in envelope.data.wallet, false);
+  });
+
+  it("automation reads accept a same-host browser GET without Origin while writes require Origin", async () => {
+    const read = await call(env, "/api/automation/status", { headers: { cookie: sessionCookie } });
+    assert.equal(read.status, 200, await read.clone().text());
+    assert.equal((await read.json()).data.providerSemanticsVerified, false);
+
+    const write = await call(env, "/api/automation/preferences", {
+      method: "POST",
+      headers: { cookie: sessionCookie, "content-type": "application/json" },
+      body: JSON.stringify({ rewardReviewEnabled: false, messageTriageEnabled: false, uptimeThresholdBasisPoints: 9000, rewardThresholdMicros: "10000" }),
+    });
+    assert.equal(write.status, 403);
+    assert.equal((await write.json()).error.code, "AUTH_ORIGIN_REQUIRED");
   });
 
   it("the assist routes refuse the anonymous caller", async () => {

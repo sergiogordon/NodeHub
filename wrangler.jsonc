@@ -22,6 +22,17 @@
   "observability": {
     "enabled": true
   },
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
+  "queues": {
+    "producers": [
+      { "binding": "AUTOMATION_QUEUE", "queue": "nodehub-automation-dev" }
+    ],
+    "consumers": [
+      { "queue": "nodehub-automation-dev", "max_batch_size": 10, "max_retries": 8, "dead_letter_queue": "nodehub-automation-dev-failed" }
+    ]
+  },
   // Every request goes through the Worker first so the static policy (CSP,
   // nosniff, referrer-policy, frame-options, cache rules) always applies. The
   // Worker then serves the file itself from the ASSETS binding.
@@ -82,6 +93,17 @@
         // deliberately answers 421, because it is not the canonical host.
         "UNETWORK_ALLOWED_ORIGINS": "https://staging.unetworknodes.io"
       },
+      "triggers": {
+        "crons": ["*/15 * * * *"]
+      },
+      "queues": {
+        "producers": [
+          { "binding": "AUTOMATION_QUEUE", "queue": "nodehub-staging-automation" }
+        ],
+        "consumers": [
+          { "queue": "nodehub-staging-automation", "max_batch_size": 10, "max_retries": 8, "dead_letter_queue": "nodehub-staging-automation-failed" }
+        ]
+      },
       "assets": {
         "directory": "./dist",
         "binding": "ASSETS",
@@ -126,6 +148,17 @@
         // are the fixed `unitynodes.io` pair the provider's web3 exchange
         // requires, and only the statement's origin names this host.
         "UNETWORK_ALLOWED_ORIGINS": "https://manage.unetworknodes.io"
+      },
+      "triggers": {
+        "crons": ["*/15 * * * *"]
+      },
+      "queues": {
+        "producers": [
+          { "binding": "AUTOMATION_QUEUE", "queue": "nodehub-automation" }
+        ],
+        "consumers": [
+          { "queue": "nodehub-automation", "max_batch_size": 10, "max_retries": 8, "dead_letter_queue": "nodehub-automation-failed" }
+        ]
       },
       "assets": {
         "directory": "./dist",

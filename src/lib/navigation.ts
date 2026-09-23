@@ -34,7 +34,7 @@ export const DASHBOARD_NAVIGATION: readonly DashboardNavigationGroup[] = [
 ];
 export const DASHBOARD_PAGES: readonly DashboardPageDefinition[] = DASHBOARD_NAVIGATION.flatMap(group => group.pages);
 
-export const INSIGHTS_VIEWS = ["overview", "network"] as const;
+export const INSIGHTS_VIEWS = ["overview", "network", "reward-review"] as const;
 export type InsightsView = typeof INSIGHTS_VIEWS[number];
 export const INSIGHTS_PERIODS = ["7D", "30D", "90D", "All"] as const;
 export type InsightsPeriod = typeof INSIGHTS_PERIODS[number];
@@ -224,7 +224,7 @@ export function parseInsightsState(hash = readHash()): InsightsState {
 
 export function buildInsightsHash({ view = "overview", period = "7D", context = parseOperatorContext() }: { view?: InsightsView; period?: InsightsPeriod; context?: OperatorContext } = {}) {
   const params = new URLSearchParams();
-  if (view === "network") params.set("view", "network");
+  if (view !== "overview") params.set("view", view);
   if (period !== "7D") params.set("period", period);
   if (context.window !== "30d") params.set("window", context.window);
   if (context.licenseId) params.set("license", context.licenseId);

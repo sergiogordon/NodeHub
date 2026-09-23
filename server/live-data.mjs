@@ -3,7 +3,7 @@ import { APP_READ_ROUTES, getObservedRoute } from "./route-registry.mjs";
 import { assertBridgeConfig, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingSummary, normalizeWalletSettings, normalizeRewardsWithdrawals, assertAppEnvelope } from "./schemas.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { parseReadQuery, pageMetadata } from "./read-query.mjs";
-import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistory } from "./license-history.mjs";
+import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistory, validateLicenseHistoryRange } from "./license-history.mjs";
 import { EARNING_LICENSES_ROUTE, countEarningLicenses } from "./earning-licenses.mjs";
 import { createEarningLicenseSnapshotStore, earningSnapshotSessionKey } from "./earning-license-history.mjs";
 import { LICENSE_MANAGEMENT_ROUTE, parseLicenseManagementQuery, normalizeLicenseManagement } from "./license-management.mjs";
@@ -634,6 +634,13 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return identities.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased }));
   }
 
+  async function readLicenseDailyHistory(session, { licenseId, startDate, endDate, verifiedMembership } = {}) {
+    const range = validateLicenseHistoryRange({ licenseId, startDate, endDate });
+    if (!Array.isArray(verifiedMembership) || !verifiedMembership.some(row => row?.id === licenseId)) throw new ProviderError("LICENSE_NOT_AVAILABLE", 404);
+    const rows = await readSource("statistics.license-daily", session, undefined, { licenseId, startDate, endDate });
+    return normalizeLicenseHistory(rows, range);
+  }
+
   /**
    * Account-scoped rows for License Pass pool admission and post-write
    * readback. The identity read supplies the bound/leased booleans; the
@@ -689,5 +696,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readOwnedLicense, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversation, readLicenseIdentities, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readOwnedLicense, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

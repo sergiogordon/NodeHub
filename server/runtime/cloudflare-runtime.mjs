@@ -180,5 +180,37 @@ export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = conso
     }
   }
 
-  return Object.freeze({ config, host, fetch: handle });
+  async function scheduled(controller) {
+    if (typeof api.automation?.scheduled !== "function") throw new Error("AUTOMATION_SCHEDULE_HANDLER_UNAVAILABLE");
+    return api.automation.scheduled(controller);
+  }
+
+  async function queue(batch) {
+    if (typeof api.automation?.process !== "function") throw new Error("AUTOMATION_QUEUE_HANDLER_UNAVAILABLE");
+    for (const message of batch.messages ?? []) {
+      const workId = message.body?.workId;
+      if (typeof workId !== "string" || !/^work-[A-Za-z0-9-]{8,96}$/.test(workId)) {
+        console.error(JSON.stringify({ event: "automation_queue_message_invalid" }));
+        message.ack();
+        continue;
+      }
+      try {
+        const result = await api.automation.process(workId);
+        if (result.state === "retry") message.retry({ delaySeconds: Math.max(1, Math.min(3600, result.delaySeconds ?? 60)) });
+        else if (result.state === "rescheduled") {
+          if (typeof env.AUTOMATION_QUEUE?.send !== "function") throw new Error("AUTOMATION_QUEUE_BINDING_REQUIRED");
+          await env.AUTOMATION_QUEUE.send({ workId });
+          message.ack();
+        } else if (result.state === "busy") message.retry({ delaySeconds: 30 });
+        else if (result.state === "failed") message.retry({ delaySeconds: 3600 });
+        else message.ack();
+      } catch (error) {
+        const code = typeof error?.code === "string" && /^[A-Z0-9_:-]{1,96}$/.test(error.code) ? error.code : "AUTOMATION_QUEUE_PROCESS_FAILED";
+        console.error(JSON.stringify({ event: "automation_queue_process_failed", code }));
+        message.retry({ delaySeconds: 60 });
+      }
+    }
+  }
+
+  return Object.freeze({ config, host, fetch: handle, scheduled, queue });
 }

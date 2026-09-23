@@ -44,6 +44,7 @@ export function assertProductionConfig(env, config, { durableStores = {} } = {})
   if (deployment === CLOUDFLARE_DEPLOYMENT) {
     const db = env.DB;
     if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("PRODUCTION_D1_BINDING_REQUIRED");
+    if (!env.AUTOMATION_QUEUE || typeof env.AUTOMATION_QUEUE.send !== "function") throw new Error("PRODUCTION_AUTOMATION_QUEUE_REQUIRED");
     if (typeof env.NODEHUB_STORAGE_KEY !== "string" || !KEY_PATTERN.test(env.NODEHUB_STORAGE_KEY)) throw new Error("PRODUCTION_ENCRYPTED_STORAGE_REQUIRED");
     // A Worker must never be told to read a filesystem path it cannot own, and
     // a leftover per-store key is the same misconfiguration: the runtime would

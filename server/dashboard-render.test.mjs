@@ -11,26 +11,26 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
 const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace } from './components/messages-workspace';\nexport { MessageBroadcastPanel } from './components/messages-broadcast';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
-const sourceWithRewardAnalytics = source + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { buildRewardAnalytics } from './lib/reward-analytics';\nexport { DailyAllocationsContext, DailyAllocationsProvider, DAILY_ALLOCATIONS_SURFACES, visibleDailyAllocations, settledDailyAllocations } from './components/daily-allocations-provider';\nexport { buildDailyAllocationSeries, parseDailyAllocations } from './lib/daily-allocations';";
+const sourceWithRewardAnalytics = source + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { AutomationWorkspace } from './components/automation-workspace';\nexport { RewardReviewWorkspace } from './components/reward-review-workspace';\nexport { buildRewardAnalytics } from './lib/reward-analytics';\nexport { DailyAllocationsContext, DailyAllocationsProvider, DAILY_ALLOCATIONS_SURFACES, visibleDailyAllocations, settledDailyAllocations } from './components/daily-allocations-provider';\nexport { buildDailyAllocationSeries, parseDailyAllocations } from './lib/daily-allocations';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const bundle = await build({
   stdin: { contents: sourceWithRewardAnalytics + "\nexport { DataTable, Pagination, RecordDetails, Rewards, Licenses, Nodes, Bridge, Account, Surface, ConnectAccountCard, startResourceRead, DashboardShell };\nexport { Trend } from './components/earnings-trend';\nexport { Overview } from './components/overview-dashboard';\nexport { LicenseHistory } from './components/license-history';\nexport { LicenseInventory } from './components/license-inventory';\nexport { NetworkAnalytics } from './components/network-analytics';\nexport { WorkspaceActions } from './components/workspace-actions';\nexport { SettingsWorkspace } from './components/settings-workspace';\nexport { AccountPlanSummary } from './components/account-plan-summary';\nexport { ConnectionStatus } from './components/account-connection';\nexport { BffClientError } from './lib/bff-client';\nexport { ThemeToggle } from './components/theme-toggle';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
-  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", external: ["react", "react/jsx-runtime"], logLevel: "silent",
+  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", loader: { ".css": "empty" }, external: ["react", "react/jsx-runtime"], logLevel: "silent",
 });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
 const policyBundle = await build({
   stdin: { contents: source, loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
-  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", external: ["react", "react/jsx-runtime"], logLevel: "silent",
+  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", loader: { ".css": "empty" }, external: ["react", "react/jsx-runtime"], logLevel: "silent",
 });
 const policyCompiled = { exports: {} };
 new Function("require", "module", "exports", policyBundle.outputFiles[0].text)(createRequire(import.meta.url), policyCompiled, policyCompiled.exports);
 const networkBundle = await build({
   stdin: { contents: source + "\nexport { NetworkIncentivesDetail } from './components/network-incentives-workspace';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
-  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", external: ["react", "react/jsx-runtime"], logLevel: "silent",
+  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", loader: { ".css": "empty" }, external: ["react", "react/jsx-runtime"], logLevel: "silent",
 });
 const networkCompiled = { exports: {} };
 new Function("require", "module", "exports", networkBundle.outputFiles[0].text)(createRequire(import.meta.url), networkCompiled, networkCompiled.exports);
@@ -44,6 +44,8 @@ globalThis.__NODEHUB_SYNC_COMPONENTS__ = {
   NetworkAnalytics: compiled.exports.NetworkAnalytics,
   WorkspaceActions: compiled.exports.WorkspaceActions,
   SettingsWorkspace: compiled.exports.SettingsWorkspace,
+  AutomationWorkspace: compiled.exports.AutomationWorkspace,
+  RewardReviewWorkspace: compiled.exports.RewardReviewWorkspace,
   AccountPlanSummary: compiled.exports.AccountPlanSummary,
 };
 const views = compiled.exports;
@@ -1034,7 +1036,8 @@ test("overview leads with three reward balances then the existing fleet summary"
   assert.doesNotMatch(html, /signal-ticker|Recent payouts|Operator shortcuts|Your network/);
   assert.doesNotMatch(html, /manage\.unetwork\.io|Projected|Next 30|licenses earning each day/);
   const healthy = render("Overview", { missing: [], data: { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: 0 } }, statistics: { licensePerformance: [] }, statisticsMissing: [] });
-  assert.match(healthy, /All clear/);
+  assert.match(healthy, /Checking current account and reward-review status/);
+  assert.doesNotMatch(healthy, /All clear/);
   assert.doesNotMatch(healthy, /attention-footnote/);
   const fleetError = render("Overview", { missing: [], statisticsError: "Fleet read failed", data: { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: 0 } } });
   assert.match(fleetError, /Fleet signals are unavailable/);

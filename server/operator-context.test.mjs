@@ -22,6 +22,7 @@ test("Insights route query validates view and period and preserves them through 
   const context = { licenseId: "owned-license-1" };
   assert.equal(isValidOperatorContextQuery("#/insights?view=network&period=90D&window=7d"), true);
   assert.equal(isValidOperatorContextQuery("#/insights?view=overview"), true);
+  assert.equal(isValidOperatorContextQuery("#/insights?view=reward-review"), true);
   for (const hash of ["#/insights?view=other", "#/insights?period=1D", "#/insights?view=network&view=overview", "#/insights?period=90D&period=7D"]) assert.equal(isValidOperatorContextQuery(hash), false);
   assert.equal(operatorContextHref("#/insights?view=network&period=90D", { licenseId: "owned-license-1" }), "#/insights?license=owned-license-1&view=network&period=90D");
 });

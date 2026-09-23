@@ -244,6 +244,110 @@ export type MessageScanItem = {
 };
 export type MessageScanResult = { run: MessageScanRun; items: MessageScanItem[] };
 
+export type AutomationKind = "reward_review" | "message_triage";
+export type AutomationPreferences = {
+  tenantId: string;
+  rewardReviewEnabled: boolean;
+  messageTriageEnabled: boolean;
+  uptimeThresholdBasisPoints: number;
+  rewardThresholdMicros: string;
+  updatedAt: string;
+};
+export type AutomationRun = {
+  tenantId: string;
+  runId: string;
+  kind: AutomationKind;
+  scheduleKey: string;
+  reportingDate: string | null;
+  uptimeThresholdBasisPoints: number | null;
+  rewardThresholdMicros: string | null;
+  state: "queued" | "running" | "completed" | "partial" | "failed" | "paused";
+  startedBy: string;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  totalLicenses: number | null;
+  evaluatedCount: number;
+  notEvaluatedCount: number;
+  qualifyingCount: number;
+  failureCount: number;
+  errorCode: string | null;
+  sourceRunId?: string | null;
+};
+export type AutomationStatus = {
+  preferences: AutomationPreferences;
+  providerSemanticsVerified: boolean;
+  providerGateCode: string | null;
+  connectionStatus: "connected" | "reconnect_required";
+  lastSuccessfulRun: AutomationRun | null;
+  nextRewardRun: string | null;
+  nextMessageRun: string | null;
+  latestRewardRun: AutomationRun | null;
+  latestMessageRun: AutomationRun | null;
+  recentRuns: AutomationRun[];
+};
+export type RewardReviewEvidence = {
+  evidenceId?: string;
+  runId?: string;
+  caseId: string;
+  licenseId: string;
+  alias: string | null;
+  reportingDate: string;
+  state: "qualifies" | "recovered" | "observed" | "not_evaluated";
+  uptime: number | null;
+  uptimeThresholdBasisPoints: number;
+  rewardThresholdMicros: string;
+  ownerRewardMicros: string | null;
+  observedAt: string;
+  failureCode?: string | null;
+  firstOccurrence: string;
+  latestOccurrence: string;
+};
+export type RewardReviewCase = {
+  tenantId: string;
+  caseId: string;
+  licenseId: string;
+  alias: string | null;
+  state: "open" | "resolved" | "dismissed";
+  firstOccurrence: string;
+  latestOccurrence: string;
+  supportStatus: "unreported" | "waiting" | "responded";
+  supportResponse: string | null;
+  supportResponseAt: string | null;
+  measuredRecovery: "not_established" | "recovered";
+  recoveryDate: string | null;
+  firstMarkedSentAt: string | null;
+  lastMarkedSentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  evidence?: RewardReviewEvidence[];
+  latestEvidence?: RewardReviewEvidence | null;
+};
+export type RewardReviewDraft = {
+  tenantId: string;
+  draftId: string;
+  reportingDate: string;
+  uptimeThresholdBasisPoints: number;
+  rewardThresholdMicros: string;
+  kind: "initial" | "follow_up";
+  version: number;
+  recipient: string;
+  subject: string;
+  body: string;
+  caseIds: string[];
+  evidence: RewardReviewEvidence[];
+  caseCount?: number;
+  evidenceCount?: number;
+  state: "draft" | "marked_sent";
+  evidenceStale: boolean;
+  markedSentAt: string | null;
+  markedSentBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+export type RewardReviewDashboard = { status: AutomationStatus; cases: RewardReviewCase[]; drafts: RewardReviewDraft[] };
+export type RewardReviewSummary = { openCaseCount: number; unreportedCaseCount: number; waitingForSupportCount: number; latestRun: AutomationRun | null; providerSemanticsVerified: boolean; providerGateCode: string | null };
+
 export type SupportBrainContextMessage = {
   id: string;
   body: string;
@@ -571,6 +675,73 @@ export function getMessageScanStatus(runId: string, fetcher?: typeof fetch, sign
 
 export function retryMessageScan(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
   return messageScanRequest("/api/licenses/messaging/scan/retry", "POST", { runId }, fetcher, signal);
+}
+
+async function automationRequest<T>(path: string, method: "GET" | "POST", body?: object, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<T> {
+  const response = await fetcher(path, {
+    method,
+    credentials: "same-origin",
+    cache: "no-store",
+    signal,
+    headers: body ? { "content-type": "application/json", accept: "application/json" } : { accept: "application/json" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  let result: any;
+  try { result = await response.json(); } catch { throw new BffClientError("AUTOMATION_RESULT_INVALID", response.status || 502); }
+  if (!response.ok || result?.version !== 1 || !result?.data) throw new BffClientError(result?.error?.code ?? "AUTOMATION_REQUEST_FAILED", response.status || 502, result?.requestId);
+  return result.data as T;
+}
+
+export function getAutomationStatus(fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<AutomationStatus>("/api/automation/status", "GET", undefined, fetcher, signal);
+}
+
+export function saveAutomationPreferences(value: Omit<AutomationPreferences, "tenantId" | "updatedAt">, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<AutomationPreferences>("/api/automation/preferences", "POST", value, fetcher, signal);
+}
+
+export function startAutomationRun(kind: AutomationKind, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<AutomationRun>("/api/automation/run", "POST", { kind }, fetcher, signal);
+}
+
+export function retryAutomationRun(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<AutomationRun>("/api/automation/retry", "POST", { runId }, fetcher, signal);
+}
+
+export function getRewardReviewDashboard(fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<RewardReviewDashboard>("/api/reward-review", "GET", undefined, fetcher, signal);
+}
+
+export function getRewardReviewSummary(fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<RewardReviewSummary>("/api/reward-review/summary", "GET", undefined, fetcher, signal);
+}
+
+export function getRewardReviewCase(caseId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<RewardReviewCase>(`/api/reward-review/cases/${encodeURIComponent(caseId)}`, "GET", undefined, fetcher, signal);
+}
+
+export function updateRewardReviewCase(caseId: string, patch: { state?: "resolved" | "dismissed"; supportResponse?: string }, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<RewardReviewCase>(`/api/reward-review/cases/${encodeURIComponent(caseId)}`, "POST", patch, fetcher, signal);
+}
+
+export function getRewardReviewDraft(draftId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<RewardReviewDraft>(`/api/reward-review/drafts/${encodeURIComponent(draftId)}`, "GET", undefined, fetcher, signal);
+}
+
+export function prepareRewardReviewDraft(input: { action: "generate" | "regenerate" | "follow_up"; draftId?: string; caseIds?: string[] }, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<RewardReviewDraft>("/api/reward-review/drafts", "POST", input, fetcher, signal);
+}
+
+export function saveRewardReviewDraft(draftId: string, patch: { recipient?: string; subject?: string; body?: string }, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<RewardReviewDraft>(`/api/reward-review/drafts/${encodeURIComponent(draftId)}`, "POST", patch, fetcher, signal);
+}
+
+export function markRewardReviewDraftSent(draftId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return automationRequest<RewardReviewDraft>(`/api/reward-review/drafts/${encodeURIComponent(draftId)}/mark-sent`, "POST", {}, fetcher, signal);
+}
+
+export function rewardReviewCsvUrl(draftId: string) {
+  return `/api/reward-review/export?draftId=${encodeURIComponent(draftId)}`;
 }
 
 function supportBrainInvalid() {

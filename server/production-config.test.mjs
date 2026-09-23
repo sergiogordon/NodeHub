@@ -22,11 +22,12 @@ test("hosted live mode requires HTTPS, durable encrypted stores and disabled dev
 });
 
 const d1 = { prepare() {}, batch() {} };
-const workerEnv = { NODE_ENV: "production", NODEHUB_DEPLOYMENT: "cloudflare-workers", NODEHUB_STORAGE_KEY: "d".repeat(64), DB: d1 };
+const workerEnv = { NODE_ENV: "production", NODEHUB_DEPLOYMENT: "cloudflare-workers", NODEHUB_STORAGE_KEY: "d".repeat(64), DB: d1, AUTOMATION_QUEUE: { send() {} } };
 
 test("the Cloudflare deployment proves durable storage with a D1 binding plus the Worker Secret", () => {
   assert.throws(() => assertProductionConfig({ ...workerEnv, DB: undefined }, config), /D1_BINDING_REQUIRED/);
   assert.throws(() => assertProductionConfig({ ...workerEnv, DB: { prepare() {} } }, config), /D1_BINDING_REQUIRED/);
+  assert.throws(() => assertProductionConfig({ ...workerEnv, AUTOMATION_QUEUE: undefined }, config), /AUTOMATION_QUEUE_REQUIRED/);
   assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY: undefined }, config), /ENCRYPTED_STORAGE_REQUIRED/);
   assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_STORAGE_KEY: "e".repeat(63) }, config), /ENCRYPTED_STORAGE_REQUIRED/);
   assert.throws(() => assertProductionConfig({ ...workerEnv, NODEHUB_DEPLOYMENT: "something-else" }, config), /LIVE_MODE_LOCAL_ONLY/);

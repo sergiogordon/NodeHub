@@ -121,6 +121,11 @@ const ACCOUNT_READS = [
   // writes, so the round trip below is what proves the deployed Worker and D1
   // actually store and return it rather than only answering the read.
   "/api/dashboard-layouts",
+  // These reads prove that the automation routes can reach the migrated D1
+  // schema on the deployed Worker, while scheduled reward review stays gated.
+  "/api/automation/status",
+  "/api/automation/preferences",
+  "/api/reward-review/summary",
 ];
 
 console.log(targetHeader());
@@ -327,6 +332,27 @@ if (signedIn) {
       `status=${read.status} state=${read.json?.state ?? read.json?.error?.code ?? "unknown"}`,
     );
   }
+
+  const automation = await call("/api/automation/status", { cookie: browser.header() });
+  record(
+    "reward evaluation remains gated on the deployed Worker",
+    automation.status === 200
+      && automation.json?.data?.providerSemanticsVerified === false
+      && automation.json?.data?.providerGateCode === "REWARD_PROVIDER_RECORD_SEMANTICS_UNVERIFIED"
+      && automation.json?.data?.preferences?.rewardReviewEnabled === false,
+    `status=${automation.status} gate=${automation.json?.data?.providerGateCode ?? "missing"}`,
+  );
+
+  const refusedOptIn = await call("/api/automation/preferences", {
+    method: "POST",
+    cookie: browser.header(),
+    body: { rewardReviewEnabled: true, messageTriageEnabled: false, uptimeThresholdBasisPoints: 9000, rewardThresholdMicros: "10000" },
+  });
+  record(
+    "reward opt-in is refused while provider semantics are unverified",
+    refusedOptIn.status === 409 && refusedOptIn.json?.error?.code === "REWARD_PROVIDER_RECORD_SEMANTICS_UNVERIFIED",
+    `status=${refusedOptIn.status} code=${refusedOptIn.json?.error?.code ?? "missing"}`,
+  );
 
   // A layout save is the only write this lane performs, and it is the only way
   // to see that the deployed D1 store really round-trips account state. The

@@ -70,14 +70,15 @@ test("attention center keeps summary items visible while fleet statistics load",
   assert.doesNotMatch(loading, /No attention items from the current reads/);
 });
 
-test("attention center reports a clear state only after the statistics read settles", () => {
+test("attention center withholds All clear until reward-review status also settles", () => {
   const clear = renderToStaticMarkup(createElement(attention.AttentionCenter, {
     summary,
     summaryMissing: [],
     statistics: { licensePerformance: [] },
     statisticsMissing: [],
   }));
-  assert.match(clear, /All clear/);
+  assert.match(clear, /Checking current account and reward-review status/);
+  assert.doesNotMatch(clear, /All clear/);
   assert.doesNotMatch(clear, /Checking current fleet signals/);
 
   const items = attention.buildAttentionItems({ summary, summaryMissing: ["licenses.list"], summaryMissingLabels: ["License inventory"] });

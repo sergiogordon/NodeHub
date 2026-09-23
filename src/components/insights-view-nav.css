@@ -1,0 +1,21 @@
+.insights-view-nav {
+  --iv-space: 12px;
+  --iv-height: 40px;
+  --iv-label-size: 11px;
+  display: flex;
+  gap: var(--iv-space);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+}
+.insights-view-nav a {
+  display: inline-flex;
+  min-height: var(--iv-height);
+  flex: 0 0 auto;
+  align-items: center;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  font-size: var(--iv-label-size);
+  font-weight: 550;
+}
+.insights-view-nav a:hover { color: var(--text-strong); }
+.insights-view-nav a[aria-current="page"] { border-color: var(--accent); color: var(--text-strong); font-weight: 650; }
