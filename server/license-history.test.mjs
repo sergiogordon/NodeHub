@@ -69,30 +69,22 @@ test("missing sessions and failed membership never reach license history", async
   assert.equal(calls, 2);
 });
 
-test("opt-in daily schema diagnostics log expected field types without account values", async () => {
-  const prior = process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS;
-  const originalWarn = console.warn;
-  const warnings = [];
-  process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS = "1";
-  console.warn = value => warnings.push(String(value));
-  try {
-    const live = createLiveData({
-      sessions: { requireSession: async () => ({ subjectId: "private-subject", walletAddress: "private-wallet", accessToken: "private-token" }) },
-      request: async path => path.endsWith("licenses_get_all_ids") ? [member] : [{ date: "2026-09-23", uptime: null, sumMicros: "59400", allocationCount: 1, buckets: ["private-task"], licenseId: "private-license" }],
-    });
-    await assert.rejects(live.load(LICENSE_HISTORY_ROUTE, {}, params()), { code: "PROVIDER_SCHEMA_INVALID" });
-  } finally {
-    console.warn = originalWarn;
-    if (prior === undefined) delete process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS;
-    else process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS = prior;
-  }
-  const logged = warnings.filter(value => value.includes('"event":"license-daily-field-types"'));
-  assert.equal(logged.length, 1);
-  const shape = JSON.parse(logged[0]);
-  assert.deepEqual(shape.fields.uptime, ["null"]);
-  assert.deepEqual(shape.fields.sumMicros, ["string"]);
-  assert.deepEqual(shape.bucketItemTypes, ["string"]);
-  assert.doesNotMatch(logged[0], /private|59400|licenseId/);
+test("daily reward rows keep null uptime unknown without losing valid earnings", async () => {
+  const sourceRow = { date: new Date().toISOString().slice(0, 10), uptime: null, sumMicros: 59400, allocationCount: 1, buckets: ["proof-of-work"] };
+  const live = createLiveData({
+    sessions: { requireSession: async () => ({ subjectId: "account-a", walletAddress: "test-wallet", accessToken: "test-token" }) },
+    request: async path => path.endsWith("licenses_get_all_ids") ? [member] : [sourceRow],
+  });
+  const result = await live.load(LICENSE_HISTORY_ROUTE, {}, params("owned-license", 1));
+  assert.equal(result.state, "ok");
+  assert.deepEqual(result.data.daily, [{ date: sourceRow.date, uptime: null, amountMicros: "59400", allocationCount: 1, buckets: ["proof-of-work"] }]);
+  assert.equal(uptimeGeometry(result.data.daily, sourceRow.date, sourceRow.date).points.length, 0);
+
+  const missingUptime = createLiveData({
+    sessions: { requireSession: async () => ({ subjectId: "account-a", walletAddress: "test-wallet", accessToken: "test-token" }) },
+    request: async path => path.endsWith("licenses_get_all_ids") ? [member] : [{ ...sourceRow, uptime: undefined }],
+  });
+  await assert.rejects(missingUptime.load(LICENSE_HISTORY_ROUTE, {}, params("owned-license", 1)), { code: "PROVIDER_SCHEMA_INVALID" });
 });
 
 test("license history rejects out-of-window, duplicate, invalid, or excess daily rows", () => {
@@ -128,4 +120,7 @@ test("uptime chart uses fixed percentage axes and breaks across sparse days", ()
   assert.equal(result.points[2].x, 735);
   assert.equal(uptimeGeometry([{ date: "2026-09-01", uptime: 0.5 }], "2026-09-01", "2026-09-01").points[0].x, 410);
   assert.equal(uptimeGeometry([{ date: "2026-09-01", uptime: NaN }], "2026-09-01", "2026-09-01").points.length, 0);
+  const nullGap = uptimeGeometry([{ date: "2026-09-01", uptime: 0.5 }, { date: "2026-09-02", uptime: null }, { date: "2026-09-03", uptime: 0.7 }], "2026-09-01", "2026-09-03");
+  assert.equal(nullGap.points.length, 2);
+  assert.equal((nullGap.line.match(/M/g) ?? []).length, 2);
 });

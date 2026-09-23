@@ -55,27 +55,6 @@ function reportShape(id, data, validationCode) {
   const safeCode = typeof validationCode === "string" && /^[A-Z0-9_]{1,96}$/.test(validationCode) ? validationCode : undefined;
   console.warn(JSON.stringify({ event: "upstream-field-types", source: id, fields: Object.fromEntries(Object.entries(fields).map(([key, types]) => [key, [...types]])), ...(safeCode ? { validationCode: safeCode } : {}) }));
 }
-// Temporary, opt-in diagnostic for the daily RPC. The log contains only
-// expected field types and a bounded validation code, never row values,
-// arbitrary provider keys, license IDs, or account credentials.
-function reportDailyShape(data, validationCode) {
-  if (process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS !== "1") return;
-  const rows = (Array.isArray(data) ? data : [data]).slice(0, 365);
-  const expected = ["date", "uptime", "sumMicros", "allocationCount", "buckets"];
-  const fields = Object.fromEntries(expected.map(field => [field, new Set()]));
-  const bucketItems = new Set();
-  for (const row of rows) {
-    for (const field of expected) {
-      if (!row || typeof row !== "object" || Array.isArray(row)) { fields[field].add("row-not-object"); continue; }
-      if (!Object.hasOwn(row, field)) { fields[field].add("missing"); continue; }
-      const value = row[field];
-      fields[field].add(value === null ? "null" : Array.isArray(value) ? "array" : typeof value);
-      if (field === "buckets" && Array.isArray(value)) for (const bucket of value.slice(0, 64)) bucketItems.add(bucket === null ? "null" : Array.isArray(bucket) ? "array" : typeof bucket);
-    }
-  }
-  const safeCode = typeof validationCode === "string" && /^[A-Z0-9_]{1,96}$/.test(validationCode) ? validationCode : "PROVIDER_SCHEMA_INVALID";
-  console.warn(JSON.stringify({ event: "license-daily-field-types", dataType: data === null ? "null" : Array.isArray(data) ? "array" : typeof data, fields: Object.fromEntries(expected.map(field => [field, [...fields[field]]])), bucketItemTypes: [...bucketItems], validationCode: safeCode }));
-}
 // Group membership is optional decoration on statistics rows. Keep strict
 // validation for the ownership-checked fleet scan, but let a malformed group
 // decoration degrade to unavailable metadata so core metrics remain readable.
@@ -139,7 +118,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     try {
       const validated = contract.validate(data);
       if (id === "messaging.conversation-for-lease") data = validated;
-    } catch (error) { reportShape(id, data, error?.message); if (id === "statistics.license-daily") reportDailyShape(data, error?.message); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
+    } catch (error) { reportShape(id, data, error?.message); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
     if (pagination?.source === id && data.length > pagination.pageSize) throw new ProviderError("PROVIDER_PAGE_SIZE_INVALID");
     // Defense in depth for payloads with explicit owner columns. Missing owner
     // fields fail closed — a row without the binding is not treated as a match.

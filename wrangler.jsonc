@@ -110,9 +110,6 @@
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
-        // Temporary type-only diagnostic for a failing per-license daily read.
-        // Remove after the provider row shape is captured and the adapter is fixed.
-        "NODEHUB_DAILY_SCHEMA_DIAGNOSTICS": "1",
         // Deployment intent for the two source-approved provider writes
         // (alias rename and future-lease-default saves). It is inert on its
         // own: each command also carries a source-controlled approval, and
