@@ -1,0 +1,29 @@
+# Scheduled message triage coverage
+
+The first production manual trigger of the scheduled triage path on 2026-09-23
+proved that Cron/Queue/D1 work executed, but account-wide conversation discovery
+exceeded the provider's response-size limit. The source scan recorded
+`coverage_state=unavailable` and `PROVIDER_RESPONSE_TOO_LARGE`, with zero
+candidates and zero drafts. The automation run incorrectly said `completed`.
+It did **not** establish that the inbox was clear.
+
+The follow-up changes use the provider's table-valued conversation RPC with a
+small projection, an unread filter, and an eight-row keyset page plus one
+sentinel. The provider cursor lives in D1 on the work item; Queue payloads still
+contain only the work ID. Each delivery rechecks the current authorized tenant
+session, scans a bounded page, and queues the next page until the unread walk
+ends. A missing, invalid, or oversized provider page now produces incomplete
+coverage rather than a successful run. A new message in the same conversation
+gets a distinct fallback dedupe key when the provider omits a message ID.
+
+Migrations `0013_automation_message_cursor.sql` and
+`0014_correct_incomplete_message_scans.sql` were applied separately to staging
+and production before the Worker release. The repair changed three production
+source scans with unavailable coverage from `completed` to `failed` and the
+associated automation run from `completed` to `failed`; a read-only check then
+found zero source scans still marked completed with incomplete coverage.
+
+The staging wallet-signed acceptance must now start a throwaway-account message
+triage run, wait for its Queue completion, and confirm that the source scan's
+coverage is complete. This verifies the live filtered RPC and Queue path
+before the production deployment. No acceptance step sends a message.

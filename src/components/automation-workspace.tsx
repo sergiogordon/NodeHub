@@ -158,7 +158,14 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
       setDraft(draftFromPreferences(preferences));
       dirtyRef.current = false;
       setDirty(false);
-      setNotice("Automation preferences saved.");
+      try {
+        await refresh();
+        setNotice("Automation preferences saved.");
+      } catch {
+        // The write already landed; keep its state and let Refresh recover the
+        // next scheduled time without implying the preference save failed.
+        setNotice("Automation preferences saved. Refresh to update the next run time.");
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Automation preferences could not be saved.");
     } finally {

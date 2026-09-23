@@ -1422,6 +1422,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         };
       }
       try {
+        if (automated) {
+          const page = await liveData.readUnreadMessagingConversationPage(session, { afterId: context?.messageCursor ?? null });
+          return {
+            coverage: { state: page.nextCursor ? "partial" : "complete", source: "messaging.conversations", reason: page.nextCursor ? "MORE_UNREAD_CONVERSATIONS" : null },
+            candidates: page.candidates,
+            nextCursor: page.nextCursor,
+          };
+        }
         const rows = await liveData.readMessagingConversationSummaries(session);
         return {
           coverage: { state: "complete", source: "messaging.conversations", reason: null },

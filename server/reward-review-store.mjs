@@ -100,7 +100,7 @@ export function createRewardReviewStore({ now = Date.now } = {}) {
       const unique = tenantKey(value.tenantId, `${value.runId}:${value.kind}`);
       const priorId = workByRun.get(unique);
       if (priorId) return safeCopy(work.get(priorId));
-      const record = { state: "queued", attempts: 0, claimToken: null, claimExpiresAt: null, failureCode: null, ...safeCopy(value) };
+      const record = { state: "queued", attempts: 0, claimToken: null, claimExpiresAt: null, failureCode: null, messageCursor: null, ...safeCopy(value) };
       work.set(record.workId, record);
       workByRun.set(unique, record.workId);
       return safeCopy(record);

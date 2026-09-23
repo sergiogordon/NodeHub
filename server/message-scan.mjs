@@ -93,12 +93,12 @@ export function normalizeMessageScanCandidate(value) {
   const providerMessageId = text(value.providerMessageId ?? value.messageId ?? value.latestMessageId, null, 320);
   const licenseId = text(value.licenseId, null, 320);
   if (!conversationId && !licenseId) throw error("MESSAGE_SCAN_CANDIDATE_ID_MISSING");
+  const latestActivityAt = text(value.latestActivityAt ?? value.lastMessageAt, null, 40);
   const dedupeKey = providerMessageId
     ? `message:${providerMessageId}`
     : conversationId
-      ? `conversation:${conversationId}`
+      ? `conversation:${conversationId}${latestActivityAt ? `:${latestActivityAt}` : ""}`
       : `license:${licenseId}`;
-  const latestActivityAt = text(value.latestActivityAt ?? value.lastMessageAt, null, 40);
   return Object.freeze({
     dedupeKey,
     providerMessageId,
@@ -315,9 +315,11 @@ function candidateSort(a, b) {
 
 function normalizeDiscovery(value) {
   const input = value && typeof value === "object" ? value : {};
+  if (input.nextCursor != null && (typeof input.nextCursor !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(input.nextCursor))) throw error("MESSAGE_SCAN_CURSOR_INVALID", 502);
   const raw = Array.isArray(input.candidates) ? input.candidates : [];
   const candidates = [];
   const seen = new Set();
+  let invalidCount = 0;
   for (const candidate of raw) {
     try {
       const normalized = normalizeMessageScanCandidate(candidate);
@@ -327,10 +329,17 @@ function normalizeDiscovery(value) {
     } catch {
       // A malformed provider row is a coverage limitation, not permission to
       // treat an unverified conversation as an inbox item.
+      invalidCount += 1;
     }
     if (candidates.length >= MESSAGE_SCAN_MAX_CANDIDATES) break;
   }
-  return { coverage: normalizeCoverage(input.coverage), candidates: candidates.sort(candidateSort), reason: text(input.reason, null, 160) };
+  const coverage = normalizeCoverage(input.coverage);
+  const truncated = raw.length > MESSAGE_SCAN_MAX_CANDIDATES;
+  return {
+    coverage: (truncated || invalidCount > 0) && coverage.state === "complete"
+      ? normalizeCoverage({ ...coverage, state: "partial", reason: truncated ? "MESSAGE_SCAN_CANDIDATE_LIMIT" : "MESSAGE_SCAN_CANDIDATE_INVALID" }) : coverage,
+    candidates: candidates.sort(candidateSort), reason: text(input.reason, null, 160), nextCursor: input.nextCursor ?? null,
+  };
 }
 
 /**
@@ -415,10 +424,14 @@ export function createMessageScanService({ store = createMessageScanStore(), dis
     }
     await Promise.all(Array.from({ length: Math.min(concurrency, filtered.length || 1) }, () => worker()));
     const final = store.readRun({ tenantId, runId: run.runId });
-    const state = final.failureCount > 0 ? (final.processedCount > final.failureCount ? "partial" : "failed") : "completed";
-    const completed = store.updateRun({ tenantId, runId: run.runId, patch: { state, coverage: discovery.coverage } });
+    const state = final.failureCount > 0
+      ? (final.processedCount > final.failureCount ? "partial" : "failed")
+      : discovery.coverage.state === "complete" ? "completed"
+        : discovery.coverage.state === "partial" || final.processedCount > 0 ? "partial" : "failed";
+    const errorCode = discovery.coverage.state === "complete" ? null : code(discovery.coverage.reason, "MESSAGE_SCAN_DISCOVERY_INCOMPLETE");
+    const completed = store.updateRun({ tenantId, runId: run.runId, patch: { state, coverage: discovery.coverage, errorCode } });
     audit("message_scan_completed", tenantId, { state });
-    return { run: completed, items: outcomes.filter(Boolean).map(clone) };
+    return { run: completed, items: outcomes.filter(Boolean).map(clone), nextCursor: discovery.nextCursor };
   }
 
   function start({ tenantId, startedBy, mode = "scan", context = null } = {}) {
