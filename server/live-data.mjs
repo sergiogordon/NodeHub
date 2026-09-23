@@ -617,14 +617,14 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
 
   async function readUnreadMessagingConversationPage(session, { afterId = null } = {}) {
     // Project only fields needed for discovery. The unbounded account-wide RPC
-    // exceeds the provider response limit for large inboxes. Eight candidates
+    // exceeds the provider response limit for large inboxes. Four candidates
     // plus one sentinel leave room for conversation reads in this invocation.
     if (afterId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(afterId)) throw new ProviderError("MESSAGE_SCAN_CURSOR_INVALID", 400);
     const path = "/rest/v1/rpc/messaging_conversations_list?select=id,licenseId,licenseAlias,lastMessageAt,unreadCount,isArchived"
-      + "&unreadCount=gt.0&order=id.asc&limit=9" + (afterId ? `&id=gt.${afterId}` : "");
+      + "&unreadCount=gt.0&order=id.asc&limit=5" + (afterId ? `&id=gt.${afterId}` : "");
     const rows = await request(path, { method: "POST", accessToken: session.accessToken, body: {} });
     try { assertMessagingConversations(rows); } catch { throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502); }
-    if (rows.length > 9) throw new ProviderError("MESSAGE_SCAN_PAGINATION_UNSUPPORTED", 502);
+    if (rows.length > 5) throw new ProviderError("MESSAGE_SCAN_PAGINATION_UNSUPPORTED", 502);
     let previous = afterId;
     for (const row of rows) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(row.id ?? "") || !/^[A-Za-z0-9_-]{1,128}$/.test(row.licenseId ?? "")
@@ -633,7 +633,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       }
       previous = row.id;
     }
-    const page = rows.slice(0, 8);
+    const page = rows.slice(0, 4);
     return {
       candidates: page.filter(row => row.isArchived !== true).map(row => ({
         conversationId: row.id, licenseId: row.licenseId,
@@ -641,7 +641,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         latestActivityAt: typeof row.lastMessageAt === "string" ? row.lastMessageAt : null,
         unreadCount: row.unreadCount,
       })),
-      nextCursor: rows.length === 9 ? page.at(-1).id : null,
+      nextCursor: rows.length === 5 ? page.at(-1).id : null,
     };
   }
 

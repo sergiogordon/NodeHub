@@ -30,7 +30,7 @@
       { "binding": "AUTOMATION_QUEUE", "queue": "nodehub-automation-dev" }
     ],
     "consumers": [
-      { "queue": "nodehub-automation-dev", "max_batch_size": 10, "max_retries": 8, "dead_letter_queue": "nodehub-automation-dev-failed" }
+      { "queue": "nodehub-automation-dev", "max_batch_size": 1, "max_retries": 8, "dead_letter_queue": "nodehub-automation-dev-failed" }
     ]
   },
   // Every request goes through the Worker first so the static policy (CSP,
@@ -101,7 +101,7 @@
           { "binding": "AUTOMATION_QUEUE", "queue": "nodehub-staging-automation" }
         ],
         "consumers": [
-          { "queue": "nodehub-staging-automation", "max_batch_size": 10, "max_retries": 8, "dead_letter_queue": "nodehub-staging-automation-failed" }
+          { "queue": "nodehub-staging-automation", "max_batch_size": 1, "max_retries": 8, "dead_letter_queue": "nodehub-staging-automation-failed" }
         ]
       },
       "assets": {
@@ -157,7 +157,7 @@
           { "binding": "AUTOMATION_QUEUE", "queue": "nodehub-automation" }
         ],
         "consumers": [
-          { "queue": "nodehub-automation", "max_batch_size": 10, "max_retries": 8, "dead_letter_queue": "nodehub-automation-failed" }
+          { "queue": "nodehub-automation", "max_batch_size": 1, "max_retries": 8, "dead_letter_queue": "nodehub-automation-failed" }
         ]
       },
       "assets": {

@@ -16,7 +16,7 @@ const SAFE_CODE = /^[A-Z0-9_:-]{1,96}$/;
 const MAX_PROVIDER_CONCURRENCY = 2;
 const LICENSES_PER_QUEUE_BATCH = 20;
 const MAX_QUEUE_ATTEMPTS = 8;
-const CLAIM_MS = 2 * 60 * 1000;
+const CLAIM_MS = 5 * 60 * 1000;
 
 export const AUTOMATION_STATUS_ROUTE = "/api/automation/status";
 export const AUTOMATION_PREFERENCES_ROUTE = "/api/automation/preferences";

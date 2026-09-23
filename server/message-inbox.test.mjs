@@ -164,15 +164,19 @@ test('scheduled unread discovery pages projected provider rows by a durable id c
   }));
   const live = createLiveData({ request: async path => {
     paths.push(path);
-    return path.includes('id=gt.conversation-08') ? unread.slice(8) : unread;
+    return path.includes('id=gt.conversation-08') ? unread.slice(8)
+      : path.includes('id=gt.conversation-04') ? unread.slice(4) : unread.slice(0, 5);
   } });
   const first = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' });
-  assert.equal(first.candidates.length, 8);
-  assert.equal(first.nextCursor, 'conversation-08');
-  assert.match(paths[0], /select=id,licenseId,licenseAlias,lastMessageAt,unreadCount,isArchived&unreadCount=gt\.0&order=id\.asc&limit=9/);
+  assert.equal(first.candidates.length, 4);
+  assert.equal(first.nextCursor, 'conversation-04');
+  assert.match(paths[0], /select=id,licenseId,licenseAlias,lastMessageAt,unreadCount,isArchived&unreadCount=gt\.0&order=id\.asc&limit=5/);
   const second = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' }, { afterId: first.nextCursor });
-  assert.deepEqual(second.candidates.map(item => item.conversationId), ['conversation-09']);
-  assert.equal(second.nextCursor, null);
-  const ignoredLimit = createLiveData({ request: async () => [...unread, { ...unread[8], id: 'conversation-10' }] });
+  assert.equal(second.candidates.length, 4);
+  assert.equal(second.nextCursor, 'conversation-08');
+  const third = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' }, { afterId: second.nextCursor });
+  assert.deepEqual(third.candidates.map(item => item.conversationId), ['conversation-09']);
+  assert.equal(third.nextCursor, null);
+  const ignoredLimit = createLiveData({ request: async () => unread.slice(0, 6) });
   await assert.rejects(ignoredLimit.readUnreadMessagingConversationPage({ accessToken: 'test-token' }), { code: 'MESSAGE_SCAN_PAGINATION_UNSUPPORTED' });
 });

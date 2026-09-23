@@ -127,6 +127,28 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
       if (row && !localRunIds.has(row.run_id)) memory.restoreRun(runFromRow(row));
       return memory.activeRun(tenantId);
     },
+    async recoverStaleScheduledRun({ tenantId, now = Date.now(), olderThanMs = 2 * 60 * 1000 } = {}) {
+      await this.hydrate();
+      if (!Number.isSafeInteger(now) || !Number.isSafeInteger(olderThanMs) || olderThanMs < 60_000) throw new Error("MESSAGE_SCAN_RECOVERY_TIME_INVALID");
+      const at = new Date(now).toISOString();
+      const cutoff = new Date(now - olderThanMs).toISOString();
+      const candidate = await db.prepare("SELECT run_id FROM message_scan_runs WHERE tenant_id = ? AND mode = 'scheduled' AND state = 'running' AND updated_at <= ?")
+        .bind(tenantId, cutoff).first();
+      if (!candidate) return false;
+      const changed = await db.prepare(`UPDATE message_scan_runs
+        SET state = CASE WHEN processed_count > 0 THEN 'partial' ELSE 'failed' END,
+            coverage_state = 'unavailable', coverage_reason = 'MESSAGE_SCAN_INTERRUPTED',
+            error_code = 'MESSAGE_SCAN_INTERRUPTED', completed_at = ?, updated_at = ?
+        WHERE tenant_id = ? AND run_id = ? AND mode = 'scheduled' AND state = 'running' AND updated_at <= ?
+          AND NOT EXISTS (SELECT 1 FROM automation_work_items work
+            WHERE work.tenant_id = message_scan_runs.tenant_id AND work.kind = 'message_triage'
+              AND work.state = 'running' AND (work.claim_expires_at IS NULL OR work.claim_expires_at > ?))`)
+        .bind(at, at, tenantId, candidate.run_id, cutoff, at).run();
+      if (Number(changed?.meta?.changes ?? 0) < 1) return false;
+      localRunIds.delete(candidate.run_id);
+      await this.refreshRun({ tenantId, runId: candidate.run_id });
+      return true;
+    },
     async flush() {
       if (pending.length === 0) return;
       const statements = pending.map(({ sql, params }) => db.prepare(sql).bind(...params));
