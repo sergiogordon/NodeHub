@@ -2568,7 +2568,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       await storage.hydrate();
       try {
         const work = await rewardReviewStore.getWork({ workId });
-        if (work?.kind === "message_triage") await messageScanStore.refreshActiveTenant?.({ tenantId: work.tenantId });
+        if (work?.kind === "message_triage") {
+          await messageScanStore.recoverStaleScheduledRun?.({ tenantId: work.tenantId });
+          await messageScanStore.refreshActiveTenant?.({ tenantId: work.tenantId });
+        }
         return await rewardAutomation.processWork(workId);
       }
       finally { await flushStorage(); }

@@ -8,7 +8,7 @@ candidates and zero drafts. The automation run incorrectly said `completed`.
 It did **not** establish that the inbox was clear.
 
 The follow-up changes use the provider's table-valued conversation RPC with a
-small projection, an unread filter, and an eight-row keyset page plus one
+small projection, an unread filter, and a four-row keyset page plus one
 sentinel. The provider cursor lives in D1 on the work item; Queue payloads still
 contain only the work ID. Each delivery rechecks the current authorized tenant
 session, scans a bounded page, and queues the next page until the unread walk
@@ -36,3 +36,12 @@ before the scan adapter flushed its buffered source row. The same signed-in
 lookup succeeded shortly afterward. The Queue worker now awaits the source
 scan flush before publishing automation completion. Tests cover both the
 two-isolate read-through and this commit-order boundary.
+
+A production run then advanced through several pages but one Queue invocation
+stopped before finishing its source scan, leaving a durable `running` scan row.
+Subsequent work attempts reported `MESSAGE_SCAN_ALREADY_RUNNING` and did not
+claim success. The Worker now retires only a scheduled scan whose D1 update is
+older than two minutes and whose tenant has no unexpired running work claim;
+it preserves the cursor so the page can be retried. Queue delivery is limited
+to one work item per invocation, and each unread page contains at most four
+candidates so provider reads remain bounded.

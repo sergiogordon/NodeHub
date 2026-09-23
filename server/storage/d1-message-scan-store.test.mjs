@@ -51,3 +51,31 @@ test("a warm isolate reads a scan completed by another isolate", async () => {
     assert.equal(reader.readRun({ tenantId: "acct_scan", runId: run.runId }).state, "completed");
   } finally { db.close(); }
 });
+
+test("only an abandoned scheduled scan loses its durable active lock", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    const tenantId = "acct_" + "a".repeat(32);
+    const old = "2026-09-23T12:00:00.000Z";
+    const now = Date.parse("2026-09-23T12:05:00.000Z");
+    const future = "2026-09-23T12:10:00.000Z";
+    await db.prepare("INSERT INTO accounts (id, unetwork_subject, wallet_address, plan_id, created_at, updated_at) VALUES (?, 'subject', ?, 'pilot', ?, ?)")
+      .bind(tenantId, "0x" + "a".repeat(40), old, old).run();
+    await db.prepare("INSERT INTO automation_runs (tenant_id, run_id, kind, schedule_key, state, started_by, started_at, updated_at) VALUES (?, 'run-recovery', 'message_triage', 'manual:recovery', 'running', 'subject', ?, ?)")
+      .bind(tenantId, old, old).run();
+    await db.prepare("INSERT INTO automation_work_items (work_id, tenant_id, run_id, kind, state, claim_token, claim_expires_at, available_at, created_at, updated_at) VALUES ('work-recovery', ?, 'run-recovery', 'message_triage', 'running', 'claim-one', ?, ?, ?, ?)")
+      .bind(tenantId, future, old, old, old).run();
+    await db.prepare("INSERT INTO message_scan_runs (tenant_id, run_id, started_by, started_at, updated_at, state, mode, coverage_state) VALUES (?, 'scan-recovery', 'subject', ?, ?, 'running', 'scheduled', 'partial')")
+      .bind(tenantId, old, old).run();
+    const store = createD1MessageScanStore({ db, storageKey: KEY });
+    await store.hydrate();
+    assert.equal(await store.recoverStaleScheduledRun({ tenantId, now }), false);
+    assert.equal(store.activeRun(tenantId), "scan-recovery");
+    await db.prepare("UPDATE automation_work_items SET state = 'retry', claim_token = NULL, claim_expires_at = NULL WHERE work_id = 'work-recovery'").run();
+    assert.equal(await store.recoverStaleScheduledRun({ tenantId, now }), true);
+    assert.equal(store.activeRun(tenantId), null);
+    assert.equal(store.readRun({ tenantId, runId: "scan-recovery" }).state, "failed");
+    assert.equal((await db.prepare("SELECT coverage_reason FROM message_scan_runs WHERE run_id = 'scan-recovery'").first()).coverage_reason, "MESSAGE_SCAN_INTERRUPTED");
+  } finally { db.close(); }
+});
