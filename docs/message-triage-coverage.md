@@ -30,7 +30,9 @@ before the production deployment. No acceptance step sends a message.
 
 The first staging run completed the Queue work with complete D1 source coverage,
 but its acceptance lookup returned `MESSAGE_SCAN_RUN_NOT_FOUND` from a warm
-Worker isolate. D1 held the matching source run. The scan adapter now refreshes
-that run from D1 before status reads and refreshes the tenant's active-run lock
-before another queued or manual scan. A two-isolate SQLite test reproduces and
-guards this read-through case.
+Worker isolate. A targeted D1 read-through fixed stale isolates, but the next
+staging run exposed a second ordering gap: the automation run became completed
+before the scan adapter flushed its buffered source row. The same signed-in
+lookup succeeded shortly afterward. The Queue worker now awaits the source
+scan flush before publishing automation completion. Tests cover both the
+two-isolate read-through and this commit-order boundary.

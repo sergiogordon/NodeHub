@@ -1471,6 +1471,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     },
   });
 
+  // Background scans and Queue work share one durable boundary. Serialize
+  // flushes so an automation completion cannot precede its source scan row.
+  let flushTail = Promise.resolve();
+  const flushStorage = () => {
+    const previous = flushTail.catch(() => {});
+    const current = previous.then(() => storage.flush());
+    flushTail = current.catch(() => {});
+    return current;
+  };
+
   const rewardAutomation = createRewardReviewService({
     store: rewardReviewStore,
     messageScan,
@@ -1481,18 +1491,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     sendQueue: typeof env.AUTOMATION_QUEUE?.send === "function"
       ? message => env.AUTOMATION_QUEUE.send(message)
       : null,
+    persistMessageScan: flushStorage,
   });
 
-  // Background message scans are started with a durable run id and finish
-  // after the HTTP response. Serialize lifecycle flushes so a D1 adapter's
-  // queued progress cannot be spliced by two overlapping flush calls.
-  let flushTail = Promise.resolve();
-  const flushStorage = () => {
-    const previous = flushTail.catch(() => {});
-    const current = previous.then(() => storage.flush());
-    flushTail = current.catch(() => {});
-    return current;
-  };
   /**
    * Run work that outlives the response that started it.
    *

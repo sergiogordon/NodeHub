@@ -368,7 +368,7 @@ if (signedIn) {
     record("message triage completes through staging Queue", observed?.state === "completed" && typeof observed.sourceRunId === "string", `state=${observed?.state ?? "not finished"}`);
     if (observed?.sourceRunId) {
       const scan = await call(`/api/licenses/messaging/scan/status?runId=${observed.sourceRunId}`, { cookie: browser.header() });
-      record("staging message discovery reports complete coverage", scan.status === 200 && scan.json?.data?.run?.coverage?.state === "complete", `status=${scan.status} coverage=${scan.json?.data?.run?.coverage?.state ?? "missing"}`);
+      record("staging message discovery reports complete coverage", scan.status === 200 && scan.json?.data?.run?.coverage?.state === "complete", `status=${scan.status} code=${scan.json?.error?.code ?? "none"} coverage=${scan.json?.data?.run?.coverage?.state ?? "missing"}`);
     }
   }
 

@@ -84,6 +84,7 @@ export function createRewardReviewService({
   readLicenseIdentities,
   readLicenseDailyHistory,
   sendQueue = null,
+  persistMessageScan = async () => {},
   semanticsVerified = REWARD_REVIEW_PROVIDER_SEMANTICS_VERIFIED,
   now = Date.now,
 } = {}) {
@@ -92,6 +93,7 @@ export function createRewardReviewService({
   if (typeof messageScan?.start !== "function") throw new Error("REWARD_REVIEW_MESSAGE_SCAN_INVALID");
   if (typeof readLicenseIdentities !== "function" || typeof readLicenseDailyHistory !== "function") throw new Error("REWARD_REVIEW_PROVIDER_DEPENDENCY_INVALID");
   if (sendQueue !== null && typeof sendQueue !== "function") throw new Error("REWARD_REVIEW_QUEUE_INVALID");
+  if (typeof persistMessageScan !== "function") throw new Error("REWARD_REVIEW_MESSAGE_PERSISTENCE_INVALID");
 
   const at = () => timestamp(now);
   const preferences = tenantId => store.getPreferences({ tenantId });
@@ -230,6 +232,9 @@ export function createRewardReviewService({
       context: { automation: true, messageCursor: work.messageCursor ?? null },
     });
     const completed = await started.result;
+    // The scan store buffers D1 writes. Publish its source run before the
+    // automation run becomes completed and visible to another Worker isolate.
+    await persistMessageScan();
     const current = await store.getRun({ tenantId: work.tenantId, runId: work.runId });
     const pageFailures = completed.run.failureCount ?? 0;
     const failureCount = (current?.failureCount ?? 0) + pageFailures;
