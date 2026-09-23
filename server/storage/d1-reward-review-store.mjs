@@ -44,7 +44,8 @@ function workOf(row) {
     workId: row.work_id, tenantId: row.tenant_id, runId: row.run_id, kind: row.kind,
     state: row.state, attempts: row.attempts, claimToken: row.claim_token ?? null,
     claimExpiresAt: row.claim_expires_at ?? null, availableAt: row.available_at,
-    failureCode: row.failure_code ?? null, createdAt: row.created_at, updatedAt: row.updated_at,
+    failureCode: row.failure_code ?? null, messageCursor: row.message_cursor ?? null,
+    createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
 
@@ -192,7 +193,7 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
       return workOf(row);
     },
     async updateWork({ workId, claimToken, patch = {} } = {}) {
-      const columns = { state: "state", availableAt: "available_at", failureCode: "failure_code" };
+      const columns = { state: "state", attempts: "attempts", availableAt: "available_at", failureCode: "failure_code", messageCursor: "message_cursor" };
       const entries = Object.entries(patch).filter(([key]) => columns[key]);
       if (!entries.length) return this.getWork({ workId });
       const sets = entries.map(([key]) => `${columns[key]} = ?`);

@@ -61,6 +61,7 @@ jobs:
       - name: Wallet-signed acceptance against staging
         env:
           ACCEPT_BASE_URL: https://staging.unetworknodes.io
+          ACCEPT_AUTOMATION: "1"
         run: npm run cf:accept
 
   production:

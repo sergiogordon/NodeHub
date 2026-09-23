@@ -55,7 +55,9 @@ test("D1 reward review store persists scoped runs, counters, evidence, drafts, a
     });
     const secondWork = await store.createWork({ tenantId: TENANT, runId: secondRun.runId, kind: "reward_review", workId: "work-review-0002", availableAt: AT, createdAt: AT });
     assert.equal(await store.claimWork({ workId: secondWork.workId, claimToken: "claim-three", now: NOW, claimExpiresAt: new Date(NOW + 60000).toISOString() }), null);
-    await store.updateWork({ workId: work.workId, claimToken: "claim-one", patch: { state: "completed" } });
+    await store.updateWork({ workId: work.workId, claimToken: "claim-one", patch: { state: "completed", attempts: 0, messageCursor: "conversation-08" } });
+    assert.equal((await store.getWork({ workId: work.workId })).messageCursor, "conversation-08");
+    assert.equal((await store.getWork({ workId: work.workId })).attempts, 0);
     assert.equal((await store.claimWork({ workId: secondWork.workId, claimToken: "claim-four", now: NOW, claimExpiresAt: new Date(NOW + 60000).toISOString() })).state, "running");
 
     await store.seedRunLicenses({ tenantId: TENANT, runId: run.runId, licenses: [{ id: "license_1", alias: "Alpha" }, { id: "license_2", alias: "Beta" }], updatedAt: AT });

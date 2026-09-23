@@ -1,6 +1,6 @@
 import { AUTHENTICATED_READ_CONTRACTS } from "./read-contracts.mjs";
 import { APP_READ_ROUTES, getObservedRoute } from "./route-registry.mjs";
-import { assertBridgeConfig, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingSummary, normalizeWalletSettings, normalizeRewardsWithdrawals, assertAppEnvelope } from "./schemas.mjs";
+import { assertBridgeConfig, assertMessagingConversations, normalizeBridgeRequests, normalizeKycStatus, normalizeMessagingSummary, normalizeWalletSettings, normalizeRewardsWithdrawals, assertAppEnvelope } from "./schemas.mjs";
 import { ProviderError } from "./provider-http.mjs";
 import { parseReadQuery, pageMetadata } from "./read-query.mjs";
 import { LICENSE_HISTORY_ROUTE, parseLicenseHistoryQuery, normalizeLicenseHistory, validateLicenseHistoryRange } from "./license-history.mjs";
@@ -615,6 +615,36 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     }));
   }
 
+  async function readUnreadMessagingConversationPage(session, { afterId = null } = {}) {
+    // Project only fields needed for discovery. The unbounded account-wide RPC
+    // exceeds the provider response limit for large inboxes. Eight candidates
+    // plus one sentinel leave room for conversation reads in this invocation.
+    if (afterId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(afterId)) throw new ProviderError("MESSAGE_SCAN_CURSOR_INVALID", 400);
+    const path = "/rest/v1/rpc/messaging_conversations_list?select=id,licenseId,licenseAlias,lastMessageAt,unreadCount,isArchived"
+      + "&unreadCount=gt.0&order=id.asc&limit=9" + (afterId ? `&id=gt.${afterId}` : "");
+    const rows = await request(path, { method: "POST", accessToken: session.accessToken, body: {} });
+    try { assertMessagingConversations(rows); } catch { throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502); }
+    if (rows.length > 9) throw new ProviderError("MESSAGE_SCAN_PAGINATION_UNSUPPORTED", 502);
+    let previous = afterId;
+    for (const row of rows) {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(row.id ?? "") || !/^[A-Za-z0-9_-]{1,128}$/.test(row.licenseId ?? "")
+        || !Number.isSafeInteger(row.unreadCount) || row.unreadCount < 1 || previous !== null && row.id <= previous) {
+        throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502);
+      }
+      previous = row.id;
+    }
+    const page = rows.slice(0, 8);
+    return {
+      candidates: page.filter(row => row.isArchived !== true).map(row => ({
+        conversationId: row.id, licenseId: row.licenseId,
+        alias: typeof row.licenseAlias === "string" ? row.licenseAlias : null,
+        latestActivityAt: typeof row.lastMessageAt === "string" ? row.lastMessageAt : null,
+        unreadCount: row.unreadCount,
+      })),
+      nextCursor: rows.length === 9 ? page.at(-1).id : null,
+    };
+  }
+
   async function readMessagingConversation(session, target) {
     if (!target?.conversationId) return null;
     const body = target.conversationRecord ?? await readSource("messaging.conversation", session, undefined, { conversationId: target.conversationId, take: 100 });
@@ -696,5 +726,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readOwnedLicense, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readOwnedLicense, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

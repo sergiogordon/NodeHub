@@ -17,6 +17,10 @@ test("normalizes provider message identity and keeps conversation fallback truth
     candidate: { conversationId: "conversation-1", providerMessageId: "message-1", licenseId: "license-1", unreadCount: 2 },
   });
   assert.throws(() => normalizeMessageScanCandidate({ alias: "orphan" }), /MESSAGE_SCAN_CANDIDATE_ID_MISSING/);
+  assert.notEqual(
+    normalizeMessageScanCandidate({ conversationId: "conversation-1", licenseId: "license-1", latestActivityAt: "2026-09-23T12:00:00.000Z" }).dedupeKey,
+    normalizeMessageScanCandidate({ conversationId: "conversation-1", licenseId: "license-1", latestActivityAt: "2026-09-23T13:00:00.000Z" }).dedupeKey,
+  );
 });
 
 test("a scan persists progress, deduplicates provider ids, and exposes partial coverage", async () => {
@@ -38,7 +42,7 @@ test("a scan persists progress, deduplicates provider ids, and exposes partial c
     triage: async candidate => { seen.push(candidate.providerMessageId); return { state: candidate.providerMessageId === "message-1" ? "drafts_ready" : "needs_you", summary: "prepared" }; },
   });
   const result = await service.scan({ tenantId: "acct-1", startedBy: "operator-1" });
-  assert.equal(result.run.state, "completed");
+  assert.equal(result.run.state, "partial");
   assert.equal(result.run.coverage.state, "partial");
   assert.equal(result.run.candidateCount, 2);
   assert.equal(result.run.processedCount, 2);
@@ -56,6 +60,29 @@ test("a scan persists progress, deduplicates provider ids, and exposes partial c
   assert.equal(repeated.run.skippedCount, 2);
   assert.equal(repeated.run.draftCount, 1);
   assert.equal(repeated.run.reviewCount, 1);
+});
+
+test("unavailable discovery with no candidates fails instead of reporting a successful scan", async () => {
+  const service = createMessageScanService({
+    store: createMessageScanStore({ now: () => NOW }),
+    discover: async () => ({ coverage: { state: "unavailable", source: "messaging.conversations", reason: "PROVIDER_RESPONSE_TOO_LARGE" }, candidates: [] }),
+    triage: async () => { throw new Error("should not triage"); },
+  });
+  const result = await service.scan({ tenantId: "acct-1", startedBy: "operator-1" });
+  assert.equal(result.run.state, "failed");
+  assert.equal(result.run.coverage.state, "unavailable");
+  assert.equal(result.run.errorCode, "PROVIDER_RESPONSE_TOO_LARGE");
+});
+
+test("an invalid candidate downgrades claimed complete coverage", async () => {
+  const service = createMessageScanService({
+    store: createMessageScanStore({ now: () => NOW }),
+    discover: async () => ({ coverage: { state: "complete", source: "fixture" }, candidates: [{ alias: "missing identity" }] }),
+    triage: async () => { throw new Error("should not triage"); },
+  });
+  const result = await service.scan({ tenantId: "acct-1", startedBy: "operator-1" });
+  assert.equal(result.run.state, "partial");
+  assert.equal(result.run.coverage.reason, "MESSAGE_SCAN_CANDIDATE_INVALID");
 });
 
 test("only one active scan is allowed per account and retry reuses failed identities", async () => {

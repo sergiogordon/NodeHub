@@ -354,6 +354,24 @@ if (signedIn) {
     `status=${refusedOptIn.status} code=${refusedOptIn.json?.error?.code ?? "missing"}`,
   );
 
+  if (process.env.ACCEPT_AUTOMATION === "1") {
+    const started = await call("/api/automation/run", { method: "POST", cookie: browser.header(), body: { kind: "message_triage" } });
+    const runId = started.json?.data?.runId;
+    record("message triage enters the staging queue", started.status === 200 && typeof runId === "string", `status=${started.status}`);
+    let observed = null;
+    if (runId) for (let attempt = 0; attempt < 30; attempt += 1) {
+      const read = await call("/api/automation/status", { cookie: browser.header() });
+      const run = read.json?.data?.latestMessageRun;
+      if (read.status === 200 && run?.runId === runId && ["completed", "partial", "failed", "paused"].includes(run.state)) { observed = run; break; }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    record("message triage completes through staging Queue", observed?.state === "completed" && typeof observed.sourceRunId === "string", `state=${observed?.state ?? "not finished"}`);
+    if (observed?.sourceRunId) {
+      const scan = await call(`/api/licenses/messaging/scan/status?runId=${observed.sourceRunId}`, { cookie: browser.header() });
+      record("staging message discovery reports complete coverage", scan.status === 200 && scan.json?.data?.run?.coverage?.state === "complete", `status=${scan.status} coverage=${scan.json?.data?.run?.coverage?.state ?? "missing"}`);
+    }
+  }
+
   // A layout save is the only write this lane performs, and it is the only way
   // to see that the deployed D1 store really round-trips account state. The
   // stale-revision call afterwards is what keeps the CAS honest: a save that

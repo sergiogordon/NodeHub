@@ -227,13 +227,27 @@ export function createRewardReviewService({
       tenantId: work.tenantId,
       startedBy: session.subjectId,
       mode: "scheduled",
-      context: { automation: true },
+      context: { automation: true, messageCursor: work.messageCursor ?? null },
     });
     const completed = await started.result;
+    const current = await store.getRun({ tenantId: work.tenantId, runId: work.runId });
+    const pageFailures = completed.run.failureCount ?? 0;
+    const failureCount = (current?.failureCount ?? 0) + pageFailures;
+    if (completed.nextCursor) {
+      await store.updateRun({ tenantId: work.tenantId, runId: work.runId, patch: {
+        state: "running", sourceRunId: completed.run.runId, failureCount, errorCode: null,
+      } });
+      await store.updateWork({ workId: work.workId, claimToken: work.claimToken, patch: {
+        state: "queued", attempts: 0, availableAt: at(), messageCursor: completed.nextCursor, failureCode: null,
+      } });
+      return { state: "rescheduled" };
+    }
     const sourceState = completed.run.state;
-    const state = sourceState === "completed" ? "completed" : sourceState === "partial" ? "partial" : "failed";
-    await store.updateRun({ tenantId: work.tenantId, runId: work.runId, patch: { state, sourceRunId: completed.run.runId, finishedAt: at(), errorCode: completed.run.errorCode ?? null } });
-    await store.updateWork({ workId: work.workId, claimToken: work.claimToken, patch: { state, failureCode: completed.run.errorCode ?? null } });
+    const state = sourceState === "failed" && failureCount === pageFailures ? "failed"
+      : sourceState !== "completed" || failureCount > 0 ? "partial" : "completed";
+    const errorCode = completed.run.errorCode ?? (failureCount > 0 ? "MESSAGE_SCAN_TRIAGE_PARTIAL" : null);
+    await store.updateRun({ tenantId: work.tenantId, runId: work.runId, patch: { state, sourceRunId: completed.run.runId, failureCount, finishedAt: at(), errorCode } });
+    await store.updateWork({ workId: work.workId, claimToken: work.claimToken, patch: { state, failureCode: errorCode } });
     return { state, sourceRunId: completed.run.runId };
   }
 

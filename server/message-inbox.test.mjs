@@ -151,3 +151,28 @@ test('live details without licenseId use a bounded account summary binding', asy
   matched = false;
   await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'license', conversationId: 'thread' }), /MESSAGING_CONVERSATION_MISMATCH/);
 });
+
+test('scheduled unread discovery pages projected provider rows by a durable id cursor', async () => {
+  const paths = [];
+  const unread = Array.from({ length: 9 }, (_, index) => ({
+    id: `conversation-${String(index + 1).padStart(2, '0')}`,
+    licenseId: `license-${index + 1}`,
+    licenseAlias: null,
+    lastMessageAt: new Date(NOW - index * 1000).toISOString(),
+    unreadCount: 1,
+    isArchived: false,
+  }));
+  const live = createLiveData({ request: async path => {
+    paths.push(path);
+    return path.includes('id=gt.conversation-08') ? unread.slice(8) : unread;
+  } });
+  const first = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' });
+  assert.equal(first.candidates.length, 8);
+  assert.equal(first.nextCursor, 'conversation-08');
+  assert.match(paths[0], /select=id,licenseId,licenseAlias,lastMessageAt,unreadCount,isArchived&unreadCount=gt\.0&order=id\.asc&limit=9/);
+  const second = await live.readUnreadMessagingConversationPage({ accessToken: 'test-token' }, { afterId: first.nextCursor });
+  assert.deepEqual(second.candidates.map(item => item.conversationId), ['conversation-09']);
+  assert.equal(second.nextCursor, null);
+  const ignoredLimit = createLiveData({ request: async () => [...unread, { ...unread[8], id: 'conversation-10' }] });
+  await assert.rejects(ignoredLimit.readUnreadMessagingConversationPage({ accessToken: 'test-token' }), { code: 'MESSAGE_SCAN_PAGINATION_UNSUPPORTED' });
+});

@@ -9,7 +9,7 @@ const TENANT = "acct_" + "a".repeat(32);
 const REPORT_DATE = "2026-09-22";
 const START = Date.parse("2026-09-23T13:05:00.000Z");
 
-function makeService({ ids = [], history, queue = false, semanticsVerified = true, clock = { value: START }, session = { available: true }, readIdentities } = {}) {
+function makeService({ ids = [], history, queue = false, semanticsVerified = true, clock = { value: START }, session = { available: true }, readIdentities, messageResults = [] } = {}) {
   const store = createRewardReviewStore({ now: () => clock.value });
   const queued = [];
   let activeReads = 0;
@@ -21,7 +21,7 @@ function makeService({ ids = [], history, queue = false, semanticsVerified = tru
     messageScan: {
       start: value => {
         messageRuns.push(value);
-        return { result: Promise.resolve({ run: { runId: "source-run-1", state: "completed", errorCode: null } }) };
+        return { result: Promise.resolve(messageResults[messageRuns.length - 1] ?? { run: { runId: "source-run-1", state: "completed", failureCount: 0, errorCode: null } }) };
       },
     },
     requireTenantSession: async tenantId => {
@@ -291,6 +291,29 @@ test("Central schedule keys and sign-in inbox catch-up are idempotent", async ()
   await fixture.service.onSignIn({ tenantId: TENANT, subjectId: "subject-1" });
   assert.equal((await fixture.store.listRuns({ tenantId: TENANT, kind: "message_triage" })).length, 2);
   assert.equal(fixture.queued.length, 2);
+});
+
+test("scheduled message triage persists the unread cursor across bounded queue batches", async () => {
+  const fixture = makeService({ queue: true, semanticsVerified: false, messageResults: [
+    { run: { runId: "source-page-one", state: "partial", failureCount: 0, errorCode: "MORE_UNREAD_CONVERSATIONS" }, nextCursor: "conversation-08" },
+    { run: { runId: "source-page-two", state: "completed", failureCount: 0, errorCode: null }, nextCursor: null },
+  ] });
+  const run = await fixture.service.manualRun({ tenantId: TENANT, kind: "message_triage", subjectId: "subject-1" });
+  const workId = fixture.queued[0].workId;
+  assert.deepEqual(await fixture.service.processWork(workId), { state: "rescheduled" });
+  assert.equal((await fixture.store.getWork({ workId })).messageCursor, "conversation-08");
+  assert.equal((await fixture.store.getWork({ workId })).attempts, 0);
+  assert.equal((await fixture.store.getRun({ tenantId: TENANT, runId: run.runId })).state, "running");
+  assert.equal((await fixture.service.processWork(workId)).state, "completed");
+  assert.equal(fixture.metrics().messageRuns[1].context.messageCursor, "conversation-08");
+  assert.equal((await fixture.store.getRun({ tenantId: TENANT, runId: run.runId })).state, "completed");
+
+  const unavailable = makeService({ queue: true, messageResults: [
+    { run: { runId: "source-unavailable", state: "failed", failureCount: 0, errorCode: "PROVIDER_RESPONSE_TOO_LARGE" }, nextCursor: null },
+  ] });
+  const failedRun = await unavailable.service.manualRun({ tenantId: TENANT, kind: "message_triage", subjectId: "subject-1" });
+  assert.equal((await unavailable.service.processWork(unavailable.queued[0].workId)).state, "failed");
+  assert.equal((await unavailable.store.getRun({ tenantId: TENANT, runId: failedRun.runId })).errorCode, "PROVIDER_RESPONSE_TOO_LARGE");
 });
 
 test("rate limits persist exponential retry availability until the backoff expires", async () => {

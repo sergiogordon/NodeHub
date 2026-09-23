@@ -176,6 +176,30 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     schemaDb = null;
   });
 
+  it("repairs completed scans whose provider coverage was unavailable", async () => {
+    const repairDb = createSqliteD1();
+    try {
+      const migrations = readMigrations();
+      const repair = migrations.find(item => item.name === "0014_correct_incomplete_message_scans.sql");
+      assert.ok(repair);
+      repairDb.exec(migrations.filter(item => item.name < repair.name).map(item => item.sql).join("\n"));
+      const at = "2026-09-23T12:00:00.000Z";
+      const tenantId = "acct_" + "a".repeat(32);
+      await repairDb.prepare("INSERT INTO accounts (id, unetwork_subject, wallet_address, plan_id, created_at, updated_at) VALUES (?, ?, ?, 'pilot', ?, ?)")
+        .bind(tenantId, "subject-test", "0x" + "a".repeat(40), at, at).run();
+      await repairDb.prepare("INSERT INTO message_scan_runs (tenant_id, run_id, started_by, started_at, completed_at, updated_at, state, mode, coverage_state, coverage_reason) VALUES (?, 'scan-test', 'subject-test', ?, ?, ?, 'completed', 'scheduled', 'unavailable', 'PROVIDER_RESPONSE_TOO_LARGE')")
+        .bind(tenantId, at, at, at).run();
+      await repairDb.prepare("INSERT INTO automation_runs (tenant_id, run_id, kind, schedule_key, state, started_by, source_run_id, started_at, updated_at, finished_at) VALUES (?, 'run-test', 'message_triage', 'manual:test', 'completed', 'subject-test', 'scan-test', ?, ?, ?)")
+        .bind(tenantId, at, at, at).run();
+      await repairDb.prepare("INSERT INTO automation_work_items (work_id, tenant_id, run_id, kind, state, available_at, created_at, updated_at) VALUES ('work-test', ?, 'run-test', 'message_triage', 'completed', ?, ?, ?)")
+        .bind(tenantId, at, at, at).run();
+      repairDb.exec(repair.sql);
+      assert.equal((await repairDb.prepare("SELECT state FROM message_scan_runs WHERE run_id = 'scan-test'").first()).state, "failed");
+      assert.equal((await repairDb.prepare("SELECT state FROM automation_runs WHERE run_id = 'run-test'").first()).state, "failed");
+      assert.equal((await repairDb.prepare("SELECT state FROM automation_work_items WHERE work_id = 'work-test'").first()).state, "failed");
+    } finally { repairDb.close(); }
+  });
+
   it("persists account, organization, usage and encrypted session rows on sign-in", async () => {
     const verified = await signIn(handler, firstAccount);
     assert.equal(verified.status, 200, await verified.clone().text());
