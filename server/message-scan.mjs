@@ -272,6 +272,7 @@ export function createMessageScanStore({ now = Date.now, maxRuns = MESSAGE_SCAN_
     };
     runs.set(record.runId, record);
     if (record.state === "running") active.set(record.tenantId, record.runId);
+    else if (active.get(record.tenantId) === record.runId) active.delete(record.tenantId);
     return runSnapshot(record);
   }
 

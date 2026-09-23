@@ -2012,6 +2012,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (isStatus) {
             if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
             const selection = parseMessageScanStatusQuery(url.searchParams);
+            await messageScanStore.refreshRun?.({ tenantId, runId: selection.runId });
             const result = messageScan.status({ tenantId, runId: selection.runId });
             json(res, 200, { version: 1, ok: true, route: MESSAGE_SCAN_STATUS_ROUTE, state: "ok", data: result }, requestId, allowedOrigin);
           } else {
@@ -2021,6 +2022,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGE_SCAN_QUERY_INVALID", 400);
             const body = await readJsonBody(req, 8 * 1024);
             if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
+            await messageScanStore.refreshActiveTenant?.({ tenantId });
+            if (isRetry && typeof body.runId === "string") await messageScanStore.refreshRun?.({ tenantId, runId: body.runId });
             const started = isRetry
               ? messageScan.startRetry({ tenantId, startedBy: session.subjectId, runId: body.runId, context: sessionContext })
               : messageScan.start({ tenantId, startedBy: session.subjectId, context: sessionContext });
@@ -2562,7 +2565,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     },
     async process(workId) {
       await storage.hydrate();
-      try { return await rewardAutomation.processWork(workId); }
+      try {
+        const work = await rewardReviewStore.getWork({ workId });
+        if (work?.kind === "message_triage") await messageScanStore.refreshActiveTenant?.({ tenantId: work.tenantId });
+        return await rewardAutomation.processWork(workId);
+      }
       finally { await flushStorage(); }
     },
   });

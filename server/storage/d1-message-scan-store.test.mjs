@@ -28,3 +28,26 @@ test("D1 message scan store round-trips runs and deduped items", async () => {
     db.close();
   }
 });
+
+test("a warm isolate reads a scan completed by another isolate", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    const writer = createD1MessageScanStore({ db, storageKey: KEY });
+    const reader = createD1MessageScanStore({ db, storageKey: KEY });
+    await reader.hydrate();
+    await writer.hydrate();
+    const run = writer.createRun({ tenantId: "acct_scan", startedBy: "operator", runId: "scan-cross-isolate" });
+    assert.equal((await writer.refreshRun({ tenantId: "acct_scan", runId: run.runId })).state, "running");
+    await writer.flush();
+    assert.throws(() => reader.readRun({ tenantId: "acct_scan", runId: run.runId }), /MESSAGE_SCAN_RUN_NOT_FOUND/);
+    await reader.refreshRun({ tenantId: "acct_scan", runId: run.runId });
+    assert.equal(reader.activeRun("acct_scan"), run.runId);
+    writer.updateRun({ tenantId: "acct_scan", runId: run.runId, patch: { state: "completed", coverage: { state: "complete", source: "fixture" } } });
+    assert.equal((await writer.refreshRun({ tenantId: "acct_scan", runId: run.runId })).state, "completed");
+    await writer.flush();
+    await reader.refreshActiveTenant({ tenantId: "acct_scan" });
+    assert.equal(reader.activeRun("acct_scan"), null);
+    assert.equal(reader.readRun({ tenantId: "acct_scan", runId: run.runId }).state, "completed");
+  } finally { db.close(); }
+});
