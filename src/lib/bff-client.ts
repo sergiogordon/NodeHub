@@ -93,7 +93,7 @@ export type LicenseHistoryData = {
   startDate: string;
   endDate: string;
   days: number;
-  daily: Array<{ date: string; uptime: number; amountMicros: string; allocationCount: number; buckets: string[] }>;
+  daily: Array<{ date: string; uptime: number | null; amountMicros: string; allocationCount: number; buckets: string[] }>;
   fetchedAt: string;
 };
 
@@ -836,7 +836,7 @@ export type StatisticsOverview = {
     ups30dMicros: number;
     worstUptime: number;
   }>;
-  licenseDaily: Array<{ date: string; uptime: number; sumMicros: number; allocationCount: number; buckets: string[] }>;
+  licenseDaily: Array<{ date: string; uptime: number | null; sumMicros: number; allocationCount: number; buckets: string[] }>;
   daily?: Array<{ date: string; amountMicros: string; allocationCount?: number | null }>;
   licensePerformance: Array<{
     licenseId?: string;
