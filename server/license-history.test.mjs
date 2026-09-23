@@ -69,6 +69,32 @@ test("missing sessions and failed membership never reach license history", async
   assert.equal(calls, 2);
 });
 
+test("opt-in daily schema diagnostics log expected field types without account values", async () => {
+  const prior = process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS;
+  const originalWarn = console.warn;
+  const warnings = [];
+  process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS = "1";
+  console.warn = value => warnings.push(String(value));
+  try {
+    const live = createLiveData({
+      sessions: { requireSession: async () => ({ subjectId: "private-subject", walletAddress: "private-wallet", accessToken: "private-token" }) },
+      request: async path => path.endsWith("licenses_get_all_ids") ? [member] : [{ date: "2026-09-23", uptime: null, sumMicros: "59400", allocationCount: 1, buckets: ["private-task"], licenseId: "private-license" }],
+    });
+    await assert.rejects(live.load(LICENSE_HISTORY_ROUTE, {}, params()), { code: "PROVIDER_SCHEMA_INVALID" });
+  } finally {
+    console.warn = originalWarn;
+    if (prior === undefined) delete process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS;
+    else process.env.NODEHUB_DAILY_SCHEMA_DIAGNOSTICS = prior;
+  }
+  const logged = warnings.filter(value => value.includes('"event":"license-daily-field-types"'));
+  assert.equal(logged.length, 1);
+  const shape = JSON.parse(logged[0]);
+  assert.deepEqual(shape.fields.uptime, ["null"]);
+  assert.deepEqual(shape.fields.sumMicros, ["string"]);
+  assert.deepEqual(shape.bucketItemTypes, ["string"]);
+  assert.doesNotMatch(logged[0], /private|59400|licenseId/);
+});
+
 test("license history rejects out-of-window, duplicate, invalid, or excess daily rows", () => {
   const range = parseLicenseHistoryQuery(params("id", 7), Date.parse("2026-09-12T12:00Z"));
   assert.deepEqual(normalizeLicenseHistory([], range), []);
