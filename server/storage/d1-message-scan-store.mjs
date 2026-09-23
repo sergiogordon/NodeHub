@@ -1,8 +1,13 @@
 import { createMessageScanStore } from "../message-scan.mjs";
 import { parseStorageKey } from "./cloudflare-crypto.mjs";
 
-const RUN_SELECT = "SELECT tenant_id, run_id, started_by, started_at, completed_at, updated_at, state, mode, coverage_state, coverage_source, coverage_reason, candidate_count, processed_count, draft_count, review_count, escalation_count, no_action_count, failure_count, skipped_count, error_code FROM message_scan_runs ORDER BY tenant_id, started_at DESC, run_id DESC";
-const ITEM_SELECT = "SELECT tenant_id, dedupe_key, run_id, provider_message_id, conversation_id, license_id, alias, unread_count, latest_activity_at, state, summary, draft, reason_code, decision, source, candidate, attempts, failure_code, created_at, updated_at FROM message_scan_items ORDER BY tenant_id, updated_at DESC";
+const RUN_FIELDS = "tenant_id, run_id, started_by, started_at, completed_at, updated_at, state, mode, coverage_state, coverage_source, coverage_reason, candidate_count, processed_count, draft_count, review_count, escalation_count, no_action_count, failure_count, skipped_count, error_code";
+const ITEM_FIELDS = "tenant_id, dedupe_key, run_id, provider_message_id, conversation_id, license_id, alias, unread_count, latest_activity_at, state, summary, draft, reason_code, decision, source, candidate, attempts, failure_code, created_at, updated_at";
+const RUN_SELECT = `SELECT ${RUN_FIELDS} FROM message_scan_runs ORDER BY tenant_id, started_at DESC, run_id DESC`;
+const ITEM_SELECT = `SELECT ${ITEM_FIELDS} FROM message_scan_items ORDER BY tenant_id, updated_at DESC`;
+const RUN_BY_ID = `SELECT ${RUN_FIELDS} FROM message_scan_runs WHERE tenant_id = ? AND run_id = ?`;
+const ACTIVE_RUN_BY_TENANT = `SELECT ${RUN_FIELDS} FROM message_scan_runs WHERE tenant_id = ? AND state = 'running' ORDER BY started_at DESC LIMIT 1`;
+const ITEMS_BY_RUN = `SELECT ${ITEM_FIELDS} FROM message_scan_items WHERE tenant_id = ? AND run_id = ? ORDER BY updated_at DESC`;
 const RUN_UPSERT = `INSERT INTO message_scan_runs (tenant_id, run_id, started_by, started_at, completed_at, updated_at, state, mode, coverage_state, coverage_source, coverage_reason, candidate_count, processed_count, draft_count, review_count, escalation_count, no_action_count, failure_count, skipped_count, error_code)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(tenant_id, run_id) DO UPDATE SET started_by = excluded.started_by, started_at = excluded.started_at, completed_at = excluded.completed_at, updated_at = excluded.updated_at, state = excluded.state, mode = excluded.mode, coverage_state = excluded.coverage_state, coverage_source = excluded.coverage_source, coverage_reason = excluded.coverage_reason, candidate_count = excluded.candidate_count, processed_count = excluded.processed_count, draft_count = excluded.draft_count, review_count = excluded.review_count, escalation_count = excluded.escalation_count, no_action_count = excluded.no_action_count, failure_count = excluded.failure_count, skipped_count = excluded.skipped_count, error_code = excluded.error_code`;
@@ -81,6 +86,7 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
   if (storageKey !== undefined) parseStorageKey(storageKey);
   const memory = createMessageScanStore({ maxRuns });
   const pending = [];
+  const localRunIds = new Set();
   let hydration = null;
   let hydrated = false;
   const queue = (sql, params) => pending.push({ sql, params });
@@ -100,13 +106,34 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
       }
       await hydration;
     },
+    async refreshRun({ tenantId, runId } = {}) {
+      await this.hydrate();
+      // A scan started in this isolate can have writes queued for flush. Its
+      // memory state is newer than D1 until that flush lands.
+      if (localRunIds.has(runId)) return memory.readRun({ tenantId, runId });
+      const row = await db.prepare(RUN_BY_ID).bind(tenantId, runId).first();
+      if (!row) return null;
+      const restored = memory.restoreRun(runFromRow(row));
+      const items = rowsOf(await db.prepare(ITEMS_BY_RUN).bind(tenantId, runId).all());
+      for (const item of items) memory.restoreItem(itemFromRow(item));
+      return restored;
+    },
+    async refreshActiveTenant({ tenantId } = {}) {
+      await this.hydrate();
+      const cached = memory.activeRun(tenantId);
+      if (cached && localRunIds.has(cached)) return cached;
+      if (cached) await this.refreshRun({ tenantId, runId: cached });
+      const row = await db.prepare(ACTIVE_RUN_BY_TENANT).bind(tenantId).first();
+      if (row && !localRunIds.has(row.run_id)) memory.restoreRun(runFromRow(row));
+      return memory.activeRun(tenantId);
+    },
     async flush() {
       if (pending.length === 0) return;
       const statements = pending.map(({ sql, params }) => db.prepare(sql).bind(...params));
       await db.batch(statements);
       pending.splice(0, statements.length);
     },
-    createRun(value) { const result = memory.createRun(value); queue(RUN_UPSERT, runParams(result)); return result; },
+    createRun(value) { const result = memory.createRun(value); localRunIds.add(result.runId); queue(RUN_UPSERT, runParams(result)); return result; },
     updateRun(value) { const result = memory.updateRun(value); queue(RUN_UPSERT, runParams(result)); return result; },
     putItem(value) { const result = memory.putItem(value); queue(ITEM_UPSERT, itemParams(result)); return result; },
   };
