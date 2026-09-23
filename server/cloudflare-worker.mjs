@@ -41,4 +41,14 @@ export default {
       return configurationFailure();
     }
   },
+  async scheduled(controller, env, executionContext) {
+    const work = runtimeFor(env).scheduled(controller);
+    if (typeof executionContext?.waitUntil === "function") executionContext.waitUntil(work);
+    else await work;
+  },
+  async queue(batch, env, executionContext) {
+    const work = runtimeFor(env).queue(batch);
+    if (typeof executionContext?.waitUntil === "function") executionContext.waitUntil(work);
+    else await work;
+  },
 };

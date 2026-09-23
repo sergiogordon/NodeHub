@@ -12,7 +12,18 @@ export function parseLicenseHistoryQuery(params = new URLSearchParams(), now = D
   const days = params.get("days") ?? "30";
   if (!["1", "7", "30", "90", "365"].includes(days)) throw new ProviderError("HISTORY_RANGE_INVALID", 400);
   const end = Math.floor(now / DAY) * DAY;
-  return Object.freeze({ licenseId, days: Number(days), startDate: new Date(end - (Number(days) - 1) * DAY).toISOString().slice(0, 10), endDate: new Date(end).toISOString().slice(0, 10) });
+  return validateLicenseHistoryRange({ licenseId, startDate: new Date(end - (Number(days) - 1) * DAY).toISOString().slice(0, 10), endDate: new Date(end).toISOString().slice(0, 10) });
+}
+
+export function validateLicenseHistoryRange({ licenseId, startDate, endDate } = {}) {
+  const start = typeof startDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? Date.parse(`${startDate}T00:00:00.000Z`) : NaN;
+  const end = typeof endDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? Date.parse(`${endDate}T00:00:00.000Z`) : NaN;
+  if (typeof licenseId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(licenseId)
+    || !Number.isFinite(start) || !Number.isFinite(end)
+    || new Date(start).toISOString().slice(0, 10) !== startDate
+    || new Date(end).toISOString().slice(0, 10) !== endDate
+    || start > end || (end - start) / DAY >= 365) throw new ProviderError("HISTORY_RANGE_INVALID", 400);
+  return Object.freeze({ licenseId, days: Math.floor((end - start) / DAY) + 1, startDate, endDate });
 }
 
 export function normalizeLicenseHistory(rows, range) {

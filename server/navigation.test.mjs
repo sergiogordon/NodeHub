@@ -31,7 +31,9 @@ test("legacy routes canonicalize to their owning workspace without accepting for
 
 test("Insights view and route-local period are validated and build with account context", () => {
   assert.deepEqual(parseInsightsState("#/insights?view=network&period=90D&window=7d"), { view: "network", period: "90D" });
+  assert.deepEqual(parseInsightsState("#/insights?view=reward-review&window=7d"), { view: "reward-review", period: "7D" });
   assert.deepEqual(parseInsightsState("#/insights?window=all"), { view: "overview", period: "All" });
   assert.deepEqual(parseInsightsState("#/insights?view=invalid"), { view: "overview", period: "7D" });
   assert.equal(buildInsightsHash({ view: "network", period: "90D", context: { window: "7d", licenseId: "owned-1", status: "all" } }), "#/insights?view=network&period=90D&window=7d&license=owned-1");
+  assert.equal(buildInsightsHash({ view: "reward-review", period: "7D", context: { window: "7d", licenseId: null, status: "all" } }), "#/insights?view=reward-review&window=7d");
 });

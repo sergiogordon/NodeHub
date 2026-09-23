@@ -118,6 +118,23 @@ test("the Worker execution context reaches the Node handler's waitUntil hook", a
   assert.equal(await tasks[0], "background-complete");
 });
 
+test("terminal automation failures retry into the configured dead-letter queue", async () => {
+  const actions = [];
+  const handler = async () => {};
+  handler.automation = { process: async () => ({ state: "failed" }) };
+  const failedRuntime = createCloudflareRuntime({
+    env: publicEnv({ AUTOMATION_QUEUE: { async send() {} } }),
+    assets: builtAssets,
+    requestHandler: handler,
+  });
+  await failedRuntime.queue({ messages: [{
+    body: { workId: "work-12345678" },
+    ack() { actions.push("ack"); },
+    retry(options) { actions.push(["retry", options.delaySeconds]); },
+  }] });
+  assert.deepEqual(actions, [["retry", 3600]]);
+});
+
 test("the runtime serves the real BFF health route through the bridge", async () => {
   const runtime = createCloudflareRuntime({ env: publicEnv(), assets: builtAssets });
   const response = await runtime.fetch(new Request(`${ORIGIN}/api/health`));

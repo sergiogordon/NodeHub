@@ -11,6 +11,7 @@ import { operatorContextHref, useOperatorContext } from "../lib/operator-context
 import { buildInsightsHash, parseInsightsState, type InsightsPeriod, type InsightsView } from "../lib/navigation";
 import { createLicenseRouteRef } from "../lib/navigation";
 import { NetworkIncentivesDetail } from "./network-incentives-workspace";
+import { InsightsViewNav } from "./insights-view-nav";
 import { sourceLabel } from "../lib/source-labels";
 import { buildInsightsAnalysis, type InsightFinding } from "../lib/insights-findings";
 import type { RewardPeriodComparison, ScanEntry } from "../lib/insights-periods";
@@ -164,6 +165,7 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
   const currentRewards = comparison?.currentMicros ?? (period === "7D" ? providerSevenDayRewards : null);
   const periodDetail = comparison?.current && comparison.prior ? `${comparison.current.startDate}–${comparison.current.endDate} vs ${comparison.prior.startDate}–${comparison.prior.endDate} UTC` : providerSevenDayRewards !== null && period === "7D" ? "Provider 7D window · prior comparison unavailable" : periodReason(comparison, period);
   return <div className="insights-workspace space-y-5">
+    <InsightsViewNav active="overview" context={context} />
     <section className="insights-summary" aria-labelledby="insights-summary-title">
       <div className="insights-summary-heading"><div><h2 id="insights-summary-title">Analysis summary</h2><p className="panel-note">Start with the selected period, then follow the evidence into the fleet.</p></div><div role="group" aria-label="Analysis period" className="insights-periods">{PERIODS.map(value => <Button key={value} size="sm" variant={period === value ? "outline" : "ghost"} aria-pressed={period === value} onClick={() => selectPeriod(value)}>{value}</Button>)}</div></div>
       <MetricStrip label="Analysis summary metrics" className="insights-summary-metrics" items={[{ label: `Rewards · ${period}`, value: formatRewards(currentRewards), details: [periodDetail] }, { label: `Change vs prior ${period}`, value: changeValue(comparison, period), details: [comparison?.comparable ? `Current ${formatRewards(comparison.currentMicros)} · prior ${formatRewards(comparison.priorMicros)}` : periodReason(comparison, period)] }, { label: "Earning licenses", value: earningLicenses === null || earningLicenses === undefined ? "—" : earningLicenses.toLocaleString(), details: [earningDetail] }, { label: "Average 7D uptime", value: formatUptime(fleetUptime), details: [fleetUptimeDetail] }]} />

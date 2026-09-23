@@ -44,6 +44,10 @@ import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICEN
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
+import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
+import { createRewardReviewStore } from "./reward-review-store.mjs";
+import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
+import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
 import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
 import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
@@ -220,6 +224,12 @@ function messageScanStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) return createD1MessageScanStore({ db, storageKey: requireStorageKey(env) });
   return createMessageScanStore();
+}
+
+function rewardReviewStoreFromEnv(env) {
+  const db = d1DatabaseFromEnv(env);
+  if (db) return createD1RewardReviewStore({ db });
+  return createRewardReviewStore();
 }
 
 /**
@@ -1155,6 +1165,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // deployment boundary: D1 in Workers, an in-process store for local Node.
   const supportBrainStore = supportBrainStoreFromEnv(env);
   const messageScanStore = messageScanStoreFromEnv(env);
+  const rewardReviewStore = rewardReviewStoreFromEnv(env);
   const dashboardLayoutStore = d1DatabaseFromEnv(env) ? createD1DashboardLayoutStore({ db: d1DatabaseFromEnv(env) }) : createDashboardLayoutStore();
   // Order matters: the tenant directory is flushed first so an account row
   // exists before any session references it. Every durable adapter is
@@ -1162,7 +1173,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // lifecycle, so the Node profile is unaffected.
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
-  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, dashboardLayoutStore]);
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, dashboardLayoutStore]);
   // Billing stays disabled unless the deployment supplies the Stripe endpoint
   // secret. Without it the boundary answers 503 rather than accepting an
   // unverified event, so a missing secret can never widen access.
@@ -1378,10 +1389,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const messageScan = createMessageScanService({
     store: messageScanStore,
     auditLog,
-    discover: async ({ context }) => {
+    discover: async ({ context, tenantId }) => {
+      const automated = context?.automation === true;
       const session = isDemoSessionContext(context)
         ? fixtureSession
-        : await walletSessions.requireSession(context);
+        : automated
+          ? await walletSessions.requireTenantSession(tenantId)
+          : await walletSessions.requireSession(context);
+      if (automated && !isDemoSessionContext(context)) authorizeAccount(session, "account.read");
       if (isDemoSessionContext(context)) {
         const publicDemo = isPublicDemoContext(context);
         const fixture = publicDemo ? demoFixture : authenticatedFixture;
@@ -1416,8 +1431,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         return { coverage: { state: "unavailable", source: "messaging.conversations", reason: cause?.code ?? "MESSAGING_ACCOUNT_DISCOVERY_UNAVAILABLE" }, candidates: [] };
       }
     },
-    triage: async (candidate, { context }) => {
-      const session = isDemoSessionContext(context) ? fixtureSession : await walletSessions.requireSession(context);
+    triage: async (candidate, { context, tenantId }) => {
+      const automated = context?.automation === true;
+      const session = isDemoSessionContext(context) ? fixtureSession : automated ? await walletSessions.requireTenantSession(tenantId) : await walletSessions.requireSession(context);
+      if (automated && !isDemoSessionContext(context)) authorizeAccount(session, "account.read");
       let target;
       let conversation;
       if (isDemoSessionContext(context)) {
@@ -1444,6 +1461,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         reasonCode: decision?.reason ?? result.escalationRecommendation?.reason ?? null,
       };
     },
+  });
+
+  const rewardAutomation = createRewardReviewService({
+    store: rewardReviewStore,
+    messageScan,
+    requireTenantSession: walletSessions.requireTenantSession,
+    authorizeAccount,
+    readLicenseIdentities: liveData.readLicenseIdentities,
+    readLicenseDailyHistory: liveData.readLicenseDailyHistory,
+    sendQueue: typeof env.AUTOMATION_QUEUE?.send === "function"
+      ? message => env.AUTOMATION_QUEUE.send(message)
+      : null,
   });
 
   // Background message scans are started with a durable run id and finish
@@ -1584,6 +1613,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId });
           else if (url.pathname === "/api/auth/verify") {
             result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
+            if (result.accountId) {
+              try {
+                // Automation preferences and work reference the tenant row.
+                // Commit the just-provisioned account and session before the
+                // automation adapter performs its direct D1 writes.
+                await flushStorage();
+                const activeSession = await walletSessions.requireTenantSession(result.accountId);
+                await rewardAutomation.onSignIn({ tenantId: activeSession.tenantId, subjectId: activeSession.subjectId });
+              } catch (error) {
+                const code = typeof error?.code === "string" && /^[A-Z0-9_:-]{1,96}$/.test(error.code) ? error.code : "AUTOMATION_SIGNIN_RESUME_FAILED";
+                console.error(JSON.stringify({ event: "automation_signin_resume_failed", code }));
+              }
+            }
             // Recorded after the exchange, with the account the session was
             // provisioned into. The wallet address is deliberately not part of
             // the metadata: `accounts` is where an address is recorded.
@@ -1826,6 +1868,104 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, route: DASHBOARD_LAYOUTS_ROUTE, state: "ok", data }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 503, errorBody(error.code ?? "DASHBOARD_STORAGE_UNAVAILABLE"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    const rewardCaseMatch = url.pathname.match(/^\/api\/reward-review\/cases\/([A-Za-z0-9_-]{8,128})$/);
+    const rewardDraftMatch = url.pathname.match(/^\/api\/reward-review\/drafts\/([A-Za-z0-9_-]{8,128})(\/mark-sent)?$/);
+    const automationRoute = [AUTOMATION_STATUS_ROUTE, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_RETRY_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE].includes(url.pathname)
+      || Boolean(rewardCaseMatch || rewardDraftMatch);
+    if (automationRoute) {
+      try {
+        if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site" || (req.method !== "GET" && requestOrigin !== hostOrigin)) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, "account.read");
+        const tenantId = session.tenantId ?? session.subjectId;
+        const readBody = async () => {
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, 16 * 1024);
+          if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("AUTOMATION_REQUEST_INVALID", 400);
+          return body;
+        };
+        if (url.pathname === AUTOMATION_STATUS_ROUTE) {
+          if (req.method !== "GET" || url.search) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.runStatus({ tenantId }) }, requestId, allowedOrigin);
+        } else if (url.pathname === AUTOMATION_PREFERENCES_ROUTE) {
+          if (req.method === "GET" && !url.search) {
+            const [preferences, status] = await Promise.all([rewardAutomation.getPreferences(tenantId), rewardAutomation.runStatus({ tenantId })]);
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { preferences, status } }, requestId, allowedOrigin);
+          } else if (req.method === "POST" && !url.search) {
+            const value = await rewardAutomation.updatePreferences({ tenantId, value: await readBody() });
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: value }, requestId, allowedOrigin);
+          } else throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        } else if (url.pathname === AUTOMATION_RUN_ROUTE || url.pathname === AUTOMATION_RETRY_ROUTE) {
+          if (req.method !== "POST" || url.search) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          const body = await readBody();
+          const data = url.pathname === AUTOMATION_RUN_ROUTE
+            ? await rewardAutomation.manualRun({ tenantId, kind: body.kind, subjectId: session.subjectId })
+            : await rewardAutomation.retryRun({ tenantId, runId: body.runId, subjectId: session.subjectId });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+        } else if (url.pathname === REWARD_REVIEW_SUMMARY_ROUTE) {
+          if (req.method !== "GET" || url.search) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.reviewSummary({ tenantId }) }, requestId, allowedOrigin);
+        } else if (url.pathname === REWARD_REVIEW_ROUTE) {
+          if (req.method !== "GET" || [...url.searchParams.keys()].some(key => key !== "reportingDate")) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+          const reportingDate = url.searchParams.get("reportingDate") ?? undefined;
+          if (reportingDate && !/^\d{4}-\d{2}-\d{2}$/.test(reportingDate)) throw new ProviderError("REWARD_REVIEW_DATE_INVALID", 400);
+          const [status, cases, drafts] = await Promise.all([
+            rewardAutomation.runStatus({ tenantId }),
+            rewardAutomation.listCases({ tenantId }),
+            rewardAutomation.listDrafts({ tenantId, reportingDate }),
+          ]);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { status, cases, drafts } }, requestId, allowedOrigin);
+        } else if (rewardCaseMatch) {
+          const caseId = rewardCaseMatch[1];
+          if (req.method === "GET" && !url.search) {
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.getCase({ tenantId, caseId }) }, requestId, allowedOrigin);
+          } else if (req.method === "POST" && !url.search) {
+            const body = parseRewardCaseUpdate(await readBody());
+            const existing = await rewardAutomation.getCase({ tenantId, caseId });
+            const patch = { ...body };
+            if (body.supportResponse !== undefined) {
+              patch.supportStatus = body.supportResponse ? "responded" : existing.firstMarkedSentAt ? "waiting" : "unreported";
+              patch.supportResponseAt = body.supportResponse ? new Date().toISOString() : null;
+            }
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.updateCase({ tenantId, caseId, patch }) }, requestId, allowedOrigin);
+          } else throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        } else if (url.pathname === REWARD_REVIEW_DRAFTS_ROUTE) {
+          if (req.method === "GET" && [...url.searchParams.keys()].every(key => key === "reportingDate")) {
+            const reportingDate = url.searchParams.get("reportingDate") ?? undefined;
+            if (reportingDate && !/^\d{4}-\d{2}-\d{2}$/.test(reportingDate)) throw new ProviderError("REWARD_REVIEW_DATE_INVALID", 400);
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.listDrafts({ tenantId, reportingDate }) }, requestId, allowedOrigin);
+          } else if (req.method === "POST" && !url.search) {
+            const body = parseRewardDraftRequest(await readBody());
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.generateDraft({ tenantId, ...body }) }, requestId, allowedOrigin);
+          } else throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        } else if (url.pathname === REWARD_REVIEW_EXPORT_ROUTE) {
+          if (req.method !== "GET" || url.searchParams.getAll("draftId").length !== 1 || [...url.searchParams.keys()].some(key => key !== "draftId")) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+          const draft = await rewardAutomation.getDraft({ tenantId, draftId: url.searchParams.get("draftId") });
+          const csv = await rewardAutomation.exportDraft({ tenantId, draftId: draft.draftId });
+          res.statusCode = 200;
+          res.setHeader("content-type", "text/csv; charset=utf-8");
+          res.setHeader("content-disposition", `attachment; filename=reward-review-${draft.reportingDate}.csv`);
+          res.setHeader("cache-control", "no-store");
+          res.end(csv);
+        } else if (rewardDraftMatch) {
+          const draftId = rewardDraftMatch[1];
+          if (rewardDraftMatch[2] === "/mark-sent") {
+            if (req.method !== "POST" || url.search) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+            await readBody();
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.markDraftSent({ tenantId, draftId, subjectId: session.subjectId }) }, requestId, allowedOrigin);
+          } else if (req.method === "GET" && !url.search) {
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.getDraft({ tenantId, draftId }) }, requestId, allowedOrigin);
+          } else if (req.method === "POST" && !url.search) {
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.updateDraft({ tenantId, draftId, patch: parseRewardDraftUpdate(await readBody()) }) }, requestId, allowedOrigin);
+          } else throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        } else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "AUTOMATION_REQUEST_FAILED"), requestId, allowedOrigin);
       }
       return;
     }
@@ -2371,7 +2511,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     json(res, 503, unavailableResponse(url.pathname), requestId, allowedOrigin);
   };
 
-  return async function durableBffRequestHandler(req, res) {
+  const durableBffRequestHandler = async function durableBffRequestHandler(req, res) {
     let failure = null;
     try {
       await storage.hydrate();
@@ -2406,6 +2546,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
     throw failure;
   };
+  durableBffRequestHandler.automation = Object.freeze({
+    async scheduled(controller = {}) {
+      await storage.hydrate();
+      try { return await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() }); }
+      finally { await flushStorage(); }
+    },
+    async process(workId) {
+      await storage.hydrate();
+      try { return await rewardAutomation.processWork(workId); }
+      finally { await flushStorage(); }
+    },
+  });
+  return durableBffRequestHandler;
 }
 
 /**
