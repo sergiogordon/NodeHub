@@ -80,6 +80,23 @@ which daily `sumMicros` rows include that pending amount. There is still no
 confirmed adjacent-midnight sample or provider settlement rule. The sampled
 cross-checks and the successful 30-row response do not lift this gate.
 
+The seven-day U-Dash Activity breakdown gives a stronger, still indirect
+pending check. Its September 21 row for `27ef` contains exactly one 0.0057 UP
+owner incentive marked pending until September 29. NodeHub's independent daily
+RPC row for September 21 also reports exactly one allocation, a Proof of Work
+bucket, and a rounded $0.01 amount. September 22 has two U-Dash allocations,
+one of them 0.0043 UP pending; NodeHub's same-day row reports two allocations
+and a rounded $0.06 total. This pattern is **consistent with pending rewards
+being included in `sumMicros`**, especially on the pending-only September 21
+day. It is an inference from rounded UI amounts, not the exact RPC micro-unit
+value or an authoritative settlement contract.
+
+The official portal showed the September 23 `27ef` incentive at 14:21 with no
+timezone label; NodeHub's provider allocation table showed a license-owner
+entry of approximately the same amount at 19:21 UTC. The five-hour difference
+is consistent with Central daylight time presentation in the official portal,
+but it does not verify midnight UTC boundary behavior.
+
 ### Exact provider confirmation requested
 
 The remaining contract questions are ready to send to Unetwork Support or its
