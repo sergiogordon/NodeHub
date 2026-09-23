@@ -45,3 +45,13 @@ older than two minutes and whose tenant has no unexpired running work claim;
 it preserves the cursor so the page can be retried. Queue delivery is limited
 to one work item per invocation, and each unread page contains at most four
 candidates so provider reads remain bounded.
+
+PR #21 passed repository verification and staging wallet-signed acceptance
+(46/46 checks) and deployed to production on 2026-09-23. A fresh signed-in
+production manual triage run completed 25 source pages, processed 61 unread
+conversations, and ended with zero page failures and `coverage_state=complete`.
+The signed-in Settings UI showed **Inbox triage completed**, with the
+twice-daily opt-in still enabled. Read-only production D1 checks found zero
+completed source scans with incomplete coverage and zero scheduled scans stuck
+in `running`. The abandoned earlier source scan was marked
+`MESSAGE_SCAN_INTERRUPTED`; it was not presented as a completed inbox sweep.

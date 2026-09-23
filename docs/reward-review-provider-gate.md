@@ -143,16 +143,19 @@ API owner. No inquiry has been sent:
 Migration `0012_reward_review_automation.sql` was applied as a separate
 reviewed step to both `nodehub-staging` and `nodehub-production` on
 2026-09-23. Read-only D1 checks found the automation and review tables on both.
-The staging and production work queues and their failed-work queues were
-created; they have no producers or consumers until this Worker revision is
-deployed. Main also deployed the nullable-uptime history fix as PR #17. This
-feature branch is not deployed yet. The current
-[`deploy.yml`](../.github/workflows/deploy.yml) has no staging-only input: a
-push to `main` deploys staging, runs wallet-signed acceptance, then deploys
-production. A manual dispatch also runs both jobs. The feature has not been
-sent through that release path yet. Its deployment acceptance now checks the
-authenticated automation routes and proves that reward opt-in remains refused
-while this gate is closed. Message triage can be enabled independently.
+The staging and production work queues and their failed-work queues are live.
+PR #15 deployed the gated feature through the main-branch Cloudflare workflow:
+staging wallet-signed acceptance passed, followed by production deploy and
+smoke. The nullable-uptime history fix deployed earlier as PR #17. Subsequent
+triage coverage and recovery fixes deployed through PRs #18–#21. The latest
+production Worker from PR #21 was at 100% on 2026-09-23, and staging acceptance
+passed 46/46 checks, including a Queue triage run with complete source coverage
+and the reward opt-in refusal. Reward review remains disabled in the signed-in
+production Settings UI. Twice-daily message triage is enabled for the account;
+its fresh production manual run completed with complete source coverage after
+processing 61 unread conversations in 25 bounded pages. No outgoing message
+was sent. The remaining reward-review gate is the provider contract above,
+not deployment readiness.
 
 ## Evidence required to lift the gate
 
