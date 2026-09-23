@@ -10,7 +10,7 @@ The reward review reads `statistics.license-daily`, mapped in
 [`server/route-registry.mjs`](../server/route-registry.mjs) to
 `POST /rest/v1/rpc/statistics_license_daily` on `api.unityedge.io`. The captured
 request is `{ licenseId, startDate, endDate }`. The captured response shape is
-`{ date, uptime, sumMicros, allocationCount, buckets }`; the route remains
+`{ date, uptime: number | null, sumMicros, allocationCount, buckets }`; the route remains
 `enabled: false` in the provider registry.
 
 The response validator in [`server/schemas.mjs`](../server/schemas.mjs) checks
@@ -91,6 +91,14 @@ being included in `sumMicros`**, especially on the pending-only September 21
 day. It is an inference from rounded UI amounts, not the exact RPC micro-unit
 value or an authoritative settlement contract.
 
+A temporary type-only production diagnostic identified the `ac0b` failure:
+the daily RPC returned both numeric and null `uptime` values while the other
+expected fields retained their types. The adapter now accepts null uptime,
+preserves it as unknown, and keeps the reward and allocation values available.
+It still rejects a missing uptime field. This resolves the response-shape
+failure, but provides no evidence for owner attribution, UTC boundaries,
+or settlement semantics.
+
 The official portal showed the September 23 `27ef` incentive at 14:21 with no
 timezone label; NodeHub's provider allocation table showed a license-owner
 entry of approximately the same amount at 19:21 UTC. The five-hour difference
@@ -115,22 +123,20 @@ API owner. No inquiry has been sent:
 >    amount change, and what field or rule, if any, marks it final?
 > 4. Do `uptime` and `sumMicros` always cover the same license and UTC date?
 >    When a date row is omitted, does that mean unknown, zero, or something
->    else? Can `uptime`, `sumMicros`, `allocationCount`, or `buckets` be null?
+>    else? We observed `uptime: null`; can `sumMicros`, `allocationCount`, or
+>    `buckets` also be null?
 >
 > Our signed-in account has a leased example ending `27ef` with a 45% UNO
 > share, a 0.0594 UP owner incentive on September 23, and a separate pending
-> amount. A different leased example ending `ac0b` produces a response that
-> our previously captured daily-row schema cannot validate, even for a
-> one-day range. Please provide the current response schema or a redacted
-> example for such a row. We can provide complete IDs through a private
-> support channel if needed.
+> amount. A different leased example ending `ac0b` returned reward rows with
+> `uptime: null`; please confirm what that means. We can provide complete IDs
+> through a private support channel if needed.
 
 ## Current rollout state
 
 Read-only Wrangler checks on 2026-09-23 found `0012_reward_review_automation.sql`
-pending in both `nodehub-staging` and `nodehub-production`. The latest listed
-staging and production Worker deployments both reference baseline commit
-`d20b092abed8fba229eed9a6b2448fcad1d86da3`; this feature branch is not deployed.
+pending in both `nodehub-staging` and `nodehub-production`. Main later merged
+the nullable-uptime history fix as PR #17; this feature branch is not deployed.
 No remote migration or deployment was performed for this work. The current
 [`deploy.yml`](../.github/workflows/deploy.yml) has no staging-only input: a
 push to `main` deploys staging, runs wallet-signed acceptance, then deploys
