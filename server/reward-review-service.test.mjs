@@ -9,7 +9,7 @@ const TENANT = "acct_" + "a".repeat(32);
 const REPORT_DATE = "2026-09-22";
 const START = Date.parse("2026-09-23T13:05:00.000Z");
 
-function makeService({ ids = [], history, queue = false, semanticsVerified = true, clock = { value: START }, session = { available: true }, readIdentities, messageResults = [] } = {}) {
+function makeService({ ids = [], history, queue = false, semanticsVerified = true, clock = { value: START }, session = { available: true }, readIdentities, messageResults = [], persistMessageScan = async () => {} } = {}) {
   const store = createRewardReviewStore({ now: () => clock.value });
   const queued = [];
   let activeReads = 0;
@@ -42,6 +42,7 @@ function makeService({ ids = [], history, queue = false, semanticsVerified = tru
       }
     },
     sendQueue: queue ? async message => { queued.push(message); } : null,
+    persistMessageScan,
     semanticsVerified,
     now: () => clock.value,
   });
@@ -314,6 +315,21 @@ test("scheduled message triage persists the unread cursor across bounded queue b
   const failedRun = await unavailable.service.manualRun({ tenantId: TENANT, kind: "message_triage", subjectId: "subject-1" });
   assert.equal((await unavailable.service.processWork(unavailable.queued[0].workId)).state, "failed");
   assert.equal((await unavailable.store.getRun({ tenantId: TENANT, runId: failedRun.runId })).errorCode, "PROVIDER_RESPONSE_TOO_LARGE");
+});
+
+test("message automation is not completed before its source scan is durable", async () => {
+  let releaseFlush;
+  let enteredFlush;
+  const flushGate = new Promise(resolve => { releaseFlush = resolve; });
+  const entered = new Promise(resolve => { enteredFlush = resolve; });
+  const fixture = makeService({ queue: true, persistMessageScan: () => { enteredFlush(); return flushGate; } });
+  const run = await fixture.service.manualRun({ tenantId: TENANT, kind: "message_triage", subjectId: "subject-1" });
+  const processing = fixture.service.processWork(fixture.queued[0].workId);
+  await entered;
+  assert.notEqual((await fixture.store.getRun({ tenantId: TENANT, runId: run.runId })).state, "completed");
+  releaseFlush();
+  assert.equal((await processing).state, "completed");
+  assert.equal((await fixture.store.getRun({ tenantId: TENANT, runId: run.runId })).state, "completed");
 });
 
 test("rate limits persist exponential retry availability until the backoff expires", async () => {
