@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createMessageScanService, createMessageScanStore, normalizeMessageScanCandidate } from "./message-scan.mjs";
+import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
 const NOW = Date.parse("2026-09-17T12:00:00.000Z");
+const KEY = "ab".repeat(32);
 
 test("normalizes provider message identity and keeps conversation fallback truthful", () => {
   assert.deepEqual(normalizeMessageScanCandidate({ conversationId: "conversation-1", providerMessageId: "message-1", licenseId: "license-1", unreadCount: 2 }), {
@@ -116,4 +120,52 @@ test("only one active scan is allowed per account and retry reuses failed identi
   assert.equal(retried.run.state, "completed");
   assert.equal(retried.items[0].state, "drafts_ready");
   assert.equal(calls, 2);
+});
+
+test("overlapping D1 flushes commit snapshots in order and keep newer reads visible", async () => {
+  const baseDb = createSqliteD1();
+  let releaseFirstBatch;
+  let announceFirstBatch;
+  let batchCalls = 0;
+  const firstBatchEntered = new Promise(resolve => { announceFirstBatch = resolve; });
+  const firstBatchGate = new Promise(resolve => { releaseFirstBatch = resolve; });
+  const db = {
+    prepare: sql => baseDb.prepare(sql),
+    exec: sql => baseDb.exec(sql),
+    close: () => baseDb.close(),
+    async batch(statements) {
+      batchCalls += 1;
+      if (batchCalls === 1) {
+        announceFirstBatch();
+        await firstBatchGate;
+      }
+      return baseDb.batch(statements);
+    },
+  };
+
+  try {
+    db.exec(readMigrationSql());
+    const writer = createD1MessageScanStore({ db, storageKey: KEY });
+    await writer.hydrate();
+    const run = writer.createRun({ tenantId: "acct_scan", startedBy: "operator", runId: "scan-overlapping-flushes" });
+    const firstFlush = writer.flush();
+    await firstBatchEntered;
+
+    writer.updateRun({ tenantId: "acct_scan", runId: run.runId, patch: { state: "completed", coverage: { state: "complete", source: "fixture" } } });
+    const secondFlush = writer.flush();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(batchCalls, 1, "the newer batch waits for the older batch to commit");
+    assert.equal((await writer.refreshRun({ tenantId: "acct_scan", runId: run.runId })).state, "completed");
+
+    releaseFirstBatch();
+    await Promise.all([firstFlush, secondFlush]);
+    assert.equal(batchCalls, 2);
+
+    const reader = createD1MessageScanStore({ db, storageKey: KEY });
+    await reader.hydrate();
+    assert.equal(reader.readRun({ tenantId: "acct_scan", runId: run.runId }).state, "completed");
+  } finally {
+    releaseFirstBatch?.();
+    db.close();
+  }
 });
