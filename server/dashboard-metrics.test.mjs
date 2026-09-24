@@ -157,10 +157,10 @@ test("fleet totals, earning counts and uptime keep zero distinct from unavailabl
 
 test("drill-down links carry entity and filter context without workspace focus", () => {
   assert.equal(scopeHref(widget("fleet-count")), "#/nodes");
-  assert.equal(scopeHref(widget("fleet-count", { scope: { kind: "license", id: "l1" } })), "#/nodes?licenseId=l1");
+  assert.equal(scopeHref(widget("fleet-count", { scope: { kind: "license", id: "l1" } })), "#/nodes?license=l1");
   assert.equal(scopeHref(widget("fleet-count", { scope: { kind: "node", id: "node-1" } })), "#/nodes?q=node-1");
-  assert.equal(scopeHref(widget("fleet-count", { scope: { kind: "group", id: "group-1" } })), "#/nodes?group=group-1");
-  assert.equal(scopeHref(widget("fleet-count", { scope: { kind: "group", id: "group-1" }, status: "flagged" })), "#/nodes?group=group-1&filter=flagged");
+  assert.equal(scopeHref(widget("fleet-count", { scope: { kind: "group", id: "group-1" } })), "#/nodes");
+  assert.equal(scopeHref(widget("fleet-count", { scope: { kind: "group", id: "group-1" }, status: "flagged" })), "#/nodes?filter=flagged");
 });
 
 test("inventory completeness and observation labels fail closed", () => {

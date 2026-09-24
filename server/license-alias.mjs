@@ -80,7 +80,7 @@ export function createAliasCommands({ sessions, readOwnedLicense, request, now =
       // The directory is a read cache, not an authorization source. Invalidate
       // it after the one write attempt so a verified rename is searchable
       // immediately, including when the provider response was ambiguous.
-      await invalidateLicenseDirectory?.(session);
+      try { await invalidateLicenseDirectory?.(session); } catch { /* Cache invalidation must not skip the mandatory readback. */ }
       try {
         const after = await owned(session, context, preview);
         if ((after.alias ?? "") === preview.after) return { state: "verified", licenseId: preview.licenseId, alias: preview.after, checkedAt: new Date(now()).toISOString() };

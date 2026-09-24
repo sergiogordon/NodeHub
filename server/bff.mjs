@@ -1122,6 +1122,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       max: MAX_UPSTREAM_RESPONSE_BYTES,
       errorCode: "BFF_UPSTREAM_MAX_RESPONSE_BYTES_INVALID",
     }),
+    // A caller-supplied config object cannot bypass the deployment gate. Live
+    // mutation mode is restricted to an explicit local opt-in and loopback
+    // origin; production config is rejected separately by assertProductionConfig.
+    providerWritesOptedIn: config.providerWritesOptedIn === true
+      && env.UNETWORK_LIVE_MUTATIONS === "1"
+      && env.NODE_ENV !== "production"
+      && allowedOrigins.every(isLoopbackOrigin),
     messagingLiveAccepted: config.messagingLiveAccepted === true,
     // Idempotent provider sends are still a loopback-only test seam. Production
     // and external origins cannot turn it on through runtime configuration.

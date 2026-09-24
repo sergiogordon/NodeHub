@@ -64,6 +64,7 @@ function scanItemToAssist(item: MessageScanResult["items"][number]): ScanAssistI
     fetchedAt: item.updatedAt,
     decision: item.decision,
     scanKey: item.dedupeKey,
+    conversationId: item.conversationId ?? undefined,
   };
 }
 function inboxItemToAssist(item: InboxItem): ScanAssistItem {
@@ -153,11 +154,17 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     return map;
   }, [licenses?.licenses, inbox.items]);
   const items = useMemo(() => {
-    const preparedByActivity = new Map(scanItems.map(item => [`${item.licenseId}:${item.latestMessageAt}`, item]));
-    return inbox.items.map(item => {
-      const prepared = preparedByActivity.get(`${item.licenseId}:${item.latestActivityAt}`);
+    const preparedByConversation = new Map(scanItems.filter(item => item.conversationId).map(item => [item.conversationId!, item]));
+    const inboxIds = new Set(inbox.items.map(item => item.conversationId));
+    const history = inbox.items.map(item => {
+      const prepared = preparedByConversation.get(item.conversationId);
       return prepared ? { ...prepared, conversationId: item.conversationId, scanKey: item.conversationId } : inboxItemToAssist(item);
     });
+    // A scan can discover an older conversation outside the seven-day inbox
+    // window. Keep that prepared item visible rather than dropping its draft or
+    // attaching it to another conversation with the same license/activity pair.
+    const scanOnly = scanItems.filter(item => item.conversationId && !inboxIds.has(item.conversationId));
+    return [...history, ...scanOnly];
   }, [inbox.items, scanItems]);
   const counts = useMemo(() => ({
     needs_you: items.filter(item => statusFor(item) === "needs_you").length,

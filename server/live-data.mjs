@@ -494,11 +494,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (record.conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       if (record.conversation.licenseId && record.conversation.licenseId !== licenseId) throw new ProviderError("MESSAGING_LICENSE_MISMATCH", 502);
       if (!record.conversation.licenseId) {
-        // The live detail RPC may omit licenseId. Bind that optional field
-        // through the account-scoped summary instead of rejecting every thread
-        // or trusting a client-supplied license identity.
-        const rows = await request(`/rest/v1/rpc/messaging_conversations_list?select=id,licenseId&limit=2&id=eq.${conversationId}&licenseId=eq.${licenseId}`, { method: "POST", accessToken: session.accessToken, body: {} });
-        if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== conversationId || rows[0]?.licenseId !== licenseId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+        // The captured account-summary route is disabled because its subject
+        // boundary is not verified. Do not bypass the central allowlist with a
+        // raw RPC merely to fill a missing license identity.
+        throw new ProviderError("MESSAGING_LICENSE_UNVERIFIED", 503);
       }
       const eligibilityRows = await readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
       const active = eligibilityRows.find(row => row.conversationId === conversationId && row.activeLeaseId === record.conversation.leaseId && row.unoUserId === session.subjectId);
@@ -603,6 +602,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
   async function readMessagingConversationSummaries(session) {
     const rows = await readSource("messaging.conversations", session);
     if (!Array.isArray(rows)) throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502);
+    if (rows.some(row => row.unreadCount !== undefined && (!Number.isSafeInteger(row.unreadCount) || row.unreadCount < 0))) throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502);
     return rows.map(row => ({
       conversationId: typeof row.id === "string" ? row.id : null,
       licenseId: typeof row.licenseId === "string" ? row.licenseId : null,

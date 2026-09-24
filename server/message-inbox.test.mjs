@@ -8,7 +8,7 @@ import { createLiveData } from './live-data.mjs';
 
 const NOW = Date.parse('2026-09-22T12:00:00.000Z');
 const query = parseInboxQuery(new URLSearchParams(), NOW);
-const row = (id, time = NOW - 1000, extra = {}) => ({ id, licenseId: `license-${id}`, licenseAlias: 'Operator', lastMessageAt: new Date(time).toISOString(), lastMessageBody: 'hello', lastMessageSenderUserId: 'ulo', unreadCount: 0, isArchived: false, ...extra });
+const row = (id, time = NOW - 1000, extra = {}) => ({ id, licenseId: `license-${id}`, licenseAlias: 'Operator', unoUserId: 'uno', lastMessageAt: new Date(time).toISOString(), lastMessageBody: 'hello', lastMessageSenderUserId: 'ulo', unreadCount: 0, isArchived: false, ...extra });
 
 test('seven-day window includes read and archived threads, excludes older/future activity', () => {
   const rows = [row('today'), row('boundary', NOW - INBOX_WINDOW_MS, { isArchived: true }), row('old', NOW - INBOX_WINDOW_MS - 1), row('future', NOW + 1)];
@@ -47,6 +47,7 @@ test('bounded provider projection replaces the oversized all-history request', a
     if (!parsed.searchParams.has('limit')) return new Response(' '.repeat(3000));
     assert.equal(parsed.searchParams.get('limit'), '101');
     assert.equal(parsed.searchParams.get('order'), 'lastMessageAt.desc.nullslast,id.desc');
+    assert.match(parsed.searchParams.get('select'), /unoUserId/);
     assert.deepEqual(parsed.searchParams.getAll('lastMessageAt'), [`gte.${query.cutoff}`, `lte.${query.asOf}`]);
     return Response.json([row('c')]);
   } });
@@ -133,23 +134,14 @@ test('pagination preserves PostgreSQL microseconds instead of skipping the remai
   assert.match(inboxProviderPath(selection), /100900Z/);
 });
 
-test('live details without licenseId use a bounded account summary binding', async () => {
+test('live details without licenseId fail closed until the subject-bound route is verified', async () => {
   const record = { conversation: { id: 'thread', leaseId: 'previous', unoUserId: 'uno', uloUserId: 'ulo' }, messages: [] };
-  let matched = true;
   const live = createLiveData({ request: async path => {
     if (path.endsWith('messaging_conversation_get')) return record;
-    if (path.includes('messaging_conversations_list?')) {
-      assert.match(path, /select=id,licenseId&limit=2&id=eq.thread&licenseId=eq.license$/);
-      return matched ? [{ id: 'thread', licenseId: 'license' }] : [];
-    }
     if (path.includes('eligibility')) return [];
     throw new Error(path);
   } });
-  const target = await live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'license', conversationId: 'thread' });
-  assert.equal(target.licenseId, 'license');
-  assert.equal(target.eligibility.isEligible, false);
-  matched = false;
-  await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'license', conversationId: 'thread' }), /MESSAGING_CONVERSATION_MISMATCH/);
+  await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'license', conversationId: 'thread' }), /MESSAGING_LICENSE_UNVERIFIED/);
 });
 
 test('scheduled unread discovery pages projected provider rows by a durable id cursor', async () => {

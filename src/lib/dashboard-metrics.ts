@@ -22,9 +22,11 @@ export function observationLabel(value?: string | null) {
 }
 export function scopeHref(widget: DashboardWidget) {
   const params = new URLSearchParams();
-  if (widget.scope.kind === "license" && widget.scope.id) params.set("licenseId", widget.scope.id);
+  if (widget.scope.kind === "license" && widget.scope.id) params.set("license", widget.scope.id);
   if (widget.scope.kind === "node" && widget.scope.id) params.set("q", widget.scope.id);
-  if (widget.scope.kind === "group" && widget.scope.id) params.set("group", widget.scope.id);
+  // Nodes has no verified group deep-link contract. Keep group widgets on the
+  // supported, unscoped route instead of implying that its text search matches
+  // group membership.
   if (widget.status && widget.status !== "all") params.set("filter", widget.status);
   return "#/nodes" + (params.size ? "?" + params : "");
 }

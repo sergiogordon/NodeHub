@@ -30,6 +30,8 @@
 
 import { readFileSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { assertAppEnvelope } from "../server/schemas.mjs";
+import { LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS } from "../server/license-directory.mjs";
 
 const PRODUCTION_HOST = "manage.unetworknodes.io";
 const BASE = String(process.env.LIVE_CHECK_BASE_URL ?? process.argv[2] ?? "https://staging.unetworknodes.io").replace(/\/+$/, "");
@@ -102,6 +104,64 @@ function describe(result) {
   };
 }
 
+function healthyInventory(result) {
+  if (!validEnvelope(result, "/api/licenses/inventory", ["ok"])) return false;
+  const data = result.json.data;
+  const indexedAt = data.coverage?.indexedAt;
+  return Array.isArray(data.licenses)
+    && data.coverage?.state === "complete"
+    && data.coverage?.detailsComplete !== false
+    && Number.isSafeInteger(data.coverage?.indexedCount)
+    && (data.coverage?.providerTotal === null || Number.isSafeInteger(data.coverage?.providerTotal))
+    && freshTimestamp(indexedAt)
+    && Array.isArray(data.groups)
+    && data.counts && typeof data.counts === "object" && !Array.isArray(data.counts);
+}
+
+function healthyProgress(result) {
+  if (!validProgress(result)) return false;
+  const data = result.json.data;
+  return result.json.state === "ok" && data.phase === "ready" && data.detailsComplete === true && freshTimestamp(data.indexedAt);
+}
+
+function validTimestamp(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) && Date.parse(value) <= Date.now() + 60_000;
+}
+
+function freshTimestamp(value) {
+  return validTimestamp(value) && Date.now() - Date.parse(value) <= LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS;
+}
+
+function validEnvelope(result, route, states) {
+  if (result.status !== 200 || !result.json || !states.includes(result.json.state)) return false;
+  try { assertAppEnvelope(route, result.json); } catch { return false; }
+  return result.json.data !== null && typeof result.json.data === "object" && !Array.isArray(result.json.data);
+}
+
+function validProgress(result) {
+  if (!validEnvelope(result, "/api/licenses/index", ["ok", "partial"])) return false;
+  const data = result.json.data;
+  return ["indexing", "ready"].includes(data.phase)
+    && Number.isSafeInteger(data.indexedCount) && data.indexedCount >= 0
+    && (data.providerTotal === null || Number.isSafeInteger(data.providerTotal) && data.providerTotal >= data.indexedCount)
+    && (data.indexedAt === null || freshTimestamp(data.indexedAt))
+    && (data.pollAfterMs === null || Number.isSafeInteger(data.pollAfterMs) && data.pollAfterMs >= 250 && data.pollAfterMs <= 5000)
+    && typeof data.fetchedAt === "string" && validTimestamp(data.fetchedAt);
+}
+
+function healthySearch(result) {
+  if (!validEnvelope(result, "/api/licenses/search", ["ok"])) return false;
+  const data = result.json.data;
+  return Array.isArray(data.licenses) && data.pagination && typeof data.pagination === "object" && !Array.isArray(data.pagination)
+    && data.coverage?.state === "complete" && Number.isSafeInteger(data.coverage?.indexedCount) && freshTimestamp(data.coverage?.indexedAt);
+}
+
+function healthyGroups(result) {
+  if (!validEnvelope(result, "/api/licenses/groups", ["ok"])) return false;
+  const data = result.json.data;
+  return Array.isArray(data.groups) && data.coverage?.state === "complete" && typeof data.fetchedAt === "string" && validTimestamp(data.fetchedAt);
+}
+
 async function loadSession() {
   try {
     const state = JSON.parse(readFileSync(STATE_FILE, "utf8"));
@@ -141,22 +201,33 @@ const firstRead = await call(firstPath, { cookie: browser.header() });
 const polls = [];
 let finalRead = firstRead;
 const needsBuild = firstRead.json?.data?.coverage?.state === "building" || firstRead.json?.data?.coverage?.indexing != null;
+let buildReady = !needsBuild && healthyInventory(firstRead);
+const validationFailures = [];
+if (!validProgress(progressBefore)) validationFailures.push("progress-before returned an invalid or stale envelope");
+if (!needsBuild && !healthyInventory(firstRead)) validationFailures.push("initial inventory was not a complete fresh validated snapshot");
 for (let attempt = 0; needsBuild && attempt < POLL_LIMIT; attempt += 1) {
   const progress = await call("/api/licenses/index", { cookie: browser.header() });
   polls.push(describe(progress));
-  if (progress.json?.data?.phase === "ready") {
+  if (!validProgress(progress)) validationFailures.push(`poll ${attempt + 1} returned an invalid or stale progress envelope`);
+  if (healthyProgress(progress)) {
     finalRead = await call("/api/licenses/inventory", { cookie: browser.header() });
+    buildReady = healthyInventory(finalRead);
+    if (!buildReady) validationFailures.push("post-build inventory was not a complete fresh validated snapshot");
     break;
   }
   const waitMs = Math.min(Math.max(progress.json?.data?.pollAfterMs ?? 1000, 250), 5000);
   await new Promise((resolve) => setTimeout(resolve, waitMs));
 }
+if (!buildReady) validationFailures.push(needsBuild ? "inventory build did not reach a complete validated snapshot before polling stopped" : "initial inventory was not a complete validated snapshot");
 
 const repeatRead = await call("/api/licenses/inventory", { cookie: browser.header() });
+if (!healthyInventory(repeatRead)) validationFailures.push("warm repeat inventory was not a complete fresh validated snapshot");
 const indexedRow = Array.isArray(finalRead.json?.data?.licenses) ? finalRead.json.data.licenses.find((row) => typeof row?.alias === "string" && row.alias) : null;
 const query = indexedRow?.alias ?? String(finalRead.json?.data?.licenses?.[0]?.id ?? "zzz");
 const search = await call(`/api/licenses/search?q=${encodeURIComponent(query)}`, { cookie: browser.header() });
 const groups = await call("/api/licenses/groups", { cookie: browser.header() });
+if (!healthySearch(search)) validationFailures.push("search returned an invalid, partial, or stale envelope");
+if (!healthyGroups(groups)) validationFailures.push("groups returned an invalid, partial, or stale envelope");
 
 const report = {
   base: BASE,
@@ -178,12 +249,14 @@ const report = {
     searchQuery: query,
     searchMatches: describe(search).rowCount,
     coverage: describe(finalRead).coverage,
+    validationFailures,
   },
 };
 
 console.log(JSON.stringify(report, null, 2));
 
 const failed = report.steps.filter((step) => step.status !== 200);
+if (validationFailures.length) failed.push(...validationFailures.map(reason => ({ path: firstPath, status: 502, reason })));
 if (failed.length) {
   console.error(`\nnon-200: ${failed.map((step) => `${step.path} ${step.status}`).join(", ")}`);
   process.exit(1);

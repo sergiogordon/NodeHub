@@ -74,6 +74,7 @@ export function defaultLayouts() {
   return { version: 1, defaultDashboardId: "main", dashboards: [{ id: "main", name: "Main dashboard", template: "main", widgets: templateWidgets() }] };
 }
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+const SCOPE_ID = /^[^\u0000-\u001f\u007f]{1,180}$/;
 const invalid = () => { throw new Error("DASHBOARD_CONFIG_INVALID"); };
 function record(value, keys) {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) invalid();
@@ -98,7 +99,7 @@ export function validateLayouts(value, { allowUnknown = false } = {}) {
       widgetIds.add(widget.id); label(widget.title);
       record(widget.scope, ["kind", "id"]);
       if (!["account", "group", "license", "node"].includes(widget.scope.kind)) invalid();
-      if (widget.scope.kind === "account" ? widget.scope.id !== undefined : typeof widget.scope.id !== "string" || !ID.test(widget.scope.id)) invalid();
+      if (widget.scope.kind === "account" ? widget.scope.id !== undefined : typeof widget.scope.id !== "string" || !SCOPE_ID.test(widget.scope.id)) invalid();
       const def = widgetDefinition(widget.type);
       if (!def) {
         if (!allowUnknown || typeof widget.type !== "string" || !ID.test(widget.type) || !Object.hasOwn(SIZE_COLUMNS, widget.size)) invalid();
