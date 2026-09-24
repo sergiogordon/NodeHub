@@ -44,10 +44,12 @@ test("the browser walk drives the batch cursor and publishes only merged family 
       coverage: batchCoverage({ state: "complete", offset: 2, nextOffset: null, allocationCount: 4 }),
     }),
   ];
+  const discoveries = [];
   const result = await getTaskFamilyTotals(async (url, options) => {
     calls.push({ url, options });
     return envelopeFor(pages[calls.length - 1]);
-  });
+  }, undefined, families => discoveries.push(families.map(family => family.label)));
+  assert.deepEqual(discoveries[0], ["Extended Telemetry", "Caller ID Testing"]);
   assert.equal(calls.length, 2);
   // The head request carries no query; the follow-up names the exact batch.
   assert.equal(calls[0].url, ROUTE);
@@ -81,7 +83,9 @@ test("an unavailable allocation walk stays a fallback the page can render from i
 test("a drifting or malformed family batch fails the walk instead of publishing a partial account", async () => {
   // The second batch reuses the head's offset, so the walk is torn.
   const repeated = batchData({ coverage: batchCoverage({ offset: 0, nextOffset: 2, allocationCount: 2 }) });
-  await assert.rejects(getTaskFamilyTotals(async (url) => envelopeFor(url === ROUTE ? batchData() : repeated)), { code: "TASK_FAMILIES_INVALID", status: 502 });
+  const discoveries = [];
+  await assert.rejects(getTaskFamilyTotals(async (url) => envelopeFor(url === ROUTE ? batchData() : repeated), undefined, families => discoveries.push(families.map(family => family.label))), { code: "TASK_FAMILIES_INVALID", status: 502 });
+  assert.deepEqual(discoveries, [["Extended Telemetry", "Caller ID Testing"]]);
   // A family split that does not cover every read row is a contract failure.
   await assert.rejects(
     getTaskFamilyTotals(async () => envelopeFor(batchData({ families: [] }))),
@@ -103,7 +107,7 @@ test("the family walk drives the real fixture BFF over HTTP and lands both provi
     // requests rather than one whole-account read.
     assert.ok(calls >= 3, `expected a multi-request walk, saw ${calls}`);
     assert.deepEqual(result.data.families.map(family => family.family.key), ["cli_task", "__telemetry__"]);
-    assert.deepEqual(result.data.families.map(family => family.family.label), ["Caller ID Testing", "Telemetry"]);
+    assert.deepEqual(result.data.families.map(family => family.family.label), ["Caller ID Testing", "Extended Telemetry"]);
     // Every family accounts for its own rows and no family is invented as zero.
     assert.equal(result.data.families.reduce((total, family) => total + family.allocationCount, 0), result.data.allocationCount);
     for (const family of result.data.families) {

@@ -7,7 +7,7 @@ test("a missing task key is the Extended Telemetry family, not an unreported row
   for (const value of [null, undefined, "", "   "]) assert.equal(resolveTaskFamilyKey(value), TELEMETRY_TASK_KEY);
   const telemetry = taskFamily(null);
   assert.equal(telemetry.key, TELEMETRY_TASK_KEY);
-  assert.equal(telemetry.label, "Telemetry");
+  assert.equal(telemetry.label, "Extended Telemetry");
   assert.equal(telemetry.isTelemetry, true);
   assert.equal(telemetry.known, true);
   assert.match(telemetry.blurb, /Baseline always-on rewards/);

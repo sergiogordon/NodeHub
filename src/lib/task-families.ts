@@ -22,7 +22,7 @@ const KNOWN_FAMILIES: Record<string, KnownFamily> = {
     blurb: "CLI calls routed to your nodes for verification.",
   },
   [TELEMETRY_TASK_KEY]: {
-    label: "Telemetry",
+    label: "Extended Telemetry",
     blurb: "Baseline always-on rewards for keeping your nodes online.",
   },
 };

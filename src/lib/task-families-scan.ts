@@ -251,8 +251,9 @@ export function taskFamilyCoverageLabel(totals: Pick<TaskFamilyTotals, "allocati
  * request at a time, so a large account never runs a whole history inside one
  * invocation.
  */
-export async function getTaskFamilyTotals(fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<ReadEnvelope<TaskFamilyTotals>> {
+export async function getTaskFamilyTotals(fetcher: typeof fetch = fetch, signal?: AbortSignal, onDiscovered?: (families: TaskFamily[]) => void): Promise<ReadEnvelope<TaskFamilyTotals>> {
   const deadline = Date.now() + MAX_SCAN_MS;
+  const discovered = new Map<string, TaskFamily>();
   const budget = () => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new BffClientError("TASK_FAMILIES_TIMEOUT", 504);
@@ -274,6 +275,11 @@ export async function getTaskFamilyTotals(fetcher: typeof fetch = fetch, signal?
     for (let count = 0; ; count += 1) {
       const batch = parseTaskFamilyBatch(raw);
       if (!batch || !scan.accept(batch)) throw new BffClientError("TASK_FAMILIES_INVALID", 502, requestId);
+      for (const row of batch.families) {
+        const family = taskFamily(row.key);
+        discovered.set(family.key, family);
+      }
+      if (!signal?.aborted) onDiscovered?.([...discovered.values()]);
       if (batch.envelope.coverage.state === "complete") break;
       if (count + 1 >= MAX_BATCHES) throw new BffClientError("TASK_FAMILIES_TOO_LARGE", 504, requestId);
       const query = new URLSearchParams({
