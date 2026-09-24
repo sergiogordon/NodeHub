@@ -266,7 +266,7 @@ test("account allocation days stack pending on the unlocked bar and line the tru
 });
 
 test("the allocation read belongs to the chart surfaces and to one account only", () => {
-  assert.deepEqual([...views.DAILY_ALLOCATIONS_SURFACES].sort(), ["Insights", "Nodes", "Trends"]);
+  assert.deepEqual([...views.DAILY_ALLOCATIONS_SURFACES].sort(), ["Insights", "Nodes", "Overview", "Trends"]);
   // Settings, Security, Messages, Licenses, Tasks, Dispenser, and Bridge render
   // without starting an allocation scan.
   for (const surface of ["Settings", "Security", "Messages", "Licenses", "Tasks", "License Pass", "Bridge"]) assert.equal(views.DAILY_ALLOCATIONS_SURFACES.has(surface), false);

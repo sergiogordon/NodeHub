@@ -10,12 +10,11 @@ export type DailyAllocationsContextValue = {
 };
 
 /**
- * The surfaces that actually draw account allocation days. The read is
- * account-wide, so the provider loads it once and shares it; every other page
- * (Settings, Security, Messages, Licenses, Tasks, Dispenser, Bridge) renders
- * without starting a scan at all.
+ * Surfaces that draw account allocation days, including the Overview earnings
+ * chart. The read is account-wide, so the provider loads it once and shares it;
+ * unrelated pages render without starting a scan.
  */
-export const DAILY_ALLOCATIONS_SURFACES = new Set(["Nodes", "Trends", "Insights"]);
+export const DAILY_ALLOCATIONS_SURFACES = new Set(["Overview", "Nodes", "Trends", "Insights"]);
 
 /** Exported so tests and future surfaces can share the same account-scoped read. */
 export const DailyAllocationsContext = createContext<DailyAllocationsContextValue>({ resource: null, refresh: () => {} });

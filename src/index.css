@@ -74,6 +74,10 @@
   --chart-secondary: #0a7d45;
   --chart-bar-top: #5fce93;
   --chart-bar-bottom: #0b8f4e;
+  --chart-overview-bar-top: #7058dd;
+  --chart-overview-bar-bottom: #4635a9;
+  --chart-overview-license: #6148cb;
+  --chart-overview-label-ink: #ffffff;
   /* Pending rewards are a lock state, not another accent: the amber segment
      has to stay distinguishable from the unlocked bar for every accent. */
   --chart-pending: #b8801a;
@@ -135,6 +139,10 @@
   --chart-secondary: #5cec9e;
   --chart-bar-top: #6fefa8;
   --chart-bar-bottom: #23a563;
+  --chart-overview-bar-top: #8168ef;
+  --chart-overview-bar-bottom: #4c3ab3;
+  --chart-overview-license: #ad9bff;
+  --chart-overview-label-ink: #ffffff;
   --chart-pending: #f0b357;
 }
 
@@ -711,6 +719,9 @@ select { color-scheme: inherit; }
   box-shadow: 0 1px 0 var(--border-soft);
 }
 .chart-svg { display: block; width: 100%; min-height: 260px; overflow: visible; }
+.chart-overview-scroll { min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-color: var(--border-strong) transparent; }
+.chart-overview-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chart-overview-scroll-note { display: none; color: var(--text-subtle); font-size: 10px; }
 .chart-axis-label, .chart-value-label, .chart-day-label {
   font-family: var(--font-mono), ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
@@ -725,12 +736,22 @@ select { color-scheme: inherit; }
   stroke: var(--surface);
   stroke-width: 4px;
 }
+.chart-overview-value-label { fill: var(--chart-overview-label-ink); paint-order: normal; stroke: none; }
+.chart-overview-license-count { fill: var(--text-strong); font-family: var(--font-sans); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.chart-overview-axis-title { fill: var(--text-subtle); font-family: var(--font-sans); font-size: 10px; font-weight: 600; }
+.chart-overview-axis-label-secondary { fill: var(--chart-overview-license); }
+.chart-overview-legend-bar { color: var(--chart-overview-bar-bottom); }
+.chart-overview-legend-license { color: var(--chart-overview-license); }
 .chart-day-label { fill: var(--text); font-size: 11px; font-weight: 500; }
 .chart-bar-column { transition: opacity 160ms ease; }
 .chart-plot[data-active="true"] .chart-bar-column { opacity: 0.55; }
 .chart-plot[data-active="true"] .chart-bar-column[data-active="true"] { opacity: 1; }
 .chart-svg path, .chart-svg circle, .chart-svg rect { transition: opacity 180ms ease; }
 .chart-hit-area { cursor: crosshair; }
+@media (max-width: 767px) {
+  .chart-panel-overview .chart-overview-scroll .chart-svg { width: 600px; max-width: none; min-height: 0; }
+  .chart-panel-overview .chart-overview-scroll-note { display: block; margin-top: 6px; }
+}
 /* Trends leads with the historical chart, so its heading is a quiet band above
    the chart instead of another panel. */
 .trends-history { padding: 2px 2px 0; }

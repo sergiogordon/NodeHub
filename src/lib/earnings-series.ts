@@ -1,6 +1,6 @@
 // Explicit extensions keep this module loadable by Node's TypeScript support,
 // which the client contract tests use to import `bff-client.ts` directly.
-import { CHART_CENTER_X, CHART_END_X, CHART_MAX_BAR_WIDTH, CHART_SPAN_X, CHART_START_X } from "./chart-layout.ts";
+import { CHART_END_X, CHART_MAX_BAR_WIDTH, CHART_START_X } from "./chart-layout.ts";
 import { parseMicros, utcDay } from "./reward-format.ts";
 
 export type EarningsRange = "1D" | "7D" | "30D" | "90D" | "All";
@@ -46,19 +46,24 @@ export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumu
 
 // BigInt arithmetic keeps labels/totals exact. Only bounded chart coordinates
 // become floating point. Missing days or values start a new line segment.
-export function earningsGeometry(points: EarningsPoint[]) {
+export function earningsGeometry(points: EarningsPoint[], options: { max?: bigint; plotEndX?: number; maxBarWidth?: number } = {}) {
   let min = 0n, max = 0n;
   for (const point of points) if (point.amountMicros !== null) {
     if (point.amountMicros < min) min = point.amountMicros;
     if (point.amountMicros > max) max = point.amountMicros;
   }
+  if (options.max !== undefined && options.max > max) max = options.max;
   // A sub-cent reward must not fill an entire chart whose axes both say $0.00.
   if (max > 0n && max < 10000n) max = 10000n;
   if (min < 0n && min > -10000n) min = -10000n;
   const span = max - min || 1n;
   const y = (amount: bigint) => 180 - Number((amount - min) * 150000000n / span) / 1000000;
   const first = points[0]?.timestamp ?? 0, last = points.at(-1)?.timestamp ?? first;
-  const plot = points.map(point => ({ ...point, x: first === last ? CHART_CENTER_X : CHART_START_X + (point.timestamp - first) / (last - first) * CHART_SPAN_X, y: point.amountMicros === null ? null : y(point.amountMicros) }));
+  const plotEndX = options.plotEndX ?? CHART_END_X;
+  const plotSpanX = plotEndX - CHART_START_X;
+  const centerX = CHART_START_X + plotSpanX / 2;
+  const maxBarWidth = options.maxBarWidth ?? CHART_MAX_BAR_WIDTH;
+  const plot = points.map(point => ({ ...point, x: first === last ? centerX : CHART_START_X + (point.timestamp - first) / (last - first) * plotSpanX, y: point.amountMicros === null ? null : y(point.amountMicros) }));
   let previous: typeof plot[number] | undefined;
   const line: string[] = [];
   for (const point of plot) {
@@ -78,7 +83,7 @@ export function earningsGeometry(points: EarningsPoint[]) {
     else segment.push(point);
   }
   const area = segments.map(segment => `M${segment[0].x},${y(0n)} ` + segment.map(p => `L${p.x},${p.y}`).join(" ") + ` L${segment.at(-1)!.x},${y(0n)} Z`).join(" ");
-  const barWidth = first === last ? CHART_MAX_BAR_WIDTH : Math.max(1.5, Math.min(CHART_MAX_BAR_WIDTH, CHART_SPAN_X * DAY_MS / (last - first) * 0.72));
+  const barWidth = first === last ? maxBarWidth : Math.max(1.5, Math.min(maxBarWidth, plotSpanX * DAY_MS / (last - first) * 0.72));
   const bars = valid.map(point => ({ date: point.date, x: point.x - barWidth / 2, y: Math.min(point.y!, y(0n)), width: barWidth, height: Math.abs(point.y! - y(0n)) }));
   // Partition the plotted x-axis into one large, forgiving hit area per
   // returned day. This makes bar hover work even when a bar is short, sparse,
