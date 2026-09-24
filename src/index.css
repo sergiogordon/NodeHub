@@ -1109,6 +1109,12 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-subline, .license-cell-note { overflow: hidden; color: var(--text-subtle); font-family: var(--font-mono); font-size: 10px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .license-cell-note { font-family: var(--font-sans); font-size: 10px; }
 .license-number-cell { align-items: flex-start; }
+.license-reward-stack { display: grid; width: 100%; gap: 1px; }
+.license-reward-line { display: flex; align-items: baseline; justify-content: space-between; gap: 3px; min-width: 0; color: var(--text-subtle); font-size: 9px; line-height: 1.25; white-space: nowrap; }
+.license-reward-line > span { overflow: hidden; text-overflow: ellipsis; }
+.license-reward-line > strong { flex: 0 0 auto; color: var(--accent-strong); font-family: var(--font-mono); font-size: 10px; font-variant-numeric: tabular-nums; font-weight: 500; }
+.license-reward-line.is-total { margin-top: 1px; border-top: 1px solid var(--border-soft); padding-top: 2px; color: var(--text-muted); font-weight: 650; }
+.license-reward-line.is-total > strong { font-weight: 700; }
 .license-number { color: var(--accent-strong); font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; }
 .license-unavailable { color: var(--text-subtle); font-family: var(--font-mono); font-size: 12px; }
 .license-last-seen { color: var(--text-muted); font-size: 11px; line-height: 1.35; }

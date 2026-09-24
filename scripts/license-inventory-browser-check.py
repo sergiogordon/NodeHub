@@ -27,6 +27,9 @@ Run against a local Vite server plus a `BFF_MODE=fixture BFF_DEMO_SESSION=1` BFF
     npm run dev &
     python3 scripts/license-inventory-browser-check.py
 
+Set `NODEHUB_TEST_LICENSE_ONLY=1` to run just the Licenses inventory cold and
+refresh scenarios, including reward-share calculations at all four widths.
+
 Outputs `artifacts/license-inventory-browser/report.json` and one screenshot per
 scenario and width. The check refuses non-loopback origins: it is a fixture pass,
 never a signed-in provider read.
@@ -45,6 +48,7 @@ if urlparse(BASE).hostname not in ("127.0.0.1", "localhost"):
 
 OUT = Path(os.getenv("NODEHUB_TEST_OUT", "artifacts/license-inventory-browser"))
 OUT.mkdir(parents=True, exist_ok=True)
+LICENSE_INVENTORY_ONLY = os.getenv("NODEHUB_TEST_LICENSE_ONLY") == "1"
 
 WIDTHS = [375, 768, 1280, 1440]
 HEIGHT = 900
@@ -83,6 +87,32 @@ ALL_ROWS = [
         "nodeId": f"node-{index // 1001}",
         "deviceName": f"device-{index % 97}",
         "attested": index % 5 == 0,
+        "distribution": (
+            {"unoPercentage": 40, "uloPercentage": 60, "source": "active-lease"}
+            if index == 0
+            else {"unoPercentage": 50, "uloPercentage": 50, "source": "license-default"}
+            if index == 1
+            else None
+            if index == 2
+            else {"unoPercentage": 45, "uloPercentage": 55, "source": "license-default"}
+        ),
+    }
+    for index in range(TOTAL)
+]
+
+PERFORMANCE_ROWS = [
+    {
+        "licenseId": license_id(index),
+        "nodeId": f"node-{index // 1001}",
+        "alias": alias_for(index),
+        "leased": index % 2 == 0,
+        "bound": index % 3 == 0,
+        "flagged": index % 501 == 0,
+        "uptime7d": 0.8 + (index % 200) / 1000,
+        "ups24hMicros": 10_000_000 if index == 0 else 20_000_000 if index == 1 else 30_000_000 if index == 2 else index + 1,
+        "ups7dMicros": 70_000_000 if index == 0 else index + 1,
+        "ups30dMicros": 300_000_000 if index == 0 else index + 1,
+        "upsAllMicros": 500_000_000 if index == 0 else index + 1,
     }
     for index in range(TOTAL)
 ]
@@ -209,8 +239,25 @@ def install_routes(page, state, scenario):
         )
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
+    def handle_performance(route):
+        state["performanceCalls"] = state.get("performanceCalls", 0) + 1
+        fetched_at = "2026-09-24T16:00:00.000Z"
+        body = envelope(
+            "/api/statistics/fleet-performance",
+            {
+                "source": "synthetic-fixture",
+                "totalLicenses": TOTAL,
+                "coverage": "complete",
+                "startedAt": STAMP,
+                "fetchedAt": fetched_at,
+                "rows": PERFORMANCE_ROWS,
+            },
+        )
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
     page.route("**/api/licenses/inventory*", handle_inventory)
     page.route("**/api/licenses/index*", handle_progress)
+    page.route("**/api/statistics/fleet-performance*", handle_performance)
 
 
 def set_search(page, text):
@@ -480,6 +527,117 @@ def check_layout(name, width, report, layout, ok):
     report["checks"].append({"scenario": name, "width": width, "name": "layout stays inside the viewport", "ok": ok, "overflowPx": layout["overflowPx"]})
 
 
+def verify_reward_share_views(page, width, report, state, errors):
+    essential_cookies = page.get_by_role("button", name="Continue with essential cookies")
+    if essential_cookies.count():
+        essential_cookies.click()
+    load_scan = page.get_by_role("button", name="Load full fleet rewards")
+    refresh_scan = page.get_by_role("button", name="Refresh full fleet")
+    (refresh_scan if refresh_scan.count() else load_scan).click()
+    expect(page.get_by_text("Full fleet · received", exact=False)).to_be_visible(timeout=30000)
+    set_search(page, alias_for(0))
+    expect(page.get_by_text("1 of 5,005 licenses shown", exact=False)).to_be_visible(timeout=10000)
+    row = page.locator('[aria-label="License inventory table"] [role="row"][aria-rowindex="2"]')
+    reward_cell = row.locator('[role="cell"]').nth(4)
+    reward_cell.scroll_into_view_if_needed()
+    view = page.get_by_role("group", name="Reward earnings view")
+
+    view.get_by_role("button", name="UNO", exact=True).click()
+    expect(reward_cell).to_contain_text("$10.00")
+    expect(reward_cell).to_contain_text("UNO")
+    expect(reward_cell).not_to_contain_text("ULO est.")
+    report["checks"].append({
+        "scenario": "reward-views", "width": width,
+        "name": "UNO view keeps the provider-reported value",
+        "ok": "$10.00" in reward_cell.inner_text() and "ULO est." not in reward_cell.inner_text(),
+        "cell": reward_cell.inner_text(),
+    })
+
+    view.get_by_role("button", name="ULO", exact=True).click()
+    expect(reward_cell).to_contain_text("$15.00")
+    expect(reward_cell).to_contain_text("$25.00")
+    report["checks"].append({
+        "scenario": "reward-views", "width": width,
+        "name": "ULO view estimates from the 40/60 split and includes the combined total",
+        "ok": "ULO est." in reward_cell.inner_text() and "Total" in reward_cell.inner_text() and "$15.00" in reward_cell.inner_text() and "$25.00" in reward_cell.inner_text(),
+        "cell": reward_cell.inner_text(),
+    })
+
+    view.get_by_role("button", name="Both", exact=True).click()
+    expect(reward_cell).to_contain_text("$10.00")
+    expect(reward_cell).to_contain_text("$15.00")
+    expect(reward_cell).to_contain_text("$25.00")
+    window = page.get_by_role("group", name="Reward window")
+    for label, amounts in (
+        ("7D", ("$70.00", "$105.00", "$175.00")),
+        ("30D", ("$300.00", "$450.00", "$750.00")),
+        ("All", ("$500.00", "$750.00", "$1,250.00")),
+    ):
+        window.get_by_role("button", name=label, exact=True).click()
+        for amount in amounts:
+            expect(reward_cell).to_contain_text(amount)
+        report["checks"].append({
+            "scenario": "reward-views", "width": width,
+            "name": f"{label} window estimates use that same provider reward window",
+            "ok": all(amount in reward_cell.inner_text() for amount in amounts),
+            "cell": reward_cell.inner_text(),
+        })
+    window.get_by_role("button", name="24H", exact=True).click()
+    for amount in ("$10.00", "$15.00", "$25.00"):
+        expect(reward_cell).to_contain_text(amount)
+    both_cell = reward_cell.inner_text()
+    layout = snapshot_layout(page)
+    check_layout("reward-views", width, report, layout, layout["overflowPx"] <= 1)
+    page.screenshot(path=str(OUT / f"reward-views-{width}.png"), full_page=True)
+    report["checks"].append({
+        "scenario": "reward-views", "width": width,
+        "name": "Both view shows UNO, estimated ULO, and their sum",
+        "ok": "UNO" in reward_cell.inner_text() and "ULO est." in reward_cell.inner_text() and "Total" in reward_cell.inner_text() and all(amount in reward_cell.inner_text() for amount in ("$10.00", "$15.00", "$25.00")),
+        "cell": reward_cell.inner_text(),
+    })
+
+    set_search(page, "")
+    measure_chip(page, "All returned", "5,005 of")
+    set_search(page, alias_for(1))
+    expect(page.get_by_text("1 of 5,005 licenses shown", exact=False)).to_be_visible(timeout=10000)
+    row = page.locator('[aria-label="License inventory table"] [role="row"][aria-rowindex="2"]')
+    expect(row).to_contain_text(alias_for(1))
+    reward_cell = row.locator('[role="cell"]').nth(4)
+    reward_cell.scroll_into_view_if_needed()
+    for amount in ("$20.00", "$40.00"):
+        expect(reward_cell).to_contain_text(amount)
+    report["checks"].append({
+        "scenario": "reward-views", "width": width,
+        "name": "a license-default 50/50 split also produces the expected ULO estimate and total",
+        "ok": "ULO est." in reward_cell.inner_text() and all(amount in reward_cell.inner_text() for amount in ("$20.00", "$40.00")),
+        "cell": reward_cell.inner_text(),
+    })
+
+    set_search(page, alias_for(2))
+    expect(page.get_by_text("1 of 5,005 licenses shown", exact=False)).to_be_visible(timeout=10000)
+    row = page.locator('[aria-label="License inventory table"] [role="row"][aria-rowindex="2"]')
+    expect(row).to_contain_text(alias_for(2))
+    reward_cell = row.locator('[role="cell"]').nth(4)
+    reward_cell.scroll_into_view_if_needed()
+    expect(reward_cell).to_contain_text("ULO est.")
+    expect(reward_cell).to_contain_text("Total")
+    missing_split_cell = reward_cell.inner_text()
+    report["checks"].append({
+        "scenario": "reward-views", "width": width,
+        "name": "missing license split leaves ULO and total unavailable",
+        "ok": "ULO est.\n—" in missing_split_cell and "Total\n—" in missing_split_cell and "$30.00" in missing_split_cell,
+        "cell": missing_split_cell,
+    })
+    report["runs"].append({
+        "scenario": "reward-views", "width": width,
+        "performanceCalls": state.get("performanceCalls", 0),
+        "bothCell": both_cell,
+        "overflowPx": layout["overflowPx"],
+        "errors": errors,
+        "screenshot": str(OUT / f"reward-views-{width}.png"),
+    })
+
+
 def run_cold(browser, width, report):
     context, page, state, errors = open_scenario(browser, width, "cold")
     # The partial answer names the rows it already holds, not an account-wide
@@ -556,6 +714,8 @@ def run_cold(browser, width, report):
     report["checks"].append(
         {"scenario": "cold", "width": width, "name": "warm status filter answers locally", "ok": warm_chip["ms"] < 500, **warm_chip}
     )
+
+    verify_reward_share_views(page, width, report, state, errors)
 
     report["runs"].append(
         {
@@ -651,14 +811,15 @@ def run_refresh(browser, width, report):
 
 
 def main():
-    report = {"baseUrl": BASE, "widths": WIDTHS, "runs": [], "checks": []}
+    report = {"baseUrl": BASE, "scope": "licenses" if LICENSE_INVENTORY_ONLY else "licenses-and-shared-index", "widths": WIDTHS, "runs": [], "checks": []}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
             for width in WIDTHS:
                 run_cold(browser, width, report)
                 run_refresh(browser, width, report)
-                run_shared(browser, width, report)
+                if not LICENSE_INVENTORY_ONLY:
+                    run_shared(browser, width, report)
         finally:
             browser.close()
     failures = [check for check in report["checks"] if not check["ok"]]

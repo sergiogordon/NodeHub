@@ -468,7 +468,7 @@ export function App() {
   const [handoffState, setHandoffState] = useState<DistributionHandoff>(() => ({ identity, sessionKey, licenseIds: [] }));
   const [licenseWorkingState, setLicenseWorkingState] = useState<import("./components/license-inventory").LicenseInventoryWorkingState>(() => {
     const view = parseLicenseViewState();
-    return { query: view.query, sortBy: view.sortBy, sortDirection: view.sortDirection, selectedIds: [], rewardWindow: "24h" };
+    return { query: view.query, sortBy: view.sortBy, sortDirection: view.sortDirection, selectedIds: [], rewardWindow: "24h", rewardShareView: "uno" };
   });
   // `handoff` is derived, so even before the reset effect commits, a handoff
   // from another identity or session is resolved as empty rather than presented
@@ -519,7 +519,7 @@ export function App() {
     setNodePage(1);
     setEarningCounts(null);
     const view = parseLicenseViewState();
-    setLicenseWorkingState({ query: view.query, sortBy: view.sortBy, sortDirection: view.sortDirection, selectedIds: [], rewardWindow: "24h" });
+    setLicenseWorkingState({ query: view.query, sortBy: view.sortBy, sortDirection: view.sortDirection, selectedIds: [], rewardWindow: "24h", rewardShareView: "uno" });
   }, [sessionKey]);
   const updateLicenseWorkingState = useCallback((patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => {
     setLicenseWorkingState(current => {
