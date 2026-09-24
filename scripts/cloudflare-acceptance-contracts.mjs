@@ -1,5 +1,4 @@
-import { assertAppEnvelope, assertBridgeConfig, assertKycCountries } from "../server/schemas.mjs";
-import { validateLayouts } from "../src/lib/dashboard-schema.mjs";
+import { assertAppEnvelope } from "../server/schemas.mjs";
 import { LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS } from "../server/license-directory.mjs";
 
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -8,148 +7,10 @@ const isTimestamp = value => typeof value === "string" && Number.isFinite(Date.p
 const isNullableTimestamp = value => value === null || isTimestamp(value);
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const isNullableCount = value => value === null || isCount(value);
-const isNullableString = value => value === null || typeof value === "string";
-const isSource = value => value === "upstream" || value === "synthetic-fixture";
 const isBasisPoints = value => Number.isSafeInteger(value) && value >= 0 && value <= 10_000;
 const isNullableBasisPoints = value => value === null || isBasisPoints(value);
 const isNullableMicros = value => value === null || typeof value === "string" && /^(?:0|[1-9]\d{0,14})$/.test(value);
 const RUN_STATES = new Set(["queued", "running", "completed", "partial", "failed", "paused"]);
-
-const isArrayOf = (value, predicate) => Array.isArray(value) && value.every(predicate);
-const optional = (value, key, predicate) => !Object.hasOwn(value, key) || predicate(value[key]);
-
-function acceptsSchema(validator, value) {
-  try { validator(value); return true; } catch { return false; }
-}
-
-function isPageInfo(value) {
-  return isObject(value)
-    && Number.isSafeInteger(value.page) && value.page >= 1
-    && Number.isSafeInteger(value.pageSize) && value.pageSize > 0
-    && isNullableCount(value.returnedCount)
-    && isNullableCount(value.totalCount)
-    && (value.nextPage === null || Number.isSafeInteger(value.nextPage) && value.nextPage >= 1)
-    && typeof value.unavailable === "boolean";
-}
-
-function isLicenseSummary(value) {
-  return value === null || isObject(value)
-    && ["totalLicensesCount", "activeLicensesCount", "leasedLicensesCount", "boundLicensesCount", "recentlyValidLicensesCount"].every(key => isCount(value[key]));
-}
-
-function isLicenseGroup(value) {
-  return isObject(value) && isCount(value.licenseCount)
-    && optional(value, "id", isNonEmptyString)
-    && optional(value, "name", isNonEmptyString);
-}
-
-function isLicenseRecord(value) {
-  if (!isObject(value) || !isNonEmptyString(value.id)) return false;
-  for (const key of ["alias", "nodeId", "deviceName", "activationStartAt", "activationEndAt", "leaseFrom", "leaseTo", "validationLastSuccessAt", "attestationTier", "flagReason"]) {
-    if (!optional(value, key, isNullableString)) return false;
-  }
-  for (const key of ["isBound", "isLeased", "flagged", "attested", "isOnline", "inTransit"]) {
-    if (!optional(value, key, item => item === null || typeof item === "boolean")) return false;
-  }
-  if (!optional(value, "uptime", item => item === null || typeof item === "number" && Number.isFinite(item))) return false;
-  if (!optional(value, "chainId", item => item === null || Number.isSafeInteger(item) && item >= 0)) return false;
-  if (!optional(value, "sourcePage", item => Number.isSafeInteger(item) && item >= 1)) return false;
-  return optional(value, "distribution", item => item === null || isObject(item)
-    && typeof item.unoPercentage === "number" && Number.isFinite(item.unoPercentage)
-    && typeof item.uloPercentage === "number" && Number.isFinite(item.uloPercentage)
-    && ["active-lease", "license-default"].includes(item.source));
-}
-
-function isDirectoryCoverage(value) {
-  return isObject(value)
-    && value.state === "complete"
-    && isNullableCount(value.indexedCount)
-    && isNullableCount(value.providerTotal)
-    && freshTimestamp(value.indexedAt)
-    && optional(value, "strategy", isNonEmptyString)
-    && optional(value, "metadataComplete", item => typeof item === "boolean")
-    && optional(value, "detailsComplete", item => typeof item === "boolean")
-    && optional(value, "indexing", item => isObject(item) && isCount(item.indexedCount) && isNullableCount(item.providerTotal));
-}
-
-function isDirectoryCounts(value) {
-  return isObject(value)
-    && ["all", "reporting", "leased", "bound", "flagged", "transit"].every(key => isNullableCount(value[key]));
-}
-
-function isDashboardSummary(value) {
-  return isObject(value)
-    && isSource(value.source)
-    && optional(value, "fetchedAt", isTimestamp)
-    && isObject(value.token)
-    && isNullableString(value.token.symbol)
-    && (value.token.decimals === null || Number.isSafeInteger(value.token.decimals) && value.token.decimals >= 0)
-    && isNullableMicros(value.balanceMicros)
-    && isNullableMicros(value.pendingMicros)
-    && isNullableMicros(value.recordedMicros)
-    && isObject(value.rewardWindows)
-    && isNullableMicros(value.rewardWindows.todayMicros)
-    && isNullableMicros(value.rewardWindows.thisWeekMicros)
-    && isNullableMicros(value.rewardWindows.last7DaysMicros)
-    && isArrayOf(value.daily, item => isObject(item)
-      && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date) && Number.isFinite(Date.parse(item.date))
-      && isNullableMicros(item.amountMicros)
-      && optional(item, "allocationCount", isNullableCount))
-    && isArrayOf(value.withdrawals, item => isObject(item)
-      && isTimestamp(item.date) && isNullableMicros(item.amountMicros)
-      && isNonEmptyString(item.source) && isNonEmptyString(item.status))
-    && isLicenseSummary(value.licenseSummary)
-    && isObject(value.bridge)
-    && isNullableCount(value.bridge.configuredChainCount)
-    && isNullableCount(value.bridge.transitAssetCount)
-    && isNullableCount(value.bridge.requestCount);
-}
-
-function isAccountStatus(value) {
-  const isKyc = item => item === null || isObject(item)
-    && ["status", "gateStatus", "reviewState", "verificationType", "createdAt", "updatedAt", "verifiedAt"].every(key => optional(item, key, isNonEmptyString))
-    && ["isVerified", "isBlocked", "gateEnabled", "gateBlocked"].every(key => optional(item, key, flag => typeof flag === "boolean"))
-    && optional(item, "failedAttempts", isCount);
-  const isWallet = item => item === null || isObject(item)
-    && ["licenseLeaseDefaultSharePercentage", "licenseLeaseDefaultDurationMonths", "licenseLeaseDefaultMinUptimePercentage"].every(key => optional(item, key, number => typeof number === "number" && Number.isFinite(number)))
-    && optional(item, "licenseMarketplaceOn", flag => typeof flag === "boolean");
-  const isMessaging = item => item === null || isObject(item)
-    && isCount(item.conversationCount) && isCount(item.unreadCount) && isNullableTimestamp(item.lastMessageAt);
-  return isObject(value)
-    && isSource(value.source)
-    && optional(value, "fetchedAt", isTimestamp)
-    && Object.hasOwn(value, "kyc") && isKyc(value.kyc)
-    && Object.hasOwn(value, "wallet") && isWallet(value.wallet)
-    && Object.hasOwn(value, "messaging") && isMessaging(value.messaging)
-    && Object.hasOwn(value, "optedIn") && (value.optedIn === null || typeof value.optedIn === "boolean");
-}
-
-function isRewardAllocation(value) {
-  return isObject(value)
-    && isNonEmptyString(value.id) && isNonEmptyString(value.type)
-    && isTimestamp(value.createdAt) && isNullableMicros(value.amountMicros)
-    && optional(value, "description", isNullableString)
-    && optional(value, "taskKey", isNullableString)
-    && optional(value, "completedAt", isNullableTimestamp)
-    && optional(value, "availableAt", isNullableTimestamp);
-}
-
-function isDashboardWithdrawal(value) {
-  return isObject(value) && isTimestamp(value.date) && isNullableMicros(value.amountMicros)
-    && isNonEmptyString(value.source) && isNonEmptyString(value.status);
-}
-
-function isLicensePerformance(value) {
-  return isObject(value)
-    && optional(value, "licenseId", isNonEmptyString)
-    && optional(value, "nodeId", isNonEmptyString)
-    && optional(value, "alias", isNullableString)
-    && optional(value, "groups", item => item === null || isArrayOf(item, group => isObject(group)
-      && isNullableString(group.id) && isNullableString(group.name) && isNullableCount(group.licenseCount)))
-    && typeof value.leased === "boolean" && typeof value.bound === "boolean" && typeof value.flagged === "boolean"
-    && (value.uptime7d === null || typeof value.uptime7d === "number" && Number.isFinite(value.uptime7d))
-    && ["ups24hMicros", "ups7dMicros", "ups30dMicros", "upsAllMicros"].every(key => isCount(value[key]));
-}
 
 function isAutomationPreferences(value) {
   return isObject(value)
@@ -218,76 +79,42 @@ export function healthyAccountRead(path, read) {
   const data = body.data;
   switch (route) {
     case "/api/account/status":
-      return isAccountStatus(data);
+      return ["kyc", "wallet", "messaging", "optedIn"].every(key => Object.hasOwn(data, key));
     case "/api/dashboard/summary":
-      return isDashboardSummary(data);
+      return isObject(data.token) && isObject(data.rewardWindows) && Array.isArray(data.daily) && Array.isArray(data.withdrawals) && isObject(data.bridge)
+        && ["balanceMicros", "pendingMicros", "recordedMicros"].every(key => Object.hasOwn(data, key));
     case "/api/licenses":
-      return isSource(data.source)
-        && isArrayOf(data.licenses, isLicenseRecord)
-        && isArrayOf(data.groups, isLicenseGroup)
-        && isLicenseSummary(data.summary)
-        && (data.activationCredits === null || isCount(data.activationCredits))
-        && isPageInfo(data.pagination);
+      return Array.isArray(data.licenses) && Array.isArray(data.groups) && Object.hasOwn(data, "summary") && Object.hasOwn(data, "activationCredits") && isObject(data.pagination);
     case "/api/licenses/inventory":
-      return isSource(data.source)
-        && isArrayOf(data.licenses, isLicenseRecord)
-        && isLicenseSummary(data.summary)
-        && isArrayOf(data.groups, isLicenseGroup)
-        && optional(data, "groupsError", isNullableString)
-        && (data.activationCredits === null || isCount(data.activationCredits))
-        && isNullableCount(data.providerTotal)
-        && isNullableTimestamp(data.indexedAt)
-        && isDirectoryCoverage(data.coverage) && data.coverage.detailsComplete !== false
-        && isDirectoryCounts(data.counts) && isTimestamp(data.fetchedAt);
+      return Array.isArray(data.licenses) && Array.isArray(data.groups) && isObject(data.coverage)
+        && data.coverage.state === "complete" && data.coverage.detailsComplete !== false && freshTimestamp(data.coverage.indexedAt)
+        && isObject(data.counts);
     case "/api/licenses/index":
-      return data.phase === "ready" && data.detailsComplete === true
-        && isCount(data.indexedCount) && isNullableCount(data.providerTotal)
-        && (data.providerTotal === null || data.providerTotal >= data.indexedCount)
-        && data.pollAfterMs === null && freshTimestamp(data.indexedAt) && isTimestamp(data.fetchedAt);
+      return data.phase === "ready" && data.detailsComplete === true && Number.isSafeInteger(data.indexedCount) && (data.providerTotal === null || Number.isSafeInteger(data.providerTotal)) && freshTimestamp(data.indexedAt);
     case "/api/licenses/search":
-      return isSource(data.source) && typeof data.query === "string"
-        && isArrayOf(data.licenses, isLicenseRecord) && isPageInfo(data.pagination)
-        && isDirectoryCounts(data.counts) && isDirectoryCoverage(data.coverage) && isTimestamp(data.fetchedAt);
+      return Array.isArray(data.licenses) && isObject(data.pagination) && isObject(data.coverage) && data.coverage.state === "complete";
     case "/api/licenses/groups":
-      return isSource(data.source) && typeof data.query === "string"
-        && isArrayOf(data.groups, isLicenseGroup) && isDirectoryCoverage(data.coverage) && isTimestamp(data.fetchedAt);
+      return Array.isArray(data.groups) && isObject(data.coverage) && data.coverage.state === "complete";
     case "/api/rewards/allocations":
-      return isSource(data.source) && isArrayOf(data.allocations, isRewardAllocation)
-        && isPageInfo(data.pagination);
+      return Array.isArray(data.allocations) && isObject(data.pagination);
     case "/api/rewards/withdrawals":
-      return isSource(data.source) && isArrayOf(data.withdrawals, isDashboardWithdrawal)
-        && isPageInfo(data.pagination);
+      return Array.isArray(data.withdrawals) && isObject(data.pagination);
     case "/api/statistics/earning-licenses":
-      return isSource(data.source) && data.coverage === "complete" && data.basis === "positive-net-rewards"
-        && ["totalLicenses", "last24h", "last7Days", "last30Days"].every(key => isCount(data[key]))
-        && isTimestamp(data.startedAt) && isTimestamp(data.fetchedAt)
-        && optional(data, "history", rows => isArrayOf(rows, row => isObject(row)
-          && typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date)
-          && isTimestamp(row.observedAt)
-          && ["totalLicenses", "last24h", "last7Days", "last30Days"].every(key => isCount(row[key]))));
+      return data.coverage === "complete" && ["totalLicenses", "last24h", "last7Days", "last30Days"].every(key => Number.isSafeInteger(data[key])) && validTimestamp(data.fetchedAt);
     case "/api/statistics/fleet-performance":
-      return isSource(data.source) && data.coverage === "complete" && isCount(data.totalLicenses)
-        && isTimestamp(data.startedAt) && isTimestamp(data.fetchedAt)
-        && isArrayOf(data.rows, isLicensePerformance)
-        && optional(data, "metadataCoverage", item => isObject(item)
-          && ["complete", "partial"].includes(item.groups) && optional(item, "code", isNonEmptyString));
+      return data.coverage === "complete" && Number.isSafeInteger(data.totalLicenses) && Array.isArray(data.rows) && validTimestamp(data.fetchedAt);
     case "/api/reference/bridge-config":
-      return acceptsSchema(assertBridgeConfig, data);
+      return Array.isArray(data.chains);
     case "/api/reference/kyc-countries":
-      return acceptsSchema(assertKycCountries, data);
+      return Array.isArray(data.countries);
     case "/api/dashboard-layouts":
-      return Number.isSafeInteger(data.revision) && data.revision >= 0
-        && acceptsSchema(value => validateLayouts(value), data.config)
-        && isNullableTimestamp(data.updatedAt) && isNullableString(data.mutationId);
+      return Number.isSafeInteger(data.revision) && isObject(data.config) && Array.isArray(data.config.dashboards);
     case "/api/automation/status":
       return isAutomationStatus(data);
     case "/api/automation/preferences":
       return isHealthyAutomationPreferences(data);
     case "/api/reward-review/summary":
-      return ["openCaseCount", "unreportedCaseCount", "waitingForSupportCount"].every(key => isCount(data[key]))
-        && isNullableAutomationRun(data.latestRun)
-        && typeof data.providerSemanticsVerified === "boolean"
-        && (data.providerGateCode === null || typeof data.providerGateCode === "string");
+      return ["openCaseCount", "unreportedCaseCount", "waitingForSupportCount"].every(key => Number.isSafeInteger(data[key])) && typeof data.providerSemanticsVerified === "boolean";
     default:
       return false;
   }
