@@ -923,6 +923,8 @@ export type LicenseInventoryCoverage = LicenseDirectoryCoverage;
 
 export type LicenseInventorySnapshot = {
   source: "synthetic-fixture" | "upstream";
+  /** `prefix` is the first chunk. `unchanged` repeats no rows when `since` matches. */
+  delivery?: "full" | "prefix" | "unchanged";
   licenses: LicenseRecord[];
   summary: LicensesOverview["summary"];
   groups: LicenseGroup[];
@@ -1541,13 +1543,16 @@ export function getLicenseDirectoryGroups(query = "", fetcher?: typeof fetch, si
 function validateLicenseInventorySnapshot(value: unknown): LicenseInventorySnapshot {
   const invalid = () => new BffClientError("BFF_ENVELOPE_INVALID", 502);
   if (!isRecord(value) || !Array.isArray(value.licenses) || !Array.isArray(value.groups) || (value.source !== "upstream" && value.source !== "synthetic-fixture") || (value.summary !== null && !isRecord(value.summary)) || (value.groupsError !== undefined && value.groupsError !== null && (typeof value.groupsError !== "string" || !/^[A-Z0-9_]{1,96}$/.test(value.groupsError))) || (value.activationCredits !== null && !Number.isSafeInteger(value.activationCredits)) || (value.providerTotal !== null && !Number.isSafeInteger(value.providerTotal)) || (value.indexedAt !== null && (typeof value.indexedAt !== "string" || !Number.isFinite(Date.parse(value.indexedAt)))) || typeof value.fetchedAt !== "string" || !Number.isFinite(Date.parse(value.fetchedAt)) || !isRecord(value.coverage) || !isRecord(value.counts)) throw invalid();
+  if (value.delivery !== undefined && value.delivery !== "full" && value.delivery !== "prefix" && value.delivery !== "unchanged") throw invalid();
   if (value.licenses.some(row => !isRecord(row) || typeof row.id !== "string" || row.id.length === 0)) throw invalid();
   const coverage = value.coverage;
   const indexedRaw = coverage.indexedCount;
   const indexedCount = Number.isSafeInteger(indexedRaw) && (indexedRaw as number) >= 0 ? indexedRaw as number : null;
   const providerRaw = coverage.providerTotal;
   const providerTotal = providerRaw === null ? null : Number.isSafeInteger(providerRaw) && (providerRaw as number) >= 0 ? providerRaw as number : undefined;
-  if ((coverage.state !== "complete" && coverage.state !== "building") || indexedCount === null || providerTotal === undefined || (coverage.metadataComplete !== undefined && typeof coverage.metadataComplete !== "boolean") || (coverage.detailsComplete !== undefined && typeof coverage.detailsComplete !== "boolean") || (coverage.state === "complete" && (typeof coverage.indexedAt !== "string" || !Number.isFinite(Date.parse(coverage.indexedAt)) || value.licenses.length !== indexedCount || providerTotal !== indexedCount)) || (coverage.state === "building" && coverage.indexedAt !== null) || (value.providerTotal !== providerTotal) || (value.indexedAt !== (coverage.state === "complete" ? coverage.indexedAt : null))) throw invalid();
+  const delivery = value.delivery === "prefix" || value.delivery === "unchanged" ? value.delivery : "full";
+  const rowCountOk = delivery === "unchanged" ? value.licenses.length === 0 : delivery === "prefix" ? value.licenses.length > 0 && value.licenses.length < (indexedCount ?? 0) : value.licenses.length === indexedCount;
+  if ((coverage.state !== "complete" && coverage.state !== "building") || indexedCount === null || providerTotal === undefined || (coverage.metadataComplete !== undefined && typeof coverage.metadataComplete !== "boolean") || (coverage.detailsComplete !== undefined && typeof coverage.detailsComplete !== "boolean") || (coverage.state === "complete" && (typeof coverage.indexedAt !== "string" || !Number.isFinite(Date.parse(coverage.indexedAt)) || !rowCountOk || providerTotal !== indexedCount)) || (coverage.state === "building" && coverage.indexedAt !== null) || (value.providerTotal !== providerTotal) || (value.indexedAt !== (coverage.state === "complete" ? coverage.indexedAt : null))) throw invalid();
   if (coverage.state === "complete" && coverage.indexing !== undefined) {
     const indexing = coverage.indexing;
     const indexingCountRaw = isRecord(indexing) ? indexing.indexedCount : undefined;
@@ -1563,8 +1568,12 @@ function validateLicenseInventorySnapshot(value: unknown): LicenseInventorySnaps
   return value as LicenseInventorySnapshot;
 }
 
-export function getLicenseInventorySnapshot(refresh = false, fetcher?: typeof fetch, signal?: AbortSignal) {
-  const path = refresh ? `${LICENSE_INVENTORY_ROUTE}?refresh=1` : LICENSE_INVENTORY_ROUTE;
+export function getLicenseInventorySnapshot(refresh = false, fetcher?: typeof fetch, signal?: AbortSignal, read?: { since?: string | null; view?: "head" | "full" }) {
+  const params = new URLSearchParams();
+  if (refresh) params.set("refresh", "1");
+  else if (read?.since) params.set("since", read.since);
+  else if (read?.view === "head") params.set("view", "head");
+  const path = params.size ? `${LICENSE_INVENTORY_ROUTE}?${params.toString()}` : LICENSE_INVENTORY_ROUTE;
   return readEnvelope<LicenseInventorySnapshot>(path, fetcher, signal, 120000).then(envelope => envelope.data === null ? envelope : { ...envelope, data: validateLicenseInventorySnapshot(envelope.data) });
 }
 

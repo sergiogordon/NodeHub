@@ -250,6 +250,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         indexedAt: snapshot.coverage.indexedAt,
         coverage,
         counts: snapshot.counts,
+        ...(snapshot.delivery ? { delivery: snapshot.delivery } : {}),
         fetchedAt: new Date().toISOString(),
       };
       const reason = complete ? undefined : building ? "license_inventory_building" : refreshing ? "inventory_refreshing" : "some_sources_unavailable";

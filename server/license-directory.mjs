@@ -166,11 +166,19 @@ export function parseLicenseDirectoryGroupsQuery(params = new URLSearchParams())
  * complete snapshot is still fresh - so it is the one value accepted here, and no
  * other spelling is quietly treated as it.
  */
+// The first paint needs one stored chunk, not the account. This matches the
+// durable adapter's chunk size so a head read is one chunk of rows.
+export const LICENSE_INVENTORY_HEAD_ROWS = 200;
+
 export function parseLicenseInventoryQuery(params = new URLSearchParams()) {
-  assertAllowedKeys(params, ["refresh"]);
+  assertAllowedKeys(params, ["refresh", "since", "view"]);
   const refresh = singleParam(params, "refresh");
   if (refresh !== undefined && refresh !== "1") throw new ProviderError("LICENSE_DIRECTORY_QUERY_INVALID", 400);
-  return Object.freeze({ refresh: refresh === "1" });
+  const since = singleParam(params, "since");
+  if (since !== undefined && (since.length > 40 || !Number.isFinite(Date.parse(since)))) throw new ProviderError("LICENSE_DIRECTORY_QUERY_INVALID", 400);
+  const view = singleParam(params, "view");
+  if (view !== undefined && view !== "head") throw new ProviderError("LICENSE_DIRECTORY_QUERY_INVALID", 400);
+  return Object.freeze({ refresh: refresh === "1", since: since ?? null, view: view === "head" ? "head" : "full" });
 }
 
 function sessionKey(session) {
@@ -1003,7 +1011,8 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       // terminal, and it stays terminal only here - a zero-row page at any later
       // offset still fails closed, which is what keeps a transiently empty page
       // from being laundered into a complete index for a large fleet.
-      if (first.length === 0 && (providerTotal === 0 || providerTotal === null && identityById.size === 0 && membership.length === 0)) {
+      const reportedEmpty = providerTotal === 0 || providerTotal === null;
+      if (first.length === 0 && reportedEmpty && identityById.size === 0 && membership.length === 0) {
         const indexedAt = new Date(now()).toISOString();
         // The store accepts an empty page only as the statement it is here: the
         // provider reported this account as empty. That statement is what lets a
@@ -1168,11 +1177,26 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * invocation or was read back from the durable store.
    */
   function assembleIndex(key, records, totalCount, indexedAt) {
+    const recordsById = new Map();
+    for (const record of records) recordsById.set(record.id, record);
+    // Search grams are built on the first search, not while serving inventory.
+    return Object.freeze({
+      key,
+      indexedAt,
+      records,
+      recordsById,
+      totalCount,
+    });
+  }
+
+  const searchIndexes = new WeakMap();
+
+  function searchIndexFor(index) {
+    const cached = searchIndexes.get(index);
+    if (cached) return cached;
     const suffixIndex = new Map();
     const trigramIndex = new Map();
-    const recordsById = new Map();
-    for (const record of records) {
-      recordsById.set(record.id, record);
+    for (const record of index.records) {
       const suffix = compactId(record.id).slice(-4);
       if (suffix.length === 4) {
         if (!suffixIndex.has(suffix)) suffixIndex.set(suffix, new Set());
@@ -1183,16 +1207,9 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
         trigramIndex.get(gram).add(record.id);
       }
     }
-
-    return Object.freeze({
-      key,
-      indexedAt,
-      records,
-      recordsById,
-      totalCount,
-      suffixIndex,
-      trigramIndex,
-    });
+    const built = { suffixIndex, trigramIndex };
+    searchIndexes.set(index, built);
+    return built;
   }
 
   async function getGroups(session) {
@@ -1275,8 +1292,19 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * envelope follows. A non-empty durable account normally reaches the identity
    * seed before this branch, so the first useful paint is not blank.
    */
+  function presentInventory(body, query) {
+    const ready = body.coverage.state === "complete" && !body.coverage.indexing && body.coverage.detailsComplete !== false;
+    if (!ready || query.refresh) return { ...body, delivery: "full" };
+    if (query.since && body.coverage.indexedAt === query.since) return { ...body, licenses: [], delivery: "unchanged" };
+    if (query.view === "head" && body.licenses.length > LICENSE_INVENTORY_HEAD_ROWS) {
+      return { ...body, licenses: body.licenses.slice(0, LICENSE_INVENTORY_HEAD_ROWS), delivery: "prefix" };
+    }
+    return { ...body, delivery: "full" };
+  }
+
   async function snapshot(session, params = new URLSearchParams(), { background = null } = {}) {
-    const { refresh } = parseLicenseInventoryQuery(params);
+    const query = parseLicenseInventoryQuery(params);
+    const { refresh } = query;
     // Groups are part of the static catalog returned by this route. An explicit
     // inventory rebuild should re-read them too, while the client continues to
     // show its previous complete snapshot until the new response is ready.
@@ -1308,7 +1336,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       };
     }
     const index = loaded.index;
-    return {
+    return presentInventory({
       // A row-complete index with an unavailable companion is still useful, but
       // it is not a fully ready catalog. Keep that distinction in the directory
       // result itself as well as the route's per-source status so a direct
@@ -1328,7 +1356,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
         // replacement's progress, exactly as the search route's coverage does.
         ...(loaded.refreshing ? { indexing: loaded.refreshing } : {}),
       },
-    };
+    }, query);
   }
 
   // Progress has its own small response. Polling it can resume a durable segment
@@ -1381,15 +1409,16 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
 
   function searchIndex(loaded, selection) {
     const index = loaded.index;
+    const search = searchIndexFor(index);
     let candidateIds;
     if (!selection.query) {
       candidateIds = new Set(index.records.map(record => record.id));
     } else {
       candidateIds = new Set();
-      if (/^[a-z0-9]{4}$/.test(selection.query)) unionInto(candidateIds, index.suffixIndex.get(selection.query));
+      if (/^[a-z0-9]{4}$/.test(selection.query)) unionInto(candidateIds, search.suffixIndex.get(selection.query));
       const queryGrams = grams(selection.query);
       if (queryGrams.length) {
-        const gramSets = queryGrams.map(gram => index.trigramIndex.get(gram) ?? new Set()).sort((left, right) => left.size - right.size);
+        const gramSets = queryGrams.map(gram => search.trigramIndex.get(gram) ?? new Set()).sort((left, right) => left.size - right.size);
         let trigramMatches = gramSets[0] ?? new Set();
         for (const gramSet of gramSets.slice(1)) trigramMatches = intersect(trigramMatches, gramSet);
         unionInto(candidateIds, trigramMatches);

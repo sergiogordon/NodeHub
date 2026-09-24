@@ -128,7 +128,7 @@
   --nav-selected-ink: #7df3b0;
   --chart-grid: #17201a;
   --chart-axis: #253029;
-  --chart-label: #78857c;
+  --chart-label: #d5e0d8;
   --chart-line: #3fe08a;
   --chart-bar: #1e2a22;
   --chart-fill: #0c2418;
@@ -710,7 +710,25 @@ select { color-scheme: inherit; }
   color: var(--text-strong);
   box-shadow: 0 1px 0 var(--border-soft);
 }
-.chart-svg { display: block; width: 100%; min-height: 228px; overflow: visible; }
+.chart-svg { display: block; width: 100%; min-height: 260px; overflow: visible; }
+.chart-axis-label, .chart-value-label, .chart-day-label {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.chart-axis-label { fill: var(--text-strong); font-size: 12px; font-weight: 600; }
+.chart-axis-label-secondary { fill: var(--chart-secondary); }
+.chart-value-label {
+  fill: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
+  paint-order: stroke fill;
+  stroke: var(--surface);
+  stroke-width: 4px;
+}
+.chart-day-label { fill: var(--text); font-size: 11px; font-weight: 500; }
+.chart-bar-column { transition: opacity 160ms ease; }
+.chart-plot[data-active="true"] .chart-bar-column { opacity: 0.55; }
+.chart-plot[data-active="true"] .chart-bar-column[data-active="true"] { opacity: 1; }
 .chart-svg path, .chart-svg circle, .chart-svg rect { transition: opacity 180ms ease; }
 .chart-hit-area { cursor: crosshair; }
 /* Trends leads with the historical chart, so its heading is a quiet band above
@@ -1049,6 +1067,12 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-table-wrap:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .license-grid { display: grid; grid-template-columns: 40px minmax(240px, 1.6fr) 140px 128px 122px 132px 172px 84px; min-width: 1058px; align-items: stretch; }
 .license-table-head { position: sticky; top: 0; z-index: 1; min-height: 38px; align-items: center; border-bottom: 1px solid var(--border); background: var(--surface-raised); color: var(--text-subtle); font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
+.license-sort-button { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; min-height: 28px; margin: -4px 0; color: inherit; letter-spacing: inherit; text-align: left; text-transform: inherit; }
+.license-sort-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.license-sort-button svg { flex: 0 0 auto; opacity: .55; }
+.license-sort-button.is-active { color: var(--text-strong); }
+.license-sort-button.is-active svg { opacity: 1; color: var(--accent-strong); }
+.license-sort-button:hover { color: var(--text-strong); }
 /* Rows render lazily but keep their measured height, so five thousand of them
    stay scrollable without the scrollbar shifting on every paint. */
 .license-row { min-height: 76px; border-bottom: 1px solid var(--border-soft); background: var(--surface); content-visibility: auto; contain-intrinsic-size: 0 76px; transition: background-color 150ms ease; }

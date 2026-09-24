@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
@@ -14,6 +14,15 @@ import { useDailyAllocations } from "./daily-allocations-provider";
 const PAGE_SIZE = 25;
 const TOOLTIP_WIDTH = 240;
 const axisLabel = (amount: bigint) => formatCompactRewardsUsd(amount);
+const VALUE_LABEL_GAP = 70;
+
+function dayLabel(date: string) {
+  return new Date(date + "T00:00:00.000Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+function valueLabelY(barTop: number, negative: boolean) {
+  return negative ? Math.min(198, barTop + 22) : Math.max(13, barTop - 28);
+}
 
 type TooltipRow = { text: string; tone: "strong" | "muted" | "pending" | "license" };
 
@@ -107,6 +116,7 @@ export function Trend({
   analysisMode?: boolean;
   widget?: { title: string; range: EarningsRange; display: "bar" | "line" | "area" };
 }) {
+  const barFillId = useId().replace(/:/g, "");
   const { context, updateContext } = useOperatorContext();
   const contextRange = operatorWindowToEarningsRange(context.window);
   const [internalRange, setInternalRange] = useState<EarningsRange>(boundedPeriod ? "All" : defaultRange ?? (overview ? "7D" : contextRange));
@@ -247,6 +257,10 @@ export function Trend({
   const previousDay = pinnedIndex > 0 ? series.points[pinnedIndex - 1] : null;
   const nextDay = pinnedIndex >= 0 && pinnedIndex < series.points.length - 1 ? series.points[pinnedIndex + 1] : null;
   const hasPlottablePoint = geometry.plot.some(point => point.y !== null) || licenseObservedPoints.length > 0;
+  const barGap = geometry.bars.length > 1 ? geometry.bars[1].x - geometry.bars[0].x : VALUE_LABEL_GAP;
+  const showEveryValue = chartType === "bar" && barGap >= VALUE_LABEL_GAP;
+  const showEveryDay = chartType === "bar" && series.points.length > 0 && series.points.length <= 8 && barGap >= 64;
+  const axisMid = geometry.min + (geometry.max - geometry.min) / 2n;
   const title = widget?.title ?? (overview ? "Earnings trend" : allocationAvailable && !cumulative ? "Earnings & earning licenses" : "Earnings trend");
   const description = allocationAvailable
     ? cumulative
@@ -303,7 +317,9 @@ export function Trend({
               : chartType === "bar"
                 ? <><span><i className="chart-legend-swatch chart-legend-swatch-unlocked" aria-hidden="true" />Unlocked</span><span><i className="chart-legend-swatch chart-legend-swatch-pending" aria-hidden="true" />Pending{periodPending === null ? "" : ` ${formatRewards(periodPending)}`}</span>{licenseEnabled && <span><i className="chart-legend-line chart-legend-line-license" aria-hidden="true" />Licenses earning</span>}</>
                 : <><span><i className="chart-legend-line chart-legend-line-reward" aria-hidden="true" />Rewards (pending included)</span>{licenseEnabled && <span><i className="chart-legend-line chart-legend-line-license" aria-hidden="true" />Licenses earning</span>}</>
-            : <span><i className="chart-legend-line chart-legend-line-reward" aria-hidden="true" />Rewards</span>}
+            : chartType === "bar"
+              ? <span><i className="chart-legend-swatch chart-legend-swatch-unlocked" aria-hidden="true" />Rewards</span>
+              : <span><i className="chart-legend-line chart-legend-line-reward" aria-hidden="true" />Rewards</span>}
         </div>
       </div>
       {allocationAvailable && <p className="chart-overlay-status mb-3">{allocationNote}</p>}
@@ -319,28 +335,39 @@ export function Trend({
         {/* role="group" keeps the per-day controls exposed: role="img" would
             make every descendant button presentational in the accessibility
             tree, so keyboard and screen-reader users would lose the days. */}
-        <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 770 215" role="group" aria-label={(licenseEnabled ? "Daily rewards with pending split and licenses earning" : cumulative ? "Cumulative rewards" : "Daily rewards") + " for " + (boundedPeriod ?? range) + " · " + chartType + " chart in USD. Each day is a selectable button."}>
-          <defs><linearGradient id="earnings-reward-bars" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="var(--chart-bar-top)" /><stop offset="100%" stopColor="var(--chart-bar-bottom)" /></linearGradient></defs>
+        <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 770 232" role="group" aria-label={(licenseEnabled ? "Daily rewards with pending split and licenses earning" : cumulative ? "Cumulative rewards" : "Daily rewards") + " for " + (boundedPeriod ?? range) + " · " + chartType + " chart in USD. Each day is a selectable button."}>
+          <defs><linearGradient id={barFillId} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="var(--chart-line)" /><stop offset="100%" stopColor="var(--chart-bar-bottom)" /></linearGradient></defs>
           {[30, 80, 130, 180].map(y => <line key={y} x1={CHART_START_X} x2={CHART_END_X} y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="3 5" />)}
-          <line x1={CHART_START_X} x2={CHART_END_X} y1={geometry.zeroY} y2={geometry.zeroY} stroke="var(--chart-axis)" />
-          {geometry.max !== geometry.min && <text x="75" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)" fontFamily="Geist Mono, ui-monospace, monospace">{axisLabel(geometry.max)}</text>}
-          <text x="75" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)" fontFamily="Geist Mono, ui-monospace, monospace">{axisLabel(geometry.min)}</text>
-          {licenseEnabled && <><text x="762" y="34" textAnchor="end" fontSize="11" fill="var(--chart-secondary)" fontFamily="Geist Mono, ui-monospace, monospace">{maxLicenseCount.toLocaleString()}</text><text x="762" y="184" textAnchor="end" fontSize="11" fill="var(--chart-secondary)" fontFamily="Geist Mono, ui-monospace, monospace">0</text></>}
+          <line x1={CHART_START_X} x2={CHART_END_X} y1={geometry.zeroY} y2={geometry.zeroY} stroke="var(--chart-axis)" strokeWidth="1.25" />
+          {geometry.max !== geometry.min && !showEveryValue && <text className="chart-axis-label" x="54" y="16" textAnchor="end">{axisLabel(geometry.max)}</text>}
+          {geometry.max !== geometry.min && <text className="chart-axis-label" x="54" y={geometry.scaleY(axisMid) + 4} textAnchor="end">{axisLabel(axisMid)}</text>}
+          <text className="chart-axis-label" x="54" y="184" textAnchor="end">{axisLabel(geometry.min)}</text>
+          {licenseEnabled && <><text className="chart-axis-label chart-axis-label-secondary" x="766" y="16" textAnchor="end">{maxLicenseCount.toLocaleString()}</text><text className="chart-axis-label chart-axis-label-secondary" x="766" y="184" textAnchor="end">0</text></>}
+          <g className="chart-plot" data-active={activePoint ? "true" : "false"}>
           {chartType === "bar" ? <>
-            {geometry.bars.map(bar => <rect key={bar.date} x={bar.x} y={bar.y} width={bar.width} height={bar.height} rx="3" fill="url(#earnings-reward-bars)" />)}
-            {pendingSegments.map(segment => <rect key={`pending-${segment.date}`} data-chart-pending={segment.date} x={segment.x} y={segment.y} width={segment.width} height={segment.height} rx="3" fill="var(--chart-pending)" />)}
-            {unstackedBars.map(segment => <rect key={`unstacked-${segment.date}`} data-chart-pending-unstacked={segment.date} x={segment.x} y={segment.y} width={segment.width} height={segment.height} rx="3" fill="none" stroke="var(--chart-pending)" strokeDasharray="3 2" />)}
-            {licenseEnabled ? <><path d={licensePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />{licenseObservedPoints.map(point => <circle key={`license-bar-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-secondary)" />)}</> : <><path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2" /><path d={geometry.markers} fill="none" stroke="var(--chart-line)" strokeWidth="5" strokeLinecap="round" /></>}
+            {!licenseEnabled && <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />}
+            {geometry.bars.map(bar => <rect key={bar.date} className="chart-bar-column" data-active={activePoint?.key === bar.date ? "true" : "false"} x={bar.x} y={bar.y} width={bar.width} height={bar.height} rx="6" fill={`url(#${barFillId})`} />)}
+            {pendingSegments.map(segment => <rect key={`pending-${segment.date}`} data-chart-pending={segment.date} x={segment.x} y={segment.y} width={segment.width} height={segment.height} rx="6" fill="var(--chart-pending)" />)}
+            {unstackedBars.map(segment => <rect key={`unstacked-${segment.date}`} data-chart-pending-unstacked={segment.date} x={segment.x} y={segment.y} width={segment.width} height={segment.height} rx="6" fill="none" stroke="var(--chart-pending)" strokeDasharray="3 2" />)}
+            {licenseEnabled && <><path d={licensePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />{licenseObservedPoints.map(point => <circle key={`license-bar-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-secondary)" />)}</>}
+            {geometry.bars.map(bar => {
+              const amount = series.points.find(point => point.date === bar.date)?.amountMicros ?? null;
+              if (amount === null || (!showEveryValue && activePoint?.key !== bar.date)) return null;
+              const negative = amount < 0n;
+              const anchor = negative ? bar.y + bar.height : bar.y;
+              return <text key={`value-${bar.date}`} className="chart-value-label" aria-hidden="true" x={bar.x + bar.width / 2} y={valueLabelY(anchor, negative)} textAnchor="middle">{formatRewards(amount)}</text>;
+            })}
           </> : <>
             {chartType === "area" && <path d={geometry.area} fill="var(--chart-line)" opacity="0.15" />}
             <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
             <path d={geometry.markers} fill="none" stroke="var(--chart-line)" strokeWidth="5" strokeLinecap="round" />
             {licenseEnabled && <><path d={licensePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />{licenseObservedPoints.map(point => <circle key={`license-${point.x}`} cx={point.x} cy={point.y} r="3.5" fill="var(--chart-secondary)" />)}</>}
           </>}
+          </g>
           {activePoint && <line x1={activePoint.x} x2={activePoint.x} y1="28" y2={geometry.zeroY} stroke="var(--chart-secondary)" strokeOpacity="0.55" />}
           {tooltipPoints.map(point => <rect key={`hit-${point.key}`} className="chart-hit-area" data-chart-day={point.key} x={point.hitX} y="28" width={point.hitWidth} height="152" fill="transparent" pointerEvents="all" tabIndex={0} role="button" aria-pressed={pinnedKey === point.key} aria-label={tooltipAriaLabel(point)} onMouseEnter={() => setHoveredKey(point.key)} onMouseLeave={() => setHoveredKey(null)} onFocus={() => setHoveredKey(point.key)} onBlur={() => setHoveredKey(null)} onClick={() => setPinnedKey(current => current === point.key ? null : point.key)} onKeyDown={event => { if (event.key !== "Enter" && event.key !== " ") return; event.preventDefault(); setPinnedKey(current => current === point.key ? null : point.key); }}><title>{point.key + ": " + (point.amountMicros === null ? "Rewards unavailable" : formatRewards(point.amountMicros)) + " rewards"}</title><desc>{point.licenseCount === null ? "Earning license count unavailable for this UTC day" : "Earning licenses on this UTC day: " + point.licenseCount.toLocaleString()}</desc></rect>)}
           <ChartTooltip point={activePoint} />
-          {series.points.length === 1 ? <text x={CHART_CENTER_X} y="207" textAnchor="middle" fontSize="11" fill="var(--chart-label)">{series.points[0].date}</text> : <>{series.points.length > 0 && <text x={CHART_START_X} y="207" fontSize="11" fill="var(--chart-label)">{series.points[0].date}</text>}<text x={CHART_END_X} y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{series.points.at(-1)?.date}</text></>}
+          {showEveryDay ? geometry.bars.map(bar => <text key={`day-${bar.date}`} className="chart-day-label" x={bar.x + bar.width / 2} y="220" textAnchor="middle">{dayLabel(bar.date)}</text>) : series.points.length === 1 ? <text className="chart-day-label" x={CHART_CENTER_X} y="220" textAnchor="middle">{series.points[0].date}</text> : <>{series.points.length > 0 && <text className="chart-day-label" x={CHART_START_X} y="220" textAnchor="start">{series.points[0].date}</text>}<text className="chart-day-label" x={CHART_END_X} y="220" textAnchor="end">{series.points.at(-1)?.date}</text></>}
         </svg>
         {activePoint && pinnedKey === activePoint.key && <div className="chart-readout" role="status">
           <div className="chart-readout-head"><strong>{activePoint.label}</strong><div className="chart-readout-nav">

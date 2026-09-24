@@ -233,8 +233,15 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisa
   const rows = snapshot?.data?.licenses;
   useEffect(() => {
     const owner = historyContext?.identity;
+    if (scanDisabled || !scan || !owner || owner === "anonymous" || owner === "signed-out" || scan.resource?.loading) return;
+    const visitKey = `${owner}:${historyContext?.revision ?? 0}`;
+    if (rewardScanCatalogKey.current !== visitKey) {
+      rewardScanCatalogKey.current = visitKey;
+      scan.refresh();
+      return;
+    }
     const catalog = snapshot?.data;
-    if (!scan || !catalog || !shouldAutoStartLicenseRewardScan({
+    if (!catalog || !shouldAutoStartLicenseRewardScan({
       owner,
       coverage: catalog.coverage,
       phase: snapshotStatus.phase,
@@ -242,17 +249,11 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisa
       refreshing: snapshotStatus.refreshing,
       scanLoading: scan.resource?.loading,
     })) return;
-    const key = `${owner}:${historyContext?.revision ?? 0}:${catalog.indexedAt ?? ""}`;
-    if (rewardScanCatalogKey.current === key) return;
     const catalogTime = catalog.indexedAt ? Date.parse(catalog.indexedAt) : Number.NaN;
     const reportTime = scan.data?.fetchedAt ? Date.parse(scan.data.fetchedAt) : Number.NaN;
-    if (Number.isFinite(catalogTime) && Number.isFinite(reportTime) && reportTime >= catalogTime) {
-      rewardScanCatalogKey.current = key;
-      return;
-    }
-    rewardScanCatalogKey.current = key;
+    if (!Number.isFinite(catalogTime) || !Number.isFinite(reportTime) || reportTime >= catalogTime) return;
     scan.refresh();
-  }, [historyContext?.identity, historyContext?.revision, scan?.data, scan?.refresh, scan?.resource?.loading, snapshot?.data, snapshot?.partial, snapshotStatus.phase, snapshotStatus.refreshing]);
+  }, [historyContext?.identity, historyContext?.revision, scan, scanDisabled, snapshot?.data, snapshot?.partial, snapshotStatus.phase, snapshotStatus.refreshing]);
   const inventory = useMemo(() => rows?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row), [rows, verifiedAliases]);
   const selected = selectedRecord?.id === selectedLicense ? selectedRecord : inventory?.find(row => row.id === selectedLicense);
   const performance = scan?.data?.rows ?? [];
@@ -467,7 +468,7 @@ export function App() {
   const [handoffState, setHandoffState] = useState<DistributionHandoff>(() => ({ identity, sessionKey, licenseIds: [] }));
   const [licenseWorkingState, setLicenseWorkingState] = useState<import("./components/license-inventory").LicenseInventoryWorkingState>(() => {
     const view = parseLicenseViewState();
-    return { query: view.query, sortBy: view.sortBy, selectedIds: [], rewardWindow: "24h" };
+    return { query: view.query, sortBy: view.sortBy, sortDirection: view.sortDirection, selectedIds: [], rewardWindow: "24h" };
   });
   // `handoff` is derived, so even before the reset effect commits, a handoff
   // from another identity or session is resolved as empty rather than presented
@@ -518,12 +519,12 @@ export function App() {
     setNodePage(1);
     setEarningCounts(null);
     const view = parseLicenseViewState();
-    setLicenseWorkingState({ query: view.query, sortBy: view.sortBy, selectedIds: [], rewardWindow: "24h" });
+    setLicenseWorkingState({ query: view.query, sortBy: view.sortBy, sortDirection: view.sortDirection, selectedIds: [], rewardWindow: "24h" });
   }, [sessionKey]);
   const updateLicenseWorkingState = useCallback((patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => {
     setLicenseWorkingState(current => {
       const next = { ...current, ...patch };
-      replaceLicenseViewState({ query: next.query, sortBy: next.sortBy });
+      replaceLicenseViewState({ query: next.query, sortBy: next.sortBy, sortDirection: next.sortDirection });
       return next;
     });
   }, []);

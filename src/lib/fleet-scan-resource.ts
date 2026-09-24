@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getFleetPerformanceScan, type FleetPerformanceScan } from "./bff-client";
+import { readFleetScanCache, writeFleetScanCache } from "./license-local-cache";
 import { startResourceRead, type Resource } from "./resource-state";
 
 /**
@@ -65,6 +66,7 @@ export function useFleetPerformanceScan(identity: string | null | undefined, rev
         if (next.data && !next.loading && next.error === null && !next.partial && isCompleteFleetScan(next.data)) {
           lastCompleteRef.current = next.data;
           lastCompleteKeyRef.current = scopeKey;
+          if (identity) writeFleetScanCache(identity, next.data);
         }
       },
       onUnauthorized,
@@ -75,7 +77,27 @@ export function useFleetPerformanceScan(identity: string | null | undefined, rev
       cancelRead();
       if (cancelRef.current === cancelRead) cancelRef.current = null;
     };
-  }, [onUnauthorized, request, requestedScope, scopeKey, scoped]);
+  }, [identity, onUnauthorized, request, requestedScope, scopeKey, scoped]);
+
+  useEffect(() => {
+    if (!scoped || !identity) return;
+    let cancelled = false;
+    void readFleetScanCache(identity).then(stored => {
+      if (cancelled || !isCompleteFleetScan(stored)) return;
+      if (lastCompleteKeyRef.current === scopeKey && lastCompleteRef.current) return;
+      lastCompleteRef.current = stored;
+      lastCompleteKeyRef.current = scopeKey;
+      setResource(current => current?.identity === scopeKey && current.data ? current : {
+        identity: scopeKey,
+        data: stored,
+        loading: false,
+        error: null,
+        partial: false,
+        missing: [],
+      });
+    });
+    return () => { cancelled = true; };
+  }, [identity, scopeKey, scoped]);
 
   const current = resource?.identity === scopeKey ? resource : null;
   const retained = lastCompleteKeyRef.current === scopeKey ? lastCompleteRef.current : null;

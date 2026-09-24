@@ -521,11 +521,11 @@ export function createD1LicenseIndexStore({
       // Compare the state too during a rolling deployment: an older Worker
       // does not yet rotate the additive revision column on its final writes.
       try {
+        // The revision rotates in the same transaction as the chunk upserts, so a
+        // matching revision is the chunk set already in memory. Skip the full
+        // chunk-body read that previously ran on every warm inventory request.
         if (stateRow && stateRow.revision === entry.revision && JSON.stringify(rowState(stateRow, maxRecords)) === JSON.stringify(entry.state)) {
-          const chunkRows = rowsOf(await db.prepare(CHUNK_ALL_SELECT).bind(accountId, maxChunks + 1).all());
-          const sameChunks = chunkRows.length === entry.persistedChunks.length
-            && chunkRows.every((row, index) => row.chunk_index === index && row.records === entry.persistedChunks[index]);
-          if (sameChunks) return load(accountId);
+          return load(accountId);
         }
       } catch { /* Re-read and validate the complete row set below. */ }
       if (!stateRow && entry.state === null) return null;

@@ -424,7 +424,7 @@ test("license workspace separates concise operational facts from technical IDs a
   const waitingForScan = render("LicenseInventory", inventoryProps({ licenses: [license], scan: { resource: null, data: null, requested: false, refresh() {}, cancel() {} } }));
   assert.match(waitingForScan, /Full fleet rewards/);
   assert.match(waitingForScan, /Complete 24H, 7D, and 30D per-license report/);
-  assert.match(waitingForScan, /The read-only scan starts after the complete account inventory is ready/);
+  assert.match(waitingForScan, /The read-only scan runs alongside the catalog/);
   const unaliased = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }] }));
   assert.match(unaliased, /0x01…cdef/);
   assert.doesNotMatch(unaliased, /Unnamed License/);
@@ -440,6 +440,20 @@ test("license workspace separates concise operational facts from technical IDs a
   const selected30d = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }], scan, workingState: { query: "", sortBy: "alias", selectedIds: [], rewardWindow: "30d" } }));
   assert.match(selected30d, /Rewards · 30D/);
   assert.match(selected30d, /\$30\.00/);
+  const rewardReport = {
+    source: "upstream", totalLicenses: 2, coverage: "complete",
+    startedAt: "2026-09-23T05:29:00.000Z", fetchedAt: "2026-09-23T05:30:00.000Z",
+    rows: [
+      { licenseId: "low-reward", alias: "Low reward", leased: false, bound: true, flagged: false, uptime7d: 0.9, ups24hMicros: 1000000, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0, groups: null },
+      { licenseId: "high-reward", alias: "High reward", leased: false, bound: true, flagged: false, uptime7d: 0.2, ups24hMicros: 9000000, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0, groups: null },
+    ],
+  };
+  const rewardScan = { data: rewardReport, requested: true, refresh() {}, cancel() {}, resource: { identity: "test-account:0:fleet-performance", data: rewardReport, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] } };
+  const rewardOrder = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "low-reward", alias: "Low reward" }, { ...license, id: "high-reward", alias: "High reward" }], scan: rewardScan }));
+  assert.ok(rewardOrder.indexOf("High reward") < rewardOrder.indexOf("Low reward"), "default order is highest 24H rewards first");
+  assert.match(rewardOrder, /aria-sort="descending"/);
+  assert.match(rewardOrder, /Sort by 24H rewards, lowest first/);
+  assert.match(rewardOrder, /Highest 24H rewards/);
   const inspectorSource = readFileSync(new URL("../src/components/license-inspector.tsx", import.meta.url), "utf8");
   assert.match(inspectorSource, /aria-label="Focused license inspector"/);
   assert.doesNotMatch(inspectorSource, /Set alias|Review lease|Message ULO|Evaluate|Pending|UNO \/ ULO/);
