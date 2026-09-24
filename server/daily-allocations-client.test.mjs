@@ -78,6 +78,24 @@ const envelopeFor = (data, status = 200) => Response.json({
 }, { status });
 const errorEnvelopeFor = (code, status) => Response.json({ version: 1, error: { code, message: code } }, { status });
 
+test("a stopped walk still publishes unique licenses for days already fully read", async () => {
+  let calls = 0;
+  const result = await getDailyAllocations(async () => {
+    calls += 1;
+    if (calls > 1) return errorEnvelopeFor("DAILY_ALLOCATIONS_TIMEOUT", 504);
+    return envelopeFor(batchData({
+      daily: [
+        batchRow("2026-09-15", "200000", "200000", "0", ["lic-a"]),
+        batchRow("2026-09-16", "300000", "300000", "0", ["lic-a", "lic-b"]),
+      ],
+      allocationIds: ["alloc-1", "alloc-2", "alloc-3"],
+      coverage: batchCoverage({ nextOffset: 3, allocationCount: 3, oldestDay: "2026-09-15", newestDay: "2026-09-16" }),
+    }));
+  });
+  assert.equal(result.data.licensesOnly, true);
+  assert.deepEqual(result.data.daily.map(row => [row.date, row.licenseCount]), [["2026-09-16", 2]]);
+});
+
 test("a batched account is walked to its own last batch before anything is published", async () => {
   const calls = [];
   const pages = [

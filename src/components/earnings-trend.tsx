@@ -166,8 +166,10 @@ export function Trend({
   const allocationResource = boundedPeriod ? null : dailyAllocations.resource;
   const allocationReady = Boolean(allocationResource && !allocationResource.loading && !allocationResource.error && !allocationResource.partial && allocationResource.data);
   const allocationFailed = Boolean(allocationResource && !allocationResource.loading && !allocationReady);
-  const allocationSeries = useMemo(() => buildDailyAllocationSeries(allocationReady ? allocationResource!.data : null), [allocationReady, allocationResource]);
-  const allocationAvailable = allocationReady && allocationSeries.points.length > 0;
+  const licensesOnly = Boolean(allocationReady && allocationResource!.data!.licensesOnly);
+  const allocationSeries = useMemo(() => buildDailyAllocationSeries(allocationReady && !licensesOnly ? allocationResource!.data : null), [allocationReady, allocationResource, licensesOnly]);
+  const licenseWindow = useMemo(() => buildDailyAllocationSeries(licensesOnly ? allocationResource!.data : null), [allocationResource, licensesOnly]);
+  const allocationAvailable = allocationReady && !licensesOnly && allocationSeries.points.length > 0;
   const detailByDate = useMemo(() => new Map(allocationSeries.points.map(point => [point.date, point])), [allocationSeries]);
   // The read's own UTC day is "so far" only while it is still the current UTC
   // day. A cached or fixture read from an earlier day is a partial day at read
@@ -203,16 +205,20 @@ export function Trend({
   // A license counts once per UTC day, however many task allocations it earned.
   // That set comes only from the allocation scan. Daily-statistics
   // allocationCount is a row count and is never drawn in its place.
-  const licenseEnabled = allocationAvailable && !cumulative;
+  const licenseEnabled = (allocationAvailable || licenseWindow.points.length > 0) && !cumulative;
   const licenseCounts = useMemo(() => {
     const counts = new Map<string, number>();
     if (!licenseEnabled) return counts;
+    if (licenseWindow.points.length > 0) {
+      for (const point of licenseWindow.points) counts.set(point.date, point.licenseCount);
+      return counts;
+    }
     for (const point of series.points) {
       const detail = detailByDate.get(point.date);
       if (detail) counts.set(point.date, detail.licenseCount);
     }
     return counts;
-  }, [licenseEnabled, series.points, detailByDate]);
+  }, [detailByDate, licenseEnabled, licenseWindow.points, series.points]);
   const maxLicenseCount = Math.max(0, ...licenseCounts.values());
   const licenseAxisMaximum = overview
     ? Number(axisMaximumWithHeadroom(BigInt(maxLicenseCount)))
@@ -367,7 +373,7 @@ export function Trend({
       </div>
       {allocationAvailable && !overview && <p className="chart-overlay-status mb-3">{allocationNote}</p>}
       {!allocationAvailable && allocationResource && allocationResource.loading && <p role="status" className="chart-overlay-status mb-3">Loading license counts…</p>}
-      {!allocationAvailable && allocationFailed && <p role="alert" className="chart-overlay-status">Unique licenses per day could not be read. Rewards stay on daily statistics. A license is counted once per day, so allocation totals are not shown in its place. <Button variant="outline" size="sm" onClick={dailyAllocations.refresh}><RefreshCw size={13} aria-hidden="true" />Retry license read</Button></p>}
+      {!allocationAvailable && !licensesOnly && allocationFailed && <p role="alert" className="chart-overlay-status">Unique licenses per day could not be read. Rewards stay on daily statistics. A license is counted once per day, so allocation totals are not shown in its place. <Button variant="outline" size="sm" onClick={dailyAllocations.refresh}><RefreshCw size={13} aria-hidden="true" />Retry license read</Button></p>}
       {(dailySeries.invalidRecords > 0 || dailySeries.missingAmounts > 0) && <p role="status" className="state-callout mb-3 p-3 text-xs leading-5">Some earnings records are incomplete. Missing values are not counted as zero{cumulative ? "; totals after a missing value are unavailable" : ""}.</p>}
       {hasPlottablePoint ? <>
         {!overview && !analysisMode && <div className="chart-kpis">

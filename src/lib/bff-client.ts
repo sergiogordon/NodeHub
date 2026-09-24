@@ -495,24 +495,34 @@ export async function getDailyAllocations(fetcher: typeof fetch = fetch, signal?
     const scan = createDailyAllocationScan();
     let requestId = opening.requestId;
     let raw = opening.data;
+    const provenOrThrow = (error: unknown): ReadEnvelope<DailyAllocations> => {
+      const proven = scan.provenLicenses();
+      if (proven) return { ...opening, data: proven };
+      throw error;
+    };
     for (let batches = 0; ; batches += 1) {
       const page = parseDailyAllocationBatch(raw);
-      if (!page || !scan.accept(page)) throw new BffClientError("DAILY_ALLOCATIONS_INVALID", 502, requestId);
+      if (!page || !scan.accept(page)) return provenOrThrow(new BffClientError("DAILY_ALLOCATIONS_INVALID", 502, requestId));
       if (page.coverage.state === "complete") break;
       // The offset has to advance every batch, so this ceiling only ever stops a
       // pathological walk. The scan budget (checked in `budget`) and the 200k
       // row ceiling in the accumulator are the real limits.
-      if (batches + 1 >= DAILY_ALLOCATION_BATCH_LIMIT) throw new BffClientError("DAILY_ALLOCATIONS_TOO_LARGE", 504, requestId);
+      if (batches + 1 >= DAILY_ALLOCATION_BATCH_LIMIT) return provenOrThrow(new BffClientError("DAILY_ALLOCATIONS_TOO_LARGE", 504, requestId));
       const query = new URLSearchParams({
         offset: String(page.coverage.nextOffset),
         anchor: page.coverage.anchor,
         asOf: page.coverage.fetchedAt,
         pageSize: String(page.coverage.pageSize),
       });
-      const next = await readEnvelope<unknown>(`${path}?${query.toString()}`, fetcher, signal, budget());
+      let next: ReadEnvelope<unknown>;
+      try {
+        next = await readEnvelope<unknown>(`${path}?${query.toString()}`, fetcher, signal, budget());
+      } catch (error) {
+        return provenOrThrow(error);
+      }
       // Losing a batch mid-walk, or only getting a degraded envelope for it, is
       // an incomplete scan rather than a partial account.
-      if (next.data === null || !batchEnvelopeOk(next)) throw new BffClientError("DAILY_ALLOCATIONS_INCOMPLETE", 503, next.requestId);
+      if (next.data === null || !batchEnvelopeOk(next)) return provenOrThrow(new BffClientError("DAILY_ALLOCATIONS_INCOMPLETE", 503, next.requestId));
       requestId = next.requestId;
       raw = next.data;
     }

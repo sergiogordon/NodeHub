@@ -32,6 +32,12 @@ export type DailyAllocations = {
   source: "upstream" | "synthetic-fixture";
   daily: DailyAllocationDay[];
   coverage: DailyAllocationsCoverage;
+  /**
+   * True when `daily` is only the unique-license counts for days whose
+   * allocation rows were fully read. Reward amounts in that payload are not
+   * the account totals.
+   */
+  licensesOnly?: boolean;
 };
 
 const DAILY_ALLOCATION_SOURCES = new Set<string>(["upstream", "synthetic-fixture"]);
@@ -178,6 +184,10 @@ export type DailyAllocationBatch = {
     pageSize: number;
     /** Cumulative rows read through this batch: `offset + allocationIds.length`. */
     allocationCount: number;
+    /** Oldest UTC day touched by this batch. Null when the batch dated no rows. */
+    oldestDay: string | null;
+    /** Newest UTC day touched by this batch. Null when the batch dated no rows. */
+    newestDay: string | null;
   };
 };
 
@@ -211,6 +221,11 @@ export function parseDailyAllocationBatch(value: unknown): DailyAllocationBatch 
     if (!Number.isSafeInteger(nextOffset) || (nextOffset as number) <= (offset as number) || (nextOffset as number) > MAX_ALLOCATION_ROWS) return null;
   } else if (nextOffset !== null) return null;
   if (typeof coverage.anchor !== "string" || !ALLOCATION_ANCHOR_PATTERN.test(coverage.anchor)) return null;
+  const oldestDay = coverage.oldestDay === undefined || coverage.oldestDay === null ? null : dateOrNull(coverage.oldestDay);
+  const newestDay = coverage.newestDay === undefined || coverage.newestDay === null ? null : dateOrNull(coverage.newestDay);
+  if (oldestDay === undefined || newestDay === undefined) return null;
+  if ((oldestDay === null) !== (newestDay === null)) return null;
+  if (oldestDay !== null && newestDay !== null && oldestDay > newestDay) return null;
 
   const rawIds = value.allocationIds;
   if (!Array.isArray(rawIds) || rawIds.length > MAX_BATCH_ALLOCATION_ROWS) return null;
@@ -276,6 +291,8 @@ export function parseDailyAllocationBatch(value: unknown): DailyAllocationBatch 
       anchor: coverage.anchor,
       pageSize: pageSize as number,
       allocationCount: allocationCount as number,
+      oldestDay,
+      newestDay,
     },
   };
 }
@@ -291,6 +308,12 @@ export type DailyAllocationScan = {
   readonly rows: number;
   /** The merged report, or null while the scan has not completed. */
   finish(): DailyAllocations | null;
+  /**
+   * Unique license counts for days already fully read. Null until a
+   * newest-first walk has moved past at least one day. Reward amounts in the
+   * result are not account totals.
+   */
+  provenLicenses(): DailyAllocations | null;
 };
 
 /**
@@ -317,6 +340,10 @@ export function createDailyAllocationScan(): DailyAllocationScan {
   let pageSize = 0;
   let expectedOffset = 0;
   let rows = 0;
+  let monotonic = true;
+  let frontier: string | null = null;
+  const sealed = new Set<string>();
+  const nextDay = (date: string) => new Date(Date.parse(`${date}T00:00:00.000Z`) + DAY_MS).toISOString().slice(0, 10);
   const reject = () => {
     stalled = true;
     return false;
@@ -366,6 +393,23 @@ export function createDailyAllocationScan(): DailyAllocationScan {
       }
       if (coverage.nextOffset !== null) expectedOffset = coverage.nextOffset;
       if (coverage.state === "complete") completed = true;
+      const oldest = coverage.oldestDay;
+      const newest = coverage.newestDay;
+      if (monotonic && oldest && newest) {
+        if (frontier !== null && newest > frontier) {
+          monotonic = false;
+          sealed.clear();
+        } else {
+          let maxSeen = oldest;
+          for (const date of totals.keys()) if (date > maxSeen) maxSeen = date;
+          for (let cursor = nextDay(oldest); cursor <= maxSeen; cursor = nextDay(cursor)) sealed.add(cursor);
+          if (frontier !== null && oldest < frontier) {
+            sealed.add(frontier);
+            for (let cursor = nextDay(oldest); cursor < frontier; cursor = nextDay(cursor)) sealed.add(cursor);
+          }
+          frontier = oldest;
+        }
+      }
       return true;
     },
     finish() {
@@ -396,6 +440,32 @@ export function createDailyAllocationScan(): DailyAllocationScan {
           allocationCount: rows,
         },
       });
+    },
+    provenLicenses() {
+      if (!opened || completed || !monotonic || sealed.size === 0) return null;
+      const dates = [...sealed].sort();
+      const parsed = parseDailyAllocations({
+        source,
+        daily: dates.map(date => {
+          const day = totals.get(date);
+          return {
+            date,
+            totalMicros: "0",
+            unlockedMicros: "0",
+            pendingMicros: "0",
+            licenseCount: day ? day.licenseIds.size : 0,
+          };
+        }),
+        coverage: {
+          state: "complete",
+          basis: "completedAt-utc-day",
+          fetchedAt,
+          firstDate: dates[0],
+          lastDate: dates.at(-1),
+          allocationCount: rows,
+        },
+      });
+      return parsed ? { ...parsed, licensesOnly: true } : null;
     },
   };
 }

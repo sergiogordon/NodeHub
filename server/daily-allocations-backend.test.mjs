@@ -815,7 +815,7 @@ test("the fixture BFF walks the same batch protocol as the live route", async ()
       assert.equal(serialized.includes(field), false, field);
     }
     assert.deepEqual(Object.keys(pages[0]).sort(), ["allocationIds", "coverage", "daily", "families", "kind", "source"]);
-    assert.deepEqual(Object.keys(pages[0].coverage).sort(), ["allocationCount", "anchor", "basis", "fetchedAt", "nextOffset", "offset", "pageSize", "state"]);
+    assert.deepEqual(Object.keys(pages[0].coverage).sort(), ["allocationCount", "anchor", "basis", "fetchedAt", "newestDay", "nextOffset", "offset", "oldestDay", "pageSize", "state"]);
     assert.deepEqual(Object.keys(pages[0].daily[0]).sort(), ["date", "licenseIds", "pendingMicros", "totalMicros", "unlockedMicros"]);
     // The family split is additive: keys, integer micro totals, and license
     // identities only, never a raw provider row or a metadata field.

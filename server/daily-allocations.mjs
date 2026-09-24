@@ -598,6 +598,11 @@ export async function readDailyAllocationBatch({
       anchor,
       pageSize,
       allocationCount: nextOffset,
+      // Newest-first pages finish every day except the oldest one on the page,
+      // which can continue on the next page. The client uses these bounds to
+      // know which days already have their full license set.
+      oldestDay: daily[0]?.date ?? null,
+      newestDay: daily.at(-1)?.date ?? null,
     },
   };
 
