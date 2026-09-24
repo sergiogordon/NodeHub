@@ -23,6 +23,34 @@ const ALIASES = [
   { route: "#/network-incentives", expected: /#\/insights\?view=network/ },
   { route: "#/dispenser", expected: /#\/license-pass/ },
 ];
+// A successful response from an unrelated API route is not evidence that the
+// route under test loaded. Keep this allowlist aligned with the data hooks in
+// App.tsx so stale shell text or a background request cannot make a deep link
+// green by accident.
+const ROUTE_API_PATHS = Object.freeze({
+  "#/overview": ["/api/dashboard/summary"],
+  "#/nodes": ["/api/statistics"],
+  "#/rewards": ["/api/dashboard/summary", "/api/rewards/allocations", "/api/rewards/withdrawals"],
+  "#/trends": ["/api/dashboard/summary", "/api/statistics", "/api/rewards/daily-allocations"],
+  "#/insights": ["/api/dashboard/summary"],
+  "#/insights?view=network": ["/api/statistics"],
+  "#/tasks": ["/api/dashboard/summary", "/api/rewards/daily-allocations"],
+  "#/license-pass": ["/api/licenses/inventory", "/api/account/status"],
+  "#/messages": ["/api/licenses/inventory", "/api/licenses/messaging/inbox"],
+  "#/bridge": ["/api/bridge"],
+  "#/licenses": ["/api/licenses/inventory", "/api/licenses/pending-rewards"],
+  "#/security": ["/api/account/status"],
+  "#/settings": ["/api/account/status"],
+});
+
+function routeResponseMatches(response, route) {
+  if (response.status() !== 200 || response.request().method() !== "GET") return false;
+  const contentType = response.headers()["content-type"] ?? "";
+  if (!/application\/json/i.test(contentType)) return false;
+  let pathname;
+  try { pathname = new URL(response.url()).pathname; } catch { return false; }
+  return (ROUTE_API_PATHS[route] ?? []).includes(pathname);
+}
 
 const { chromium } = await import(process.env.PW_MODULE ?? "/opt/homebrew/lib/node_modules/playwright/index.mjs");
 
@@ -123,7 +151,7 @@ for (const route of ROUTES) {
   const before = consoleErrors.length;
   let responseError = null;
   let navigationError = null;
-  const responsePromise = page.waitForResponse((response) => response.url().includes("/api/") && !response.url().includes("/api/session") && response.status() < 400, { timeout: 20000 }).catch((error) => {
+  const responsePromise = page.waitForResponse((response) => routeResponseMatches(response, route), { timeout: 20000 }).catch((error) => {
     responseError = String(error).split("\n")[0];
     return null;
   });
@@ -155,12 +183,10 @@ for (const route of ROUTES) {
   };
   report.routes.push(routeReport);
   if (routeReport.navigationError) acceptanceFailures.push({ check: "route-navigation", route, reason: routeReport.navigationError });
-  // A route whose reads are already in the browser's bounded resource cache
-  // renders without a fresh API response, which is the same reason the alias
-  // checks below accept a cached read. Rendering, alerts, loading state and
-  // console errors stay the authoritative evidence; a route that drew nothing
-  // still fails, because that is what a broken data call looks like.
-  if (!routeReport.routeResponseReceived && routeReport.renderedChars === 0) acceptanceFailures.push({ check: "route-api", route, reason: routeReport.responseError || "route produced no successful API response and rendered nothing" });
+  // A rendered shell can survive a failed navigation while stale resource data
+  // remains in the page. Acceptance must prove a successful read for this route
+  // instead of treating stale text as evidence that the deployed API answered.
+  if (!routeReport.routeResponseReceived) acceptanceFailures.push({ check: "route-api", route, reason: routeReport.responseError || "route produced no successful API response" });
   if (routeReport.renderedChars === 0) acceptanceFailures.push({ check: "route-render", route, reason: "route rendered no main content" });
   if (routeReport.visibleAlerts > 0) acceptanceFailures.push({ check: "route-alert", route, count: routeReport.visibleAlerts, reason: "route rendered an error alert" });
   if (routeReport.visibleBusy > 0) acceptanceFailures.push({ check: "route-loading", route, count: routeReport.visibleBusy, reason: "route still has visible loading state" });
@@ -173,7 +199,8 @@ const aliasFailures = [];
 for (const alias of ALIASES) {
   let navigationError = null;
   let responseError = null;
-  const responsePromise = page.waitForResponse((response) => response.url().includes("/api/") && !response.url().includes("/api/session") && response.status() < 400, { timeout: 20000 }).catch((error) => {
+  const canonicalRoute = alias.route === "#/network-incentives" ? "#/insights?view=network" : "#/license-pass";
+  const responsePromise = page.waitForResponse((response) => routeResponseMatches(response, canonicalRoute), { timeout: 20000 }).catch((error) => {
     responseError = String(error).split("\n")[0];
     return null;
   });
@@ -195,12 +222,10 @@ for (const alias of ALIASES) {
   const aliasAlerts = await page.locator('[role="alert"]:visible').count().catch(() => 0);
   const aliasBusy = await page.locator('[aria-busy="true"]:visible').count().catch(() => 0);
   if (navigationError) acceptanceFailures.push({ check: "alias-navigation", route: alias.route, reason: navigationError });
-  // An alias can history-replace into a route whose data is already retained by
-  // the browser's bounded resource cache. Requiring a fresh API response here
-  // makes a healthy deep link fail after a prior route visit; the redirect,
-  // rendered content, and alert/loading checks below are the authoritative
-  // acceptance evidence for the alias itself.
-  if (!aliasResponse && (!aliasRedirected || aliasText.length === 0)) acceptanceFailures.push({ check: "alias-api", route: alias.route, reason: responseError || "legacy alias produced no cached or successful API evidence" });
+  // A history replacement can leave stale content from the prior route mounted;
+  // the alias is green only when its canonical redirect and a successful API
+  // response are both observed.
+  if (!aliasResponse) acceptanceFailures.push({ check: "alias-api", route: alias.route, reason: responseError || "legacy alias produced no successful API response" });
   if (aliasText.length === 0) acceptanceFailures.push({ check: "alias-render", route: alias.route, reason: "legacy alias rendered no main content" });
   if (aliasAlerts > 0) acceptanceFailures.push({ check: "alias-alert", route: alias.route, count: aliasAlerts, reason: "legacy alias rendered an error alert" });
   if (aliasBusy > 0) acceptanceFailures.push({ check: "alias-loading", route: alias.route, count: aliasBusy, reason: "legacy alias still has visible loading state" });

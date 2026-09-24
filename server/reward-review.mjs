@@ -160,7 +160,10 @@ export function buildRewardSupportDraft({ reportingDate, reportingDates = [repor
 }
 
 function csvCell(value) {
-  const text = value === null || value === undefined ? "" : String(value);
+  let text = value === null || value === undefined ? "" : String(value);
+  // Spreadsheet programs evaluate cells beginning with formula operators. A
+  // provider alias or license id is data, never an instruction.
+  if (/^[\u0000-\u0020\u007f\uFEFF]*[=+\-@]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 

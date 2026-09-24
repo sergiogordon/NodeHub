@@ -113,6 +113,7 @@ const FIXED_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const STATE_COLUMNS = "account_id, next_offset, page_size, provider_total, indexed_count, complete, started_at, indexed_at, updated_at";
 const STATE_SELECT = `SELECT ${STATE_COLUMNS}, revision FROM license_index_state WHERE account_id = ? LIMIT 1`;
 const CHUNK_SELECT = "SELECT chunk_index, records FROM license_index_records WHERE account_id = ? ORDER BY chunk_index LIMIT ?";
+const CHUNK_ALL_SELECT = "SELECT chunk_index, records FROM license_index_records WHERE account_id = ? ORDER BY chunk_index LIMIT ?";
 const STATE_UPSERT = `INSERT INTO license_index_state (${STATE_COLUMNS}, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (account_id) DO UPDATE SET
   next_offset = excluded.next_offset,
@@ -520,7 +521,12 @@ export function createD1LicenseIndexStore({
       // Compare the state too during a rolling deployment: an older Worker
       // does not yet rotate the additive revision column on its final writes.
       try {
-        if (stateRow && stateRow.revision === entry.revision && JSON.stringify(rowState(stateRow, maxRecords)) === JSON.stringify(entry.state)) return load(accountId);
+        if (stateRow && stateRow.revision === entry.revision && JSON.stringify(rowState(stateRow, maxRecords)) === JSON.stringify(entry.state)) {
+          const chunkRows = rowsOf(await db.prepare(CHUNK_ALL_SELECT).bind(accountId, maxChunks + 1).all());
+          const sameChunks = chunkRows.length === entry.persistedChunks.length
+            && chunkRows.every((row, index) => row.chunk_index === index && row.records === entry.persistedChunks[index]);
+          if (sameChunks) return load(accountId);
+        }
       } catch { /* Re-read and validate the complete row set below. */ }
       if (!stateRow && entry.state === null) return null;
       accounts.delete(accountId);

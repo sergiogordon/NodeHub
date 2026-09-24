@@ -181,8 +181,9 @@ function sessionKey(session) {
 }
 
 function totalCountFromRows(rows) {
-  const counts = rows.map(row => row?.totalCount).filter(value => Number.isSafeInteger(value) && value >= 0);
-  if (!counts.length || !counts.every(value => value === counts[0])) return null;
+  if (!Array.isArray(rows) || rows.length === 0 || rows.some(row => !Number.isSafeInteger(row?.totalCount) || row.totalCount < 0)) return null;
+  const counts = rows.map(row => row.totalCount);
+  if (!counts.every(value => value === counts[0])) return null;
   return counts[0];
 }
 
@@ -1002,7 +1003,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       // terminal, and it stays terminal only here - a zero-row page at any later
       // offset still fails closed, which is what keeps a transiently empty page
       // from being laundered into a complete index for a large fleet.
-      if (first.length === 0 && (providerTotal === null || providerTotal === 0)) {
+      if (first.length === 0 && (providerTotal === 0 || providerTotal === null && identityById.size === 0 && membership.length === 0)) {
         const indexedAt = new Date(now()).toISOString();
         // The store accepts an empty page only as the statement it is here: the
         // provider reported this account as empty. That statement is what lets a
@@ -1147,6 +1148,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     claimSubrequest();
     const membership = await readMembership(session);
     if (!Array.isArray(membership)) throw new ProviderError("LICENSE_DIRECTORY_SOURCE_INVALID", 502);
+    if (first.length === 0 && reportedTotal === null && membership.length > 0) throw new ProviderError("LICENSE_DIRECTORY_INCOMPLETE", 503);
     const identityById = new Map(membership.filter(row => row && typeof row.id === "string").map(row => [row.id, row]));
     const records = orderedRows.map(({ row, offset }) => projectRow(row, offset, identityById));
     return assembleIndex(key, records, reportedTotal ?? records.length, new Date(now()).toISOString());
