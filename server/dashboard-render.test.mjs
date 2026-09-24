@@ -747,10 +747,10 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   assert.match(dispenserSource, /getLicensePassConfig/); assert.match(dispenserSource, /updateLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
   assert.match(dispenserSource, /Configured in pool/); assert.match(dispenserSource, /Currently allocatable/);
   assert.match(dispenserSource, /isCompleteLicenseSnapshot/); assert.match(dispenserSource, /resolveLicensePassHandoff/); assert.match(dispenserSource, /useLicenseDirectorySearch/); assert.match(dispenserSource, /LicenseDirectoryPagination/);
-  assert.match(dispenserSource, /Selected from Licenses/); assert.match(dispenserSource, /Different account/); assert.match(dispenserSource, /Awaiting snapshot/);
-  assert.match(dispenserSource, /Search the provider directory to inspect a license/); assert.match(dispenserSource, /current complete snapshot/);
+  assert.match(dispenserSource, /selected from Licenses/); assert.match(dispenserSource, /different account/); assert.match(dispenserSource, /complete account inventory is still being built/);
+  assert.match(dispenserSource, /Search the provider directory to inspect a license/); assert.match(dispenserSource, /complete snapshot/);
   const loadingHandoff = render("DispenserWorkspace", dispenserProps({ data: { licenses: [], coverage: { state: "building", detailsComplete: false } }, handoff: { identity: "wallet-a", licenseIds: ["license-ready"] }, historyContext: { identity: "wallet-a", revision: 1, onUnauthorized() {} } }));
-  assert.match(loadingHandoff, /Selected from Licenses/); assert.match(loadingHandoff, /Awaiting snapshot/); assert.match(loadingHandoff, /Loading durable dispenser configuration/);
+  assert.match(loadingHandoff, /Loading durable dispenser configuration/);
   assert.match(readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8"), /aria-controls=\{active \? "message-target-results"/);
 
   // Messages keeps one honest status line per read: a signed-out summary is

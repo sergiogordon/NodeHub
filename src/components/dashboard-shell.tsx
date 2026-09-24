@@ -149,7 +149,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
               <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className="hidden sm:inline">{authenticated ? "Refresh" : "Check connection"}</span>
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
-          {!["Settings", "Security", "Bridge", "Licenses", "Messages"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
+          {!["Settings", "Security", "Bridge", "Licenses", "License Pass", "Messages"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
           {children}
           <footer className="shell-footer mt-10 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{demoMode ? "Synthetic fixture data · Local demo" : authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
         </main>

@@ -1316,7 +1316,6 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-pass-freshness { display: grid; gap: 6px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-inset); padding: 12px 14px; }
 .license-pass-freshness p { color: var(--text-subtle); font-size: 11px; line-height: 1.55; }
 .license-pass-freshness-label { margin-right: 8px; color: var(--text-strong); font-size: 10px; font-weight: 700; text-transform: uppercase; }
-.license-pass-handoff-list { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-inset); }
 .license-pass-handoff-row { display: grid; grid-template-columns: 20px minmax(0, 1.4fr) minmax(104px, 122px) minmax(0, 1.6fr) auto; align-items: center; gap: 10px; border-bottom: 1px solid var(--border-soft); padding: 10px 12px; }
 .license-pass-handoff-row:last-child { border-bottom: 0; }
 .license-pass-handoff-row > svg { color: var(--status-online-ink); }
@@ -1353,6 +1352,15 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .license-pass-pool-row.is-configured { background: color-mix(in srgb, var(--accent-soft) 38%, transparent); }
 .license-pass-pool-row.is-selected { box-shadow: inset 3px 0 var(--accent); background: color-mix(in srgb, var(--accent-soft) 62%, transparent); }
 .license-pass-pool-row input:disabled { cursor: not-allowed; opacity: .55; }
+.license-pass-activity-disclosure { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.license-pass-activity-summary { display: flex; min-height: 52px; align-items: center; gap: 12px; cursor: pointer; list-style: none; padding: 12px 16px; color: var(--text-strong); font-size: 13px; font-weight: 600; }
+.license-pass-activity-summary::-webkit-details-marker { display: none; }
+.license-pass-activity-summary::after { margin-left: auto; color: var(--text-subtle); content: "+"; font-size: 18px; font-weight: 400; line-height: 1; }
+.license-pass-activity-disclosure[open] .license-pass-activity-summary::after { content: "−"; }
+.license-pass-activity-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.license-pass-activity-summary > .panel-note { margin-left: auto; }
+.license-pass-activity-disclosure[open] .license-pass-activity-summary { border-bottom: 1px solid var(--border-soft); }
+.license-pass-activity-content { padding: 14px 16px; }
 .license-pass-activity-list { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-inset); }
 .license-pass-activity-row { display: grid; grid-template-columns: minmax(120px, 1.3fr) minmax(100px, .8fr) minmax(100px, .8fr) minmax(120px, 1.2fr) auto; align-items: center; gap: 10px; border-bottom: 1px solid var(--border-soft); padding: 10px 12px; }
 .license-pass-activity-row:last-child { border-bottom: 0; }
@@ -1634,9 +1642,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-pass-inventory-row .license-pass-row-reason { grid-column: 2; }
   .license-pass-inventory-row .license-pass-row-fact { display: flex; grid-column: 2; align-items: baseline; justify-content: space-between; gap: 8px; }
   .license-pass-inventory-row .license-pass-row-fact strong { margin-top: 0; }
-  /* A handed-off row names its reason inline, so the same stacking rule keeps
-     the explanation and its Remove control inside the viewport. */
-  .license-pass-handoff-list { overflow: visible; }
+  /* Missing handed-off rows stay in the pool list with their reason and removal control. */
   .license-pass-handoff-row { grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 7px 9px; padding: 12px; }
   .license-pass-handoff-row > .min-w-0 { grid-column: 2; }
   .license-pass-handoff-row > .status-badge { grid-column: 2; justify-self: start; }
@@ -1649,6 +1655,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .license-pass-pool-row .license-pass-row-fact { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .license-pass-activity-row { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .license-pass-activity-row > .status-badge, .license-pass-activity-row > [data-slot="button"] { justify-self: start; }
+  .license-pass-activity-summary { align-items: flex-start; }
   .message-empty-state { min-height: 200px; }
   .message-composer-heading-actions { justify-content: flex-start; width: 100%; }
   .message-assist-queue-row { flex-direction: column; }
