@@ -317,13 +317,7 @@ function candidateSort(a, b) {
 function normalizeDiscovery(value) {
   const input = value && typeof value === "object" ? value : {};
   if (input.nextCursor != null && (typeof input.nextCursor !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(input.nextCursor))) throw error("MESSAGE_SCAN_CURSOR_INVALID", 502);
-  if (!Array.isArray(input.candidates)) {
-    return {
-      coverage: normalizeCoverage({ ...(input.coverage && typeof input.coverage === "object" ? input.coverage : {}), state: "unavailable", reason: "MESSAGE_SCAN_CANDIDATES_INVALID" }),
-      candidates: [], reason: "MESSAGE_SCAN_CANDIDATES_INVALID", nextCursor: null,
-    };
-  }
-  const raw = input.candidates;
+  const raw = Array.isArray(input.candidates) ? input.candidates : [];
   const candidates = [];
   const seen = new Set();
   let invalidCount = 0;

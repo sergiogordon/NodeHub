@@ -86,14 +86,10 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
   if (storageKey !== undefined) parseStorageKey(storageKey);
   const memory = createMessageScanStore({ maxRuns });
   const pending = [];
-  // Only runs with writes still waiting for this isolate's flush may use the
-  // in-memory value. Once the batch lands, every refresh must consult D1 so a
-  // different isolate's terminal update is visible here too.
-  const pendingRunIds = new Set();
-  const inFlightRunIds = new Set();
+  const localRunIds = new Set();
   let hydration = null;
   let hydrated = false;
-  const queue = (sql, params, runId) => pending.push({ sql, params, runId });
+  const queue = (sql, params) => pending.push({ sql, params });
   const readAll = async sql => rowsOf(await db.prepare(sql).bind().all());
   const store = {
     ...memory,
@@ -114,7 +110,7 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
       await this.hydrate();
       // A scan started in this isolate can have writes queued for flush. Its
       // memory state is newer than D1 until that flush lands.
-      if (pendingRunIds.has(runId)) return memory.readRun({ tenantId, runId });
+      if (localRunIds.has(runId)) return memory.readRun({ tenantId, runId });
       const row = await db.prepare(RUN_BY_ID).bind(tenantId, runId).first();
       if (!row) return null;
       const restored = memory.restoreRun(runFromRow(row));
@@ -125,10 +121,10 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
     async refreshActiveTenant({ tenantId } = {}) {
       await this.hydrate();
       const cached = memory.activeRun(tenantId);
-      if (cached && pendingRunIds.has(cached)) return cached;
+      if (cached && localRunIds.has(cached)) return cached;
       if (cached) await this.refreshRun({ tenantId, runId: cached });
       const row = await db.prepare(ACTIVE_RUN_BY_TENANT).bind(tenantId).first();
-      if (row && !pendingRunIds.has(row.run_id)) memory.restoreRun(runFromRow(row));
+      if (row && !localRunIds.has(row.run_id)) memory.restoreRun(runFromRow(row));
       return memory.activeRun(tenantId);
     },
     async recoverStaleScheduledRun({ tenantId, now = Date.now(), olderThanMs = 2 * 60 * 1000 } = {}) {
@@ -149,30 +145,19 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
               AND work.state = 'running' AND (work.claim_expires_at IS NULL OR work.claim_expires_at > ?))`)
         .bind(at, at, tenantId, candidate.run_id, cutoff, at).run();
       if (Number(changed?.meta?.changes ?? 0) < 1) return false;
-      pendingRunIds.delete(candidate.run_id);
+      localRunIds.delete(candidate.run_id);
       await this.refreshRun({ tenantId, runId: candidate.run_id });
       return true;
     },
     async flush() {
       if (pending.length === 0) return;
-      const batch = pending.splice(0, pending.length);
-      const runIds = new Set(batch.map(entry => entry.runId).filter(Boolean));
-      for (const runId of runIds) inFlightRunIds.add(runId);
-      try {
-        await db.batch(batch.map(({ sql, params }) => db.prepare(sql).bind(...params)));
-      } catch (error) {
-        pending.unshift(...batch);
-        throw error;
-      } finally {
-        for (const runId of runIds) {
-          inFlightRunIds.delete(runId);
-          if (!pending.some(entry => entry.runId === runId) && !inFlightRunIds.has(runId)) pendingRunIds.delete(runId);
-        }
-      }
+      const statements = pending.map(({ sql, params }) => db.prepare(sql).bind(...params));
+      await db.batch(statements);
+      pending.splice(0, statements.length);
     },
-    createRun(value) { const result = memory.createRun(value); pendingRunIds.add(result.runId); queue(RUN_UPSERT, runParams(result), result.runId); return result; },
-    updateRun(value) { const result = memory.updateRun(value); pendingRunIds.add(result.runId); queue(RUN_UPSERT, runParams(result), result.runId); return result; },
-    putItem(value) { const result = memory.putItem(value); pendingRunIds.add(result.runId); queue(ITEM_UPSERT, itemParams(result), result.runId); return result; },
+    createRun(value) { const result = memory.createRun(value); localRunIds.add(result.runId); queue(RUN_UPSERT, runParams(result)); return result; },
+    updateRun(value) { const result = memory.updateRun(value); queue(RUN_UPSERT, runParams(result)); return result; },
+    putItem(value) { const result = memory.putItem(value); queue(ITEM_UPSERT, itemParams(result)); return result; },
   };
   return store;
 }

@@ -262,8 +262,8 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
       <section className="automation-run-status" aria-labelledby="automation-run-status-heading">
         <div className="automation-section-heading"><div><h3 id="automation-run-status-heading">Run status</h3><p className="panel-note">Last successful run and current coverage are shown separately from queued work.</p></div>
           <div className="automation-run-now-actions">
-            <Button size="sm" variant="outline" onClick={() => void runNow("reward_review")} disabled={busy || loading || !status || disconnected || providerPaused}>Run reward review</Button>
-            <Button size="sm" variant="outline" onClick={() => void runNow("message_triage")} disabled={busy || loading || !status || disconnected}>Run message triage</Button>
+            <Button size="sm" variant="outline" onClick={() => void runNow("reward_review")} disabled={busy || disconnected || providerPaused}>Run reward review</Button>
+            <Button size="sm" variant="outline" onClick={() => void runNow("message_triage")} disabled={busy || disconnected}>Run message triage</Button>
           </div>
         </div>
         <div className="automation-last-success">
