@@ -106,15 +106,12 @@ function isDashboardSummary(value) {
 }
 
 function isAccountStatus(value) {
-  const optionalNullableString = item => item === null || isNonEmptyString(item);
   const isKyc = item => item === null || isObject(item)
-    && ["status", "gateStatus", "reviewState", "verificationType", "createdAt", "updatedAt", "verifiedAt"].every(key => optional(item, key, optionalNullableString))
+    && ["status", "gateStatus", "reviewState", "verificationType", "createdAt", "updatedAt", "verifiedAt"].every(key => optional(item, key, isNonEmptyString))
     && ["isVerified", "isBlocked", "gateEnabled", "gateBlocked"].every(key => optional(item, key, flag => typeof flag === "boolean"))
     && optional(item, "failedAttempts", isCount);
   const isWallet = item => item === null || isObject(item)
-    && optional(item, "licenseLeaseDefaultSharePercentage", number => number === null || typeof number === "number" && Number.isFinite(number) && number >= 0 && number <= 100)
-    && optional(item, "licenseLeaseDefaultDurationMonths", number => number === null || typeof number === "number" && Number.isFinite(number))
-    && optional(item, "licenseLeaseDefaultMinUptimePercentage", number => number === null || typeof number === "number" && Number.isFinite(number) && number >= 0 && number <= 100)
+    && ["licenseLeaseDefaultSharePercentage", "licenseLeaseDefaultDurationMonths", "licenseLeaseDefaultMinUptimePercentage"].every(key => optional(item, key, number => typeof number === "number" && Number.isFinite(number)))
     && optional(item, "licenseMarketplaceOn", flag => typeof flag === "boolean");
   const isMessaging = item => item === null || isObject(item)
     && isCount(item.conversationCount) && isCount(item.unreadCount) && isNullableTimestamp(item.lastMessageAt);
