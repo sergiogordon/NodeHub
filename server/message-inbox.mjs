@@ -30,7 +30,7 @@ export function parseInboxQuery(params, now = Date.now()) {
 export function inboxProviderPath(query) {
   // PostgREST applies projection, time filtering and keyset pagination to this
   // table-valued RPC. Values are strictly validated before URL construction.
-  return '/rest/v1/rpc/messaging_conversations_list?select=id,licenseId,licenseAlias,unoUserId,lastMessageAt,lastMessageBody,lastMessageSenderUserId,unreadCount,isArchived'
+  return '/rest/v1/rpc/messaging_conversations_list?select=id,licenseId,licenseAlias,lastMessageAt,lastMessageBody,lastMessageSenderUserId,unreadCount,isArchived'
     + `&limit=${INBOX_PAGE_SIZE + 1}&order=lastMessageAt.desc.nullslast,id.desc`
     + `&lastMessageAt=${query.older ? 'lt' : 'gte'}.${query.cutoff}&lastMessageAt=lte.${query.asOf}`
     + (query.before ? `&or=(lastMessageAt.lt.${query.before},and(lastMessageAt.eq.${query.before},id.lt.${query.beforeId}))` : '');
@@ -43,8 +43,6 @@ export function projectInboxPage(rows, query, subjectId) {
   const seen = new Set();
   for (const row of rows) {
     const time = preciseTime(row.lastMessageAt);
-    if (subjectId !== undefined && row.unoUserId !== subjectId) fail('MESSAGE_INBOX_SUBJECT_UNVERIFIED', 502);
-    if (!Number.isSafeInteger(row.unreadCount) || row.unreadCount < 0) fail('MESSAGE_INBOX_RESPONSE_INVALID', 502);
     if (!ID.test(row.id ?? '') || !ID.test(row.licenseId ?? '') || !time || time > preciseTime(query.asOf)
       || (query.older ? time >= preciseTime(query.cutoff) : time < preciseTime(query.cutoff)) || seen.has(row.id)
       || (previous && (time > preciseTime(previous.lastMessageAt) || (time === preciseTime(previous.lastMessageAt) && row.id >= previous.id)))) fail('MESSAGE_INBOX_PAGINATION_INVALID', 502);
@@ -62,7 +60,6 @@ export function projectInboxPage(rows, query, subjectId) {
 }
 
 export async function readInboxPage(request, session, query) {
-  if (typeof session?.subjectId !== 'string' || !session.subjectId) fail('MESSAGE_INBOX_SUBJECT_UNVERIFIED', 503);
   const rows = await request(inboxProviderPath(query), { method: 'POST', accessToken: session.accessToken, body: {} });
   return projectInboxPage(rows, query, session.subjectId);
 }
@@ -71,5 +68,5 @@ export function fixtureInboxPage(rows, session, query) {
   const matches = rows.filter(row => row.lastMessageAt && (query.older ? Date.parse(row.lastMessageAt) < Date.parse(query.cutoff) : Date.parse(row.lastMessageAt) >= Date.parse(query.cutoff)) && Date.parse(row.lastMessageAt) <= Date.parse(query.asOf))
     .sort((a, b) => preciseTime(b.lastMessageAt).localeCompare(preciseTime(a.lastMessageAt)) || (a.id < b.id ? 1 : -1))
     .filter(row => !query.before || preciseTime(row.lastMessageAt) < preciseTime(query.before) || (preciseTime(row.lastMessageAt) === preciseTime(query.before) && row.id < query.beforeId));
-  return projectInboxPage(matches.slice(0, INBOX_PAGE_SIZE + 1).map(row => ({ ...row, unoUserId: row.unoUserId ?? session.subjectId })), query, session.subjectId);
+  return projectInboxPage(matches.slice(0, INBOX_PAGE_SIZE + 1), query, session.subjectId);
 }

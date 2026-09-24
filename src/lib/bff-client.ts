@@ -677,42 +677,19 @@ export function retryMessageScan(runId: string, fetcher?: typeof fetch, signal?:
   return messageScanRequest("/api/licenses/messaging/scan/retry", "POST", { runId }, fetcher, signal);
 }
 
-const AUTOMATION_TIMEOUT_MS = 30000;
-
 async function automationRequest<T>(path: string, method: "GET" | "POST", body?: object, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<T> {
-  const controller = new AbortController();
-  let timedOut = false;
-  const cancel = () => controller.abort();
-  if (signal?.aborted) cancel();
-  else signal?.addEventListener("abort", cancel, { once: true });
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, AUTOMATION_TIMEOUT_MS);
-  try {
-    controller.signal.throwIfAborted();
-    const response = await fetcher(path, {
-      method,
-      credentials: "same-origin",
-      cache: "no-store",
-      signal: controller.signal,
-      headers: body ? { "content-type": "application/json", accept: "application/json" } : { accept: "application/json" },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    let result: any;
-    try { result = await response.json(); } catch { throw new BffClientError("AUTOMATION_RESULT_INVALID", response.status || 502); }
-    const route = path.split("?", 1)[0];
-    const sourcesValid = result?.sources === undefined || (Array.isArray(result.sources) && result.sources.every((source: any) => source && typeof source.id === "string" && source.state === "ok"));
-    if (!response.ok || result?.version !== 1 || result?.route !== route || result?.state !== "ok" || result?.data === null || result?.data === undefined || !sourcesValid) {
-      throw new BffClientError(result?.error?.code ?? "AUTOMATION_RESULT_INVALID", response.status || 502, result?.requestId);
-    }
-    return result.data as T;
-  } catch (error) {
-    if (timedOut) throw new BffClientError("BFF_READ_TIMEOUT", 504);
-    if (signal?.aborted) throw error;
-    if (error instanceof BffClientError) throw error;
-    throw new BffClientError("AUTOMATION_NETWORK_ERROR", 503);
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", cancel);
-  }
+  const response = await fetcher(path, {
+    method,
+    credentials: "same-origin",
+    cache: "no-store",
+    signal,
+    headers: body ? { "content-type": "application/json", accept: "application/json" } : { accept: "application/json" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  let result: any;
+  try { result = await response.json(); } catch { throw new BffClientError("AUTOMATION_RESULT_INVALID", response.status || 502); }
+  if (!response.ok || result?.version !== 1 || !result?.data) throw new BffClientError(result?.error?.code ?? "AUTOMATION_REQUEST_FAILED", response.status || 502, result?.requestId);
+  return result.data as T;
 }
 
 export function getAutomationStatus(fetcher?: typeof fetch, signal?: AbortSignal) {
@@ -732,10 +709,7 @@ export function retryAutomationRun(runId: string, fetcher?: typeof fetch, signal
 }
 
 export function getRewardReviewDashboard(fetcher?: typeof fetch, signal?: AbortSignal) {
-  return automationRequest<RewardReviewDashboard>("/api/reward-review", "GET", undefined, fetcher, signal).then(result => {
-    if (!result || !result.status || !Array.isArray(result.cases) || !Array.isArray(result.drafts) || result.cases.length >= 5000 || result.drafts.length >= 200) throw new BffClientError("REWARD_REVIEW_INCOMPLETE", 503);
-    return result;
-  });
+  return automationRequest<RewardReviewDashboard>("/api/reward-review", "GET", undefined, fetcher, signal);
 }
 
 export function getRewardReviewSummary(fetcher?: typeof fetch, signal?: AbortSignal) {

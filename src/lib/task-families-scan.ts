@@ -253,6 +253,7 @@ export function taskFamilyCoverageLabel(totals: Pick<TaskFamilyTotals, "allocati
  */
 export async function getTaskFamilyTotals(fetcher: typeof fetch = fetch, signal?: AbortSignal, onDiscovered?: (families: TaskFamily[]) => void): Promise<ReadEnvelope<TaskFamilyTotals>> {
   const deadline = Date.now() + MAX_SCAN_MS;
+  const discovered = new Map<string, TaskFamily>();
   const budget = () => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new BffClientError("TASK_FAMILIES_TIMEOUT", 504);
@@ -263,7 +264,6 @@ export async function getTaskFamilyTotals(fetcher: typeof fetch = fetch, signal?
   // the opening envelope's `ok` state, hiding a source that stopped answering.
   const envelopeOk = (envelope: ReadEnvelope<unknown>) => envelope.state === "ok" && envelope.sources.every(source => source.state === "ok");
   const walk = async () => {
-    const discovered = new Map<string, TaskFamily>();
     const opening = await readEnvelope<unknown>(TASK_FAMILY_SCAN_ROUTE, fetcher, signal, budget());
     // A gated or disabled read is a structured unavailable envelope: keep it, so
     // the page falls back to the page-scoped view instead of erroring.

@@ -293,10 +293,9 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const progressLabel = progress ? licenseInventoryProgressLabel(progress, { snapshotOnScreen: catalogOnScreen, detailsComplete: !detailsPending }) : null;
 
   const scanData = scan?.data?.rows ?? null;
-  const scanUsable = scanData !== null && scan?.resource?.partial !== true && scan?.resource?.error == null;
-  const effectivePerformance = scanUsable && scanData ? scanData : performance;
+  const effectivePerformance = scanData ?? performance;
   const effectivePerformanceLoading = scan?.resource?.loading === true || performanceLoading;
-  const effectivePerformanceUnavailable = scanDisabled || (scan?.requested === true && (scan.resource?.error != null || scan.resource?.partial === true)) || performanceUnavailable && !scan;
+  const effectivePerformanceUnavailable = scanDisabled || (scan?.requested === true && scan.resource?.error != null) || performanceUnavailable && !scan;
   // The catalog is the cached half of every row; the live overlay folds in on
   // top of it so a badge, a count, or a sort reads the fresher provider value
   // whenever one was returned.

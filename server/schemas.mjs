@@ -320,7 +320,7 @@ export function assertWalletSettings(body) {
 export function assertMessagingConversations(body) {
   assertObjectArray(body, "messaging_conversations");
   for (const row of body) {
-    for (const field of ["id", "licenseId", "licenseAlias", "unoUserId", "leaseId", "lastMessageSenderUserId", "lastMessageBody"]) assertOptionalString(row, field);
+    for (const field of ["id", "licenseId", "licenseAlias", "leaseId", "lastMessageSenderUserId", "lastMessageBody"]) assertOptionalString(row, field);
     for (const field of ["leaseStartAt", "leaseEndAt", "lastMessageAt"]) if (field in row) assertTimestamp(row[field], `conversation_${field}`);
     assertOptionalInteger(row, "unreadCount");
     assertOptionalBoolean(row, "isArchived");
