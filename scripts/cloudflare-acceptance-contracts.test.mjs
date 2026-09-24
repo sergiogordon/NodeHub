@@ -185,3 +185,22 @@ test("license list acceptance rejects malformed rows despite a healthy envelope"
   assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, licenses: [null] } } }), false);
   assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, groups: [{ licenseCount: "0" }] } } }), false);
 });
+
+test("account status acceptance permits nullable provider fields but validates nested types", () => {
+  const route = "/api/account/status";
+  const sourceIds = ["kyc.status", "wallet.settings", "messaging.conversations", "messaging.opt-in"];
+  const data = {
+    source: "upstream",
+    fetchedAt: "2026-09-24T09:00:00.000Z",
+    kyc: { status: "pending", verificationType: null, gateEnabled: true, gateBlocked: false, failedAttempts: 0 },
+    wallet: null,
+    messaging: { conversationCount: 0, unreadCount: 0, lastMessageAt: null },
+    optedIn: false,
+  };
+  const valid = appRead(route, data, sourceIds);
+  assert.equal(healthyAccountRead(route, valid), true);
+  for (const kyc of [{ ...data.kyc, gateEnabled: "true" }, { ...data.kyc, failedAttempts: -1 }]) {
+    assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, kyc } } }), false);
+  }
+  assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, messaging: { ...data.messaging, unreadCount: "0" } } } }), false);
+});
