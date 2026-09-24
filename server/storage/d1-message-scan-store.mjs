@@ -93,6 +93,7 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
   const inFlightRunIds = new Set();
   let hydration = null;
   let hydrated = false;
+  let flushTail = Promise.resolve();
   const queue = (sql, params, runId) => pending.push({ sql, params, runId });
   const readAll = async sql => rowsOf(await db.prepare(sql).bind().all());
   const store = {
@@ -153,26 +154,36 @@ export function createD1MessageScanStore({ db, storageKey, maxRuns } = {}) {
       await this.refreshRun({ tenantId, runId: candidate.run_id });
       return true;
     },
-    async flush() {
-      if (pending.length === 0) return;
-      const batch = pending.splice(0, pending.length);
-      const runIds = new Set(batch.map(entry => entry.runId).filter(Boolean));
-      for (const runId of runIds) inFlightRunIds.add(runId);
-      try {
-        await db.batch(batch.map(({ sql, params }) => db.prepare(sql).bind(...params)));
-      } catch (error) {
-        pending.unshift(...batch);
-        throw error;
-      } finally {
-        for (const runId of runIds) {
-          inFlightRunIds.delete(runId);
-          if (!pending.some(entry => entry.runId === runId) && !inFlightRunIds.has(runId)) pendingRunIds.delete(runId);
-        }
-      }
+    flush() {
+      // D1 batches for one run must commit in queue order. Serializing the
+      // request-local flushes also keeps an older in-flight snapshot from
+      // landing after a newer terminal state.
+      const operation = flushTail.then(() => flushPending(), () => flushPending());
+      flushTail = operation.catch(() => {});
+      return operation;
     },
     createRun(value) { const result = memory.createRun(value); pendingRunIds.add(result.runId); queue(RUN_UPSERT, runParams(result), result.runId); return result; },
     updateRun(value) { const result = memory.updateRun(value); pendingRunIds.add(result.runId); queue(RUN_UPSERT, runParams(result), result.runId); return result; },
     putItem(value) { const result = memory.putItem(value); pendingRunIds.add(result.runId); queue(ITEM_UPSERT, itemParams(result), result.runId); return result; },
   };
+
+  async function flushPending() {
+    if (pending.length === 0) return;
+    const batch = pending.splice(0, pending.length);
+    const runIds = new Set(batch.map(entry => entry.runId).filter(Boolean));
+    for (const runId of runIds) inFlightRunIds.add(runId);
+    try {
+      await db.batch(batch.map(({ sql, params }) => db.prepare(sql).bind(...params)));
+    } catch (error) {
+      pending.unshift(...batch);
+      throw error;
+    } finally {
+      for (const runId of runIds) {
+        inFlightRunIds.delete(runId);
+        if (!pending.some(entry => entry.runId === runId) && !inFlightRunIds.has(runId)) pendingRunIds.delete(runId);
+      }
+    }
+  }
+
   return store;
 }
