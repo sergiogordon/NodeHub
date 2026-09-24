@@ -85,6 +85,18 @@ test("an invalid candidate downgrades claimed complete coverage", async () => {
   assert.equal(result.run.coverage.reason, "MESSAGE_SCAN_CANDIDATE_INVALID");
 });
 
+test("a malformed discovery envelope cannot become a successful empty scan", async () => {
+  const service = createMessageScanService({
+    store: createMessageScanStore({ now: () => NOW }),
+    discover: async () => ({ coverage: { state: "complete", source: "fixture" }, candidates: null }),
+    triage: async () => { throw new Error("should not triage"); },
+  });
+  const result = await service.scan({ tenantId: "acct-1", startedBy: "operator-1" });
+  assert.equal(result.run.state, "failed");
+  assert.equal(result.run.coverage.state, "unavailable");
+  assert.equal(result.run.errorCode, "MESSAGE_SCAN_CANDIDATES_INVALID");
+});
+
 test("only one active scan is allowed per account and retry reuses failed identities", async () => {
   const store = createMessageScanStore({ now: () => NOW });
   let release;
