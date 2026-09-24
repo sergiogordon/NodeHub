@@ -190,7 +190,7 @@ export function Trend({
     if (!overview && overviewRewardMaximum === undefined) return rawGeometry;
     return earningsGeometry(series.points, {
       ...(overviewRewardMaximum === undefined ? {} : { max: overviewRewardMaximum }),
-      ...(overview ? { plotEndX: CHART_END_X - 50, maxBarWidth: 74 } : {}),
+      ...(overview ? { plotStartX: CHART_START_X + 44, plotEndX: CHART_END_X - 44, maxBarWidth: 66 } : {}),
     });
   }, [overview, overviewRewardMaximum, rawGeometry, series.points]);
   const barsByDate = useMemo(() => new Map(geometry.bars.map(bar => [bar.date, bar])), [geometry.bars]);
@@ -298,12 +298,12 @@ export function Trend({
   const firstDayX = overview ? geometry.plot[0]?.x ?? CHART_START_X : CHART_START_X;
   const lastDayX = overview ? geometry.plot.at(-1)?.x ?? CHART_END_X : CHART_END_X;
   const title = widget?.title ?? (overview ? "Earnings trend" : allocationAvailable && !cumulative ? "Earnings & earning licenses" : "Earnings trend");
-  const description = allocationAvailable
+  const description = overview ? "Daily rewards · 7D · UTC" : allocationAvailable
     ? cumulative
       ? "Cumulative rewards by UTC day. Each day's total already includes its pending part, so nothing is added twice."
       : overview ? "Daily account rewards and unique earning-license counts by UTC day." : "Daily rewards split into unlocked and pending, with the licenses that earned on each UTC day."
     : widget ? "Daily reward movement · " + widget.range + " · UTC" : overview ? "Daily reward movement across the last 7 UTC days" : "Reward movement across returned UTC records";
-  const windowNote = widget ? widget.range + " · " : boundedPeriod ? `${boundedPeriod} · ` : overview ? "Last 7 days · " : range === "1D" ? openDayLabel === "partial day at read" ? "Partial day at read · " : "Today so far · " : "";
+  const windowNote = widget ? widget.range + " · " : boundedPeriod ? `${boundedPeriod} · ` : range === "1D" ? openDayLabel === "partial day at read" ? "Partial day at read · " : "Today so far · " : "";
   const statusText = overview && licenseEnabled
     ? "Daily rewards and unique earning-license counts"
     : cumulative
@@ -347,7 +347,7 @@ export function Trend({
       <label className="chart-control-label">View<select aria-label="Earnings view" value={cumulative ? "cumulative" : "daily"} onChange={event => { setCumulative(event.target.value === "cumulative"); setPage(1); setPinnedKey(null); }} className="ui-select"><option value="daily">Daily</option><option value="cumulative">Cumulative</option></select></label></div>}
     </div></CardHeader>
     <CardContent>
-      <div className="chart-meta-row"><p className="text-xs text-[var(--text-muted)]">USD · UTC dates · {windowNote}{statusText}</p>
+      <div className={overview ? "chart-meta-row chart-meta-row-overview" : "chart-meta-row"}>{!overview && <p className="text-xs text-[var(--text-muted)]">USD · UTC dates · {windowNote}{statusText}</p>}
         <div className="chart-legend chart-overlay-legend" role="group" aria-label="Chart legend">
           {overview && licenseEnabled
             ? <><span><i className={chartType === "bar" ? "chart-legend-swatch chart-legend-swatch-unlocked chart-overview-legend-bar" : "chart-legend-line chart-legend-line-reward"} aria-hidden="true" />Earnings (USD)</span><span><i className="chart-legend-line chart-legend-line-license chart-overview-legend-license" aria-hidden="true" />Licenses earning</span></>
@@ -358,13 +358,13 @@ export function Trend({
                 ? <><span><i className="chart-legend-swatch chart-legend-swatch-unlocked" aria-hidden="true" />Unlocked</span><span><i className="chart-legend-swatch chart-legend-swatch-pending" aria-hidden="true" />Pending{periodPending === null ? "" : ` ${formatRewards(periodPending)}`}</span>{licenseEnabled && <span><i className="chart-legend-line chart-legend-line-license" aria-hidden="true" />Licenses earning</span>}</>
                 : <><span><i className="chart-legend-line chart-legend-line-reward" aria-hidden="true" />Rewards (pending included)</span>{licenseEnabled && <span><i className="chart-legend-line chart-legend-line-license" aria-hidden="true" />Licenses earning</span>}</>
             : chartType === "bar"
-              ? <span><i className="chart-legend-swatch chart-legend-swatch-unlocked" aria-hidden="true" />Rewards</span>
+              ? <span><i className={overview ? "chart-legend-swatch chart-legend-swatch-unlocked chart-overview-legend-bar" : "chart-legend-swatch chart-legend-swatch-unlocked"} aria-hidden="true" />{overview ? "Earnings (USD)" : "Rewards"}</span>
               : <span><i className="chart-legend-line chart-legend-line-reward" aria-hidden="true" />Rewards</span>}
         </div>
       </div>
       {allocationAvailable && !overview && <p className="chart-overlay-status mb-3">{allocationNote}</p>}
-      {!allocationAvailable && allocationResource && allocationResource.loading && <p role="status" className="chart-overlay-status mb-3">Loading per-day earning licenses and pending rewards…</p>}
-      {!allocationAvailable && allocationFailed && <p role="alert" className="chart-overlay-status mb-3">Per-day earning-license counts and pending rewards are unavailable for this account. Daily rewards below come from the provider's daily statistics; counts stay unavailable, never zero. <Button variant="outline" size="sm" onClick={dailyAllocations.refresh}><RefreshCw size={13} aria-hidden="true" />Retry allocation read</Button></p>}
+      {!allocationAvailable && allocationResource && allocationResource.loading && <p role="status" className="chart-overlay-status mb-3">Loading license counts…</p>}
+      {!allocationAvailable && allocationFailed && <p role="alert" className="chart-overlay-status mb-3">License counts unavailable; rewards use daily statistics. Counts remain unavailable, not zero. <Button variant="outline" size="sm" onClick={dailyAllocations.refresh}><RefreshCw size={13} aria-hidden="true" />Retry allocation read</Button></p>}
       {(dailySeries.invalidRecords > 0 || dailySeries.missingAmounts > 0) && <p role="status" className="state-callout mb-3 p-3 text-xs leading-5">Some earnings records are incomplete. Missing values are not counted as zero{cumulative ? "; totals after a missing value are unavailable" : ""}.</p>}
       {hasPlottablePoint ? <>
         {!overview && !analysisMode && <div className="chart-kpis">
@@ -396,7 +396,7 @@ export function Trend({
           </>}
           <g className="chart-plot" data-active={activePoint ? "true" : "false"}>
           {chartType === "bar" ? <>
-            {!licenseEnabled && <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />}
+            {!licenseEnabled && !overview && <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />}
             {geometry.bars.map(bar => <rect key={bar.date} className="chart-bar-column" data-active={activePoint?.key === bar.date ? "true" : "false"} x={bar.x} y={bar.y} width={bar.width} height={bar.height} rx="6" fill={`url(#${barFillId})`} />)}
             {pendingSegments.map(segment => <rect key={`pending-${segment.date}`} data-chart-pending={segment.date} x={segment.x} y={segment.y} width={segment.width} height={segment.height} rx="6" fill="var(--chart-pending)" />)}
             {unstackedBars.map(segment => <rect key={`unstacked-${segment.date}`} data-chart-pending-unstacked={segment.date} x={segment.x} y={segment.y} width={segment.width} height={segment.height} rx="6" fill="none" stroke="var(--chart-pending)" strokeDasharray="3 2" />)}

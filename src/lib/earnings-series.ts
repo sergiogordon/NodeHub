@@ -46,7 +46,7 @@ export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumu
 
 // BigInt arithmetic keeps labels/totals exact. Only bounded chart coordinates
 // become floating point. Missing days or values start a new line segment.
-export function earningsGeometry(points: EarningsPoint[], options: { max?: bigint; plotEndX?: number; maxBarWidth?: number } = {}) {
+export function earningsGeometry(points: EarningsPoint[], options: { max?: bigint; plotStartX?: number; plotEndX?: number; maxBarWidth?: number } = {}) {
   let min = 0n, max = 0n;
   for (const point of points) if (point.amountMicros !== null) {
     if (point.amountMicros < min) min = point.amountMicros;
@@ -59,11 +59,12 @@ export function earningsGeometry(points: EarningsPoint[], options: { max?: bigin
   const span = max - min || 1n;
   const y = (amount: bigint) => 180 - Number((amount - min) * 150000000n / span) / 1000000;
   const first = points[0]?.timestamp ?? 0, last = points.at(-1)?.timestamp ?? first;
+  const plotStartX = options.plotStartX ?? CHART_START_X;
   const plotEndX = options.plotEndX ?? CHART_END_X;
-  const plotSpanX = plotEndX - CHART_START_X;
-  const centerX = CHART_START_X + plotSpanX / 2;
+  const plotSpanX = plotEndX - plotStartX;
+  const centerX = plotStartX + plotSpanX / 2;
   const maxBarWidth = options.maxBarWidth ?? CHART_MAX_BAR_WIDTH;
-  const plot = points.map(point => ({ ...point, x: first === last ? centerX : CHART_START_X + (point.timestamp - first) / (last - first) * plotSpanX, y: point.amountMicros === null ? null : y(point.amountMicros) }));
+  const plot = points.map(point => ({ ...point, x: first === last ? centerX : plotStartX + (point.timestamp - first) / (last - first) * plotSpanX, y: point.amountMicros === null ? null : y(point.amountMicros) }));
   let previous: typeof plot[number] | undefined;
   const line: string[] = [];
   for (const point of plot) {
