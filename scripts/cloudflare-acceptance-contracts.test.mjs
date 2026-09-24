@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { healthyAccountRead, waitForHealthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
+import { healthyAccountRead, healthyLicenseSearch, waitForHealthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
 
 const preferences = {
   tenantId: "acct_0123456789abcdef0123456789abcdef",
@@ -286,13 +286,47 @@ test("inventory acceptance reconciles rows, indexed count, provider total, and a
   assert.equal(healthyAccountRead(route, valid), true);
   const inconsistent = [
     { ...data, coverage: { ...data.coverage, indexedCount: 2 } },
+    { ...data, coverage: { ...data.coverage, indexedCount: null } },
     { ...data, providerTotal: 2, coverage: { ...data.coverage, providerTotal: 2 } },
+    { ...data, providerTotal: null, coverage: { ...data.coverage, providerTotal: null } },
     { ...data, counts: { ...data.counts, all: 2 } },
+    { ...data, counts: { ...data.counts, all: null } },
+    { ...data, coverage: { ...data.coverage, metadataComplete: false } },
+    { ...data, coverage: { ...data.coverage, metadataComplete: undefined } },
+    { ...data, coverage: { ...data.coverage, indexing: { indexedCount: 0, providerTotal: 1 } } },
     { ...data, providerTotal: 2 },
   ];
   for (const malformed of inconsistent) {
     assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: malformed } }), false);
   }
+});
+
+test("license search acceptance reconciles returned rows and account coverage", () => {
+  const route = "/api/licenses/search";
+  const indexedAt = new Date().toISOString();
+  const data = {
+    source: "upstream",
+    query: "license-1",
+    licenses: [{ id: "license-1" }],
+    pagination: { page: 1, pageSize: 20, returnedCount: 1, totalCount: 1, nextPage: null, unavailable: false },
+    counts: { all: 1, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 },
+    coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt },
+    fetchedAt: indexedAt,
+  };
+  const valid = appRead(route, data, ["licenses.ids", "licenses.list"]);
+  assert.equal(healthyAccountRead(route, valid), true);
+  for (const malformed of [
+    { ...data, pagination: { ...data.pagination, returnedCount: 0 } },
+    { ...data, pagination: { ...data.pagination, totalCount: 0 } },
+    { ...data, counts: { ...data.counts, all: 0 } },
+    { ...data, coverage: { ...data.coverage, indexedCount: 0 } },
+    { ...data, licenses: [] },
+  ]) {
+    assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: malformed } }), false);
+  }
+  assert.equal(healthyLicenseSearch(valid, "license-1"), true);
+  assert.equal(healthyLicenseSearch(valid, "missing-license"), false);
+  assert.equal(healthyLicenseSearch(valid, null), false);
 });
 
 test("fleet performance acceptance rejects complete coverage with missing rows", () => {
@@ -310,4 +344,6 @@ test("fleet performance acceptance rejects complete coverage with missing rows",
   assert.equal(healthyAccountRead(route, valid), true);
   assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, totalLicenses: 2 } } }), false);
   assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, rows: [] } } }), false);
+  assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, rows: [{ ...data.rows[0], licenseId: undefined }] } } }), false);
+  assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, rows: [data.rows[0], data.rows[0]] , totalLicenses: 2 } } }), false);
 });

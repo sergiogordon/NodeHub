@@ -141,12 +141,16 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
   const [scan, setScan] = useState<ScanState>({ status: "idle", data: null, error: null });
   const [scanAttempt, setScanAttempt] = useState(0);
   const [scanItems, setScanItems] = useState<ScanAssistItem[]>([]);
+  const [scanItemsIdentity, setScanItemsIdentity] = useState<string | undefined>(historyContext?.identity);
   const [lastScanRunId, setLastScanRunId] = useState<string | null>(null);
   const scanController = useRef<AbortController | null>(null);
   const savedRunId = useRef<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedIdentity = useRef(historyContext?.identity);
   const inbox = useMessageInbox(historyContext?.identity ? `${scopeKey ?? "session"}:${historyContext.identity}` : undefined, historyContext?.revision);
+  // Effects that clear state on an identity change run after render. Never let
+  // prepared scan results from the previous account enter the new account's list.
+  const currentScanItems = historyContext?.identity && scanItemsIdentity === historyContext.identity ? scanItems : [];
   useEffect(() => { if (inbox.unauthorized) historyContext?.onUnauthorized(); }, [inbox.unauthorized, historyContext]);
   const targets = useMemo(() => {
     const map = new Map((licenses?.licenses ?? []).map(license => [license.id, license]));
@@ -154,7 +158,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     return map;
   }, [licenses?.licenses, inbox.items]);
   const items = useMemo(() => {
-    const preparedByConversation = new Map(scanItems.filter(item => item.conversationId).map(item => [item.conversationId!, item]));
+    const preparedByConversation = new Map(currentScanItems.filter(item => item.conversationId).map(item => [item.conversationId!, item]));
     const inboxIds = new Set(inbox.items.map(item => item.conversationId));
     const history = inbox.items.map(item => {
       const prepared = preparedByConversation.get(item.conversationId);
@@ -163,9 +167,9 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     // A scan can discover an older conversation outside the seven-day inbox
     // window. Keep that prepared item visible rather than dropping its draft or
     // attaching it to another conversation with the same license/activity pair.
-    const scanOnly = scanItems.filter(item => item.conversationId && !inboxIds.has(item.conversationId));
+    const scanOnly = currentScanItems.filter(item => item.conversationId && !inboxIds.has(item.conversationId));
     return [...history, ...scanOnly];
-  }, [inbox.items, scanItems]);
+  }, [inbox.items, currentScanItems]);
   const counts = useMemo(() => ({
     needs_you: items.filter(item => statusFor(item) === "needs_you").length,
     drafts_ready: items.filter(item => statusFor(item) === "drafts_ready").length,
@@ -181,13 +185,14 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
       try { window.sessionStorage.removeItem(`nodehub:message-scan:${historyContext.identity}`); } catch { /* storage can be disabled */ }
     }
   }, [historyContext?.identity]);
-  const applyScanResult = useCallback((result: MessageScanResult) => {
+  const applyScanResult = useCallback((result: MessageScanResult, identity: string | undefined) => {
     const failed = result.run.state === "failed";
     setScan({ status: result.run.state === "running" ? "loading" : failed ? "error" : "complete", data: result, error: failed ? `Message scan failed${result.run.errorCode ? ` (${result.run.errorCode})` : ""}.` : null });
     setLastScanRunId(result.run.runId);
     setScanItems(result.items.map(scanItemToAssist));
+    setScanItemsIdentity(identity);
   }, []);
-  const pollScanStatus = useCallback(async (runId: string, controller: AbortController, restoring = false) => {
+  const pollScanStatus = useCallback(async (runId: string, controller: AbortController, identity: string | undefined, restoring = false) => {
     let polls = 0;
     while (!controller.signal.aborted) {
       try {
@@ -201,7 +206,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
           clearSavedRun();
           return;
         }
-        applyScanResult(result);
+        applyScanResult(result, identity);
         if (result.run.state !== "running") return;
         polls += 1;
         if (polls >= 60) {
@@ -229,7 +234,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     selectedIdentity.current = historyContext?.identity;
     scanController.current?.abort();
     savedRunId.current = null;
-    setSelected(null); setScanItems([]); setScan({ status: "idle", data: null, error: null }); setLastScanRunId(null); setMode("inbox"); setFilter("all"); setQuery(""); setPage(1); setRetry(0);
+    setSelected(null); setScanItems([]); setScanItemsIdentity(historyContext?.identity); setScan({ status: "idle", data: null, error: null }); setLastScanRunId(null); setMode("inbox"); setFilter("all"); setQuery(""); setPage(1); setRetry(0);
   }, [historyContext?.identity]);
   useEffect(() => { if (focusSearch) setFocusSearch(false); }, [focusSearch]);
   useEffect(() => {
@@ -241,7 +246,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     setLastScanRunId(runId);
     const controller = new AbortController();
     scanController.current = controller;
-    void pollScanStatus(runId, controller, true);
+    void pollScanStatus(runId, controller, historyContext.identity, true);
     return () => { controller.abort(); if (scanController.current === controller) scanController.current = null; };
   }, [historyContext?.identity, pollScanStatus]);
   useLayoutEffect(() => { if (selected && mode === "inbox") headingRef.current?.focus(); }, [selected, mode]);
@@ -255,10 +260,10 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     try {
       const result = await startMessageScan(undefined, controller.signal);
       if (controller.signal.aborted) return;
-      applyScanResult(result);
+      applyScanResult(result, historyContext.identity);
       savedRunId.current = result.run.runId;
       try { if (historyContext?.identity) window.sessionStorage.setItem(`nodehub:message-scan:${historyContext.identity}`, result.run.runId); } catch { /* storage can be disabled */ }
-      if (result.run.state === "running") void pollScanStatus(result.run.runId, controller);
+      if (result.run.state === "running") void pollScanStatus(result.run.runId, controller, historyContext.identity);
     } catch (error) {
       if (controller.signal.aborted) return;
       setScan({ status: "error", data: null, error: error instanceof Error ? error.message : "The message scan could not be completed." });
@@ -272,10 +277,10 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     try {
       const result = await retryMessageScan(lastScanRunId, undefined, controller.signal);
       if (controller.signal.aborted) return;
-      applyScanResult(result);
+      applyScanResult(result, historyContext.identity);
       savedRunId.current = result.run.runId;
       try { if (historyContext?.identity) window.sessionStorage.setItem(`nodehub:message-scan:${historyContext.identity}`, result.run.runId); } catch { /* storage can be disabled */ }
-      if (result.run.state === "running") void pollScanStatus(result.run.runId, controller);
+      if (result.run.state === "running") void pollScanStatus(result.run.runId, controller, historyContext.identity);
     } catch (error) {
       if (controller.signal.aborted) return;
       setScan({ status: "error", data: scan.data, error: error instanceof Error ? error.message : "The failed items could not be retried." });
@@ -304,7 +309,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     {inbox.error && <div className="message-inline-error" role="alert"><span>{inbox.error}</span><Button size="sm" variant="outline" onClick={() => void (inbox.complete ? inbox.loadOlder() : inbox.refresh())}>Retry history</Button></div>}
     {accountError && <div className="message-inline-error" role="status"><span>Account summary is unavailable; the conversation workspace can still be used.</span>{onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry summary</Button>}</div>}
     {mode === "broadcast" && historyContext ? <section className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
-      <div className="message-inbox-toolbar"><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} /><ScanNotice scan={scan} onRetry={() => { if (savedRunId.current && (!scan.data || scan.data.run.state === "running")) { scanController.current?.abort(); const controller = new AbortController(); scanController.current = controller; void pollScanStatus(savedRunId.current, controller); } else void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></div>
+      <div className="message-inbox-toolbar"><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} /><ScanNotice scan={scan} onRetry={() => { if (savedRunId.current && (!scan.data || scan.data.run.state === "running")) { scanController.current?.abort(); const controller = new AbortController(); scanController.current = controller; void pollScanStatus(savedRunId.current, controller, historyContext?.identity); } else void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></div>
       <div className="message-inbox-split">
         <aside className="message-inbox-list" aria-label="Conversation list">
           {/* Counts reflect the loaded history, including pages already available

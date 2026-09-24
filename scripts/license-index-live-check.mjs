@@ -32,6 +32,7 @@ import { readFileSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { assertAppEnvelope } from "../server/schemas.mjs";
 import { LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS } from "../server/license-directory.mjs";
+import { healthyAccountRead, healthyLicenseSearch } from "./cloudflare-acceptance-contracts.mjs";
 
 const PRODUCTION_HOST = "manage.unetworknodes.io";
 const BASE = String(process.env.LIVE_CHECK_BASE_URL ?? process.argv[2] ?? "https://staging.unetworknodes.io").replace(/\/+$/, "");
@@ -105,17 +106,7 @@ function describe(result) {
 }
 
 function healthyInventory(result) {
-  if (!validEnvelope(result, "/api/licenses/inventory", ["ok"])) return false;
-  const data = result.json.data;
-  const indexedAt = data.coverage?.indexedAt;
-  return Array.isArray(data.licenses)
-    && data.coverage?.state === "complete"
-    && data.coverage?.detailsComplete !== false
-    && Number.isSafeInteger(data.coverage?.indexedCount)
-    && (data.coverage?.providerTotal === null || Number.isSafeInteger(data.coverage?.providerTotal))
-    && freshTimestamp(indexedAt)
-    && Array.isArray(data.groups)
-    && data.counts && typeof data.counts === "object" && !Array.isArray(data.counts);
+  return healthyAccountRead("/api/licenses/inventory", result);
 }
 
 function healthyProgress(result) {
@@ -149,11 +140,8 @@ function validProgress(result) {
     && typeof data.fetchedAt === "string" && validTimestamp(data.fetchedAt);
 }
 
-function healthySearch(result) {
-  if (!validEnvelope(result, "/api/licenses/search", ["ok"])) return false;
-  const data = result.json.data;
-  return Array.isArray(data.licenses) && data.pagination && typeof data.pagination === "object" && !Array.isArray(data.pagination)
-    && data.coverage?.state === "complete" && Number.isSafeInteger(data.coverage?.indexedCount) && freshTimestamp(data.coverage?.indexedAt);
+function healthySearch(result, expectedLicenseId) {
+  return healthyLicenseSearch(result, expectedLicenseId);
 }
 
 function healthyGroups(result) {
@@ -222,11 +210,11 @@ if (!buildReady) validationFailures.push(needsBuild ? "inventory build did not r
 
 const repeatRead = await call("/api/licenses/inventory", { cookie: browser.header() });
 if (!healthyInventory(repeatRead)) validationFailures.push("warm repeat inventory was not a complete fresh validated snapshot");
-const indexedRow = Array.isArray(finalRead.json?.data?.licenses) ? finalRead.json.data.licenses.find((row) => typeof row?.alias === "string" && row.alias) : null;
-const query = indexedRow?.alias ?? String(finalRead.json?.data?.licenses?.[0]?.id ?? "zzz");
+const indexedRow = Array.isArray(finalRead.json?.data?.licenses) ? finalRead.json.data.licenses[0] ?? null : null;
+const query = indexedRow?.id ?? "zzz";
 const search = await call(`/api/licenses/search?q=${encodeURIComponent(query)}`, { cookie: browser.header() });
 const groups = await call("/api/licenses/groups", { cookie: browser.header() });
-if (!healthySearch(search)) validationFailures.push("search returned an invalid, partial, or stale envelope");
+if (!healthySearch(search, indexedRow?.id ?? null)) validationFailures.push("search returned an invalid, partial, stale, or non-matching result");
 if (!healthyGroups(groups)) validationFailures.push("groups returned an invalid, partial, or stale envelope");
 
 const report = {

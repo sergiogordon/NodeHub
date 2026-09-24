@@ -144,7 +144,7 @@ function isDashboardWithdrawal(value) {
 
 function isLicensePerformance(value) {
   return isObject(value)
-    && optional(value, "licenseId", isNonEmptyString)
+    && isNonEmptyString(value.licenseId)
     && optional(value, "nodeId", isNonEmptyString)
     && optional(value, "alias", isNullableString)
     && optional(value, "groups", item => item === null || isArrayOf(item, group => isObject(group)
@@ -238,15 +238,16 @@ export function healthyAccountRead(path, read) {
         && isArrayOf(data.groups, isLicenseGroup)
         && optional(data, "groupsError", isNullableString)
         && (data.activationCredits === null || isCount(data.activationCredits))
-        && isNullableCount(data.providerTotal)
+        && isCount(data.providerTotal)
         && isNullableTimestamp(data.indexedAt)
-        && isDirectoryCoverage(data.coverage) && data.coverage.detailsComplete !== false
+        && isDirectoryCoverage(data.coverage) && data.coverage.metadataComplete === true && data.coverage.detailsComplete !== false
+        && !Object.hasOwn(data.coverage, "indexing")
         && data.providerTotal === data.coverage.providerTotal
         && data.indexedAt === data.coverage.indexedAt
-        && (data.coverage.indexedCount === null || data.coverage.indexedCount === data.licenses.length)
-        && (data.providerTotal === null || data.providerTotal === data.licenses.length)
+        && isCount(data.coverage.indexedCount) && data.coverage.indexedCount === data.licenses.length
+        && data.providerTotal === data.licenses.length
         && isDirectoryCounts(data.counts)
-        && (data.counts.all === null || data.counts.all === data.licenses.length)
+        && isCount(data.counts.all) && data.counts.all === data.licenses.length
         && isTimestamp(data.fetchedAt);
     case "/api/licenses/index":
       return data.phase === "ready" && data.detailsComplete === true
@@ -256,7 +257,11 @@ export function healthyAccountRead(path, read) {
     case "/api/licenses/search":
       return isSource(data.source) && typeof data.query === "string"
         && isArrayOf(data.licenses, isLicenseRecord) && isPageInfo(data.pagination)
-        && isDirectoryCounts(data.counts) && isDirectoryCoverage(data.coverage) && isTimestamp(data.fetchedAt);
+        && data.pagination.returnedCount === data.licenses.length
+        && isCount(data.pagination.totalCount) && data.pagination.totalCount >= data.pagination.returnedCount
+        && isDirectoryCounts(data.counts) && isCount(data.counts.all) && data.counts.all >= data.pagination.totalCount
+        && isDirectoryCoverage(data.coverage) && isCount(data.coverage.indexedCount)
+        && data.coverage.indexedCount >= data.pagination.totalCount && isTimestamp(data.fetchedAt);
     case "/api/licenses/groups":
       return isSource(data.source) && typeof data.query === "string"
         && isArrayOf(data.groups, isLicenseGroup) && isDirectoryCoverage(data.coverage) && isTimestamp(data.fetchedAt);
@@ -279,6 +284,7 @@ export function healthyAccountRead(path, read) {
         && isTimestamp(data.startedAt) && isTimestamp(data.fetchedAt)
         && isArrayOf(data.rows, isLicensePerformance)
         && data.rows.length === data.totalLicenses
+        && new Set(data.rows.map(row => row.licenseId)).size === data.rows.length
         && optional(data, "metadataCoverage", item => isObject(item)
           && ["complete", "partial"].includes(item.groups) && optional(item, "code", isNonEmptyString));
     case "/api/reference/bridge-config":
@@ -301,6 +307,14 @@ export function healthyAccountRead(path, read) {
     default:
       return false;
   }
+}
+
+export function healthyLicenseSearch(read, expectedLicenseId) {
+  if (!healthyAccountRead("/api/licenses/search", read)) return false;
+  const data = read.json.data;
+  return expectedLicenseId === null
+    ? data.pagination.totalCount === 0
+    : isNonEmptyString(expectedLicenseId) && data.licenses.some(license => license.id === expectedLicenseId);
 }
 
 const APP_READ_ENVELOPE_ROUTES = new Set([
