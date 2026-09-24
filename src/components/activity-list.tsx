@@ -68,15 +68,13 @@ function ActivityRow({ day, share, distribution }: { day: ActivityDay; share: Ac
       onClick={() => setOpen(value => !value)}
     >
       <span aria-hidden="true" className={"status-dot " + (earned ? "status-dot-live" : none ? "" : "status-dot-warning")} />
-      <span className="activity-body">
-        <span className="activity-day"><span className="activity-weekday">{weekday(day.date)}</span> {formatDate(day.date)} <span className="activity-utc">UTC</span></span>
-        <span className="activity-meta">{earned ? (tasks[0] ?? "Earnings recorded") : none ? "No earnings" : "Rewards unavailable"}</span>
-      </span>
-      <span className={"activity-uptime" + (typeof day.uptime === "number" && day.uptime < 0.6 ? " is-low" : "")}>{formatUptime(day.uptime)} <span>uptime</span></span>
-      <span className={"activity-reward" + (earned ? " is-earned" : "")} title={estimated ? shareLabel("ulo", distribution) : shareLabel("uno", distribution)}>
+      <span className="activity-day"><span className="activity-weekday">{weekday(day.date)}</span> {formatDate(day.date)} <span className="activity-utc">UTC</span></span>
+      <span className={"activity-uptime" + (typeof day.uptime === "number" && day.uptime < 0.6 ? " is-low" : "")} aria-label={`Uptime ${formatUptime(day.uptime)}`}>{formatUptime(day.uptime)}</span>
+      <span className={"activity-reward" + (earned ? " is-earned" : "")} aria-label={`Rewards ${none ? "none recorded" : displayed === null ? "not reported" : formatRewardsUsd(displayed)}${estimated && displayed !== null && !none ? " estimated" : ""}`} title={estimated ? shareLabel("ulo", distribution) : shareLabel("uno", distribution)}>
         {displayed === null || none ? "—" : formatRewardsUsd(displayed)}
         {estimated && displayed !== null && !none && <span className="activity-estimate">est.</span>}
       </span>
+      <span className="activity-meta">{earned ? (tasks[0] ?? "Earnings recorded") : none ? "No earnings" : "Rewards unavailable"}</span>
       <ChevronRight size={14} aria-hidden="true" className={"activity-caret" + (open ? " is-open" : "")} />
     </button>
     {hasDetail && open && <div id={regionId} className="activity-detail">
@@ -110,8 +108,11 @@ export function ActivityList({ days, empty, share = "uno", distribution, pending
         <span className="panel-note">{distribution ? `Estimated from this license's ${distribution.unoPercentage}/${distribution.uloPercentage} split. ${shareLabel("ulo", distribution)}.` : "No license split was returned, so a ULO estimate cannot be derived."}</span>
       </div>}
     </div>}
-    <ol className="activity-list" aria-label="License daily activity">
-      {days.map(day => <ActivityRow key={day.date} day={day} share={share} distribution={distribution} />)}
-    </ol>
+    <div className="activity-list-table">
+      <div className="activity-list-header" aria-hidden="true"><span /><span>Date</span><span>Uptime</span><span>Rewards (USD)</span><span>Activity</span><span /></div>
+      <ol className="activity-list" aria-label="License daily activity">
+        {days.map(day => <ActivityRow key={day.date} day={day} share={share} distribution={distribution} />)}
+      </ol>
+    </div>
   </>;
 }

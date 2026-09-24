@@ -629,7 +629,7 @@ select { color-scheme: inherit; }
 .chart-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .chart-meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; margin-bottom: 14px; }
 .chart-meta-row-overview { justify-content: flex-end; }
-.chart-overlay-status { color: var(--text-subtle); font-size: 11px; }
+.chart-overlay-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; color: var(--text-subtle); font-size: 11px; line-height: 1.4; }
 .chart-overlay-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 11px; }
 .chart-overlay-legend span { display: inline-flex; align-items: center; gap: 7px; color: var(--text-muted); }
 .chart-legend-line { display: inline-block; width: 18px; height: 0; border-top: 2px solid currentColor; }
@@ -1773,6 +1773,21 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 /* Expandable activity rows: the summary itself is the disclosure trigger. */
 .activity-item { border-bottom: 1px solid var(--border-soft); }
 .activity-item:last-child { border-bottom: 0; }
+.activity-list-table { min-width: 0; }
+.activity-list-header {
+  display: grid;
+  grid-template-columns: 10px minmax(155px, 240px) minmax(80px, 110px) minmax(100px, 140px) minmax(120px, 1fr) 14px;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  padding: 0 0 8px;
+  color: var(--text-subtle);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.activity-list-header > span:nth-child(3), .activity-list-header > span:nth-child(4) { text-align: right; }
 .activity-row {
   width: 100%;
   border: 0;
@@ -1781,11 +1796,15 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   font: inherit;
   text-align: left;
   cursor: pointer;
-  grid-template-columns: 10px minmax(0, 1fr) auto auto 14px;
+  grid-template-columns: 10px minmax(155px, 240px) minmax(80px, 110px) minmax(100px, 140px) minmax(120px, 1fr) 14px;
+  gap: 12px;
+  min-height: 54px;
+  padding: 8px 0;
 }
 .activity-row:disabled { cursor: default; }
-.activity-body { display: block; min-width: 0; }
-.activity-body .activity-day, .activity-body .activity-meta { display: block; }
+.activity-day { min-width: 0; color: var(--text-strong); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.activity-uptime, .activity-reward { text-align: right; white-space: nowrap; }
+.activity-meta { min-width: 0; overflow: hidden; color: var(--text-subtle); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .activity-caret { justify-self: end; color: var(--text-subtle); transition: transform 150ms ease; }
 .activity-caret.is-open { transform: rotate(90deg); }
 .activity-detail { display: flex; flex-wrap: wrap; gap: 10px 28px; border-left: 2px solid var(--border); margin: 0 0 14px 3px; padding: 2px 0 2px 12px; }
@@ -1801,18 +1820,31 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
 .activity-summary-item { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
 .activity-estimate { margin-left: 5px; color: var(--text-subtle); font-family: var(--font-sans); font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 
+@media (max-width: 1023px) {
+  .activity-list-header, .activity-row {
+    grid-template-columns: 10px minmax(110px, 1.05fr) minmax(62px, .55fr) minmax(82px, .75fr) minmax(80px, .9fr) 14px;
+    gap: 8px;
+  }
+  .activity-day { font-size: 11px; }
+}
+
 @media (max-width: 767px) {
   .license-rail-secondary > button { margin-left: 0; }
   .license-rail-sep { display: none; }
   .license-detail-head-actions { width: 100%; }
   .license-detail-pager-count { min-width: 0; text-align: left; }
   .license-detail-title { font-size: 19px; }
-  .activity-row { grid-template-columns: 10px minmax(0, 1fr) 14px; gap: 6px 10px; }
+  .activity-list-header { display: none; }
+  .activity-row { grid-template-columns: 10px minmax(0, 1fr) minmax(58px, auto) minmax(68px, auto) 14px; gap: 6px 8px; }
   .activity-row > .status-dot { grid-column: 1; grid-row: 1; }
-  .activity-body { grid-column: 2; grid-row: 1; }
-  .activity-caret { grid-column: 3; grid-row: 1; }
-  .activity-uptime { grid-column: 2; grid-row: 2; text-align: left; }
-  .activity-reward { grid-column: 2; grid-row: 3; text-align: left; }
+  .activity-day { grid-column: 2; grid-row: 1; white-space: normal; }
+  .activity-uptime { grid-column: 3; grid-row: 1 / span 2; text-align: right; }
+  .activity-reward { grid-column: 4; grid-row: 1 / span 2; text-align: right; }
+  .activity-uptime::before, .activity-reward::before { display: block; margin-bottom: 2px; color: var(--text-subtle); font-family: var(--font-sans); font-size: 9px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  .activity-uptime::before { content: "Uptime"; }
+  .activity-reward::before { content: "Rewards"; }
+  .activity-meta { grid-column: 2 / 5; grid-row: 2; }
+  .activity-caret { grid-column: 5; grid-row: 1 / span 2; }
 }
 
 /* PR #8 inventory simplification: the list is the primary work surface, while
