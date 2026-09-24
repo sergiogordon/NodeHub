@@ -40,17 +40,29 @@ export const INSIGHTS_PERIODS = ["7D", "30D", "90D", "All"] as const;
 export type InsightsPeriod = typeof INSIGHTS_PERIODS[number];
 export const LICENSE_DETAIL_SECTIONS = ["overview", "history", "messages", "identifiers"] as const;
 export type LicenseDetailSection = typeof LICENSE_DETAIL_SECTIONS[number];
-export const LICENSE_SORT_KEYS = ["alias", "uptime", "rewards", "leaseEnd"] as const;
+export const LICENSE_SORT_KEYS = ["alias", "status", "uptime", "rewards", "leaseEnd"] as const;
 export type LicenseSortKey = typeof LICENSE_SORT_KEYS[number];
+export const LICENSE_SORT_DIRECTIONS = ["asc", "desc"] as const;
+export type LicenseSortDirection = typeof LICENSE_SORT_DIRECTIONS[number];
+
+/** First click on a column uses this direction. Rewards and uptime start at the top of the range. */
+export const LICENSE_SORT_PRIMARY_DIRECTION: Record<LicenseSortKey, LicenseSortDirection> = Object.freeze({
+  alias: "asc",
+  status: "asc",
+  uptime: "desc",
+  rewards: "desc",
+  leaseEnd: "asc",
+});
 
 export type LicenseViewState = {
   query: string;
   sortBy: LicenseSortKey;
+  sortDirection: LicenseSortDirection;
   detailTab: LicenseDetailSection | null;
 };
 
-export const DEFAULT_LICENSE_VIEW_STATE: LicenseViewState = Object.freeze({ query: "", sortBy: "alias", detailTab: null });
-const LICENSE_VIEW_QUERY_KEYS = ["license_q", "license_sort", "license_tab"] as const;
+export const DEFAULT_LICENSE_VIEW_STATE: LicenseViewState = Object.freeze({ query: "", sortBy: "rewards", sortDirection: "desc", detailTab: null });
+const LICENSE_VIEW_QUERY_KEYS = ["license_q", "license_sort", "license_dir", "license_tab"] as const;
 const LICENSE_QUERY_MAX_LENGTH = 120;
 const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/;
 const LICENSE_ROUTE_REF_PREFIX = "lr_";
@@ -143,6 +155,10 @@ function isLicenseSortKey(value: string | null): value is LicenseSortKey {
   return value != null && (LICENSE_SORT_KEYS as readonly string[]).includes(value);
 }
 
+function isLicenseSortDirection(value: string | null): value is LicenseSortDirection {
+  return value != null && (LICENSE_SORT_DIRECTIONS as readonly string[]).includes(value);
+}
+
 function isLicenseDetailSection(value: string | null): value is LicenseDetailSection {
   return value != null && (LICENSE_DETAIL_SECTIONS as readonly string[]).includes(value);
 }
@@ -157,10 +173,13 @@ export function parseLicenseViewState(search = readSearch()): LicenseViewState {
   const params = new URLSearchParams(search);
   const query = singleSearchValue(params, "license_q");
   const sort = singleSearchValue(params, "license_sort");
+  const direction = singleSearchValue(params, "license_dir");
   const tab = singleSearchValue(params, "license_tab");
+  const sortBy = isLicenseSortKey(sort) ? sort : DEFAULT_LICENSE_VIEW_STATE.sortBy;
   return {
     query: normalizeLicenseQuery(query),
-    sortBy: isLicenseSortKey(sort) ? sort : DEFAULT_LICENSE_VIEW_STATE.sortBy,
+    sortBy,
+    sortDirection: isLicenseSortDirection(direction) ? direction : LICENSE_SORT_PRIMARY_DIRECTION[sortBy],
     detailTab: isLicenseDetailSection(tab) ? tab : DEFAULT_LICENSE_VIEW_STATE.detailTab,
   };
 }
@@ -170,8 +189,10 @@ function writeLicenseSearch(state: LicenseViewState, search: string) {
   for (const key of LICENSE_VIEW_QUERY_KEYS) params.delete(key);
   const query = normalizeLicenseQuery(state.query);
   const sort = isLicenseSortKey(state.sortBy) ? state.sortBy : DEFAULT_LICENSE_VIEW_STATE.sortBy;
+  const direction = isLicenseSortDirection(state.sortDirection) ? state.sortDirection : LICENSE_SORT_PRIMARY_DIRECTION[sort];
   if (query) params.set("license_q", query);
-  if (sort !== DEFAULT_LICENSE_VIEW_STATE.sortBy) params.set("license_sort", sort);
+  if (sort !== DEFAULT_LICENSE_VIEW_STATE.sortBy || direction !== LICENSE_SORT_PRIMARY_DIRECTION[sort]) params.set("license_sort", sort);
+  if (direction !== LICENSE_SORT_PRIMARY_DIRECTION[sort]) params.set("license_dir", direction);
   if (isLicenseDetailSection(state.detailTab) && state.detailTab !== "overview") params.set("license_tab", state.detailTab);
   const next = params.toString();
   return next ? `?${next}` : "";

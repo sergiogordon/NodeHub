@@ -6,8 +6,8 @@ import type { HistoryContext } from "./license-history";
 import { Button } from "./ui/button";
 
 /**
- * Licenses starts the full-fleet request after its complete inventory is ready
- * so per-license rewards can populate. Nodes keeps an explicit operator action;
+ * Licenses starts the full-fleet request with the catalog, and keeps the last
+ * result on screen while a refresh runs. Nodes keeps an explicit operator action;
  * Insights and Trends receive the shared resource as read-only evidence.
  */
 export function FleetScanControl({ analysis, compact = false, disabled = false, autoStart = false }: { analysis: FleetScanResource; compact?: boolean; disabled?: boolean; autoStart?: boolean }) {
@@ -21,7 +21,7 @@ export function FleetScanControl({ analysis, compact = false, disabled = false, 
     <div className="fleet-scan-control-actions"><Button variant="outline" size="sm" disabled={disabled || loading} onClick={refresh}>{loading ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Radar size={14} aria-hidden="true" />}{loading ? "Scanning full fleet…" : data ? "Refresh full fleet" : error ? "Retry full fleet scan" : autoStart ? "Load full fleet rewards" : "Analyze full fleet"}</Button>{loading && <Button variant="ghost" size="sm" onClick={cancel}>Cancel</Button>}</div>
     {disabled && !data && <p className="fleet-scan-control-note">Full-fleet analysis is unavailable in the local demo session.</p>}
     {!autoStart && !disabled && !requested && !data && !error && <p className="fleet-scan-control-note">Run only when whole-fleet counts, rankings, or exception review are needed.</p>}
-    {autoStart && !requested && !data && !error && <p className="fleet-scan-control-note">The read-only scan starts after the complete account inventory is ready. It checks ownership before showing reward values.</p>}
+    {autoStart && !requested && !data && !error && <p className="fleet-scan-control-note">The read-only scan runs alongside the catalog. The last result stays visible while it refreshes.</p>}
     {loading && <p role="status" className="fleet-scan-control-status">Checking every owned performance page. Current rows remain usable while the scan runs.{data ? " The prior complete result remains visible while this refresh runs." : ""}</p>}
     {refreshError && <p role="alert" className="fleet-scan-control-status">{refreshError}</p>}
     {error && !data && <p role="alert" className="fleet-scan-control-status">{error} The current returned page remains the fallback.</p>}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getLicenseDirectoryGroups, getLicenseDirectorySearch, getLicenseInventorySnapshot, getLicenseIndexProgress, type LicenseDirectoryFilters, type LicenseDirectoryGroups, type LicenseDirectorySearch, type LicenseInventorySnapshot } from "./bff-client";
 import { LICENSE_DIRECTORY_BUILD_MAX_ATTEMPTS, licenseDirectoryStatus, mergeLicenseDirectoryRead } from "./license-directory-status";
+import { readLicenseCatalogCache, writeLicenseCatalogCache } from "./license-local-cache";
 import { startResourceRead, type Resource } from "./resource-state";
 
 type SearchOptions = {
@@ -20,10 +21,9 @@ type SearchOptions = {
 const INDEX_BUILD_POLL_MS = 1200;
 
 // The account catalog changes on the order of a month, while uptime, stage and
-// pending rewards move constantly. The browser therefore keeps the catalog for a
-// week and lets the live overlay carry everything that actually moves. The cache
-// is in memory only: account-scoped license records are never written to
-// localStorage or sessionStorage, so closing the tab drops them.
+// pending rewards move constantly. The browser keeps the catalog for a week in
+// memory and in IndexedDB, so a reload paints the last snapshot and then asks
+// whether that indexedAt is still current.
 export const LICENSE_INVENTORY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // One account-wide snapshot build can span several provider reads. Poll at a
@@ -149,6 +149,9 @@ export function mergeLicenseInventoryRead(
   if (value.loading) return carried ? { ...carried, loading: true } : value;
   const before = carried?.data ?? null;
   const next = value.data;
+  if (next?.delivery === "unchanged" && before && before.licenses.length > 0) {
+    return { ...value, data: { ...before, fetchedAt: next.fetchedAt, delivery: "full" } };
+  }
   // Prefix rows are not a build's progress marker: they are the account's own
   // first pages, already read. A building answer - the durable build reporting
   // how far its index has got - must not take them back, or a walk that is ahead
@@ -381,7 +384,13 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
             return { ...progress, data: { ...current, coverage: { ...current.coverage, indexing: { indexedCount: progress.data.indexedCount, providerTotal: progress.data.providerTotal } } } };
           }
         }
-        const snapshot = await getLicenseInventorySnapshot(rebuild, undefined, signal);
+        const held = onScreen?.data;
+        const heldAt = held?.coverage.state === "complete" ? held.coverage.indexedAt : null;
+        const heldRows = held?.licenses.length ?? 0;
+        const readOptions = rebuild || !heldAt || heldRows === 0 || held?.delivery === "prefix" || held?.delivery === "unchanged"
+          ? (rebuild || held?.delivery === "prefix" ? undefined : { view: "head" as const })
+          : { since: heldAt };
+        const snapshot = await getLicenseInventorySnapshot(rebuild, undefined, signal, readOptions);
         // Start the first enrichment segment as soon as the catalog arrives.
         if (snapshot.data?.coverage.state === "complete" && snapshot.data.coverage.indexing) pollAfterMs = 0;
         return snapshot;
@@ -392,8 +401,16 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
         // catalog without pretending that a failed summary/group/credit read
         // was fresh. An indexing response is deliberately never cached: it
         // must keep polling until the replacement is complete.
-        if (value.data?.coverage.state === "complete" && !value.data.coverage.indexing && !value.error && currentInventoryCacheGeneration(key) === requestGeneration) inventoryCache.set(key, { data: value.data, storedAt: Date.now(), partial: value.partial, missing: value.missing.slice() });
+        const cacheable = value.data?.coverage.state === "complete" && !value.data.coverage.indexing && value.data.delivery !== "prefix" && value.data.delivery !== "unchanged" && value.data.licenses.length > 0;
+        if (cacheable && !value.error && currentInventoryCacheGeneration(key) === requestGeneration) {
+          inventoryCache.set(key, { data: value.data!, storedAt: Date.now(), partial: value.partial, missing: value.missing.slice() });
+          writeLicenseCatalogCache(identity, value.data!);
+        }
         publish(value);
+        if (!cancelled && value.data?.delivery === "prefix" && !exhausted()) {
+          timer = window.setTimeout(read, 0);
+          return;
+        }
         if (cancelled || value.loading || exhausted()) return;
         const currentStatus = licenseInventoryStatus(true, onScreen);
         if (currentStatus.phase !== "building" && !currentStatus.refreshing) return;
@@ -403,7 +420,19 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
     // The server-owned durable index is the only catalog builder. The browser
     // reads its snapshot and polls the backend's progress; it never fans out
     // provider pagination requests or races a second index into existence.
-    if (forced || !onScreen) read();
+    if (!forced && !onScreen) {
+      void readLicenseCatalogCache(identity).then(stored => {
+        if (cancelled || !stored || stored.coverage.state !== "complete" || stored.licenses.length === 0) {
+          if (!cancelled) read();
+          return;
+        }
+        if (currentInventoryCacheGeneration(key) !== requestGeneration) return;
+        onScreen = { identity: key, data: { ...stored, delivery: "full" }, loading: false, error: null, partial: false, missing: [] };
+        resultRef.current = onScreen;
+        setResult(onScreen);
+        if (!cancelled) read();
+      });
+    } else if (forced || !onScreen) read();
     return () => {
       cancelled = true;
       window.clearTimeout(timer);

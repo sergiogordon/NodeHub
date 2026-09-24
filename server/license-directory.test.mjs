@@ -1235,14 +1235,33 @@ test("a replacement in flight when a verified alias write lands does not promote
 });
 
 test("the inventory route accepts only its guarded rebuild parameter", () => {
-  assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams()), { refresh: false });
-  assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams("refresh=1")), { refresh: true });
+  assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams()), { refresh: false, since: null, view: "full" });
+  assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams("refresh=1")), { refresh: true, since: null, view: "full" });
+  assert.deepEqual(parseLicenseInventoryQuery(new URLSearchParams("view=head")), { refresh: false, since: null, view: "head" });
+  assert.equal(parseLicenseInventoryQuery(new URLSearchParams("since=2026-09-24T17:01:58.197Z")).since, "2026-09-24T17:01:58.197Z");
   // Every other spelling is refused rather than read as the rebuild: a route that
   // spends the account-wide provider read is not something `refresh=true`,
   // `refresh=0`, a repeated parameter, or an unknown one gets to trigger.
   for (const query of ["refresh=true", "refresh=0", "refresh=", "refresh=1&refresh=1", "page=1", "q=x", "status=leased", "owner=other"]) {
     assert.throws(() => parseLicenseInventoryQuery(new URLSearchParams(query)), error => error.status === 400 && error.code === "LICENSE_DIRECTORY_QUERY_INVALID", query);
   }
+});
+
+test("a matching since returns no rows, and view=head returns the first chunk", async () => {
+  const { directory } = directoryFor({ a: makeRows("a") }, []);
+  const full = await directory.snapshot(ownerA, new URLSearchParams());
+  assert.equal(full.delivery, "full");
+  assert.equal(full.licenses.length, 5_005);
+  const head = await directory.snapshot(ownerA, new URLSearchParams("view=head"));
+  assert.equal(head.delivery, "prefix");
+  assert.equal(head.licenses.length, 200);
+  assert.equal(head.counts.all, 5_005);
+  assert.equal(head.coverage.indexedCount, 5_005);
+  const same = await directory.snapshot(ownerA, new URLSearchParams(`since=${encodeURIComponent(full.coverage.indexedAt)}`));
+  assert.equal(same.delivery, "unchanged");
+  assert.equal(same.licenses.length, 0);
+  assert.equal(same.counts.all, 5_005);
+  assert.equal(same.coverage.indexedAt, full.coverage.indexedAt);
 });
 
 test("the inventory snapshot answers the whole fleet at once, and the next read reuses it", async () => {

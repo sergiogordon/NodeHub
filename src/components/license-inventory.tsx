@@ -1,5 +1,5 @@
 import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
-import { ArrowRight, Download, PackageOpen, RefreshCw, Search, X } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, ChevronsUpDown, Download, PackageOpen, RefreshCw, Search, X } from "lucide-react";
 import type { LicenseGroup, LicenseRecord, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatRelativeTime, licenseDisplayName, maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
@@ -11,6 +11,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { MetricStrip } from "./metric-strip";
+import { LICENSE_SORT_PRIMARY_DIRECTION, type LicenseSortDirection, type LicenseSortKey } from "../lib/navigation";
 import { useOperatorContext } from "../lib/operator-context";
 import { downloadCsv } from "../lib/csv";
 import { licenseInventoryProgressLabel } from "../lib/license-directory-search";
@@ -23,12 +24,12 @@ import { LicenseGroupError, addLicensesToGroup, groupErrorMessage, listLicenseGr
 type License = LicenseRecord;
 type Performance = StatisticsOverview["licensePerformance"][number];
 type StatusFilter = "all" | "reporting" | "available" | "unassigned" | "leased" | "bound" | "flagged" | "transit";
-type SortKey = "alias" | "uptime" | "rewards" | "leaseEnd";
 type RewardWindow = "24h" | "7d" | "30d" | "all";
 
 export type LicenseInventoryWorkingState = {
   query: string;
-  sortBy: SortKey;
+  sortBy: LicenseSortKey;
+  sortDirection?: LicenseSortDirection;
   selectedIds: string[];
   rewardWindow?: RewardWindow;
 };
@@ -64,6 +65,8 @@ export type LicenseInventorySnapshotView = {
   groupsError?: string | null;
   providerTotal?: number | null;
   indexedAt?: string | null;
+  delivery?: "full" | "prefix" | "unchanged";
+  counts?: { reporting?: number | null; leased?: number | null; bound?: number | null; flagged?: number | null; transit?: number | null };
   coverage?: { state?: string | null; detailsComplete?: boolean } | null;
 };
 
@@ -140,6 +143,66 @@ function statusLabel(license: License, performance: Performance | undefined) {
   // cannot imply the license is free when the provider said nothing.
   if (license.isBound === false) return "Unassigned";
   return "Not reported";
+}
+
+function finiteNumber(value: string | number | null | undefined) {
+  if (value == null || value === "") return null;
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function timestamp(value: string | null | undefined) {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Missing numbers stay at the end in either direction so a dash never outranks a reported value. */
+function compareMissingLast(left: number | null, right: number | null, direction: LicenseSortDirection) {
+  if (left == null && right == null) return 0;
+  if (left == null) return 1;
+  if (right == null) return -1;
+  return direction === "asc" ? left - right : right - left;
+}
+
+function compareLicenses(a: License, b: License, sortBy: LicenseSortKey, sortDirection: LicenseSortDirection, performanceByLicense: Map<string, Performance>, rewardWindow: RewardWindow) {
+  const performanceA = performanceByLicense.get(a.id);
+  const performanceB = performanceByLicense.get(b.id);
+  const tie = (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
+  if (sortBy === "uptime") return compareMissingLast(finiteNumber(performanceA?.uptime7d ?? a.uptime), finiteNumber(performanceB?.uptime7d ?? b.uptime), sortDirection) || tie;
+  if (sortBy === "rewards") return compareMissingLast(finiteNumber(displayRewardValue(performanceA, rewardWindow)), finiteNumber(displayRewardValue(performanceB, rewardWindow)), sortDirection) || tie;
+  if (sortBy === "leaseEnd") return compareMissingLast(timestamp(a.leaseTo), timestamp(b.leaseTo), sortDirection) || tie;
+  if (sortBy === "status") {
+    const delta = statusLabel(a, performanceA).localeCompare(statusLabel(b, performanceB));
+    return (sortDirection === "asc" ? delta : -delta) || tie;
+  }
+  const delta = (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
+  return sortDirection === "asc" ? delta : -delta;
+}
+
+function rewardSortName(rewardWindow: RewardWindow) {
+  if (rewardWindow === "24h") return "24H rewards";
+  if (rewardWindow === "all") return "all-time rewards";
+  return `${rewardWindow.toUpperCase()} rewards`;
+}
+
+function sortActionLabel(column: LicenseSortKey, rewardWindow: RewardWindow, direction: LicenseSortDirection) {
+  if (column === "rewards") return direction === "desc" ? `Sort by ${rewardSortName(rewardWindow)}, highest first` : `Sort by ${rewardSortName(rewardWindow)}, lowest first`;
+  if (column === "uptime") return direction === "desc" ? "Sort by uptime, highest first" : "Sort by uptime, lowest first";
+  if (column === "leaseEnd") return direction === "asc" ? "Sort by lease end, soonest first" : "Sort by lease end, latest first";
+  if (column === "status") return direction === "asc" ? "Sort by status, A to Z" : "Sort by status, Z to A";
+  return direction === "asc" ? "Sort by license, A to Z" : "Sort by license, Z to A";
+}
+
+function SortableHeader({ column, label, sortBy, sortDirection, rewardWindow, onSort }: { column: LicenseSortKey; label: string; sortBy: LicenseSortKey; sortDirection: LicenseSortDirection; rewardWindow: RewardWindow; onSort: (column: LicenseSortKey) => void }) {
+  const active = sortBy === column;
+  const nextDirection = active ? (sortDirection === "asc" ? "desc" : "asc") : LICENSE_SORT_PRIMARY_DIRECTION[column];
+  return <div className="license-cell" role="columnheader" aria-sort={active ? (sortDirection === "asc" ? "ascending" : "descending") : "none"}>
+    <button type="button" className={`license-sort-button${active ? " is-active" : ""}`} aria-label={sortActionLabel(column, rewardWindow, nextDirection)} onClick={() => onSort(column)}>
+      <span>{label}</span>
+      {active ? (sortDirection === "asc" ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />) : <ChevronsUpDown size={12} aria-hidden="true" />}
+    </button>
+  </div>;
 }
 
 function statusTone(label: string): "success" | "warning" | "info" | "muted" {
@@ -243,7 +306,8 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const { masked, setMasked } = useLicenseIdsMasked(identity ?? "anonymous");
   const [query, setQuery] = useState(workingState?.query ?? "");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => context.status as StatusFilter);
-  const [sortBy, setSortBy] = useState<SortKey>(workingState?.sortBy ?? "alias");
+  const [sortBy, setSortBy] = useState<LicenseSortKey>(workingState?.sortBy ?? "rewards");
+  const [sortDirection, setSortDirection] = useState<LicenseSortDirection>(workingState?.sortDirection ?? LICENSE_SORT_PRIMARY_DIRECTION[workingState?.sortBy ?? "rewards"]);
   const [rewardWindow, setRewardWindow] = useState<RewardWindow>(() => workingState?.rewardWindow ?? "24h");
   // Seeded synchronously so the handed-off rows are already checked on the
   // first paint, including the server render; the effect below keeps it in
@@ -288,7 +352,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   // rows at all. Only a complete coverage is the whole catalog, and the progress
   // line must never tell the operator a complete snapshot is visible when what is
   // visible is a prefix of one.
-  const catalogPartial = snapshotData !== null && phase === "building";
+  const catalogPartial = snapshotData !== null && (phase === "building" || snapshotData.delivery === "prefix");
   const catalogOnScreen = snapshotData !== null && !catalogPartial;
   const progressLabel = progress ? licenseInventoryProgressLabel(progress, { snapshotOnScreen: catalogOnScreen, detailsComplete: !detailsPending }) : null;
 
@@ -333,13 +397,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     const searchValues = [row.alias, row.id, row.deviceName, row.nodeId, row.flagReason].map(normalize);
     const matchesQuery = !normalizedQuery || searchValues.some(value => value.includes(normalizedQuery));
     return matchesQuery && matchesStatus(row);
-  }).slice().sort((a, b) => {
-    const performanceA = performanceByLicense.get(a.id); const performanceB = performanceByLicense.get(b.id);
-    if (sortBy === "uptime") return (performanceB?.uptime7d ?? b.uptime ?? -1) - (performanceA?.uptime7d ?? a.uptime ?? -1) || (a.alias ?? "").localeCompare(b.alias ?? "");
-    if (sortBy === "rewards") return Number(displayRewardValue(performanceB, rewardWindow) ?? -1) - Number(displayRewardValue(performanceA, rewardWindow) ?? -1) || (a.alias ?? "").localeCompare(b.alias ?? "");
-    if (sortBy === "leaseEnd") return (a.leaseTo ? Date.parse(a.leaseTo) : Number.POSITIVE_INFINITY) - (b.leaseTo ? Date.parse(b.leaseTo) : Number.POSITIVE_INFINITY) || (a.alias ?? "").localeCompare(b.alias ?? "");
-    return (a.alias ?? "").localeCompare(b.alias ?? "") || a.id.localeCompare(b.id);
-  }), [detailsPending, inventory, normalizedQuery, performanceByLicense, rewardWindow, sortBy, statusFilter]);
+  }).slice().sort((a, b) => compareLicenses(a, b, sortBy, sortDirection, performanceByLicense, rewardWindow)), [detailsPending, inventory, normalizedQuery, performanceByLicense, rewardWindow, sortBy, sortDirection, statusFilter]);
   const focusedLicense = focusedLicenseId ? inventoryById.get(focusedLicenseId) : undefined;
   const focusedPerformance = focusedLicense ? performanceByLicense.get(focusedLicense.id) : undefined;
   const activeFilters = Number(Boolean(query.trim())) + Number(statusFilter !== "all");
@@ -348,7 +406,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const catalogReady = snapshotData !== null && phase !== "building" && phase !== "unavailable";
   // Identity rows are useful immediately, but reporting/health facets are not
   // trustworthy until the detailed list replacement has landed.
-  const catalogFactsReady = catalogReady && !detailsPending;
+  const catalogFactsReady = catalogReady && !detailsPending && snapshotData?.delivery !== "prefix";
   const virtualized = visibleInventory.length > LICENSE_VIRTUALIZATION_THRESHOLD;
   const virtualWindow = useInventoryVirtualWindow(tableViewport, visibleInventory.length, virtualized);
   const mountedInventory = visibleInventory.slice(virtualWindow.start, virtualWindow.end);
@@ -361,8 +419,9 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     if (!workingState) return;
     setQuery(workingState.query);
     setSortBy(workingState.sortBy);
+    setSortDirection(workingState.sortDirection ?? LICENSE_SORT_PRIMARY_DIRECTION[workingState.sortBy]);
     setSelectedIds(new Set(workingState.selectedIds));
-  }, [workingState?.query, workingState?.sortBy, workingState?.selectedIds]);
+  }, [workingState?.query, workingState?.sortBy, workingState?.sortDirection, workingState?.selectedIds]);
 
   useEffect(() => { if (headerCheckbox.current) headerCheckbox.current.indeterminate = someVisibleSelected && !allVisibleSelected; }, [someVisibleSelected, allVisibleSelected]);
   useEffect(() => {
@@ -391,7 +450,9 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   useEffect(() => { if (workingState?.rewardWindow) setRewardWindow(workingState.rewardWindow); }, [workingState?.rewardWindow]);
   const rememberWorkingState = useCallback((patch: Partial<LicenseInventoryWorkingState>) => onWorkingStateChange?.(patch), [onWorkingStateChange]);
   const updateQuery = (value: string) => { setQuery(value); rememberWorkingState({ query: value }); };
-  const updateSort = (value: SortKey) => { setSortBy(value); rememberWorkingState({ sortBy: value }); };
+  const applySort = (column: LicenseSortKey, direction: LicenseSortDirection) => { setSortBy(column); setSortDirection(direction); rememberWorkingState({ sortBy: column, sortDirection: direction }); };
+  const updateSort = (value: LicenseSortKey) => applySort(value, LICENSE_SORT_PRIMARY_DIRECTION[value]);
+  const toggleColumnSort = (column: LicenseSortKey) => applySort(column, sortBy === column ? (sortDirection === "asc" ? "desc" : "asc") : LICENSE_SORT_PRIMARY_DIRECTION[column]);
   const updateSelected = useCallback((next: Set<string>) => { setSelectedIds(next); rememberWorkingState({ selectedIds: Array.from(next) }); }, [rememberWorkingState]);
   const toggleSelected = useCallback((id: string) => updateSelected(new Set((current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; })(selectedIds))), [selectedIds, updateSelected]);
   const toggleVisible = () => updateSelected((current => { const next = new Set(current); if (allVisibleSelected) visibleInventory.forEach(row => next.delete(row.id)); else visibleInventory.forEach(row => next.add(row.id)); return next; })(selectedIds));
@@ -504,16 +565,16 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
       if (row.inTransit === true) transit += 1;
     }
     return [
-      ["all", "All returned", catalogReady ? inventory.length : null],
-      ["reporting", "Reporting · snapshot", catalogFactsReady ? reporting : null],
+      ["all", "All returned", catalogReady ? snapshotData?.delivery === "prefix" ? providerTotal ?? inventory.length : inventory.length : null],
+      ["reporting", "Reporting · snapshot", snapshotData?.delivery === "prefix" ? snapshotData.counts?.reporting ?? null : catalogFactsReady ? reporting : null],
       ["available", "Available", catalogFactsReady ? available : null],
       ["unassigned", "Unassigned", catalogFactsReady ? unassigned : null],
-      ["leased", "Leased", catalogFactsReady ? leased : null],
-      ["bound", "Bound", catalogFactsReady ? bound : null],
-      ["flagged", "Flagged", catalogFactsReady ? flagged : null],
-      ["transit", "In transit · snapshot", catalogFactsReady ? transit : null],
+      ["leased", "Leased", snapshotData?.delivery === "prefix" ? snapshotData.counts?.leased ?? null : catalogFactsReady ? leased : null],
+      ["bound", "Bound", snapshotData?.delivery === "prefix" ? snapshotData.counts?.bound ?? null : catalogFactsReady ? bound : null],
+      ["flagged", "Flagged", snapshotData?.delivery === "prefix" ? snapshotData.counts?.flagged ?? null : catalogFactsReady ? flagged : null],
+      ["transit", "In transit · snapshot", snapshotData?.delivery === "prefix" ? snapshotData.counts?.transit ?? null : catalogFactsReady ? transit : null],
     ];
-  }, [catalogFactsReady, catalogReady, inventory]);
+  }, [catalogFactsReady, catalogReady, inventory, providerTotal, snapshotData]);
   const chipCountByKey = useMemo(() => new Map(chipCounts.map(([key, , value]) => [key, value])), [chipCounts]);
 
   // The action surface reads the account rows, not the filtered view: a selected
@@ -528,7 +589,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   // "Search all N licenses" is a claim about the account, so a walked prefix may
   // not carry it: while the catalog is partial the field promises nothing.
   const searchPlaceholder = inventory.length && !catalogPartial ? `Search all ${inventory.length.toLocaleString()} licenses by alias or last 4` : "Search licenses by alias or last 4";
-  const tableBusy = snapshotLoading || rebuilding || searchPending || effectivePerformanceLoading;
+  const tableBusy = snapshotLoading || rebuilding || searchPending;
   const liveSummaryDetail = effectivePerformanceUnavailable
     ? "Snapshot data"
     : effectivePerformanceLoading
@@ -545,7 +606,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
       : scan?.data
         ? "status, uptime, and rewards use the complete provider report"
         : scan
-          ? "the read-only reward scan starts after the complete inventory is ready"
+          ? "the read-only reward scan runs alongside the catalog, and the last result stays visible"
           : "status, uptime, and rewards use the live scan when returned";
   const emptyMessage = snapshotData == null
     ? snapshotUnavailable ? "The complete account inventory is unavailable right now." : rebuilding ? "Loading the complete account inventory… building index." : "Loading the complete account inventory…"
@@ -563,7 +624,9 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   // "N of M licenses shown" reads as the account's own total, so a walked prefix
   // says "so far" and leaves the walked count against the provider's total to the
   // progress line above.
-  const rowLabel = catalogPartial
+  const rowLabel = snapshotData?.delivery === "prefix"
+    ? `${visibleInventory.length.toLocaleString()} of ${(providerTotal ?? inventory.length).toLocaleString()} licenses shown so far`
+    : catalogPartial
     ? `${visibleInventory.length.toLocaleString()} of ${inventory.length.toLocaleString()} licenses shown so far`
     : inventory.length
       ? `${visibleInventory.length.toLocaleString()} of ${inventory.length.toLocaleString()} licenses shown`
@@ -588,7 +651,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
       <Button variant="ghost" size="icon" onClick={onRefreshInventory} disabled={rebuilding} aria-busy={rebuilding ? true : undefined} aria-label={rebuilding ? "Rebuilding the inventory snapshot" : "Refresh inventory"} title={rebuilding ? "The account catalog is still rebuilding; this unlocks when the walk finishes" : "Rebuild the cached account inventory snapshot"}><RefreshCw size={16} aria-hidden="true" className={rebuilding ? "animate-spin" : undefined} /></Button><Button variant="ghost" size="icon" onClick={exportCsv} disabled={visibleInventory.length === 0} aria-label="Export CSV" title="Export the filtered rows as CSV"><Download size={16} aria-hidden="true" /></Button></div></CardHeader>
       <CardContent>
         <div className="license-rail" role="search" aria-label="License inventory filters">
-        <div className="license-filter-bar"><label className="license-search-field"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input aria-label="Search all licenses by alias, ID, node, or device" name="license-search" autoComplete="off" type="search" placeholder={searchPlaceholder} value={query} onChange={event => updateQuery(event.target.value)} /><Search className="license-search-icon" size={16} aria-hidden="true" /></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => updateSort(event.target.value as SortKey)}><option value="alias">Alias</option><option value="uptime">Highest uptime</option><option value="rewards">Highest rewards</option><option value="leaseEnd">Lease ending soon</option></select></label><label className="inline-flex min-h-10 items-center gap-2 text-xs text-[var(--text-muted)]"><input type="checkbox" checked={masked} onChange={event => setMasked(event.target.checked)} aria-label="Mask license IDs" />Mask IDs</label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear <X size={14} aria-hidden="true" /></Button>}</div>
+        <div className="license-filter-bar"><label className="license-search-field"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input aria-label="Search all licenses by alias, ID, node, or device" name="license-search" autoComplete="off" type="search" placeholder={searchPlaceholder} value={query} onChange={event => updateQuery(event.target.value)} /><Search className="license-search-icon" size={16} aria-hidden="true" /></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => updateSort(event.target.value as LicenseSortKey)}><option value="rewards">Highest {rewardWindow === "24h" ? "24H" : rewardWindow === "all" ? "all-time" : rewardWindow.toUpperCase()} rewards</option><option value="alias">License</option><option value="status">Status</option><option value="uptime">Highest uptime</option><option value="leaseEnd">Lease ending soon</option></select></label><label className="inline-flex min-h-10 items-center gap-2 text-xs text-[var(--text-muted)]"><input type="checkbox" checked={masked} onChange={event => setMasked(event.target.checked)} aria-label="Mask license IDs" />Mask IDs</label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear <X size={14} aria-hidden="true" /></Button>}</div>
         <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} disabled={detailsPending && key !== "all"} pending={detailsPending && key !== "all"} onClick={() => changeStatusFilter(key)} />)}</div>
         <div className="license-rail-row license-rail-secondary"><div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>24H</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div><span className="license-view-label">Reward window · UNO</span></div>
         </div>
@@ -620,7 +683,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
         <div className="license-freshness" role="note" aria-label="Inventory data freshness"><span><strong>Snapshot</strong> {snapshotFreshness}; <strong>Live overlay</strong> {liveSummaryDetail} · {liveFreshnessDetail}. The 24H value uses the provider-reported 24-hour field; the scan timestamp shows when the report was received.</span></div>
         <p id={scrollNoteId} className="license-table-scroll-note">The inventory scrolls inside its own frame; use it to reach status, uptime/health, rewards, lease end, and open controls without moving the page.</p>
         <div ref={tableViewport} className={`license-table-wrap${virtualized ? " is-virtualized" : ""}`} role="table" tabIndex={0} aria-describedby={`${scrollNoteId}${visibleInventory.length ? "" : ` ${emptyStateId}`}`} aria-label="License inventory table" aria-busy={tableBusy ? true : undefined} aria-rowcount={visibleInventory.length + 1} aria-colcount={7} data-virtualized={virtualized ? "true" : undefined}>
-          <div className="license-grid license-table-head" role="row" aria-rowindex={1}><div className="license-cell license-select-cell" role="columnheader"><input ref={headerCheckbox} type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={visibleInventory.length === 0} aria-label={`Select all ${visibleInventory.length.toLocaleString()} licenses matching the current filters`} /></div><div className="license-cell" role="columnheader">License</div><div className="license-cell" role="columnheader">Status</div><div className="license-cell" role="columnheader">Uptime / health</div><div className="license-cell" role="columnheader">Rewards · {rewardWindow === "24h" ? "24H" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</div><div className="license-cell" role="columnheader">Lease end</div><div className="license-cell" role="columnheader"><span className="sr-only">Open</span></div></div>
+          <div className="license-grid license-table-head" role="row" aria-rowindex={1}><div className="license-cell license-select-cell" role="columnheader"><input ref={headerCheckbox} type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={visibleInventory.length === 0} aria-label={`Select all ${visibleInventory.length.toLocaleString()} licenses matching the current filters`} /></div><SortableHeader column="alias" label="License" sortBy={sortBy} sortDirection={sortDirection} rewardWindow={rewardWindow} onSort={toggleColumnSort} /><SortableHeader column="status" label="Status" sortBy={sortBy} sortDirection={sortDirection} rewardWindow={rewardWindow} onSort={toggleColumnSort} /><SortableHeader column="uptime" label="Uptime / health" sortBy={sortBy} sortDirection={sortDirection} rewardWindow={rewardWindow} onSort={toggleColumnSort} /><SortableHeader column="rewards" label={`Rewards · ${rewardWindow === "24h" ? "24H" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}`} sortBy={sortBy} sortDirection={sortDirection} rewardWindow={rewardWindow} onSort={toggleColumnSort} /><SortableHeader column="leaseEnd" label="Lease end" sortBy={sortBy} sortDirection={sortDirection} rewardWindow={rewardWindow} onSort={toggleColumnSort} /><div className="license-cell" role="columnheader"><span className="sr-only">Open</span></div></div>
           {visibleInventory.length && virtualized && virtualWindow.start > 0 ? <div className="license-virtual-spacer" style={{ height: virtualWindow.start * LICENSE_VIRTUAL_ROW_HEIGHT }} aria-hidden="true" /> : null}
           {visibleInventory.length
             ? mountedInventory.map((row, index) => <LicenseRow key={row.id} license={row} rowIndex={virtualWindow.start + index + 2} performance={performanceByLicense.get(row.id)} selected={selectedIds.has(row.id)} focused={focusedLicenseId === row.id} rewardWindow={rewardWindow} masked={masked} now={now} onToggle={selectRow} onFocus={focusLicense} onOpen={onOpen} onMenu={openRowMenu} />)
