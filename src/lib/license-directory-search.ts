@@ -233,7 +233,7 @@ export function useLicenseDirectorySearch({ query, page = 1, pageSize = 100, lea
           if (progress.data?.phase === "indexing") {
             pollAfterMs = progress.data.pollAfterMs ?? INDEX_BUILD_POLL_MS;
             const counts = { indexedCount: progress.data.indexedCount, providerTotal: progress.data.providerTotal };
-            return { ...progress, data: { ...current, coverage: current.coverage.state === "building"
+            return { ...progress, partial: Boolean(progress.state === "partial" || onScreen?.partial), missing: [...new Set([...(onScreen?.missing ?? [])])], data: { ...current, coverage: current.coverage.state === "building"
               ? { ...current.coverage, ...counts }
               : { ...current.coverage, indexing: counts } } };
           }

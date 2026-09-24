@@ -14,11 +14,7 @@ test("hosted live mode requires HTTPS, durable encrypted stores and disabled dev
   assert.throws(() => assertProductionConfig({ ...env, NODEHUB_EARNING_HISTORY_PATH: env.NODEHUB_SESSION_STORE_PATH }, config), /PATH_COLLISION/);
   assert.throws(() => assertProductionConfig({ ...env, NODEHUB_TENANT_STORE_PATH: env.NODEHUB_SESSION_STORE_PATH }, config), /PATH_COLLISION/);
   for (const flag of ["demoSessionEnabled", "localAuthEnabled", "messagingLiveAccepted"]) assert.throws(() => assertProductionConfig(env, { ...config, [flag]: true }), /FORBIDDEN/);
-  // The two source-approved provider writes (alias rename and lease-settings
-  // saves) are allowed to reach production. Their authority is the per-command
-  // approval plus the `UNETWORK_LIVE_MUTATIONS` opt-in at the write site, not a
-  // hosting-time refusal, so the deployment opt-in must not be rejected here.
-  assert.doesNotThrow(() => assertProductionConfig(env, { ...config, providerWritesOptedIn: true }));
+  assert.throws(() => assertProductionConfig(env, { ...config, providerWritesOptedIn: true }), /FORBIDDEN/);
 });
 
 const d1 = { prepare() {}, batch() {} };
