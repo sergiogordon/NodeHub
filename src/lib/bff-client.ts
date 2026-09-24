@@ -463,7 +463,7 @@ export function getFleetPerformanceScan(fetcher?: typeof fetch, signal?: AbortSi
  * it were the whole account. A fixture account may still answer the finished
  * report in one shot, and that shape is accepted unchanged.
  */
-export async function getDailyAllocations(fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<ReadEnvelope<DailyAllocations>> {
+export async function getDailyAllocations(fetcher: typeof fetch = fetch, signal?: AbortSignal, options?: { stopBefore?: string | null; onProven?: (data: DailyAllocations) => void }): Promise<ReadEnvelope<DailyAllocations>> {
   const path = "/api/rewards/daily-allocations";
   // One deadline for the head read, every batch, and the single retry.
   const deadline = Date.now() + DAILY_ALLOCATION_SCAN_MS;
@@ -504,6 +504,12 @@ export async function getDailyAllocations(fetcher: typeof fetch = fetch, signal?
       const page = parseDailyAllocationBatch(raw);
       if (!page || !scan.accept(page)) return provenOrThrow(new BffClientError("DAILY_ALLOCATIONS_INVALID", 502, requestId));
       if (page.coverage.state === "complete") break;
+      const proven = scan.provenLicenses();
+      const frontier = scan.frontierDay();
+      if (proven) options?.onProven?.(proven);
+      // Closed days already in hand are enough. The rest of the account history
+      // does not change those license counts, so the walk stops there.
+      if (options?.stopBefore && frontier && frontier < options.stopBefore && proven) return { ...opening, data: proven };
       // The offset has to advance every batch, so this ceiling only ever stops a
       // pathological walk. The scan budget (checked in `budget`) and the 200k
       // row ceiling in the accumulator are the real limits.

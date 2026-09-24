@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { getDailyAllocations } from "../lib/bff-client";
-import type { DailyAllocations } from "../lib/daily-allocations";
+import { getDailyAllocations, type ReadEnvelope } from "../lib/bff-client";
+import { cachedLicenseAllocations, licenseCountStopBefore, mergeLicenseCountDays, type DailyAllocations } from "../lib/daily-allocations";
+import { readLicenseDayCache, writeLicenseDayCache } from "../lib/license-local-cache";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 
 export type DailyAllocationsContextValue = {
@@ -68,8 +69,41 @@ export function DailyAllocationsProvider({
     // Leaving a chart surface cancels an in-flight scan; the finished result, if
     // there is one, stays for when the operator comes back.
     if (!scoped || !enabled || settled) return;
-    return startResourceRead(key, signal => getDailyAllocations(undefined, signal), setResult, onUnauthorized);
-  }, [enabled, key, onUnauthorized, scoped, settled]);
+    let active = true;
+    let cancel = () => {};
+    void (async () => {
+      const stored = identity ? await readLicenseDayCache(identity) : null;
+      if (!active) return;
+      const today = new Date().toISOString().slice(0, 10);
+      const cached = stored?.length ? cachedLicenseAllocations(stored, `${today}T00:00:00.000Z`) : null;
+      const previous: Resource<DailyAllocations> | null = cached
+        ? { identity: key, data: cached, loading: true, error: null, partial: false, missing: [] }
+        : null;
+      const remember = (data: DailyAllocations) => {
+        const closed = data.daily.filter(day => day.date < data.coverage.fetchedAt.slice(0, 10));
+        if (identity && closed.length) void writeLicenseDayCache(identity, closed.map(day => ({ date: day.date, licenseCount: day.licenseCount })));
+      };
+      cancel = startResourceRead(key, async signal => {
+        const envelope = await getDailyAllocations(undefined, signal, {
+          stopBefore: licenseCountStopBefore(today, stored?.map(day => day.date) ?? []),
+          onProven: partial => {
+            if (!active) return;
+            const merged = mergeLicenseCountDays(cached, partial);
+            remember(merged);
+            setResult({ identity: key, data: merged, loading: true, refreshing: Boolean(cached), error: null, partial: false, missing: [] });
+          },
+        });
+        if (!envelope.data) return envelope;
+        const merged = mergeLicenseCountDays(cached, envelope.data);
+        remember(merged);
+        return { ...envelope, data: merged } satisfies ReadEnvelope<DailyAllocations>;
+      }, setResult, onUnauthorized, { previous: previous ?? undefined });
+    })();
+    return () => {
+      active = false;
+      cancel();
+    };
+  }, [enabled, identity, key, onUnauthorized, scoped, settled]);
   const current = visibleDailyAllocations(result, key, scoped);
   const value = useMemo<DailyAllocationsContextValue>(() => ({
     resource: current,

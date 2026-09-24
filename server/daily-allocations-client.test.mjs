@@ -78,6 +78,24 @@ const envelopeFor = (data, status = 200) => Response.json({
 }, { status });
 const errorEnvelopeFor = (code, status) => Response.json({ version: 1, error: { code, message: code } }, { status });
 
+test("a walk stops once cached days are behind it instead of reading the whole account", async () => {
+  let calls = 0;
+  const result = await getDailyAllocations(async () => {
+    calls += 1;
+    return envelopeFor(batchData({
+      daily: [
+        batchRow("2026-09-15", "200000", "200000", "0", ["lic-a"]),
+        batchRow("2026-09-16", "300000", "300000", "0", ["lic-a", "lic-b"]),
+      ],
+      allocationIds: ["alloc-1", "alloc-2", "alloc-3"],
+      coverage: batchCoverage({ state: "building", nextOffset: 3, allocationCount: 3, oldestDay: "2026-09-15", newestDay: "2026-09-16" }),
+    }));
+  }, undefined, { stopBefore: "2026-09-16" });
+  assert.equal(calls, 1);
+  assert.equal(result.data.licensesOnly, true);
+  assert.deepEqual(result.data.daily.map(row => [row.date, row.licenseCount]), [["2026-09-16", 2]]);
+});
+
 test("a stopped walk still publishes unique licenses for days already fully read", async () => {
   let calls = 0;
   const result = await getDailyAllocations(async () => {

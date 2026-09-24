@@ -314,6 +314,8 @@ export type DailyAllocationScan = {
    * result are not account totals.
    */
   provenLicenses(): DailyAllocations | null;
+  /** Oldest day that may still gain rows. Null before the first dated batch. */
+  frontierDay(): string | null;
 };
 
 /**
@@ -466,6 +468,68 @@ export function createDailyAllocationScan(): DailyAllocationScan {
         },
       });
       return parsed ? { ...parsed, licensesOnly: true } : null;
+    },
+    frontierDay() {
+      return monotonic ? frontier : null;
+    },
+  };
+}
+
+/** Closed days kept from the last scan. Long enough for the 30D chart. */
+export const LICENSE_COUNT_LOOKBACK_DAYS = 31;
+
+export function shiftUtcDay(date: string, days: number) {
+  return new Date(Date.parse(`${date}T00:00:00.000Z`) + days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * Where a newest-first walk can stop. A cache that already holds yesterday
+ * only needs today re-read. Otherwise the walk covers the lookback window.
+ */
+export function licenseCountStopBefore(today: string, cachedDates: readonly string[]) {
+  const yesterday = shiftUtcDay(today, -1);
+  if (cachedDates.includes(yesterday)) return today;
+  return shiftUtcDay(today, -(LICENSE_COUNT_LOOKBACK_DAYS - 1));
+}
+
+/** Closed days restored from this browser. The open UTC day is never cached. */
+export function cachedLicenseAllocations(days: readonly { date: string; licenseCount: number }[], fetchedAt: string): DailyAllocations | null {
+  const closed = days.filter(day => day.date < fetchedAt.slice(0, 10) && Number.isSafeInteger(day.licenseCount) && day.licenseCount >= 0);
+  if (!closed.length) return null;
+  const unique = new Map<string, number>();
+  for (const day of closed) unique.set(day.date, day.licenseCount);
+  const daily = [...unique.entries()].sort(([left], [right]) => left.localeCompare(right));
+  const allocationCount = daily.reduce((max, [, count]) => Math.max(max, count), daily.length);
+  const parsed = parseDailyAllocations({
+    source: "upstream",
+    daily: daily.map(([date, licenseCount]) => ({ date, totalMicros: "0", unlockedMicros: "0", pendingMicros: "0", licenseCount })),
+    coverage: {
+      state: "complete",
+      basis: "completedAt-utc-day",
+      fetchedAt,
+      firstDate: daily[0][0],
+      lastDate: daily.at(-1)![0],
+      allocationCount,
+    },
+  });
+  return parsed ? { ...parsed, licensesOnly: true } : null;
+}
+
+/** Cached closed days plus a newer read. A full allocation report replaces the cache. */
+export function mergeLicenseCountDays(base: DailyAllocations | null, incoming: DailyAllocations): DailyAllocations {
+  if (!incoming.licensesOnly) return incoming;
+  const byDate = new Map<string, DailyAllocationDay>();
+  for (const day of base?.daily ?? []) byDate.set(day.date, day);
+  for (const day of incoming.daily) byDate.set(day.date, day);
+  const daily = [...byDate.values()].sort((left, right) => left.date.localeCompare(right.date));
+  return {
+    source: incoming.source,
+    licensesOnly: true,
+    daily,
+    coverage: {
+      ...incoming.coverage,
+      firstDate: daily[0]?.date ?? incoming.coverage.firstDate,
+      lastDate: daily.at(-1)?.date ?? incoming.coverage.lastDate,
     },
   };
 }
