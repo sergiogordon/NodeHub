@@ -27,8 +27,7 @@
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { acceptanceBaseUrl, acceptanceStateFile } from "./acceptance-target.mjs";
-import { assertAppEnvelope } from "../server/schemas.mjs";
-import { LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS } from "../server/license-directory.mjs";
+import { healthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
 
 const BASE = acceptanceBaseUrl(process.env.ACCEPT_BASE_URL, process.argv.slice(2)[0]);
 const ORIGIN = new URL(BASE).origin;
@@ -130,72 +129,6 @@ const ACCOUNT_READS = [
   "/api/automation/preferences",
   "/api/reward-review/summary",
 ];
-
-const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
-const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
-const safeInteger = value => Number.isSafeInteger(value);
-const validTimestamp = value => typeof value === "string" && Number.isFinite(Date.parse(value)) && Date.parse(value) <= Date.now() + 60_000;
-const freshTimestamp = value => validTimestamp(value) && Date.now() - Date.parse(value) <= LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS;
-
-function validReadEnvelope(route, body) {
-  if (!isObject(body) || body.version !== 1 || body.route !== route || body.state !== "ok" || !isObject(body.data)) return false;
-  try {
-    // APP_READ_ROUTES are checked by the same source-order validator used by
-    // the BFF. Local automation/layout routes have no APP_READ_ROUTES entry,
-    // so they use the explicit envelope checks above and their own data shape.
-    if (["/api/account/status", "/api/dashboard/summary", "/api/licenses", "/api/licenses/inventory", "/api/licenses/index", "/api/licenses/search", "/api/licenses/groups", "/api/rewards/allocations", "/api/rewards/withdrawals", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance", "/api/reference/bridge-config", "/api/reference/kyc-countries"].includes(route)) assertAppEnvelope(route, body);
-  } catch {
-    return false;
-  }
-  if (Array.isArray(body.sources) && body.sources.some(source => !isObject(source) || source.state !== "ok")) return false;
-  return true;
-}
-
-function healthyAccountRead(path, read) {
-  const route = path.split("?", 1)[0];
-  const body = read.json;
-  if (read.status !== 200 || !validReadEnvelope(route, body)) return false;
-  const data = body.data;
-  switch (route) {
-    case "/api/account/status":
-      return ["kyc", "wallet", "messaging", "optedIn"].every(key => hasOwn(data, key));
-    case "/api/dashboard/summary":
-      return isObject(data.token) && isObject(data.rewardWindows) && Array.isArray(data.daily) && Array.isArray(data.withdrawals) && isObject(data.bridge)
-        && ["balanceMicros", "pendingMicros", "recordedMicros"].every(key => hasOwn(data, key));
-    case "/api/licenses":
-      return Array.isArray(data.licenses) && Array.isArray(data.groups) && hasOwn(data, "summary") && hasOwn(data, "activationCredits") && isObject(data.pagination);
-    case "/api/licenses/inventory":
-      return Array.isArray(data.licenses) && Array.isArray(data.groups) && isObject(data.coverage)
-        && data.coverage.state === "complete" && data.coverage.detailsComplete !== false && freshTimestamp(data.coverage.indexedAt)
-        && isObject(data.counts);
-    case "/api/licenses/index":
-      return data.phase === "ready" && data.detailsComplete === true && safeInteger(data.indexedCount) && (data.providerTotal === null || safeInteger(data.providerTotal)) && freshTimestamp(data.indexedAt);
-    case "/api/licenses/search":
-      return Array.isArray(data.licenses) && isObject(data.pagination) && isObject(data.coverage) && data.coverage.state === "complete";
-    case "/api/licenses/groups":
-      return Array.isArray(data.groups) && isObject(data.coverage) && data.coverage.state === "complete";
-    case "/api/rewards/allocations":
-      return Array.isArray(data.allocations) && isObject(data.pagination);
-    case "/api/rewards/withdrawals":
-      return Array.isArray(data.withdrawals) && isObject(data.pagination);
-    case "/api/statistics/earning-licenses":
-      return data.coverage === "complete" && ["totalLicenses", "last24h", "last7Days", "last30Days"].every(key => safeInteger(data[key])) && validTimestamp(data.fetchedAt);
-    case "/api/statistics/fleet-performance":
-      return data.coverage === "complete" && safeInteger(data.totalLicenses) && Array.isArray(data.rows) && validTimestamp(data.fetchedAt);
-    case "/api/reference/bridge-config":
-      return Array.isArray(data.chains);
-    case "/api/reference/kyc-countries":
-      return Array.isArray(data.countries);
-    case "/api/dashboard-layouts":
-      return safeInteger(data.revision) && isObject(data.config) && Array.isArray(data.config.dashboards);
-    case "/api/automation/status":
-      return isObject(data.preferences) && typeof data.providerSemanticsVerified === "boolean" && Array.isArray(data.recentRuns);
-    case "/api/reward-review/summary":
-      return ["openCaseCount", "unreportedCaseCount", "waitingForSupportCount"].every(key => safeInteger(data[key])) && typeof data.providerSemanticsVerified === "boolean";
-    default:
-      return false;
-  }
-}
 
 console.log(targetHeader());
 
