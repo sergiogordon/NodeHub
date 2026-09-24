@@ -28,6 +28,16 @@ const read = (data, overrides = {}) => ({
   status: 200,
   json: { version: 1, route: "/api/automation/preferences", state: "ok", data, ...overrides },
 });
+const appRead = (route, data, sourceIds) => ({
+  status: 200,
+  json: {
+    version: 1,
+    route,
+    state: "ok",
+    data,
+    sources: sourceIds.map(id => ({ id, state: "ok" })),
+  },
+});
 
 test("automation preferences acceptance accepts the complete BFF read envelope and data shape", () => {
   assert.equal(healthyAccountRead("/api/automation/preferences", read({ preferences, status })), true);
@@ -108,4 +118,70 @@ test("automation preferences acceptance validates populated nested run records",
   ]) {
     assert.equal(healthyAccountRead("/api/automation/preferences", read({ preferences, status: { ...status, latestMessageRun: malformed, recentRuns: [malformed] } })), false);
   }
+});
+
+test("bridge-config acceptance validates each chain object instead of only the array", () => {
+  const route = "/api/reference/bridge-config";
+  const chain = {
+    bridgeAddress: "0x1111111111111111111111111111111111111111",
+    chainId: 1,
+    claimRequired: true,
+    licenseAddress: "0x2222222222222222222222222222222222222222",
+    name: "Ethereum",
+    nodeAddress: "0x3333333333333333333333333333333333333333",
+  };
+  const valid = appRead(route, { chains: [chain] }, ["bridge.config"]);
+  assert.equal(healthyAccountRead(route, valid), true);
+  for (const chains of [[null], [{ ...chain, chainId: "1" }], [{ ...chain, claimRequired: 1 }], [{}]]) {
+    assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { chains } } }), false);
+  }
+});
+
+test("dashboard summary acceptance rejects malformed nested values", () => {
+  const route = "/api/dashboard/summary";
+  const sourceIds = [
+    "rewards.balance", "rewards.allocations-summary", "rewards.daily-statistics", "licenses.uno-summary",
+    "bridge.transit-assets", "bridge.requests", "rewards.withdrawals", "bridge.config",
+  ];
+  const data = {
+    source: "upstream",
+    fetchedAt: "2026-09-24T09:00:00.000Z",
+    token: { symbol: null, decimals: 6 },
+    balanceMicros: "0",
+    pendingMicros: null,
+    recordedMicros: "10",
+    rewardWindows: { todayMicros: null, thisWeekMicros: "0", last7DaysMicros: "10" },
+    daily: [{ date: "2026-09-24", amountMicros: "0", allocationCount: 0 }],
+    withdrawals: [{ date: "2026-09-24T08:00:00.000Z", amountMicros: "10", source: "Rewards withdrawal", status: "Completed" }],
+    licenseSummary: { totalLicensesCount: 1, activeLicensesCount: 1, leasedLicensesCount: 0, boundLicensesCount: 1, recentlyValidLicensesCount: 1 },
+    bridge: { configuredChainCount: 1, transitAssetCount: 1, requestCount: 0 },
+  };
+  const valid = appRead(route, data, sourceIds);
+  assert.equal(healthyAccountRead(route, valid), true);
+  for (const malformed of [
+    { ...data, token: { ...data.token, decimals: "6" } },
+    { ...data, daily: [null] },
+    { ...data, withdrawals: [{ ...data.withdrawals[0], amountMicros: {} }] },
+    { ...data, licenseSummary: { ...data.licenseSummary, totalLicensesCount: "1" } },
+    { ...data, bridge: { ...data.bridge, configuredChainCount: "1" } },
+  ]) {
+    assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: malformed } }), false);
+  }
+});
+
+test("license list acceptance rejects malformed rows despite a healthy envelope", () => {
+  const route = "/api/licenses";
+  const sourceIds = ["licenses.groups", "licenses.list", "licenses.ids", "licenses.activation-credits", "licenses.uno-summary"];
+  const data = {
+    source: "upstream",
+    summary: null,
+    groups: [],
+    licenses: [],
+    activationCredits: 0,
+    pagination: { page: 1, pageSize: 25, returnedCount: 0, totalCount: 0, nextPage: null, unavailable: false },
+  };
+  const valid = appRead(route, data, sourceIds);
+  assert.equal(healthyAccountRead(route, valid), true);
+  assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, licenses: [null] } } }), false);
+  assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, groups: [{ licenseCount: "0" }] } } }), false);
 });
