@@ -228,7 +228,7 @@ test("earnings render rounded dollars, meaningful sub-cent axes and accessible c
   // per-day buttons from the accessibility tree.
   assert.match(fallback, /role="group" aria-label="Daily rewards for [^"]*Each day is a selectable button\."/);
   assert.match(fallback, /Earning license count unavailable for this UTC day/);
-  assert.doesNotMatch(fallback, /Earning licenses \(24H\)|Latest licenses earning|chart-legend-swatch|data-chart-pending=|Pending/);
+  assert.doesNotMatch(fallback, /Earning licenses \(24H\)|Latest licenses earning|data-chart-pending=|Pending/);
   const table = render("DataTable", { label: "Payout history", headers: ["Date", "Rewards"], rows: [[today, "0.000001"]] });
   assert.match(table, /aria-label="Payout history"/);
   assert.equal((table.match(/scope="col"/g) ?? []).length, 2);

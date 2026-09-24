@@ -339,7 +339,7 @@ export function Trend({
           <defs><linearGradient id={barFillId} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="var(--chart-line)" /><stop offset="100%" stopColor="var(--chart-bar-bottom)" /></linearGradient></defs>
           {[30, 80, 130, 180].map(y => <line key={y} x1={CHART_START_X} x2={CHART_END_X} y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="3 5" />)}
           <line x1={CHART_START_X} x2={CHART_END_X} y1={geometry.zeroY} y2={geometry.zeroY} stroke="var(--chart-axis)" strokeWidth="1.25" />
-          {geometry.max !== geometry.min && !showEveryValue && <text className="chart-axis-label" x="54" y="16" textAnchor="end">{axisLabel(geometry.max)}</text>}
+          {geometry.max !== geometry.min && <text className="chart-axis-label" x="54" y="16" textAnchor="end">{axisLabel(geometry.max)}</text>}
           {geometry.max !== geometry.min && <text className="chart-axis-label" x="54" y={geometry.scaleY(axisMid) + 4} textAnchor="end">{axisLabel(axisMid)}</text>}
           <text className="chart-axis-label" x="54" y="184" textAnchor="end">{axisLabel(geometry.min)}</text>
           {licenseEnabled && <><text className="chart-axis-label chart-axis-label-secondary" x="766" y="16" textAnchor="end">{maxLicenseCount.toLocaleString()}</text><text className="chart-axis-label chart-axis-label-secondary" x="766" y="184" textAnchor="end">0</text></>}
