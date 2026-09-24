@@ -241,7 +241,13 @@ export function healthyAccountRead(path, read) {
         && isNullableCount(data.providerTotal)
         && isNullableTimestamp(data.indexedAt)
         && isDirectoryCoverage(data.coverage) && data.coverage.detailsComplete !== false
-        && isDirectoryCounts(data.counts) && isTimestamp(data.fetchedAt);
+        && data.providerTotal === data.coverage.providerTotal
+        && data.indexedAt === data.coverage.indexedAt
+        && (data.coverage.indexedCount === null || data.coverage.indexedCount === data.licenses.length)
+        && (data.providerTotal === null || data.providerTotal === data.licenses.length)
+        && isDirectoryCounts(data.counts)
+        && (data.counts.all === null || data.counts.all === data.licenses.length)
+        && isTimestamp(data.fetchedAt);
     case "/api/licenses/index":
       return data.phase === "ready" && data.detailsComplete === true
         && isCount(data.indexedCount) && isNullableCount(data.providerTotal)
@@ -272,6 +278,7 @@ export function healthyAccountRead(path, read) {
       return isSource(data.source) && data.coverage === "complete" && isCount(data.totalLicenses)
         && isTimestamp(data.startedAt) && isTimestamp(data.fetchedAt)
         && isArrayOf(data.rows, isLicensePerformance)
+        && data.rows.length === data.totalLicenses
         && optional(data, "metadataCoverage", item => isObject(item)
           && ["complete", "partial"].includes(item.groups) && optional(item, "code", isNonEmptyString));
     case "/api/reference/bridge-config":
@@ -309,6 +316,49 @@ function validReadEnvelope(route, body) {
   }
   if (body.sources !== undefined && (!Array.isArray(body.sources) || body.sources.some(source => !isObject(source) || source.state !== "ok"))) return false;
   return true;
+}
+
+function isExpectedLicenseIndexProgress(path, read) {
+  if (path !== "/api/licenses/index" || read?.status !== 200) return false;
+  const body = read.json;
+  if (!isObject(body) || body.version !== 1 || body.route !== path || body.state !== "partial" || !isObject(body.data)) return false;
+  try { assertAppEnvelope(path, body); } catch { return false; }
+  const data = body.data;
+  const sources = body.sources;
+  return data.source === "upstream"
+    && data.phase === "indexing"
+    && isCount(data.indexedCount)
+    && isNullableCount(data.providerTotal)
+    && (data.providerTotal === null || data.providerTotal >= data.indexedCount)
+    && isNullableTimestamp(data.indexedAt)
+    && typeof data.detailsComplete === "boolean"
+    && Number.isSafeInteger(data.pollAfterMs) && data.pollAfterMs >= 250 && data.pollAfterMs <= 5000
+    && isTimestamp(data.fetchedAt)
+    && Array.isArray(sources) && sources.length === 2
+    && sources[0].id === "licenses.ids" && sources[0].state === "ok"
+    && sources[1].id === "licenses.list"
+    && sources[1].state === (data.detailsComplete ? "ok" : "unavailable")
+    && (data.detailsComplete || sources[1].code === "LICENSE_INVENTORY_BUILDING");
+}
+
+export async function waitForHealthyAccountRead(path, readOnce, {
+  timeoutMs = 120_000,
+  now = Date.now,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+} = {}) {
+  const deadline = now() + timeoutMs;
+  let attempts = 0;
+  let read = null;
+  while (attempts < 1_000) {
+    attempts += 1;
+    read = await readOnce(path);
+    if (healthyAccountRead(path, read)) return { read, attempts, ready: true };
+    if (!isExpectedLicenseIndexProgress(path, read)) return { read, attempts, ready: false };
+    const remaining = deadline - now();
+    if (remaining <= 0) return { read, attempts, ready: false };
+    await sleep(Math.min(read.json.data.pollAfterMs, remaining));
+  }
+  return { read, attempts, ready: false };
 }
 
 function validTimestamp(value) {

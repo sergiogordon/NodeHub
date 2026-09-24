@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { healthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
+import { healthyAccountRead, waitForHealthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
 
 const preferences = {
   tenantId: "acct_0123456789abcdef0123456789abcdef",
@@ -203,4 +203,111 @@ test("account status acceptance permits nullable provider fields but validates n
     assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, kyc } } }), false);
   }
   assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, messaging: { ...data.messaging, unreadCount: "0" } } } }), false);
+});
+
+test("license index acceptance waits through a valid cold-build progress envelope", async () => {
+  const route = "/api/licenses/index";
+  let now = Date.now();
+  let calls = 0;
+  const timestamp = () => new Date(now).toISOString();
+  const progress = {
+    status: 200,
+    json: {
+      version: 1,
+      route,
+      state: "partial",
+      data: { source: "upstream", phase: "indexing", indexedCount: 0, providerTotal: 1, indexedAt: null, detailsComplete: false, pollAfterMs: 250, fetchedAt: timestamp() },
+      sources: [{ id: "licenses.ids", state: "ok" }, { id: "licenses.list", state: "unavailable", code: "LICENSE_INVENTORY_BUILDING" }],
+    },
+  };
+  const ready = {
+    status: 200,
+    json: {
+      version: 1,
+      route,
+      state: "ok",
+      data: { source: "upstream", phase: "ready", indexedCount: 1, providerTotal: 1, indexedAt: timestamp(), detailsComplete: true, pollAfterMs: null, fetchedAt: timestamp() },
+      sources: [{ id: "licenses.ids", state: "ok" }, { id: "licenses.list", state: "ok" }],
+    },
+  };
+  const result = await waitForHealthyAccountRead(route, async () => (++calls === 1 ? progress : ready), {
+    timeoutMs: 1_000,
+    now: () => now,
+    sleep: async ms => { now += ms; },
+  });
+  assert.equal(result.ready, true);
+  assert.equal(result.attempts, 2);
+  assert.equal(result.read.json.data.phase, "ready");
+});
+
+test("license index readiness polling fails closed for malformed progress or timeout", async () => {
+  const route = "/api/licenses/index";
+  const timestamp = new Date().toISOString();
+  const progress = {
+    status: 200,
+    json: {
+      version: 1,
+      route,
+      state: "partial",
+      data: { source: "upstream", phase: "indexing", indexedCount: 0, providerTotal: null, indexedAt: null, detailsComplete: false, pollAfterMs: 250, fetchedAt: timestamp },
+      sources: [{ id: "licenses.ids", state: "ok" }, { id: "licenses.list", state: "unavailable", code: "LICENSE_INVENTORY_BUILDING" }],
+    },
+  };
+  const timedOut = await waitForHealthyAccountRead(route, async () => progress, { timeoutMs: 0, now: () => 10 });
+  assert.equal(timedOut.ready, false);
+  assert.equal(timedOut.attempts, 1);
+
+  let calls = 0;
+  const malformed = { ...progress, json: { ...progress.json, sources: [{ id: "licenses.ids", state: "ok" }, { id: "licenses.list", state: "error" }] } };
+  const rejected = await waitForHealthyAccountRead(route, async () => { calls += 1; return malformed; }, { timeoutMs: 10_000 });
+  assert.equal(rejected.ready, false);
+  assert.equal(rejected.attempts, 1);
+  assert.equal(calls, 1, "malformed or failed-source responses are not treated as normal build progress");
+});
+
+test("inventory acceptance reconciles rows, indexed count, provider total, and all-count", () => {
+  const route = "/api/licenses/inventory";
+  const sourceIds = ["licenses.activation-credits", "licenses.groups", "licenses.ids", "licenses.list", "licenses.uno-summary"];
+  const indexedAt = new Date().toISOString();
+  const data = {
+    source: "upstream",
+    licenses: [{ id: "license-1" }],
+    summary: null,
+    groups: [],
+    groupsError: null,
+    activationCredits: 0,
+    providerTotal: 1,
+    indexedAt,
+    coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt, detailsComplete: true, metadataComplete: true },
+    counts: { all: 1, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 },
+    fetchedAt: indexedAt,
+  };
+  const valid = appRead(route, data, sourceIds);
+  assert.equal(healthyAccountRead(route, valid), true);
+  const inconsistent = [
+    { ...data, coverage: { ...data.coverage, indexedCount: 2 } },
+    { ...data, providerTotal: 2, coverage: { ...data.coverage, providerTotal: 2 } },
+    { ...data, counts: { ...data.counts, all: 2 } },
+    { ...data, providerTotal: 2 },
+  ];
+  for (const malformed of inconsistent) {
+    assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: malformed } }), false);
+  }
+});
+
+test("fleet performance acceptance rejects complete coverage with missing rows", () => {
+  const route = "/api/statistics/fleet-performance";
+  const data = {
+    source: "upstream",
+    totalLicenses: 1,
+    coverage: "complete",
+    startedAt: "2026-09-24T09:00:00.000Z",
+    fetchedAt: "2026-09-24T09:01:00.000Z",
+    rows: [{ licenseId: "license-1", nodeId: "node-1", leased: false, bound: false, flagged: false, uptime7d: null, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0 }],
+    metadataCoverage: { groups: "complete" },
+  };
+  const valid = appRead(route, data, ["licenses.ids", "statistics.license-performance"]);
+  assert.equal(healthyAccountRead(route, valid), true);
+  assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, totalLicenses: 2 } } }), false);
+  assert.equal(healthyAccountRead(route, { ...valid, json: { ...valid.json, data: { ...data, rows: [] } } }), false);
 });

@@ -27,7 +27,7 @@
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { acceptanceBaseUrl, acceptanceStateFile } from "./acceptance-target.mjs";
-import { healthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
+import { healthyAccountRead, waitForHealthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
 
 const BASE = acceptanceBaseUrl(process.env.ACCEPT_BASE_URL, process.argv.slice(2)[0]);
 const ORIGIN = new URL(BASE).origin;
@@ -100,6 +100,13 @@ async function call(path, { method = "GET", cookie, origin = ORIGIN, body, heade
   return { response, status: response.status, headers: response.headers, text, json };
 }
 
+async function readAccountRoute(path, cookie) {
+  if (path === "/api/licenses/index") {
+    return waitForHealthyAccountRead(path, route => call(route, { cookie }));
+  }
+  return { read: await call(path, { cookie }), attempts: 1 };
+}
+
 // The exact paths the browser client uses, so this exercises the real contract
 // instead of a guessed one.
 const ACCOUNT_READS = [
@@ -110,8 +117,8 @@ const ACCOUNT_READS = [
   // actually reads. Without these the wallet-signed lane never touched the
   // durable index it is supposed to gate, and a broken build/serve path would
   // have shipped behind a green acceptance run.
-  "/api/licenses/inventory",
   "/api/licenses/index",
+  "/api/licenses/inventory",
   "/api/licenses/search?q=zzz",
   "/api/rewards/allocations?page=1",
   "/api/rewards/withdrawals?page=1",
@@ -150,9 +157,10 @@ if (RESUME) {
   );
 
   for (const path of ACCOUNT_READS) {
-    const read = await call(path, { cookie: browser.header() });
+    const { read, attempts } = await readAccountRoute(path, browser.header());
     record(`GET ${path} still answers after the redeploy`, read.status === 200, `status=${read.status} state=${read.json?.state ?? read.json?.error?.code ?? "unknown"}`);
-    record(`GET ${path} returns a complete validated envelope`, healthyAccountRead(path, read), `state=${read.json?.state ?? "missing"} phase=${read.json?.data?.phase ?? "n/a"}`);
+    const polls = path === "/api/licenses/index" ? ` attempts=${attempts}` : "";
+    record(`GET ${path} returns a complete validated envelope`, healthyAccountRead(path, read), `state=${read.json?.state ?? "missing"} phase=${read.json?.data?.phase ?? "n/a"}${polls}`);
   }
 
   const logout = await call("/api/auth/logout", { method: "POST", cookie: browser.header(), body: {} });
@@ -328,11 +336,11 @@ if (signedIn) {
   );
 
   for (const path of ACCOUNT_READS) {
-    const read = await call(path, { cookie: browser.header() });
+    const { read, attempts } = await readAccountRoute(path, browser.header());
     record(
       `GET ${path} answers for the signed-in account`,
       healthyAccountRead(path, read),
-      `status=${read.status} state=${read.json?.state ?? read.json?.error?.code ?? "unknown"}`,
+      `status=${read.status} state=${read.json?.state ?? read.json?.error?.code ?? "unknown"}${path === "/api/licenses/index" ? ` attempts=${attempts}` : ""}`,
     );
   }
 
