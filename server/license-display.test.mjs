@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatRelativeTime, maskIdentifier } from "../src/lib/license-display.ts";
+import { abbreviateLicenseIdentifier, formatRelativeTime, licenseDisplayName, maskIdentifier } from "../src/lib/license-display.ts";
 import { licenseNavigation, orderLicenseRecords } from "../src/lib/license-navigation.ts";
 import { deriveUloMicros, shareLabel } from "../src/lib/license-share.ts";
 
@@ -10,6 +10,15 @@ test("license display helpers mask only the on-screen identifier", () => {
   assert.equal(maskIdentifier(id, false), id);
   assert.equal(maskIdentifier("short", true), "short");
   assert.equal(maskIdentifier(null, true), "—");
+});
+
+test("unnamed licenses use a four-character prefix and suffix without changing aliases", () => {
+  const id = "0x0123456789abcdef";
+  assert.equal(abbreviateLicenseIdentifier(id), "0x01…cdef");
+  assert.equal(abbreviateLicenseIdentifier("short"), "short");
+  assert.equal(licenseDisplayName(null, id), "0x01…cdef");
+  assert.equal(licenseDisplayName("  Primary device  ", id), "Primary device");
+  assert.equal(licenseDisplayName("", null), "—");
 });
 
 test("relative license times use stable, readable UTC-independent labels", () => {

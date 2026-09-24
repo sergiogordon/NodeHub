@@ -19,6 +19,7 @@ import { connectionPresentation } from "./lib/connection-state";
 import { ConnectAccountCard } from "./components/account-connection";
 import { clearResourceCache, startResourceRead, type Resource } from "./lib/resource-state";
 import { createLicenseRouteRef, parseInsightsState, parseLicenseViewState, replaceLicenseViewState, resolveLicenseRouteRef, useDashboardPage } from "./lib/navigation";
+import { shouldAutoStartLicenseRewardScan } from "./lib/license-reward-scan";
 import { DashboardShell } from "./components/dashboard-shell";
 import type { HistoryContext } from "./components/license-history";
 import type { LicenseEvaluationState } from "./components/license-inspector";
@@ -228,7 +229,30 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisa
   const [verifiedAliases, setVerifiedAliases] = useState<Record<string, string>>({});
   const [navigationRows, setNavigationRows] = useState<LicenseRecord[] | null>(null);
   const openerRef = useRef<HTMLButtonElement | null>(null);
+  const rewardScanCatalogKey = useRef<string | null>(null);
   const rows = snapshot?.data?.licenses;
+  useEffect(() => {
+    const owner = historyContext?.identity;
+    const catalog = snapshot?.data;
+    if (!scan || !catalog || !shouldAutoStartLicenseRewardScan({
+      owner,
+      coverage: catalog.coverage,
+      phase: snapshotStatus.phase,
+      partial: snapshot?.partial,
+      refreshing: snapshotStatus.refreshing,
+      scanLoading: scan.resource?.loading,
+    })) return;
+    const key = `${owner}:${historyContext?.revision ?? 0}:${catalog.indexedAt ?? ""}`;
+    if (rewardScanCatalogKey.current === key) return;
+    const catalogTime = catalog.indexedAt ? Date.parse(catalog.indexedAt) : Number.NaN;
+    const reportTime = scan.data?.fetchedAt ? Date.parse(scan.data.fetchedAt) : Number.NaN;
+    if (Number.isFinite(catalogTime) && Number.isFinite(reportTime) && reportTime >= catalogTime) {
+      rewardScanCatalogKey.current = key;
+      return;
+    }
+    rewardScanCatalogKey.current = key;
+    scan.refresh();
+  }, [historyContext?.identity, historyContext?.revision, scan?.data, scan?.refresh, scan?.resource?.loading, snapshot?.data, snapshot?.partial, snapshotStatus.phase, snapshotStatus.refreshing]);
   const inventory = useMemo(() => rows?.map(row => Object.hasOwn(verifiedAliases, row.id) ? { ...row, alias: verifiedAliases[row.id] } : row), [rows, verifiedAliases]);
   const selected = selectedRecord?.id === selectedLicense ? selectedRecord : inventory?.find(row => row.id === selectedLicense);
   const performance = scan?.data?.rows ?? [];
@@ -443,7 +467,7 @@ export function App() {
   const [handoffState, setHandoffState] = useState<DistributionHandoff>(() => ({ identity, sessionKey, licenseIds: [] }));
   const [licenseWorkingState, setLicenseWorkingState] = useState<import("./components/license-inventory").LicenseInventoryWorkingState>(() => {
     const view = parseLicenseViewState();
-    return { query: view.query, sortBy: view.sortBy, selectedIds: [] };
+    return { query: view.query, sortBy: view.sortBy, selectedIds: [], rewardWindow: "24h" };
   });
   // `handoff` is derived, so even before the reset effect commits, a handoff
   // from another identity or session is resolved as empty rather than presented
@@ -494,7 +518,7 @@ export function App() {
     setNodePage(1);
     setEarningCounts(null);
     const view = parseLicenseViewState();
-    setLicenseWorkingState({ query: view.query, sortBy: view.sortBy, selectedIds: [] });
+    setLicenseWorkingState({ query: view.query, sortBy: view.sortBy, selectedIds: [], rewardWindow: "24h" });
   }, [sessionKey]);
   const updateLicenseWorkingState = useCallback((patch: Partial<import("./components/license-inventory").LicenseInventoryWorkingState>) => {
     setLicenseWorkingState(current => {
@@ -505,9 +529,9 @@ export function App() {
   }, []);
   const summary = useResource(authenticated && ["Overview", "Rewards", "Trends", "Insights", "Tasks"].includes(active) && !(active === "Insights" && ["network", "reward-review"].includes(insightsState.view)), loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
   const pendingLicenseRewards = useResource(pendingRewardsReady, pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession, { cacheKey: `pending-rewards:${identity}`, scopeKey: sessionKey });
-  // One account-scoped, on-demand scan is shared by Licenses, Nodes, Insights,
-  // and Trends. Keeping it above route changes retains a completed result while
-  // avoiding a full-fleet request merely because a route mounted.
+  // One account-scoped scan is shared by Licenses, Nodes, Insights, and Trends.
+  // Licenses requests it after the complete catalog is ready; other routes can
+  // still ask for it explicitly. Keeping it above route changes retains results.
   const fleet = useFleetPerformanceScan(authenticated ? identity : "signed-out", revision, expireSession);
   // Once requested, retain the account's catalog resource across navigation so
   // leaving Licenses does not suspend a build until the operator comes back.

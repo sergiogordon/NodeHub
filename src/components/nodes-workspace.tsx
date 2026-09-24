@@ -4,7 +4,7 @@ import type { LicensePendingRewards, LicenseRecord, PageInfo, StatisticsOverview
 import { useLicenseDirectorySearch } from "../lib/license-directory-search";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
-import { maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
+import { licenseDisplayName, maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
 import { downloadCsv } from "../lib/csv";
 import { operatorContextHref, useOperatorContext } from "../lib/operator-context";
 import type { FleetScanResource } from "../lib/fleet-scan-resource";
@@ -77,7 +77,7 @@ function relationshipLabel(row: NodeRow) {
 }
 
 function displayName(row: NodeRow) {
-  return row.alias?.trim() || row.licenseId || "Unnamed license";
+  return licenseDisplayName(row.alias, row.licenseId);
 }
 
 function matchesLocalNodeQuery(row: RowWithRecord, query: string) {

@@ -405,6 +405,8 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.match(readFileSync(new URL("../src/components/license-alias-editor.tsx", import.meta.url), "utf8"), /Live save unavailable/);
   const inventory = render("LicenseInventory", inventoryProps({ licenses: [license] }));
   assert.match(inventory, /Open license My device/);
+  assert.match(inventory, /Rewards · 24H/);
+  assert.match(inventory, /aria-pressed="true">24H<\/button>/);
   assert.match(inventory, /role="table"/);
   // The default table is the reduced seven-column set: select, identity,
   // status, uptime/health, rewards, lease end, and open.
@@ -419,6 +421,25 @@ test("license workspace separates concise operational facts from technical IDs a
   assert.match(inventory, /name="license-search"/);
   assert.doesNotMatch(inventory, /Add to pool/);
   assert.match(inventory, /Inventory data freshness/);
+  const waitingForScan = render("LicenseInventory", inventoryProps({ licenses: [license], scan: { resource: null, data: null, requested: false, refresh() {}, cancel() {} } }));
+  assert.match(waitingForScan, /Full fleet rewards/);
+  assert.match(waitingForScan, /Complete 24H, 7D, and 30D per-license report/);
+  assert.match(waitingForScan, /The read-only scan starts after the complete account inventory is ready/);
+  const unaliased = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }] }));
+  assert.match(unaliased, /0x01…cdef/);
+  assert.doesNotMatch(unaliased, /Unnamed License/);
+  const report = {
+    source: "upstream", totalLicenses: 1, coverage: "complete",
+    startedAt: "2026-09-23T05:29:00.000Z", fetchedAt: "2026-09-23T05:30:00.000Z",
+    rows: [{ licenseId: "0x0123456789abcdef", nodeId: "node-a", alias: null, leased: false, bound: true, flagged: false, uptime7d: 0.95, ups24hMicros: 1000000, ups7dMicros: 7000000, ups30dMicros: 30000000, upsAllMicros: 50000000, groups: null }],
+  };
+  const scan = { data: report, requested: true, refresh() {}, cancel() {}, resource: { identity: "test-account:0:fleet-performance", data: report, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] } };
+  const reported = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }], scan }));
+  assert.match(reported, /\$1\.00/);
+  assert.match(reported, /Full fleet · received Sep 23, 2026, 5:30 AM UTC/);
+  const selected30d = render("LicenseInventory", inventoryProps({ licenses: [{ ...license, id: "0x0123456789abcdef", alias: null }], scan, workingState: { query: "", sortBy: "alias", selectedIds: [], rewardWindow: "30d" } }));
+  assert.match(selected30d, /Rewards · 30D/);
+  assert.match(selected30d, /\$30\.00/);
   const inspectorSource = readFileSync(new URL("../src/components/license-inspector.tsx", import.meta.url), "utf8");
   assert.match(inspectorSource, /aria-label="Focused license inspector"/);
   assert.doesNotMatch(inspectorSource, /Set alias|Review lease|Message ULO|Evaluate|Pending|UNO \/ ULO/);
@@ -720,7 +741,7 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
 
   const dispenserSource = readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8");
   const licensePass = render("DispenserWorkspace", dispenserProps({ indexedAt: today + "T11:00:00.000Z", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }] }));
-  assert.match(licensePass, /Dispenser pool/); assert.match(dispenserSource, /Public dispenser/); assert.match(dispenserSource, /Pool inventory/); assert.match(dispenserSource, /Dispenser activity/);
+  assert.match(licensePass, /Loading durable dispenser configuration/); assert.match(dispenserSource, /Public dispenser/); assert.match(dispenserSource, /Pool inventory/); assert.match(dispenserSource, /Dispenser activity/);
   assert.match(dispenserSource, /Configured membership is durable/); assert.match(dispenserSource, /Visitors receive a lease code/);
   assert.doesNotMatch(licensePass, /Prepare local draft|Publishing unavailable|Build a license pass/);
   assert.match(dispenserSource, /getLicensePassConfig/); assert.match(dispenserSource, /updateLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
@@ -895,7 +916,7 @@ test("Trends provides a native account-wide chart surface and per-license histor
   assert.doesNotMatch(trendsSource, /<EarningLicenses|<FleetPerformanceScan|<PerformanceHighlights|<NetworkAnalytics|MetricStrip/);
 });
 
-test("whole-fleet analytics stays on-demand and exposes complete-scan controls", () => {
+test("explicit fleet analysis controls remain available on other routes", () => {
   const html = render("FleetPerformanceScan", { identity: "test-account", revision: 0, onUnauthorized() {} });
   const sourceText = readFileSync(new URL("../src/components/fleet-performance-scan.tsx", import.meta.url), "utf8");
   assert.match(html, /Full fleet analysis/);

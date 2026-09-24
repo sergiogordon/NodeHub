@@ -4,7 +4,7 @@ import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
 import type { LicensesOverview, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
-import { formatRelativeTime, maskIdentifier } from "../lib/license-display";
+import { formatRelativeTime, licenseDisplayName, maskIdentifier } from "../lib/license-display";
 import { formatUptime } from "../lib/uptime-format";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -84,7 +84,7 @@ export function LicenseInspector({ license, performance, masked = false, identit
     <CardHeader className="license-inspector-header">
       <div className="min-w-0">
         <p className="license-inspector-kicker">Focused license</p>
-        <CardTitle className="truncate">{license.alias || "Unnamed License"}</CardTitle>
+        <CardTitle className="truncate">{licenseDisplayName(license.alias, license.id)}</CardTitle>
         <p className="license-inspector-id" title={maskedId}>{maskedId}</p>
       </div>
       <Badge variant={tone(currentStage)}>{currentStage}</Badge>

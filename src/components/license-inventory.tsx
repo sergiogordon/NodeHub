@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef,
 import { ArrowRight, Download, PackageOpen, RefreshCw, Search, X } from "lucide-react";
 import type { LicenseGroup, LicenseRecord, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
-import { formatRelativeTime, maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
+import { formatRelativeTime, licenseDisplayName, maskIdentifier, useLicenseIdsMasked } from "../lib/license-display";
 import { licensePassEligibility } from "../lib/license-pass";
 import { formatUptime } from "../lib/uptime-format";
 import { LicenseInspector } from "./license-inspector";
@@ -11,7 +11,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { MetricStrip } from "./metric-strip";
-import { licenseRewardWindowToOperatorWindow, operatorWindowToLicenseRewardWindow, useOperatorContext } from "../lib/operator-context";
+import { useOperatorContext } from "../lib/operator-context";
 import { downloadCsv } from "../lib/csv";
 import { licenseInventoryProgressLabel } from "../lib/license-directory-search";
 import type { FleetScanResource } from "../lib/fleet-scan-resource";
@@ -30,6 +30,7 @@ export type LicenseInventoryWorkingState = {
   query: string;
   sortBy: SortKey;
   selectedIds: string[];
+  rewardWindow?: RewardWindow;
 };
 
 /** What the operator asked the action surface to do, handed to the route owner. */
@@ -182,7 +183,7 @@ const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, se
   const uptime = performance?.uptime7d ?? license.uptime;
   const reward = displayRewardValue(performance, rewardWindow);
   const maskedId = maskIdentifier(license.id, masked, 8, 6);
-  const label = license.alias || maskedId;
+  const label = licenseDisplayName(license.alias, license.id);
   const assignment = license.isBound === true ? "Assigned" : license.isBound === false ? "Unassigned" : "Not reported";
   const leaseState = license.isLeased === true ? "Leased" : license.isLeased === false ? "Unleased" : "Lease not reported";
   const checkin = license.validationLastSuccessAt ? formatRelativeTime(license.validationLastSuccessAt, now) : null;
@@ -190,13 +191,13 @@ const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, se
   // license; a Shift-click extends the selection from the last anchor instead of
   // toggling one row at a time.
   return <div className={`license-grid license-row${selected ? " is-selected" : ""}${focused ? " is-focused" : ""}`} role="row" aria-rowindex={rowIndex} onContextMenu={event => { event.preventDefault(); onMenu(license, event); }} onKeyDown={event => { if (isContextMenuKey(event)) { event.preventDefault(); onMenu(license, event); } }}>
-    <div className="license-cell license-select-cell" role="cell"><input type="checkbox" checked={selected} onChange={event => onToggle(license, { shift: (event.nativeEvent as MouseEvent).shiftKey === true })} aria-label={`Select ${license.alias || maskedId}`} /></div>
+    <div className="license-cell license-select-cell" role="cell"><input type="checkbox" checked={selected} onChange={event => onToggle(license, { shift: (event.nativeEvent as MouseEvent).shiftKey === true })} aria-label={`Select ${label}`} /></div>
     <div className="license-cell license-identity-cell" role="cell">
-      <button type="button" className="license-identity-button min-h-11" onClick={() => onFocus(license)} aria-label={"Focus license " + label} aria-pressed={focused} title={maskedId}><span className="license-name">{license.alias || "Unnamed License"}</span><span className="license-subline">{maskedId}</span></button>
+      <button type="button" className="license-identity-button min-h-11" onClick={() => onFocus(license)} aria-label={"Focus license " + label} aria-pressed={focused} title={maskedId}><span className="license-name">{label}</span><span className="license-subline">{maskedId}</span></button>
     </div>
     <div className="license-cell" role="cell"><Badge variant={statusTone(stage)}>{stage}</Badge><span className="license-cell-note">{assignment} · {leaseState}</span>{license.flagReason ? <span className="license-cell-note">{license.flagReason}</span> : null}</div>
     <div className="license-cell license-number-cell" role="cell"><span className={uptime == null ? "license-unavailable" : "license-number"}>{formatUptime(uptime)}</span><span className="license-cell-note">{checkin ? `Check-in ${checkin}` : "Check-in not reported"}</span></div>
-    <div className="license-cell license-number-cell" role="cell"><span className={reward == null ? "license-unavailable" : "license-number"}>{formatRewardsUsd(reward)}</span><span className="license-cell-note">UNO · {rewardWindow === "24h" ? "1D" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</span></div>
+    <div className="license-cell license-number-cell" role="cell"><span className={reward == null ? "license-unavailable" : "license-number"}>{formatRewardsUsd(reward)}</span><span className="license-cell-note">UNO · {rewardWindow === "24h" ? "24H" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</span></div>
     <div className="license-cell" role="cell"><span className="license-last-seen" title={license.leaseTo ? formatTimestampUtc(license.leaseTo) : undefined}>{formatDate(license.leaseTo)}</span><span className="license-cell-note">{license.isLeased === true ? "Lease ends" : "Lease end"}</span></div>
     <div className="license-cell license-row-action" role="cell"><Button variant="ghost" size="icon" onClick={event => onOpen(license, event.currentTarget)} aria-label={`Open license ${label} in full workspace`} title="Open full license workspace"><ArrowRight size={16} aria-hidden="true" /></Button></div>
   </div>;
@@ -207,7 +208,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   snapshot: { data: LicenseInventorySnapshotView | null; loading: boolean; error?: string | null; partial?: boolean } | null;
   /** What the snapshot read is doing right now, so a build is never rendered as failure. */
   snapshotStatus: LicenseInventorySnapshotStatus;
-  /** Shared account-scoped full-fleet scan. It is on-demand and retained across routes. */
+  /** Shared account-scoped scan; Licenses starts it after its complete catalog is ready. */
   scan?: FleetScanResource;
   /** The complete fleet-performance scan, joined to the catalog by license ID. */
   performance?: StatisticsOverview["licensePerformance"];
@@ -243,7 +244,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const [query, setQuery] = useState(workingState?.query ?? "");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => context.status as StatusFilter);
   const [sortBy, setSortBy] = useState<SortKey>(workingState?.sortBy ?? "alias");
-  const [rewardWindow, setRewardWindow] = useState<RewardWindow>(() => operatorWindowToLicenseRewardWindow(context.window));
+  const [rewardWindow, setRewardWindow] = useState<RewardWindow>(() => workingState?.rewardWindow ?? "24h");
   // Seeded synchronously so the handed-off rows are already checked on the
   // first paint, including the server render; the effect below keeps it in
   // step when the handoff or the catalog changes afterwards.
@@ -386,8 +387,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     setSelectedIds(new Set(handoffSelectionKey.split(",").filter(id => known.has(id))));
   }, [handoffSelectionKey, inventoryIdKey, workingState]);
   useEffect(() => { setStatusFilter(context.status as StatusFilter); }, [context.status]);
-  useEffect(() => { setRewardWindow(operatorWindowToLicenseRewardWindow(context.window)); }, [context.window]);
-
+  useEffect(() => { if (workingState?.rewardWindow) setRewardWindow(workingState.rewardWindow); }, [workingState?.rewardWindow]);
   const rememberWorkingState = useCallback((patch: Partial<LicenseInventoryWorkingState>) => onWorkingStateChange?.(patch), [onWorkingStateChange]);
   const updateQuery = (value: string) => { setQuery(value); rememberWorkingState({ query: value }); };
   const updateSort = (value: SortKey) => { setSortBy(value); rememberWorkingState({ sortBy: value }); };
@@ -473,7 +473,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     // workspace understands, so those two stay out of the URL patch.
     if (value === "all" || value === "reporting" || value === "leased" || value === "bound" || value === "flagged" || value === "transit") updateContext({ status: value });
   };
-  const changeRewardWindow = (value: RewardWindow) => { setRewardWindow(value); const nextWindow = licenseRewardWindowToOperatorWindow(value); if (nextWindow) updateContext({ window: nextWindow }); };
+  const changeRewardWindow = (value: RewardWindow) => { setRewardWindow(value); rememberWorkingState({ rewardWindow: value }); };
   const focusLicense = useCallback((license: License) => { setFocusedLicenseId(license.id); }, []);
   const clearFilters = () => { updateQuery(""); changeStatusFilter("all"); };
   const exportCsv = () => {
@@ -528,14 +528,24 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   // not carry it: while the catalog is partial the field promises nothing.
   const searchPlaceholder = inventory.length && !catalogPartial ? `Search all ${inventory.length.toLocaleString()} licenses by alias or last 4` : "Search licenses by alias or last 4";
   const tableBusy = snapshotLoading || rebuilding || searchPending || effectivePerformanceLoading;
-  const liveSummaryDetail = effectivePerformanceUnavailable ? "Snapshot data" : effectivePerformanceLoading ? "Waiting for live refresh" : scan && !scan.requested && !scan.data ? "Run on demand" : "Live refresh";
+  const liveSummaryDetail = effectivePerformanceUnavailable
+    ? "Snapshot data"
+    : effectivePerformanceLoading
+      ? "Complete scan in progress"
+      : scan?.data
+        ? `Complete scan received ${formatTimestampUtc(scan.data.fetchedAt)} UTC`
+        : scan
+          ? "Waiting for complete inventory"
+          : "Live refresh";
   const liveFreshnessDetail = effectivePerformanceUnavailable
     ? "status, uptime, and rewards stay on snapshot values because the live scan is unavailable"
     : effectivePerformanceLoading
-      ? "status, uptime, and rewards stay on snapshot values until the live scan lands"
-      : scan && !scan.requested && !scan.data
-        ? "status, uptime, and rewards stay on snapshot values until a full-fleet scan is requested"
-      : "status, uptime, and rewards use the live scan when returned";
+      ? "snapshot values stay visible until complete ownership coverage is confirmed"
+      : scan?.data
+        ? "status, uptime, and rewards use the complete provider report"
+        : scan
+          ? "the read-only reward scan starts after the complete inventory is ready"
+          : "status, uptime, and rewards use the live scan when returned";
   const emptyMessage = snapshotData == null
     ? snapshotUnavailable ? "The complete account inventory is unavailable right now." : rebuilding ? "Loading the complete account inventory… building index." : "Loading the complete account inventory…"
     : inventory.length && !visibleInventory.length ? detailsPending && statusFilter !== "all" ? "Status filters become available when detailed inventory metadata finishes indexing." : "No returned licenses match these filters."
@@ -579,14 +589,14 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
         <div className="license-rail" role="search" aria-label="License inventory filters">
         <div className="license-filter-bar"><label className="license-search-field"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input aria-label="Search all licenses by alias, ID, node, or device" name="license-search" autoComplete="off" type="search" placeholder={searchPlaceholder} value={query} onChange={event => updateQuery(event.target.value)} /><Search className="license-search-icon" size={16} aria-hidden="true" /></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => updateSort(event.target.value as SortKey)}><option value="alias">Alias</option><option value="uptime">Highest uptime</option><option value="rewards">Highest rewards</option><option value="leaseEnd">Lease ending soon</option></select></label><label className="inline-flex min-h-10 items-center gap-2 text-xs text-[var(--text-muted)]"><input type="checkbox" checked={masked} onChange={event => setMasked(event.target.checked)} aria-label="Mask license IDs" />Mask IDs</label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear <X size={14} aria-hidden="true" /></Button>}</div>
         <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} disabled={detailsPending && key !== "all"} pending={detailsPending && key !== "all"} onClick={() => changeStatusFilter(key)} />)}</div>
-        <div className="license-rail-row license-rail-secondary"><div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>1D</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div><span className="license-view-label">Reward window · UNO</span></div>
+        <div className="license-rail-row license-rail-secondary"><div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>24H</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div><span className="license-view-label">Reward window · UNO</span></div>
         </div>
       {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => updateSelected(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Open License Pass with these licenses ready to configure in the durable dispenser pool." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Add to pool</Button><LicenseActionsToolbar items={selectionItems} busy={evaluateBusy} onSelect={action => runLicenseAction(action, selectedRows)} /></div></div>}
       {actionNotice && <LicenseActionNotice tone={actionNotice.tone}>{actionNotice.text}</LicenseActionNotice>}
       {evaluation && <div className="license-action-result" role="status" aria-label="Holder evaluation results">
         <p className="panel-note">Holder evaluation · {formatTimestampUtc(evaluation.checkedAt)}</p>
         <ul className="license-action-result-list">
-          {evaluation.outcomes.map(outcome => <li key={outcome.licenseId}><span className="license-action-result-license">{inventoryById.get(outcome.licenseId)?.alias || maskIdentifier(outcome.licenseId, masked, 8, 6)}</span><span className="license-action-result-state">{evaluationStateLabel(outcome)}</span></li>)}
+          {evaluation.outcomes.map(outcome => <li key={outcome.licenseId}><span className="license-action-result-license">{licenseDisplayName(inventoryById.get(outcome.licenseId)?.alias, outcome.licenseId)}</span><span className="license-action-result-state">{evaluationStateLabel(outcome)}</span></li>)}
         </ul>
       </div>}
       {groupPicker && <section className="license-action-result" aria-label="Add licenses to a group">
@@ -604,12 +614,12 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
         {effectivePerformanceLoading && !effectivePerformanceUnavailable && <p role="status" className="loading-line mb-3">Loading the live status, uptime, and reward overlay…</p>}
         {snapshot?.error && snapshotData && phase === "ready" && !rebuilding && <p role="status" className="state-callout mb-3 p-3 text-sm">The inventory refresh could not be confirmed. Showing the previous complete snapshot; try Refresh inventory again when the provider is available.</p>}
         {effectivePerformanceUnavailable && <p role="status" className="state-callout mb-3 p-3 text-sm">The live overlay is unavailable; showing snapshot values.</p>}
-        {scan && <FleetScanControl analysis={scan} compact disabled={scanDisabled} />}
+        {scan && <FleetScanControl analysis={scan} compact disabled={scanDisabled} autoStart />}
         <div className="license-table-meta"><span>{rowLabel}</span></div>
-        <div className="license-freshness" role="note" aria-label="Inventory data freshness"><span><strong>Snapshot</strong> {snapshotFreshness}; <strong>Live overlay</strong> {liveSummaryDetail} · {liveFreshnessDetail}. Provider-reported UNO rewards stay unreported when not returned, and snapshot check-ins may be up to seven days old.</span></div>
+        <div className="license-freshness" role="note" aria-label="Inventory data freshness"><span><strong>Snapshot</strong> {snapshotFreshness}; <strong>Live overlay</strong> {liveSummaryDetail} · {liveFreshnessDetail}. The 24H value uses the provider-reported 24-hour field; the scan timestamp shows when the report was received.</span></div>
         <p id={scrollNoteId} className="license-table-scroll-note">The inventory scrolls inside its own frame; use it to reach status, uptime/health, rewards, lease end, and open controls without moving the page.</p>
         <div ref={tableViewport} className={`license-table-wrap${virtualized ? " is-virtualized" : ""}`} role="table" tabIndex={0} aria-describedby={`${scrollNoteId}${visibleInventory.length ? "" : ` ${emptyStateId}`}`} aria-label="License inventory table" aria-busy={tableBusy ? true : undefined} aria-rowcount={visibleInventory.length + 1} aria-colcount={7} data-virtualized={virtualized ? "true" : undefined}>
-          <div className="license-grid license-table-head" role="row" aria-rowindex={1}><div className="license-cell license-select-cell" role="columnheader"><input ref={headerCheckbox} type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={visibleInventory.length === 0} aria-label={`Select all ${visibleInventory.length.toLocaleString()} licenses matching the current filters`} /></div><div className="license-cell" role="columnheader">License</div><div className="license-cell" role="columnheader">Status</div><div className="license-cell" role="columnheader">Uptime / health</div><div className="license-cell" role="columnheader">Rewards · {rewardWindow === "24h" ? "1D" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</div><div className="license-cell" role="columnheader">Lease end</div><div className="license-cell" role="columnheader"><span className="sr-only">Open</span></div></div>
+          <div className="license-grid license-table-head" role="row" aria-rowindex={1}><div className="license-cell license-select-cell" role="columnheader"><input ref={headerCheckbox} type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={visibleInventory.length === 0} aria-label={`Select all ${visibleInventory.length.toLocaleString()} licenses matching the current filters`} /></div><div className="license-cell" role="columnheader">License</div><div className="license-cell" role="columnheader">Status</div><div className="license-cell" role="columnheader">Uptime / health</div><div className="license-cell" role="columnheader">Rewards · {rewardWindow === "24h" ? "24H" : rewardWindow === "all" ? "All" : rewardWindow.toUpperCase()}</div><div className="license-cell" role="columnheader">Lease end</div><div className="license-cell" role="columnheader"><span className="sr-only">Open</span></div></div>
           {visibleInventory.length && virtualized && virtualWindow.start > 0 ? <div className="license-virtual-spacer" style={{ height: virtualWindow.start * LICENSE_VIRTUAL_ROW_HEIGHT }} aria-hidden="true" /> : null}
           {visibleInventory.length
             ? mountedInventory.map((row, index) => <LicenseRow key={row.id} license={row} rowIndex={virtualWindow.start + index + 2} performance={performanceByLicense.get(row.id)} selected={selectedIds.has(row.id)} focused={focusedLicenseId === row.id} rewardWindow={rewardWindow} masked={masked} now={now} onToggle={selectRow} onFocus={focusLicense} onOpen={onOpen} onMenu={openRowMenu} />)
@@ -621,7 +631,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
     </Card>
     {/* Outside the panel, which clips its own overflow: the row menu is fixed to
         the viewport and would otherwise be trimmed by the inventory frame. */}
-    {menuLicense && <LicenseActionsContextMenu items={menuItems} position={rowMenu?.position ?? { x: 0, y: 0 }} label={`Actions for ${menuLicense.alias || maskIdentifier(menuLicense.id, masked, 8, 6)}`} returnFocusTo={rowMenu?.focusTarget ?? null} onSelect={action => runLicenseAction(action, menuRows)} onClose={() => setRowMenu(null)} />}
+    {menuLicense && <LicenseActionsContextMenu items={menuItems} position={rowMenu?.position ?? { x: 0, y: 0 }} label={`Actions for ${licenseDisplayName(menuLicense.alias, menuLicense.id)}`} returnFocusTo={rowMenu?.focusTarget ?? null} onSelect={action => runLicenseAction(action, menuRows)} onClose={() => setRowMenu(null)} />}
     {focusedLicense && <LicenseInspector license={focusedLicense} performance={focusedPerformance} masked={masked} identity={identity} onOpen={() => onOpen(focusedLicense)} />}
     </div>
   </div>;

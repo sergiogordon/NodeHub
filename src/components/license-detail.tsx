@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Clipboard, Check, LoaderCircle, MessageSquare, SlidersHorizontal, Waypoints } from "lucide-react";
 import type { LicensePendingRewards, LicensesOverview, LicensePerformanceGroup, StatisticsOverview } from "../lib/bff-client";
 import { formatDate, formatRewardsUsd, formatTimestampUtc } from "../lib/reward-format";
-import { formatRelativeTime, maskIdentifier } from "../lib/license-display";
+import { formatRelativeTime, licenseDisplayName, maskIdentifier } from "../lib/license-display";
 import { formatUptime } from "../lib/uptime-format";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
@@ -166,7 +166,7 @@ export function LicenseDetail({
         <div className="min-w-0">
           <p className="license-detail-kicker">License workspace</p>
           <div className="license-detail-heading">
-            <h2 id="license-detail-title" ref={heading} tabIndex={-1} className="license-detail-title">{displayAlias || "Unnamed License"}</h2>
+            <h2 id="license-detail-title" ref={heading} tabIndex={-1} className="license-detail-title">{licenseDisplayName(displayAlias, license.id)}</h2>
             <Badge variant={license.isOnline === true ? "success" : license.flagged === true ? "warning" : "muted"}>{connection}</Badge>
             {license.flagged && <Badge variant="warning">Flagged</Badge>}
             <EvaluationBadge state={evaluation} />

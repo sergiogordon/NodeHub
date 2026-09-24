@@ -65,6 +65,15 @@ export function maskIdentifier(value: string | null | undefined, masked: boolean
   return `${value.slice(0, head)}…${value.slice(-tail)}`;
 }
 
+export function abbreviateLicenseIdentifier(value: string | null | undefined) {
+  if (!value) return "—";
+  return value.length > 8 ? `${value.slice(0, 4)}…${value.slice(-4)}` : value;
+}
+
+export function licenseDisplayName(alias: string | null | undefined, id: string | null | undefined) {
+  return alias?.trim() || abbreviateLicenseIdentifier(id);
+}
+
 export function formatRelativeTime(value: string | null | undefined, now = Date.now()) {
   if (!value) return "—";
   const timestamp = Date.parse(value);
