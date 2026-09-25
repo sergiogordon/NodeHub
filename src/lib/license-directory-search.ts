@@ -146,11 +146,15 @@ export function mergeLicenseInventoryRead(
   { attemptsExhausted = false }: { attemptsExhausted?: boolean } = {},
 ): Resource<LicenseInventorySnapshot> {
   const carried = previous && previous.identity === key ? previous : null;
+  const retainedReadMetadata = () => ({
+    partial: value.partial || carried?.partial === true,
+    missing: [...new Set([...(carried?.missing ?? []), ...value.missing])],
+  });
   if (value.loading) return carried ? { ...carried, loading: true } : value;
   const before = carried?.data ?? null;
   const next = value.data;
   if (next?.delivery === "unchanged" && before && before.licenses.length > 0) {
-    return { ...value, data: { ...before, fetchedAt: next.fetchedAt, delivery: "full" } };
+    return { ...value, ...retainedReadMetadata(), data: { ...before, fetchedAt: next.fetchedAt, delivery: "full" } };
   }
   // Prefix rows are not a build's progress marker: they are the account's own
   // first pages, already read. A building answer - the durable build reporting
@@ -158,7 +162,7 @@ export function mergeLicenseInventoryRead(
   // of the durable build would flicker between its rows and an empty table every
   // poll. The complete answer below still replaces the prefix outright.
   if (next?.coverage.state === "building" && before?.coverage.state === "building" && before.licenses.length > 0) {
-    return { ...value, data: before };
+    return { ...value, ...retainedReadMetadata(), data: before };
   }
   const rebuildingCoverage = next?.coverage.state === "building"
     ? { indexedCount: next.coverage.indexedCount, providerTotal: next.coverage.providerTotal }
@@ -168,6 +172,7 @@ export function mergeLicenseInventoryRead(
   if (next && rebuildingCoverage && before?.coverage.state === "complete") {
     return {
       ...value,
+      ...retainedReadMetadata(),
       data: {
         ...next,
         licenses: before.licenses,
@@ -182,7 +187,7 @@ export function mergeLicenseInventoryRead(
       },
     };
   }
-  if (!next && value.error && before?.coverage.state === "building") return attemptsExhausted && before.licenses.length === 0 ? value : { ...value, data: before };
+  if (!next && value.error && before?.coverage.state === "building") return attemptsExhausted && before.licenses.length === 0 ? value : { ...value, ...retainedReadMetadata(), data: before };
   // A forced rebuild can fail after a complete catalog was already on screen.
   // Keep that known-good snapshot with the error attached so operators can
   // continue filtering and inspecting it instead of mistaking a transient
@@ -191,11 +196,11 @@ export function mergeLicenseInventoryRead(
     // A transient poll failure must not make a live server-side rebuild look
     // finished. Keep the backend's progress marker so the next bounded poll can
     // rejoin the durable build; only the exhausted attempt is terminal.
-    if (before.coverage.indexing && !attemptsExhausted) return { ...value, data: before };
+    if (before.coverage.indexing && !attemptsExhausted) return { ...value, ...retainedReadMetadata(), data: before };
     // A terminal refresh failure must leave the known-good catalog ready for a
     // retry, not carry the in-flight `coverage.indexing` marker forever.
     const { indexing: _indexing, ...stableCoverage } = before.coverage;
-    return { ...value, data: { ...before, coverage: stableCoverage } };
+    return { ...value, ...retainedReadMetadata(), data: { ...before, coverage: stableCoverage } };
   }
   return value;
 }
@@ -404,7 +409,7 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
         const cacheable = value.data?.coverage.state === "complete" && !value.data.coverage.indexing && value.data.delivery !== "prefix" && value.data.delivery !== "unchanged" && value.data.licenses.length > 0;
         if (cacheable && !value.error && currentInventoryCacheGeneration(key) === requestGeneration) {
           inventoryCache.set(key, { data: value.data!, storedAt: Date.now(), partial: value.partial, missing: value.missing.slice() });
-          writeLicenseCatalogCache(identity, value.data!);
+          writeLicenseCatalogCache(identity, value.data!, { partial: value.partial, missing: value.missing });
         }
         publish(value);
         if (!cancelled && value.data?.delivery === "prefix" && !exhausted()) {
@@ -422,12 +427,12 @@ export function useLicenseInventorySnapshot({ identity, enabled = true, onUnauth
     // provider pagination requests or races a second index into existence.
     if (!forced && !onScreen) {
       void readLicenseCatalogCache(identity).then(stored => {
-        if (cancelled || !stored || stored.coverage.state !== "complete" || stored.licenses.length === 0) {
+        if (cancelled || !stored || stored.data.coverage.state !== "complete" || stored.data.licenses.length === 0) {
           if (!cancelled) read();
           return;
         }
         if (currentInventoryCacheGeneration(key) !== requestGeneration) return;
-        onScreen = { identity: key, data: { ...stored, delivery: "full" }, loading: false, error: null, partial: false, missing: [] };
+        onScreen = { identity: key, data: { ...stored.data, delivery: "full" }, loading: false, error: null, partial: stored.partial, missing: stored.missing };
         resultRef.current = onScreen;
         setResult(onScreen);
         if (!cancelled) read();
