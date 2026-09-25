@@ -25,6 +25,16 @@ function valueLabelY(barTop: number, negative: boolean) {
   return negative ? Math.min(198, barTop + 22) : Math.max(13, barTop - 28);
 }
 
+function licenseLabelPosition(pointY: number, rewardLabelY: number | null) {
+  const candidates = [
+    { y: Math.max(32, pointY - 42), side: "above" as const, feasible: pointY >= Math.max(32, pointY - 42) + 30 },
+    { y: Math.min(158, pointY + 18), side: "below" as const, feasible: Math.min(158, pointY + 18) >= pointY + 14 },
+  ].filter(candidate => candidate.feasible);
+  if (rewardLabelY === null || candidates.length < 2) return candidates[0] ?? { y: Math.max(32, pointY - 42), side: "above" as const };
+  const overlap = (y: number) => Math.max(0, Math.min(y + 22, rewardLabelY + 4) - Math.max(y, rewardLabelY - 9));
+  return candidates.sort((left, right) => overlap(left.y) - overlap(right.y) || (left.side === "above" ? -1 : 1))[0];
+}
+
 type TooltipRow = { text: string; tone: "strong" | "muted" | "pending" | "license" };
 
 type TooltipPoint = {
@@ -413,14 +423,6 @@ export function Trend({
               <circle cx={point.x} cy={point.y} r={overview ? "5" : "3.5"} fill={overview ? "var(--surface)" : licenseColor} stroke={overview ? licenseColor : undefined} strokeWidth={overview ? "2" : undefined} />
               {overview && <circle cx={point.x} cy={point.y} r="2" fill={licenseColor} />}
             </g>)}</>}
-            {geometry.bars.map(bar => {
-              const amount = series.points.find(point => point.date === bar.date)?.amountMicros ?? null;
-              if (amount === null || (!showEveryValue && activePoint?.key !== bar.date)) return null;
-              const negative = amount < 0n;
-              const anchor = negative ? bar.y + bar.height : bar.y;
-              const inside = overview && !negative && bar.height >= 24;
-              return <text key={`value-${bar.date}`} className={`chart-value-label${inside ? " chart-overview-value-label" : ""}`} aria-hidden="true" x={bar.x + bar.width / 2} y={inside ? bar.y + 21 : valueLabelY(anchor, negative)} textAnchor="middle">{formatRewards(amount)}</text>;
-            })}
           </> : <>
             {chartType === "area" && <path d={geometry.area} fill="var(--chart-line)" opacity="0.15" />}
             <path d={geometry.line} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -431,15 +433,33 @@ export function Trend({
           {overview && licenseEnabled && chartType === "bar" && series.points.length <= 10 && licenseObservedPoints.map(point => {
             const label = point.count.toLocaleString();
             const width = Math.max(34, label.length * 7 + 14);
-            const y = Math.max(32, point.y - 42);
+            const bar = barsByDate.get(point.date);
+            const amount = series.points.find(item => item.date === point.date)?.amountMicros ?? null;
+            const negative = amount !== null && amount < 0n;
+            const rewardBaseline = bar && amount !== null && (showEveryValue || activePoint?.key === point.date)
+              ? overview && !negative && bar.height >= 24 ? bar.y + 21 : valueLabelY(negative ? bar.y + bar.height : bar.y, negative)
+              : null;
+            const position = licenseLabelPosition(point.y, rewardBaseline);
+            const y = position.y;
+            const above = position.side === "above";
             return <g key={`license-label-${point.date}`} aria-hidden="true">
-              <line x1={point.x} x2={point.x} y1={y + 26} y2={point.y - 7} stroke={licenseColor} strokeDasharray="2 3" strokeOpacity="0.8" />
-              <path d={`M${point.x - 5},${y + 21} L${point.x},${y + 26} L${point.x + 5},${y + 21} Z`} fill="var(--surface-raised)" stroke={licenseColor} />
+              <line x1={point.x} x2={point.x} y1={above ? y + 26 : point.y + 7} y2={above ? point.y - 7 : y - 5} stroke={licenseColor} strokeDasharray="2 3" strokeOpacity="0.8" />
+              <path d={above
+                ? `M${point.x - 5},${y + 21} L${point.x},${y + 26} L${point.x + 5},${y + 21} Z`
+                : `M${point.x - 5},${y} L${point.x},${y - 5} L${point.x + 5},${y} Z`} fill="var(--surface-raised)" stroke={licenseColor} />
               <rect x={point.x - width / 2} y={y} width={width} height="22" rx="11" fill="var(--surface-raised)" stroke={licenseColor} />
               <text className="chart-overview-license-count" x={point.x} y={y + 15} textAnchor="middle">{label}</text>
             </g>;
           })}
           {activePoint && <line x1={activePoint.x} x2={activePoint.x} y1="28" y2={geometry.zeroY} stroke={licenseColor} strokeOpacity="0.55" />}
+          {chartType === "bar" && geometry.bars.map(bar => {
+            const amount = series.points.find(point => point.date === bar.date)?.amountMicros ?? null;
+            if (amount === null || (!showEveryValue && activePoint?.key !== bar.date)) return null;
+            const negative = amount < 0n;
+            const anchor = negative ? bar.y + bar.height : bar.y;
+            const inside = overview && !negative && bar.height >= 24;
+            return <text key={`value-${bar.date}`} className={`chart-value-label${inside ? " chart-overview-value-label" : ""}`} aria-hidden="true" pointerEvents="none" x={bar.x + bar.width / 2} y={inside ? bar.y + 21 : valueLabelY(anchor, negative)} textAnchor="middle">{formatRewards(amount)}</text>;
+          })}
           {tooltipPoints.map(point => <rect key={`hit-${point.key}`} className="chart-hit-area" data-chart-day={point.key} x={point.hitX} y="28" width={point.hitWidth} height="152" fill="transparent" pointerEvents="all" tabIndex={0} role="button" aria-pressed={pinnedKey === point.key} aria-label={tooltipAriaLabel(point)} onMouseEnter={() => setHoveredKey(point.key)} onMouseLeave={() => setHoveredKey(null)} onFocus={() => setHoveredKey(point.key)} onBlur={() => setHoveredKey(null)} onClick={() => setPinnedKey(current => current === point.key ? null : point.key)} onKeyDown={event => { if (event.key !== "Enter" && event.key !== " ") return; event.preventDefault(); setPinnedKey(current => current === point.key ? null : point.key); }}><title>{point.key + ": " + (point.amountMicros === null ? "Rewards unavailable" : formatRewards(point.amountMicros)) + " rewards"}</title><desc>{point.licenseCount === null ? "Earning license count unavailable for this UTC day" : "Earning licenses on this UTC day: " + point.licenseCount.toLocaleString()}</desc></rect>)}
           <ChartTooltip point={activePoint} />
           {showEveryDay ? geometry.bars.map(bar => <text key={`day-${bar.date}`} className="chart-day-label" x={bar.x + bar.width / 2} y="220" textAnchor="middle">{dayLabel(bar.date)}</text>) : series.points.length === 1 ? <text className="chart-day-label" x={overview ? geometry.plot[0].x : CHART_CENTER_X} y="220" textAnchor="middle">{series.points[0].date}</text> : <>{series.points.length > 0 && <text className="chart-day-label" x={firstDayX} y="220" textAnchor={overview ? "middle" : "start"}>{series.points[0].date}</text>}<text className="chart-day-label" x={lastDayX} y="220" textAnchor={overview ? "middle" : "end"}>{series.points.at(-1)?.date}</text></>}

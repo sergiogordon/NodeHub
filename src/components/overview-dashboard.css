@@ -28,6 +28,7 @@
 .dashboard-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: stretch; gap: var(--dashboard-space-4); }
 .dashboard-widget { position: relative; min-width: 0; grid-column: span var(--widget-columns); }
 .dashboard-widget > .ui-panel, .dashboard-widget > .stat-rail { height: 100%; }
+.dashboard-widget > .dashboard-metric { height: auto; }
 .dashboard-widget-target { outline: 2px solid var(--accent); outline-offset: var(--dashboard-space-1); border-radius: var(--radius); }
 .dashboard-widget-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dashboard-space-1); padding: var(--dashboard-space-2); border: 1px solid var(--border-strong); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--surface-inset); }
 .dashboard-widget-tools [data-slot="button"] { min-width: var(--dashboard-control); min-height: var(--dashboard-control); }

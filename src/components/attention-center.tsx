@@ -50,7 +50,7 @@ export function buildAttentionItems({ summary, summaryMissing, summaryMissingLab
   }
   const performance = statistics && !performanceMissing ? statistics.licensePerformance ?? [] : [];
   const flagged = performance.filter(row => row.flagged === true).length;
-  if (flagged > 0) items.push({ id: "flagged-licenses", kind: "urgent", title: `${flagged.toLocaleString()} flagged license${flagged === 1 ? "" : "s"} returned`, detail: "Provider-reported flags on the current performance page need review.", action: "Review flagged licenses", href: operatorContextHref("#/licenses", { status: "flagged" }) });
+  if (flagged > 0) items.push({ id: "flagged-licenses", kind: "urgent", title: `${flagged.toLocaleString()} flagged license${flagged === 1 ? "" : "s"} returned`, detail: "Provider-reported flags on the current performance page need review.", action: "Review flagged licenses", href: operatorContextHref("#/licenses?status=flagged") });
   const zeroUptime = performance.filter(row => row.uptime7d === 0).length;
   if (zeroUptime > 0) items.push({ id: "zero-uptime", kind: "review", title: `${zeroUptime.toLocaleString()} license${zeroUptime === 1 ? "" : "s"} report 0% uptime`, detail: "This is a returned 7-day value for the current page, not an inferred offline state.", action: "Inspect fleet performance", href: operatorContextHref("#/nodes") });
   if (positiveMicros(summary.pendingMicros)) items.push({ id: "pending-rewards", kind: "info", title: "Pending rewards are waiting", detail: `${formatRewardsUsd(summary.pendingMicros)} is reported as pending by the account summary.`, action: "Review rewards", href: operatorContextHref("#/rewards") });

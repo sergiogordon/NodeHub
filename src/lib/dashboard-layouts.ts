@@ -1,12 +1,24 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { defaultLayouts, validateLayouts, MAX_LAYOUT_BYTES } from "./dashboard-schema.mjs";
+import { defaultLayouts, newWidget, templateWidgets, validateLayouts, MAX_LAYOUT_BYTES } from "./dashboard-schema.mjs";
 import { createLayoutController, LayoutError, type LayoutRecord, type LayoutTransport } from "./dashboard-layout-state";
+
+const LEGACY_MAIN_TYPES = ["available", "pending", "recorded", "fleet-summary", "attention", "reward-history", "network-health"];
+function isUntouchedLegacyMain(dashboard: LayoutRecord["config"]["dashboards"][number]) {
+  if (dashboard.template !== "main" || dashboard.widgets.length !== LEGACY_MAIN_TYPES.length) return false;
+  const widgets = LEGACY_MAIN_TYPES.map((type, index) => newWidget(type, dashboard.id + "-" + index));
+  widgets[4].size = "full";
+  return JSON.stringify(dashboard.widgets) === JSON.stringify(widgets);
+}
 
 function record(value: unknown): LayoutRecord {
   if (!value || typeof value !== "object") throw new LayoutError("DASHBOARD_RESPONSE_INVALID");
   const row = value as LayoutRecord;
   if (!Number.isSafeInteger(row.revision) || row.revision < 0 || !(row.mutationId === null || typeof row.mutationId === "string") || !(row.updatedAt === null || typeof row.updatedAt === "string")) throw new LayoutError("DASHBOARD_RESPONSE_INVALID");
-  return { ...row, config: validateLayouts(row.config, { allowUnknown: true }) };
+  const config = validateLayouts(row.config, { allowUnknown: true });
+  const dashboards = config.dashboards.map(dashboard => isUntouchedLegacyMain(dashboard)
+    ? { ...dashboard, widgets: templateWidgets("main", dashboard.id) }
+    : dashboard);
+  return { ...row, config: { ...config, dashboards } };
 }
 export function dashboardTransport(demo: boolean): LayoutTransport {
   if (demo) {

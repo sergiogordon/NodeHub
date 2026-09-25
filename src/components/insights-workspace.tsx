@@ -12,6 +12,7 @@ import { buildInsightsHash, parseInsightsState, type InsightsPeriod, type Insigh
 import { createLicenseRouteRef } from "../lib/navigation";
 import { NetworkIncentivesDetail } from "./network-incentives-workspace";
 import { InsightsViewNav } from "./insights-view-nav";
+import { InsightSupportDialog } from "./insight-support-dialog";
 import { sourceLabel } from "../lib/source-labels";
 import { buildInsightsAnalysis, type InsightFinding } from "../lib/insights-findings";
 import type { RewardPeriodComparison, ScanEntry } from "../lib/insights-periods";
@@ -72,7 +73,7 @@ function changeValue(comparison: RewardPeriodComparison | null, period: Earnings
   </span>;
 }
 
-function FindingRow({ finding }: { finding: InsightFinding }) {
+function FindingRow({ finding, onOpen }: { finding: InsightFinding; onOpen: (finding: InsightFinding) => void }) {
   const Icon = finding.severity === "watch" ? CircleAlert : CheckCircle2;
   return <article className={`insight-finding insight-finding-${finding.severity}`}>
     <span className="insight-finding-icon" aria-hidden="true"><Icon size={16} /></span>
@@ -81,14 +82,14 @@ function FindingRow({ finding }: { finding: InsightFinding }) {
       <p>{finding.detail}</p>
       <span className="insight-finding-evidence">Evidence: {finding.kind === "scan-coverage-withheld" ? "current returned performance page" : finding.scope === "scan" ? "complete fleet scan" : "returned UTC-day rewards"}</span>
     </div>
-    {finding.href && <a className="section-link insight-finding-link" href={operatorContextHref(finding.href)} aria-label={`${finding.title}: open supporting workspace`}>Open supporting view <ArrowUpRight size={14} aria-hidden="true" /></a>}
+    <button type="button" className="section-link insight-finding-link" aria-haspopup="dialog" aria-label={`${finding.title}: open supporting evidence`} onClick={() => onOpen(finding)}>Open supporting view <ArrowUpRight size={14} aria-hidden="true" /></button>
   </article>;
 }
 
-function FindingsSection({ findings }: { findings: InsightFinding[] }) {
+function FindingsSection({ findings, onOpen }: { findings: InsightFinding[]; onOpen: (finding: InsightFinding) => void }) {
   return <section className="insights-findings" aria-labelledby="insights-findings-title">
     <div className="insights-section-heading"><div><h2 id="insights-findings-title">What changed</h2><p className="panel-note">A short list of conclusions supported by the returned evidence.</p></div><span className="insights-section-count">{findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"}` : "No material change"}</span></div>
-    {findings.length ? <div className="insight-finding-list">{findings.map(finding => <FindingRow key={`${finding.kind}:${finding.title}`} finding={finding} />)}</div> : <div className="insights-empty-findings"><p>No evidence-backed change or fleet exception is ready to call out for this period.</p><p className="panel-note">Try a complete scan when you need whole-fleet rankings; missing values are never interpreted as zero.</p></div>}
+    {findings.length ? <div className="insight-finding-list">{findings.map(finding => <FindingRow key={`${finding.kind}:${finding.title}`} finding={finding} onOpen={onOpen} />)}</div> : <div className="insights-empty-findings"><p>No evidence-backed change or fleet exception is ready to call out for this period.</p><p className="panel-note">Try a complete scan when you need whole-fleet rankings; missing values are never interpreted as zero.</p></div>}
   </section>;
 }
 
@@ -134,6 +135,7 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
   const fleetScan = scan ?? EMPTY_SCAN;
   const { context } = useOperatorContext();
   const [period, setPeriod] = useState<InsightsPeriod>(() => parseInsightsState().period);
+  const [supportingFinding, setSupportingFinding] = useState<InsightFinding | null>(null);
   useEffect(() => {
     const sync = () => {
       const next = parseInsightsState();
@@ -171,12 +173,24 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
       <MetricStrip label="Analysis summary metrics" className="insights-summary-metrics" items={[{ label: `Rewards · ${period}`, value: formatRewards(currentRewards), details: [periodDetail] }, { label: `Change vs prior ${period}`, value: changeValue(comparison, period), details: [comparison?.comparable ? `Current ${formatRewards(comparison.currentMicros)} · prior ${formatRewards(comparison.priorMicros)}` : periodReason(comparison, period)] }, { label: "Earning licenses", value: earningLicenses === null || earningLicenses === undefined ? "—" : earningLicenses.toLocaleString(), details: [earningDetail] }, { label: "Average 7D uptime", value: formatUptime(fleetUptime), details: [fleetUptimeDetail] }]} />
     </section>
 
-    <FindingsSection findings={analysis.findings} />
+    <FindingsSection findings={analysis.findings} onOpen={setSupportingFinding} />
     <Trend daily={summary.daily} unavailable={summaryMissing.includes("rewards.daily-statistics")} range={period} onRangeChange={next => { if (next !== "1D") selectPeriod(next); }} analysisMode />
 
     <section className="insights-fleet-section" aria-labelledby="insights-fleet-title"><div className="insights-section-heading"><div><h2 id="insights-fleet-title">Fleet evidence</h2><p className="panel-note">Insights reads the latest scan when one exists. Start or refresh a complete scan from Nodes.</p></div></div>{analysis.scan?.complete ? <CompleteScanHighlights scan={analysis.scan} identity={identity} /> : <Card className="insights-scan-handoff"><CardHeader><CardTitle>Current snapshot only</CardTitle><p className="panel-note mt-1">The rows here are page-scoped, so whole-fleet rankings and exception counts stay withheld until an ownership-checked scan completes.</p></CardHeader><CardContent><a className="section-link" href={operatorContextHref("#/nodes")}>Open Nodes to run full fleet analysis <ArrowUpRight size={14} aria-hidden="true" /></a></CardContent></Card>}</section>
 
     <RewardAnalytics daily={summary.daily} compact />
     <DataQuality summary={summary} summaryMissing={summaryMissing} statistics={statistics} statisticsMissing={statisticsMissing} scan={fleetScan} endsAt={endsAt} />
+    {supportingFinding && <InsightSupportDialog
+      key={`${supportingFinding.kind}:${supportingFinding.title}`}
+      finding={supportingFinding}
+      comparisons={analysis.comparisons}
+      daily={summary.daily}
+      endsAt={endsAt}
+      scan={analysis.scan}
+      performanceRows={fleetScan.data?.rows ?? statistics?.licensePerformance ?? null}
+      thresholds={analysis.thresholds}
+      identity={identity}
+      onClose={() => setSupportingFinding(null)}
+    />}
   </div>;
 }

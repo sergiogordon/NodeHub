@@ -1,6 +1,6 @@
 import type { DashboardSummary, FleetPerformanceScan, LicenseInventorySnapshot, StatisticsOverview } from "./bff-client";
 import type { DashboardWidget } from "./dashboard-schema.mjs";
-import { formatRewardsUsd, formatTimestampUtc } from "./reward-format";
+import { formatRewardsUsd, formatTimestampUtc, parseMicros } from "./reward-format";
 import { formatUptime } from "./uptime-format";
 
 export type MetricValue = { value: string; detail: string; source: string; observedAt?: string; unavailable?: boolean; href?: string };
@@ -51,6 +51,17 @@ export function rewardField(range = "7D"): "ups24hMicros" | "ups7dMicros" | "ups
 }
 export function metricValue(widget: DashboardWidget, data: DashboardSummary, missing: string[], scan?: FleetPerformanceScan | null): MetricValue {
   const base = { source: "Account summary", observedAt: data.fetchedAt, href: "#/rewards" };
+  if (widget.type === "total-rewards") {
+    const available = missing.includes("rewards.balance") ? null : parseMicros(data.balanceMicros);
+    const pending = missing.includes("rewards.allocations-summary") ? null : parseMicros(data.pendingMicros);
+    const unavailable = available === null || pending === null;
+    return {
+      ...base,
+      value: formatRewardsUsd(unavailable ? null : available + pending),
+      detail: unavailable ? "Temporarily unavailable" : "Available + pending rewards",
+      unavailable,
+    };
+  }
   const reward = rewardDefinitions.find(def => def.type === widget.type);
   if (reward) {
     const unavailable = missing.includes(reward.source) || data[reward.field] == null;

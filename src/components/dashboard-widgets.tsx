@@ -79,7 +79,6 @@ export function DashboardWidgetView({ widget, context, history }: { widget: Dash
   if (widget.type === "network-health") return <NetworkHealth title={widget.title} context={context} />;
   if (widget.type === "fleet-summary") return <MetricStrip label={widget.title} items={[
     { label: "Fleet licenses", value: count(context.data.licenseSummary?.totalLicensesCount), details: ["Licenses on this account"] },
-    { label: "Active licenses", value: count(context.data.licenseSummary?.activeLicensesCount), details: ["Bound " + count(context.data.licenseSummary?.boundLicensesCount)] },
     { label: "24H rewards", value: metricValue({ ...widget, type: "today" }, context.data, context.missing).value, details: ["UTC day"] },
     { label: "7D rewards", value: metricValue({ ...widget, type: "seven-days" }, context.data, context.missing).value, details: ["Last 7 UTC days"] },
   ]} />;

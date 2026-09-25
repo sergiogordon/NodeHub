@@ -46,9 +46,9 @@ const scan = (rows, overrides = {}) => ({
 });
 const widget = (type, patch = {}) => ({ ...newWidget(type, "widget-1"), ...patch });
 
-test("the default Overview leads with the three reward balances in Rewards order", () => {
+test("the default Overview leads with reward balances and keeps misleading fleet signals off the main view", () => {
   assert.deepEqual(defaultLayouts().dashboards[0].widgets.map(item => item.type),
-    ["available", "pending", "recorded", "fleet-summary", "attention", "reward-history", "network-health"]);
+    ["available", "pending", "recorded", "total-rewards", "fleet-summary", "attention", "reward-history", "earning"]);
   assert.deepEqual(rewardDefinitions.map(def => def.label),
     ["Available rewards", "Pending rewards", "Lifetime recorded rewards"]);
 });

@@ -1004,7 +1004,8 @@ test("every account page renders its populated read projection", () => {
   const today = new Date().toISOString().slice(0, 10);
   const summary = { balanceMicros: "340000000", pendingMicros: "2500000", recordedMicros: "440000000", rewardWindows: { todayMicros: "1000000", thisWeekMicros: "7000000", last7DaysMicros: "9000000" }, daily: [{ date: today, amountMicros: "1000000" }], withdrawals: [{ date: today, amountMicros: "100000000", source: "Rewards withdrawal", status: "Completed" }], licenseSummary: { totalLicensesCount: 3, boundLicensesCount: 2, leasedLicensesCount: 1 }, bridge: { transitAssetCount: 0 } };
   const overview = render("Overview", { data: summary, missing: [] });
-  for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(overview.includes(label), label);
+  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Total Rewards", "Earning licenses"]) assert.ok(overview.includes(label), label);
+  assert.doesNotMatch(overview, /Active licenses|NETWORK HEALTH/);
   assert.ok(overview.includes("<title>" + today + ": $1.00 rewards</title>"), "Chart tooltips must contain accessible text");
   assert.match(overview, /7D · UTC/);
   assert.doesNotMatch(overview, /aria-label="Chart period"|Earnings chart type|Earnings view|View earnings data/);
@@ -1018,8 +1019,9 @@ test("every account page renders its populated read projection", () => {
   // PR #3: the reward profile and the account earnings trend left Rewards for
   // the interpretation and history surfaces, so no chart renders here.
   assert.doesNotMatch(rewards, /Daily rewards for 30D|Reward performance profile|Earnings view|Reward workspace|chart-panel|chart-hit-area/);
-  const nodes = render("Nodes", { missing: [], data: { fleetSummary: [{ boundLicenses: 2, availableToLease: 1, ups7dMicros: 7000000 }], daily: summary.daily, licensePerformance: [{ alias: "Test license", nodeId: "test-node-1", bound: true, ups24hMicros: 1000000, ups7dMicros: 7000000, upsAllMicros: 12000000 }] } });
-  assert.match(nodes, /Operate the fleet/); assert.match(nodes, /Fleet table/); assert.match(nodes, /Test license/); assert.match(nodes, /\$7\.00/);
+  const nodeScan = { source: "upstream", totalLicenses: 1, coverage: "complete", startedAt: today + "T12:00:00.000Z", fetchedAt: today + "T12:01:00.000Z", rows: [{ licenseId: "test-license", alias: "Test license", nodeId: "test-node-1", groups: [], bound: true, leased: false, flagged: false, uptime7d: 0.75, ups24hMicros: 1000000, ups7dMicros: 7000000, ups30dMicros: 12000000, upsAllMicros: 50000000 }] };
+  const nodes = render("Nodes", { missing: [], historyContext: { identity: "test-account" }, scan: { resource: { identity: "test-account:0:fleet-performance", data: nodeScan, loading: false, error: null, partial: false, missing: [] }, data: nodeScan, requested: true, refresh() {}, cancel() {} } });
+  assert.match(nodes, /Rewards by node/); assert.match(nodes, /Node reward totals/); assert.match(nodes, /test-node-1/); assert.match(nodes, /\$7\.00/);
   const licenses = render("LicenseInventory", inventoryProps({
     licenses: [
       { id: "test-license", alias: "Test inventory", isBound: true, isLeased: false, attested: true },
@@ -1046,7 +1048,7 @@ test("empty account pages do not fabricate activity or balances", () => {
   const summary = { balanceMicros: null, pendingMicros: null, recordedMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: null } };
   const pages = [
     ["Rewards", { data: summary, missing: [] }, /No reward balances have been returned/],
-    ["Nodes", { data: { fleetSummary: [], daily: [], licensePerformance: [] }, missing: [] }, /No fleet performance rows returned/],
+    ["Nodes", { data: { fleetSummary: [], daily: [], licensePerformance: [] }, missing: [] }, /A complete scan is needed before node totals can be calculated/],
     ["LicenseInventory", inventoryProps({ licenses: [] }), /No licenses returned/],
     ["Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 0, requests: [] } }, /No bridge requests returned/],
     ["Account", { data: { kyc: null, wallet: null, messaging: null }, settings: false }, /No verification status returned/],
@@ -1059,17 +1061,18 @@ test("empty account pages do not fabricate activity or balances", () => {
   }
 });
 
-test("overview leads with three reward balances then the existing fleet summary", () => {
+test("overview adds total rewards and earning licenses without misleading active or network health cards", () => {
   const html = render("Overview", { missing: [], data: {
     balanceMicros: "1250000", recordedMicros: "20000000", pendingMicros: "2000000",
     rewardWindows: { todayMicros: "1", thisWeekMicros: "5000000", last7DaysMicros: "7500000" },
     daily: [], withdrawals: [], bridge: { transitAssetCount: 0 },
     licenseSummary: { totalLicensesCount: 8, activeLicensesCount: 5, leasedLicensesCount: 4, boundLicensesCount: 3, recentlyValidLicensesCount: 2 },
   } });
-  for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(html.includes(label), label);
+  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Earning licenses", "Total Rewards"]) assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /Active licenses|NETWORK HEALTH/);
   assert.ok(html.indexOf("Available rewards") < html.indexOf("Fleet summary"));
   for (const label of ["Available rewards", "Pending rewards", "Lifetime recorded rewards"]) assert.ok(html.includes(label));
-  for (const value of ["$1.25", "$2.00", "$20.00", "$0.00", "$7.50", "Bound 3"]) assert.ok(html.includes(value), value);
+  for (const value of ["$1.25", "$2.00", "$3.25", "$20.00", "$0.00", "$7.50"]) assert.ok(html.includes(value), value);
   for (const page of ["nodes", "rewards"]) assert.ok(html.includes('href="#/' + page + '"'), page);
   assert.doesNotMatch(html, /href="#\/licenses\?status=flagged"/);
   assert.doesNotMatch(html, /signal-ticker|Recent payouts|Operator shortcuts|Your network/);
@@ -1080,24 +1083,24 @@ test("overview leads with three reward balances then the existing fleet summary"
   assert.doesNotMatch(healthy, /attention-footnote/);
   const fleetError = render("Overview", { missing: [], statisticsError: "Fleet read failed", data: { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null, bridge: { transitAssetCount: 0 } } });
   assert.match(fleetError, /Fleet signals are unavailable/);
-  assert.match(fleetError, /Open Nodes to retry/);
+  assert.match(fleetError, /Open Nodes/);
 });
 
 test("overview keeps missing values unavailable and only opens bridge activity that exists", () => {
   const base = { balanceMicros: null, recordedMicros: null, pendingMicros: null, daily: [], withdrawals: [], licenseSummary: null };
   const unavailable = render("Overview", { missing: ["licenses.uno-summary", "rewards.allocations-summary"], data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: null } } });
-  for (const label of ["Fleet licenses", "Active licenses", "24H rewards", "7D rewards"]) assert.ok(unavailable.includes(label), label);
+  for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Earning licenses", "Total Rewards"]) assert.ok(unavailable.includes(label), label);
+  assert.doesNotMatch(unavailable, /Active licenses|NETWORK HEALTH/);
   // Every primary KPI stays "—" instead of becoming a fabricated zero.
-  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 7);
+  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 8);
   assert.doesNotMatch(unavailable, /href="#\/bridge"/);
   assert.match(unavailable, /Some account data needs a retry/);
 
   const active = render("Overview", { missing: [], statisticsMissing: [], data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: 2 } }, statistics: { licensePerformance: [{ flagged: true, bound: true, leased: false, uptime7d: 0.5, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0 }] } });
   assert.match(active, /1 flagged license returned/);
   assert.match(active, /2 assets in transit/);
-  assert.ok(active.includes('href="#/licenses?status=flagged"'));
+  assert.match(active, /href="#\/licenses\?[^\"]*status=flagged/);
   assert.ok(active.includes('href="#/bridge"'));
-  assert.ok(active.includes("50.00%"));
   const many = render("Overview", { missing: [], data: { ...base, pendingMicros: "5000", rewardWindows: undefined, bridge: { transitAssetCount: 2 } }, statistics: { licensePerformance: [{ flagged: true, uptime7d: 0 }, { flagged: true, uptime7d: 0.4 }, { flagged: false, uptime7d: 0 }] } });
   assert.match(many, /2 flagged licenses returned/);
   assert.match(many, /2 licenses report 0% uptime/);
@@ -1112,26 +1115,21 @@ test("overview keeps missing values unavailable and only opens bridge activity t
   // or uptime conclusion, and the freshness line only appears when it is real.
   const partial = render("Overview", { missing: [], statisticsMissing: ["statistics.license-performance"], data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: 0 } }, statistics: { licensePerformance: [{ flagged: true, bound: true, leased: false, uptime7d: 0, ups24hMicros: 0, ups7dMicros: 0, ups30dMicros: 0, upsAllMicros: 0 }] } });
   assert.match(partial, /Fleet performance is only partially returned/);
-  assert.match(partial, /Some fleet signals are unavailable/);
+  assert.match(partial, /Flagged and uptime signals are missing/);
   assert.doesNotMatch(partial, /flagged license returned|report 0% uptime/);
 
   const fresh = render("Overview", { missing: [], dataUpdatedAt: "2026-09-13T12:00:00Z", statisticsUpdatedAt: "2026-09-13T13:30:00Z", demo: true, data: { ...base, rewardWindows: undefined, bridge: { transitAssetCount: 0 } } });
-  assert.match(fresh, /Account summary read at Sep 13, 2026/);
-  assert.match(fresh, /Fleet performance read at Sep 13, 2026/);
-  assert.match(fresh, /Synthetic demo data/);
+  assert.match(fresh, /Account summary · Sep 13, 2026/);
 });
 
-test("native node details retain full identifiers and format uptime fractions", () => {
-  const html = render("Nodes", { missing: [], data: {
-    fleetSummary: [{ avgUptime: 0.975, bestUptime: 1, worstUptime: 0, boundLicenses: 1 }], daily: [],
-    licensePerformance: [{ licenseId: "owned-license-full-identifier", nodeId: "owned-node-full-identifier", alias: "My node", uptime7d: 0.75, bound: true, leased: false, flagged: false, ups30dMicros: 13000000 }],
-  } });
-  for (const text of ["75.00%", "owned-license-full-identifier", "owned-node-full-identifier", "Fleet table", "7D rewards"]) assert.ok(html.includes(text), text);
-  assert.doesNotMatch(html, /<details/);
-  assert.doesNotMatch(html, /href="https:|Full statistics/);
+test("Nodes groups complete scan rewards by node and exposes the returned node identifier", () => {
+  const scan = { source: "upstream", totalLicenses: 1, coverage: "complete", startedAt: "2026-09-16T12:00:00.000Z", fetchedAt: "2026-09-16T12:01:00.000Z", rows: [{ licenseId: "owned-license-full-identifier", nodeId: "owned-node-full-identifier", alias: "My node", uptime7d: 0.75, bound: true, leased: false, flagged: false, ups24hMicros: 1000000, ups7dMicros: 7500000, ups30dMicros: 13000000, upsAllMicros: 25000000 }] };
+  const html = render("Nodes", { missing: [], historyContext: { identity: "test-account" }, scan: { resource: { identity: "test-account:0:fleet-performance", data: scan, loading: false, error: null, partial: false, missing: [] }, data: scan, requested: true, refresh() {}, cancel() {} } });
+  for (const text of ["Rewards by node", "Node reward totals", "owned-node-full-identifier", "$7.50"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /75\.00%|href="https:|Full statistics/);
 });
 
-test("Nodes promotes a verified complete scan to the fleet-wide operating scope", () => {
+test("Nodes groups complete owned scans and withholds page-scoped fleet signals", () => {
   const scan = {
     source: "upstream", totalLicenses: 2, coverage: "complete",
     startedAt: "2026-09-16T12:00:00.000Z", fetchedAt: "2026-09-16T12:01:00.000Z",
@@ -1141,19 +1139,20 @@ test("Nodes promotes a verified complete scan to the fleet-wide operating scope"
     ],
   };
   const html = render("Nodes", { missing: [], data: { fleetSummary: [], daily: [], licensePerformance: [] }, scan: { resource: { identity: "test-account:0:fleet-performance", data: scan, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] }, data: scan, requested: true, refresh() {}, cancel() {} } });
-  for (const text of ["Full fleet · received", "Ownership-checked result", "Refresh full fleet", "Full fleet · 2 licenses", "Complete-scan counts", "Needs review", "0% uptime", "Alpha", "Beta"]) assert.ok(html.includes(text), text);
-  assert.doesNotMatch(html, /Current page ·/);
+  for (const text of ["Node rewards · received", "Complete ownership-checked scan", "Refresh node totals", "Node reward totals", "node-a", "node-b", "$120.00", "$0.00"]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /Current page ·|Needs review|0% uptime/);
 });
 
-test("node analytics exposes returned hourly incentives and withdrawal summaries", () => {
+test("Nodes does not derive node totals from page-scoped analytics or withdrawals", () => {
   const html = render("Nodes", { missing: [], data: {
     incentivesByHour: [{ hourUtc: 3, sumMicros: 1250000, allocationCount: 2 }],
     withdrawalsSummary: [{ totalWithdrawnMicros: 4000000, withdrawalCount: 2, avgWithdrawalMicros: 2000000, pendingMicros: 500000, pendingCount: 1, lastWithdrawalAt: "2026-09-12", lastWithdrawalMicros: 2000000 }],
     fleetSummary: [{ boundLicenses: 1, availableToLease: 2, ups24hMicros: 1000000, ups7dMicros: 7000000, ups30dMicros: 30000000, flaggedLicenses: 0, avgUptime: null, bestUptime: null, worstUptime: null }],
     daily: [], licensePerformance: [],
   } });
-  for (const text of ["Operate the fleet", "Fleet table", "Current page", "7D rewards"]) assert.ok(html.includes(text), text);
-  assert.doesNotMatch(html, /Hourly incentives|Withdrawal summary|View hourly incentive data|\$1\.25|\$4\.00/);
+  assert.match(html, /A complete scan is needed before node totals can be calculated/);
+  assert.match(html, /Run a complete fleet scan to group licenses and calculate rewards for each node/);
+  assert.doesNotMatch(html, /Hourly incentives|Withdrawal summary|View hourly incentive data|\$1\.25|\$4\.00|Operate the fleet/);
   assert.doesNotMatch(html, /NaN|undefined|Invalid Date/);
 });
 

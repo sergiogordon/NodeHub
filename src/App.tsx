@@ -12,7 +12,7 @@ import { DataTable } from "./components/data-table";
 import { MetricStrip } from "./components/metric-strip";
 import { formatDate as dateLabel, formatRewardsUsd as reward, formatTimestampUtc } from "./lib/reward-format";
 import { RewardValuationNote } from "./components/reward-valuation-note";
-import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensePendingRewards, type StatisticsOverview, type BridgeOverview, type AccountStatus, type EarningLicenseCounts, type LicenseInventorySnapshot, type LicenseRecord } from "./lib/bff-client";
+import { getAccountStatus, getBridgeConfig, getBridgeOverview, getDashboardSummary, getLicensePendingRewards, getStatisticsOverview, getRewardsWithdrawals, getRewardsAllocations, type PageInfo, type RewardsHistory, type ReadEnvelope, type DashboardSummary, type LicensePendingRewards, type BridgeOverview, type AccountStatus, type EarningLicenseCounts, type LicenseInventorySnapshot, type LicenseRecord } from "./lib/bff-client";
 import { getInjectedWalletProvider, initialWalletConnectionState, readWalletConnection, requestWalletConnection, WalletRequestCancelled } from "./lib/wallet";
 import { endDemoSession, getAccountSession, signIn, signOut, signedOutSession, startDemoSession, SignInError, type AccountSession } from "./lib/session";
 import { connectionPresentation } from "./lib/connection-state";
@@ -320,9 +320,8 @@ function Licenses({ snapshot, snapshotStatus, onRefreshInventory, scan, scanDisa
     {selected && <LazyLicenseDetail key={selected.id} license={selected} onBack={backToInventory} historyContext={historyContext} inventoryPage={selected.sourcePage ?? 1} onAliasSaved={(alias: string) => rememberAlias(selected.id, alias)} position={navigation.position} total={navigation.total} onPrevious={navigation.previous ? goPrevious : undefined} onNext={navigation.next ? goNext : undefined} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} performance={selectedPerformance} groups={selectedPerformance?.groups} masked={masked} evaluation={evaluationByLicense[selected.id]} onEvaluate={evaluateLicense} />}
   </div>;
 }
-type NodeDisplayRow = { licenseId?: string; nodeId?: string | null; alias?: string | null; leased?: boolean | null; bound?: boolean | null; flagged?: boolean | null; uptime7d?: number | null; ups24hMicros?: string | number | null; ups7dMicros?: string | number | null; ups30dMicros?: string | number | null; upsAllMicros?: string | number | null };
-function Nodes({ data, missing, historyContext, loading = false, error = null, refreshError = null, page = 1, pageInfo, onPageChange, scan, pendingRewards, pendingRewardsUnavailable = false }: { data?: StatisticsOverview | null; missing: string[]; historyContext?: HistoryContext; loading?: boolean; error?: string | null; refreshError?: string | null; page?: number; pageInfo?: PageInfo; onPageChange?: (page: number) => void; scan?: import("./lib/fleet-scan-resource").FleetScanResource; pendingRewards?: LicensePendingRewards | null; pendingRewardsUnavailable?: boolean }) {
-  return <NodesWorkspace data={data} missing={missing} historyContext={historyContext} loading={loading} error={error} refreshError={refreshError} page={page} pageInfo={pageInfo} onPageChange={onPageChange} scan={scan} pendingRewards={pendingRewards} pendingRewardsUnavailable={pendingRewardsUnavailable} />;
+function Nodes({ historyContext, scan }: { historyContext?: HistoryContext; scan?: import("./lib/fleet-scan-resource").FleetScanResource }) {
+  return <NodesWorkspace scan={scan} historyContext={historyContext} />;
 }
 function Bridge({ data }: { data: BridgeOverview }) {
   const [query, setQuery] = useState("");
@@ -457,7 +456,7 @@ export function App() {
   // Licenses and License Pass read the same complete account catalog, so the
   // snapshot hook stays enabled across both routes instead of being rebuilt.
   const inventoryActive = licensesActive || licensePassActive;
-  const pendingRewardsActive = authenticated && ["Licenses", "Nodes"].includes(active);
+  const pendingRewardsActive = authenticated && active === "Licenses";
   const pendingRewardsReady = useDeferredRouteRead(pendingRewardsActive);
   const theme = useTheme(identity);
   // The distribution handoff is account-scoped app state. Keying it on the
@@ -511,12 +510,10 @@ export function App() {
   }, [identity, sessionKey]);
   const layouts = useDashboardLayouts(sessionKey, Boolean(session.demo), authenticated && active === "Overview", expireSession);
   const overviewNeedsStatistics = layouts.state.loaded && layouts.dashboard.widgets.some(widget => widgetDefinition(widget.type)?.dependencies.includes("statistics"));
-  const [nodePage, setNodePage] = useState(1);
   const [earningCounts, setEarningCounts] = useState<EarningLicenseCounts | null>(null);
   const pendingLicenseRewardsLoader = useCallback((signal?: AbortSignal) => getLicensePendingRewards(undefined, signal), []);
-  const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(nodePage, undefined, signal), [nodePage]);
+  const nodeLoader = useCallback((signal?: AbortSignal) => getStatisticsOverview(1, undefined, signal), []);
   useEffect(() => {
-    setNodePage(1);
     setEarningCounts(null);
     const view = parseLicenseViewState();
     setLicenseWorkingState({ query: view.query, sortBy: view.sortBy, sortDirection: view.sortDirection, selectedIds: [], rewardWindow: "24h", rewardShareView: "uno" });
@@ -544,7 +541,7 @@ export function App() {
   const inventory = useLicenseInventorySnapshot({ identity, enabled: inventoryActive || (authenticated && inventoryOwner === identity), onUnauthorized: expireSession });
   // The Overview reads fleet statistics only for the dashboards that actually
   // carry a statistics-dependent widget; the widget library loads the rest.
-  const nodes = useResource(authenticated && (["Nodes", "Trends"].includes(active) || (active === "Insights" && ["overview", "network"].includes(insightsState.view)) || (active === "Overview" && overviewNeedsStatistics)), nodeLoader, identity + ":nodes:" + nodePage, revision, expireSession, { cacheKey: `nodes:${identity}:${nodePage}`, scopeKey: sessionKey });
+  const nodes = useResource(authenticated && (active === "Trends" || (active === "Insights" && ["overview", "network"].includes(insightsState.view)) || (active === "Overview" && overviewNeedsStatistics)), nodeLoader, identity + ":nodes:1", revision, expireSession, { cacheKey: `nodes:${identity}:1`, scopeKey: sessionKey });
   const bridge = useResource(authenticated && active === "Bridge", loadBridge, identity, revision, expireSession, { cacheKey: `bridge:${identity}`, scopeKey: sessionKey });
   const account = useResource(authenticated && ["Security", "Settings", "License Pass"].includes(active), loadAccount, identity, revision, expireSession, { cacheKey: `account:${identity}`, scopeKey: sessionKey });
   // The bridge reference is only needed to decorate the signed-out wallet
@@ -638,7 +635,7 @@ export function App() {
         <Surface value={summary} onRetry={refresh} loadingFallback={active === "Overview" ? <OverviewLoading /> : undefined}>{(data, missing) => active === "Overview" ? <LazyOverview key={sessionKey} layouts={layouts} identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} fleet={fleet} data={data} missing={missing} demo={session.demo === true} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} statisticsError={nodes.error} statisticsRefreshError={nodes.refreshError} dataUpdatedAt={summary.updatedAt} statisticsUpdatedAt={nodes.updatedAt} onRetry={refresh} /> : <Rewards data={data} missing={missing} />}</Surface>
         {active === "Rewards" && <History key={identity} identity={identity} revision={revision} onUnauthorized={expireSession} />}
       </> : active === "Licenses" ? <Licenses snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(licensesActive, inventory.resource)} onRefreshInventory={inventory.refresh} scan={fleet} scanDisabled={false} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} initialSelectedIds={handoff.licenseIds} onPrepareDistribution={prepareDistribution} workingState={licenseWorkingState} onWorkingStateChange={updateLicenseWorkingState} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
-      : active === "Nodes" ? <Nodes data={nodes.data} missing={nodes.missing} loading={nodes.loading} error={nodes.error} refreshError={nodes.refreshError} page={nodePage} pageInfo={nodes.data?.pagination} onPageChange={setNodePage} scan={fleet} pendingRewards={pendingLicenseRewards.data && !pendingLicenseRewards.error && !pendingLicenseRewards.partial ? pendingLicenseRewards.data : undefined} pendingRewardsUnavailable={pendingLicenseRewards.error != null || pendingLicenseRewards.partial || pendingLicenseRewards.missing.length > 0} historyContext={{ identity, revision, onUnauthorized: expireSession }} /> : active === "Trends" ? <>
+      : active === "Nodes" ? <Nodes scan={fleet} historyContext={{ identity, revision, onUnauthorized: expireSession }} /> : active === "Trends" ? <>
         <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <Surface value={nodes} onRetry={refresh}>{(statisticsData) => <LazyTrends summary={summaryData} summaryMissing={summaryMissing} statistics={statisticsData} scan={fleet} earningCounts={earningCounts} historyContext={{ identity, revision, onUnauthorized: expireSession }} />}</Surface>}</Surface>
       </> : active === "Insights" && insightsState.view === "network" ? <LazyNetworkIncentivesDetail statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} />
       : active === "Insights" && insightsState.view === "reward-review" ? <LazyRewardReviewWorkspace key={identity} identity={identity} demo={session.demo === true} />

@@ -23,6 +23,7 @@ const fleetMetric = (id, label, description, options = {}) => definition(id, lab
 export const WIDGET_REGISTRY = Object.freeze([
   definition("available", "Available rewards", "Redeemable account balance"),
   definition("pending", "Pending rewards", "Allocations that have not completed"),
+  definition("total-rewards", "Total Rewards", "Available rewards plus pending allocations"),
   definition("recorded", "Lifetime recorded rewards", "Recorded, not necessarily paid"),
   definition("today", "24H rewards", "Current UTC day"),
   definition("week", "This week rewards", "Current UTC week"),
@@ -63,10 +64,11 @@ export function newWidget(type, id) {
 export function templateWidgets(template = "main", prefix = "main") {
   const types = template === "rewards" ? ["available", "pending", "recorded", "today", "week", "seven-days", "reward-history"]
     : template === "fleet" ? ["licenses", "active", "bound", "leased", "attention", "ranking", "network-health"]
-    : ["available", "pending", "recorded", "fleet-summary", "attention", "reward-history", "network-health"];
+    : ["available", "pending", "recorded", "total-rewards", "fleet-summary", "attention", "reward-history", "earning"];
   return types.map((type, i) => {
     const widget = newWidget(type, prefix + "-" + i);
     if (type === "attention") widget.size = "full";
+    if (template === "main" && ["available", "pending", "recorded", "total-rewards"].includes(type)) widget.size = "compact";
     return widget;
   });
 }
