@@ -108,6 +108,13 @@
   .dashboard-widget[data-size="wide"], .dashboard-widget[data-size="full"] { grid-column: span 2; }
   .dashboard-widget-tools { gap: 0; }
 }
+@media (min-width: 640px) and (max-width: 1023px) {
+  .dashboard-grid:has(> .dashboard-widget:nth-child(4) > .stat-rail) > .dashboard-widget:nth-child(3) {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: calc((100% - var(--dashboard-space-4)) / 2);
+  }
+}
 /* Desktop keeps the row compact enough for every control to stay on one line
    inside the narrowest preset; touch widths keep the 44px target. */
 @media (min-width: 1024px) {

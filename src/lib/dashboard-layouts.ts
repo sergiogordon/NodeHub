@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { defaultLayouts, newWidget, templateWidgets, validateLayouts, MAX_LAYOUT_BYTES } from "./dashboard-schema.mjs";
+import { defaultLayouts, newWidget, templateWidgets, validateLayouts, MAX_LAYOUT_BYTES, widgetDefinition } from "./dashboard-schema.mjs";
 import { createLayoutController, LayoutError, type LayoutRecord, type LayoutTransport } from "./dashboard-layout-state";
 
 const LEGACY_MAIN_TYPES = ["available", "pending", "recorded", "fleet-summary", "attention", "reward-history", "network-health"];
@@ -24,6 +24,28 @@ function moveMainAttentionBelowTrend(dashboard: LayoutRecord["config"]["dashboar
   return { ...dashboard, widgets };
 }
 
+function alignMainOverview(dashboard: LayoutRecord["config"]["dashboards"][number]) {
+  if (dashboard.template !== "main") return dashboard;
+  const legacyMetricTypes = ["total-rewards", "earning", "recorded"];
+  const legacyMetricSizes = ["compact", "standard", "compact"];
+  const widgets = [...dashboard.widgets];
+  const fleetSummaryIndex = widgets.findIndex(widget => widget.type === "fleet-summary");
+  const summaryMetrics = widgets.slice(0, fleetSummaryIndex);
+  const isLegacyMetricRow = fleetSummaryIndex === 3
+    && summaryMetrics.every(widget => widgetDefinition(widget.type)?.displays.includes("metric"))
+    && summaryMetrics.map(widget => widget.type).join(",") === legacyMetricTypes.join(",")
+    && summaryMetrics.map(widget => widget.size).join(",") === legacyMetricSizes.join(",");
+  if (!isLegacyMetricRow) return dashboard;
+
+  summaryMetrics.forEach(widget => { widget.size = "standard"; });
+
+  const trendIndex = widgets.findIndex(widget => widget.type === "reward-history");
+  const trend = widgets[trendIndex];
+  const trendHasEarningCompanion = widgets[trendIndex + 1]?.type === "earning";
+  if (trend?.size === "wide" && !trendHasEarningCompanion) trend.size = "full";
+  return { ...dashboard, widgets };
+}
+
 function record(value: unknown): LayoutRecord {
   if (!value || typeof value !== "object") throw new LayoutError("DASHBOARD_RESPONSE_INVALID");
   const row = value as LayoutRecord;
@@ -33,7 +55,9 @@ function record(value: unknown): LayoutRecord {
     const current = isUntouchedLegacyMain(dashboard)
       ? { ...dashboard, widgets: templateWidgets("main", dashboard.id) }
       : dashboard;
-    return current.id === config.defaultDashboardId ? moveMainAttentionBelowTrend(current) : current;
+    return current.id === config.defaultDashboardId
+      ? alignMainOverview(moveMainAttentionBelowTrend(current))
+      : current;
   });
   return { ...row, config: { ...config, dashboards } };
 }
