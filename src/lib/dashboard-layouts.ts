@@ -10,14 +10,31 @@ function isUntouchedLegacyMain(dashboard: LayoutRecord["config"]["dashboards"][n
   return JSON.stringify(dashboard.widgets) === JSON.stringify(widgets);
 }
 
+function moveMainAttentionBelowTrend(dashboard: LayoutRecord["config"]["dashboards"][number]) {
+  if (dashboard.template !== "main") return dashboard;
+  const attentionIndex = dashboard.widgets.findIndex(widget => widget.type === "attention");
+  const trendIndex = dashboard.widgets.findIndex(widget => widget.type === "reward-history");
+  if (attentionIndex < 0 || trendIndex < 0 || attentionIndex > trendIndex) return dashboard;
+
+  const widgets = [...dashboard.widgets];
+  const [attention] = widgets.splice(attentionIndex, 1);
+  const movedTrendIndex = widgets.findIndex(widget => widget.type === "reward-history");
+  const earningSharesTrendRow = widgets[movedTrendIndex + 1]?.type === "earning";
+  widgets.splice(movedTrendIndex + 1 + Number(earningSharesTrendRow), 0, attention);
+  return { ...dashboard, widgets };
+}
+
 function record(value: unknown): LayoutRecord {
   if (!value || typeof value !== "object") throw new LayoutError("DASHBOARD_RESPONSE_INVALID");
   const row = value as LayoutRecord;
   if (!Number.isSafeInteger(row.revision) || row.revision < 0 || !(row.mutationId === null || typeof row.mutationId === "string") || !(row.updatedAt === null || typeof row.updatedAt === "string")) throw new LayoutError("DASHBOARD_RESPONSE_INVALID");
   const config = validateLayouts(row.config, { allowUnknown: true });
-  const dashboards = config.dashboards.map(dashboard => isUntouchedLegacyMain(dashboard)
-    ? { ...dashboard, widgets: templateWidgets("main", dashboard.id) }
-    : dashboard);
+  const dashboards = config.dashboards.map(dashboard => {
+    const current = isUntouchedLegacyMain(dashboard)
+      ? { ...dashboard, widgets: templateWidgets("main", dashboard.id) }
+      : dashboard;
+    return current.id === config.defaultDashboardId ? moveMainAttentionBelowTrend(current) : current;
+  });
   return { ...row, config: { ...config, dashboards } };
 }
 export function dashboardTransport(demo: boolean): LayoutTransport {
