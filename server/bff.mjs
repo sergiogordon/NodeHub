@@ -2473,6 +2473,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
               indexedAt: snapshot.coverage.indexedAt,
               coverage: { ...snapshot.coverage, metadataComplete: complete },
               counts: snapshot.counts,
+              ...(snapshot.delivery ? { delivery: snapshot.delivery } : {}),
               fetchedAt: new Date().toISOString(),
             },
             sources,

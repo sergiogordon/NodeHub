@@ -90,10 +90,10 @@ export function earningsGeometry(points: EarningsPoint[], options: { max?: bigin
   // returned day. This makes bar hover work even when a bar is short, sparse,
   // or has no reward value but does have a scan observation.
   const hitAreas = plot.map((point, index) => {
-    const slotLeft = index === 0 ? CHART_START_X : (plot[index - 1]!.x + point.x) / 2;
-    const slotRight = index === plot.length - 1 ? CHART_END_X : (point.x + plot[index + 1]!.x) / 2;
-    const left = Math.max(CHART_START_X, Math.min(slotLeft, point.x - barWidth / 2));
-    const right = Math.min(CHART_END_X, Math.max(slotRight, point.x + barWidth / 2));
+    const slotLeft = index === 0 ? plotStartX : (plot[index - 1]!.x + point.x) / 2;
+    const slotRight = index === plot.length - 1 ? plotEndX : (point.x + plot[index + 1]!.x) / 2;
+    const left = Math.max(plotStartX, Math.min(slotLeft, point.x - barWidth / 2));
+    const right = Math.min(plotEndX, Math.max(slotRight, point.x + barWidth / 2));
     return { date: point.date, x: left, width: Math.max(1, right - left) };
   });
   const stride = Math.max(1, Math.ceil(valid.length / 120));

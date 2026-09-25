@@ -2,6 +2,7 @@ import type { FleetPerformanceScan, LicenseInventorySnapshot } from "./bff-clien
 
 const DB_NAME = "nodehub-license-cache";
 const DB_VERSION = 2;
+const FLEET_SCAN_CACHE_TTL_MS = 2 * 60 * 1000;
 
 function openCache(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
@@ -42,20 +43,35 @@ function writeStore(store: "catalog" | "scan" | "license-days", identity: string
 }
 
 export function readLicenseCatalogCache(identity: string) {
-  return readStore<LicenseInventorySnapshot>("catalog", identity);
+  return readStore<unknown>("catalog", identity).then(value => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (!record.data || typeof record.data !== "object" || Array.isArray(record.data)) return null;
+    if (typeof record.partial !== "boolean" || !Array.isArray(record.missing) || !record.missing.every(item => typeof item === "string")) return null;
+    return { data: record.data as LicenseInventorySnapshot, partial: record.partial, missing: record.missing as string[] };
+  });
 }
 
-export function writeLicenseCatalogCache(identity: string, snapshot: LicenseInventorySnapshot) {
+export function writeLicenseCatalogCache(identity: string, snapshot: LicenseInventorySnapshot, status: { partial?: boolean; missing?: readonly string[] } = {}) {
   if (snapshot.delivery === "prefix" || snapshot.delivery === "unchanged" || snapshot.licenses.length === 0) return;
-  writeStore("catalog", identity, snapshot);
+  writeStore("catalog", identity, {
+    data: snapshot,
+    partial: status.partial === true,
+    missing: [...new Set((status.missing ?? []).filter((item): item is string => typeof item === "string"))],
+  });
 }
 
-export function readFleetScanCache(identity: string) {
-  return readStore<FleetPerformanceScan>("scan", identity);
+export function readFleetScanCache(identity: string, now = Date.now()) {
+  return readStore<unknown>("scan", identity).then(value => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (!record.data || typeof record.data !== "object" || Array.isArray(record.data) || !Number.isSafeInteger(record.storedAt) || (record.storedAt as number) < 0 || now < (record.storedAt as number) || now - (record.storedAt as number) > FLEET_SCAN_CACHE_TTL_MS) return null;
+    return record.data as FleetPerformanceScan;
+  });
 }
 
 export function writeFleetScanCache(identity: string, scan: FleetPerformanceScan) {
-  writeStore("scan", identity, scan);
+  writeStore("scan", identity, { data: scan, storedAt: Date.now() });
 }
 
 export function readLicenseDayCache(identity: string) {
