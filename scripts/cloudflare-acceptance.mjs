@@ -20,8 +20,9 @@
  *   ACCEPT_STATE_FILE=/tmp/state.json node scripts/...         # resume location
  *   ACCEPT_PRINT_TARGET=1 node scripts/...                     # print target, exit
  *
- * The generated key is printed so a run can be repeated against the same
- * account; it is a throwaway test identity and must never hold value.
+ * The wallet address is printed for diagnostics. To repeat a run with the
+ * same account, provide ACCEPT_PRIVATE_KEY explicitly; generated keys are
+ * never written to output and the throwaway identity must never hold value.
  */
 
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
@@ -219,7 +220,6 @@ const privateKey = process.env.ACCEPT_PRIVATE_KEY ?? generatePrivateKey();
 const account = privateKeyToAccount(privateKey);
 const intruder = privateKeyToAccount(generatePrivateKey());
 console.log(`\nwallet under test: ${account.address}`);
-if (!process.env.ACCEPT_PRIVATE_KEY) console.log(`private key: ${privateKey}`);
 
 const browser = jar();
 
