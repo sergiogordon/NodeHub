@@ -74,7 +74,7 @@ const { chromium } = await import(process.env.PW_MODULE ?? "/opt/homebrew/lib/no
 const privateKey = process.env.ACCEPT_PRIVATE_KEY ?? generatePrivateKey();
 const account = privateKeyToAccount(privateKey);
 // Diagnostics go to stderr so stdout stays parseable JSON.
-if (!process.env.ACCEPT_PRIVATE_KEY) console.error(`# throwaway key ${privateKey}\n# wallet ${account.address}`);
+console.error(`# wallet ${account.address}`);
 
 const browser = await chromium.launch({ channel: process.env.PW_CHANNEL ?? "chrome" });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
