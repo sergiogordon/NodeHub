@@ -46,8 +46,20 @@ export function readLicenseCatalogCache(identity: string) {
   return readStore<unknown>("catalog", identity).then(value => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
-    if (!record.data || typeof record.data !== "object" || Array.isArray(record.data)) return null;
     if (typeof record.partial !== "boolean" || !Array.isArray(record.missing) || !record.missing.every(item => typeof item === "string")) return null;
+    // Only a snapshot this cache would have written counts as a hit. The read
+    // path dereferences `coverage.state`, `licenses` and `delivery` as it paints,
+    // so a partial or foreign body has to fall through to a server read instead
+    // of reaching that code as a malformed snapshot.
+    const snapshot = record.data;
+    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return null;
+    const stored = snapshot as Record<string, unknown>;
+    const coverage = stored.coverage;
+    if (!coverage || typeof coverage !== "object" || Array.isArray(coverage)) return null;
+    const storedCoverage = coverage as Record<string, unknown>;
+    if (storedCoverage.state !== "complete" || storedCoverage.indexing !== undefined) return null;
+    if (!Array.isArray(stored.licenses) || stored.licenses.length === 0) return null;
+    if (stored.delivery !== undefined && stored.delivery !== "full") return null;
     return { data: record.data as LicenseInventorySnapshot, partial: record.partial, missing: record.missing as string[] };
   });
 }

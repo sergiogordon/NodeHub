@@ -23,9 +23,11 @@
  * The wallet address is printed for diagnostics. To repeat a run with the
  * same account, provide ACCEPT_PRIVATE_KEY explicitly; generated keys are
  * never written to output and the throwaway identity must never hold value.
+ * The state file holds the run's session cookies, so it is created 0600 and an
+ * existing file is tightened before the cookies are written into it.
  */
 
-import { readFileSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, fchmodSync, openSync, readFileSync, writeSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { acceptanceBaseUrl, acceptanceStateFile } from "./acceptance-target.mjs";
 import { healthyAccountRead, waitForHealthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
@@ -38,8 +40,21 @@ const TIMEOUT_MS = Number(process.env.ACCEPT_TIMEOUT_MS ?? 30000);
 const STATE_FILE = acceptanceStateFile(BASE, process.env.ACCEPT_STATE_FILE);
 const RESUME = process.env.ACCEPT_RESUME === "1";
 
+// `BASE` is echoed in the run header and in the copy-paste resume hint, so the
+// printed target is re-derived through the URL parser. That drops the tab and
+// newline characters the parser strips, which would otherwise let a crafted
+// target forge log lines or break out of the printed command, while requests
+// keep using BASE itself.
+const PRINT_BASE = new URL(BASE).href.replace(/\/+$/, "");
+
+// The resume hint is meant to be pasted into a shell, so the target goes in as
+// one single-quoted shell word rather than interpolated raw.
+function shellWord(value) {
+  return `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
 function targetHeader() {
-  return `\n=== ${BASE}${RESUME ? " (resume)" : ""} ===\n`;
+  return `\n=== ${PRINT_BASE}${RESUME ? " (resume)" : ""} ===\n`;
 }
 
 // A side-effect-free way to read the resolved target: print the same header a
@@ -445,9 +460,18 @@ if (signedIn) {
     `${selector.status} ${selector.json?.error?.code ?? ""}`,
   );
 
-  writeFileSync(STATE_FILE, JSON.stringify({ cookies: browser.entries(), walletAddress: session.json?.data?.walletAddress ?? account.address }, null, 2));
+  // The jar holds reusable session cookies, which are a live credential: write
+  // it 0600, and tighten a path that already exists (an operator override, or
+  // a leftover from an earlier run) instead of trusting its current mode.
+  const stateFd = openSync(STATE_FILE, "w", 0o600);
+  try {
+    fchmodSync(stateFd, 0o600);
+    writeSync(stateFd, JSON.stringify({ cookies: browser.entries(), walletAddress: session.json?.data?.walletAddress ?? account.address }, null, 2));
+  } finally {
+    closeSync(stateFd);
+  }
   console.log(`\nsession saved to ${STATE_FILE} for the redeploy-survival phase`);
-  console.log(`next: npx wrangler deploy ${BASE.includes("staging") ? "--env staging" : "--env production"} && ACCEPT_RESUME=1 ACCEPT_BASE_URL=${BASE} node scripts/cloudflare-acceptance.mjs`);
+  console.log(`next: npx wrangler deploy ${PRINT_BASE.includes("staging") ? "--env staging" : "--env production"} && ACCEPT_RESUME=1 ACCEPT_BASE_URL=${shellWord(PRINT_BASE)} node scripts/cloudflare-acceptance.mjs`);
 }
 
 // ---------------------------------------------------------------------------
