@@ -47,7 +47,7 @@ export function scopedPerformance(widget: DashboardWidget, scan?: FleetPerforman
   return { rows };
 }
 export function rewardField(range = "7D"): "ups24hMicros" | "ups7dMicros" | "ups30dMicros" | "upsAllMicros" {
-  return range === "24H" ? "ups24hMicros" : range === "30D" ? "ups30dMicros" : range === "All" ? "upsAllMicros" : "ups7dMicros";
+  return range === "1D" || range === "24H" ? "ups24hMicros" : range === "30D" ? "ups30dMicros" : range === "All" ? "upsAllMicros" : "ups7dMicros";
 }
 export function metricValue(widget: DashboardWidget, data: DashboardSummary, missing: string[], scan?: FleetPerformanceScan | null): MetricValue {
   const base = { source: "Account summary", observedAt: data.fetchedAt, href: "#/rewards" };
@@ -83,6 +83,17 @@ export function metricValue(widget: DashboardWidget, data: DashboardSummary, mis
   const rows = scoped.rows;
   const detail = rows.length.toLocaleString() + " licenses in scope";
   if (widget.type === "fleet-count") return { ...fleetBase, value: rows.length.toLocaleString(), detail };
+  if (widget.type === "average-per-license") {
+    const field = rewardField(widget.range);
+    const valid = rows.every(row => Number.isSafeInteger(row[field]));
+    if (!valid) return { ...fleetBase, value: "—", detail: widget.range + " · reward observations are incomplete", unavailable: true };
+    const earningRows = rows.filter(row => row[field] > 0);
+    if (!earningRows.length) return { ...fleetBase, value: "—", detail: widget.range + " · no earning licenses", unavailable: true };
+    const totalMicros = earningRows.reduce((sum, row) => sum + BigInt(row[field]), 0n);
+    const count = BigInt(earningRows.length);
+    const averageCents = (totalMicros + count * 5000n) / (count * 10000n);
+    return { ...fleetBase, value: formatRewardsUsd(averageCents * 10000n), detail: widget.range + " · " + earningRows.length.toLocaleString() + " earning licenses" };
+  }
   if (widget.type === "flagged") {
     const valid = rows.every(row => typeof row.flagged === "boolean");
     return { ...fleetBase, value: valid ? rows.filter(row => row.flagged).length.toLocaleString() : "—", detail: valid ? detail : "Flag status unavailable for some licenses", unavailable: !valid };

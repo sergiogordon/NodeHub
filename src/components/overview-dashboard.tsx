@@ -24,7 +24,7 @@ export function Overview(props: OverviewProps) {
   const [manage, setManage] = useState<Manage | null>(null), [announcement, setAnnouncement] = useState("");
   const [dragOver, setDragOver] = useState<string | null>(null);
   const manageMenu = useRef<HTMLDetailsElement>(null);
-  const drag = useRef<{ id: string; target: string; kind: "move" | "resize"; startX: number; width: number } | null>(null);
+  const drag = useRef<{ id: string; target: string; kind: "move" | "resize"; startX: number; width: number; pointerId: number } | null>(null);
   const needsInventory = identity !== "signed-out" && (editor !== null || dashboard.widgets.some(widget => widgetDefinition(widget.type)?.dependencies.includes("inventory")));
   const inventory = useLicenseInventorySnapshot({ identity, enabled: needsInventory, onUnauthorized });
   const history = useDashboardHistory(dashboard.widgets, scopeKey, revision, onUnauthorized);
@@ -43,26 +43,55 @@ export function Overview(props: OverviewProps) {
     const next = [...dashboard.widgets], [widget] = next.splice(from, 1); next.splice(to, 0, widget); changeWidgets(next);
     setAnnouncement(widget.title + " moved to position " + (to + 1));
   }
+  function widgetAt(x: number, y: number, handle: HTMLButtonElement, pointerId: number) {
+    // Pointer capture makes elementFromPoint return the handle, so the drop
+    // target never changes. Release it for the hit test, then take it back.
+    const captured = handle.hasPointerCapture(pointerId);
+    if (captured) handle.releasePointerCapture(pointerId);
+    const previous = handle.style.pointerEvents;
+    handle.style.pointerEvents = "none";
+    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-widget-id]")?.dataset.widgetId ?? null;
+    handle.style.pointerEvents = previous;
+    if (captured) handle.setPointerCapture(pointerId);
+    return target;
+  }
   function startDrag(event: PointerEvent<HTMLButtonElement>, widget: DashboardWidget, kind: "move" | "resize") {
     if (!canEdit || event.button !== 0) return;
-    event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { id: widget.id, target: widget.id, kind, startX: event.clientX, width: event.currentTarget.closest(".dashboard-grid")?.getBoundingClientRect().width ?? 1 };
-  }
-  function dragMove(event: PointerEvent<HTMLButtonElement>) {
-    if (!drag.current || drag.current.kind !== "move") return;
-    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-widget-id]")?.dataset.widgetId;
-    if (target) { drag.current.target = target; setDragOver(target); }
-  }
-  function finishDrag(event: PointerEvent<HTMLButtonElement>, widget: DashboardWidget) {
-    const current = drag.current; drag.current = null; setDragOver(null);
-    if (!current || !canEdit) return;
-    if (current.kind === "move") move(current.id, current.target);
-    else {
-      const desired = SIZE_COLUMNS[widget.size] + (event.clientX - current.startX) / current.width * 12;
-      const sizes = widgetDefinition(widget.type)?.sizes ?? ["standard"];
-      const size = sizes.reduce((best, value) => Math.abs(SIZE_COLUMNS[value] - desired) < Math.abs(SIZE_COLUMNS[best] - desired) ? value : best);
-      updateWidget(widget.id, { size }); setAnnouncement(widget.title + " resized to " + size);
-    }
+    event.preventDefault();
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    handle.setPointerCapture(pointerId);
+    drag.current = { id: widget.id, target: widget.id, kind, startX: event.clientX, width: handle.closest(".dashboard-grid")?.getBoundingClientRect().width ?? 1, pointerId };
+    const end = (native: globalThis.PointerEvent) => {
+      if (native.pointerId !== pointerId) return;
+      document.removeEventListener("pointermove", track);
+      document.removeEventListener("pointerup", end);
+      document.removeEventListener("pointercancel", cancel);
+      const current = drag.current; drag.current = null; setDragOver(null);
+      if (!current || !canEdit || current.pointerId !== pointerId) return;
+      if (current.kind === "move") move(current.id, current.target);
+      else {
+        const desired = SIZE_COLUMNS[widget.size] + (native.clientX - current.startX) / current.width * 12;
+        const sizes = widgetDefinition(widget.type)?.sizes ?? ["standard"];
+        const size = sizes.reduce((best, value) => Math.abs(SIZE_COLUMNS[value] - desired) < Math.abs(SIZE_COLUMNS[best] - desired) ? value : best);
+        updateWidget(widget.id, { size }); setAnnouncement(widget.title + " resized to " + size);
+      }
+    };
+    const cancel = (native: globalThis.PointerEvent) => {
+      if (native.pointerId !== pointerId) return;
+      document.removeEventListener("pointermove", track);
+      document.removeEventListener("pointerup", end);
+      document.removeEventListener("pointercancel", cancel);
+      drag.current = null; setDragOver(null);
+    };
+    const track = (native: globalThis.PointerEvent) => {
+      if (!drag.current || native.pointerId !== pointerId || drag.current.kind !== "move") return;
+      const target = widgetAt(native.clientX, native.clientY, handle, pointerId);
+      if (target) { drag.current.target = target; setDragOver(target); }
+    };
+    document.addEventListener("pointermove", track);
+    document.addEventListener("pointerup", end);
+    document.addEventListener("pointercancel", cancel);
   }
   function commitWidget(widget: DashboardWidget) {
     if (!canEdit) return;
@@ -129,7 +158,7 @@ export function Overview(props: OverviewProps) {
     {!dashboard.widgets.length && <div className="dashboard-empty"><h2>Make this dashboard yours</h2><p>Add a metric or start with a ready-made layout.</p><div><Button disabled={!canEdit} onClick={() => setEditor("new")}>Add Metrics</Button>{(["main", "rewards", "fleet"] as const).map(template => <Button variant="outline" key={template} disabled={!canEdit} onClick={() => editConfig({ ...dashboard, template, widgets: templateWidgets(template, crypto.randomUUID()) })}>{template === "main" ? "Main" : template === "rewards" ? "Rewards" : "Fleet health"}</Button>)}</div></div>}
     <div className={"dashboard-grid" + (editing ? " dashboard-grid-editing" : "")}>
       {dashboard.widgets.map((widget, index) => <section key={widget.id} data-widget-id={widget.id} data-size={widget.size} aria-label={widget.title + " widget"} className={"dashboard-widget" + (dragOver === widget.id ? " dashboard-widget-target" : "")} style={{ "--widget-columns": SIZE_COLUMNS[widget.size] ?? 4 } as CSSProperties}>
-        {editing && <div className="dashboard-widget-tools"><button className="dashboard-drag-handle" aria-label={"Drag " + widget.title} onPointerDown={event => startDrag(event, widget, "move")} onPointerMove={dragMove} onPointerUp={event => finishDrag(event, widget)} onPointerCancel={() => { drag.current = null; setDragOver(null); }}><GripVertical size={16} /></button>
+        {editing && <div className="dashboard-widget-tools"><button type="button" className="dashboard-drag-handle" aria-label={"Drag " + widget.title} onPointerDown={event => startDrag(event, widget, "move")}><GripVertical size={16} /></button>
           <Button variant="ghost" size="icon" aria-label={"Move " + widget.title + " earlier"} disabled={!canEdit || index === 0} onClick={() => move(widget.id, dashboard.widgets[index - 1].id)}><MoveUp size={15} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Move " + widget.title + " later"} disabled={!canEdit || index === dashboard.widgets.length - 1} onClick={() => move(widget.id, dashboard.widgets[index + 1].id)}><MoveDown size={15} /></Button>
           <label><span className="sr-only">{widget.title} size</span><select disabled={!canEdit} aria-label={widget.title + " size"} value={widget.size} onChange={event => updateWidget(widget.id, { size: event.target.value as WidgetSize })}>{(widgetDefinition(widget.type)?.sizes ?? [widget.size]).map(size => <option key={size} value={size}>{SIZE_LABELS[size] ?? size}</option>)}</select></label>
@@ -137,8 +166,8 @@ export function Overview(props: OverviewProps) {
           <Button variant="ghost" size="icon" aria-label={"Duplicate " + widget.title} disabled={!canEdit || dashboard.widgets.length >= MAX_WIDGETS} onClick={() => changeWidgets([...dashboard.widgets.slice(0, index + 1), { ...structuredClone(widget), id: crypto.randomUUID() }, ...dashboard.widgets.slice(index + 1)])}><Copy size={15} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Remove " + widget.title} disabled={!canEdit} onClick={() => { changeWidgets(dashboard.widgets.filter(w => w.id !== widget.id)); setAnnouncement(widget.title + " removed. Undo is available."); }}><Trash2 size={15} /></Button>
         </div>}
-        <DashboardWidgetView widget={widget} context={context} history={history[historyKey(widget)]} />
-        {editing && <button className="dashboard-resize-handle" aria-label={"Resize " + widget.title + "; use the size menu for keyboard resizing"} tabIndex={-1} onPointerDown={event => startDrag(event, widget, "resize")} onPointerUp={event => finishDrag(event, widget)} onPointerCancel={() => { drag.current = null; }}>↔</button>}
+        <DashboardWidgetView widget={widget} context={context} history={history[historyKey(widget)]} onRangeChange={widget.type === "average-per-license" && canEdit ? range => updateWidget(widget.id, { range }) : undefined} />
+        {editing && <button type="button" className="dashboard-resize-handle" aria-label={"Resize " + widget.title + "; use the size menu for keyboard resizing"} tabIndex={-1} onPointerDown={event => startDrag(event, widget, "resize")}>↔</button>}
       </section>)}
     </div>
     <div className="dashboard-overview-footer"><SectionLink href="#/rewards">Review rewards</SectionLink><SectionLink href="#/nodes">View fleet performance</SectionLink><span className="panel-note">Account summary · {observationLabel(props.dataUpdatedAt ?? props.data.fetchedAt)}</span></div>

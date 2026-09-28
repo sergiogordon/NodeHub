@@ -8,7 +8,7 @@ export type DashboardLayout = { id: string; name: string; template: "main" | "re
 export type DashboardLayouts = { version: 1; defaultDashboardId: string; dashboards: DashboardLayout[] };
 export type WidgetDefinition = {
   id: string; label: string; description: string; category: string; scopes: WidgetScope["kind"][];
-  displays: string[]; sizes: WidgetSize[]; ranges: string[]; dependencies: string[]; destination: string; filters?: boolean;
+  displays: string[]; sizes: WidgetSize[]; ranges: string[]; dependencies: string[]; destination: string; filters?: boolean; defaultRange?: string;
 };
 export const MAX_DASHBOARDS: number;
 export const MAX_WIDGETS: number;

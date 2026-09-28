@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { DashboardSummary, StatisticsOverview, LicenseInventorySnapshot, LicenseHistoryData } from "../lib/bff-client";
 import type { DashboardWidget } from "../lib/dashboard-schema.mjs";
 import { widgetDefinition } from "../lib/dashboard-schema.mjs";
@@ -72,7 +73,23 @@ function EntityWidget({ widget, context }: { widget: DashboardWidget; context: D
     <Freshness source="Account inventory snapshot" observedAt={inventory?.indexedAt} />
   </CardContent></Card>;
 }
-export function DashboardWidgetView({ widget, context, history }: { widget: DashboardWidget; context: DashboardData; history?: Resource<LicenseHistoryData> }) {
+function AverageEarningMetric({ widget, context, onRangeChange }: { widget: DashboardWidget; context: DashboardData; onRangeChange?: (range: string) => void }) {
+  const [previewRange, setPreviewRange] = useState(widget.range ?? "1D");
+  const range = onRangeChange ? widget.range ?? "1D" : previewRange;
+  const value = metricValue({ ...widget, range }, context.data, context.missing, context.fleet?.data);
+  const selectRange = (next: string) => {
+    setPreviewRange(next);
+    onRangeChange?.(next);
+  };
+  return <Card className="dashboard-metric"><div className="dashboard-metric-body">
+    <div className="dashboard-average-header"><h2 className="stat-rail-label">{widget.title}</h2><div role="group" aria-label="Average earnings period" className="dashboard-average-periods chart-periods">
+      {["1D", "7D", "30D"].map(option => <Button key={option} variant={range === option ? "outline" : "ghost"} size="sm" aria-pressed={range === option} onClick={() => selectRange(option)}>{option}</Button>)}
+    </div></div>
+    <p className="stat-rail-value">{value.value}</p><p className="panel-note">{value.detail}</p>
+    <div className="dashboard-metric-footer"><Freshness source={value.source} observedAt={value.observedAt ?? context.dataUpdatedAt} />{value.href && <a className="dashboard-metric-link" href={value.href} aria-label={"View " + widget.title}>View →</a>}</div>
+  </div></Card>;
+}
+export function DashboardWidgetView({ widget, context, history, onRangeChange }: { widget: DashboardWidget; context: DashboardData; history?: Resource<LicenseHistoryData>; onRangeChange?: (range: string) => void }) {
   const def = widgetDefinition(widget.type);
   if (!def) return <Unavailable title={widget.title}>This widget requires a newer version of NodeHub. Its saved configuration is preserved.</Unavailable>;
   if (widget.type === "attention") return <AttentionCenter summary={context.data} summaryMissing={context.missing} summaryMissingLabels={context.missing.map(sourceLabel)} statistics={context.statistics} statisticsMissing={context.statisticsMissing ?? []} statisticsMissingLabels={(context.statisticsMissing ?? []).map(sourceLabel)} statisticsLoading={context.statisticsLoading} statisticsError={context.statisticsError} statisticsRefreshError={context.statisticsRefreshError} demo={context.demo} onRetry={context.onRetry} />;
@@ -89,6 +106,7 @@ export function DashboardWidgetView({ widget, context, history }: { widget: Dash
   }
   if (widget.type === "ranking") return <RankWidget widget={widget} context={context} />;
   if (widget.type === "entity") return <EntityWidget widget={widget} context={context} />;
+  if (widget.type === "average-per-license") return <AverageEarningMetric widget={widget} context={context} onRangeChange={onRangeChange} />;
   const value = metricValue(widget, context.data, context.missing, context.fleet?.data);
   return <Card className="dashboard-metric"><div className="dashboard-metric-body">
     <h2 className="stat-rail-label">{widget.title}</h2><p className="stat-rail-value">{value.value}</p><p className="panel-note">{value.detail}</p>

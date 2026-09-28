@@ -42,6 +42,10 @@
 .dashboard-metric-body { display: flex; flex-direction: column; height: 100%; padding: var(--dashboard-space-5); gap: var(--dashboard-space-2); }
 .dashboard-metric .stat-rail-value { margin: 0; overflow-wrap: anywhere; }
 .dashboard-metric .panel-note { margin: 0; }
+.dashboard-average-header { display: flex; min-width: 0; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--dashboard-space-2); }
+.dashboard-average-header > .stat-rail-label { flex: 1 1 128px; min-width: 0; }
+.dashboard-average-periods { flex: 0 1 auto; }
+.dashboard-average-periods button { min-height: var(--dashboard-control); }
 .dashboard-metric-footer { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--dashboard-space-2); margin-top: auto; padding-top: var(--dashboard-space-1); }
 .dashboard-provenance { font-size: var(--dashboard-type-small); color: var(--text-muted); }
 .dashboard-provenance summary { cursor: pointer; }

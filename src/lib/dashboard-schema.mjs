@@ -35,6 +35,7 @@ export const WIDGET_REGISTRY = Object.freeze([
   fleetMetric("fleet-count", "Scoped licenses", "License count in a complete fleet analysis"),
   fleetMetric("flagged", "Flagged licenses", "Flagged licenses in a complete fleet analysis"),
   fleetMetric("earning", "Earning licenses", "Licenses with positive rewards in the selected window", { ranges: ["24H", "7D", "30D", "All"] }),
+  fleetMetric("average-per-license", "Average earnings per license", "Rewards divided by licenses with positive rewards in the selected period", { ranges: ["1D", "7D", "30D"], defaultRange: "1D", filters: false }),
   fleetMetric("uptime-average", "Average 7D uptime", "Mean uptime across licenses with returned observations"),
   fleetMetric("uptime-lowest", "Lowest 7D uptime", "Lowest returned license uptime"),
   fleetMetric("uptime-best", "Best 7D uptime", "Highest returned license uptime"),
@@ -56,7 +57,7 @@ export function newWidget(type, id) {
   return {
     id, type, title: def.label, scope: { kind: scopeKind, ...(scopeKind !== "account" ? { id: "" } : {}) },
     display: def.displays[0], size: def.sizes.includes("standard") ? "standard" : def.sizes[0],
-    ...(def.ranges.length ? { range: def.ranges.includes("7D") ? "7D" : def.ranges[0] } : {}),
+    ...(def.ranges.length ? { range: def.defaultRange ?? (def.ranges.includes("7D") ? "7D" : def.ranges[0]) } : {}),
     ...(def.filters ? { status: "all" } : {}),
     ...(type === "ranking" ? { rankMetric: "rewards7d", direction: "desc", limit: 5 } : {}),
   };
@@ -64,7 +65,7 @@ export function newWidget(type, id) {
 export function templateWidgets(template = "main", prefix = "main") {
   const types = template === "rewards" ? ["available", "pending", "recorded", "today", "week", "seven-days", "reward-history"]
     : template === "fleet" ? ["licenses", "active", "bound", "leased", "attention", "ranking", "network-health"]
-    : ["available", "pending", "recorded", "total-rewards", "fleet-summary", "reward-history", "earning", "attention"];
+    : ["available", "pending", "recorded", "total-rewards", "fleet-summary", "reward-history", "earning", "average-per-license", "attention"];
   return types.map((type, i) => {
     const widget = newWidget(type, prefix + "-" + i);
     if (type === "attention") widget.size = "full";
