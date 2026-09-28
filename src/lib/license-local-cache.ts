@@ -1,4 +1,4 @@
-import type { FleetPerformanceScan, LicenseInventorySnapshot } from "./bff-client";
+import type { FleetPerformanceScan, LicenseInventorySnapshot, LicenseRecord } from "./bff-client";
 
 const DB_NAME = "nodehub-license-cache";
 const DB_VERSION = 2;
@@ -42,6 +42,79 @@ function writeStore(store: "catalog" | "scan" | "license-days", identity: string
   }).catch(() => {});
 }
 
+function optionalString(value: unknown) {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function optionalBoolean(value: unknown) {
+  return value === undefined || value === null || typeof value === "boolean";
+}
+
+function optionalFiniteNumber(value: unknown) {
+  return value === undefined || value === null || typeof value === "number" && Number.isFinite(value);
+}
+
+function safeNonNegativeInteger(value: unknown) {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function validTimestamp(value: unknown) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function validCachedLicenseRecord(value: unknown): value is LicenseRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  if (typeof row.id !== "string" || row.id.length === 0) return false;
+  if (!optionalString(row.alias) || !optionalBoolean(row.isBound) || !optionalBoolean(row.isLeased) || !optionalBoolean(row.flagged) || !optionalBoolean(row.attested) || !optionalString(row.nodeId) || !optionalString(row.deviceName) || !optionalBoolean(row.isOnline) || !optionalFiniteNumber(row.uptime) || !optionalFiniteNumber(row.chainId) || !optionalBoolean(row.inTransit) || !optionalString(row.activationStartAt) || !optionalString(row.activationEndAt) || !optionalString(row.leaseFrom) || !optionalString(row.leaseTo) || !optionalString(row.validationLastSuccessAt) || !optionalString(row.attestationTier) || !optionalString(row.flagReason)) return false;
+  if (row.sourcePage !== undefined && (!Number.isSafeInteger(row.sourcePage) || (row.sourcePage as number) < 1)) return false;
+  if (row.distribution !== undefined && row.distribution !== null) {
+    if (typeof row.distribution !== "object" || Array.isArray(row.distribution)) return false;
+    const distribution = row.distribution as Record<string, unknown>;
+    if (!Number.isInteger(distribution.unoPercentage) || (distribution.unoPercentage as number) < 0 || (distribution.unoPercentage as number) > 100 || !Number.isInteger(distribution.uloPercentage) || (distribution.uloPercentage as number) < 0 || (distribution.uloPercentage as number) > 100 || (distribution.source !== "active-lease" && distribution.source !== "license-default")) return false;
+  }
+  return true;
+}
+
+function validCachedLicenseSnapshot(value: unknown): value is LicenseInventorySnapshot {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const snapshot = value as Record<string, unknown>;
+  if (snapshot.source !== "upstream" && snapshot.source !== "synthetic-fixture") return false;
+  if (!Array.isArray(snapshot.licenses) || snapshot.licenses.length === 0 || !snapshot.licenses.every(validCachedLicenseRecord)) return false;
+  if (snapshot.summary !== null) {
+    if (!snapshot.summary || typeof snapshot.summary !== "object" || Array.isArray(snapshot.summary)) return false;
+    const summary = snapshot.summary as Record<string, unknown>;
+    if (!["totalLicensesCount", "activeLicensesCount", "leasedLicensesCount", "boundLicensesCount", "recentlyValidLicensesCount"].every(key => safeNonNegativeInteger(summary[key]))) return false;
+  }
+  if (!Array.isArray(snapshot.groups) || snapshot.groups.some(group => {
+    if (!group || typeof group !== "object" || Array.isArray(group)) return true;
+    const row = group as Record<string, unknown>;
+    return typeof row.id !== "string" || typeof row.name !== "string" || !safeNonNegativeInteger(row.licenseCount);
+  })) return false;
+  if (snapshot.groupsError !== undefined && snapshot.groupsError !== null && (typeof snapshot.groupsError !== "string" || !/^[A-Z0-9_]{1,96}$/.test(snapshot.groupsError))) return false;
+  if (snapshot.activationCredits !== null && !safeNonNegativeInteger(snapshot.activationCredits)) return false;
+  if (!safeNonNegativeInteger(snapshot.providerTotal) || !validTimestamp(snapshot.indexedAt) || !validTimestamp(snapshot.fetchedAt)) return false;
+  if (!snapshot.coverage || typeof snapshot.coverage !== "object" || Array.isArray(snapshot.coverage)) return false;
+  const coverage = snapshot.coverage as Record<string, unknown>;
+  if (coverage.state !== "complete" || coverage.indexing !== undefined || !safeNonNegativeInteger(coverage.indexedCount) || !safeNonNegativeInteger(coverage.providerTotal) || !validTimestamp(coverage.indexedAt) || coverage.providerTotal !== coverage.indexedCount || snapshot.providerTotal !== coverage.providerTotal || snapshot.indexedAt !== coverage.indexedAt) return false;
+  if (coverage.metadataComplete !== undefined && typeof coverage.metadataComplete !== "boolean") return false;
+  if (coverage.detailsComplete !== undefined && typeof coverage.detailsComplete !== "boolean") return false;
+  if (!snapshot.counts || typeof snapshot.counts !== "object" || Array.isArray(snapshot.counts)) return false;
+  const counts = snapshot.counts as Record<string, unknown>;
+  if (!["all", "reporting", "leased", "bound", "flagged", "transit"].every(key => safeNonNegativeInteger(counts[key]))) return false;
+  const expectedCounts = snapshot.licenses.reduce((result, row) => {
+    result.all += 1;
+    if (row.isOnline === true || row.validationLastSuccessAt != null) result.reporting += 1;
+    if (row.isLeased === true) result.leased += 1;
+    if (row.isBound === true) result.bound += 1;
+    if (row.flagged === true) result.flagged += 1;
+    if (row.inTransit === true) result.transit += 1;
+    return result;
+  }, { all: 0, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 });
+  return snapshot.licenses.length === coverage.indexedCount
+    && ["all", "reporting", "leased", "bound", "flagged", "transit"].every(key => counts[key] === expectedCounts[key as keyof typeof expectedCounts]);
+}
+
 export function readLicenseCatalogCache(identity: string) {
   return readStore<unknown>("catalog", identity).then(value => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -52,15 +125,8 @@ export function readLicenseCatalogCache(identity: string) {
     // so a partial or foreign body has to fall through to a server read instead
     // of reaching that code as a malformed snapshot.
     const snapshot = record.data;
-    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return null;
-    const stored = snapshot as Record<string, unknown>;
-    const coverage = stored.coverage;
-    if (!coverage || typeof coverage !== "object" || Array.isArray(coverage)) return null;
-    const storedCoverage = coverage as Record<string, unknown>;
-    if (storedCoverage.state !== "complete" || storedCoverage.indexing !== undefined) return null;
-    if (!Array.isArray(stored.licenses) || stored.licenses.length === 0) return null;
-    if (stored.delivery !== undefined && stored.delivery !== "full") return null;
-    return { data: record.data as LicenseInventorySnapshot, partial: record.partial, missing: record.missing as string[] };
+    if (!validCachedLicenseSnapshot(snapshot) || (snapshot.delivery !== undefined && snapshot.delivery !== "full")) return null;
+    return { data: snapshot, partial: record.partial, missing: record.missing as string[] };
   });
 }
 
