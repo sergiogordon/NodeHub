@@ -71,7 +71,7 @@ function validCachedLicenseRecord(value: unknown): value is LicenseRecord {
   if (row.distribution !== undefined && row.distribution !== null) {
     if (typeof row.distribution !== "object" || Array.isArray(row.distribution)) return false;
     const distribution = row.distribution as Record<string, unknown>;
-    if (!Number.isInteger(distribution.unoPercentage) || (distribution.unoPercentage as number) < 0 || (distribution.unoPercentage as number) > 100 || !Number.isInteger(distribution.uloPercentage) || (distribution.uloPercentage as number) < 0 || (distribution.uloPercentage as number) > 100 || (distribution.source !== "active-lease" && distribution.source !== "license-default")) return false;
+    if (typeof distribution.unoPercentage !== "number" || !Number.isFinite(distribution.unoPercentage) || distribution.unoPercentage < 0 || distribution.unoPercentage > 100 || typeof distribution.uloPercentage !== "number" || !Number.isFinite(distribution.uloPercentage) || distribution.uloPercentage < 0 || distribution.uloPercentage > 100 || (distribution.source !== "active-lease" && distribution.source !== "license-default")) return false;
   }
   return true;
 }

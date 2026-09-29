@@ -65,7 +65,7 @@ export function newWidget(type, id) {
 export function templateWidgets(template = "main", prefix = "main") {
   const types = template === "rewards" ? ["available", "pending", "recorded", "today", "week", "seven-days", "reward-history"]
     : template === "fleet" ? ["licenses", "active", "bound", "leased", "attention", "ranking", "network-health"]
-    : ["available", "pending", "recorded", "total-rewards", "fleet-summary", "reward-history", "earning", "average-per-license", "attention"];
+    : ["available", "pending", "recorded", "total-rewards", "fleet-summary", "reward-history", "earning", "attention"];
   return types.map((type, i) => {
     const widget = newWidget(type, prefix + "-" + i);
     if (type === "attention") widget.size = "full";
