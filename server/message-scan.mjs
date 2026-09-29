@@ -118,6 +118,7 @@ function normalizeItem(value, { tenantId, runId, candidate, now } = {}) {
   const item = {
     tenantId,
     runId,
+    supportRunId: text(input.supportRunId, null, 160),
     dedupeKey: candidate.dedupeKey,
     providerMessageId: candidate.providerMessageId,
     conversationId: candidate.conversationId,

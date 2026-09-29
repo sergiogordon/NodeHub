@@ -147,7 +147,7 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
       "license_pass_pool", "license_pass_reservations", "message_scan_items", "message_scan_runs", "organization_members",
       "organizations", "reward_review_cases", "reward_review_draft_cases", "reward_review_draft_evidence",
       "reward_review_drafts", "reward_review_evidence", "reward_review_run_licenses", "sessions", "subscriptions", "support_drafts",
-      "support_policy_entries", "support_reply_examples", "support_thread_contexts",
+      "support_policy_entries", "support_reply_examples", "support_runs", "support_thread_contexts",
       "usage_counters",
     ]);
     const poolIndexes = (await schemaDb.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name LIKE 'license_pass_pool_%' ORDER BY name").all()).results;

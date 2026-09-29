@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "tenantScope": "configured SUPPORT_ASSIST_TENANT_ID only",
+  "sources": [
+    {
+      "id": "ccv-2026-09-29",
+      "path": "support/knowledge/ccv-2026-09-29.json",
+      "version": "ccv-2026-09-29",
+      "authority": "Serg-approved CCV project guidance",
+      "approval": "approved",
+      "effectiveAt": "2026-09-29T00:00:00.000Z",
+      "scope": "tenant-policy"
+    },
+    {
+      "id": "uno-support-extension-reference",
+      "reference": "sergiogordon/uno-support-extension",
+      "authority": "behavior and source reference only",
+      "approval": "not imported as policy",
+      "scope": "reference"
+    },
+    {
+      "id": "approved-conversation-examples",
+      "authority": "operator-reviewed and verified delivered replies",
+      "approval": "unavailable",
+      "scope": "example-retrieval-disabled"
+    },
+    {
+      "id": "short-claim-and-guide-links",
+      "authority": "user-supplied reference",
+      "approval": "unverified; unpublished",
+      "scope": "links"
+    }
+  ]
+}

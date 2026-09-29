@@ -238,16 +238,28 @@ The messaging workspace also provides three operator-focused workflows without
 inventing provider data: an account-wide indexed license target finder that
 opens a lease-scoped conversation in place, unread/read-state filtering and
 message search for the records returned by the provider, and local
-starter/custom templates with per-license draft recovery. Templates and drafts
+starter/custom templates with conversation-and-lease-scoped draft recovery. Templates and drafts
 are stored in the browser only; they are not upstream account data and are
 never sent until the normal exact-message review and confirmation step.
 
-It also provides an optional verified-context draft assist. The deterministic
-`nodehub-policy-v1` engine classifies common ULO intents, uses only the latest
-returned inbound message plus a bounded recent context window, and returns
-ready, hold, unavailable, or no-action states. A deliberately page-scoped queue can prepare
-up to 12 leased targets with three concurrent reads, deduplicating work before
-each target is revalidated. Operators can open a result, edit the draft, and
-continue through the same exact review flow. No draft is sent automatically;
-account-wide conversation queues, durable job storage, model-provider
-integration, and production-safe idempotency remain future contracts.
+The normal composer and message scan use conversation-bound support runs at
+`POST /api/licenses/messaging/support-brain/runs`. A run verifies the UNO owner,
+ULO participant, license, lease, selected conversation, sender roles, and the
+latest unanswered ULO cluster. Its opaque reference keeps provider lease and
+conversation IDs out of the messaging read. Draft availability, review reasons,
+and server-owned delivery permission are separate. Approval, successful copy,
+and verified delivery are recorded separately. Exact-message confirmation and
+provider readback remain mandatory for any enabled send.
+
+The live run provider uses `gpt-6-luna` through the Responses API with strict
+structured output and `store: false`. It requires the server-only
+`OPENAI_API_KEY`. Production assistance is off unless both
+`SUPPORT_ASSIST_ENABLED=1` and `SUPPORT_ASSIST_TENANT_ID` match the authenticated
+tenant. The approved CCV policy pack is versioned in
+`support/knowledge/ccv-2026-09-29.json`; example retrieval is empty pending
+approved conversation/reply pairs. The local synthetic demo uses a labeled
+synthetic provider, with no provider write. Apply the additive
+`migrations/0015_support_runs.sql` before enabling the live route. This branch
+does not apply it remotely or enable production assistance. See
+`docs/support-assist-scenarios.md` for repeatable synthetic checks and
+`docs/support-assist-handback.md` for review notes and release gaps.

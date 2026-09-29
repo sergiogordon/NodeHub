@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  SUPPORT_BRAIN_POLICY_VERSION,
   SUPPORT_POLICY_PACK,
   buildSupportThreadContext,
   buildThreadSummary,
@@ -112,7 +111,7 @@ describe("support brain drafting and feedback", () => {
         modelVersion: "test-1",
         async generate(request) {
           providerRequest = request;
-          return { draft: "The provider reports 97% uptime.", confidence: "high", summary: "Verified uptime." };
+          return { draft: "The provider reports 97% uptime.", confidence: "high", summary: "Verified uptime.", citedPolicyIds: request.policies.map(policy => policy.policyId), citedEvidenceIds: request.evidence.map(item => item.id), retrievedExampleIds: request.examples.map(example => example.exampleId) };
         },
       },
     });
@@ -145,26 +144,27 @@ describe("support brain drafting and feedback", () => {
     assert.equal(result.state, "hold");
     assert.equal(result.draft, null);
     assert.equal(result.escalationRecommendation.recommended, true);
-    assert.ok(result.provenance.policyVersionIds.some(id => id.includes(SUPPORT_BRAIN_POLICY_VERSION)));
+    assert.ok(result.provenance.providedSourceIds.includes("failed-withdrawals"));
+    assert.deepEqual(result.provenance.policyVersionIds, []);
     assert.ok(result.decisionDetails.policy.some(policy => policy.category === "failed_withdrawals"));
   });
 
-  it("preserves original draft, records edited approval, and excludes rejected drafts", async () => {
+  it("preserves original draft and records review without automatically curating examples", async () => {
     const store = createInMemorySupportBrainStore();
     const brain = createSupportBrain({ store, now: () => Date.parse("2026-09-17T12:00:00.000Z") });
     const first = await brain.prepare({ tenantId: TENANT_A, threadId: "thread-approved", messages: [{ id: "in-1", body: "Can you confirm uptime?", sentAt: "2026-09-17T11:00:00.000Z", isMine: false }], evidence: { uptime: 0.9 } });
     const approved = await brain.feedback({ tenantId: TENANT_A, draftId: first.provenance.draftId, decision: "approved_edited", finalReply: "Edited and approved reply." });
-    assert.equal(approved.eligibleForRetrieval, true);
+    assert.equal(approved.eligibleForRetrieval, false);
     const saved = await store.getDraft(TENANT_A, first.provenance.draftId);
     assert.equal(saved.originalDraft, first.draft);
     assert.equal(saved.finalReply, "Edited and approved reply.");
     assert.equal(saved.state, "approved");
-    assert.equal((await store.retrieveExamples(TENANT_A, { intent: first.intent })).length, 1);
+    assert.equal((await store.retrieveExamples(TENANT_A, { intent: first.intent })).length, 0);
 
     const rejected = await brain.prepare({ tenantId: TENANT_A, threadId: "thread-rejected", messages: [{ id: "in-2", body: "Can you confirm uptime?", sentAt: "2026-09-17T11:00:00.000Z", isMine: false }] });
     const rejectedResult = await brain.feedback({ tenantId: TENANT_A, draftId: rejected.provenance.draftId, decision: "rejected" });
     assert.equal(rejectedResult.eligibleForRetrieval, false);
-    assert.equal((await store.retrieveExamples(TENANT_A, { intent: rejected.intent })).length, 1);
+    assert.equal((await store.retrieveExamples(TENANT_A, { intent: rejected.intent })).length, 0);
   });
 });
 

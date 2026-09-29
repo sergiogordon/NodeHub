@@ -836,17 +836,14 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   assert.match(accountDown, /Retry summary/);
   assert.match(accountDown, /aria-label="Support inbox"/);
 
-  // Assist evidence is inspectable, escalation is explicit, archived threads
-  // stay visible, and a failed revalidation keeps the last good conversation.
+  // Run review and delivery state are inspectable, archived threads stay
+  // visible, and a failed revalidation keeps the last good conversation.
   const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
-  assert.match(messagingSource, /<details className="message-assist-why">/);
-  assert.match(messagingSource, /<summary>Decision details<\/summary>/);
-  assert.match(messagingSource, /Reason code/);
-  assert.match(messagingSource, /Limitations/);
-  assert.match(messagingSource, /aria-label="Escalation recommended"/);
-  assert.match(messagingSource, /<h3>Escalation recommended<\/h3>/);
-  assert.match(messagingSource, /support@unetwork\.io/);
-  assert.match(messagingSource, /NodeHub has not contacted Unetwork and cannot send on your behalf/);
+  assert.match(messagingSource, /<summary>Reply assistance<\/summary>/);
+  assert.match(messagingSource, /run.reviewReasons/);
+  assert.match(messagingSource, /run.deliveryPermission/);
+  assert.match(messagingSource, /Copy reply/);
+  assert.match(messagingSource, /recordSupportRunCopy/);
   assert.match(messagingSource, /Archived/);
   assert.match(messagingSource, /refreshError/);
   assert.match(messagingSource, /\{ previous: resultRef\.current \}/);

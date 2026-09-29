@@ -2,7 +2,7 @@ import { createMessageScanStore } from "../message-scan.mjs";
 import { parseStorageKey } from "./cloudflare-crypto.mjs";
 
 const RUN_FIELDS = "tenant_id, run_id, started_by, started_at, completed_at, updated_at, state, mode, coverage_state, coverage_source, coverage_reason, candidate_count, processed_count, draft_count, review_count, escalation_count, no_action_count, failure_count, skipped_count, error_code";
-const ITEM_FIELDS = "tenant_id, dedupe_key, run_id, provider_message_id, conversation_id, license_id, alias, unread_count, latest_activity_at, state, summary, draft, reason_code, decision, source, candidate, attempts, failure_code, created_at, updated_at";
+const ITEM_FIELDS = "tenant_id, dedupe_key, run_id, support_run_id, provider_message_id, conversation_id, license_id, alias, unread_count, latest_activity_at, state, summary, draft, reason_code, decision, source, candidate, attempts, failure_code, created_at, updated_at";
 const RUN_SELECT = `SELECT ${RUN_FIELDS} FROM message_scan_runs ORDER BY tenant_id, started_at DESC, run_id DESC`;
 const ITEM_SELECT = `SELECT ${ITEM_FIELDS} FROM message_scan_items ORDER BY tenant_id, updated_at DESC`;
 const RUN_BY_ID = `SELECT ${RUN_FIELDS} FROM message_scan_runs WHERE tenant_id = ? AND run_id = ?`;
@@ -11,9 +11,9 @@ const ITEMS_BY_RUN = `SELECT ${ITEM_FIELDS} FROM message_scan_items WHERE tenant
 const RUN_UPSERT = `INSERT INTO message_scan_runs (tenant_id, run_id, started_by, started_at, completed_at, updated_at, state, mode, coverage_state, coverage_source, coverage_reason, candidate_count, processed_count, draft_count, review_count, escalation_count, no_action_count, failure_count, skipped_count, error_code)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(tenant_id, run_id) DO UPDATE SET started_by = excluded.started_by, started_at = excluded.started_at, completed_at = excluded.completed_at, updated_at = excluded.updated_at, state = excluded.state, mode = excluded.mode, coverage_state = excluded.coverage_state, coverage_source = excluded.coverage_source, coverage_reason = excluded.coverage_reason, candidate_count = excluded.candidate_count, processed_count = excluded.processed_count, draft_count = excluded.draft_count, review_count = excluded.review_count, escalation_count = excluded.escalation_count, no_action_count = excluded.no_action_count, failure_count = excluded.failure_count, skipped_count = excluded.skipped_count, error_code = excluded.error_code`;
-const ITEM_UPSERT = `INSERT INTO message_scan_items (tenant_id, dedupe_key, run_id, provider_message_id, conversation_id, license_id, alias, unread_count, latest_activity_at, state, summary, draft, reason_code, decision, source, candidate, attempts, failure_code, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT(tenant_id, dedupe_key) DO UPDATE SET run_id = excluded.run_id, provider_message_id = excluded.provider_message_id, conversation_id = excluded.conversation_id, license_id = excluded.license_id, alias = excluded.alias, unread_count = excluded.unread_count, latest_activity_at = excluded.latest_activity_at, state = excluded.state, summary = excluded.summary, draft = excluded.draft, reason_code = excluded.reason_code, decision = excluded.decision, source = excluded.source, candidate = excluded.candidate, attempts = excluded.attempts, failure_code = excluded.failure_code, updated_at = excluded.updated_at`;
+const ITEM_UPSERT = `INSERT INTO message_scan_items (tenant_id, dedupe_key, run_id, support_run_id, provider_message_id, conversation_id, license_id, alias, unread_count, latest_activity_at, state, summary, draft, reason_code, decision, source, candidate, attempts, failure_code, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(tenant_id, dedupe_key) DO UPDATE SET run_id = excluded.run_id, support_run_id = excluded.support_run_id, provider_message_id = excluded.provider_message_id, conversation_id = excluded.conversation_id, license_id = excluded.license_id, alias = excluded.alias, unread_count = excluded.unread_count, latest_activity_at = excluded.latest_activity_at, state = excluded.state, summary = excluded.summary, draft = excluded.draft, reason_code = excluded.reason_code, decision = excluded.decision, source = excluded.source, candidate = excluded.candidate, attempts = excluded.attempts, failure_code = excluded.failure_code, updated_at = excluded.updated_at`;
 
 function rowsOf(result) {
   if (!result || !Array.isArray(result.results)) throw new Error("MESSAGE_SCAN_STORAGE_INVALID");
@@ -51,6 +51,7 @@ function itemFromRow(row) {
   return {
     tenantId: row.tenant_id,
     runId: row.run_id,
+    supportRunId: row.support_run_id ?? null,
     dedupeKey: row.dedupe_key,
     providerMessageId: row.provider_message_id ?? null,
     conversationId: row.conversation_id ?? null,
@@ -77,7 +78,7 @@ function runParams(value) {
 }
 
 function itemParams(value) {
-  return [value.tenantId, value.dedupeKey, value.runId, value.providerMessageId ?? null, value.conversationId ?? null, value.licenseId ?? null, value.alias ?? null, value.unreadCount, value.latestActivityAt ?? null, value.state, value.summary, value.draft ?? null, value.reasonCode ?? null, JSON.stringify(value.decision ?? null), value.source ?? null, JSON.stringify(value.candidate ?? {}), value.attempts, value.failureCode ?? null, value.createdAt, value.updatedAt];
+  return [value.tenantId, value.dedupeKey, value.runId, value.supportRunId ?? null, value.providerMessageId ?? null, value.conversationId ?? null, value.licenseId ?? null, value.alias ?? null, value.unreadCount, value.latestActivityAt ?? null, value.state, value.summary, value.draft ?? null, value.reasonCode ?? null, JSON.stringify(value.decision ?? null), value.source ?? null, JSON.stringify(value.candidate ?? {}), value.attempts, value.failureCode ?? null, value.createdAt, value.updatedAt];
 }
 
 /** Durable D1 mirror of the synchronous message scan store. */

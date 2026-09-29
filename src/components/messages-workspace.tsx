@@ -13,7 +13,7 @@ import { useLicenseDirectorySearch } from "../lib/license-directory-search";
 import { LicenseDirectoryPagination } from "./license-directory-pagination";
 
 type License = NonNullable<LicensesOverview["licenses"]>[number] & { preparedAssist?: MessageAssistItem; conversationId?: string };
-type ScanAssistItem = Omit<MessageAssistItem, "licenseId"> & { licenseId: string | null; scanKey: string; discoveryOnly?: boolean; isArchived?: boolean; conversationId?: string };
+type ScanAssistItem = Omit<MessageAssistItem, "licenseId"> & { licenseId: string | null; scanKey: string; discoveryOnly?: boolean; isArchived?: boolean; conversationId?: string; supportRunId?: string | null };
 type InboxFilter = "needs_you" | "drafts_ready" | "waiting" | "all";
 type MessagesMode = "inbox" | "broadcast";
 type ScanState = { status: "idle" | "loading" | "complete" | "error"; data: MessageScanResult | null; error: string | null };
@@ -64,6 +64,7 @@ function scanItemToAssist(item: MessageScanResult["items"][number]): ScanAssistI
     fetchedAt: item.updatedAt,
     decision: item.decision,
     scanKey: item.dedupeKey,
+    supportRunId: item.supportRunId,
     conversationId: item.conversationId ?? undefined,
   };
 }
@@ -323,7 +324,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
         </aside>
         <section className={`message-conversation-panel ${selected ? "has-selection" : ""}`} aria-label={selected ? "Selected conversation" : "Conversation workspace"}>
           {!selectedTarget && <div className="message-conversation-placeholder"><MessageSquare size={24} aria-hidden="true" /><h3>Select a conversation</h3><p>Choose someone from the inbox to read and reply.</p></div>}
-          {selectedTarget && historyContext && <><div className="message-conversation-header"><div><Button size="sm" variant="ghost" className="message-back-button" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Back to inbox</Button><h3 ref={headingRef} tabIndex={-1}>{selectedTarget.alias || "Unnamed operator"}</h3><p>ULO conversation · {selectedTarget.alias ? "license alias" : "name not provided"}</p></div><Button size="icon" variant="ghost" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div><LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}:${selectedTarget.conversationId ?? "current"}`} licenseId={selectedTarget.id} conversationId={selectedTarget.conversationId} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedAssist} autoAssist={false} {...historyContext} /></>}
+          {selectedTarget && historyContext && <><div className="message-conversation-header"><div><Button size="sm" variant="ghost" className="message-back-button" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Back to inbox</Button><h3 ref={headingRef} tabIndex={-1}>{selectedTarget.alias || "Unnamed operator"}</h3><p>ULO conversation · {selectedTarget.alias ? "license alias" : "name not provided"}</p></div><Button size="icon" variant="ghost" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div><LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}:${selectedTarget.conversationId ?? "current"}`} licenseId={selectedTarget.id} conversationId={selectedTarget.conversationId} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedRunId={selectedItem?.supportRunId ?? undefined} autoAssist={false} {...historyContext} /></>}
         </section>
       </div>
     </>}

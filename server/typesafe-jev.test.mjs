@@ -96,11 +96,18 @@ describe("support decision precedence", () => {
 });
 
 it("enumerates deterministic safety rules", () => {
-  const rules = deterministicRules({ message: "withdrawal password", draft: "CCV guarantees rewards tomorrow", sendAuthorized: false, tenantScoped: false, duplicate: true });
+  const rules = deterministicRules({ message: "withdrawal password: hunter123", draft: "CCV guarantees rewards tomorrow", sendAuthorized: false, tenantScoped: false, duplicate: true });
   assert.ok(rules.includes("credential_or_otp_request"));
   assert.ok(rules.includes("payment_or_withdrawal_request"));
   assert.ok(rules.includes("prohibited_guarantee"));
   assert.ok(rules.includes("send_requires_operator_authorization"));
   assert.ok(rules.includes("tenant_isolation_failure"));
   assert.ok(rules.includes("duplicate_prevention"));
+});
+
+it("keeps an OTP delivery issue available for a helpful review draft", async () => {
+  const layer = createSupportDecisionLayer();
+  const decision = await layer.preDraft({ message: "I am not receiving the OTP", classification: { intent: "login_access", risk: "review", confidence: "high" } });
+  assert.equal(decision.deterministicRules.includes("credential_or_otp_request"), false);
+  assert.notEqual(decision.route, "blocked");
 });

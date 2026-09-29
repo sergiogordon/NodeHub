@@ -19,6 +19,7 @@ const MAX_TEMPLATES = 40;
 const MAX_TEMPLATE_NAME = 80;
 const MAX_TEMPLATE_BODY = 5000;
 const SAFE_ID = /^[A-Za-z0-9:_./-]{1,240}$/;
+const SAFE_DRAFT_SCOPE = /^[A-Za-z0-9:_./-]{1,600}$/;
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 
 export const STARTER_MESSAGE_TEMPLATES: readonly MessageTemplate[] = Object.freeze([
@@ -123,7 +124,7 @@ export function renderMessageTemplate(body: string, context: MessageTemplateCont
 
 export function readMessageDraft(identity: string, licenseId: string, storage?: MessageStorage) {
   const source = storageFor(storage);
-  if (!source || !SAFE_ID.test(identity) || !SAFE_ID.test(licenseId)) return "";
+  if (!source || !SAFE_ID.test(identity) || !SAFE_DRAFT_SCOPE.test(licenseId)) return "";
   try {
     const value = source.getItem(storageKey(DRAFT_STORAGE_PREFIX, `${identity}:${licenseId}`));
     return typeof value === "string" && value.length <= MAX_TEMPLATE_BODY && !CONTROL_CHARACTERS.test(value) ? value : "";
@@ -132,7 +133,7 @@ export function readMessageDraft(identity: string, licenseId: string, storage?: 
 
 export function writeMessageDraft(identity: string, licenseId: string, body: string, storage?: MessageStorage) {
   const source = storageFor(storage);
-  if (!source || !SAFE_ID.test(identity) || !SAFE_ID.test(licenseId) || body.length > MAX_TEMPLATE_BODY || CONTROL_CHARACTERS.test(body)) return false;
+  if (!source || !SAFE_ID.test(identity) || !SAFE_DRAFT_SCOPE.test(licenseId) || body.length > MAX_TEMPLATE_BODY || CONTROL_CHARACTERS.test(body)) return false;
   try {
     if (!body) source.removeItem(storageKey(DRAFT_STORAGE_PREFIX, `${identity}:${licenseId}`));
     else source.setItem(storageKey(DRAFT_STORAGE_PREFIX, `${identity}:${licenseId}`), body);
@@ -142,6 +143,6 @@ export function writeMessageDraft(identity: string, licenseId: string, body: str
 
 export function clearMessageDraft(identity: string, licenseId: string, storage?: MessageStorage) {
   const source = storageFor(storage);
-  if (!source || !SAFE_ID.test(identity) || !SAFE_ID.test(licenseId)) return false;
+  if (!source || !SAFE_ID.test(identity) || !SAFE_DRAFT_SCOPE.test(licenseId)) return false;
   try { source.removeItem(storageKey(DRAFT_STORAGE_PREFIX, `${identity}:${licenseId}`)); return true; } catch { return false; }
 }

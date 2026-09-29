@@ -49,6 +49,10 @@ import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
+import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportConversationScope } from "./support-runs.mjs";
+import { CCV_SUPPORT_POLICIES } from "./support-knowledge.mjs";
+import { createOpenAIResponsesProvider, createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
+import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
 import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
 import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
@@ -438,6 +442,8 @@ function fixtureMessagingData(params, fixture = authenticatedFixture) {
     data: {
       source: "synthetic-fixture",
       licenseId: target.licenseId,
+      conversationRef: supportConversationScope([eligibility.unoUserId, eligibility.unoUserId, eligibility.uloUserId, target.licenseId, target.leaseId, target.conversationId]),
+      draftScope: supportConversationScope([eligibility.unoUserId, eligibility.unoUserId, eligibility.uloUserId, target.licenseId, target.leaseId, target.conversationId]),
       alias: target.alias,
       lease: { startAt: target.leaseStartAt, endAt: target.leaseEndAt },
       eligibility: {
@@ -1381,6 +1387,31 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const supportDecisionLayer = createSupportDecisionLayer({ jev: jevClient });
   const supportBrain = createSupportBrain({ store: supportBrainStore, decisionLayer: supportDecisionLayer });
+  const supportAssistTenant = typeof env.SUPPORT_ASSIST_TENANT_ID === "string" ? env.SUPPORT_ASSIST_TENANT_ID : null;
+  const supportAssistEnabled = session => env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  const supportRunBrain = createSupportBrain({
+    store: supportBrainStore, decisionLayer: supportDecisionLayer, exampleRetrievalEnabled: false,
+    draftProvider: env.OPENAI_API_KEY
+      ? createOpenAIResponsesProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: upstreamFetch })
+      : createUnavailableSupportProvider(),
+    policyPackForTenant: tenantId => tenantId === supportAssistTenant ? CCV_SUPPORT_POLICIES : null,
+  });
+  const fixtureRunBrain = createSupportBrain({ store: supportBrainStore, decisionLayer: supportDecisionLayer,
+    draftProvider: createSyntheticSupportProvider(), policyPack: CCV_SUPPORT_POLICIES, exampleRetrievalEnabled: false });
+  const runDependencies = {
+    store: supportBrainStore, manualSendEnabled: runtimeConfig.messagingLiveAccepted,
+    loadTarget: async (session, selection) => {
+      const target = session.supportFixture
+        ? fixtureMessagingTarget({ licenseId: selection.licenseId, page: 1 }, session.supportFixture)
+        : await liveData.readOwnedMessagingTarget(session, selection);
+      return { ...target, supportEvidence: supportBrainEvidenceForTarget(target) };
+    },
+    loadConversation: async (session, target) => target.conversationRecord
+      ?? (session.supportFixture ? fixtureMessagingTarget({ licenseId: target.licenseId, page: 1 }, session.supportFixture).conversationRecord
+        : liveData.readMessagingConversation(session, target)),
+  };
+  const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
+  const fixtureSupportRuns = createSupportRuns({ ...runDependencies, brain: fixtureRunBrain, manualSendEnabled: false });
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
@@ -1406,7 +1437,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       if (automated && !isDemoSessionContext(context)) authorizeAccount(session, "account.read");
       if (isDemoSessionContext(context)) {
         const publicDemo = isPublicDemoContext(context);
-        const fixture = publicDemo ? demoFixture : authenticatedFixture;
+        const fixture = demoFixture;
         const summary = publicDemo
           ? fixture.messaging.find(row => row.isArchived !== true && row.unreadCount > 0) ?? fixture.messaging[0] ?? null
           : null;
@@ -1429,18 +1460,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         };
       }
       try {
-        if (automated) {
-          const page = await liveData.readUnreadMessagingConversationPage(session, { afterId: context?.messageCursor ?? null });
-          return {
-            coverage: { state: page.nextCursor ? "partial" : "complete", source: "messaging.conversations", reason: page.nextCursor ? "MORE_UNREAD_CONVERSATIONS" : null },
-            candidates: page.candidates,
-            nextCursor: page.nextCursor,
-          };
-        }
-        const rows = await liveData.readMessagingConversationSummaries(session);
+        const page = await liveData.readUnreadMessagingConversationPage(session, { afterId: context?.messageCursor ?? null });
         return {
-          coverage: { state: "complete", source: "messaging.conversations", reason: null },
-          candidates: rows.filter(row => row.isArchived !== true && row.unreadCount > 0),
+          coverage: { state: page.nextCursor ? "partial" : "complete", source: "messaging.conversations", reason: page.nextCursor ? "MORE_UNREAD_CONVERSATIONS" : null },
+          candidates: page.candidates,
+          nextCursor: page.nextCursor,
         };
       } catch (cause) {
         return { coverage: { state: "unavailable", source: "messaging.conversations", reason: cause?.code ?? "MESSAGING_ACCOUNT_DISCOVERY_UNAVAILABLE" }, candidates: [] };
@@ -1450,30 +1474,25 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       const automated = context?.automation === true;
       const session = isDemoSessionContext(context) ? fixtureSession : automated ? await walletSessions.requireTenantSession(tenantId) : await walletSessions.requireSession(context);
       if (automated && !isDemoSessionContext(context)) authorizeAccount(session, "account.read");
-      let target;
-      let conversation;
-      if (isDemoSessionContext(context)) {
-        const fixture = isPublicDemoContext(context) ? demoFixture : authenticatedFixture;
-        target = fixtureMessagingTarget(new URLSearchParams({ licenseId: candidate.licenseId, page: "1" }), fixture);
-        conversation = target.conversationRecord;
-      } else {
-        target = await liveData.readOwnedMessagingTarget(session, { licenseId: candidate.licenseId, page: 1 });
-        conversation = target.conversationId ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
-      }
-      const result = await supportBrain.prepare(supportBrainThreadInput(session, target, conversation, { threadId: candidate.conversationId }));
-      const decision = result.decision;
-      const state = decision?.route === "no_action" || result.state === "unavailable" && !result.draft
-        ? "waiting"
-        : decision?.route === "ready" && result.draft
-          ? "drafts_ready"
-          : "needs_you";
+      if (!candidate.conversationId || !candidate.licenseId) return { state: "needs_you", summary: "Conversation identity is unavailable.", reasonCode: "SUPPORT_RUN_BINDING_INVALID" };
+      if (!isDemoSessionContext(context) && !supportAssistEnabled(session)) return { state: "needs_you", summary: "Reply assistance is not enabled for this account.", reasonCode: "SUPPORT_ASSIST_DISABLED" };
+      const fixture = isDemoSessionContext(context) ? demoFixture : null;
+      const service = fixture ? fixtureSupportRuns : supportRuns;
+      const run = await service.create({
+        session: fixture ? { ...session, supportFixture: fixture } : session,
+        licenseId: candidate.licenseId, conversationId: candidate.conversationId,
+        expectedLatestMessageId: candidate.providerMessageId ?? undefined,
+        idempotencyKey: `scan:${candidate.providerMessageId ?? candidate.conversationId}`,
+      });
+      const state = run.availability === "no_reply" ? "waiting" : run.availability === "generated" ? "drafts_ready" : "needs_you";
       return {
         state,
-        summary: result.summary,
-        draft: result.draft,
-        decision,
-        source: result.source,
-        reasonCode: decision?.reason ?? result.escalationRecommendation?.reason ?? null,
+        summary: run.summary,
+        draft: run.customerDraft,
+        decision: { route: run.deliveryPermission, reviewReasons: run.reviewReasons },
+        source: "support-run",
+        reasonCode: run.reason,
+        supportRunId: run.runId,
       };
     },
   });
@@ -2046,6 +2065,58 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    const supportRunMatch = url.pathname === SUPPORT_RUNS_ROUTE ? [null, null] : url.pathname.match(/^\/api\/licenses\/messaging\/support-brain\/runs\/([A-Za-z0-9_-]{1,160})(?:\/(feedback|copied))?$/);
+    if (supportRunMatch) {
+      try {
+        if (url.search) throw new ProviderError("SUPPORT_RUN_QUERY_INVALID", 400);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (fixtureRequest && !demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+        if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        const session = fixtureRequest
+          ? { ...fixtureSession, supportFixture: demoFixture }
+          : await walletSessions.requireSession(sessionContext);
+        if (!fixtureRequest) {
+          authorizeAccount(session, "account.read");
+          if (!supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
+        }
+        const service = fixtureRequest ? fixtureSupportRuns : supportRuns;
+        let data;
+        if (supportRunMatch[1] === null) {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin && !fixtureRequest) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, 8 * 1024);
+          parseSupportRunCreate(body);
+          if (typeof body?.conversationId === "string" && /^threadref-[0-9a-f]{40}$/.test(body.conversationId)) {
+            const target = await runDependencies.loadTarget(session, { licenseId: body.licenseId });
+            const participant = target.conversation?.uloUserId ?? target.eligibility?.uloUserId;
+            const resolved = target.conversationId && participant
+              ? supportConversationScope([session.tenantId ?? session.subjectId, session.subjectId, participant, target.licenseId, target.leaseId, target.conversationId])
+              : null;
+            if (resolved !== body.conversationId) throw new ProviderError("SUPPORT_RUN_BINDING_INVALID", 409);
+            body.conversationId = target.conversationId;
+          }
+          data = await service.create({ ...body, session });
+        } else if (supportRunMatch[2] === null || supportRunMatch[2] === undefined) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          data = await service.get({ session, runId: supportRunMatch[1] });
+        } else {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin && !fixtureRequest) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, 8 * 1024);
+          if (!body || typeof body !== "object" || Array.isArray(body) || (supportRunMatch[2] === "feedback" && Object.keys(body).some(key => !["decision", "finalReply"].includes(key)))) throw new ProviderError("SUPPORT_RUN_REQUEST_INVALID", 400);
+          data = supportRunMatch[2] === "feedback"
+            ? await service.feedback({ ...body, session, runId: supportRunMatch[1] })
+            : await service.copied({ session, runId: supportRunMatch[1] });
+        }
+        json(res, 200, { version: 1, ok: true, route: url.pathname, state: "ok", data, sources: [] }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "SUPPORT_RUN_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     // Support Brain is a server-side context boundary. It is deliberately
     // separate from the legacy deterministic assist routes: those routes keep
     // their exact contracts, while this path persists bounded context and
@@ -2200,10 +2271,24 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_REQUEST_INVALID", 400);
           const body = await readJsonBody(req, 16 * 1024);
-          const result = url.pathname === MESSAGING_PREVIEW_ROUTE
-            ? await licenseMessaging.preview(sessionContext, body)
-            : await licenseMessaging.confirm(sessionContext, body);
-          json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
+          let result;
+          if (url.pathname === MESSAGING_PREVIEW_ROUTE) {
+            const { supportRunId, ...messageBody } = body;
+            if (supportRunId !== undefined) {
+              const session = await walletSessions.requireSession(sessionContext);
+              if (!supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
+              await supportRuns.authorizeDelivery({ session, runId: supportRunId, licenseId: messageBody.licenseId, body: normalizeMessageBody(messageBody.body) });
+            }
+            result = await licenseMessaging.preview(sessionContext, messageBody, { supportRunId: supportRunId ?? null });
+          } else {
+            result = await licenseMessaging.confirm(sessionContext, body);
+            if (result.state === "verified" && result.supportRunId) {
+              const session = await walletSessions.requireSession(sessionContext);
+              await supportRuns.verifiedSent({ session, runId: result.supportRunId, body: result.supportRunBody, sentAt: result.sentAt });
+            }
+          }
+          const { supportRunId: _supportRunId, supportRunBody: _supportRunBody, ...publicResult } = result;
+          json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
         }
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_REQUEST_FAILED"), requestId, allowedOrigin);
