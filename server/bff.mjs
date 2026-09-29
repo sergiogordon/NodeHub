@@ -54,6 +54,7 @@ import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESS
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
+import { EARLY_MATCH_VERIFY_MAX_BODY_BYTES, EARLY_MATCH_VERIFY_ROUTE, buildEarlyMatchVerificationResponse, parseAllowedEarlyMatchTenants, parseEarlyMatchVerifyBody, verifyEarlyMatchServiceAuthorization } from "./early-match-integration.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
 // development origins available; external origins still require a configured
@@ -1562,6 +1563,41 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
     if (requestOrigin && !allowedOrigin && !publicLicensePassRequest) {
       json(res, 403, errorBody("CORS_ORIGIN_NOT_ALLOWED"), requestId);
+      return;
+    }
+
+    if (url.pathname === EARLY_MATCH_VERIFY_ROUTE) {
+      try {
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin || req.headers["sec-fetch-site"] !== undefined) throw new ProviderError("CCV_EARLY_MATCH_ORIGIN_INVALID", 403);
+        if (env.NODE_ENV === "production" && env.NODEHUB_DEPLOYMENT !== "cloudflare-workers" && req.socket?.encrypted !== true) {
+          throw new ProviderError("CCV_EARLY_MATCH_HTTPS_REQUIRED", 403);
+        }
+        if (runtimeConfig.mode !== "live") throw new ProviderError("CCV_EARLY_MATCH_UNAVAILABLE", 503);
+        const configuredTenants = parseAllowedEarlyMatchTenants(env.CCV_EARLY_MATCH_TENANT_IDS);
+        if (!env.CCV_EARLY_MATCH_SERVICE_TOKEN || configuredTenants.size === 0) throw new ProviderError("CCV_EARLY_MATCH_NOT_CONFIGURED", 503);
+        if (!await verifyEarlyMatchServiceAuthorization(req.headers.authorization, env.CCV_EARLY_MATCH_SERVICE_TOKEN)) {
+          throw new ProviderError("CCV_EARLY_MATCH_AUTH_REQUIRED", 401);
+        }
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        const body = await readJsonBody(req, EARLY_MATCH_VERIFY_MAX_BODY_BYTES);
+        const parsed = parseEarlyMatchVerifyBody(body, configuredTenants);
+        const session = await walletSessions.requireTenantSession(parsed.accountId);
+        authorizeAccount(session, "account.read");
+        const result = await liveData.readEarlyMatchEvidence(session, parsed.claims, async () => {
+          const currentSession = await walletSessions.requireTenantSession(parsed.accountId);
+          authorizeAccount(currentSession, "account.read");
+          return currentSession;
+        });
+        json(res, 200, buildEarlyMatchVerificationResponse({ request: parsed, snapshot: result.snapshot, evidenceByClaim: result.evidenceByClaim }), requestId, undefined);
+      } catch (error) {
+        const connectionFailure = ["PROVIDER_SESSION_UNAVAILABLE", "SIGN_IN_REQUIRED", "UPSTREAM_SUBJECT_MISMATCH"].includes(error?.code);
+        const status = connectionFailure ? 503 : error?.status ?? 502;
+        const code = connectionFailure
+          ? "CCV_EARLY_MATCH_CONNECTION_REQUIRED"
+          : /^[A-Z0-9_]{1,80}$/.test(error?.code ?? "") ? error.code : "CCV_EARLY_MATCH_FAILED";
+        json(res, status, errorBody(code), requestId, undefined);
+      }
       return;
     }
 

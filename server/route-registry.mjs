@@ -12,6 +12,7 @@
 import { deriveOwnerFromSession } from "./auth-contract.mjs";
 import { SOURCE_ONLY_UPSTREAM_ROUTES } from "./source-routes.mjs";
 import { LICENSE_PASS_ROUTE_INVENTORY } from "./license-pass.mjs";
+import { EARLY_MATCH_VERIFY_ROUTE } from "./early-match-integration.mjs";
 
 export const UPSTREAM_ORIGINS = Object.freeze({
   api: "https://api.unityedge.io",
@@ -180,6 +181,20 @@ export const APP_READ_ROUTES = Object.freeze({
   }),
   "/api/reference/bridge-config": Object.freeze({ sources: Object.freeze(["bridge.config"]) }),
   "/api/reference/kyc-countries": Object.freeze({ sources: Object.freeze(["kyc.countries"]) }),
+});
+
+// Server-to-server integrations have their own narrow registry. This route
+// accepts only claim correlations and exact license selectors, binds the
+// account to a server allowlist, and reuses existing read-only account sources.
+export const SERVICE_INTEGRATION_ROUTES = Object.freeze({
+  [EARLY_MATCH_VERIFY_ROUTE]: Object.freeze({
+    method: "POST",
+    readOnly: true,
+    serviceAuth: "bearer-token",
+    accountScope: "explicit-tenant-allowlist",
+    providerSessionRequired: true,
+    sources: Object.freeze(["licenses.ids", "licenses.list", "licenses.settings", "lease.id-by-license", "statistics.license-performance"]),
+  }),
 });
 
 export function getObservedRoute(routeId) {

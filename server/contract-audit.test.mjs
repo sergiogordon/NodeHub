@@ -8,6 +8,7 @@ describe("contract registry audit", () => {
     assert.equal(result.ok, true, result.errors.join("\n"));
     assert.deepEqual(result.enabledRoutes, ["kyc.countries", "bridge.config"]);
     assert.equal(result.enabledFixtureCount, result.enabledRoutes.length);
+    assert.equal(result.serviceIntegrationRouteCount, 1);
     assert.equal(result.authContractVerifiedByDefault, false);
     // Pin the exact open gates: flipping any single requirement to verified
     // (for example siwe_nonce_and_replay_verified) must fail this test instead

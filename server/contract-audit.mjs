@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import {
   APP_READ_ROUTES,
   OBSERVED_UPSTREAM_ROUTES,
+  SERVICE_INTEGRATION_ROUTES,
   VERIFIED_PUBLIC_ROUTE_CONTRACTS,
   listVerifiedRoutes,
 } from "./route-registry.mjs";
@@ -102,6 +103,19 @@ export function runContractAudit() {
     }
     for (const routeId of definition.sources) {
       if (!OBSERVED_UPSTREAM_ROUTES[routeId]) addError(errors, "APP_ROUTE_SOURCE_NOT_REGISTERED", `${pathname}:${routeId}`);
+    }
+  }
+
+  for (const [pathname, definition] of Object.entries(SERVICE_INTEGRATION_ROUTES)) {
+    if (APP_READ_ROUTES[pathname]) addError(errors, "SERVICE_INTEGRATION_ROUTE_IN_BROWSER_REGISTRY", pathname);
+    if (definition.method !== "POST" || definition.readOnly !== true || definition.serviceAuth !== "bearer-token"
+      || definition.accountScope !== "explicit-tenant-allowlist" || definition.providerSessionRequired !== true) {
+      addError(errors, "SERVICE_INTEGRATION_ROUTE_POLICY_INVALID", pathname);
+    }
+    for (const sourceId of definition.sources ?? []) {
+      if (!SESSION_READ_IDS.includes(sourceId) || AUTHENTICATED_READ_CONTRACTS[sourceId]?.readOnly !== true) {
+        addError(errors, "SERVICE_INTEGRATION_SOURCE_NOT_READ_ONLY", `${pathname}:${sourceId}`);
+      }
     }
   }
 
@@ -219,6 +233,7 @@ export function runContractAudit() {
     sourceOnlyRouteCount: sourceOnlyIds.size,
     authenticatedContractCount: Object.keys(OBSERVED_UPSTREAM_ROUTES).filter((routeId) => !enabledRoutes.includes(routeId)).length,
     authenticatedFixtureContractCount: Object.keys(AUTHENTICATED_READ_CONTRACTS).length,
+    serviceIntegrationRouteCount: Object.keys(SERVICE_INTEGRATION_ROUTES).length,
     authContractVerifiedByDefault: authStatus.verified,
     authContractMissingByDefault: Object.freeze([...authStatus.missing]),
   });

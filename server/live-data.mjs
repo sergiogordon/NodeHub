@@ -12,10 +12,11 @@ import { createFleetScanService } from "./fleet-scan-service.mjs";
 import { LICENSE_PENDING_REWARDS_ROUTE, aggregatePendingRewards } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, parseDailyAllocationsQuery, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, parseLicenseInventoryBatchQuery, readLicenseInventoryBatch } from "./license-inventory-batch.mjs";
-import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
+import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE, LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS } from "./license-directory.mjs";
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
+import { matchesVisibleLicenseIdentifier, parseVisibleLicenseIdentifier } from "./early-match-integration.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -127,6 +128,29 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     if (id === "wallet.settings" && data.some(row => typeof row.walletAddress !== "string" || row.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     if (id === "licenses.list" && data.some(row => typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     return data;
+  }
+
+  async function fleetPerformanceSnapshot(session, revalidateSession) {
+    const key = earningSnapshotSessionKey(session);
+    let cached = fleetPerformance.get(key);
+    if (!cached || cached.expires < Date.now()) {
+      if (fleetPerformance.size >= 32) fleetPerformance.delete(fleetPerformance.keys().next().value);
+      const job = fleetScans.start({
+        accountId: key,
+        auditAccountId: session.tenantId ?? null,
+        scan: () => scanFleetPerformance({
+          readMembership: () => readSource("licenses.ids", session),
+          readPage: (offset, pageSize) => readSource("statistics.license-performance", session, { source: "statistics.license-performance", offset, pageSize }),
+        }),
+      });
+      cached = { jobId: job.jobId, pending: job.result, expires: Date.now() + 120000 };
+      fleetPerformance.set(key, cached);
+      cached.pending.catch(() => { if (fleetPerformance.get(key) === cached) fleetPerformance.delete(key); });
+    }
+    const data = await cached.pending;
+    const currentSession = await revalidateSession();
+    if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    return { snapshotId: cached.jobId, ...data };
   }
 
   // The provider's license list is a verified paged read. Build one bounded,
@@ -279,35 +303,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     }
     if (pathname === FLEET_PERFORMANCE_ROUTE) {
       if (params && [...params.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
-      const key = earningSnapshotSessionKey(session);
-      let cached = fleetPerformance.get(key);
-      if (!cached || cached.expires < Date.now()) {
-        if (fleetPerformance.size >= 32) fleetPerformance.delete(fleetPerformance.keys().next().value);
-        // The scan runs as a job scoped to this account, so the job id, the
-        // executor and a bounded outcome are recorded server-side instead of the
-        // whole scan existing only as this request's side effect. The answer,
-        // the cache window and every error code stay exactly as they were.
-        //
-        // `auditAccountId` is the tenant this session resolved to, which is the
-        // scope the audit trail names; the job's own `accountId` is the scan's
-        // scope key and is deliberately not promoted into an account column. A
-        // session that has no tenant (the fixture session) passes `null` rather
-        // than a stand-in.
-        const job = fleetScans.start({
-          accountId: key,
-          auditAccountId: session.tenantId ?? null,
-          scan: () => scanFleetPerformance({
-            readMembership: () => readSource("licenses.ids", session),
-            readPage: (offset, pageSize) => readSource("statistics.license-performance", session, { source: "statistics.license-performance", offset, pageSize }),
-          }),
-        });
-        cached = { jobId: job.jobId, pending: job.result, expires: Date.now() + 120000 };
-        fleetPerformance.set(key, cached);
-        cached.pending.catch(() => { if (fleetPerformance.get(key) === cached) fleetPerformance.delete(key); });
-      }
-      const data = await cached.pending;
-      const currentSession = await sessions.requireSession(context);
-      if (earningSnapshotSessionKey(currentSession) !== key) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      const data = { ...await fleetPerformanceSnapshot(session, () => sessions.requireSession(context)) };
+      delete data.snapshotId;
       return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] });
     }
     if (pathname === LICENSE_PENDING_REWARDS_ROUTE) {
@@ -468,6 +465,169 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     const row = rows[0];
     if (typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase()) throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
     return { row, identity };
+  }
+
+  /**
+   * Read CCV's bounded exact-license batch through the same account session,
+   * ownership checks, and complete fleet snapshot used by NodeHub's analytics.
+   * The lifetime UPS field is returned as source data only; callers must not
+   * interpret it as a claimant's historical ULO earnings.
+   */
+  async function readEarlyMatchEvidence(session, claims, revalidateSession) {
+    if (!session || typeof session.tenantId !== "string" || !Array.isArray(claims) || claims.length < 1 || claims.length > 25 || typeof revalidateSession !== "function") {
+      throw new ProviderError("CCV_EARLY_MATCH_REQUEST_INVALID", 400);
+    }
+    const inventoryPromise = new Map();
+    const completeInventory = () => {
+      if (!inventoryPromise.has("current")) {
+        inventoryPromise.set("current", licenseDirectory.snapshot(session, new URLSearchParams()).then(inventory => {
+          const indexedAt = inventory.coverage?.indexedAt ?? null;
+          const indexedMs = typeof indexedAt === "string" ? Date.parse(indexedAt) : Number.NaN;
+          const ageMs = Date.now() - indexedMs;
+          const complete = inventory.coverage?.state === "complete"
+            && inventory.coverage.detailsComplete !== false
+            && !inventory.coverage.indexing
+            && Number.isSafeInteger(inventory.coverage.indexedCount)
+            && Number.isSafeInteger(inventory.coverage.providerTotal)
+            && inventory.coverage.indexedCount === inventory.coverage.providerTotal
+            && Number.isFinite(indexedMs)
+            && ageMs >= 0
+            && ageMs <= LICENSE_DIRECTORY_SNAPSHOT_MAX_AGE_MS;
+          return { inventory, complete, indexedAt, ageMs };
+        }));
+      }
+      return inventoryPromise.get("current");
+    };
+    const resolutionEntries = await Promise.all(claims.map(async claim => {
+      const { claimId, licenseId, visibleIdentifier } = claim ?? {};
+      if ((typeof licenseId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(licenseId))
+        && (typeof visibleIdentifier !== "string" || !/^[A-Za-z0-9_.*\u2026-]{1,128}$/.test(visibleIdentifier))) {
+        throw new ProviderError("CCV_EARLY_MATCH_REQUEST_INVALID", 400);
+      }
+      const masked = typeof visibleIdentifier === "string" && parseVisibleLicenseIdentifier(visibleIdentifier) !== null;
+      if (visibleIdentifier && !masked && !matchesVisibleLicenseIdentifier(licenseId ?? visibleIdentifier, visibleIdentifier)) {
+        return [claimId, { errorCode: "LICENSE_IDENTIFIER_MISMATCH", matchMethod: "unresolved", candidateCount: 0, inventoryCoverage: "not_used", inventoryIndexedAt: null }];
+      }
+      if (!masked) return [claimId, {
+        licenseId: licenseId ?? visibleIdentifier,
+        matchMethod: "exact",
+        candidateCount: 1,
+        inventoryCoverage: "not_used",
+        inventoryIndexedAt: null,
+      }];
+
+      let indexed;
+      try {
+        indexed = await completeInventory();
+      } catch (error) {
+        if (error?.status === 401) throw error;
+        return [claimId, { errorCode: "LICENSE_INVENTORY_INCOMPLETE", matchMethod: "unresolved", candidateCount: 0, inventoryCoverage: "incomplete", inventoryIndexedAt: null }];
+      }
+      if (!indexed.complete) return [claimId, {
+        errorCode: "LICENSE_INVENTORY_INCOMPLETE",
+        matchMethod: "unresolved",
+        candidateCount: 0,
+        inventoryCoverage: "incomplete",
+        inventoryIndexedAt: indexed.indexedAt,
+      }];
+      const matches = indexed.inventory.licenses.filter(row => matchesVisibleLicenseIdentifier(row.id, visibleIdentifier));
+      const candidateCount = matches.length;
+      if (licenseId) {
+        if (!matches.some(row => row.id === licenseId)) return [claimId, {
+          errorCode: "LICENSE_IDENTIFIER_MISMATCH",
+          matchMethod: "unresolved",
+          candidateCount,
+          inventoryCoverage: "complete",
+          inventoryIndexedAt: indexed.indexedAt,
+        }];
+        return [claimId, { licenseId, matchMethod: "exact", candidateCount, inventoryCoverage: "complete", inventoryIndexedAt: indexed.indexedAt }];
+      }
+      if (candidateCount > 1) return [claimId, {
+        errorCode: "LICENSE_IDENTIFIER_AMBIGUOUS",
+        matchMethod: "unresolved",
+        candidateCount,
+        inventoryCoverage: "complete",
+        inventoryIndexedAt: indexed.indexedAt,
+      }];
+      if (candidateCount === 0) return [claimId, {
+        errorCode: "LICENSE_CANDIDATE_NOT_FOUND",
+        matchMethod: "unresolved",
+        candidateCount,
+        inventoryCoverage: "complete",
+        inventoryIndexedAt: indexed.indexedAt,
+      }];
+      return [claimId, {
+        licenseId: matches[0].id,
+        matchMethod: "prefix_suffix_unique",
+        candidateCount,
+        inventoryCoverage: "complete",
+        inventoryIndexedAt: indexed.indexedAt,
+      }];
+    }));
+    const resolutionByClaim = new Map(resolutionEntries);
+    const licenseIds = [...new Set(resolutionEntries.map(([, resolution]) => resolution.licenseId).filter(Boolean))];
+    const performancePromise = licenseIds.length ? fleetPerformanceSnapshot(session, revalidateSession) : Promise.resolve(null);
+    const evidenceEntries = await Promise.all(licenseIds.map(async licenseId => {
+      try {
+        const { row, identity } = await readOwnedLicenseRow(session, licenseId);
+        const [settingsResult, leaseResult] = await Promise.allSettled([
+          readSource("licenses.settings", session, undefined, { licenseId }),
+          readSource("lease.id-by-license", session, undefined, { licenseId }),
+        ]);
+        if (settingsResult.status === "rejected" && settingsResult.reason?.status === 401) throw settingsResult.reason;
+        if (leaseResult.status === "rejected" && leaseResult.reason?.status === 401) throw leaseResult.reason;
+        const settingsRows = settingsResult.status === "fulfilled" ? settingsResult.value : [];
+        const lease = leaseResult.status === "fulfilled" ? leaseResult.value : null;
+        const activeLeaseShare = lease?.sharePercentage
+          ?? (identity.isLeased === true ? row.leaseSharePercentage : null);
+        const defaultShare = settingsRows[0]?.leaseDefaultSharePercentage ?? row.settings?.leaseDefaultSharePercentage ?? null;
+        const unoPercentage = typeof activeLeaseShare === "number" ? activeLeaseShare : defaultShare;
+        const distribution = typeof unoPercentage === "number" && Number.isFinite(unoPercentage) && unoPercentage >= 0 && unoPercentage <= 100
+          ? { unoPercentage, uloPercentage: 100 - unoPercentage, source: activeLeaseShare !== null && activeLeaseShare !== undefined ? "active-lease" : "license-default" }
+          : null;
+        return [licenseId, {
+          ownershipCheck: "verified",
+          canonicalLicenseId: row.id,
+          nodeId: row.nodeId ?? null,
+          distribution,
+          lease: lease && typeof lease === "object" ? { startAt: lease.startAt ?? null, endAt: lease.endAt ?? null } : null,
+          ...(settingsResult.status === "rejected" ? { settingsError: "LICENSE_SETTINGS_UNAVAILABLE" } : {}),
+          ...(leaseResult.status === "rejected" ? { leaseError: "LICENSE_LEASE_UNAVAILABLE" } : {}),
+          identityLeased: identity.isLeased ?? row.isLeased ?? null,
+        }];
+      } catch (error) {
+        if (error?.status === 401) throw error;
+        const errorCode = error?.code === "LICENSE_NOT_AVAILABLE" || error?.code === "LICENSE_OWNER_UNVERIFIED"
+          ? error.code
+          : "LICENSE_NOT_AVAILABLE";
+        return [licenseId, { ownershipCheck: "unknown", errorCode }];
+      }
+    }));
+    const snapshot = await performancePromise;
+    const performanceByLicense = new Map((snapshot?.rows ?? []).map(row => [row.licenseId, row]));
+    const evidenceByLicense = new Map(evidenceEntries.map(([licenseId, evidence]) => [
+      licenseId,
+      evidence.ownershipCheck === "verified"
+        ? { ...evidence, upsAllMicros: performanceByLicense.get(licenseId)?.upsAllMicros ?? null, nodeId: performanceByLicense.get(licenseId)?.nodeId ?? evidence.nodeId }
+        : evidence,
+    ]));
+    const evidenceByClaim = new Map([...resolutionByClaim].map(([claimId, resolution]) => {
+      const evidence = resolution.licenseId ? evidenceByLicense.get(resolution.licenseId) : null;
+      const candidateCount = resolution.inventoryCoverage === "complete"
+        ? resolution.candidateCount
+        : evidence?.ownershipCheck === "verified" ? 1 : 0;
+      return [claimId, {
+        ...(evidence ?? { ownershipCheck: "unknown" }),
+        matchMethod: resolution.matchMethod,
+        candidateCount,
+        inventoryCoverage: resolution.inventoryCoverage,
+        inventoryIndexedAt: resolution.inventoryIndexedAt,
+        ...(resolution.errorCode ? { errorCode: resolution.errorCode } : {}),
+      }];
+    }));
+    const currentSession = await revalidateSession();
+    if (earningSnapshotSessionKey(currentSession) !== earningSnapshotSessionKey(session)) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    return { snapshot, evidenceByClaim };
   }
 
   async function readOwnedLicense(session, { licenseId }) {
@@ -727,5 +887,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readOwnedLicense, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readOwnedLicense, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, readEarlyMatchEvidence, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }
