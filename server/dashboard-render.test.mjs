@@ -162,6 +162,21 @@ test("demo shell labels synthetic data and provides an exit action", () => {
   assert.match(html, /aria-label="Exit demo session"/);
 });
 
+test("operator canvas shade follows the accent instead of a fixed green wash", () => {
+  const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  const shellStart = css.indexOf(".app-shell {");
+  const shellEnd = css.indexOf(".shell-layout {");
+  const shell = css.slice(shellStart, shellEnd);
+  assert.match(shell, /--canvas-shade:\s*color-mix\(in srgb, var\(--accent\) 8%, transparent\)/);
+  assert.match(shell, /radial-gradient\(1200px 500px at 88% -10%, var\(--canvas-shade\), transparent 64%\)/);
+  assert.match(shell, /--app-bg:\s*var\(--shell-canvas\)/);
+  assert.doesNotMatch(shell, /#(?:0b8f4e|3fe08a|4ade80|050706|0a0d0b|eafff2)/i);
+  assert.match(css, /--shell-canvas:\s*#f6f6f5;/);
+  assert.match(css, /--shell-canvas:\s*#060606;/);
+  assert.match(shell, /--text-strong:\s*#f4f4f4;/);
+  assert.doesNotMatch(shellSource, /bg-\[var\(--app-bg\)\]/);
+});
+
 test("theme toggle has an explicit accessible state and a no-flash bootstrap", () => {
   const toggle = render("ThemeToggle");
   assert.match(toggle, /data-theme-toggle="true"/);

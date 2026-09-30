@@ -41,8 +41,10 @@ type Rgb = { r: number; g: number; b: number };
 const BLACK: Rgb = { r: 0, g: 0, b: 0 };
 const WHITE: Rgb = { r: 255, g: 255, b: 255 };
 const LIGHT_SURFACE: Rgb = { r: 255, g: 255, b: 255 };
-const DARK_SURFACE: Rgb = { r: 5, g: 7, b: 6 };
-const DARK_INK: Rgb = { r: 4, g: 20, b: 11 };
+// Mix targets match the neutral operator canvas. A green-cast surface here
+// tints every derived soft and nav color even after the accent changes.
+const DARK_SURFACE: Rgb = { r: 6, g: 6, b: 6 };
+const DARK_INK: Rgb = { r: 17, g: 17, b: 17 };
 
 function clamp255(value: number): number {
   return Math.max(0, Math.min(255, Math.round(value)));

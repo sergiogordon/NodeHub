@@ -33,6 +33,9 @@
   color: #0b120d;
   background: #f5f7f4;
   --app-bg: #f5f7f4;
+  /* Operator canvas base. The shell paints this instead of the green paper
+     so a chosen accent is the only hue on the console. */
+  --shell-canvas: #f6f6f5;
   --surface: #ffffff;
   --surface-raised: #ffffff;
   --surface-inset: #eef1ec;
@@ -100,6 +103,7 @@
   color: var(--text);
   background: var(--app-bg);
   --app-bg: #050706;
+  --shell-canvas: #060606;
   --surface: #0a0d0b;
   --surface-raised: #10140f;
   --surface-inset: #10140f;
@@ -263,7 +267,55 @@ select { color-scheme: inherit; }
   }
 }
 
-.app-shell { min-height: 100vh; background: var(--app-bg); }
+.app-shell {
+  min-height: 100vh;
+  /* Structural neutrals stay hue-free. The phosphor cast used to live in
+     these tokens and read as a second theme once the accent left green. */
+  --app-bg: var(--shell-canvas);
+  --canvas-shade: color-mix(in srgb, var(--accent) 8%, transparent);
+  --surface-inset: #f1f1f0;
+  --surface-hover: #ececeb;
+  --text: #525252;
+  --text-strong: #121212;
+  --text-muted: #5f5f5f;
+  --text-subtle: #5f5f5f;
+  --border: #e0e0de;
+  --border-strong: #d0d0ce;
+  --border-soft: #ececeb;
+  --sidebar: #f3f3f2;
+  --chart-grid: #e8e8e6;
+  --chart-axis: #e0e0de;
+  --chart-label: #5f5f5f;
+  --chart-bar: #d8d8d6;
+  background:
+    radial-gradient(1200px 500px at 88% -10%, var(--canvas-shade), transparent 64%),
+    var(--app-bg);
+}
+:root[data-theme="dark"] .app-shell {
+  --surface: #0c0c0c;
+  --surface-raised: #121212;
+  --surface-inset: #121212;
+  --surface-hover: #1a1a1a;
+  --text: #c2c2c2;
+  --text-strong: #f4f4f4;
+  --text-muted: #8d8d8d;
+  --text-subtle: #909090;
+  --border: #242424;
+  --border-strong: #343434;
+  --border-soft: #181818;
+  --sidebar: #090909;
+  --chart-grid: #1e1e1e;
+  --chart-axis: #303030;
+  --chart-label: #d2d2d2;
+  --chart-bar: #2a2a2a;
+}
+:root[data-theme="dark"]:has(.app-shell) {
+  background: var(--shell-canvas);
+}
+html:has(.app-shell),
+body:has(.app-shell) {
+  background: var(--shell-canvas);
+}
 .shell-layout { min-height: 100vh; }
 .nav-rail {
   width: 256px;

@@ -100,7 +100,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
     finally { refreshPending.current = false; setRefreshing(false); }
   };
 
-  return <div className="app-shell min-h-screen bg-[var(--app-bg)] text-[var(--text)]">
+  return <div className="app-shell min-h-screen text-[var(--text)]">
     <a href="#main-content" className="skip-link" onClick={event => { event.preventDefault(); heading.current?.focus(); }}>Skip to content</a>
     <div className="shell-layout flex min-h-screen">
       <aside className={"nav-rail sticky top-0 hidden h-dvh shrink-0 flex-col overflow-y-auto border-r lg:flex" + (collapsed ? " is-collapsed" : "")}>
