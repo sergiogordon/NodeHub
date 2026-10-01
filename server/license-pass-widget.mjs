@@ -1,32 +1,36 @@
 /**
- * License Pass Widget: the public embed script a partner pastes into their own
- * site so a visitor can reserve one license pass anonymously.
+ * License Pass Widget: the public embed a partner pastes into their own site.
  *
- * WHY this lives in its own module: the snippet executes on a third-party page,
- * so it has to be a dependency-free IIFE with no bundler and no imports, and it
- * has to derive its API base from its own `src` origin instead of a hardcoded
- * host. This module owns the exact bytes served at
- * LICENSE_PASS_WIDGET_SCRIPT_PATH, the attribute names the snippet reads, and
- * the cache/CORS headers the asset route must return. The runtime lane owns the
- * three endpoints the snippet calls; keep both sides in step.
+ * The paste matches the Udash dispenser loader (`/widget.js` plus a placeholder
+ * div). Udash injects an iframe pointed at `/embed/<token>`. NodeHub serves the
+ * same kind of loader at `/widget.js` and at the long `/api/.../widget.js`
+ * path, and the frame is `/api/public/license-pass/embed`. The token is posted
+ * into that frame after it loads. It is not placed in the frame URL, so it
+ * does not land in access logs, Referer, or history.
  *
- * The only global the emitted script creates is the namespaced idempotency
- * guard `window.__nodehubLicensePassWidget`, which is what keeps a re-run of
- * the script from mounting a second button.
- *
- * This module only builds a string, so the server lint config needs no browser
- * globals: every window/document reference lives inside the emitted source.
+ * The loader and the frame document are dependency-free IIFEs. This module
+ * only builds strings, so the server lint config needs no browser globals.
+ * The only global the loader creates is `window.__nodehubLicensePassWidget`.
  */
 
 export const LICENSE_PASS_WIDGET_SCRIPT_PATH = "/api/public/license-pass/widget.js";
+export const LICENSE_PASS_WIDGET_ROOT_PATH = "/widget.js";
+export const LICENSE_PASS_EMBED_PATH = "/api/public/license-pass/embed";
 export const LICENSE_PASS_WIDGET_ATTRIBUTE = "data-nodehub-license-pass";
 export const LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE = "data-nodehub-license-pass-token";
 export const LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE = "data-nodehub-license-pass-target";
+export const LICENSE_PASS_WIDGET_ID_ATTRIBUTE = "data-widget";
+export const LICENSE_PASS_UDASH_ATTRIBUTE = "data-udash-dispenser";
+export const LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE = "data-token";
 export const LICENSE_PASS_WIDGET_CLAIM_HEADER = "x-license-pass-claim";
+export const LICENSE_PASS_EMBED_READY = "nodehub-license-pass-ready";
+export const LICENSE_PASS_EMBED_CONFIG = "nodehub-license-pass-config";
+export const LICENSE_PASS_EMBED_HEIGHT = "nodehub-license-pass-height";
 
 /** Widget ids and tokens are opaque, URL-safe, and bounded in length. */
 const WIDGET_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+const THEME_PATTERN = /^(dark|light)$/;
 
 /**
  * Attribute values are the only injection surface in the snippet, so every
@@ -65,38 +69,79 @@ function assertEmbedArgument(value, pattern) {
   return value;
 }
 
-/**
- * Returns the script source as a string. Placeholders are substituted rather
- * than interpolated so the contract constants stay the single source of truth
- * while the emitted code itself stays free of template literals.
- */
+function substitute(source, pairs) {
+  let output = source;
+  for (const [placeholder, value] of pairs) output = output.split(placeholder).join(JSON.stringify(value));
+  return output;
+}
+
+const LOADER_PAIRS = Object.freeze([
+  ["__LICENSE_PASS_EMBED_PATH__", LICENSE_PASS_EMBED_PATH],
+  ["__LICENSE_PASS_ATTRIBUTE__", LICENSE_PASS_WIDGET_ATTRIBUTE],
+  ["__LICENSE_PASS_TOKEN_ATTRIBUTE__", LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE],
+  ["__LICENSE_PASS_TARGET_ATTRIBUTE__", LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE],
+  ["__LICENSE_PASS_WIDGET_ID_ATTRIBUTE__", LICENSE_PASS_WIDGET_ID_ATTRIBUTE],
+  ["__LICENSE_PASS_UDASH_ATTRIBUTE__", LICENSE_PASS_UDASH_ATTRIBUTE],
+  ["__LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE__", LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE],
+  ["__LICENSE_PASS_EMBED_READY__", LICENSE_PASS_EMBED_READY],
+  ["__LICENSE_PASS_EMBED_CONFIG__", LICENSE_PASS_EMBED_CONFIG],
+  ["__LICENSE_PASS_EMBED_HEIGHT__", LICENSE_PASS_EMBED_HEIGHT],
+]);
+
+/** The loader served at `/widget.js` and at the long API path. */
 export function licensePassWidgetScript() {
-  return LICENSE_PASS_WIDGET_SOURCE
-    .split("__LICENSE_PASS_SCRIPT_PATH__").join(JSON.stringify(LICENSE_PASS_WIDGET_SCRIPT_PATH))
-    .split("__LICENSE_PASS_ATTRIBUTE__").join(JSON.stringify(LICENSE_PASS_WIDGET_ATTRIBUTE))
-    .split("__LICENSE_PASS_TOKEN_ATTRIBUTE__").join(JSON.stringify(LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE))
-    .split("__LICENSE_PASS_TARGET_ATTRIBUTE__").join(JSON.stringify(LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE))
-    .split("__LICENSE_PASS_CLAIM_HEADER__").join(JSON.stringify(LICENSE_PASS_WIDGET_CLAIM_HEADER));
+  return substitute(LICENSE_PASS_WIDGET_SOURCE, LOADER_PAIRS);
+}
+
+/** The document that runs inside the frame and calls the public request route. */
+export function licensePassEmbedScript() {
+  return LICENSE_PASS_EMBED_SOURCE;
+}
+
+export function licensePassEmbedDocument() {
+  const script = licensePassEmbedScript();
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Get a lease code</title><style>${EMBED_STYLE}</style></head><body><div id="nodehub-license-pass-embed"></div><script>${script}</script></body></html>`;
+  return Object.freeze({ html, script });
 }
 
 /**
- * The embed a partner pastes: a script tag plus the mount point. The widget id
- * and token ride on the mount element only, because the script discovers its
- * mounts by attribute and a second copy would be a second source of truth.
+ * CSP for the frame document only. `frame-ancestors *` is what lets a partner
+ * site frame the dispenser. The operator console keeps `frame-ancestors 'none'`.
+ * The inline script is hashed, so the frame does not allow arbitrary scripts.
  */
-export function buildLicensePassEmbedSnippet({ origin, widgetId, token } = {}) {
+export async function licensePassEmbedContentSecurityPolicy(script) {
+  const source = typeof script === "string" ? script : licensePassEmbedScript();
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  let binary = "";
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  const hash = btoa(binary);
+  return `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors *`;
+}
+
+export function isLicensePassWidgetScriptPath(pathname) {
+  return pathname === LICENSE_PASS_WIDGET_SCRIPT_PATH || pathname === LICENSE_PASS_WIDGET_ROOT_PATH;
+}
+
+/**
+ * The embed a partner pastes. The div is first, then `widget.js`, which is the
+ * Udash order. `data-token` is the credential. `data-widget` binds it to one
+ * published dispenser. A page that already uses `data-udash-dispenser` can keep
+ * that div and only change the script URL plus the token value.
+ */
+export function buildLicensePassEmbedSnippet({ origin, widgetId, token, theme = "dark" } = {}) {
   const base = normalizeOrigin(origin);
   const id = assertEmbedArgument(widgetId, WIDGET_ID_PATTERN);
   const value = assertEmbedArgument(token, TOKEN_PATTERN);
-  const scriptTag = `<script src="${escapeAttributeValue(base + LICENSE_PASS_WIDGET_SCRIPT_PATH)}" defer></script>`;
-  const elementTag = `<div ${LICENSE_PASS_WIDGET_ATTRIBUTE}="${escapeAttributeValue(id)}" ${LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE}="${escapeAttributeValue(value)}"></div>`;
-  return Object.freeze({ scriptTag, elementTag, snippet: `${scriptTag}\n${elementTag}` });
+  if (typeof theme !== "string" || !THEME_PATTERN.test(theme)) throw new Error("LICENSE_PASS_EMBED_ARGUMENT_INVALID");
+  const scriptTag = `<script src="${escapeAttributeValue(base + LICENSE_PASS_WIDGET_ROOT_PATH)}" async></script>`;
+  const elementTag = `<div ${LICENSE_PASS_WIDGET_ATTRIBUTE} ${LICENSE_PASS_WIDGET_ID_ATTRIBUTE}="${escapeAttributeValue(id)}" ${LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE}="${escapeAttributeValue(value)}" data-theme="${theme}"></div>`;
+  return Object.freeze({ scriptTag, elementTag, snippet: `${elementTag}\n${scriptTag}` });
 }
 
 /**
- * Response headers for the asset route. The script is fetched cross-origin from
- * a partner page, so it stays public, explicitly typed as JavaScript, and
- * marked no-sniff; the document referrer never leaves the page.
+ * Response headers for the loader. The script is fetched cross-origin from a
+ * partner page, so it stays public, explicitly typed as JavaScript, and
+ * marked no-sniff.
  */
 export function licensePassWidgetAssetHeaders() {
   return Object.freeze({
@@ -109,39 +154,36 @@ export function licensePassWidgetAssetHeaders() {
   });
 }
 
+const EMBED_STYLE = `:root{color-scheme:light;--bg:#f4f7f4;--text:#0b120d;--muted:#5c6961;--accent:#0b8f4e;--accent-ink:#ffffff;--line:#dde3dc;--code:#eef1ec}html[data-theme="dark"]{color-scheme:dark;--bg:#101612;--text:#e7f2ea;--muted:#9aada1;--accent:#3fe08a;--accent-ink:#06210f;--line:#243028;--code:#18211b}@media (prefers-color-scheme:dark){html[data-theme="auto"]{color-scheme:dark;--bg:#101612;--text:#e7f2ea;--muted:#9aada1;--accent:#3fe08a;--accent-ink:#06210f;--line:#243028;--code:#18211b}}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,sans-serif}#nodehub-license-pass-embed{display:flex;flex-direction:column;gap:12px;padding:16px}button{font:inherit;border:0;border-radius:6px;padding:12px 16px;background:var(--accent);color:var(--accent-ink);cursor:pointer}button[disabled]{cursor:default;opacity:0.7}button.copy{background:transparent;color:var(--text);border:1px solid var(--line)}p{margin:0;color:var(--muted)}code{display:block;padding:12px;background:var(--code);border:1px solid var(--line);font-family:ui-monospace,monospace;font-size:18px;word-break:break-all}ol{margin:0;padding-left:1.2em}li+li{margin-top:4px}a{color:var(--accent)}.apps{display:flex;flex-wrap:wrap;gap:12px}`;
+
 /**
- * Emitted widget source. Contract notes a reviewer should keep true:
- * - The API base comes from this script's own `src` origin, with the page origin
- *   as the only fallback, so no host is ever baked into a partner page.
- * - The idempotency key is a client-generated opaque value held for the mounted
- *   widget, so a second click in the same request cannot spend a second license.
- * - DOM is built with createElement plus textContent; no HTML parsing helpers.
- * - Every request is anonymous: credentials are omitted and the widget token is
- *   never rendered back into the page.
+ * Emitted loader. Contract notes a reviewer should keep true:
+ * - The frame URL is this script's own origin plus the embed path.
+ * - The token is delivered with postMessage and never copied into the frame URL.
+ * - Both the NodeHub placeholder and the Udash `data-udash-dispenser` placeholder mount.
+ * - DOM is built with createElement. There is no HTML parsing helper.
  */
 const LICENSE_PASS_WIDGET_SOURCE = `(function () {
   "use strict";
-  var SCRIPT_PATH = __LICENSE_PASS_SCRIPT_PATH__;
+  var EMBED_PATH = __LICENSE_PASS_EMBED_PATH__;
   var WIDGET_ATTRIBUTE = __LICENSE_PASS_ATTRIBUTE__;
   var TOKEN_ATTRIBUTE = __LICENSE_PASS_TOKEN_ATTRIBUTE__;
   var TARGET_ATTRIBUTE = __LICENSE_PASS_TARGET_ATTRIBUTE__;
-  var WIDGET_ROUTE = "/api/public/license-pass/widget/";
-  var REQUEST_ROUTE = "/api/public/license-pass/request";
-  var IDLE_LABEL = "Get a license pass";
-  var BUSY_LABEL = "Reserving a license pass...";
-  var DONE_LABEL = "License pass ready";
-  var BLOCKED_LABEL = "License pass unavailable";
-  var RETRY_MESSAGE = "Something went wrong. Try again in a moment.";
+  var WIDGET_ID_ATTRIBUTE = __LICENSE_PASS_WIDGET_ID_ATTRIBUTE__;
+  var UDASH_ATTRIBUTE = __LICENSE_PASS_UDASH_ATTRIBUTE__;
+  var UDASH_TOKEN_ATTRIBUTE = __LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE__;
+  var READY = __LICENSE_PASS_EMBED_READY__;
+  var CONFIG = __LICENSE_PASS_EMBED_CONFIG__;
+  var HEIGHT = __LICENSE_PASS_EMBED_HEIGHT__;
+  var ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
   var win = typeof window === "undefined" ? null : window;
   if (!win || !win.document || typeof win.document.createElement !== "function") return;
   var doc = win.document;
 
-  // Idempotency guard: this namespace plus the mounted list is what makes a
-  // second run of the script a no-op instead of a second button.
   var registry = win.__nodehubLicensePassWidget;
   if (!registry || typeof registry !== "object") {
-    registry = { mounted: [] };
+    registry = { mounted: [], frames: [] };
     win.__nodehubLicensePassWidget = registry;
   }
 
@@ -157,12 +199,22 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     }
   }
 
+  function isWidgetSrc(source) {
+    if (!source) return false;
+    try {
+      var path = new URL(source, doc.baseURI).pathname || "";
+      return path.length >= 10 && path.lastIndexOf("/widget.js") === path.length - 10;
+    } catch (error) {
+      return false;
+    }
+  }
+
   function findScript() {
     if (!doc.getElementsByTagName) return null;
     var nodes = doc.getElementsByTagName("script");
     for (var index = nodes.length - 1; index >= 0; index--) {
-      var source = nodes[index].getAttribute("src") || "";
-      if (source.indexOf(SCRIPT_PATH) !== -1) return nodes[index];
+      var source = nodes[index].getAttribute("src") || nodes[index].src || "";
+      if (isWidgetSrc(source)) return nodes[index];
     }
     return null;
   }
@@ -175,6 +227,162 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
 
   var owner = ownScript();
   var base = originOf(owner && owner.src ? owner.src : "") || originOf(doc.baseURI);
+  if (!base) return;
+
+  function hexAccent(value) {
+    if (!value) return "";
+    var hex = String(value).replace(/^#/, "");
+    if (/^[0-9a-fA-F]{3}$/.test(hex) || /^[0-9a-fA-F]{6}$/.test(hex)) return hex;
+    return "";
+  }
+
+  function frameSrc(node) {
+    var query = [];
+    var theme = node.getAttribute("data-theme") || "";
+    var accent = hexAccent(node.getAttribute("data-accent"));
+    if (theme === "dark" || theme === "light") query.push("theme=" + encodeURIComponent(theme));
+    if (accent) query.push("accent=" + encodeURIComponent(accent));
+    if (node.getAttribute("data-steps") === "0") query.push("steps=0");
+    if (node.getAttribute("data-apps") === "0") query.push("apps=0");
+    return query.length ? base + EMBED_PATH + "?" + query.join("&") : base + EMBED_PATH;
+  }
+
+  function widgetIdOf(node) {
+    var explicit = node.getAttribute(WIDGET_ID_ATTRIBUTE) || "";
+    if (ID_PATTERN.test(explicit)) return explicit;
+    var legacy = node.getAttribute(WIDGET_ATTRIBUTE) || "";
+    if (ID_PATTERN.test(legacy)) return legacy;
+    return "";
+  }
+
+  function tokenOf(node) {
+    return node.getAttribute(TOKEN_ATTRIBUTE) || node.getAttribute(UDASH_TOKEN_ATTRIBUTE) || "";
+  }
+
+  function deliver(frame) {
+    var target = frame.iframe && frame.iframe.contentWindow;
+    if (!target || typeof target.postMessage !== "function") return;
+    var payload = { type: CONFIG, token: frame.token };
+    if (frame.widgetId) payload.widgetId = frame.widgetId;
+    target.postMessage(payload, base);
+  }
+
+  function mount(node) {
+    if (!node || registry.mounted.indexOf(node) !== -1) return;
+    if (node.getAttribute("data-nodehub-mounted") === "1") return;
+    var token = tokenOf(node);
+    if (!token) return;
+    registry.mounted.push(node);
+    node.setAttribute("data-nodehub-mounted", "1");
+
+    var host = node;
+    var target = node.getAttribute(TARGET_ATTRIBUTE) || "";
+    if (target && doc.querySelector) {
+      try {
+        var resolved = doc.querySelector(target);
+        if (resolved) host = resolved;
+      } catch (error) {
+        host = node;
+      }
+    }
+
+    var iframe = doc.createElement("iframe");
+    iframe.src = frameSrc(node);
+    iframe.title = "Get a lease code";
+    iframe.loading = "lazy";
+    iframe.setAttribute("scrolling", "no");
+    if (iframe.style) {
+      iframe.style.width = "100%";
+      iframe.style.maxWidth = "480px";
+      iframe.style.height = "360px";
+      iframe.style.border = "0";
+      iframe.style.display = "block";
+      iframe.style.colorScheme = "normal";
+    }
+    var frame = { iframe: iframe, token: token, widgetId: widgetIdOf(node) };
+    registry.frames.push(frame);
+    iframe.addEventListener("load", function () { deliver(frame); });
+    host.appendChild(iframe);
+  }
+
+  function scan() {
+    if (!doc.querySelectorAll) return;
+    var nodes = doc.querySelectorAll("[" + WIDGET_ATTRIBUTE + "], [" + UDASH_ATTRIBUTE + "]");
+    for (var index = 0; index < nodes.length; index++) {
+      try {
+        mount(nodes[index]);
+      } catch (error) {
+        /* an unparsable mount is skipped */
+      }
+    }
+  }
+
+  if (!registry.listening) {
+    registry.listening = true;
+    win.addEventListener("message", function (event) {
+      if (!event || event.origin !== base || !event.data) return;
+      var type = event.data.type;
+      if (type !== HEIGHT && type !== READY) return;
+      for (var index = 0; index < registry.frames.length; index++) {
+        var frame = registry.frames[index];
+        if (!frame.iframe || frame.iframe.contentWindow !== event.source) continue;
+        if (type === HEIGHT) {
+          var height = parseInt(event.data.height, 10);
+          if (height > 0 && height < 4000 && frame.iframe.style) frame.iframe.style.height = height + "px";
+        } else {
+          deliver(frame);
+        }
+        break;
+      }
+    });
+  }
+
+  registry.scan = scan;
+  scan();
+  if (doc.readyState === "loading" && doc.addEventListener) {
+    doc.addEventListener("DOMContentLoaded", scan);
+  }
+})();
+`;
+
+/**
+ * Emitted frame program. One visitor click requests one lease code. A second
+ * click repeats the same idempotency key, so it cannot spend a second license.
+ */
+const LICENSE_PASS_EMBED_SOURCE = `(function () {
+  "use strict";
+  var REQUEST_ROUTE = "/api/public/license-pass/request";
+  var READY = "nodehub-license-pass-ready";
+  var CONFIG = "nodehub-license-pass-config";
+  var HEIGHT = "nodehub-license-pass-height";
+  var IDLE_LABEL = "Get a lease code";
+  var BUSY_LABEL = "Getting a lease code...";
+  var DONE_LABEL = "Lease code ready";
+  var RETRY_MESSAGE = "Something went wrong. Try again in a moment.";
+  var PLAY_URL = "https://play.google.com/store/search?q=unetwork&c=apps";
+  var APPLE_URL = "https://apps.apple.com/us/app/unity-network-app/id6755482738";
+  var APK_URL = "https://releases.unetwork.io/android/";
+
+  var win = typeof window === "undefined" ? null : window;
+  if (!win || !win.document || typeof win.document.createElement !== "function") return;
+  var doc = win.document;
+  var root = doc.getElementById ? doc.getElementById("nodehub-license-pass-embed") : null;
+  if (!root) return;
+
+  var params;
+  try {
+    params = new URLSearchParams(win.location && win.location.search ? win.location.search : "");
+  } catch (error) {
+    params = new URLSearchParams();
+  }
+  var theme = params.get("theme");
+  if (doc.documentElement) {
+    doc.documentElement.setAttribute("data-theme", theme === "dark" || theme === "light" ? theme : "auto");
+    var accent = params.get("accent") || "";
+    if ((/^[0-9a-fA-F]{3}$/.test(accent) || /^[0-9a-fA-F]{6}$/.test(accent)) && doc.documentElement.style && typeof doc.documentElement.style.setProperty === "function") {
+      doc.documentElement.style.setProperty("--accent", "#" + accent);
+    }
+  }
 
   function textNode(tag, className, text) {
     var node = doc.createElement(tag);
@@ -203,29 +411,96 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     return out.slice(0, 120);
   }
 
-  function countOf(value) {
-    var number = Number(value);
-    return Number.isFinite(number) ? number : null;
+  function reportHeight() {
+    var height = 0;
+    if (doc.documentElement && doc.documentElement.scrollHeight) height = doc.documentElement.scrollHeight;
+    else if (doc.body && doc.body.scrollHeight) height = doc.body.scrollHeight;
+    if (!height) return;
+    try { win.parent.postMessage({ type: HEIGHT, height: height }, "*"); } catch (error) { /* the host page measures the frame itself */ }
   }
 
-  function expiryText(value) {
-    if (typeof value !== "string" || value === "") return "";
-    var stamp = new Date(value);
-    if (Number.isNaN(stamp.getTime())) return "";
-    try {
-      return stamp.toLocaleTimeString();
-    } catch (error) {
-      return "";
+  var button = doc.createElement("button");
+  button.type = "button";
+  button.disabled = true;
+  button.textContent = IDLE_LABEL;
+  var status = textNode("p", "", "Waiting for this site to connect the dispenser.");
+  status.setAttribute("role", "status");
+  var code = textNode("code", "", "");
+  var copy = doc.createElement("button");
+  copy.type = "button";
+  copy.className = "copy";
+  copy.disabled = true;
+  copy.textContent = "Copy code";
+  root.appendChild(button);
+  root.appendChild(status);
+  root.appendChild(code);
+  root.appendChild(copy);
+
+  if (params.get("steps") !== "0") {
+    var steps = doc.createElement("ol");
+    var lines = [
+      "Download the official Unetwork app.",
+      "Open or create your account in the app.",
+      "Redeem this lease code to start earning rewards."
+    ];
+    for (var step = 0; step < lines.length; step++) steps.appendChild(textNode("li", "", lines[step]));
+    root.appendChild(steps);
+  }
+  if (params.get("apps") !== "0") {
+    var apps = textNode("p", "apps", "");
+    var links = [["Google Play", PLAY_URL], ["App Store", APPLE_URL], ["Android APK", APK_URL]];
+    for (var linkIndex = 0; linkIndex < links.length; linkIndex++) {
+      var anchor = doc.createElement("a");
+      anchor.textContent = links[linkIndex][0];
+      anchor.href = links[linkIndex][1];
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      apps.appendChild(anchor);
     }
+    root.appendChild(apps);
+  }
+
+  var record = { requestKey: opaqueId(), token: "", widgetId: "", configured: false, busy: false, done: false, stopped: false };
+
+  function setStatus(message) {
+    status.textContent = message;
+    reportHeight();
+  }
+
+  function idle(message) {
+    record.busy = false;
+    button.disabled = false;
+    button.textContent = IDLE_LABEL;
+    setStatus(message || "");
+  }
+
+  function assigned(data) {
+    record.busy = false;
+    record.done = true;
+    button.disabled = true;
+    button.textContent = DONE_LABEL;
+    code.textContent = typeof data.leaseCode === "string" ? data.leaseCode.trim() : "";
+    copy.disabled = !code.textContent;
+    var until = "";
+    if (typeof data.leaseEndsAt === "string" && data.leaseEndsAt) {
+      var stamp = new Date(data.leaseEndsAt);
+      if (!isNaN(stamp.getTime())) {
+        try { until = stamp.toLocaleTimeString(); } catch (error) { until = ""; }
+      }
+    }
+    var detail = ["Enter this code in the Unetwork app."];
+    if (until) detail.push("active until " + until);
+    if (data.uloSharePercentage !== null && data.uloSharePercentage !== undefined) detail.push("ULO share " + data.uloSharePercentage + "%");
+    setStatus(detail.join(" "));
   }
 
   function readBody(response) {
-    var status = response && typeof response.status === "number" ? response.status : 0;
-    if (!response || typeof response.json !== "function") return Promise.resolve({ status: status, body: null });
+    var responseStatus = response && typeof response.status === "number" ? response.status : 0;
+    if (!response || typeof response.json !== "function") return Promise.resolve({ status: responseStatus, body: null });
     return response.json().then(function (body) {
-      return { status: status, body: body };
+      return { status: responseStatus, body: body };
     }, function () {
-      return { status: status, body: null };
+      return { status: responseStatus, body: null };
     });
   }
 
@@ -236,178 +511,106 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     return typeof failure.code === "string" ? failure.code : "";
   }
 
-  function mount(node) {
-    if (!node || registry.mounted.indexOf(node) !== -1) return;
-    registry.mounted.push(node);
+  function stop(message) {
+    record.busy = false;
+    record.stopped = true;
+    button.disabled = true;
+    button.textContent = "Lease code unavailable";
+    setStatus(message);
+  }
 
-    var widgetId = node.getAttribute(WIDGET_ATTRIBUTE) || "";
-    if (!widgetId) return;
-    var token = node.getAttribute(TOKEN_ATTRIBUTE) || "";
+  function retry(message, freshKey) {
+    if (freshKey) record.requestKey = opaqueId();
+    idle(message);
+  }
 
-    var host = node;
-    var target = node.getAttribute(TARGET_ATTRIBUTE) || "";
-    if (target && doc.querySelector) {
-      try {
-        var resolved = doc.querySelector(target);
-        if (resolved) host = resolved;
-      } catch (error) {
-        // An unusable selector keeps the widget where it was declared.
-      }
-    }
-
-    var shell = doc.createElement("div");
-    shell.className = "nodehub-license-pass";
-    var button = doc.createElement("button");
-    button.type = "button";
+  function requestCode() {
+    if (record.busy || record.done || record.stopped || !record.configured) return;
+    record.busy = true;
     button.disabled = true;
     button.textContent = BUSY_LABEL;
-    var status = textNode("p", "nodehub-license-pass-status", "");
-    status.setAttribute("role", "status");
-    var code = textNode("code", "nodehub-license-pass-code", "");
-    var terms = textNode("p", "nodehub-license-pass-terms", "");
-    shell.appendChild(button);
-    shell.appendChild(status);
-    shell.appendChild(code);
-    shell.appendChild(terms);
-    // The mounted list above is what prevents a second control; partner content
-    // inside a target container is never cleared to make room.
-    host.appendChild(shell);
+    setStatus("");
+    var payload = { token: record.token, requestKey: record.requestKey };
+    if (record.widgetId) payload.widgetId = record.widgetId;
+    win.fetch(REQUEST_ROUTE, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(payload)
+    }).then(readBody).then(function (result) {
+      var data = result.status === 200 && result.body ? result.body.data : null;
+      if (data && typeof data.leaseCode === "string" && data.leaseCode.trim()) {
+        assigned(data);
+        return;
+      }
+      // A finished request that did not issue a code must not be described as
+      // an empty pool, and it must not be retried with the same key: the
+      // server will not mint a second reservation for that key. A lost or
+      // unconfirmed response keeps the key so a second click can collect the
+      // one code instead of asking U Network for another.
+      var name = errorCode(result.body);
+      if (name === "LICENSE_PASS_GENERATION_DISABLED" || (result.status === 503 && !name)) {
+        stop("Lease codes are not being issued right now.");
+        return;
+      }
+      if (name === "LICENSE_PASS_POOL_EMPTY") {
+        stop("No lease codes are available right now.");
+        return;
+      }
+      if (name === "LICENSE_PASS_WIDGET_CLOSED" || (result.status === 403 && !name)) {
+        stop("This dispenser is closed.");
+        return;
+      }
+      if (name === "LICENSE_PASS_TOKEN_INVALID" || result.status === 401) {
+        stop("This embed is no longer authorized. Ask the site owner for a new code.");
+        return;
+      }
+      if (name === "LICENSE_PASS_WIDGET_NOT_FOUND" || result.status === 404) {
+        stop("This dispenser could not be found.");
+        return;
+      }
+      if (name === "LICENSE_PASS_GENERATION_UNCONFIRMED") {
+        retry("Still confirming this lease code. Try again in a moment.", false);
+        return;
+      }
+      if (name === "LICENSE_PASS_RATE_LIMITED" || result.status === 429) {
+        retry("Too many requests right now. Try again in a moment.", false);
+        return;
+      }
+      if (name === "LICENSE_PASS_PASS_NOT_ACTIVE" || name === "LICENSE_PASS_GENERATION_FAILED" || name === "PROVIDER_SESSION_UNAVAILABLE" || name === "LICENSE_PASS_TARGET_READ_UNAVAILABLE") {
+        retry("That request ended before a lease code was issued. Try again.", true);
+        return;
+      }
+      retry(RETRY_MESSAGE, false);
+    }).catch(function () {
+      retry(RETRY_MESSAGE, false);
+    });
+  }
 
-    var record = { requestKey: opaqueId(), blocked: false, busy: false };
+  button.addEventListener("click", requestCode);
+  copy.addEventListener("click", function () {
+    var value = code.textContent || "";
+    if (!value || !win.navigator || !win.navigator.clipboard || typeof win.navigator.clipboard.writeText !== "function") return;
+    var pending = win.navigator.clipboard.writeText(value);
+    if (pending && typeof pending.then === "function") pending.then(function () {}, function () {});
+  });
 
-    function setStatus(message) {
-      status.textContent = message;
-    }
-
-    function idle(message) {
-      record.blocked = false;
-      record.busy = false;
-      button.disabled = false;
-      button.textContent = IDLE_LABEL;
-      setStatus(message || "");
-    }
-
-    function blocked(message) {
-      record.blocked = true;
-      record.busy = false;
-      button.disabled = true;
-      button.textContent = BLOCKED_LABEL;
-      setStatus(message || "");
-    }
-
-    function assigned(data) {
-      record.busy = false;
-      button.disabled = true;
-      button.textContent = DONE_LABEL;
-      code.textContent = typeof data.leaseCode === "string" ? data.leaseCode.trim() : "";
-      var until = expiryText(data.leaseEndsAt);
-      var detail = [];
-      if (until) detail.push("active until " + until);
-      if (data.uloSharePercentage !== null && data.uloSharePercentage !== undefined) detail.push("ULO share " + data.uloSharePercentage + "%");
-      setStatus(detail.join(", "));
-    }
-
-    function describe() {
-      win.fetch(base + WIDGET_ROUTE + encodeURIComponent(widgetId), { method: "GET", credentials: "omit", headers: { accept: "application/json" } })
-        .then(readBody)
-        .then(function (result) {
-          if (result.status === 403 || result.status === 404) {
-            blocked("This license pass is not available.");
-            return;
-          }
-          var data = result.status === 200 && result.body ? result.body.data : null;
-          if (!data || typeof data !== "object") {
-            blocked("This license pass is unavailable right now.");
-            return;
-          }
-          var remaining = countOf(data.availableCount);
-          var hasRoom = remaining === null ? data.available !== false : remaining > 0;
-          terms.textContent = typeof data.terms === "string" ? data.terms.trim() : "";
-          if (data.state !== "open" || data.available === false || !hasRoom) {
-            blocked("No license passes are available right now.");
-            return;
-          }
-          idle("");
-        })
-        .catch(function () {
-          blocked("This license pass is unavailable right now.");
-        });
-    }
-
-    function requestPass() {
-      if (record.busy || record.blocked) return;
-      record.busy = true;
-      button.disabled = true;
-      button.textContent = BUSY_LABEL;
-      setStatus("");
-      win.fetch(base + REQUEST_ROUTE, {
-        method: "POST",
-        credentials: "omit",
-        headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ widgetId: widgetId, token: token, requestKey: record.requestKey }),
-      })
-        .then(readBody)
-        .then(function (result) {
-          var data = result.status === 200 && result.body ? result.body.data : null;
-          if (data && typeof data.leaseCode === "string" && data.leaseCode.trim()) {
-            assigned(data);
-            return;
-          }
-          var name = errorCode(result.body);
-          if (result.status === 409 || name === "LICENSE_PASS_POOL_EMPTY") {
-            blocked("No license passes are available right now.");
-            return;
-          }
-          if (result.status === 403) {
-            blocked("This license pass is closed.");
-            return;
-          }
-          if (result.status === 404) {
-            blocked("This license pass is no longer available.");
-            return;
-          }
-          if (result.status === 401) {
-            idle("This embed is no longer authorized. Ask the site owner for a new code.");
-            return;
-          }
-          if (result.status === 429) {
-            idle("Too many requests right now. Try again in a moment.");
-            return;
-          }
-          idle(RETRY_MESSAGE);
-        })
-        .catch(function () {
-          idle(RETRY_MESSAGE);
-        });
-    }
-
-    button.addEventListener("click", requestPass);
-
+  win.addEventListener("message", function (event) {
+    if (record.configured || !event || event.source !== win.parent || !event.data || event.data.type !== CONFIG) return;
+    var token = typeof event.data.token === "string" ? event.data.token : "";
+    if (!token) return;
+    record.configured = true;
+    record.token = token;
+    record.widgetId = typeof event.data.widgetId === "string" ? event.data.widgetId : "";
     if (typeof win.fetch !== "function") {
-      blocked("This browser cannot reserve a license pass.");
+      button.disabled = true;
+      setStatus("This browser cannot request a lease code.");
       return;
     }
-    describe();
-  }
+    idle("");
+  });
 
-  function scan() {
-    if (!doc.querySelectorAll) return;
-    var nodes = doc.querySelectorAll("[" + WIDGET_ATTRIBUTE + "]");
-    for (var index = 0; index < nodes.length; index++) {
-      // One malformed mount must not stop the other widgets on the page.
-      try {
-        mount(nodes[index]);
-      } catch (error) {
-        /* an unparsable mount is skipped */
-      }
-    }
-  }
-
-  registry.scan = scan;
-  scan();
-  if (doc.readyState === "loading" && !registry.listening) {
-    registry.listening = true;
-    doc.addEventListener("DOMContentLoaded", scan);
-  }
+  try { win.parent.postMessage({ type: READY }, "*"); } catch (error) { /* a direct visit has no host page */ }
+  reportHeight();
 })();
 `;

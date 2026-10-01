@@ -193,6 +193,13 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.equal(rotated.marketplaceOn, true);
     assert.equal(rotated.createdAt, fixedStamp(-60_000));
     assert.equal(rotated.updatedAt, fixedStamp(1000));
+    assert.deepEqual(await store.readConfigByTokenHash(hex(1)), rotated);
+    assert.equal(await store.readConfigByTokenHash(hex(2)), null);
+    // One digest identifies one dispenser. A second tenant cannot claim it.
+    await assert.rejects(
+      store.writeConfig(configOf(TENANT_B, "widget_beta_1", { tokenHash: hex(1) })),
+      (error) => error instanceof Error && /UNIQUE constraint failed: license_pass_configs\.token_hash/.test(error.message),
+    );
 
     // One row per tenant is the primary key, so that rotation updated the row
     // rather than adding a second widget.
@@ -203,6 +210,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     const cleared = await store.readConfig(TENANT_A);
     assert.equal(cleared.tokenHash, null);
     assert.equal(cleared.tokenIssuedAt, null);
+    assert.equal(await store.readConfigByTokenHash(hex(1)), null);
   });
 
   it("classifies a repeated add as inserted, refreshed, revived, or unchanged", async () => {
@@ -532,7 +540,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
   it("keeps two tenants apart on every scoped read and write", async () => {
     const { store } = freshStore();
     await store.writeConfig(configOf(TENANT_A, "widget_alpha_1"));
-    await store.writeConfig(configOf(TENANT_B, "widget_beta_1"));
+    await store.writeConfig(configOf(TENANT_B, "widget_beta_1", { tokenHash: hex(12) }));
     // The two entries carry different ids as well as different tenants, so the
     // tenant-scoped statements below are what keep them apart rather than the
     // primary key.
@@ -772,6 +780,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     const invalid = { message: "LICENSE_PASS_STORAGE_INVALID" };
     await assert.rejects(store.readConfig(""), invalid);
     await assert.rejects(store.readConfigByWidget("short"), invalid);
+    await assert.rejects(store.readConfigByTokenHash("short"), invalid);
     await assert.rejects(store.listPool(TENANT_A, { limit: 0 }), invalid);
     await assert.rejects(store.listReservations(TENANT_A, { limit: 10_001 }), invalid);
     await assert.rejects(store.writeConfig(configOf(TENANT_A, "widget_alpha_1", { state: "paused" })), invalid);

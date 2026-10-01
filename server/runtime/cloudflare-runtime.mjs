@@ -4,8 +4,9 @@
  * Same boundary contract as the Node profile:
  *   1. canonical host enforcement (421 for anything else),
  *   2. HSTS on every response,
- *   3. `/api/*` through the BFF handler, everything else from the static
- *      asset binding with no SPA fallback,
+ *   3. `/api/*` and the public `/widget.js` dispenser loader through the BFF
+ *      handler, everything else from the static asset binding with no SPA
+ *      fallback,
  *   4. a JSON 500 instead of a stack trace or a partially declared success.
  *
  * The BFF itself is unchanged: `runNodeHandler` adapts the Web request to the
@@ -15,6 +16,7 @@
 import { configFromEnv, createBffRequestHandler } from "../bff.mjs";
 import { contentSecurityPolicy } from "../static-policy.mjs";
 import { clientAddressOf, runNodeHandler } from "./http-bridge.mjs";
+import { isApplicationRequestPath } from "./application-paths.mjs";
 import { HSTS_MAX_AGE, INTERNAL_ERROR_BODY } from "./node-runtime.mjs";
 
 const ASSET_TYPES = Object.freeze({
@@ -159,7 +161,7 @@ export function createCloudflareRuntime({ env, assets = env?.ASSETS, log = conso
     // carries the canonical hostname the client actually asked for.
     if (new URL(request.url).host !== host) return new Response(null, { status: 421 });
     try {
-      const response = new URL(request.url).pathname.startsWith("/api/")
+      const response = isApplicationRequestPath(new URL(request.url).pathname)
         ? await runNodeHandler(api, request, { remoteAddress: clientAddressOf(request), waitUntil: executionContext?.waitUntil?.bind(executionContext) })
         : await site(request);
       const headers = new Headers(response.headers);

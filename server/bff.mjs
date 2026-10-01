@@ -39,7 +39,7 @@ import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntr
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
 import { LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
-import { LICENSE_PASS_WIDGET_SCRIPT_PATH, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
+import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
@@ -311,7 +311,8 @@ function micros(value) {
  * as it was.
  */
 function isPublicLicensePassRequest(pathname) {
-  return pathname === LICENSE_PASS_WIDGET_SCRIPT_PATH
+  return isLicensePassWidgetScriptPath(pathname)
+    || pathname === LICENSE_PASS_EMBED_PATH
     || pathname === LICENSE_PASS_CLAIM_ROUTE
     || pathname === LICENSE_PASS_REQUEST_ROUTE
     || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
@@ -1282,7 +1283,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     auditLog,
     env,
     origin: runtimeConfig.allowedOrigins[0],
-    widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
+    widgetScriptPath: LICENSE_PASS_WIDGET_ROOT_PATH,
     providerSessionForTenant: accountSessions.requireTenantSession,
     readLeaseCode: liveData.readLicensePassLease,
     writeGate: ({ env: gateEnv } = {}) => licensePassWriteGate({ approved: licensePassIssuingEnabled, env: gateEnv }),
@@ -1302,7 +1303,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     auditLog,
     env,
     origin: runtimeConfig.allowedOrigins[0],
-    widgetScriptPath: LICENSE_PASS_WIDGET_SCRIPT_PATH,
+    widgetScriptPath: LICENSE_PASS_WIDGET_ROOT_PATH,
     providerSessionForTenant: async () => fixtureSession,
     readLeaseCode: async () => null,
   });
@@ -2269,7 +2270,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // every `/api/*` request here, so the snippet has one URL that works
     // wherever NodeHub runs, and the built asset directory stays one Vite
     // output. The response is a constant string, so it is generated once.
-    if (url.pathname === LICENSE_PASS_WIDGET_SCRIPT_PATH) {
+    if (isLicensePassWidgetScriptPath(url.pathname)) {
       if (req.method !== "GET" && req.method !== "HEAD") {
         json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
         return;
@@ -2277,6 +2278,25 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       for (const [name, value] of Object.entries(licensePassWidgetAssetHeaders())) res.setHeader(name, value);
       res.setHeader("x-request-id", requestId);
       res.end(req.method === "HEAD" ? undefined : licensePassEmbedScript);
+      return;
+    }
+
+    // The framed dispenser. Framing is allowed on this document alone. The
+    // token never appears in the URL, and the operator console stays unframed.
+    if (url.pathname === LICENSE_PASS_EMBED_PATH) {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+        return;
+      }
+      const embedDocument = licensePassEmbedDocument();
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.setHeader("cache-control", "public, max-age=300");
+      res.setHeader("x-content-type-options", "nosniff");
+      res.setHeader("referrer-policy", "no-referrer");
+      res.setHeader("content-security-policy", await licensePassEmbedContentSecurityPolicy(embedDocument.script));
+      res.setHeader("x-request-id", requestId);
+      res.end(req.method === "HEAD" ? undefined : embedDocument.html);
       return;
     }
 

@@ -146,6 +146,25 @@ test("the runtime serves the real BFF health route through the bridge", async ()
   assert.equal(response.headers.get("cache-control"), "no-store");
 });
 
+test("the dispenser loader is routed to the application handler", async () => {
+  const seen = [];
+  const runtime = createCloudflareRuntime({
+    env: publicEnv(),
+    assets: builtAssets,
+    requestHandler: (req, res) => {
+      seen.push(new URL(req.url, ORIGIN).pathname);
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/javascript");
+      res.end("loader");
+    },
+  });
+  const response = await runtime.fetch(new Request(`${ORIGIN}/widget.js`));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "loader");
+  assert.deepEqual(seen, ["/widget.js"]);
+  assert.equal((await runtime.fetch(new Request(`${ORIGIN}/privacy`))).status, 200);
+});
+
 test("static hosting serves the entry document and build assets with no SPA fallback", async () => {
   const runtime = createCloudflareRuntime({ env: publicEnv(), assets: builtAssets, requestHandler: async (_req, res) => res.end() });
 

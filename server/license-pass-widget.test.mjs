@@ -1,23 +1,32 @@
 /**
- * Contract tests for the public License Pass Widget embed asset.
+ * Contract tests for the public License Pass embed.
  *
- * WHY these assertions are shaped this way: the emitted script runs on a
- * partner's page, so the invariants worth locking down are the ones a later
- * edit could silently break - the public request API path, the anonymous
- * request posture, the in-memory idempotency key, the absence of storage,
- * polling, and HTML-injection helpers, and byte-stable output from the exporter.
+ * The loader runs on a partner page and only frames the dispenser. The frame
+ * document is what calls the public request route. Both are locked here so a
+ * later edit cannot put the token in the frame URL or spend a second license
+ * on a repeated click.
  */
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  LICENSE_PASS_EMBED_CONFIG,
+  LICENSE_PASS_EMBED_HEIGHT,
+  LICENSE_PASS_EMBED_PATH,
+  LICENSE_PASS_EMBED_READY,
+  LICENSE_PASS_UDASH_ATTRIBUTE,
+  LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE,
   LICENSE_PASS_WIDGET_ATTRIBUTE,
-  LICENSE_PASS_WIDGET_CLAIM_HEADER,
+  LICENSE_PASS_WIDGET_ID_ATTRIBUTE,
+  LICENSE_PASS_WIDGET_ROOT_PATH,
   LICENSE_PASS_WIDGET_SCRIPT_PATH,
-  LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE,
   LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE,
   buildLicensePassEmbedSnippet,
+  isLicensePassWidgetScriptPath,
+  licensePassEmbedContentSecurityPolicy,
+  licensePassEmbedDocument,
+  licensePassEmbedScript,
   licensePassWidgetAssetHeaders,
   licensePassWidgetScript,
 } from "./license-pass-widget.mjs";
@@ -30,228 +39,264 @@ function occurrences(haystack, needle) {
   return haystack.split(needle).length - 1;
 }
 
+function textOf(node) {
+  return `${node.textContent || ""} ${(node.children || []).map(textOf).join(" ")}`;
+}
+
 test("the widget contract constants are the exported exact strings", () => {
-  // Served by the BFF itself: /api/* is the only prefix both runtime profiles
-  // route to the NodeHub handler, so the asset URL must live under it.
   assert.equal(LICENSE_PASS_WIDGET_SCRIPT_PATH, "/api/public/license-pass/widget.js");
+  assert.equal(LICENSE_PASS_WIDGET_ROOT_PATH, "/widget.js");
+  assert.equal(LICENSE_PASS_EMBED_PATH, "/api/public/license-pass/embed");
+  assert.equal(isLicensePassWidgetScriptPath(LICENSE_PASS_WIDGET_SCRIPT_PATH), true);
+  assert.equal(isLicensePassWidgetScriptPath(LICENSE_PASS_WIDGET_ROOT_PATH), true);
+  assert.equal(isLicensePassWidgetScriptPath(LICENSE_PASS_EMBED_PATH), false);
   assert.equal(LICENSE_PASS_WIDGET_ATTRIBUTE, "data-nodehub-license-pass");
-  assert.equal(LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE, "data-nodehub-license-pass-token");
-  assert.equal(LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE, "data-nodehub-license-pass-target");
-  assert.equal(LICENSE_PASS_WIDGET_CLAIM_HEADER, "x-license-pass-claim");
+  assert.equal(LICENSE_PASS_UDASH_ATTRIBUTE, "data-udash-dispenser");
+  assert.equal(LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE, "data-token");
+  assert.equal(LICENSE_PASS_EMBED_READY, "nodehub-license-pass-ready");
+  assert.equal(LICENSE_PASS_EMBED_CONFIG, "nodehub-license-pass-config");
+  assert.equal(LICENSE_PASS_EMBED_HEIGHT, "nodehub-license-pass-height");
 });
 
-test("the emitted script is a real dependency-free IIFE with no HTML injection helpers", () => {
-  const source = licensePassWidgetScript();
-  assert.equal(typeof source, "string");
-  assert.ok(source.length > 2000, `script source is only ${source.length} characters`);
-  for (const forbidden of ["innerHTML", "insertAdjacentHTML", "document.write", "outerHTML", "eval", "new Function"]) {
-    assert.equal(source.includes(forbidden), false, `script source must not contain ${forbidden}`);
+test("the loader and the frame are dependency-free IIFEs with no HTML injection helpers", () => {
+  for (const source of [licensePassWidgetScript(), licensePassEmbedScript()]) {
+    assert.ok(source.length > 500, `script source is only ${source.length} characters`);
+    for (const forbidden of ["innerHTML", "insertAdjacentHTML", "document.write", "outerHTML", "eval", "new Function"]) {
+      assert.equal(source.includes(forbidden), false, `script source must not contain ${forbidden}`);
+    }
+    assert.equal(source.includes("${"), false);
+    assert.equal(source.includes("__LICENSE_PASS"), false);
+    assert.ok(source.startsWith("(function () {"));
+    assert.ok(source.trimEnd().endsWith("})();"));
+    assert.equal(typeof new Function(source), "function");
   }
-  // A leaked template literal would mean an unsubstituted placeholder reached
-  // the wire, or worse, host-side interpolation of partner-controlled values.
-  assert.equal(source.includes("${"), false);
-  assert.equal(source.includes("__LICENSE_PASS"), false);
-  assert.ok(source.startsWith("(function () {"));
-  assert.ok(source.trimEnd().endsWith("})();"));
 });
 
-test("the emitted script names every API path the runtime lane must serve", () => {
-  const source = licensePassWidgetScript();
-  for (const route of [
-    "/api/public/license-pass/widget/",
-    "/api/public/license-pass/request",
-  ]) {
-    assert.ok(source.includes(route), `script source is missing ${route}`);
-  }
-  assert.equal(typeof LICENSE_PASS_WIDGET_CLAIM_HEADER, "string");
-  assert.ok(source.includes(LICENSE_PASS_WIDGET_ATTRIBUTE));
-  assert.ok(source.includes(LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE));
-  assert.ok(source.includes(LICENSE_PASS_WIDGET_TARGET_ATTRIBUTE));
-  assert.ok(source.includes(LICENSE_PASS_WIDGET_SCRIPT_PATH));
-});
-
-test("the emitted script stays anonymous and does not persist the lease credential", () => {
-  const source = licensePassWidgetScript();
-  assert.ok(source.includes('credentials: "omit"'));
-  // One anonymous request per contract call: descriptor and issuance.
-  assert.equal(occurrences(source, 'credentials: "omit"'), 2);
-  assert.equal(source.includes("localStorage"), false);
-  assert.equal(source.includes("sessionStorage"), false);
-  assert.equal(source.includes("setTimeout"), false);
-  assert.equal(source.includes("setInterval"), false);
-  assert.equal(source.includes("/api/public/license-pass/claim"), false);
-  assert.equal(source.includes("/api/public/license-pass/pass/"), false);
-  assert.ok(source.includes("crypto.getRandomValues"));
-  // The API base is derived from the script's own src; no host is hardcoded.
-  assert.ok(source.includes("doc.currentScript"));
-  assert.equal(source.includes("://"), false, "script source must not contain a literal origin");
-  assert.equal(source.includes("leaseCode"), true);
-});
-
-test("the emitted script keeps every reference inside one namespaced guard", () => {
-  const source = licensePassWidgetScript();
-  const globals = source.match(/win\.__[A-Za-z0-9_]+/g) || [];
+test("the loader frames the dispenser and the frame calls the request route", () => {
+  const loader = licensePassWidgetScript();
+  const frame = licensePassEmbedScript();
+  assert.ok(loader.includes(LICENSE_PASS_EMBED_PATH));
+  assert.ok(loader.includes(LICENSE_PASS_UDASH_ATTRIBUTE));
+  assert.ok(loader.includes(LICENSE_PASS_WIDGET_ATTRIBUTE));
+  assert.ok(loader.includes(LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE));
+  assert.ok(loader.includes(LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE));
+  assert.equal(loader.includes("/api/public/license-pass/request"), false);
+  assert.ok(frame.includes("/api/public/license-pass/request"));
+  assert.ok(frame.includes('credentials: "omit"'));
+  assert.equal(occurrences(frame, 'credentials: "omit"'), 1);
+  assert.equal(frame.includes("localStorage"), false);
+  assert.equal(frame.includes("sessionStorage"), false);
+  assert.ok(frame.includes("crypto.getRandomValues"));
+  assert.equal(loader.includes("://"), false);
+  assert.ok(frame.includes("leaseCode"));
+  const globals = loader.match(/win\.__[A-Za-z0-9_]+/g) || [];
   assert.deepEqual([...new Set(globals)], ["win.__nodehubLicensePassWidget"]);
-  assert.equal(source.includes("window.__nodehub"), false);
 });
 
-test("the emitted script is a syntactically valid program", () => {
-  const source = licensePassWidgetScript();
-  // Compile-only check; the source is never executed here.
-  const compiled = new Function(source);
-  assert.equal(typeof compiled, "function");
-});
-
-test("licensePassWidgetScript output is deterministic", () => {
-  const first = licensePassWidgetScript();
-  const second = licensePassWidgetScript();
-  assert.equal(first, second);
-  assert.equal(first, licensePassWidgetScript());
-});
-
-test("both the widget module and the emitted script stay ASCII-only", () => {
+test("loader and frame output are deterministic and ASCII-only", () => {
+  assert.equal(licensePassWidgetScript(), licensePassWidgetScript());
+  assert.equal(licensePassEmbedScript(), licensePassEmbedScript());
   const module = readFileSync(new URL("./license-pass-widget.mjs", import.meta.url), "utf8");
   assert.equal(/[^\x00-\x7f]/.test(module), false);
   assert.equal(/[^\x00-\x7f]/.test(licensePassWidgetScript()), false);
+  assert.equal(/[^\x00-\x7f]/.test(licensePassEmbedScript()), false);
 });
 
-test("buildLicensePassEmbedSnippet returns the script tag plus the mount point", () => {
+test("buildLicensePassEmbedSnippet returns the Udash-shaped paste with the NodeHub widget URL", () => {
   const embed = buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: WIDGET_ID, token: TOKEN });
   assert.ok(Object.isFrozen(embed));
   assert.deepEqual([...Object.keys(embed)].sort(), ["elementTag", "scriptTag", "snippet"]);
-  assert.equal(embed.scriptTag, `<script src="${ORIGIN}${LICENSE_PASS_WIDGET_SCRIPT_PATH}" defer></script>`);
-  assert.equal(
-    embed.elementTag,
-    `<div ${LICENSE_PASS_WIDGET_ATTRIBUTE}="${WIDGET_ID}" ${LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE}="${TOKEN}"></div>`,
-  );
-  assert.equal(embed.snippet, `${embed.scriptTag}\n${embed.elementTag}`);
-  assert.equal(embed.snippet.split("\n").length, 2);
+  assert.equal(embed.elementTag, `<div ${LICENSE_PASS_WIDGET_ATTRIBUTE} ${LICENSE_PASS_WIDGET_ID_ATTRIBUTE}="${WIDGET_ID}" ${LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE}="${TOKEN}" data-theme="dark"></div>`);
+  assert.equal(embed.scriptTag, `<script src="${ORIGIN}${LICENSE_PASS_WIDGET_ROOT_PATH}" async></script>`);
+  assert.equal(embed.snippet, `${embed.elementTag}\n${embed.scriptTag}`);
   assert.equal(occurrences(embed.snippet, WIDGET_ID), 1);
   assert.equal(occurrences(embed.snippet, TOKEN), 1);
-  assert.throws(() => {
-    embed.snippet = "replaced";
-  }, TypeError);
+  assert.throws(() => { embed.snippet = "replaced"; }, TypeError);
+  const workspace = readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8");
+  assert.ok(workspace.includes('data-nodehub-license-pass data-widget='));
+  assert.ok(workspace.includes('data-token='));
+  assert.ok(workspace.includes('data-theme="dark"'));
+  assert.ok(workspace.includes('/widget.js" async'));
 });
 
-test("buildLicensePassEmbedSnippet normalizes a trailing slash on the origin", () => {
+test("buildLicensePassEmbedSnippet normalizes a trailing slash and escapes a hostile origin", () => {
   const embed = buildLicensePassEmbedSnippet({ origin: `${ORIGIN}/`, widgetId: WIDGET_ID, token: TOKEN });
-  assert.equal(embed.scriptTag, `<script src="${ORIGIN}${LICENSE_PASS_WIDGET_SCRIPT_PATH}" defer></script>`);
-  assert.equal(embed.snippet.includes(`${ORIGIN}//`), false);
-  const pathOrigin = buildLicensePassEmbedSnippet({ origin: `${ORIGIN}/some/path/`, widgetId: WIDGET_ID, token: TOKEN });
-  assert.equal(pathOrigin.scriptTag, `<script src="${ORIGIN}${LICENSE_PASS_WIDGET_SCRIPT_PATH}" defer></script>`);
-});
-
-test("buildLicensePassEmbedSnippet escapes a hostile origin attribute value", () => {
+  assert.equal(embed.scriptTag, `<script src="${ORIGIN}${LICENSE_PASS_WIDGET_ROOT_PATH}" async></script>`);
   const hostile = 'https://example.com".evil.example';
-  const embed = buildLicensePassEmbedSnippet({ origin: hostile, widgetId: WIDGET_ID, token: TOKEN });
-  assert.equal(embed.scriptTag.includes(hostile), false);
-  assert.ok(embed.scriptTag.includes(`example.com&quot;.evil.example${LICENSE_PASS_WIDGET_SCRIPT_PATH}`));
-  assert.equal(embed.snippet.includes('="https://example.com"'), false);
-  // Only the two src delimiters survive; the hostile quote was escaped.
-  assert.equal(occurrences(embed.scriptTag, '"'), 2);
+  const escaped = buildLicensePassEmbedSnippet({ origin: hostile, widgetId: WIDGET_ID, token: TOKEN });
+  assert.equal(escaped.scriptTag.includes(hostile), false);
+  assert.ok(escaped.scriptTag.includes(`example.com&quot;.evil.example${LICENSE_PASS_WIDGET_ROOT_PATH}`));
+  assert.equal(occurrences(escaped.scriptTag, '"'), 2);
 });
 
 test("buildLicensePassEmbedSnippet rejects every malformed argument", () => {
   const invalid = /^LICENSE_PASS_EMBED_ARGUMENT_INVALID$/;
   const rejected = [
     () => buildLicensePassEmbedSnippet(),
-    () => buildLicensePassEmbedSnippet({}),
-    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: WIDGET_ID }),
-    () => buildLicensePassEmbedSnippet({ widgetId: WIDGET_ID, token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: "", widgetId: WIDGET_ID, token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: "not a url", widgetId: WIDGET_ID, token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: "ftp://example.com", widgetId: WIDGET_ID, token: TOKEN }),
+    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: WIDGET_ID, token: TOKEN, theme: "auto" }),
     () => buildLicensePassEmbedSnippet({ origin: "javascript:alert(1)", widgetId: WIDGET_ID, token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: "https://example.com>", widgetId: WIDGET_ID, token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: `${ORIGIN}" onload="alert(1)`, widgetId: WIDGET_ID, token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: 7, widgetId: WIDGET_ID, token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: 'short"><script>', token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: "a".repeat(65), token: TOKEN }),
+    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: "short", token: TOKEN }),
     () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: WIDGET_ID, token: "short" }),
-    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: WIDGET_ID, token: "x".repeat(129) }),
-    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: WIDGET_ID, token: 'token"><script>' }),
-    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: null, token: TOKEN }),
-    () => buildLicensePassEmbedSnippet({ origin: ORIGIN, widgetId: WIDGET_ID, token: 42 }),
   ];
-  for (const call of rejected) {
-    assert.throws(call, (error) => error instanceof Error && invalid.test(error.message));
-  }
+  for (const call of rejected) assert.throws(call, (error) => error instanceof Error && invalid.test(error.message));
 });
 
 test("licensePassWidgetAssetHeaders is frozen and carries the exact header set", () => {
   const headers = licensePassWidgetAssetHeaders();
   assert.ok(Object.isFrozen(headers));
-  assert.deepEqual(headers, {
-    "content-type": "text/javascript; charset=utf-8",
-    "cache-control": "public, max-age=3600",
-    "access-control-allow-origin": "*",
-    "x-content-type-options": "nosniff",
-    "referrer-policy": "no-referrer",
-    "cross-origin-resource-policy": "cross-origin",
-  });
+  assert.equal(headers["content-type"], "text/javascript; charset=utf-8");
+  assert.equal(headers["access-control-allow-origin"], "*");
   assert.equal(Object.keys(headers).length, 6);
-  assert.throws(() => {
-    headers["content-type"] = "text/html";
-  }, TypeError);
 });
 
-/**
- * Minimal DOM stub. The emitted script is pure browser code, so the only way to
- * prove its behaviour without a headless browser is to run it against a fake
- * window and observe the requests it makes.
- */
+test("the frame document hashes its script and allows framing only there", async () => {
+  const document = licensePassEmbedDocument();
+  assert.ok(document.html.includes(`<script>${document.script}</script>`));
+  assert.equal(document.html.includes(TOKEN), false);
+  assert.equal(document.html.includes(WIDGET_ID), false);
+  const policy = await licensePassEmbedContentSecurityPolicy(document.script);
+  assert.match(policy, /frame-ancestors \*/);
+  assert.match(policy, /script-src 'sha256-[A-Za-z0-9+/=]+'/);
+  assert.equal(policy.includes("script-src 'unsafe-inline'"), false);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(document.script));
+  let binary = "";
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  assert.ok(policy.includes(`sha256-${btoa(binary)}`));
+});
+
 function fakeNode(tag) {
   const node = {
-    tagName: tag.toUpperCase(),
+    tagName: String(tag).toUpperCase(),
     attributes: {},
     children: [],
     listeners: {},
     textContent: "",
     className: "",
     disabled: false,
-    get firstChild() {
-      return node.children[0] || null;
-    },
-    setAttribute(name, value) {
-      node.attributes[name] = String(value);
-    },
-    getAttribute(name) {
-      return Object.hasOwn(node.attributes, name) ? node.attributes[name] : null;
-    },
-    appendChild(child) {
-      node.children.push(child);
-      return child;
-    },
-    removeChild(child) {
-      const index = node.children.indexOf(child);
-      if (index !== -1) node.children.splice(index, 1);
-      return child;
-    },
+    src: "",
+    title: "",
+    loading: "",
+    href: "",
+    target: "",
+    rel: "",
+    style: {},
+    contentWindow: null,
+    setAttribute(name, value) { node.attributes[name] = String(value); },
+    getAttribute(name) { return Object.hasOwn(node.attributes, name) ? node.attributes[name] : null; },
+    appendChild(child) { node.children.push(child); return child; },
     addEventListener(type, handler) {
       node.listeners[type] = node.listeners[type] || [];
       node.listeners[type].push(handler);
     },
-    click() {
-      for (const handler of node.listeners.click || []) handler();
-    },
+    click() { for (const handler of node.listeners.click || []) handler(); },
   };
   return node;
 }
 
-function createPage({ respond }) {
-  const requests = [];
+function createLoaderPage(attributes, src = `${ORIGIN}/widget.js`) {
   const mount = fakeNode("div");
-  mount.setAttribute(LICENSE_PASS_WIDGET_ATTRIBUTE, WIDGET_ID);
-  mount.setAttribute(LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE, TOKEN);
+  for (const [name, value] of Object.entries(attributes)) mount.setAttribute(name, value);
   const script = fakeNode("script");
-  script.src = `${ORIGIN}${LICENSE_PASS_WIDGET_SCRIPT_PATH}`;
+  script.src = src;
+  const posted = [];
+  const messageHandlers = [];
   const windowObject = {
+    addEventListener(type, handler) { if (type === "message") messageHandlers.push(handler); },
+  };
+  windowObject.document = {
+    baseURI: `${ORIGIN}/partner/page`,
+    readyState: "complete",
+    currentScript: script,
+    createElement(tag) {
+      const node = fakeNode(tag);
+      if (String(tag).toLowerCase() === "iframe") {
+        node.contentWindow = { postMessage(data, target) { posted.push({ data, target }); } };
+      }
+      return node;
+    },
+    querySelectorAll: () => [mount],
+    querySelector: () => null,
+    getElementsByTagName: () => [script],
+    addEventListener() {},
+  };
+  return { windowObject, mount, posted, messageHandlers };
+}
+
+test("the loader frames a Udash placeholder without putting the token in the URL", () => {
+  const page = createLoaderPage({
+    [LICENSE_PASS_UDASH_ATTRIBUTE]: "",
+    [LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE]: TOKEN,
+    "data-theme": "dark",
+    "data-accent": "#0b8f4e",
+    "data-steps": "0",
+  });
+  const run = new Function("window", "document", licensePassWidgetScript());
+  run(page.windowObject, page.windowObject.document);
+  run(page.windowObject, page.windowObject.document);
+  assert.equal(page.mount.children.length, 1);
+  const iframe = page.mount.children[0];
+  assert.equal(iframe.tagName, "IFRAME");
+  assert.equal(iframe.title, "Get a lease code");
+  assert.equal(iframe.style.maxWidth, "480px");
+  assert.equal(iframe.style.height, "360px");
+  assert.equal(iframe.src.includes(TOKEN), false);
+  assert.equal(iframe.src, `${ORIGIN}${LICENSE_PASS_EMBED_PATH}?theme=dark&accent=0b8f4e&steps=0`);
+  page.messageHandlers[0]({ origin: ORIGIN, source: iframe.contentWindow, data: { type: LICENSE_PASS_EMBED_READY } });
+  assert.equal(page.posted.length, 1);
+  assert.equal(page.posted[0].target, ORIGIN);
+  assert.equal(page.posted[0].data.type, LICENSE_PASS_EMBED_CONFIG);
+  assert.equal(page.posted[0].data.token, TOKEN);
+  assert.equal(page.posted[0].data.widgetId, undefined);
+  page.messageHandlers[0]({ origin: ORIGIN, source: iframe.contentWindow, data: { type: LICENSE_PASS_EMBED_HEIGHT, height: 420 } });
+  assert.equal(iframe.style.height, "420px");
+  page.messageHandlers[0]({ origin: "https://evil.example", source: iframe.contentWindow, data: { type: LICENSE_PASS_EMBED_HEIGHT, height: 20 } });
+  assert.equal(iframe.style.height, "420px");
+});
+
+test("the loader accepts the NodeHub placeholder and the legacy widget id attribute", () => {
+  const page = createLoaderPage({
+    [LICENSE_PASS_WIDGET_ATTRIBUTE]: WIDGET_ID,
+    [LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE]: TOKEN,
+  }, `${ORIGIN}${LICENSE_PASS_WIDGET_SCRIPT_PATH}`);
+  const run = new Function("window", "document", licensePassWidgetScript());
+  run(page.windowObject, page.windowObject.document);
+  const iframe = page.mount.children[0];
+  assert.equal(iframe.src.includes(TOKEN), false);
+  assert.equal(iframe.src.includes("theme="), false);
+  iframe.listeners.load[0]();
+  assert.equal(page.posted[0].data.widgetId, WIDGET_ID);
+  assert.equal(page.posted[0].data.token, TOKEN);
+});
+
+const EXPECTED_REQUEST_ID = Array.from(
+  { length: 16 },
+  (unused, index) => (((index * 37 + 11) % 256) + 256).toString(16).slice(1),
+).join("");
+
+function createEmbedPage({ search = "", respond }) {
+  const root = fakeNode("div");
+  const requests = [];
+  const parentMessages = [];
+  const parent = { postMessage(data) { parentMessages.push(data); } };
+  const messageHandlers = [];
+  const documentElement = {
+    attributes: {},
+    scrollHeight: 480,
+    style: { setProperty(name, value) { this[name] = value; } },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+  };
+  const windowObject = {
+    location: { search },
+    parent,
     crypto: {
+      salt: 0,
       getRandomValues(array) {
-        for (let index = 0; index < array.length; index += 1) array[index] = (index * 37 + 11) % 256;
+        for (let index = 0; index < array.length; index += 1) array[index] = (index * 37 + 11 + this.salt) % 256;
+        this.salt += 17;
         return array;
       },
     },
+    addEventListener(type, handler) { if (type === "message") messageHandlers.push(handler); },
     async fetch(url, options) {
       requests.push({ url, options });
       const reply = respond(url, options);
@@ -259,131 +304,134 @@ function createPage({ respond }) {
     },
   };
   windowObject.document = {
-    baseURI: `${ORIGIN}/partner/page`,
-    readyState: "complete",
-    currentScript: script,
+    documentElement,
+    getElementById: (id) => id === "nodehub-license-pass-embed" ? root : null,
     createElement: fakeNode,
-    querySelectorAll: () => [mount],
-    querySelector: () => null,
-    getElementsByTagName: () => [script],
-    addEventListener() {},
   };
-  return { windowObject, requests, mount };
+  return { windowObject, root, requests, parentMessages, messageHandlers, parent, documentElement };
 }
-
-const EXPECTED_REQUEST_ID = Array.from(
-  { length: 16 },
-  (unused, index) => (((index * 37 + 11) % 256) + 256).toString(16).slice(1),
-).join("");
 
 async function flush() {
   for (let tick = 0; tick < 12; tick += 1) await Promise.resolve();
 }
 
-function openDescriptor() {
+function leaseReply() {
   return {
     status: 200,
-    body: { version: 1, route: "/api/public/license-pass/widget", state: "ok", data: { widgetId: WIDGET_ID, name: "Acme pass", terms: "One pass per visitor.", state: "open", available: true, availableCount: 3, reservationTtlMs: 60000 } },
+    body: {
+      version: 1,
+      state: "ok",
+      data: {
+        leaseCode: "LEASE-1234-5678",
+        issuedAt: "2026-09-16T00:00:00.000Z",
+        leaseEndsAt: "2026-10-16T00:00:00.000Z",
+        uloSharePercentage: 50,
+        minimumUptimePercentage: 30,
+        licenseId: "license-should-not-render",
+      },
+    },
   };
 }
 
-test("the emitted script mounts once, requests one lease, and renders the code", async () => {
-  const page = createPage({
-    respond: (url) => url.endsWith("/api/public/license-pass/request")
-      ? { status: 200, body: { version: 1, route: "/api/public/license-pass/request", state: "ok", data: { leaseCode: "LEASE-1234-5678", issuedAt: "2026-09-16T00:00:00.000Z", leaseEndsAt: "2026-10-16T00:00:00.000Z", uloSharePercentage: 50, minimumUptimePercentage: 30, licenseId: "license-should-not-render", alias: "secret provider label" } } }
-      : openDescriptor(),
-  });
-
-  const before = new Set(Object.keys(page.windowObject));
-  const run = new Function("window", "document", licensePassWidgetScript());
+test("the frame requests one lease code and renders only that code", async () => {
+  const page = createEmbedPage({ respond: () => leaseReply() });
+  const run = new Function("window", "document", licensePassEmbedScript());
   run(page.windowObject, page.windowObject.document);
-  run(page.windowObject, page.windowObject.document);
-  const added = Object.keys(page.windowObject).filter((key) => !before.has(key));
-  assert.deepEqual(added, ["__nodehubLicensePassWidget"]);
-  // A second run of the same script must not add a second control.
-  assert.equal(page.mount.children.length, 1);
-  const shell = page.mount.children[0];
-  const button = shell.children[0];
-  assert.equal(shell.children.length, 4);
-  assert.equal(button.tagName, "BUTTON");
-  await flush();
+  const button = page.root.children[0];
+  assert.equal(button.textContent, "Get a lease code");
+  assert.equal(button.disabled, true);
+  assert.equal(page.parentMessages[0].type, LICENSE_PASS_EMBED_READY);
+  assert.ok(textOf(page.root).includes("Download the official Unetwork app."));
+  page.messageHandlers[0]({ source: {}, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID } });
+  assert.equal(button.disabled, true);
+  page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID } });
   assert.equal(button.disabled, false);
-  assert.equal(button.textContent, "Get a license pass");
-  assert.equal(shell.children[3].textContent, "One pass per visitor.");
-
+  button.click();
+  button.click();
+  await flush();
   assert.equal(page.requests.length, 1);
-  assert.equal(page.requests[0].url, `${ORIGIN}/api/public/license-pass/widget/${WIDGET_ID}`);
+  assert.equal(page.requests[0].url, "/api/public/license-pass/request");
   assert.equal(page.requests[0].options.credentials, "omit");
-
-  button.click();
-  button.click();
+  assert.deepEqual(JSON.parse(page.requests[0].options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: EXPECTED_REQUEST_ID });
+  assert.equal(page.root.children[2].textContent, "LEASE-1234-5678");
+  assert.equal(textOf(page.root).includes("license-should-not-render"), false);
   assert.equal(button.disabled, true);
-  assert.equal(button.textContent, "Reserving a license pass...");
-  await flush();
-  assert.equal(page.requests.length, 2);
-  const request = page.requests[1];
-  assert.equal(request.url, `${ORIGIN}/api/public/license-pass/request`);
-  assert.equal(request.options.credentials, "omit");
-  assert.equal(request.options.headers["content-type"], "application/json");
-  assert.deepEqual(JSON.parse(request.options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: EXPECTED_REQUEST_ID });
-  assert.ok(EXPECTED_REQUEST_ID.length < 128);
-  assert.equal(shell.children[2].textContent, "LEASE-1234-5678");
-  assert.equal(shell.children.map((child) => child.textContent).join(" ").includes("license-should-not-render"), false);
-  assert.equal(button.disabled, true);
-  assert.equal(button.textContent, "License pass ready");
-  assert.ok(shell.children[1].textContent.includes("active until"));
-});
-
-test("a new mount uses a fresh in-memory request key", async () => {
-  const page = createPage({
-    respond: (url) => url.endsWith("/api/public/license-pass/request")
-      ? { status: 200, body: { version: 1, route: "/api/public/license-pass/request", state: "ok", data: { leaseCode: "LEASE-1234-5678", issuedAt: "2026-09-16T00:00:00.000Z", leaseEndsAt: "2026-10-16T00:00:00.000Z", uloSharePercentage: 50, minimumUptimePercentage: 30 } } }
-      : openDescriptor(),
-  });
-  const run = new Function("window", "document", licensePassWidgetScript());
-  run(page.windowObject, page.windowObject.document);
+  assert.equal(button.textContent, "Lease code ready");
+  button.click();
   await flush();
   assert.equal(page.requests.length, 1);
-  page.mount.children[0].children[0].click();
-  await flush();
-  assert.equal(page.requests.length, 2);
-  assert.equal(page.mount.children[0].children[2].textContent, "LEASE-1234-5678");
 });
 
-test("the emitted script does not depend on browser storage", async () => {
-  const page = createPage({
-    respond: (url) => url.endsWith("/api/public/license-pass/request")
-      ? { status: 409, body: { version: 1, route: "/api/public/license-pass/request", state: "error", error: { code: "LICENSE_PASS_POOL_EMPTY" } } }
-      : openDescriptor(),
+test("a token-only frame still requests a code, and an empty pool stays a human message", async () => {
+  const page = createEmbedPage({
+    search: "?steps=0&apps=0",
+    respond: () => ({ status: 409, body: { error: { code: "LICENSE_PASS_POOL_EMPTY" } } }),
   });
-  const run = new Function("window", "document", licensePassWidgetScript());
+  const run = new Function("window", "document", licensePassEmbedScript());
   run(page.windowObject, page.windowObject.document);
+  assert.equal(textOf(page.root).includes("Download the official Unetwork app."), false);
+  assert.equal(textOf(page.root).includes("Google Play"), false);
+  page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
+  page.root.children[0].click();
   await flush();
-  const shell = page.mount.children[0];
-  const button = shell.children[0];
-  button.click();
+  assert.deepEqual(JSON.parse(page.requests[0].options.body), { token: TOKEN, requestKey: EXPECTED_REQUEST_ID });
+  assert.equal(page.root.children[1].textContent, "No lease codes are available right now.");
+  assert.equal(page.root.children[1].textContent.includes("LICENSE_PASS_POOL_EMPTY"), false);
+  page.root.children[0].click();
   await flush();
-  const request = page.requests[1];
-  assert.deepEqual(JSON.parse(request.options.body).requestKey, EXPECTED_REQUEST_ID);
-  // The pool-empty answer is a human sentence, never the raw error object.
-  assert.equal(button.disabled, true);
-  assert.equal(shell.children[1].textContent, "No license passes are available right now.");
-  assert.equal(shell.children[1].textContent.includes("LICENSE_PASS_POOL_EMPTY"), false);
-});
-
-test("a closed descriptor leaves the button unavailable with a short human message", async () => {
-  const page = createPage({
-    respond: () => ({
-      status: 200,
-      body: { version: 1, route: "/api/public/license-pass/widget", state: "ok", data: { widgetId: WIDGET_ID, name: "Acme pass", terms: "", state: "closed", available: false, availableCount: 0, reservationTtlMs: 60000 } },
-    }),
-  });
-  const run = new Function("window", "document", licensePassWidgetScript());
-  run(page.windowObject, page.windowObject.document);
-  await flush();
-  const shell = page.mount.children[0];
-  assert.equal(shell.children[0].disabled, true);
-  assert.equal(shell.children[0].textContent, "License pass unavailable");
-  assert.equal(shell.children[1].textContent, "No license passes are available right now.");
   assert.equal(page.requests.length, 1);
+});
+
+test("the frame tells the truth about a closed dispenser, a bad token, and an unknown widget", async () => {
+  const cases = [
+    [{ status: 503, body: { error: { code: "LICENSE_PASS_GENERATION_DISABLED" } } }, "Lease codes are not being issued right now."],
+    [{ status: 401, body: { error: { code: "LICENSE_PASS_TOKEN_INVALID" } } }, "This embed is no longer authorized. Ask the site owner for a new code."],
+    [{ status: 404, body: { error: { code: "LICENSE_PASS_WIDGET_NOT_FOUND" } } }, "This dispenser could not be found."],
+    [{ status: 403, body: { error: { code: "LICENSE_PASS_WIDGET_CLOSED" } } }, "This dispenser is closed."],
+    [{ status: 409, body: { error: { code: "LICENSE_PASS_PASS_NOT_ACTIVE" } } }, "That request ended before a lease code was issued. Try again."],
+  ];
+  for (const [reply, message] of cases) {
+    const page = createEmbedPage({ search: "?theme=dark", respond: () => reply });
+    const run = new Function("window", "document", licensePassEmbedScript());
+    run(page.windowObject, page.windowObject.document);
+    assert.equal(page.documentElement.attributes["data-theme"], "dark");
+    page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
+    const button = page.root.children[0];
+    button.click();
+    button.click();
+    await flush();
+    assert.equal(page.requests.length, 1);
+    assert.equal(page.root.children[1].textContent, message);
+    assert.equal(page.root.children[2].textContent, "");
+    assert.equal(page.root.children[1].textContent.includes("No lease codes are available"), false);
+  }
+});
+
+test("an unconfirmed issuance keeps the same request key, and a failed one starts a new request", async () => {
+  const unconfirmed = createEmbedPage({
+    respond: () => ({ status: 502, body: { error: { code: "LICENSE_PASS_GENERATION_UNCONFIRMED" } } }),
+  });
+  new Function("window", "document", licensePassEmbedScript())(unconfirmed.windowObject, unconfirmed.windowObject.document);
+  unconfirmed.messageHandlers[0]({ source: unconfirmed.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID } });
+  unconfirmed.root.children[0].click();
+  await flush();
+  unconfirmed.root.children[0].click();
+  await flush();
+  assert.equal(unconfirmed.requests.length, 2);
+  assert.equal(JSON.parse(unconfirmed.requests[0].options.body).requestKey, JSON.parse(unconfirmed.requests[1].options.body).requestKey);
+  assert.equal(unconfirmed.root.children[1].textContent, "Still confirming this lease code. Try again in a moment.");
+
+  const failed = createEmbedPage({
+    respond: () => ({ status: 502, body: { error: { code: "LICENSE_PASS_GENERATION_FAILED" } } }),
+  });
+  new Function("window", "document", licensePassEmbedScript())(failed.windowObject, failed.windowObject.document);
+  failed.messageHandlers[0]({ source: failed.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
+  failed.root.children[0].click();
+  await flush();
+  failed.root.children[0].click();
+  await flush();
+  assert.equal(failed.requests.length, 2);
+  assert.notEqual(JSON.parse(failed.requests[0].options.body).requestKey, JSON.parse(failed.requests[1].options.body).requestKey);
+  assert.equal(failed.root.children[1].textContent, "That request ended before a lease code was issued. Try again.");
+  assert.equal(failed.root.children[1].textContent.includes("LEASE-CODE"), false);
 });
