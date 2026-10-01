@@ -1,5 +1,5 @@
 import { useId, useState, type PointerEvent } from "react";
-import { ChartActiveDot, ChartBaseline, ChartValueLabel, VALUE_LABEL_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartGradient, ChartGrid, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, useChartNavigation, type ChartConfig, type ChartFrame, type ChartTooltipItem } from "./ui/chart";
+import { ChartActiveDot, ChartBaseline, ChartLiveBar, ChartValueLabel, VALUE_LABEL_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartGradient, ChartGrid, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, useChartNavigation, type ChartConfig, type ChartFrame, type ChartTooltipItem } from "./ui/chart";
 import { barPath, labelIndices, pickValueLabels, niceCountTicks, niceMicrosTicks, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
 import { formatCompactRewardsUsd } from "../lib/reward-format";
 
@@ -135,7 +135,14 @@ export function SeriesChart({
             const negative = top > zeroY;
             const rectTop = Math.min(top, zeroY);
             const heightPx = Math.max(point.value === 0 ? 0 : 1, Math.abs(zeroY - top));
-            return <path key={point.key} className="chart-bar" data-active={point.key === activeKey ? "true" : "false"} data-partial={point.partial ? "true" : undefined} d={barPath(xs[index] - barWidth / 2, negative ? rectTop : Math.min(rectTop, zeroY - heightPx), barWidth, heightPx, negative)} fill={`url(#${gradientId}-bar)`} />;
+            const d = barPath(xs[index] - barWidth / 2, negative ? rectTop : Math.min(rectTop, zeroY - heightPx), barWidth, heightPx, negative);
+            if (!point.partial) return <path key={point.key} className="chart-bar" data-active={point.key === activeKey ? "true" : "false"} d={d} fill={`url(#${gradientId}-bar)`} />;
+            const barTop = negative ? rectTop : Math.min(rectTop, zeroY - heightPx);
+            return <g key={point.key} className="chart-bar" data-active={point.key === activeKey ? "true" : "false"} data-partial="true">
+              <path d={d} fill={`url(#${gradientId}-bar)`} />
+              <path className="chart-bar-partial-outline" d={barPath(xs[index] - barWidth / 2 + 0.5, barTop + 0.5, barWidth - 1, Math.max(0, heightPx - 1), negative)} stroke={seriesColor("primary")} />
+              {!negative && <ChartLiveBar id={`${gradientId}-live`} d={d} x={xs[index] - barWidth / 2} top={barTop} width={barWidth} height={heightPx} series="primary" />}
+            </g>;
           }) : <>
             {type === "area" && <path d={smoothAreaPath(primaryLine, zeroY)} fill={`url(#${gradientId}-area)`} />}
             <path className="chart-series-line" d={smoothLinePath(primaryLine)} stroke={seriesColor("primary")} />

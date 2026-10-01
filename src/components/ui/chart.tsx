@@ -157,6 +157,31 @@ export function ChartValueLabel({ x, y, text, active = false, partial = false, f
   return <text className="chart-value-label" aria-hidden="true" data-active={active ? "true" : undefined} data-partial={partial ? "true" : undefined} x={x} y={y} textAnchor="middle" style={fontSize === 11 ? undefined : { fontSize }}>{text}</text>;
 }
 
+/**
+ * "Still growing" treatment for the open day's bar: an accent glow that
+ * breathes and a soft highlight rising inside the bar, both clipped to the
+ * bar's own shape. Opacity and transform only, driven by CSS keyframes; the
+ * whole overlay is removed under prefers-reduced-motion.
+ */
+export function ChartLiveBar({ id, d, x, top, width, height, series }: { id: string; d: string; x: number; top: number; width: number; height: number; series: string }) {
+  if (width <= 0 || height <= 0) return null;
+  const sweep = Math.min(height, Math.max(18, height * 0.35));
+  return <g className="chart-live" aria-hidden="true">
+    <defs>
+      <clipPath id={`${id}-clip`}><path d={d} /></clipPath>
+      <linearGradient id={`${id}-sweep`} x1="0" x2="0" y1="0" y2="1">
+        <stop offset="0%" stopColor="var(--chart-live-highlight)" stopOpacity="0" />
+        <stop offset="55%" stopColor="var(--chart-live-highlight)" stopOpacity="0.65" />
+        <stop offset="100%" stopColor="var(--chart-live-highlight)" stopOpacity="0" />
+      </linearGradient>
+    </defs>
+    <path className="chart-live-glow" d={d} fill={seriesColor(series)} />
+    <g clipPath={`url(#${id}-clip)`}>
+      <rect className="chart-live-sweep" x={x} y={top + height} width={width} height={sweep} fill={`url(#${id}-sweep)`} style={{ "--chart-live-rise": `${-(height + sweep)}px` } as CSSProperties} />
+    </g>
+  </g>;
+}
+
 /** Top room for value labels over the tallest bar. */
 export const VALUE_LABEL_HEADROOM = 24;
 

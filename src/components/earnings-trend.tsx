@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
-import { ChartActiveDot, ChartBaseline, ChartValueLabel, VALUE_LABEL_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartEmpty, ChartGradient, ChartGrid, ChartHeadline, ChartLegend, ChartStat, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, type ChartConfig, type ChartFrame, type ChartLegendItem, type ChartTooltipItem } from "./ui/chart";
+import { ChartActiveDot, ChartBaseline, ChartLiveBar, ChartValueLabel, VALUE_LABEL_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartEmpty, ChartGradient, ChartGrid, ChartHeadline, ChartLegend, ChartStat, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, type ChartConfig, type ChartFrame, type ChartLegendItem, type ChartTooltipItem } from "./ui/chart";
 import { DataTable } from "./data-table";
 import { DAY_MS, earningsGeometry, earningsSeries, type DailyEarning, type EarningsRange } from "../lib/earnings-series";
 import { buildDailyAllocationSeries, pendingStackable, type DailyAllocationPoint } from "../lib/daily-allocations";
@@ -295,7 +295,7 @@ export function Trend({
         : { key: "rewards", label: allocationAvailable && !overview ? "Rewards (pending included)" : config.rewards.label, indicator: chartType === "bar" ? "bar" : "line", series: "rewards" },
       ...(splitPending ? [{ key: "pending", label: "Pending", indicator: "bar" as const, series: "pending", className: "chart-legend-swatch-pending", detail: periodPending === null ? undefined : formatRewards(periodPending) }] : []),
       ...(showLicenseLine ? [{ key: "licenses", label: "Licenses earning", indicator: "line" as const, series: "licenses" }] : []),
-      ...(openDate && chartType === "bar" && series.points.some(point => point.date === openDate) ? [{ key: "open", label: openDateLabel === "partial day at read" ? "Partial day" : "Today so far", indicator: "partial" as const, series: "rewards" }] : []),
+      ...(openDate && chartType === "bar" && series.points.some(point => point.date === openDate) ? [{ key: "open", label: openDateLabel === "partial day at read" ? "Partial day" : "Today so far", indicator: "partial" as const, series: "rewards", className: "chart-indicator-live" }] : []),
     ];
   const latestLicenseDate = [...series.points].reverse().find(point => licenseCounts.has(point.date))?.date ?? null;
   const chartLabel = (licenseEnabled ? overview ? "Daily rewards and unique licenses earning" : "Daily rewards with pending split and licenses earning" : cumulative ? "Cumulative rewards" : "Daily rewards") + " for " + (boundedPeriod ?? range) + " · " + chartType + " chart in USD. Each day is a selectable button.";
@@ -390,12 +390,15 @@ export function Trend({
                   return <g key={bar.date} className="chart-bar" data-active={active} data-partial={partial}>
                     <rect x={left} y={unlockedTop} width={barWidth} height={Math.max(0, zeroY - unlockedTop)} fill={`url(#${gradientId}-bar)`} />
                     <path data-chart-pending={bar.date} d={barPath(left, rectTop, barWidth, Math.max(0, unlockedTop - rectTop))} fill={seriesColor("pending")} />
+                    {partial && <path className="chart-bar-partial-outline" d={barPath(left + 0.5, rectTop + 0.5, barWidth - 1, Math.max(0, height - 1))} stroke={seriesColor("rewards")} />}
+                    {partial && <ChartLiveBar id={`${gradientId}-live`} d={barPath(left, rectTop, barWidth, height)} x={left} top={rectTop} width={barWidth} height={height} series="rewards" />}
                   </g>;
                 }
                 return <g key={bar.date} className="chart-bar" data-active={active} data-partial={partial}>
                   <path d={barPath(left, rectTop, barWidth, height, negative)} fill={`url(#${gradientId}-bar)`} />
                   {detail && detail.pendingMicros !== 0n && <path data-chart-pending-unstacked={bar.date} d={barPath(left, rectTop, barWidth, height, negative)} fill="none" stroke={seriesColor("pending")} strokeDasharray="3 2" />}
                   {partial && <path className="chart-bar-partial-outline" d={barPath(left + 0.5, rectTop + 0.5, barWidth - 1, Math.max(0, height - 1), negative)} stroke={seriesColor("rewards")} />}
+                  {partial && !negative && <ChartLiveBar id={`${gradientId}-live`} d={barPath(left, rectTop, barWidth, height)} x={left} top={rectTop} width={barWidth} height={height} series="rewards" />}
                 </g>;
               })}
           </> : <>
