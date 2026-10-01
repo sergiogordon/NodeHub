@@ -54,6 +54,23 @@ export type EarningPerLicenseAverages = {
 
 type DailyEarningRow = { date: string; amountMicros: string | null };
 
+export type AllocationReadState = {
+  loading?: boolean;
+  error?: string | null;
+  partial?: boolean;
+  data?: DailyAllocations | null;
+};
+
+/**
+ * License-days come only from a finished read. An in-progress scan merges
+ * cached days with a sealed prefix and would otherwise fill the unscanned
+ * gap with zero licenses. A partial or failed read is the same kind of hole.
+ */
+export function settledAllocationsForAverage(resource: AllocationReadState | null | undefined): DailyAllocations | null {
+  if (!resource || resource.loading || resource.error || resource.partial || !resource.data) return null;
+  return resource.data;
+}
+
 function utcDateKey(now: Date) {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString().slice(0, 10);
 }

@@ -13,7 +13,7 @@ const bundle = await build({
 });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { averageEarningPerLicense, earningDaysForAverage, roundAverageToCents } = compiled.exports;
+const { averageEarningPerLicense, earningDaysForAverage, roundAverageToCents, settledAllocationsForAverage } = compiled.exports;
 
 const now = new Date("2026-10-01T15:00:00.000Z");
 const day = (date, earningsMicros, licenseCount, partial = false) => ({ date, earningsMicros, licenseCount, partial });
@@ -121,6 +121,15 @@ test("fewer than three or seven complete days label the longer windows partial",
   assert.equal(windowOf(result, "7D").status, "partial");
   assert.equal(windowOf(result, "7D").dayCount, 2);
   assert.equal(windowOf(result, "7D").averageMicros, 3_000_000n);
+});
+
+test("in-progress, partial, and failed allocation reads are not license-day sources", () => {
+  const data = { daily: [], coverage: { state: "complete", basis: "completedAt-utc-day", fetchedAt: "2026-10-01T00:00:00.000Z", firstDate: "2026-09-30", lastDate: "2026-09-30", allocationCount: 0 } };
+  assert.equal(settledAllocationsForAverage(null), null);
+  assert.equal(settledAllocationsForAverage({ loading: true, error: null, partial: false, data }), null);
+  assert.equal(settledAllocationsForAverage({ loading: false, error: null, partial: true, data }), null);
+  assert.equal(settledAllocationsForAverage({ loading: false, error: "failed", partial: false, data: null }), null);
+  assert.equal(settledAllocationsForAverage({ loading: false, error: null, partial: false, data }), data);
 });
 
 test("cent rounding uses the exact license-day quotient", () => {

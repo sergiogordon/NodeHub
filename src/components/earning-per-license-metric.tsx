@@ -1,7 +1,8 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useDailyAllocations } from "./daily-allocations-provider";
 import { Card } from "./ui/card";
-import { EARNING_PER_LICENSE_CAPTION, averageEarningPerLicense, earningDaysForAverage, type EarningWindowAverage, type EarningWindowKey } from "../lib/earning-per-license";
+import { EARNING_PER_LICENSE_CAPTION, averageEarningPerLicense, earningDaysForAverage, settledAllocationsForAverage, type EarningWindowAverage, type EarningWindowKey } from "../lib/earning-per-license";
+import type { DailyAllocations } from "../lib/daily-allocations";
 import { formatRewardsUsd } from "../lib/reward-format";
 
 type DailyRow = { date: string; amountMicros: string | null };
@@ -32,11 +33,19 @@ function selectedWindow(key: string | undefined): EarningWindowKey {
 
 export function EarningPerLicenseMetric({ daily, window = "1D" }: { daily?: readonly DailyRow[] | null; window?: string }) {
   const { resource } = useDailyAllocations();
-  const pending = resource === null || Boolean(resource.loading && !resource.data);
-  const failed = Boolean(resource && !resource.loading && !resource.data);
+  const settledRef = useRef<{ identity: string; data: DailyAllocations } | null>(null);
+  if (resource && settledRef.current && settledRef.current.identity !== resource.identity) settledRef.current = null;
+  const settled = settledAllocationsForAverage(resource);
+  if (settled && resource) settledRef.current = { identity: resource.identity, data: settled };
+  const snapshot = settledRef.current && resource && settledRef.current.identity === resource.identity ? settledRef.current.data : null;
+  // Keep the last finished read on screen while a refresh is in flight. Do not
+  // swap in the scan's partial prefix: its coverage gap is not a true zero.
+  const allocations = settled ?? (resource?.loading ? snapshot : null);
+  const pending = !allocations && (resource === null || Boolean(resource.loading));
+  const failed = !allocations && Boolean(resource && !resource.loading);
   const days = useMemo(
-    () => earningDaysForAverage({ daily, allocations: resource?.data ?? null }),
-    [daily, resource],
+    () => earningDaysForAverage({ daily, allocations }),
+    [daily, allocations],
   );
   const selected = useMemo(
     () => averageEarningPerLicense(days).windows.find(item => item.key === selectedWindow(window))!,

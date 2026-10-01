@@ -173,6 +173,22 @@ test("inventory completeness and observation labels fail closed", () => {
   assert.equal(observationLabel(null), "Observation time unavailable");
 });
 
+test("earning-per-license period defaults to 1D and stays on the card that set it", () => {
+  const config = defaultLayouts();
+  const first = newWidget("earning-per-license", "card-a");
+  const second = newWidget("earning-per-license", "card-b");
+  assert.equal(first.range, "1D");
+  assert.equal(second.range, "1D");
+  first.range = "7D";
+  second.range = "3D";
+  config.dashboards[0].widgets.push(first, second);
+  const saved = validateLayouts(config);
+  assert.deepEqual(saved.dashboards[0].widgets.filter(item => item.type === "earning-per-license").map(item => item.range), ["1D", "7D", "3D"]);
+  const rejected = defaultLayouts();
+  rejected.dashboards[0].widgets.push({ ...newWidget("earning-per-license", "card-c"), range: "30D" });
+  assert.throws(() => validateLayouts(rejected));
+});
+
 test("every starter template stays inside the widget ceiling and validates", () => {
   for (const template of ["main", "rewards", "fleet"]) {
     const widgets = templateWidgets(template);
