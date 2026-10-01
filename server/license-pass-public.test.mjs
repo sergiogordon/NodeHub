@@ -41,6 +41,21 @@ async function published(state, ids = ["license-0", "license-1", "license-2"]) {
 }
 
 describe("public license dispenser", () => {
+  test("a rejected token rewrite keeps the previous dispenser lookup", async () => {
+    const store = createInMemoryLicensePassStore();
+    const hash = "ab".repeat(32);
+    const next = "cd".repeat(32);
+    await store.writeConfig({ tenantId: "acct_aaaaaaaa", widgetId: "widget_alpha_1", tokenHash: hash });
+    await assert.rejects(
+      () => store.writeConfig({ tenantId: "acct_bbbbbbbb", widgetId: "widget_beta_01", tokenHash: hash }),
+      (error) => error instanceof Error && error.message === "LICENSE_PASS_STORAGE_INVALID",
+    );
+    assert.equal((await store.readConfigByTokenHash(hash)).tenantId, "acct_aaaaaaaa");
+    await store.writeConfig({ tenantId: "acct_aaaaaaaa", widgetId: "widget_alpha_1", tokenHash: next });
+    assert.equal(await store.readConfigByTokenHash(hash), null);
+    assert.equal((await store.readConfigByTokenHash(next)).widgetId, "widget_alpha_1");
+  });
+
   test("a token alone resolves the dispenser and returns one lease code", async () => {
     const state = harness({ count: 1 });
     const { token } = await published(state, ["license-0"]);
@@ -91,6 +106,9 @@ describe("public license dispenser", () => {
       error => error.code === "LICENSE_PASS_GENERATION_DISABLED" && error.status === 503,
     );
     assert.equal(rateCalls, 0);
+    assert.equal(disabled.calls.length, 0);
+    assert.equal((await disabled.store.countPool("acct_aaaaaaaa")).available, 1);
+    assert.equal((await disabled.store.countPool("acct_aaaaaaaa")).reserved, 0);
 
     const unavailable = harness({ count: 1, rateLimit: async () => undefined });
     const unavailableConfig = await published(unavailable, ["license-0"]);
@@ -110,6 +128,22 @@ describe("public license dispenser", () => {
     ]);
     assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
     assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+  });
+
+  test("a bad token and an unknown widget do not reserve a license or call U Network", async () => {
+    const state = harness({ count: 1 });
+    await published(state, ["license-0"]);
+    await assert.rejects(
+      () => state.feature.request({ token: "not-the-widget-token-000000", requestKey: "request-key-bad-token-aaaa" }, { clientKey: "198.51.100.50" }),
+      (error) => error.code === "LICENSE_PASS_TOKEN_INVALID" && error.status === 401,
+    );
+    await assert.rejects(
+      () => state.feature.request({ widgetId: "missingwidget", token: "not-the-widget-token-000000", requestKey: "request-key-bad-widget-aa" }, { clientKey: "198.51.100.51" }),
+      (error) => error.code === "LICENSE_PASS_WIDGET_NOT_FOUND" && error.status === 404,
+    );
+    assert.equal(state.calls.length, 0);
+    assert.equal((await state.store.countPool("acct_aaaaaaaa")).available, 1);
+    assert.equal((await state.store.countPool("acct_aaaaaaaa")).reserved, 0);
   });
 
   test("an ambiguous readback quarantines the allocation and never retries create", async () => {

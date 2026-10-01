@@ -356,12 +356,15 @@ export function createInMemoryLicensePassStore() {
       // anonymous lookup. The adapter refuses rather than silently retargeting.
       if (previous && previous.widgetId !== config.widgetId) throw new Error("LICENSE_PASS_STORAGE_INVALID");
       if (widgets.has(config.widgetId) && widgets.get(config.widgetId) !== config.tenantId) throw new Error("LICENSE_PASS_STORAGE_INVALID");
-      if (previous?.tokenHash && tokenOwners.get(previous.tokenHash) === config.tenantId) tokenOwners.delete(previous.tokenHash);
+      // Reject a hash another dispenser already owns before forgetting this
+      // dispenser's current hash. A failed write must leave the old lookup in
+      // place, or the published token would stop resolving.
       if (config.tokenHash) {
         const owner = tokenOwners.get(config.tokenHash);
         if (owner && owner !== config.tenantId) throw new Error("LICENSE_PASS_STORAGE_INVALID");
-        tokenOwners.set(config.tokenHash, config.tenantId);
       }
+      if (previous?.tokenHash && previous.tokenHash !== config.tokenHash && tokenOwners.get(previous.tokenHash) === config.tenantId) tokenOwners.delete(previous.tokenHash);
+      if (config.tokenHash) tokenOwners.set(config.tokenHash, config.tenantId);
       configs.set(config.tenantId, clone(config));
       widgets.set(config.widgetId, config.tenantId);
     },

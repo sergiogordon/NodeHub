@@ -289,8 +289,10 @@ function createEmbedPage({ search = "", respond }) {
     location: { search },
     parent,
     crypto: {
+      salt: 0,
       getRandomValues(array) {
-        for (let index = 0; index < array.length; index += 1) array[index] = (index * 37 + 11) % 256;
+        for (let index = 0; index < array.length; index += 1) array[index] = (index * 37 + 11 + this.salt) % 256;
+        this.salt += 17;
         return array;
       },
     },
@@ -375,4 +377,61 @@ test("a token-only frame still requests a code, and an empty pool stays a human 
   assert.deepEqual(JSON.parse(page.requests[0].options.body), { token: TOKEN, requestKey: EXPECTED_REQUEST_ID });
   assert.equal(page.root.children[1].textContent, "No lease codes are available right now.");
   assert.equal(page.root.children[1].textContent.includes("LICENSE_PASS_POOL_EMPTY"), false);
+  page.root.children[0].click();
+  await flush();
+  assert.equal(page.requests.length, 1);
+});
+
+test("the frame tells the truth about a closed dispenser, a bad token, and an unknown widget", async () => {
+  const cases = [
+    [{ status: 503, body: { error: { code: "LICENSE_PASS_GENERATION_DISABLED" } } }, "Lease codes are not being issued right now."],
+    [{ status: 401, body: { error: { code: "LICENSE_PASS_TOKEN_INVALID" } } }, "This embed is no longer authorized. Ask the site owner for a new code."],
+    [{ status: 404, body: { error: { code: "LICENSE_PASS_WIDGET_NOT_FOUND" } } }, "This dispenser could not be found."],
+    [{ status: 403, body: { error: { code: "LICENSE_PASS_WIDGET_CLOSED" } } }, "This dispenser is closed."],
+    [{ status: 409, body: { error: { code: "LICENSE_PASS_PASS_NOT_ACTIVE" } } }, "That request ended before a lease code was issued. Try again."],
+  ];
+  for (const [reply, message] of cases) {
+    const page = createEmbedPage({ search: "?theme=dark", respond: () => reply });
+    const run = new Function("window", "document", licensePassEmbedScript());
+    run(page.windowObject, page.windowObject.document);
+    assert.equal(page.documentElement.attributes["data-theme"], "dark");
+    page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
+    const button = page.root.children[0];
+    button.click();
+    button.click();
+    await flush();
+    assert.equal(page.requests.length, 1);
+    assert.equal(page.root.children[1].textContent, message);
+    assert.equal(page.root.children[2].textContent, "");
+    assert.equal(page.root.children[1].textContent.includes("No lease codes are available"), false);
+  }
+});
+
+test("an unconfirmed issuance keeps the same request key, and a failed one starts a new request", async () => {
+  const unconfirmed = createEmbedPage({
+    respond: () => ({ status: 502, body: { error: { code: "LICENSE_PASS_GENERATION_UNCONFIRMED" } } }),
+  });
+  new Function("window", "document", licensePassEmbedScript())(unconfirmed.windowObject, unconfirmed.windowObject.document);
+  unconfirmed.messageHandlers[0]({ source: unconfirmed.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID } });
+  unconfirmed.root.children[0].click();
+  await flush();
+  unconfirmed.root.children[0].click();
+  await flush();
+  assert.equal(unconfirmed.requests.length, 2);
+  assert.equal(JSON.parse(unconfirmed.requests[0].options.body).requestKey, JSON.parse(unconfirmed.requests[1].options.body).requestKey);
+  assert.equal(unconfirmed.root.children[1].textContent, "Still confirming this lease code. Try again in a moment.");
+
+  const failed = createEmbedPage({
+    respond: () => ({ status: 502, body: { error: { code: "LICENSE_PASS_GENERATION_FAILED" } } }),
+  });
+  new Function("window", "document", licensePassEmbedScript())(failed.windowObject, failed.windowObject.document);
+  failed.messageHandlers[0]({ source: failed.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
+  failed.root.children[0].click();
+  await flush();
+  failed.root.children[0].click();
+  await flush();
+  assert.equal(failed.requests.length, 2);
+  assert.notEqual(JSON.parse(failed.requests[0].options.body).requestKey, JSON.parse(failed.requests[1].options.body).requestKey);
+  assert.equal(failed.root.children[1].textContent, "That request ended before a lease code was issued. Try again.");
+  assert.equal(failed.root.children[1].textContent.includes("LEASE-CODE"), false);
 });

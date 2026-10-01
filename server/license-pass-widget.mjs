@@ -199,12 +199,22 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     }
   }
 
+  function isWidgetSrc(source) {
+    if (!source) return false;
+    try {
+      var path = new URL(source, doc.baseURI).pathname || "";
+      return path.length >= 10 && path.lastIndexOf("/widget.js") === path.length - 10;
+    } catch (error) {
+      return false;
+    }
+  }
+
   function findScript() {
     if (!doc.getElementsByTagName) return null;
     var nodes = doc.getElementsByTagName("script");
     for (var index = nodes.length - 1; index >= 0; index--) {
       var source = nodes[index].getAttribute("src") || nodes[index].src || "";
-      if (source.indexOf("/widget.js") !== -1) return nodes[index];
+      if (isWidgetSrc(source)) return nodes[index];
     }
     return null;
   }
@@ -450,7 +460,7 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     root.appendChild(apps);
   }
 
-  var record = { requestKey: opaqueId(), token: "", widgetId: "", configured: false, busy: false, done: false };
+  var record = { requestKey: opaqueId(), token: "", widgetId: "", configured: false, busy: false, done: false, stopped: false };
 
   function setStatus(message) {
     status.textContent = message;
@@ -501,8 +511,21 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     return typeof failure.code === "string" ? failure.code : "";
   }
 
+  function stop(message) {
+    record.busy = false;
+    record.stopped = true;
+    button.disabled = true;
+    button.textContent = "Lease code unavailable";
+    setStatus(message);
+  }
+
+  function retry(message, freshKey) {
+    if (freshKey) record.requestKey = opaqueId();
+    idle(message);
+  }
+
   function requestCode() {
-    if (record.busy || record.done || !record.configured) return;
+    if (record.busy || record.done || record.stopped || !record.configured) return;
     record.busy = true;
     button.disabled = true;
     button.textContent = BUSY_LABEL;
@@ -520,37 +543,47 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
         assigned(data);
         return;
       }
+      // A finished request that did not issue a code must not be described as
+      // an empty pool, and it must not be retried with the same key: the
+      // server will not mint a second reservation for that key. A lost or
+      // unconfirmed response keeps the key so a second click can collect the
+      // one code instead of asking U Network for another.
       var name = errorCode(result.body);
-      record.busy = false;
-      if (result.status === 409 || name === "LICENSE_PASS_POOL_EMPTY") {
-        button.disabled = true;
-        button.textContent = "Lease code unavailable";
-        setStatus("No lease codes are available right now.");
+      if (name === "LICENSE_PASS_GENERATION_DISABLED" || (result.status === 503 && !name)) {
+        stop("Lease codes are not being issued right now.");
         return;
       }
-      if (result.status === 403) {
-        button.disabled = true;
-        button.textContent = "Lease code unavailable";
-        setStatus("This dispenser is closed.");
+      if (name === "LICENSE_PASS_POOL_EMPTY") {
+        stop("No lease codes are available right now.");
         return;
       }
-      if (result.status === 401) {
-        idle("This embed is no longer authorized. Ask the site owner for a new code.");
+      if (name === "LICENSE_PASS_WIDGET_CLOSED" || (result.status === 403 && !name)) {
+        stop("This dispenser is closed.");
         return;
       }
-      if (result.status === 429) {
-        idle("Too many requests right now. Try again in a moment.");
+      if (name === "LICENSE_PASS_TOKEN_INVALID" || result.status === 401) {
+        stop("This embed is no longer authorized. Ask the site owner for a new code.");
         return;
       }
-      if (result.status === 503) {
-        button.disabled = true;
-        button.textContent = "Lease code unavailable";
-        setStatus("Lease codes are not being issued right now.");
+      if (name === "LICENSE_PASS_WIDGET_NOT_FOUND" || result.status === 404) {
+        stop("This dispenser could not be found.");
         return;
       }
-      idle(RETRY_MESSAGE);
+      if (name === "LICENSE_PASS_GENERATION_UNCONFIRMED") {
+        retry("Still confirming this lease code. Try again in a moment.", false);
+        return;
+      }
+      if (name === "LICENSE_PASS_RATE_LIMITED" || result.status === 429) {
+        retry("Too many requests right now. Try again in a moment.", false);
+        return;
+      }
+      if (name === "LICENSE_PASS_PASS_NOT_ACTIVE" || name === "LICENSE_PASS_GENERATION_FAILED" || name === "PROVIDER_SESSION_UNAVAILABLE" || name === "LICENSE_PASS_TARGET_READ_UNAVAILABLE") {
+        retry("That request ended before a lease code was issued. Try again.", true);
+        return;
+      }
+      retry(RETRY_MESSAGE, false);
     }).catch(function () {
-      idle(RETRY_MESSAGE);
+      retry(RETRY_MESSAGE, false);
     });
   }
 
