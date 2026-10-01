@@ -3,6 +3,7 @@ import { ArrowUpRight, CheckCircle2, CircleAlert, TrendingDown, TrendingUp } fro
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
 import { MetricStrip } from "./metric-strip";
+import { EarningPerLicenseMetric } from "./earning-per-license-metric";
 import { Trend } from "./earnings-trend";
 import { RewardAnalytics } from "./reward-analytics";
 import { formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, parseMicros, utcDay } from "../lib/reward-format";
@@ -171,6 +172,7 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
     <section className="insights-summary" aria-labelledby="insights-summary-title">
       <div className="insights-summary-heading"><div><h2 id="insights-summary-title">Analysis summary</h2><p className="panel-note">Start with the selected period, then follow the evidence into the fleet.</p></div><div role="group" aria-label="Analysis period" className="insights-periods">{PERIODS.map(value => <Button key={value} size="sm" variant={period === value ? "outline" : "ghost"} aria-pressed={period === value} onClick={() => selectPeriod(value)}>{value}</Button>)}</div></div>
       <MetricStrip label="Analysis summary metrics" className="insights-summary-metrics" items={[{ label: `Rewards · ${period}`, value: formatRewards(currentRewards), details: [periodDetail] }, { label: `Change vs prior ${period}`, value: changeValue(comparison, period), details: [comparison?.comparable ? `Current ${formatRewards(comparison.currentMicros)} · prior ${formatRewards(comparison.priorMicros)}` : periodReason(comparison, period)] }, { label: "Earning licenses", value: earningLicenses === null || earningLicenses === undefined ? "—" : earningLicenses.toLocaleString(), details: [earningDetail] }, { label: "Average 7D uptime", value: formatUptime(fleetUptime), details: [fleetUptimeDetail] }]} />
+      <EarningPerLicenseMetric daily={summary.daily} />
     </section>
 
     <FindingsSection findings={analysis.findings} onOpen={setSupportingFinding} />
