@@ -137,7 +137,7 @@ def boot(page, theme, scenario=False):
         # The public entry intentionally opens on the landing page. Follow the
         # same user-visible path as an operator: start the synthetic session
         # through the landing-page demo button before asserting workspace state.
-        demo_button = page.get_by_role("button", name="View demo").first
+        demo_button = page.get_by_role("button", name="Explore the demo").first
         if demo_button.is_visible():
             demo_button.click()
     expect(page.get_by_role("button", name="Exit demo session")).to_be_visible(timeout=10000)
