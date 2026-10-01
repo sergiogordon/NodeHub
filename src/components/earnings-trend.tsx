@@ -244,7 +244,7 @@ export function Trend({
   const nextDay = pinnedIndex >= 0 && pinnedIndex < series.points.length - 1 ? series.points[pinnedIndex + 1] : null;
   const hasPlottablePoint = series.points.some(point => point.amountMicros !== null) || licenseCounts.size > 0;
   const title = widget?.title ?? (overview ? "Earnings trend" : allocationAvailable && !cumulative ? "Earnings & earning licenses" : "Earnings trend");
-  const description = overview ? `Daily rewards · ${range} · UTC` : allocationAvailable
+  const description = overview ? `${licensesPrimary ? "Unique licenses earning" : "Daily rewards"} · ${range} · UTC` : allocationAvailable
     ? cumulative
       ? "Cumulative rewards by UTC day. Each day's total already includes its pending part, so nothing is added twice."
       : "Daily rewards split into unlocked and pending, with the licenses that earned on each UTC day."
@@ -283,7 +283,7 @@ export function Trend({
   }) : [];
 
   const config: ChartConfig = {
-    rewards: { label: overview ? "Earnings (USD)" : "Rewards", color: "var(--chart-1)" },
+    rewards: { label: overview ? "Earnings (USD)" : "Rewards", color: licensesPrimary ? "var(--chart-2)" : "var(--chart-1)" },
     pending: { label: "Pending", color: "var(--chart-pending)" },
     licenses: { label: "Licenses earning", color: licensesPrimary ? "var(--chart-1)" : "var(--chart-2)" },
   };

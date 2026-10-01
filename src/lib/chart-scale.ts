@@ -53,7 +53,6 @@ export function labelIndices(count: number, width: number, minSpacing = 64) {
   const stride = Math.ceil((count - 1) / (fit - 1));
   const indices: number[] = [];
   for (let index = count - 1; index >= 0; index -= stride) indices.unshift(index);
-  if (indices[0] !== 0 && indices[0] * (width / count) >= minSpacing) indices.unshift(0);
   return indices;
 }
 

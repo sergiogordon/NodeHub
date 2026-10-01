@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode, type SVGProps } from "react";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { cn } from "../../lib/utils";
-import "./chart.css";
 
 /**
  * A series is declared once and every primitive reads its color from the
@@ -222,9 +221,10 @@ export function ChartStat({ label, value, detail }: { label: string; value: stri
   return <div className="chart-stat"><p className="chart-stat-label">{label}</p><p className="chart-stat-value">{value}</p>{detail && <p className="chart-kpi-note">{detail}</p>}</div>;
 }
 
-export function ChartSkeleton({ label, height = 240, className }: { label: string; height?: number; className?: string }) {
-  return <div role="status" className={cn("chart-skeleton", className)} style={{ height }}>
-    <span className="sr-only">{label}</span>
+/** Pass `label` to announce loading; omit it when a nearby status already does. */
+export function ChartSkeleton({ label, height = 240, className }: { label?: string; height?: number; className?: string }) {
+  return <div role={label ? "status" : undefined} aria-hidden={label ? undefined : true} className={cn("chart-skeleton", className)} style={{ height }}>
+    {label && <span className="sr-only">{label}</span>}
     <div className="chart-skeleton-bars" aria-hidden="true">
       {[46, 62, 54, 70, 58, 76, 64, 82, 68, 74, 60, 88].map((size, index) => <i key={index} style={{ height: `${size}%` }} />)}
     </div>
@@ -240,20 +240,19 @@ export function ChartEmpty({ children, className, tone = "status" }: { children:
  * The wrapper is the focus target, so the image name stays intact while each
  * step is announced through a polite live region.
  */
-export function useChartNavigation(xs: number[]) {
+export function useChartNavigation(count: number) {
   const [active, setActive] = useState<number | null>(null);
   const [focused, setFocused] = useState(false);
-  const count = xs.length;
   const clamp = useCallback((index: number) => Math.max(0, Math.min(count - 1, index)), [count]);
-  const onPointerMove = useCallback((event: PointerEvent<SVGSVGElement>) => {
-    if (!count) return;
+  const pointerMove = useCallback((event: PointerEvent<SVGSVGElement>, xs: number[]) => {
+    if (!xs.length) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const scale = rect.width ? event.currentTarget.viewBox.baseVal.width / rect.width : 1;
     const x = (event.clientX - rect.left) * scale;
     let best = 0;
-    for (let index = 1; index < count; index++) if (Math.abs(xs[index] - x) < Math.abs(xs[best] - x)) best = index;
+    for (let index = 1; index < xs.length; index++) if (Math.abs(xs[index] - x) < Math.abs(xs[best] - x)) best = index;
     setActive(best);
-  }, [count, xs]);
+  }, []);
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLElement>) => {
     if (!count) return;
     const keys: Record<string, (current: number | null) => number | null> = {
@@ -268,12 +267,11 @@ export function useChartNavigation(xs: number[]) {
     event.preventDefault();
     setActive(current => next(current));
   }, [clamp, count]);
-  const index = active !== null && active < count ? active : null;
   return {
-    active: index,
+    active: active !== null && active < count ? active : null,
     focused,
-    setActive,
-    surfaceProps: { onPointerMove, onPointerLeave: () => { if (!focused) setActive(null); } },
+    pointerMove,
+    pointerLeave: () => { if (!focused) setActive(null); },
     wrapperProps: {
       tabIndex: count ? 0 : undefined,
       onKeyDown,
