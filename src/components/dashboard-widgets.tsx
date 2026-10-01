@@ -15,6 +15,7 @@ import { MetricStrip } from "./metric-strip";
 import { AttentionCenter } from "./attention-center";
 import { Trend } from "./earnings-trend";
 import { LicensePerformanceChart } from "./license-performance-chart";
+import { EarningPerLicenseMetric } from "./earning-per-license-metric";
 import type { EarningsRange } from "../lib/earnings-series";
 
 export type DashboardData = {
@@ -108,6 +109,7 @@ export function DashboardWidgetView({ widget, context, history, onRangeChange }:
   }
   if (widget.type === "ranking") return <RankWidget widget={widget} context={context} />;
   if (widget.type === "entity") return <EntityWidget widget={widget} context={context} />;
+  if (widget.type === "earning-per-license") return <EarningPerLicenseMetric daily={context.data.daily} window={widget.range} />;
   if (widget.type === "average-per-license") return <AverageEarningMetric widget={widget} context={context} onRangeChange={onRangeChange} />;
   const value = metricValue(widget, context.data, context.missing, context.fleet?.data);
   return <Card className="dashboard-metric"><div className="dashboard-metric-body">

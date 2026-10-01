@@ -24,6 +24,7 @@ export const WIDGET_REGISTRY = Object.freeze([
   definition("available", "Available rewards", "Redeemable account balance"),
   definition("pending", "Pending rewards", "Allocations that have not completed"),
   definition("total-rewards", "Total Rewards", "Available rewards plus pending allocations"),
+  definition("earning-per-license", "Average per earning license", "Average USD per earning license on complete UTC days", "Rewards", { ranges: ["1D", "3D", "7D"], defaultRange: "1D" }),
   definition("recorded", "Lifetime recorded rewards", "Recorded, not necessarily paid"),
   definition("today", "24H rewards", "Current UTC day"),
   definition("week", "This week rewards", "Current UTC week"),
@@ -65,7 +66,7 @@ export function newWidget(type, id) {
 export function templateWidgets(template = "main", prefix = "main") {
   const types = template === "rewards" ? ["available", "pending", "recorded", "today", "week", "seven-days", "reward-history"]
     : template === "fleet" ? ["licenses", "active", "bound", "leased", "attention", "ranking", "network-health"]
-    : ["available", "pending", "recorded", "total-rewards", "fleet-summary", "reward-history", "earning", "attention"];
+    : ["available", "pending", "recorded", "total-rewards", "earning-per-license", "fleet-summary", "reward-history", "earning", "attention"];
   return types.map((type, i) => {
     const widget = newWidget(type, prefix + "-" + i);
     if (type === "attention") widget.size = "full";

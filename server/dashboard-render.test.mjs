@@ -1107,7 +1107,11 @@ test("overview keeps missing values unavailable and only opens bridge activity t
   for (const label of ["Fleet licenses", "24H rewards", "7D rewards", "Earning licenses", "Total Rewards"]) assert.ok(unavailable.includes(label), label);
   assert.doesNotMatch(unavailable, /Active licenses|NETWORK HEALTH/);
   // Every primary KPI stays "—" instead of becoming a fabricated zero.
-  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 8);
+  // The extra mark is the default 1D average card, which has no complete-day
+  // license counts in this render.
+  assert.equal((unavailable.match(/>—<\/p>/g) ?? []).length, 9);
+  assert.equal((unavailable.match(/Average per earning license, complete days only/g) ?? []).length, 1);
+  assert.match(unavailable, /data-window="1D"/);
   assert.doesNotMatch(unavailable, /href="#\/bridge"/);
   assert.match(unavailable, /Some account data needs a retry/);
 
