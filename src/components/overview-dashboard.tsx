@@ -9,7 +9,6 @@ import { DashboardWidgetView, type DashboardData } from "./dashboard-widgets";
 import { DashboardDialog } from "./dashboard-dialog";
 import { Button } from "./ui/button";
 import { RewardValuationNote } from "./reward-valuation-note";
-import { EarningPerLicenseMetric } from "./earning-per-license-metric";
 import { operatorContextHref } from "../lib/operator-context";
 
 const MetricEditor = lazy(() => import("./dashboard-metric-editor"));
@@ -152,7 +151,6 @@ export function Overview(props: OverviewProps) {
         <Button disabled={!canEdit || dashboard.widgets.length >= MAX_WIDGETS} onClick={() => setEditor("new")}><Plus size={16} />Add Metrics</Button>
       </div>
     </div>}
-    <EarningPerLicenseMetric daily={props.data.daily} />
     {state?.error && <div className="state-callout dashboard-save-error" role="alert"><p>{state.error}</p><div className="dashboard-toolbar-actions">{state.status === "conflict" ? <><Button variant="outline" onClick={() => void layouts?.controller.resolveConflict()}>Reload saved version</Button><Button onClick={() => void layouts?.controller.resolveConflict(dashboard.id)}>Save changes as a new dashboard</Button></> : <Button variant="outline" onClick={() => layouts?.controller.retry()}>Retry</Button>}</div></div>}
     {editing && <p className="panel-note">Drag a handle to move a widget. Use the arrows or size menu with a keyboard. Changes save automatically.</p>}
     {needsScan && <div className="dashboard-data-toolbar"><span className="panel-note">{props.fleet?.data ? "Complete fleet analysis · " + observationLabel(props.fleet.data.fetchedAt) : "Some widgets need a complete fleet analysis."}</span><Button variant="outline" disabled={props.fleet?.resource?.loading || !props.fleet} onClick={() => props.fleet?.refresh()}>{props.fleet?.resource?.loading ? "Refreshing fleet…" : "Refresh fleet"}</Button>{props.fleet?.resource?.loading && <Button variant="ghost" onClick={() => props.fleet?.cancel()}>Cancel scan</Button>}{(props.fleet?.resource?.error || props.fleet?.resource?.refreshError) && <p role="status" className="panel-note">{props.fleet.resource.error ?? props.fleet.resource.refreshError}</p>}</div>}

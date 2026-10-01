@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useDailyAllocations } from "./daily-allocations-provider";
-import { MetricStrip } from "./metric-strip";
-import { EARNING_PER_LICENSE_CAPTION, averageEarningPerLicense, earningDaysForAverage, type EarningWindowAverage } from "../lib/earning-per-license";
+import { Card } from "./ui/card";
+import { EARNING_PER_LICENSE_CAPTION, averageEarningPerLicense, earningDaysForAverage, type EarningWindowAverage, type EarningWindowKey } from "../lib/earning-per-license";
 import { formatRewardsUsd } from "../lib/reward-format";
 
 type DailyRow = { date: string; amountMicros: string | null };
@@ -17,16 +17,20 @@ function windowValue(window: EarningWindowAverage, pending: boolean, failed: boo
   return "—";
 }
 
-function windowDetails(window: EarningWindowAverage, pending: boolean, failed: boolean) {
-  if (pending && window.status === "empty") return [EARNING_PER_LICENSE_CAPTION, "Loading complete days"];
-  if (failed && window.status === "empty") return [EARNING_PER_LICENSE_CAPTION, "Earning-license counts are unavailable"];
-  if (window.status === "empty") return [EARNING_PER_LICENSE_CAPTION, "No complete days yet"];
-  if (window.status === "unavailable") return [EARNING_PER_LICENSE_CAPTION, "No earning licenses in this window"];
-  if (window.status === "partial") return [EARNING_PER_LICENSE_CAPTION, `${window.dayCount} complete ${window.dayCount === 1 ? "day" : "days"}`];
-  return [EARNING_PER_LICENSE_CAPTION];
+function windowNote(window: EarningWindowAverage, pending: boolean, failed: boolean) {
+  if (pending && window.status === "empty") return "Loading complete days";
+  if (failed && window.status === "empty") return "Earning-license counts are unavailable";
+  if (window.status === "empty") return "No complete days yet";
+  if (window.status === "unavailable") return "No earning licenses in this window";
+  if (window.status === "partial") return `${window.dayCount} complete ${window.dayCount === 1 ? "day" : "days"}`;
+  return "";
 }
 
-export function EarningPerLicenseMetric({ daily }: { daily?: readonly DailyRow[] | null }) {
+function selectedWindow(key: string | undefined): EarningWindowKey {
+  return key === "3D" || key === "7D" ? key : "1D";
+}
+
+export function EarningPerLicenseMetric({ daily, window = "1D" }: { daily?: readonly DailyRow[] | null; window?: string }) {
   const { resource } = useDailyAllocations();
   const pending = resource === null || Boolean(resource.loading && !resource.data);
   const failed = Boolean(resource && !resource.loading && !resource.data);
@@ -34,15 +38,16 @@ export function EarningPerLicenseMetric({ daily }: { daily?: readonly DailyRow[]
     () => earningDaysForAverage({ daily, allocations: resource?.data ?? null }),
     [daily, resource],
   );
-  const averages = useMemo(() => averageEarningPerLicense(days), [days]);
-  return <div data-metric="earning-per-license">
-    <MetricStrip
-      label="Average per earning license"
-      items={averages.windows.map(window => ({
-        label: windowLabel(window),
-        value: windowValue(window, pending, failed),
-        details: windowDetails(window, pending, failed),
-      }))}
-    />
-  </div>;
+  const selected = useMemo(
+    () => averageEarningPerLicense(days).windows.find(item => item.key === selectedWindow(window))!,
+    [days, window],
+  );
+  const note = windowNote(selected, pending, failed);
+  return <Card className="dashboard-metric" data-metric="earning-per-license" data-window={selectedWindow(window)}>
+    <div className="dashboard-metric-body">
+      <h2 className="stat-rail-label">{windowLabel(selected)}</h2>
+      <p className="stat-rail-value">{windowValue(selected, pending, failed)}</p>
+      <p className="panel-note">{EARNING_PER_LICENSE_CAPTION}{note ? ` · ${note}` : ""}</p>
+    </div>
+  </Card>;
 }
