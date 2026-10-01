@@ -1933,7 +1933,7 @@ main:has([aria-label="Account summary"]) .loading-line { display: none; }
   .activity-reward { grid-column: 4; grid-row: 1 / span 2; text-align: right; }
   .activity-uptime::before, .activity-reward::before { display: block; margin-bottom: 2px; color: var(--text-subtle); font-family: var(--font-sans); font-size: 9px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
   .activity-uptime::before { content: "Uptime"; }
-  .activity-reward::before { content: "Rewards"; }
+  .activity-reward::before { content: attr(data-reward-label); }
   .activity-meta { grid-column: 2 / 5; grid-row: 2; }
   .activity-caret { grid-column: 5; grid-row: 1 / span 2; }
 }

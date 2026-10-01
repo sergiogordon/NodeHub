@@ -95,7 +95,7 @@ function buildPoints(data: LicenseHistoryData) {
   };
 }
 
-export function LicensePerformanceChart({ data, widget }: { data: LicenseHistoryData; widget?: { title: string; display: "bar" | "line" | "area" } }) {
+export function LicensePerformanceChart({ data, widget, rewardLabel = "Rewards" }: { data: LicenseHistoryData; rewardLabel?: string; widget?: { title: string; display: "bar" | "line" | "area" } }) {
   const [internalChartType, setChartType] = useState<ChartType>("bar");
   const chartType = widget?.display ?? internalChartType;
   const geometry = buildPoints(data);
@@ -107,22 +107,22 @@ export function LicensePerformanceChart({ data, widget }: { data: LicenseHistory
   return <Card className="chart-panel">
     <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>{widget?.title ?? "Reward & uptime correlation"}</CardTitle><p className="panel-note mt-1">Daily license performance across the selected UTC window.</p></div>{!widget && <label className="chart-control-label">Chart<select aria-label="License performance chart type" value={chartType} onChange={event => setChartType(event.target.value as ChartType)} className="ui-select"><option value="bar">Bar</option><option value="line">Line</option><option value="area">Area</option></select></label>}</div></CardHeader>
     <CardContent>
-      <p className="panel-note mb-3">Rewards use the left USD axis; uptime uses the right percentage axis. A gap means that value was not reported for that day.</p>
+      <p className="panel-note mb-3">{rewardLabel} use the left USD axis; uptime uses the right percentage axis. A gap means that value was not reported for that day.</p>
       {!plotted ? <p className="py-8 text-sm text-[var(--text-muted)]">No reward or uptime records returned for this period.</p> : <>
-        <div className="chart-legend mb-3 flex flex-wrap gap-4 text-xs" aria-label="License performance chart legend"><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-line)]" aria-hidden="true" />Rewards (USD)</span><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-secondary)]" aria-hidden="true" />Uptime</span></div>
-        <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 770 225" role="img" aria-label={`Daily license uptime and rewards ${chartType} chart for the last ${data.days} days`}>
+        <div className="chart-legend mb-3 flex flex-wrap gap-4 text-xs" aria-label="License performance chart legend"><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-line)]" aria-hidden="true" />{rewardLabel} (USD)</span><span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-[var(--chart-secondary)]" aria-hidden="true" />Uptime</span></div>
+        <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 770 225" role="img" aria-label={`Daily license uptime and ${rewardLabel.toLowerCase()} ${chartType} chart for the last ${data.days} days`}>
           {[30, 80, 130, 180].map(y => <line key={y} x1={CHART_START_X} x2={CHART_END_X} y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="4 4" />)}
           <line x1={CHART_START_X} x2={CHART_END_X} y1={geometry.zeroY} y2={geometry.zeroY} stroke="var(--chart-axis)" />
           <text x="75" y="34" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(geometry.max)}</text><text x="75" y="184" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(geometry.min)}</text>
           <text x="745" y="34" fontSize="11" fill="var(--chart-label)">100%</text><text x="745" y="184" fontSize="11" fill="var(--chart-label)">0%</text>
           {chartType === "bar" ? <>
-            {geometry.points.map(point => <rect key={point.date} x={point.x - barWidth / 2} y={point.rewardY === null ? geometry.zeroY : Math.min(point.rewardY, geometry.zeroY)} width={barWidth} height={point.rewardY === null ? 0 : Math.abs(point.rewardY - geometry.zeroY)} rx="3" fill="var(--chart-bar)"><title>{`${point.date} · ${point.reward === null ? "Rewards unavailable" : formatRewards(point.reward)} · ${point.uptime === null ? "Uptime unavailable" : formatUptime(point.uptime)} · ${point.allocationCount.toLocaleString()} allocations`}</title></rect>)}
+            {geometry.points.map(point => <rect key={point.date} x={point.x - barWidth / 2} y={point.rewardY === null ? geometry.zeroY : Math.min(point.rewardY, geometry.zeroY)} width={barWidth} height={point.rewardY === null ? 0 : Math.abs(point.rewardY - geometry.zeroY)} rx="3" fill="var(--chart-bar)"><title>{`${point.date} · ${rewardLabel}: ${point.reward === null ? "Unavailable" : formatRewards(point.reward)} · ${point.uptime === null ? "Uptime unavailable" : formatUptime(point.uptime)} · ${point.allocationCount.toLocaleString()} allocations`}</title></rect>)}
             <path d={uptimePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.25" />
             {geometry.points.flatMap(point => point.uptimeY === null ? [] : [<circle key={`uptime-bar-${point.date}`} cx={point.x} cy={point.uptimeY} r="3" fill="var(--chart-secondary)" />])}
           </> : <>
             {chartType === "area" && <><path d={area(geometry.points, "rewardY", geometry.zeroY)} fill="var(--chart-line)" opacity="0.14" /><path d={area(geometry.points, "uptimeY", CHART_BOTTOM_Y)} fill="var(--chart-secondary)" opacity="0.14" /></>}
             <path d={rewardPath} fill="none" stroke="var(--chart-line)" strokeWidth="2.5" /><path d={uptimePath} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" />
-            {geometry.points.flatMap(point => point.rewardY === null ? [] : [<circle key={`reward-${point.date}`} cx={point.x} cy={point.rewardY} r="3.5" fill="var(--chart-line)"><title>{`${point.date} · ${formatRewards(point.reward!)} · ${point.allocationCount.toLocaleString()} allocations`}</title></circle>])}
+            {geometry.points.flatMap(point => point.rewardY === null ? [] : [<circle key={`reward-${point.date}`} cx={point.x} cy={point.rewardY} r="3.5" fill="var(--chart-line)"><title>{`${point.date} · ${rewardLabel}: ${formatRewards(point.reward!)} · ${point.allocationCount.toLocaleString()} allocations`}</title></circle>])}
             {geometry.points.flatMap(point => point.uptimeY === null ? [] : [<circle key={`uptime-${point.date}`} cx={point.x} cy={point.uptimeY} r="3.5" fill="var(--chart-secondary)"><title>{`${point.date} · ${formatUptime(point.uptime!)}`}</title></circle>])}
           </>}
           {geometry.points.length === 1 ? <text x={CHART_CENTER_X} y="207" textAnchor="middle" fontSize="11" fill="var(--chart-label)">{geometry.points[0].date}</text> : <><text x={CHART_START_X} y="207" fontSize="11" fill="var(--chart-label)">{data.startDate}</text><text x={CHART_END_X} y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{data.endDate}</text></>}

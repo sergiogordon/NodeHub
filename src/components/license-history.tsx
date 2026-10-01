@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
-import { getLicenseHistory, type LicenseHistoryData } from "../lib/bff-client";
+import { getLicenseHistory, getLicenseOwnerHistory, type LicenseHistoryData } from "../lib/bff-client";
 import { startResourceRead, type Resource } from "../lib/resource-state";
 import { formatDate, formatRewardsUsd as formatRewards, utcDay } from "../lib/reward-format";
 import { maskIdentifier } from "../lib/license-display";
@@ -13,7 +13,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { LicensePerformanceChart } from "./license-performance-chart";
 import { ActivityList, type ActivityPendingSummary, type ActivityShare } from "./activity-list";
-import { shareLabel, type LicenseDistribution } from "../lib/license-share";
+import { canEstimateUlo, type LicenseDistribution } from "../lib/license-share";
+import { estimateOwnerHistory } from "../lib/license-owner-history";
 import { buildLicenseAnalytics, buildLicenseWindowAnalytics, type LicenseAnalytics } from "../lib/license-analytics";
 
 export type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
@@ -32,9 +33,9 @@ export function UptimeTrend({ data }: { data: LicenseHistoryData }) {
   </CardContent></Card>;
 }
 
-export function LicenseHistoryContent({ data, distribution, pending }: { data: LicenseHistoryData; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null }) {
+export function LicenseHistoryContent({ data, distribution, pending, share = "uno" }: { data: LicenseHistoryData; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null; share?: ActivityShare }) {
   const [page, setPage] = useState(1);
-  const [share, setShare] = useState<ActivityShare>("uno");
+  const estimated = share === "ulo";
   const maxPage = Math.max(1, Math.ceil(data.daily.length / 25));
   const selectedPage = Math.min(page, maxPage);
   const taskDays = new Map<string, number>();
@@ -50,29 +51,29 @@ export function LicenseHistoryContent({ data, distribution, pending }: { data: L
   const analytics = buildLicenseAnalytics(data.daily);
   const windows = buildLicenseWindowAnalytics(data.daily, data.endDate, data.days);
   return <div className="space-y-4">
-    <div className="grid gap-3 sm:grid-cols-3">{[["Recorded rewards", analytics.totalRewardsMicros === null ? "—" : formatRewards(analytics.totalRewardsMicros)], ["Days with earnings", analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "—"], ["Average reported uptime", formatUptime(analytics.averageUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
-    <p className="panel-note">Based on {data.daily.length} returned daily records in the selected {data.days}-day window. Missing days and null uptime remain unknown, not zero.</p>
+    <div className="grid gap-3 sm:grid-cols-3">{[[estimated ? "Estimated ULO rewards" : "Recorded rewards", analytics.totalRewardsMicros === null ? "-" : formatRewards(analytics.totalRewardsMicros)], ["Days with earnings", analytics.returnedDays ? analytics.rewardDays.toLocaleString() : "-"], ["Average reported uptime", formatUptime(analytics.averageUptime)]].map(([label, value]) => <Card className="metric-panel" key={label}><CardContent className="p-4"><p className="metric-label">{label}</p><p className="metric-value mt-2">{value}</p></CardContent></Card>)}</div>
+    <p className="panel-note">{estimated ? `Based on a complete owner-allocation read for the selected ${data.days}-day window. Dates without returned owner allocations have no recorded owner reward; uptime remains unknown where unreported.` : `Based on ${data.daily.length} returned daily records in the selected ${data.days}-day window. Missing days and null uptime remain unknown, not zero.`}</p>
     {!data.daily.length ? <Card className="history-empty-state" role="status"><CardContent className="p-5"><p className="metric-label">History unavailable</p><h3 className="mt-2 text-base font-semibold text-[var(--text-strong)]">No reward or uptime records returned for this period.</h3><p className="panel-note mt-2">No daily records returned for this license in this period. NodeHub keeps the empty state compact and will show the full drilldown when Unetwork returns daily history.</p></CardContent></Card> : <>
-      <Card className="table-panel"><CardHeader><div className="flex flex-wrap items-start justify-between gap-3"><div><CardTitle>Activity</CardTitle><p className="panel-note">Most recent UTC days first. Days without earnings stay visible as gaps in the record.</p></div>{distribution && <div className="license-window-tabs" role="group" aria-label="Earnings share view"><button type="button" aria-pressed={share === "uno"} onClick={() => setShare("uno")} title={shareLabel("uno", distribution)}>UNO</button><button type="button" aria-pressed={share === "ulo"} onClick={() => setShare("ulo")} title={shareLabel("ulo", distribution)}>ULO</button></div>}</div></CardHeader><CardContent><ActivityList days={recentFirst} empty="No daily records returned for this license in this period." share={share} distribution={distribution} pending={pending} /></CardContent></Card>
-      <Card className="table-panel" aria-label="License window comparison"><CardHeader><CardTitle>Window comparison</CardTitle><p className="panel-note">Exact reward and uptime summaries from returned daily records. A longer comparison stays unavailable until that period is loaded.</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-3">{windows.map(window => <div key={window.label} className="metric-inset rounded-xl border border-[var(--border)] p-4"><dt className="metric-label">{window.label}</dt><dd className="metric-value mt-2 text-xl">{window.analytics?.totalRewardsMicros === null || !window.analytics ? "—" : formatRewards(window.analytics.totalRewardsMicros)}</dd><dd className="panel-note mt-2">{!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning days · ${formatUptime(window.analytics.averageUptime)} avg uptime`}</dd></div>)}</dl></CardContent></Card>
-      <PerformanceAnalytics analytics={analytics} />
-      <LicensePerformanceChart data={data} />
+      <Card className="table-panel"><CardHeader><CardTitle>Activity</CardTitle><p className="panel-note">Most recent UTC days first. Days without earnings stay visible as gaps in the record.</p></CardHeader><CardContent><ActivityList days={recentFirst} empty="No daily records returned for this license in this period." alreadyEstimated={estimated} distribution={distribution} pending={pending} /></CardContent></Card>
+      <Card className="table-panel" aria-label="License window comparison"><CardHeader><CardTitle>{estimated ? "Estimated ULO window comparison" : "Window comparison"}</CardTitle><p className="panel-note">{estimated ? "Current-split ULO estimates and reported uptime for each loaded window." : "Exact reward and uptime summaries from returned daily records."} A longer comparison stays unavailable until that period is loaded.</p></CardHeader><CardContent><dl className="grid gap-3 sm:grid-cols-3">{windows.map(window => <div key={window.label} className="metric-inset rounded-xl border border-[var(--border)] p-4"><dt className="metric-label">{window.label}</dt><dd className="metric-value mt-2 text-xl">{window.analytics?.totalRewardsMicros === null || !window.analytics ? "-" : formatRewards(window.analytics.totalRewardsMicros)}</dd><dd className="panel-note mt-2">{!window.analytics ? `Load the ${window.days}-day history` : `${window.analytics.rewardDays.toLocaleString()} earning days · ${formatUptime(window.analytics.averageUptime)} avg uptime`}</dd></div>)}</dl></CardContent></Card>
+      <PerformanceAnalytics analytics={analytics} estimated={estimated} />
+      <LicensePerformanceChart data={data} rewardLabel={estimated ? "Estimated ULO rewards" : undefined} />
       <Card className="table-panel"><CardHeader><CardTitle>Task mix</CardTitle><p className="panel-note">Provider activity categories observed on returned days. A category is counted once per day; this is not a task-volume estimate.</p></CardHeader><CardContent>{taskMix.length ? <div className="flex flex-wrap gap-2">{taskMix.map(([bucket, days]) => <Badge key={bucket} variant="muted">{bucket} · {days.toLocaleString()} {days === 1 ? "day" : "days"}</Badge>)}</div> : <p className="text-sm text-[var(--text-muted)]">No task categories were returned for this period.</p>}</CardContent></Card>
-      <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", "Rewards", "Allocations", "Task buckets"]} rows={recentFirst.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString(), row.buckets?.join(", ") || "—"])} empty="No daily records returned for this license in this period." />
+      <DataTable label="License daily history" headers={["Date (UTC)", "Uptime", estimated ? "ULO estimate (USD)" : "Rewards", "Allocations", "Task buckets"]} rows={recentFirst.slice((selectedPage - 1) * 25, selectedPage * 25).map(row => [formatDate(row.date), formatUptime(row.uptime), formatRewards(row.amountMicros), row.allocationCount.toLocaleString(), row.buckets?.join(", ") || "-"])} empty="No daily records returned for this license in this period." />
       {maxPage > 1 && <nav aria-label="License history pagination" className="flex flex-wrap items-center justify-between gap-3 text-xs"><span>Page {selectedPage} of {maxPage}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={selectedPage <= 1} onClick={() => setPage(selectedPage - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={selectedPage >= maxPage} onClick={() => setPage(selectedPage + 1)}>Next</Button></div></nav>}
     </>}
   </div>;
 }
 
-function PerformanceAnalytics({ analytics }: { analytics: LicenseAnalytics }) {
+function PerformanceAnalytics({ analytics, estimated = false }: { analytics: LicenseAnalytics; estimated?: boolean }) {
   const dayLabel = (row: LicenseAnalytics["bestDay"]) => row ? formatDate(row.date) : "—";
   const rewardLabel = (row: LicenseAnalytics["bestDay"]) => row ? formatRewards(row.rewardsMicros) : "—";
   const streakLabel = (value: number) => value.toLocaleString() + (value === 1 ? " day" : " days");
   return <Card className="table-panel" aria-label="License performance analytics">
-    <CardHeader><CardTitle>Performance analytics</CardTitle><p className="panel-note">Derived from the returned daily records for this license. These summaries do not fill gaps or estimate unreturned days.</p></CardHeader>
+    <CardHeader><CardTitle>{estimated ? "Estimated ULO performance analytics" : "Performance analytics"}</CardTitle><p className="panel-note">{estimated ? "Reward amounts use the current split applied to owner allocations; historical splits may differ." : "Derived from the returned daily records for this license. These summaries do not fill gaps or estimate unreturned days."}</p></CardHeader>
     <CardContent>
       <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-4">
-        <div><dt className="metric-label">Recorded rewards</dt><dd className="metric-value mt-2 text-xl">{analytics.totalRewardsMicros === null ? "—" : formatRewards(analytics.totalRewardsMicros)}</dd></div>
+        <div><dt className="metric-label">{estimated ? "Estimated ULO rewards" : "Recorded rewards"}</dt><dd className="metric-value mt-2 text-xl">{analytics.totalRewardsMicros === null ? "-" : formatRewards(analytics.totalRewardsMicros)}</dd></div>
         <div><dt className="metric-label">Average / returned day</dt><dd className="metric-value mt-2 text-xl">{analytics.averageRewardsMicros === null ? "—" : formatRewards(analytics.averageRewardsMicros)}</dd></div>
         <div><dt className="metric-label">Average / earning day</dt><dd className="metric-value mt-2 text-xl">{analytics.averageRewardsPerEarningDayMicros === null ? "—" : formatRewards(analytics.averageRewardsPerEarningDayMicros)}</dd></div>
         <div><dt className="metric-label">Best earning day</dt><dd className="mt-2 text-sm font-semibold tabular-nums text-[var(--text-strong)]">{dayLabel(analytics.bestDay)}<span className="mt-1 block font-normal text-[var(--text-muted)]">{rewardLabel(analytics.bestDay)}</span></dd></div>
@@ -98,34 +99,59 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
     if (initiallyOpened && !compact) { panel.current?.focus({ preventScroll: true }); panel.current?.scrollIntoView({ block: "start" }); }
   }, [compact, initiallyOpened]);
   const [days, setDays] = useState(30);
+  const [shareSelection, setShareSelection] = useState<{ identity: string; licenseId: string; view: ActivityShare }>({ identity, licenseId, view: "uno" });
+  const share = shareSelection.identity === identity && shareSelection.licenseId === licenseId ? shareSelection.view : "uno";
+  const estimateAvailable = canEstimateUlo(distribution);
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<Resource<LicenseHistoryData> | null>(null);
-  const [previousData, setPreviousData] = useState<LicenseHistoryData | null>(null);
+  const [ownerResult, setOwnerResult] = useState<Resource<LicenseHistoryData> | null>(null);
   const readIdentity = [identity, licenseId, days, revision].join(":");
+  const ownerIdentity = readIdentity + ":owner";
   const resultRef = useRef<Resource<LicenseHistoryData> | null>(null);
   resultRef.current = result;
-  const contentKey = readIdentity;
   useEffect(() => {
-    if (!opened) { setResult(null); setPreviousData(null); return; }
-    return startResourceRead(readIdentity, signal => getLicenseHistory(licenseId, days, undefined, signal), value => {
-      setResult(value);
-      if (value.data) setPreviousData(value.data);
-      resultRef.current = value;
-    }, onUnauthorized, { previous: resultRef.current });
+    if (!opened) { setResult(null); return; }
+    return startResourceRead(readIdentity, signal => getLicenseHistory(licenseId, days, undefined, signal), setResult, onUnauthorized, { previous: resultRef.current });
   }, [opened, readIdentity, retry, licenseId, days, onUnauthorized]);
+  useEffect(() => {
+    if (!opened || share !== "ulo" || !estimateAvailable) return;
+    return startResourceRead(ownerIdentity, signal => getLicenseOwnerHistory(licenseId, days, undefined, signal), setOwnerResult, onUnauthorized);
+  }, [opened, share, estimateAvailable, ownerIdentity, retry, licenseId, days, onUnauthorized]);
   const current = result?.identity === readIdentity ? result : null;
-  const previousMatchesSelection = previousData?.licenseId === licenseId && previousData.days === days;
-  const shownData = current?.data ?? (previousMatchesSelection ? previousData : null);
-  const refreshing = current?.refreshing === true || (current?.loading === true && shownData !== null);
+  const reportedData = current?.data ?? null;
+  const ownerCurrent = ownerResult?.identity === ownerIdentity ? ownerResult : null;
+  const selectedResource = share === "ulo" ? ownerCurrent : current;
+  const selectedData = share === "ulo"
+    ? ownerCurrent?.data && estimateAvailable ? estimateOwnerHistory(ownerCurrent.data, reportedData, distribution) : null
+    : reportedData;
+  const refreshing = selectedResource?.refreshing === true;
+  const retryHistory = () => setRetry(value => value + 1);
+  const chooseShare = (view: ActivityShare) => setShareSelection({ identity, licenseId, view });
   return <section ref={panel} tabIndex={-1} className="history-panel whitespace-normal rounded-xl border border-[var(--border)] p-4 sm:p-6" aria-label="License reward and uptime history">
     {!compact && <><p className="mb-3 break-all text-sm font-semibold">License {maskIdentifier(licenseId, true, 8, 6)}</p>
-    <Button variant="outline" size="sm" onClick={() => setOpened(value => !value)} aria-expanded={opened}>{opened ? "Hide history" : "View reward & uptime history"}</Button></>}
+      <Button variant="outline" size="sm" onClick={() => setOpened(value => !value)} aria-expanded={opened}>{opened ? "Hide history" : "View reward & uptime history"}</Button></>}
     {opened && <div className="mt-4 space-y-4">
-      <div className="flex flex-wrap items-center gap-3"><label className="chart-control-label"><span>History period</span><select aria-label="License history period" className="ui-select" value={days} onChange={event => setDays(Number(event.target.value))}>{[1, 7, 30, 90, 365].map(value => <option key={value} value={value}>{value === 1 ? "1 day (UTC)" : `Last ${value} days`}</option>)}</select></label><Button variant="ghost" size="sm" disabled={current?.loading} onClick={() => setRetry(value => value + 1)}>Refresh history</Button></div>
-      {!current || (!shownData && current.loading) ? <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license history…</p>
-        : current.error && !shownData ? <div role="alert" className="state-callout p-4 text-sm"><p>{current.error}</p><Button className="mt-3" variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry history</Button></div>
-          : shownData ? <div>{refreshing && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p>}{current?.refreshError && <div role="alert" className="state-callout mb-3 p-3 text-sm"><span>{current.refreshError}</span><Button className="ml-3" variant="outline" size="sm" disabled={current.loading} onClick={() => setRetry(value => value + 1)}>Retry history</Button></div>}<LicenseHistoryContent key={contentKey} data={shownData} distribution={distribution} pending={pending} /></div>
-            : current?.error ? <div role="alert" className="state-callout p-4 text-sm"><p>{current.error}</p><Button className="mt-3" variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry history</Button></div> : null}
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="chart-control-label"><span>History period</span><select aria-label="License history period" className="ui-select" value={days} onChange={event => setDays(Number(event.target.value))}>{[1, 7, 30, 90, 365].map(value => <option key={value} value={value}>{value === 1 ? "1 day (UTC)" : `Last ${value} days`}</option>)}</select></label>
+        <div className="license-window-tabs" role="group" aria-label="Earnings perspective">
+          <button type="button" aria-pressed={share === "uno"} onClick={() => chooseShare("uno")}>UNO</button>
+          <button type="button" aria-pressed={share === "ulo"} disabled={!estimateAvailable} onClick={() => chooseShare("ulo")}>ULO estimate</button>
+        </div>
+        <Button variant="ghost" size="sm" disabled={selectedResource?.loading} onClick={retryHistory}>Refresh history</Button>
+      </div>
+      <p className="panel-note">{share === "ulo" && estimateAvailable
+        ? `ULO estimate = owner incentives × ${distribution.uloPercentage}/${distribution.unoPercentage}, grouped by completion date (UTC), using the current ${distribution.unoPercentage}% UNO / ${distribution.uloPercentage}% ULO ${distribution.source === "active-lease" ? "active lease" : "license default"} split for every selected date. Historical splits and actual operator credits may differ. Pending unlocks are reported UNO amounts.`
+        : "UNO shows the existing provider daily totals. ULO estimates use owner incentive allocations grouped by completion date (UTC), so their source may differ from the daily totals. Lifetime and rolling metrics above remain provider-reported."}</p>
+      {!estimateAvailable && <p className="panel-note" role="status">ULO estimate unavailable: a valid recorded split with a nonzero UNO share is required.</p>}
+      {share === "ulo" && ownerCurrent?.data?.daily.length === 0 && <p className="panel-note" role="status">No license-owner incentives returned for this period.</p>}
+      {share === "ulo" && !estimateAvailable ? null
+        : !selectedResource || (!selectedData && selectedResource.loading) ? <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />{share === "ulo" ? "Loading owner incentives for the ULO estimate." : "Loading license history…"}</p>
+          : selectedResource.error && !selectedData ? <div role="alert" className="state-callout p-4 text-sm"><p>{share === "ulo" ? "Owner incentives could not be fully loaded. ULO estimate is unavailable." : selectedResource.error}</p><Button className="mt-3" variant="outline" size="sm" onClick={retryHistory}>Retry history</Button></div>
+            : selectedData ? <div>
+              {refreshing && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p>}
+              {selectedResource.refreshError && <div role="alert" className="state-callout mb-3 p-3 text-sm"><span>{selectedResource.refreshError}</span><Button className="ml-3" variant="outline" size="sm" disabled={selectedResource.loading} onClick={retryHistory}>Retry history</Button></div>}
+              <LicenseHistoryContent key={readIdentity} data={selectedData} share={share} distribution={distribution} pending={pending} />
+            </div> : null}
     </div>}
   </section>;
 }

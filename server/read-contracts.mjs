@@ -79,9 +79,12 @@ export const MAX_ALLOCATION_PAGE_SIZE = 500;
 // and the batched live route, which caps its own walk at 200000 rows and never
 // reads past that offset. This bound admits both with room for one probe.
 export const MAX_ALLOCATION_SKIP = 210000;
-function rewardsAllocationsRequest({ skip = 0, take = 20 } = {}) {
+function rewardsAllocationsRequest({ skip = 0, take = 20, licenseId } = {}) {
   if (!Number.isSafeInteger(skip) || skip < 0 || skip > MAX_ALLOCATION_SKIP || !Number.isSafeInteger(take) || take < 1 || take > MAX_ALLOCATION_PAGE_SIZE) throw new Error("UPSTREAM_PAGINATION_INVALID");
-  return jsonRequest({ skip, take });
+  // Observed in the official portal SDK's getAllocations. The scoped route
+  // verifies ownership and every returned row; other callers keep this unset.
+  if (licenseId !== undefined && (typeof licenseId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(licenseId))) throw new Error("UPSTREAM_LICENSE_SELECTOR_INVALID");
+  return jsonRequest({ ...(licenseId !== undefined ? { licenseId } : {}), skip, take });
 }
 
 // The license list is the second paged read whose page size is a variable

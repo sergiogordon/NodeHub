@@ -1,5 +1,6 @@
 import { createDailyAllocationScan, parseDailyAllocationBatch, parseDailyAllocations, type DailyAllocations } from "./daily-allocations.ts";
 import type { EarningLicenseSnapshot } from "./earning-license-series";
+import { readOwnerHistory, type OwnerRewardsPage } from "./license-owner-history.ts";
 
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
@@ -88,7 +89,7 @@ export type LicensePendingRewards = {
 };
 
 export type LicenseHistoryData = {
-  source: "upstream";
+  source: "upstream" | "synthetic-fixture";
   licenseId: string;
   startDate: string;
   endDate: string;
@@ -554,6 +555,15 @@ export async function getDailyAllocations(fetcher: typeof fetch = fetch, signal?
 
 export function getLicenseHistory(licenseId: string, days = 30, fetcher?: typeof fetch, signal?: AbortSignal) {
   return readEnvelope<LicenseHistoryData>(`/api/licenses/history?licenseId=${encodeURIComponent(licenseId)}&days=${days}`, fetcher, signal);
+}
+
+export function getLicenseOwnerHistory(licenseId: string, days = 30, fetcher?: typeof fetch, signal?: AbortSignal) {
+  const deadline = Date.now() + MAX_READ_TIMEOUT_MS;
+  return readOwnerHistory(licenseId, days, page => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new BffClientError("BFF_TIMEOUT", 408);
+    return readEnvelope<OwnerRewardsPage>(`/api/licenses/owner-rewards?licenseId=${encodeURIComponent(licenseId)}&days=${days}&page=${page}`, fetcher, signal, Math.min(15000, remaining));
+  }, signal);
 }
 
 export function getLicenseManagement(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal) {

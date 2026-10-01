@@ -44,7 +44,7 @@ function hasPendingAmount(value: string | null | undefined) {
  * day with provider detail opens in place instead of sending the operator to a
  * second lookup. Collapsed, the row keeps the same four reading columns.
  */
-function ActivityRow({ day, share, distribution }: { day: ActivityDay; share: ActivityShare; distribution?: LicenseDistribution | null }) {
+function ActivityRow({ day, share, distribution, alreadyEstimated = false }: { day: ActivityDay; share: ActivityShare; distribution?: LicenseDistribution | null; alreadyEstimated?: boolean }) {
   const [open, setOpen] = useState(false);
   const regionId = useId();
   const amount = parseMicros(day.amountMicros ?? null);
@@ -54,7 +54,7 @@ function ActivityRow({ day, share, distribution }: { day: ActivityDay; share: Ac
   // is rendered with an explicit estimate marker.
   const uloMicros = share === "ulo" ? deriveUloMicros(day.amountMicros ?? null, distribution) : null;
   const displayed = share === "ulo" ? uloMicros : amount;
-  const estimated = share === "ulo";
+  const estimated = share === "ulo" || alreadyEstimated;
   const tasks = [...new Set(day.buckets ?? [])].filter(Boolean);
   const hasDetail = tasks.length > 0 || typeof day.allocationCount === "number";
   return <li className="activity-item">
@@ -70,7 +70,7 @@ function ActivityRow({ day, share, distribution }: { day: ActivityDay; share: Ac
       <span aria-hidden="true" className={"status-dot " + (earned ? "status-dot-live" : none ? "" : "status-dot-warning")} />
       <span className="activity-day"><span className="activity-weekday">{weekday(day.date)}</span> {formatDate(day.date)} <span className="activity-utc">UTC</span></span>
       <span className={"activity-uptime" + (typeof day.uptime === "number" && day.uptime < 0.6 ? " is-low" : "")} aria-label={`Uptime ${formatUptime(day.uptime)}`}>{formatUptime(day.uptime)}</span>
-      <span className={"activity-reward" + (earned ? " is-earned" : "")} aria-label={`Rewards ${none ? "none recorded" : displayed === null ? "not reported" : formatRewardsUsd(displayed)}${estimated && displayed !== null && !none ? " estimated" : ""}`} title={estimated ? shareLabel("ulo", distribution) : shareLabel("uno", distribution)}>
+      <span className={"activity-reward" + (earned ? " is-earned" : "")} data-reward-label={estimated ? "ULO estimate" : "Rewards"} aria-label={`${estimated ? "Estimated ULO rewards" : "Rewards"} ${none ? "none recorded" : displayed === null ? "not reported" : formatRewardsUsd(displayed)}${estimated && displayed !== null && !none ? " estimated" : ""}`} title={estimated ? shareLabel("ulo", distribution) : shareLabel("uno", distribution)}>
         {displayed === null || none ? "—" : formatRewardsUsd(displayed)}
         {estimated && displayed !== null && !none && <span className="activity-estimate">est.</span>}
       </span>
@@ -92,26 +92,26 @@ function ActivityRow({ day, share, distribution }: { day: ActivityDay; share: Ac
   </li>;
 }
 
-export function ActivityList({ days, empty, share = "uno", distribution, pending }: { days: ActivityDay[]; empty: string; share?: ActivityShare; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null }) {
+export function ActivityList({ days, empty, share = "uno", distribution, pending, alreadyEstimated = false }: { days: ActivityDay[]; empty: string; share?: ActivityShare; distribution?: LicenseDistribution | null; pending?: ActivityPendingSummary | null; alreadyEstimated?: boolean }) {
   if (!days.length) return <p className="py-8 text-sm text-[var(--text-muted)]">{empty}</p>;
-  const uloView = share === "ulo";
+  const uloView = share === "ulo" || alreadyEstimated;
   const hasPending = Boolean(pending && hasPendingAmount(pending.amountMicros));
   return <>
     {(hasPending || uloView) && <div className="activity-summary">
       {hasPending && pending && <div className="activity-summary-item">
-        <span className="activity-detail-label">Pending unlock</span>
+        <span className="activity-detail-label">{uloView ? "Pending unlock (UNO)" : "Pending unlock"}</span>
         <span className="activity-detail-value">{formatRewardsUsd(pending.amountMicros)}</span>
         <span className="panel-note">{pendingNote(pending)}</span>
       </div>}
       {uloView && <div className="activity-summary-item">
         <span className="activity-detail-label">ULO view</span>
-        <span className="panel-note">{distribution ? `Estimated from this license's ${distribution.unoPercentage}/${distribution.uloPercentage} split. ${shareLabel("ulo", distribution)}.` : "No license split was returned, so a ULO estimate cannot be derived."}</span>
+        <span className="panel-note">{distribution ? `Estimated using this license's current ${distribution.unoPercentage}% UNO / ${distribution.uloPercentage}% ULO split. Historical splits and operator credits may differ.` : "No license split was returned, so a ULO estimate cannot be derived."}</span>
       </div>}
     </div>}
     <div className="activity-list-table">
-      <div className="activity-list-header" aria-hidden="true"><span /><span>Date</span><span>Uptime</span><span>Rewards (USD)</span><span>Activity</span><span /></div>
+      <div className="activity-list-header" aria-hidden="true"><span /><span>Date</span><span>Uptime</span><span>{uloView ? "ULO estimate (USD)" : "Rewards (USD)"}</span><span>Activity</span><span /></div>
       <ol className="activity-list" aria-label="License daily activity">
-        {days.map(day => <ActivityRow key={day.date} day={day} share={share} distribution={distribution} />)}
+        {days.map(day => <ActivityRow key={day.date} day={day} share={share} distribution={distribution} alreadyEstimated={alreadyEstimated} />)}
       </ol>
     </div>
   </>;

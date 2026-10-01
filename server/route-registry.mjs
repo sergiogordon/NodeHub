@@ -163,6 +163,7 @@ export const APP_READ_ROUTES = Object.freeze({
     sources: Object.freeze(["licenses.list", "licenses.ids"]),
   }),
   "/api/licenses/pending-rewards": Object.freeze({ sources: Object.freeze(["licenses.ids", "rewards.pending-allocations"]) }),
+  "/api/licenses/owner-rewards": Object.freeze({ sources: Object.freeze(["licenses.ids", "licenses.list", "rewards.allocations"]) }),
   "/api/bridge": Object.freeze({
     sources: Object.freeze(["bridge.config", "bridge.transit-assets", "bridge.requests"]),
   }),
