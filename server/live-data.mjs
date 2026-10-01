@@ -27,6 +27,10 @@ export const SESSION_READ_IDS = Object.freeze([
 ]);
 
 const micros = value => value === undefined || value === null ? null : String(value);
+// Same identifier alphabet the inbox uses before it puts a conversation or
+// license id into a PostgREST filter. A detail payload can contain any
+// non-empty string; only this alphabet may be interpolated.
+const MESSAGING_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const percentage = value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
 function licenseDistribution(row) {
   const activeLeaseShare = percentage(row.leaseSharePercentage);
@@ -98,7 +102,16 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     if (!SESSION_READ_IDS.includes(id)) throw new ProviderError("LIVE_READ_NOT_ALLOWLISTED", 400);
     const contract = AUTHENTICATED_READ_CONTRACTS[id];
     const route = getObservedRoute(id);
-    const path = route.path.replace("{walletAddress}", encodeURIComponent(session.walletAddress));
+    // A thread opener asks the allowlisted conversation summary for one id.
+    // The filter is not a client-supplied license: the provider must publish
+    // the license, and the row is accepted only when its subject matches.
+    let bindingConversationId = null;
+    if (id === "messaging.conversations" && history && Object.hasOwn(history, "bindingConversationId")) {
+      bindingConversationId = history.bindingConversationId;
+      if (typeof bindingConversationId !== "string" || !MESSAGING_ID.test(bindingConversationId)) throw new ProviderError("MESSAGING_LICENSE_UNVERIFIED", 503);
+    }
+    const path = route.path.replace("{walletAddress}", encodeURIComponent(session.walletAddress))
+      + (bindingConversationId ? `?select=id,licenseId,unoUserId&limit=2&id=eq.${bindingConversationId}` : "");
     const selectedPage = pagination?.source === id ? { skip: pagination.offset, take: pagination.pageSize } : {};
     if (id === "statistics.license-daily" && !history) throw new ProviderError("LICENSE_SELECTOR_REQUIRED", 400);
     const built = contract.buildRequest?.({ owner: session.walletAddress, ...selectedPage, ...(history ?? {}), query: history ?? { endDate: new Date().toISOString().slice(0, 10) } });
@@ -126,6 +139,16 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     if ((id === "rewards.allocations" || id === "rewards.pending-allocations" || id === "rewards.withdrawals") && data.some(row => typeof row.userId !== "string" || !row.userId || row.userId !== session.subjectId)) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     if (id === "wallet.settings" && data.some(row => typeof row.walletAddress !== "string" || row.walletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     if (id === "licenses.list" && data.some(row => typeof row.ownerWalletAddress !== "string" || row.ownerWalletAddress.toLowerCase() !== session.walletAddress.toLowerCase())) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+    if (bindingConversationId) {
+      // Zero or two rows cannot prove a unique license. A row that omits the
+      // subject or the license is not a match. A different conversation id is
+      // a provider mismatch, not an unverified license.
+      if (!Array.isArray(data) || data.length !== 1) throw new ProviderError("MESSAGING_LICENSE_UNVERIFIED", 503);
+      const row = data[0];
+      if (row?.id !== bindingConversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+      if (typeof row.unoUserId !== "string" || !row.unoUserId || row.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+      if (typeof row.licenseId !== "string" || !MESSAGING_ID.test(row.licenseId)) throw new ProviderError("MESSAGING_LICENSE_UNVERIFIED", 503);
+    }
     return data;
   }
 
@@ -495,10 +518,13 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       if (record.conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
       if (record.conversation.licenseId && record.conversation.licenseId !== licenseId) throw new ProviderError("MESSAGING_LICENSE_MISMATCH", 502);
       if (!record.conversation.licenseId) {
-        // The captured account-summary route is disabled because its subject
-        // boundary is not verified. Do not bypass the central allowlist with a
-        // raw RPC merely to fill a missing license identity.
-        throw new ProviderError("MESSAGING_LICENSE_UNVERIFIED", 503);
+        // Live messaging_conversation_get omits licenseId. Bind it through the
+        // allowlisted conversation summary, which the inbox already requires
+        // to carry this session's unoUserId. Do not trust the caller-supplied
+        // license, and do not accept a summary row that cannot prove subject
+        // and license. A real miss still fails closed.
+        const [bound] = await readSource("messaging.conversations", session, undefined, { bindingConversationId: conversationId });
+        if (bound.licenseId !== licenseId) throw new ProviderError("MESSAGING_LICENSE_MISMATCH", 502);
       }
       const eligibilityRows = await readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
       const active = eligibilityRows.find(row => row.conversationId === conversationId && row.activeLeaseId === record.conversation.leaseId && row.unoUserId === session.subjectId);
