@@ -848,12 +848,14 @@ body:has(.app-shell) {
 .chart-plot[data-active="true"] .chart-bar:not([data-active="true"]),
 .chart-plot[data-active="true"] .chart-bar-segment:not([data-active="true"]) { opacity: 0.35; }
 .chart-bar-segment { transition: opacity 160ms ease; }
-.chart-bar[data-partial="true"] { opacity: 0.55; }
+path.chart-bar[data-partial="true"],
+.chart-bar[data-partial="true"] > :not(.chart-bar-partial-outline) { opacity: 0.55; }
 .chart-plot[data-active="true"] .chart-bar[data-partial="true"]:not([data-active="true"]) { opacity: 0.2; }
-.chart-bar-partial-outline { fill: none; stroke-width: 1; stroke-dasharray: 2 2; pointer-events: none; }
+.chart-bar-partial-outline { fill: none; stroke: var(--text-strong); stroke-width: 1.25; stroke-dasharray: 2.5 2; pointer-events: none; }
 .chart-hit-area { cursor: crosshair; fill: transparent; }
 /* Open-day "still growing" treatment. Static by default (the dimmed bar and
-   dashed outline carry the meaning); motion is opt-in for users who allow it. */
+   dashed outline carry the meaning); motion is opt-in for users who allow it.
+   `display: inline` is the SVG group value that paints; `block` hides it. */
 .chart-live { display: none; pointer-events: none; }
 .chart-indicator-live { position: relative; }
 @media (prefers-reduced-motion: no-preference) {
@@ -870,6 +872,10 @@ body:has(.app-shell) {
     transform: scale(.6);
     animation: chart-live-ping var(--chart-live-period) ease-out infinite;
   }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart-live { display: none !important; animation: none !important; }
+  .chart-indicator-live::after { content: none !important; animation: none !important; }
 }
 @keyframes chart-live-breathe { 0%, 100% { opacity: 0; } 50% { opacity: var(--chart-live-glow-peak); } }
 @keyframes chart-live-rise {

@@ -1,6 +1,6 @@
 import { useId, useState, type PointerEvent } from "react";
-import { ChartActiveDot, ChartBaseline, ChartLiveBar, ChartValueLabel, VALUE_LABEL_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartGradient, ChartGrid, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, useChartNavigation, type ChartConfig, type ChartFrame, type ChartTooltipItem } from "./ui/chart";
-import { barPath, labelIndices, pickValueLabels, niceCountTicks, niceMicrosTicks, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
+import { ChartActiveDot, ChartBaseline, ChartLiveBar, ChartValueLabel, VALUE_LABEL_HEADROOM, VALUE_LABEL_LINE_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartGradient, ChartGrid, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, useChartNavigation, type ChartConfig, type ChartFrame, type ChartTooltipItem } from "./ui/chart";
+import { barPath, labelIndices, placeValueLabels, niceCountTicks, niceMicrosTicks, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
 import { formatCompactRewardsUsd } from "../lib/reward-format";
 
 export type SeriesChartType = "bar" | "line" | "area";
@@ -81,7 +81,7 @@ export function SeriesChart({
   const hasSecondary = Boolean(secondaryDomain) && points.some(point => point.secondary !== undefined && point.secondary !== null);
   const showValueLabels = type === "bar" && points.some(point => point.valueLabel !== undefined && point.value !== null);
   const margin = {
-    top: showValueLabels ? VALUE_LABEL_HEADROOM : undefined,
+    top: showValueLabels ? VALUE_LABEL_HEADROOM + (hasSecondary ? VALUE_LABEL_LINE_HEADROOM : 0) : undefined,
     left: axisWidth(domain.ticks.map(tick => tick.label)) + 8,
     right: hasSecondary ? axisWidth(secondaryDomain!.ticks.map(tick => tick.label)) + 8 : 8,
   };
@@ -117,7 +117,10 @@ export function SeriesChart({
       const negative = top > zeroY;
       return [{ key: point.key, x: xs[index], text: point.valueLabel, value: point.value, partial: point.partial, negative, y: valueLabelY(Math.min(top, zeroY), Math.abs(zeroY - top), negative) }];
     }) : [];
-    const placedLabels = pickValueLabels(valueLabels, active ? valueLabels.findIndex(label => label.key === active.key) : null);
+    const placedLabels = placeValueLabels(valueLabels, active ? valueLabels.findIndex(label => label.key === active.key) : null, {
+      bounds: { minX: 2, maxX: Math.max(3, frame.width - 2), minY: 2, maxY: Math.max(3, frame.height - 2) },
+      line: hasSecondary ? secondaryLine : undefined,
+    });
     return <>
       <ChartSurface frame={frame} role={interactive ? "group" : "img"} aria-label={ariaLabel} {...(interactive ? {} : { onPointerMove: (event: PointerEvent<SVGSVGElement>) => navigation.pointerMove(event, xs), onPointerLeave: navigation.pointerLeave })}>
         <defs>
@@ -140,8 +143,8 @@ export function SeriesChart({
             const barTop = negative ? rectTop : Math.min(rectTop, zeroY - heightPx);
             return <g key={point.key} className="chart-bar" data-active={point.key === activeKey ? "true" : "false"} data-partial="true">
               <path d={d} fill={`url(#${gradientId}-bar)`} />
-              <path className="chart-bar-partial-outline" d={barPath(xs[index] - barWidth / 2 + 0.5, barTop + 0.5, barWidth - 1, Math.max(0, heightPx - 1), negative)} stroke={seriesColor("primary")} />
-              {!negative && <ChartLiveBar id={`${gradientId}-live`} d={d} x={xs[index] - barWidth / 2} top={barTop} width={barWidth} height={heightPx} series="primary" />}
+              {!negative && <ChartLiveBar id={`${gradientId}-live-${point.key}`} d={d} x={xs[index] - barWidth / 2} top={barTop} width={barWidth} height={heightPx} series="primary" />}
+              <path className="chart-bar-partial-outline" d={barPath(xs[index] - barWidth / 2 + 0.5, barTop + 0.5, barWidth - 1, Math.max(0, heightPx - 1), negative)} />
             </g>;
           }) : <>
             {type === "area" && <path d={smoothAreaPath(primaryLine, zeroY)} fill={`url(#${gradientId}-area)`} />}
@@ -150,7 +153,7 @@ export function SeriesChart({
           {hasSecondary && <path className="chart-series-line chart-series-line-secondary" d={smoothLinePath(secondaryLine)} stroke={seriesColor("secondary")} />}
         </g>
         <ChartBaseline frame={frame} y={zeroY} />
-        {valueLabels.map((label, index) => placedLabels.shown.has(index) && <ChartValueLabel key={`value-${label.key}`} x={label.x} y={placedLabels.ys[index]} fontSize={placedLabels.fontSize} text={label.text} active={label.key === activeKey} partial={label.partial} />)}
+        {valueLabels.map((label, index) => placedLabels.shown.has(index) && <ChartValueLabel key={`value-${label.key}`} x={placedLabels.xs[index]} y={placedLabels.ys[index]} fontSize={placedLabels.fontSize} text={label.text} active={label.key === activeKey} partial={label.partial} />)}
         {activeX !== null && type !== "bar" && <ChartCursor frame={frame} x={activeX} />}
         {active && activeX !== null && type !== "bar" && active.value !== null && <ChartActiveDot x={activeX} y={y(active.value)} series="primary" />}
         {active && activeX !== null && hasSecondary && active.secondary != null && <ChartActiveDot x={activeX} y={y2(active.secondary)} series="secondary" />}

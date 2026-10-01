@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/chart-scale';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { formatBarValueUsd, pickValueLabels, niceMicrosTicks } = compiled.exports;
+const { formatBarValueUsd, pickValueLabels, placeValueLabels, niceMicrosTicks } = compiled.exports;
 
 test("bar value labels are compact, exact-scaled, and never claim false precision", () => {
   assert.equal(formatBarValueUsd("494080000"), "$494");
@@ -46,6 +46,31 @@ test("value labels show on every bar only when none would overlap", () => {
   assert.ok(active.shown.has(28));
   assert.ok(!active.shown.has(29));
   assert.equal(pickValueLabels([]).shown.size, 0);
+});
+
+test("thinning keeps a maximum that sits on the bar next to the latest", () => {
+  const items = Array.from({ length: 20 }, (_, index) => ({ x: index * 8, y: 90, text: "$494", value: index === 18 ? 900 : 100 }));
+  const placed = pickValueLabels(items);
+  assert.ok(placed.shown.has(19), "latest bar keeps its label");
+  assert.ok(placed.shown.has(18), "maximum beside the latest keeps its label");
+  assert.ok(Math.abs(placed.ys[18] - placed.ys[19]) >= placed.fontSize, "the two labels sit on different rows");
+});
+
+test("labels move off a crossing line and stay inside the chart", () => {
+  const items = [
+    { x: 4, y: 50, text: "$494", value: 20 },
+    { x: 80, y: 50, text: "$12", value: 12 },
+    { x: 220, y: 90, text: "$4", value: 4 },
+  ];
+  const line = [{ x: 0, y: 48 }, { x: 240, y: 48 }];
+  const placed = placeValueLabels(items, null, { bounds: { minX: 0, maxX: 200, minY: 4, maxY: 160 }, line });
+  const half = text => text.length * 11 * 0.6 / 2 + 1;
+  for (const index of placed.shown) {
+    assert.ok(placed.xs[index] - half(items[index].text) >= -0.5, "label stays inside the left edge");
+    assert.ok(placed.xs[index] + half(items[index].text) <= 200.5, "label stays inside the right edge");
+  }
+  assert.ok(placed.ys[1] + 6 < 48, "a label that the line crosses lifts above it");
+  assert.equal(placed.ys[2], 90, "a label the line misses stays above its bar");
 });
 
 test("micros ticks stay round, cover the data, and include zero", () => {

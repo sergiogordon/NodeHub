@@ -2,11 +2,11 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
-import { ChartActiveDot, ChartBaseline, ChartLiveBar, ChartValueLabel, VALUE_LABEL_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartEmpty, ChartGradient, ChartGrid, ChartHeadline, ChartLegend, ChartStat, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, type ChartConfig, type ChartFrame, type ChartLegendItem, type ChartTooltipItem } from "./ui/chart";
+import { ChartActiveDot, ChartBaseline, ChartLiveBar, ChartValueLabel, VALUE_LABEL_HEADROOM, VALUE_LABEL_LINE_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartEmpty, ChartGradient, ChartGrid, ChartHeadline, ChartLegend, ChartStat, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, type ChartConfig, type ChartFrame, type ChartLegendItem, type ChartTooltipItem } from "./ui/chart";
 import { DataTable } from "./data-table";
 import { DAY_MS, earningsGeometry, earningsSeries, type DailyEarning, type EarningsRange } from "../lib/earnings-series";
 import { buildDailyAllocationSeries, pendingStackable, type DailyAllocationPoint } from "../lib/daily-allocations";
-import { barPath, labelIndices, niceCountTicks, niceMicrosTicks, percentChange, pickValueLabels, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
+import { barPath, labelIndices, niceCountTicks, niceMicrosTicks, percentChange, placeValueLabels, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
 import { formatBarValueUsd, formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, parseMicros, utcDay } from "../lib/reward-format";
 import { earningsRangeToOperatorWindow, operatorWindowToEarningsRange, useOperatorContext } from "../lib/operator-context";
 import { useDailyAllocations } from "./daily-allocations-provider";
@@ -351,7 +351,10 @@ export function Trend({
       const negative = top > zeroY;
       return { date: bar.date, x: bar.x + bar.width / 2, text: formatBarValueUsd(amount), value: Number(amount), negative, y: valueLabelY(Math.min(top, zeroY), Math.abs(zeroY - top), negative) };
     }) : [];
-    const placedLabels = pickValueLabels(valueLabels, activePoint ? valueLabels.findIndex(label => label.date === activePoint.key) : null);
+    const placedLabels = placeValueLabels(valueLabels, activePoint ? valueLabels.findIndex(label => label.date === activePoint.key) : null, {
+      bounds: { minX: 2, maxX: Math.max(3, frame.width - 2), minY: 2, maxY: Math.max(3, frame.height - 2) },
+      line: showLicenseLine ? licensePoints : undefined,
+    });
     const footer = activePoint && activePoint.key === openDate && openDateLabel ? openDateLabel === "today so far" ? "UTC day still open" : "Partial day at read" : undefined;
     return <>
       {/* role="group" keeps the per-day controls exposed: role="img" would
@@ -390,15 +393,15 @@ export function Trend({
                   return <g key={bar.date} className="chart-bar" data-active={active} data-partial={partial}>
                     <rect x={left} y={unlockedTop} width={barWidth} height={Math.max(0, zeroY - unlockedTop)} fill={`url(#${gradientId}-bar)`} />
                     <path data-chart-pending={bar.date} d={barPath(left, rectTop, barWidth, Math.max(0, unlockedTop - rectTop))} fill={seriesColor("pending")} />
-                    {partial && <path className="chart-bar-partial-outline" d={barPath(left + 0.5, rectTop + 0.5, barWidth - 1, Math.max(0, height - 1))} stroke={seriesColor("rewards")} />}
-                    {partial && <ChartLiveBar id={`${gradientId}-live`} d={barPath(left, rectTop, barWidth, height)} x={left} top={rectTop} width={barWidth} height={height} series="rewards" />}
+                    {partial && <ChartLiveBar id={`${gradientId}-live-${bar.date}`} d={barPath(left, rectTop, barWidth, height)} x={left} top={rectTop} width={barWidth} height={height} series="rewards" />}
+                    {partial && <path className="chart-bar-partial-outline" d={barPath(left + 0.5, rectTop + 0.5, barWidth - 1, Math.max(0, height - 1))} />}
                   </g>;
                 }
                 return <g key={bar.date} className="chart-bar" data-active={active} data-partial={partial}>
                   <path d={barPath(left, rectTop, barWidth, height, negative)} fill={`url(#${gradientId}-bar)`} />
+                  {partial && !negative && <ChartLiveBar id={`${gradientId}-live-${bar.date}`} d={barPath(left, rectTop, barWidth, height)} x={left} top={rectTop} width={barWidth} height={height} series="rewards" />}
                   {detail && detail.pendingMicros !== 0n && <path data-chart-pending-unstacked={bar.date} d={barPath(left, rectTop, barWidth, height, negative)} fill="none" stroke={seriesColor("pending")} strokeDasharray="3 2" />}
-                  {partial && <path className="chart-bar-partial-outline" d={barPath(left + 0.5, rectTop + 0.5, barWidth - 1, Math.max(0, height - 1), negative)} stroke={seriesColor("rewards")} />}
-                  {partial && !negative && <ChartLiveBar id={`${gradientId}-live`} d={barPath(left, rectTop, barWidth, height)} x={left} top={rectTop} width={barWidth} height={height} series="rewards" />}
+                  {partial && <path className="chart-bar-partial-outline" d={barPath(left + 0.5, rectTop + 0.5, barWidth - 1, Math.max(0, height - 1), negative)} />}
                 </g>;
               })}
           </> : <>
@@ -408,7 +411,7 @@ export function Trend({
           {showLicenseLine && <path className="chart-series-line chart-series-line-secondary" d={smoothLinePath(licensePoints)} stroke={seriesColor("licenses")} />}
         </g>
         <ChartBaseline frame={frame} y={primaryBaseline} />
-        {valueLabels.map((label, index) => placedLabels.shown.has(index) && <ChartValueLabel key={`value-${label.date}`} x={label.x} y={placedLabels.ys[index]} fontSize={placedLabels.fontSize} text={label.text} active={activePoint?.key === label.date} partial={label.date === openDate} />)}
+        {valueLabels.map((label, index) => placedLabels.shown.has(index) && <ChartValueLabel key={`value-${label.date}`} x={placedLabels.xs[index]} y={placedLabels.ys[index]} fontSize={placedLabels.fontSize} text={label.text} active={activePoint?.key === label.date} partial={label.date === openDate} />)}
         {activeX !== null && chartType !== "bar" && <ChartCursor frame={frame} x={activeX} />}
         {activeX !== null && chartType !== "bar" && primaryPoints.filter(Boolean).length > 0 && (() => {
           const value = licensesPrimary ? activePoint?.licenseCount ?? null : series.points[activeIndex].amountMicros;
@@ -428,7 +431,7 @@ export function Trend({
 
   const showValueLabels = chartType === "bar" && !licensesPrimary && !cumulative;
   const leftLabels = licensesPrimary ? licenseTicks.ticks.map(tick => tick.toLocaleString()) : rewardTicks.ticks.map(tick => formatCompactRewardsUsd(tick));
-  const margin = { top: showValueLabels ? VALUE_LABEL_HEADROOM : undefined, left: axisWidth(leftLabels) + 8, right: showLicenseLine ? axisWidth(licenseTicks.ticks.map(tick => tick.toLocaleString())) + 8 : 8 };
+  const margin = { top: showValueLabels ? VALUE_LABEL_HEADROOM + (showLicenseLine ? VALUE_LABEL_LINE_HEADROOM : 0) : undefined, left: axisWidth(leftLabels) + 8, right: showLicenseLine ? axisWidth(licenseTicks.ticks.map(tick => tick.toLocaleString())) + 8 : 8 };
   const headline = licensesPrimary
     ? <ChartHeadline label={latestLicenseDate ? `Licenses earning · ${dayLabel(latestLicenseDate)}` : "Licenses earning"} value={latestLicenseDate ? licenseCounts.get(latestLicenseDate)!.toLocaleString() : "—"} detail={`Peak ${maxLicenseCount.toLocaleString()} in ${range}`} />
     : <ChartHeadline label={cumulative ? "Total in period" : overview ? `Rewards · ${range}` : "Total rewards"} value={formatRewards(total)} change={change} detail={change ? undefined : average !== null && overview ? `${formatRewards(average)} avg/day` : undefined} />;

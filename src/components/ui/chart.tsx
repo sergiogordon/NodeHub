@@ -184,6 +184,8 @@ export function ChartLiveBar({ id, d, x, top, width, height, series }: { id: str
 
 /** Top room for value labels over the tallest bar. */
 export const VALUE_LABEL_HEADROOM = 24;
+/** Extra room so a label can lift clear of a secondary line without clipping. */
+export const VALUE_LABEL_LINE_HEADROOM = 18;
 
 /** Baseline for a value label: just above a positive bar, just below a negative one. */
 export function valueLabelY(top: number, height: number, negative: boolean) {

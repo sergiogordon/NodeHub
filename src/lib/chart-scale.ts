@@ -146,9 +146,11 @@ export type ValueLabelItem = { x: number; y: number; text: string; value: number
  * Every label shows at 11px when they all fit, or at 10px when that is what
  * makes them all fit. Otherwise labels thin at 11px with a wider gap: the
  * latest, the maximum, then every Nth bar counted back from the latest,
- * accepted greedily in that order. The active bar is always labelled and
- * displaces any neighbour it would collide with. A positive label is lifted
- * above every taller bar its text spans, so it never sits on a neighbour.
+ * accepted greedily in that order. The latest and the maximum both stay when
+ * thinning, even on neighbouring bars: the maximum lifts onto its own row.
+ * The active bar is always labelled and displaces any neighbour it would
+ * collide with. A positive label is lifted above every taller bar its text
+ * spans, so it never sits on a neighbour.
  */
 export function pickValueLabels(items: ValueLabelItem[], activeIndex: number | null = null) {
   const n = items.length;
@@ -178,6 +180,9 @@ export function pickValueLabels(items: ValueLabelItem[], activeIndex: number | n
     for (const candidate of order) {
       if (!shown.has(candidate) && [...shown].every(existing => !overlaps(existing, candidate))) shown.add(candidate);
     }
+    // The maximum can sit on the bar next to the latest. Keep it, on its own
+    // row, instead of dropping the daily total.
+    if (!shown.has(maxIndex)) shown.add(maxIndex);
   }
   if (activeIndex !== null && activeIndex >= 0 && activeIndex < n && !shown.has(activeIndex)) {
     for (const existing of [...shown]) if (overlaps(existing, activeIndex)) shown.delete(existing);
@@ -190,5 +195,158 @@ export function pickValueLabels(items: ValueLabelItem[], activeIndex: number | n
       ys[index] = Math.min(ys[index], items[other].y);
     }
   }
+  separateLabelRows(shown, ys, fontSize, overlaps, n - 1);
   return { shown, fontSize, ys };
+}
+
+/** Vertical gap that keeps two 1-line labels from sharing ink. */
+function labelRowGap(fontSize: number) {
+  return fontSize + 3;
+}
+
+/**
+ * When two shown labels still occupy the same horizontal slot, lift every
+ * label except `anchor` onto a higher row. The anchor (the latest bar, or
+ * the active bar) stays beside its own bar.
+ */
+function separateLabelRows(shown: Set<number>, ys: number[], fontSize: number, overlaps: (a: number, b: number) => boolean, anchor: number) {
+  const box = labelRowGap(fontSize);
+  for (let pass = 0; pass < shown.size; pass++) {
+    let moved = false;
+    for (const index of shown) {
+      if (index === anchor) continue;
+      for (const other of shown) {
+        if (other === index || !overlaps(index, other) || Math.abs(ys[index] - ys[other]) >= box) continue;
+        ys[index] = Math.min(ys[index], ys[other]) - box;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+}
+
+type PlotPoint = { x: number; y: number };
+
+function lineGroups(points: Array<PlotPoint | null>) {
+  const groups: PlotPoint[][] = [];
+  let current: PlotPoint[] = [];
+  for (const point of points) {
+    if (point === null) {
+      if (current.length) groups.push(current);
+      current = [];
+    } else current.push(point);
+  }
+  if (current.length) groups.push(current);
+  return groups;
+}
+
+function segmentTangents(points: PlotPoint[]) {
+  const slopes: number[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const dx = points[i + 1].x - points[i].x;
+    slopes.push(dx === 0 ? 0 : (points[i + 1].y - points[i].y) / dx);
+  }
+  return points.map((_, i) => {
+    if (i === 0) return slopes[0] ?? 0;
+    if (i === points.length - 1) return slopes[points.length - 2] ?? 0;
+    const a = slopes[i - 1], b = slopes[i];
+    return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+  });
+}
+
+/** Y extent of a gapped monotone line across `[x0, x1]`. Null when the line misses that span. */
+export function lineYExtent(points: Array<PlotPoint | null>, x0: number, x1: number) {
+  let min = Infinity;
+  let max = -Infinity;
+  let hit = false;
+  const consider = (x: number, y: number) => {
+    if (x < x0 || x > x1 || !Number.isFinite(y)) return;
+    hit = true;
+    min = Math.min(min, y);
+    max = Math.max(max, y);
+  };
+  for (const group of lineGroups(points)) {
+    if (group.length === 1) {
+      consider(group[0].x, group[0].y);
+      continue;
+    }
+    const tangents = segmentTangents(group);
+    for (let i = 0; i < group.length - 1; i++) {
+      const p0 = group[i];
+      const p1 = group[i + 1];
+      const left = Math.min(p0.x, p1.x);
+      const right = Math.max(p0.x, p1.x);
+      if (right < x0 || left > x1) continue;
+      const dx = (p1.x - p0.x) / 3;
+      const c0 = { x: p0.x + dx, y: p0.y + tangents[i] * dx };
+      const c1 = { x: p1.x - dx, y: p1.y - tangents[i + 1] * dx };
+      for (let step = 0; step <= 8; step++) {
+        const t = step / 8;
+        const mt = 1 - t;
+        const x = mt * mt * mt * p0.x + 3 * mt * mt * t * c0.x + 3 * mt * t * t * c1.x + t * t * t * p1.x;
+        const y = mt * mt * mt * p0.y + 3 * mt * mt * t * c0.y + 3 * mt * t * t * c1.y + t * t * t * p1.y;
+        consider(x, y);
+      }
+    }
+  }
+  return hit ? { min, max } : null;
+}
+
+export type LabelBounds = { minX: number; maxX: number; minY: number; maxY: number };
+
+function labelAscent(fontSize: number) {
+  return fontSize * 0.82 + 2;
+}
+
+function labelDescent(fontSize: number) {
+  return fontSize * 0.22 + 2;
+}
+
+/**
+ * Final label geometry. Horizontal positions stay inside the chart so the
+ * panel's overflow doesn't clip the latest total. Where a secondary line
+ * crosses a label, the label moves off the line (above it when it is a
+ * positive bar) instead of relying on the halo.
+ */
+export function placeValueLabels(items: ValueLabelItem[], activeIndex: number | null = null, options?: { bounds?: LabelBounds; line?: Array<PlotPoint | null> }) {
+  const placed = pickValueLabels(items, activeIndex);
+  const xs = items.map(item => item.x);
+  const ys = placed.ys.slice();
+  const { fontSize, shown } = placed;
+  const bounds = options?.bounds;
+  if (bounds) {
+    for (const index of shown) {
+      const half = labelWidth(items[index].text, fontSize) / 2;
+      if (bounds.maxX - bounds.minX <= half * 2) xs[index] = (bounds.minX + bounds.maxX) / 2;
+      else xs[index] = Math.min(bounds.maxX - half, Math.max(bounds.minX + half, xs[index]));
+    }
+    const overlaps = (a: number, b: number) => Math.abs(xs[a] - xs[b]) < (labelWidth(items[a].text, fontSize) + labelWidth(items[b].text, fontSize)) / 2 + 4;
+    separateLabelRows(shown, ys, fontSize, overlaps, activeIndex !== null && activeIndex >= 0 && activeIndex < items.length ? activeIndex : items.length - 1);
+  }
+  const line = options?.line;
+  if (line && line.length && bounds) {
+    const ascent = labelAscent(fontSize);
+    const descent = labelDescent(fontSize);
+    const pad = 4;
+    for (const index of shown) {
+      const half = labelWidth(items[index].text, fontSize) / 2;
+      const extent = lineYExtent(line, xs[index] - half, xs[index] + half);
+      if (!extent) continue;
+      const top = ys[index] - ascent;
+      const bottom = ys[index] + descent;
+      if (bottom < extent.min - pad || top > extent.max + pad) continue;
+      const above = extent.min - pad - descent;
+      const below = extent.max + pad + ascent;
+      const fits = (y: number) => y - ascent >= bounds.minY && y + descent <= bounds.maxY;
+      const preferUp = !items[index].negative;
+      const first = preferUp ? above : below;
+      const second = preferUp ? below : above;
+      if (fits(first)) ys[index] = first;
+      else if (fits(second)) ys[index] = second;
+      else ys[index] = Math.min(bounds.maxY - descent, Math.max(bounds.minY + ascent, first));
+    }
+    const overlaps = (a: number, b: number) => Math.abs(xs[a] - xs[b]) < (labelWidth(items[a].text, fontSize) + labelWidth(items[b].text, fontSize)) / 2 + 4;
+    separateLabelRows(shown, ys, fontSize, overlaps, activeIndex !== null && activeIndex >= 0 && activeIndex < items.length ? activeIndex : items.length - 1);
+  }
+  return { shown, fontSize, ys, xs };
 }
