@@ -4,7 +4,7 @@ import { Button } from "./ui/button";
 import { ChartEmpty, ChartLegend, ChartStat, type ChartConfig } from "./ui/chart";
 import { DataTable } from "./data-table";
 import { SeriesChart, countDomain, microsDomain, type SeriesChartPoint, type SeriesChartType } from "./series-chart";
-import { formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, utcDay } from "../lib/reward-format";
+import { formatBarValueUsd, formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, utcDay } from "../lib/reward-format";
 import { DAY_MS } from "../lib/earnings-series";
 import { buildEarningLicenseWindows, buildObservedEarningLicenseHistory, observedHistoryWindow, type DailyRewardRecord, type EarningLicenseHistoryWindow, type EarningLicenseSnapshot, type EarningLicenseWindowCounts, type EarningWindowKey, type RewardWindowSummary } from "../lib/earning-license-series";
 
@@ -57,6 +57,7 @@ function ObservedHistory({ daily, history, chartType, metric: metricChoice }: { 
       label: pointAriaLabel(formatDate(row.date) + " (UTC)", row.rewardsMicros, row.licenseCount, licenseCountLabel),
       title: `${row.date}: ${row.rewardsMicros === null ? "Rewards unavailable" : formatRewards(row.rewardsMicros)} · ${row.licenseCount.toLocaleString()} ${licenseCountLabel}`,
       xLabel: shortDay(row.date),
+      valueLabel: metric === "rewards" && row.rewardsMicros !== null ? formatBarValueUsd(row.rewardsMicros) : undefined,
       tooltip: { title: formatDate(row.date) + " (UTC)", items: tooltipItems(metric, row.rewardsMicros, row.licenseCount, licenseCountLabel), footer: `Scan observed ${formatTimestampUtc(row.observedAt)} UTC` },
     };
   });
@@ -100,6 +101,7 @@ export function EarningLicenseChart({
     label: pointAriaLabel(row.label, row.rewardsMicros, row.licenseCount, "earning licenses"),
     title: `${row.label}: ${row.rewardsMicros === null ? "Rewards unavailable" : formatRewards(row.rewardsMicros)} · ${row.licenseCount === null ? "License count unavailable" : `${row.licenseCount.toLocaleString()} licenses`}`,
     xLabel: row.label,
+    valueLabel: metric === "rewards" && row.rewardsMicros !== null ? formatBarValueUsd(row.rewardsMicros) : undefined,
     tooltip: { title: row.label, items: tooltipItems(metric, row.rewardsMicros, row.licenseCount, "Earning licenses") },
   }));
   const config = metricConfig(metric);

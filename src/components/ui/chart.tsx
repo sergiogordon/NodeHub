@@ -149,6 +149,22 @@ export function responsiveChartHeight(base: number) {
   return (width: number) => width < 480 ? Math.round(base * 0.8) : base;
 }
 
+/**
+ * A bar's at-a-glance value. Decorative for assistive technology: the exact
+ * amount is already in each point's accessible name and in the tooltip.
+ */
+export function ChartValueLabel({ x, y, text, active = false, partial = false, fontSize = 11 }: { x: number; y: number; text: string; active?: boolean; partial?: boolean; fontSize?: number }) {
+  return <text className="chart-value-label" aria-hidden="true" data-active={active ? "true" : undefined} data-partial={partial ? "true" : undefined} x={x} y={y} textAnchor="middle" style={fontSize === 11 ? undefined : { fontSize }}>{text}</text>;
+}
+
+/** Top room for value labels over the tallest bar. */
+export const VALUE_LABEL_HEADROOM = 24;
+
+/** Baseline for a value label: just above a positive bar, just below a negative one. */
+export function valueLabelY(top: number, height: number, negative: boolean) {
+  return negative ? top + height + 13 : top - 6;
+}
+
 export function ChartActiveDot({ x, y, series }: { x: number; y: number; series: string }) {
   return <circle className="chart-active-dot" aria-hidden="true" cx={x} cy={y} r="4" fill={seriesColor(series)} />;
 }

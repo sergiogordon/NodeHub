@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatRewardsUsd as formatRewards, formatDate, parseMicros, utcDay } from "../lib/reward-format";
+import { formatBarValueUsd, formatRewardsUsd as formatRewards, formatDate, parseMicros, utcDay } from "../lib/reward-format";
 import { formatUptime } from "../lib/uptime-format";
 import type { LicenseHistoryData } from "../lib/bff-client";
 import { DAY_MS } from "../lib/earnings-series";
@@ -44,6 +44,7 @@ export function LicensePerformanceChart({ data, widget, rewardLabel = "Rewards" 
       label: summary,
       title: summary,
       xLabel: dayLabel(row.date),
+      valueLabel: row.reward === null ? undefined : formatBarValueUsd(row.reward),
       tooltip: {
         title: formatDate(row.date) + " (UTC)",
         items: [

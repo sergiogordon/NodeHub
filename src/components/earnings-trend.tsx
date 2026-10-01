@@ -2,12 +2,12 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
-import { ChartActiveDot, ChartBaseline, ChartContainer, ChartCursor, ChartCursorBand, ChartEmpty, ChartGradient, ChartGrid, ChartHeadline, ChartLegend, ChartStat, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, type ChartConfig, type ChartFrame, type ChartLegendItem, type ChartTooltipItem } from "./ui/chart";
+import { ChartActiveDot, ChartBaseline, ChartValueLabel, VALUE_LABEL_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartEmpty, ChartGradient, ChartGrid, ChartHeadline, ChartLegend, ChartStat, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, type ChartConfig, type ChartFrame, type ChartLegendItem, type ChartTooltipItem } from "./ui/chart";
 import { DataTable } from "./data-table";
 import { DAY_MS, earningsGeometry, earningsSeries, type DailyEarning, type EarningsRange } from "../lib/earnings-series";
 import { buildDailyAllocationSeries, pendingStackable, type DailyAllocationPoint } from "../lib/daily-allocations";
-import { barPath, labelIndices, niceCountTicks, niceMicrosTicks, percentChange, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
-import { formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, parseMicros, utcDay } from "../lib/reward-format";
+import { barPath, labelIndices, niceCountTicks, niceMicrosTicks, percentChange, pickValueLabels, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
+import { formatBarValueUsd, formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, parseMicros, utcDay } from "../lib/reward-format";
 import { earningsRangeToOperatorWindow, operatorWindowToEarningsRange, useOperatorContext } from "../lib/operator-context";
 import { useDailyAllocations } from "./daily-allocations-provider";
 
@@ -345,6 +345,13 @@ export function Trend({
       if (pendingShown) tooltipItems.push({ key: "pending", label: activePoint.pendingUnstacked ? "Pending · not stacked" : "Pending", value: formatRewards(activePoint.pendingMicros!), series: "pending", indicator: "bar" });
       if (!licensesPrimary && activePoint.licenseCount !== null) tooltipItems.push({ key: "licenses", label: "Licenses earning", value: activePoint.licenseCount.toLocaleString(), series: "licenses", indicator: "line" });
     }
+    const valueLabels = showValueLabels ? geometry.bars.map(bar => {
+      const amount = series.points.find(point => point.date === bar.date)!.amountMicros!;
+      const top = y(amount);
+      const negative = top > zeroY;
+      return { date: bar.date, x: bar.x + bar.width / 2, text: formatBarValueUsd(amount), value: Number(amount), negative, y: valueLabelY(Math.min(top, zeroY), Math.abs(zeroY - top), negative) };
+    }) : [];
+    const placedLabels = pickValueLabels(valueLabels, activePoint ? valueLabels.findIndex(label => label.date === activePoint.key) : null);
     const footer = activePoint && activePoint.key === openDate && openDateLabel ? openDateLabel === "today so far" ? "UTC day still open" : "Partial day at read" : undefined;
     return <>
       {/* role="group" keeps the per-day controls exposed: role="img" would
@@ -398,6 +405,7 @@ export function Trend({
           {showLicenseLine && <path className="chart-series-line chart-series-line-secondary" d={smoothLinePath(licensePoints)} stroke={seriesColor("licenses")} />}
         </g>
         <ChartBaseline frame={frame} y={primaryBaseline} />
+        {valueLabels.map((label, index) => placedLabels.shown.has(index) && <ChartValueLabel key={`value-${label.date}`} x={label.x} y={placedLabels.ys[index]} fontSize={placedLabels.fontSize} text={label.text} active={activePoint?.key === label.date} partial={label.date === openDate} />)}
         {activeX !== null && chartType !== "bar" && <ChartCursor frame={frame} x={activeX} />}
         {activeX !== null && chartType !== "bar" && primaryPoints.filter(Boolean).length > 0 && (() => {
           const value = licensesPrimary ? activePoint?.licenseCount ?? null : series.points[activeIndex].amountMicros;
@@ -415,8 +423,9 @@ export function Trend({
     </>;
   }
 
+  const showValueLabels = chartType === "bar" && !licensesPrimary && !cumulative;
   const leftLabels = licensesPrimary ? licenseTicks.ticks.map(tick => tick.toLocaleString()) : rewardTicks.ticks.map(tick => formatCompactRewardsUsd(tick));
-  const margin = { left: axisWidth(leftLabels) + 8, right: showLicenseLine ? axisWidth(licenseTicks.ticks.map(tick => tick.toLocaleString())) + 8 : 8 };
+  const margin = { top: showValueLabels ? VALUE_LABEL_HEADROOM : undefined, left: axisWidth(leftLabels) + 8, right: showLicenseLine ? axisWidth(licenseTicks.ticks.map(tick => tick.toLocaleString())) + 8 : 8 };
   const headline = licensesPrimary
     ? <ChartHeadline label={latestLicenseDate ? `Licenses earning · ${dayLabel(latestLicenseDate)}` : "Licenses earning"} value={latestLicenseDate ? licenseCounts.get(latestLicenseDate)!.toLocaleString() : "—"} detail={`Peak ${maxLicenseCount.toLocaleString()} in ${range}`} />
     : <ChartHeadline label={cumulative ? "Total in period" : overview ? `Rewards · ${range}` : "Total rewards"} value={formatRewards(total)} change={change} detail={change ? undefined : average !== null && overview ? `${formatRewards(average)} avg/day` : undefined} />;

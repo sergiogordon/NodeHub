@@ -1,6 +1,6 @@
 import { useId, useState, type PointerEvent } from "react";
-import { ChartActiveDot, ChartBaseline, ChartContainer, ChartCursor, ChartCursorBand, ChartGradient, ChartGrid, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, useChartNavigation, type ChartConfig, type ChartFrame, type ChartTooltipItem } from "./ui/chart";
-import { barPath, labelIndices, niceCountTicks, niceMicrosTicks, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
+import { ChartActiveDot, ChartBaseline, ChartValueLabel, VALUE_LABEL_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartGradient, ChartGrid, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, useChartNavigation, type ChartConfig, type ChartFrame, type ChartTooltipItem } from "./ui/chart";
+import { barPath, labelIndices, pickValueLabels, niceCountTicks, niceMicrosTicks, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
 import { formatCompactRewardsUsd } from "../lib/reward-format";
 
 export type SeriesChartType = "bar" | "line" | "area";
@@ -19,6 +19,8 @@ export type SeriesChartPoint = {
   /** Native SVG title text, kept for browser tooltips and assistive tooling. */
   title?: string;
   xLabel: string;
+  /** Compact value drawn above the bar in bar mode; lines never get point labels. */
+  valueLabel?: string;
   tooltip: { title: string; items: ChartTooltipItem[]; footer?: string };
 };
 
@@ -77,7 +79,9 @@ export function SeriesChart({
   const activeKey = focusMode === "arrows" ? navigation.active === null ? null : points[navigation.active]?.key ?? null : hovered;
   const active = points.find(point => point.key === activeKey) ?? null;
   const hasSecondary = Boolean(secondaryDomain) && points.some(point => point.secondary !== undefined && point.secondary !== null);
+  const showValueLabels = type === "bar" && points.some(point => point.valueLabel !== undefined && point.value !== null);
   const margin = {
+    top: showValueLabels ? VALUE_LABEL_HEADROOM : undefined,
     left: axisWidth(domain.ticks.map(tick => tick.label)) + 8,
     right: hasSecondary ? axisWidth(secondaryDomain!.ticks.map(tick => tick.label)) + 8 : 8,
   };
@@ -107,6 +111,13 @@ export function SeriesChart({
     const activeX = activeIndex >= 0 ? xs[activeIndex] : null;
     const xTicks = labelIndices(points.length, span, xLabelSpacing).map(index => ({ x: xs[index], label: points[index].xLabel }));
     const interactive = focusMode === "points";
+    const valueLabels = showValueLabels ? points.flatMap((point, index) => {
+      if (point.value === null || point.valueLabel === undefined) return [];
+      const top = y(point.value);
+      const negative = top > zeroY;
+      return [{ key: point.key, x: xs[index], text: point.valueLabel, value: point.value, partial: point.partial, negative, y: valueLabelY(Math.min(top, zeroY), Math.abs(zeroY - top), negative) }];
+    }) : [];
+    const placedLabels = pickValueLabels(valueLabels, active ? valueLabels.findIndex(label => label.key === active.key) : null);
     return <>
       <ChartSurface frame={frame} role={interactive ? "group" : "img"} aria-label={ariaLabel} {...(interactive ? {} : { onPointerMove: (event: PointerEvent<SVGSVGElement>) => navigation.pointerMove(event, xs), onPointerLeave: navigation.pointerLeave })}>
         <defs>
@@ -132,6 +143,7 @@ export function SeriesChart({
           {hasSecondary && <path className="chart-series-line chart-series-line-secondary" d={smoothLinePath(secondaryLine)} stroke={seriesColor("secondary")} />}
         </g>
         <ChartBaseline frame={frame} y={zeroY} />
+        {valueLabels.map((label, index) => placedLabels.shown.has(index) && <ChartValueLabel key={`value-${label.key}`} x={label.x} y={placedLabels.ys[index]} fontSize={placedLabels.fontSize} text={label.text} active={label.key === activeKey} partial={label.partial} />)}
         {activeX !== null && type !== "bar" && <ChartCursor frame={frame} x={activeX} />}
         {active && activeX !== null && type !== "bar" && active.value !== null && <ChartActiveDot x={activeX} y={y(active.value)} series="primary" />}
         {active && activeX !== null && hasSecondary && active.secondary != null && <ChartActiveDot x={activeX} y={y2(active.secondary)} series="secondary" />}

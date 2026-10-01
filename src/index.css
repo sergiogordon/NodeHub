@@ -99,6 +99,8 @@
   --chart-tick: var(--text-subtle);
   --chart-tick-secondary: color-mix(in srgb, var(--text-subtle) 80%, transparent);
   --chart-tick-size: 11px;
+  --chart-value-label: var(--text-muted);
+  --chart-value-label-partial: color-mix(in srgb, var(--text-subtle) 70%, transparent);
   --chart-cursor: color-mix(in srgb, var(--text-strong) 22%, transparent);
   --chart-cursor-band: color-mix(in srgb, var(--text-strong) 5%, transparent);
   --chart-tooltip-bg: var(--surface-raised);
@@ -301,6 +303,8 @@ select { color-scheme: inherit; }
      surfaces instead of the root values they would otherwise inherit. */
   --chart-2: color-mix(in srgb, var(--text-strong) 46%, var(--surface));
   --chart-tick: var(--text-subtle);
+  --chart-value-label: var(--text-muted);
+  --chart-value-label-partial: color-mix(in srgb, var(--text-subtle) 70%, transparent);
   --chart-tick-secondary: color-mix(in srgb, var(--text-subtle) 80%, transparent);
   --chart-cursor: color-mix(in srgb, var(--text-strong) 22%, transparent);
   --chart-cursor-band: color-mix(in srgb, var(--text-strong) 5%, transparent);
@@ -814,6 +818,20 @@ body:has(.app-shell) {
   letter-spacing: 0;
 }
 .chart-y-axis-secondary .chart-tick { fill: var(--chart-tick-secondary); }
+.chart-value-label {
+  fill: var(--chart-value-label);
+  font-family: var(--font-sans);
+  font-size: var(--chart-tick-size);
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke fill;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition: fill 160ms ease;
+}
+.chart-value-label[data-partial="true"] { fill: var(--chart-value-label-partial); }
+.chart-value-label[data-active="true"] { fill: var(--text-strong); font-weight: 500; }
 .chart-cursor { stroke: var(--chart-cursor); stroke-width: 1; shape-rendering: crispEdges; pointer-events: none; }
 .chart-cursor-band { fill: var(--chart-cursor-band); pointer-events: none; }
 .chart-active-dot { stroke: var(--surface); stroke-width: 2; pointer-events: none; }

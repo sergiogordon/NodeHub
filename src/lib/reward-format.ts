@@ -58,6 +58,28 @@ export function formatCompactRewardsUsd(value?: string | number | bigint | null,
   return rounded.micros < 0n && scaledHundredths !== 0n ? "−$" + amount : "$" + amount;
 }
 
+/**
+ * The shortest honest label for a bar: cents under $10, whole dollars under
+ * $1,000, then one decimal of k/M/B/T/Q (dropped from three digits on).
+ * Scaled with BigInt so a large amount never passes through a float.
+ */
+export function formatBarValueUsd(value?: string | number | bigint | null): string {
+  const rounded = roundedCents(value);
+  if (rounded === null) return "—";
+  const sign = rounded.micros < 0n && rounded.cents !== 0n ? "−$" : "$";
+  if (rounded.cents < 1000n) return sign + (rounded.cents / 100n).toString() + "." + (rounded.cents % 100n).toString().padStart(2, "0");
+  const whole = (rounded.cents + 50n) / 100n;
+  if (whole < 1000n) return sign + whole.toString();
+  const units = [{ size: 1000n, suffix: "k" }, { size: 1000000n, suffix: "M" }, { size: 1000000000n, suffix: "B" }, { size: 1000000000000n, suffix: "T" }, { size: 1000000000000000n, suffix: "Q" }];
+  for (const [index, unit] of units.entries()) {
+    const tenths = (whole * 10n + unit.size / 2n) / unit.size;
+    if (tenths >= 10000n && index < units.length - 1) continue;
+    const text = tenths < 1000n ? (tenths % 10n === 0n ? (tenths / 10n).toString() : `${tenths / 10n}.${tenths % 10n}`) : ((whole + unit.size / 2n) / unit.size).toString();
+    return sign + text + unit.suffix;
+  }
+  return sign + whole.toString();
+}
+
 // Date-only records are calendar days, not midnight in the user's time zone.
 export function utcDay(value: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;

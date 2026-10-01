@@ -132,3 +132,63 @@ export function percentChange(current: bigint | number | null, previous: bigint 
   const change = (Number(current) - base) / base;
   return Number.isFinite(change) ? change : null;
 }
+
+/** Measured advance of Geist tabular digits is ~0.61em; this errs wide. */
+export function labelWidth(text: string, fontSize = 11) {
+  return text.length * fontSize * 0.6 + 2;
+}
+
+export type ValueLabelItem = { x: number; y: number; text: string; value: number; negative?: boolean };
+
+/**
+ * Chooses which bar value labels to draw so none overlap or crowd.
+ *
+ * Every label shows at 11px when they all fit, or at 10px when that is what
+ * makes them all fit. Otherwise labels thin at 11px with a wider gap: the
+ * latest, the maximum, then every Nth bar counted back from the latest,
+ * accepted greedily in that order. The active bar is always labelled and
+ * displaces any neighbour it would collide with. A positive label is lifted
+ * above every taller bar its text spans, so it never sits on a neighbour.
+ */
+export function pickValueLabels(items: ValueLabelItem[], activeIndex: number | null = null) {
+  const n = items.length;
+  const shown = new Set<number>();
+  const ys = items.map(item => item.y);
+  if (!n) return { shown, fontSize: 11, ys };
+  const fits = (fontSize: number, gap: number) => {
+    for (let index = 1; index < n; index++) {
+      if (Math.abs(items[index].x - items[index - 1].x) < (labelWidth(items[index].text, fontSize) + labelWidth(items[index - 1].text, fontSize)) / 2 + gap) return false;
+    }
+    return true;
+  };
+  const fontSize = fits(11, 6) ? 11 : fits(10, 4) ? 10 : 11;
+  const thinning = !fits(fontSize, fontSize === 11 ? 6 : 4);
+  const gap = thinning ? 12 : fontSize === 11 ? 6 : 4;
+  const widths = items.map(item => labelWidth(item.text, fontSize));
+  const overlaps = (a: number, b: number) => Math.abs(items[a].x - items[b].x) < (widths[a] + widths[b]) / 2 + gap;
+  if (!thinning) {
+    for (let index = 0; index < n; index++) shown.add(index);
+  } else {
+    let maxIndex = 0;
+    for (let index = 1; index < n; index++) if (items[index].value > items[maxIndex].value) maxIndex = index;
+    const slot = n > 1 ? Math.abs(items[n - 1].x - items[0].x) / (n - 1) : Infinity;
+    const stride = Math.max(1, Math.ceil((Math.max(...widths) + gap) / slot));
+    const order = [n - 1, maxIndex];
+    for (let index = n - 1 - stride; index >= 0; index -= stride) order.push(index);
+    for (const candidate of order) {
+      if (!shown.has(candidate) && [...shown].every(existing => !overlaps(existing, candidate))) shown.add(candidate);
+    }
+  }
+  if (activeIndex !== null && activeIndex >= 0 && activeIndex < n && !shown.has(activeIndex)) {
+    for (const existing of [...shown]) if (overlaps(existing, activeIndex)) shown.delete(existing);
+    shown.add(activeIndex);
+  }
+  for (const index of shown) {
+    if (items[index].negative) continue;
+    for (let other = 0; other < n; other++) {
+      if (items[other].negative || Math.abs(items[other].x - items[index].x) >= widths[index] / 2 + 4) continue;
+      ys[index] = Math.min(ys[index], items[other].y);
+    }
+  }
+  return { shown, fontSize, ys };
+}
