@@ -54,7 +54,7 @@ import {
   resolveLicensePassTerms,
   writeLicensePassLease,
 } from "./license-pass-provider.mjs";
-import { LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
+import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
 import { ProviderError } from "./provider-http.mjs";
 
 /** How long one claimed pass holds its pool entry. */
@@ -89,6 +89,8 @@ export const LICENSE_PASS_PASS_ROUTE_PREFIX = "/api/public/license-pass/pass/";
  */
 export const LICENSE_PASS_ROUTE_INVENTORY = Object.freeze({
   [LICENSE_PASS_WIDGET_SCRIPT_PATH]: Object.freeze({ method: "GET", scope: "public", readOnly: true, head: true }),
+  [LICENSE_PASS_WIDGET_ROOT_PATH]: Object.freeze({ method: "GET", scope: "public", readOnly: true, head: true }),
+  [LICENSE_PASS_EMBED_PATH]: Object.freeze({ method: "GET", scope: "public", readOnly: true, head: true }),
   [LICENSE_PASS_CONFIG_ROUTE]: Object.freeze({ methods: Object.freeze(["GET", "POST"]), scope: "owner", readOnly: false }),
   [LICENSE_PASS_ACTIVITY_ROUTE]: Object.freeze({ method: "GET", scope: "owner", readOnly: true }),
   [LICENSE_PASS_ACTIVATE_ROUTE]: Object.freeze({ method: "POST", scope: "owner", readOnly: false }),
@@ -316,6 +318,7 @@ function tenantOf(session) {
 export function createInMemoryLicensePassStore() {
   const configs = new Map();
   const widgets = new Map();
+  const tokenOwners = new Map();
   const pool = new Map();
   const reservations = new Map();
   const allocations = new Map();
@@ -341,6 +344,11 @@ export function createInMemoryLicensePassStore() {
       const tenantId = widgets.get(widgetId);
       return tenantId === undefined ? null : clone(configs.get(tenantId));
     },
+    async readConfigByTokenHash(tokenHash) {
+      if (typeof tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(tokenHash)) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+      const tenantId = tokenOwners.get(tokenHash);
+      return tenantId === undefined ? null : clone(configs.get(tenantId));
+    },
     async writeConfig(config) {
       if (typeof config?.tenantId !== "string" || typeof config?.widgetId !== "string") throw new Error("LICENSE_PASS_STORAGE_INVALID");
       const previous = configs.get(config.tenantId);
@@ -348,6 +356,12 @@ export function createInMemoryLicensePassStore() {
       // anonymous lookup. The adapter refuses rather than silently retargeting.
       if (previous && previous.widgetId !== config.widgetId) throw new Error("LICENSE_PASS_STORAGE_INVALID");
       if (widgets.has(config.widgetId) && widgets.get(config.widgetId) !== config.tenantId) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+      if (previous?.tokenHash && tokenOwners.get(previous.tokenHash) === config.tenantId) tokenOwners.delete(previous.tokenHash);
+      if (config.tokenHash) {
+        const owner = tokenOwners.get(config.tokenHash);
+        if (owner && owner !== config.tenantId) throw new Error("LICENSE_PASS_STORAGE_INVALID");
+        tokenOwners.set(config.tokenHash, config.tenantId);
+      }
       configs.set(config.tenantId, clone(config));
       widgets.set(config.widgetId, config.tenantId);
     },
@@ -611,7 +625,7 @@ export function createLicensePass({
   env = {},
   now = () => Date.now(),
   origin = null,
-  widgetScriptPath = LICENSE_PASS_WIDGET_SCRIPT_PATH,
+  widgetScriptPath = LICENSE_PASS_WIDGET_ROOT_PATH,
   writeGate = licensePassWriteGate,
   settingsCommand = LICENSE_PASS_SETTINGS_COMMAND,
   command = LICENSE_PASS_CREATE_LEASE_COMMAND,
@@ -885,6 +899,21 @@ export function createLicensePass({
     return publicResponse
       ? { data: { leaseCode: assigned.leaseCode, issuedAt: operation?.updatedAt ?? assigned.updatedAt, leaseEndsAt: operation?.leaseEndAt ?? null, uloSharePercentage: operation?.sharePercentage ?? null, minimumUptimePercentage: operation?.minUptimePercentage ?? null } }
       : { data: reservationView(assigned, { nowMs: now(), replayed: false, generation: "completed", generationReason: "READBACK_CONFIRMED", includeLicenseId: true, allocation: operation }) };
+  }
+
+  /**
+   * The public request names its dispenser by widget id, or by the embed token
+   * alone. The token-only form is the Udash `data-token` paste: the hash is
+   * looked up, and a miss is the same 401 as a wrong token.
+   */
+  async function resolveRequestWidgetId(body) {
+    const presented = body?.widgetId;
+    if (presented !== undefined && presented !== null && presented !== "") return assertPattern(presented, WIDGET_ID, "LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+    const token = assertPattern(body?.token, TOKEN, "LICENSE_PASS_TOKEN_INVALID", 401);
+    const hash = await hashLicensePassToken(token);
+    const config = typeof store.readConfigByTokenHash === "function" ? await store.readConfigByTokenHash(hash) : null;
+    if (!config || config.tokenHash === null || !timingSafeHexEqual(hash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+    return config.widgetId;
   }
 
   /**
@@ -1205,14 +1234,14 @@ export function createLicensePass({
      * lease code, and returns the code plus safe lease terms.
      */
     async request(body, { clientKey = "anonymous" } = {}) {
-      const widgetId = assertPattern(body?.widgetId, WIDGET_ID, "LICENSE_PASS_WIDGET_NOT_FOUND", 404);
       const gate = effectiveWriteGate();
       // The kill switch is checked before any rate-limiter or reservation work.
       // A disabled deployment therefore cannot be turned into a stateful
       // endpoint by flooding it, and it always fails with the same safe status.
       if (gate?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
+      const widgetId = await resolveRequestWidgetId(body);
       await checkRequestRate({ widgetId, clientKey });
-      const claim = await feature.claim(body);
+      const claim = await feature.claim({ ...body, widgetId });
       const passId = claim?.data?.passId;
       if (typeof passId !== "string" || !passId) throw invalid("LICENSE_PASS_REQUEST_FAILED", 502);
       const reservation = await store.readReservationById(passId);

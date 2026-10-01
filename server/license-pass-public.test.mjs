@@ -41,6 +41,18 @@ async function published(state, ids = ["license-0", "license-1", "license-2"]) {
 }
 
 describe("public license dispenser", () => {
+  test("a token alone resolves the dispenser and returns one lease code", async () => {
+    const state = harness({ count: 1 });
+    const { token } = await published(state, ["license-0"]);
+    const issued = await state.feature.request({ token, requestKey: "request-key-token-only-aaaa" }, { clientKey: "198.51.100.40" });
+    assert.equal(issued.data.leaseCode, "LEASE-CODE-1");
+    assert.equal(JSON.stringify(issued).includes("license-0"), false);
+    await assert.rejects(
+      () => state.feature.request({ token: "not-the-widget-token-000000", requestKey: "request-key-token-only-bbbb" }, { clientKey: "198.51.100.41" }),
+      (error) => error.code === "LICENSE_PASS_TOKEN_INVALID" && error.status === 401,
+    );
+  });
+
   test("issues one provider lease and returns only the code plus safe terms", async () => {
     const state = harness({ count: 1 });
     const publicConfig = await published(state, ["license-0"]);

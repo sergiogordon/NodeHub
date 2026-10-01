@@ -125,6 +125,7 @@ const ALLOCATION_COLUMNS = "tenant_id, reservation_id, state, reason, lease_star
 const CONFIG_SELECT_ONE = `SELECT ${CONFIG_COLUMNS} FROM license_pass_configs WHERE tenant_id = ? LIMIT 1`;
 // The widget id is separately unique, which is what the anonymous read is by.
 const CONFIG_SELECT_BY_WIDGET = `SELECT ${CONFIG_COLUMNS} FROM license_pass_configs WHERE widget_id = ? LIMIT 1`;
+const CONFIG_SELECT_BY_TOKEN = `SELECT ${CONFIG_COLUMNS} FROM license_pass_configs WHERE token_hash = ? LIMIT 1`;
 // Every column above is rewritten, so a rotation that clears the token writes
 // NULLs rather than leaving the previous hash behind. `tenant_id` is the primary
 // key, so one row per tenant is a database fact rather than a convention.
@@ -839,6 +840,10 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return selectConfig(CONFIG_SELECT_BY_WIDGET, assertPattern(widgetId, WIDGET_ID));
   }
 
+  async function readConfigByTokenHash(tokenHash) {
+    return selectConfig(CONFIG_SELECT_BY_TOKEN, assertPattern(tokenHash, HEX_64));
+  }
+
   async function writeConfig(config) {
     const values = configValues(config);
     await db.prepare(CONFIG_UPSERT).bind(...values).run();
@@ -1276,6 +1281,7 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
   return {
     readConfig,
     readConfigByWidget,
+    readConfigByTokenHash,
     writeConfig,
     listPool,
     countPool,

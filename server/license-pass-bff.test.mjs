@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { createBffRequestHandler, licensePassIssuingEnabledFromEnv } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_WIDGET_ROUTE_PREFIX } from "./license-pass.mjs";
-import { LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
+import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
 
 const ORIGIN = "http://localhost:5173";
 const PARTNER_ORIGIN = "https://partner.example";
@@ -51,7 +51,20 @@ describe("License Pass BFF boundary", () => {
     assert.equal(script.status, 200);
     assert.equal(script.headers.get("access-control-allow-origin"), "*");
     assert.equal(script.headers.get("cross-origin-resource-policy"), "cross-origin");
-    assert.match(await script.text(), /data-nodehub-license-pass/);
+    const scriptText = await script.text();
+    assert.match(scriptText, /data-nodehub-license-pass/);
+    assert.match(scriptText, /data-udash-dispenser/);
+    const rootScript = await call(handler, LICENSE_PASS_WIDGET_ROOT_PATH, { origin: PARTNER_ORIGIN });
+    assert.equal(rootScript.status, 200);
+    assert.equal(await rootScript.text(), scriptText);
+    const embed = await call(handler, LICENSE_PASS_EMBED_PATH, { origin: PARTNER_ORIGIN });
+    assert.equal(embed.status, 200);
+    assert.match(embed.headers.get("content-type"), /text\/html/);
+    assert.match(embed.headers.get("content-security-policy"), /frame-ancestors \*/);
+    assert.equal(embed.headers.get("x-frame-options"), null);
+    const embedHtml = await embed.text();
+    assert.match(embedHtml, /Get a lease code/);
+    assert.equal(embedHtml.includes(token), false);
 
     const descriptor = await call(handler, `${LICENSE_PASS_WIDGET_ROUTE_PREFIX}${widgetId}`, { origin: PARTNER_ORIGIN });
     assert.equal(descriptor.status, 200);
