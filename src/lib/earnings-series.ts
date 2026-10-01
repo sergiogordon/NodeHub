@@ -46,13 +46,14 @@ export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumu
 
 // BigInt arithmetic keeps labels/totals exact. Only bounded chart coordinates
 // become floating point. Missing days or values start a new line segment.
-export function earningsGeometry(points: EarningsPoint[], options: { max?: bigint; plotStartX?: number; plotEndX?: number; maxBarWidth?: number } = {}) {
+export function earningsGeometry(points: EarningsPoint[], options: { max?: bigint; min?: bigint; plotStartX?: number; plotEndX?: number; maxBarWidth?: number } = {}) {
   let min = 0n, max = 0n;
   for (const point of points) if (point.amountMicros !== null) {
     if (point.amountMicros < min) min = point.amountMicros;
     if (point.amountMicros > max) max = point.amountMicros;
   }
   if (options.max !== undefined && options.max > max) max = options.max;
+  if (options.min !== undefined && options.min < min) min = options.min;
   // A sub-cent reward must not fill an entire chart whose axes both say $0.00.
   if (max > 0n && max < 10000n) max = 10000n;
   if (min < 0n && min > -10000n) min = -10000n;

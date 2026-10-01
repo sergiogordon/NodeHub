@@ -6,12 +6,13 @@ import { formatDate, formatRewardsUsd as formatRewards, utcDay } from "../lib/re
 import { maskIdentifier } from "../lib/license-display";
 import { formatRatioPercent, formatUptime } from "../lib/uptime-format";
 import { uptimeGeometry } from "../lib/uptime-series";
-import { CHART_END_X, CHART_START_X } from "../lib/chart-layout";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { LicensePerformanceChart } from "./license-performance-chart";
+import { ChartEmpty, ChartHeadline, ChartSkeleton, type ChartConfig } from "./ui/chart";
+import { PERCENT_DOMAIN, SeriesChart, type SeriesChartPoint } from "./series-chart";
 import { ActivityList, type ActivityPendingSummary, type ActivityShare } from "./activity-list";
 import { canEstimateUlo, type LicenseDistribution } from "../lib/license-share";
 import { estimateOwnerHistory } from "../lib/license-owner-history";
@@ -19,17 +20,30 @@ import { buildLicenseAnalytics, buildLicenseWindowAnalytics, type LicenseAnalyti
 
 export type HistoryContext = { identity: string; revision: number; onUnauthorized: () => void };
 
+const UPTIME_CONFIG: ChartConfig = { primary: { label: "Uptime", color: "var(--chart-1)" } };
+
 export function UptimeTrend({ data }: { data: LicenseHistoryData }) {
   const geometry = uptimeGeometry(data.daily, data.startDate, data.endDate);
-  return <Card className="chart-panel"><CardHeader><CardTitle>Uptime trend</CardTitle></CardHeader><CardContent>
-    <p className="panel-note mb-3">Daily uptime · UTC dates · {formatDate(data.startDate)} – {formatDate(data.endDate)}</p>
-    {geometry.points.length ? <svg viewBox="0 0 770 215" className="chart-svg h-auto min-h-40 w-full" role="img" aria-label="Daily license uptime">
-      {[0, 50, 100].map(percent => <g key={percent}><line x1={CHART_START_X} x2={CHART_END_X} y1={180 - percent * 1.5} y2={180 - percent * 1.5} stroke="var(--chart-grid)" strokeDasharray="4 4" /><text x="75" y={184 - percent * 1.5} textAnchor="end" fontSize="11" fill="var(--chart-label)">{percent}%</text></g>)}
-      <path d={geometry.line} fill="none" stroke="var(--chart-secondary)" strokeWidth="2.5" />
-      {geometry.points.map(point => <circle key={point.date} cx={point.x} cy={point.y} r="3" fill="var(--chart-secondary)"><title>{point.date + ": " + formatUptime(point.uptime)}</title></circle>)}
-      <text x={CHART_START_X} y="207" fontSize="11" fill="var(--chart-label)">{data.startDate}</text><text x={CHART_END_X} y="207" textAnchor="end" fontSize="11" fill="var(--chart-label)">{data.endDate}</text>
-    </svg> : <p className="py-8 text-sm text-[var(--text-muted)]">No uptime records returned in this period.</p>}
-    <p className="panel-note mt-3">Gaps mean uptime was not reported for that day, not zero uptime.</p>
+  const start = utcDay(data.startDate);
+  const end = utcDay(data.endDate);
+  const slots = start !== null && end !== null && end >= start ? Math.round((end - start) / 86400000) + 1 : 1;
+  const points: SeriesChartPoint[] = geometry.points.map((point, index) => ({
+    key: point.date,
+    slot: start === null ? index : Math.round((point.day - start) / 86400000),
+    value: point.uptime,
+    gapBefore: index > 0 && point.day - geometry.points[index - 1].day !== 86400000,
+    label: point.date + ": " + formatUptime(point.uptime),
+    title: point.date + ": " + formatUptime(point.uptime),
+    xLabel: formatDate(point.date),
+    tooltip: { title: formatDate(point.date) + " (UTC)", items: [{ key: "uptime", label: "Uptime", value: formatUptime(point.uptime), series: "primary", indicator: "line" }] },
+  }));
+  const average = geometry.points.length ? geometry.points.reduce((sum, point) => sum + (point.uptime ?? 0), 0) / geometry.points.length : null;
+  return <Card className="chart-panel"><CardHeader><CardTitle>Uptime trend</CardTitle><p className="panel-note mt-1">Daily uptime · UTC dates · {formatDate(data.startDate)} – {formatDate(data.endDate)}</p></CardHeader><CardContent>
+    {geometry.points.length ? <>
+      <div className="chart-summary"><ChartHeadline label="Average uptime" value={average === null ? "—" : formatUptime(average)} detail={`${geometry.points.length.toLocaleString()} reported days`} /></div>
+      <SeriesChart config={UPTIME_CONFIG} ariaLabel="Daily license uptime" points={points} slots={slots} type="area" domain={PERCENT_DOMAIN} height={216} />
+    </> : <ChartEmpty>No uptime records returned in this period.</ChartEmpty>}
+    <p className="chart-footnote">Gaps mean uptime was not reported for that day, not zero uptime.</p>
   </CardContent></Card>;
 }
 
@@ -145,7 +159,7 @@ export function LicenseHistory({ licenseId, identity, revision, onUnauthorized, 
       {!estimateAvailable && <p className="panel-note" role="status">ULO estimate unavailable: a valid recorded split with a nonzero UNO share is required.</p>}
       {share === "ulo" && ownerCurrent?.data?.daily.length === 0 && <p className="panel-note" role="status">No license-owner incentives returned for this period.</p>}
       {share === "ulo" && !estimateAvailable ? null
-        : !selectedResource || (!selectedData && selectedResource.loading) ? <p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />{share === "ulo" ? "Loading owner incentives for the ULO estimate." : "Loading license history…"}</p>
+        : !selectedResource || (!selectedData && selectedResource.loading) ? <div><p role="status" className="flex items-center gap-2 py-4 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />{share === "ulo" ? "Loading owner incentives for the ULO estimate…" : "Loading license history…"}</p><ChartSkeleton height={220} /></div>
           : selectedResource.error && !selectedData ? <div role="alert" className="state-callout p-4 text-sm"><p>{share === "ulo" ? "Owner incentives could not be fully loaded. ULO estimate is unavailable." : selectedResource.error}</p><Button className="mt-3" variant="outline" size="sm" onClick={retryHistory}>Retry history</Button></div>
             : selectedData ? <div>
               {refreshing && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Refreshing license history…</p>}

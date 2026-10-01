@@ -2,41 +2,53 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { DataTable } from "./data-table";
 import { formatDate, formatRewardsUsd as formatRewards } from "../lib/reward-format";
 import type { StatisticsOverview } from "../lib/bff-client";
+import { ChartEmpty, ChartHeadline, ChartLegend, ChartStat, type ChartConfig } from "./ui/chart";
+import { SeriesChart, microsDomain, type SeriesChartPoint } from "./series-chart";
 
 type HourlyRecord = StatisticsOverview["incentivesByHour"][number];
 
-function hourlyGeometry(rows: HourlyRecord[]) {
-  const valid = rows.filter(row => Number.isSafeInteger(row.hourUtc) && Number.isSafeInteger(row.sumMicros));
-  const min = Math.min(0, ...valid.map(row => row.sumMicros));
-  const max = Math.max(0, ...valid.map(row => row.sumMicros));
-  const scale = (value: number) => 190 - ((value - min) / (max - min || 1)) * 140;
-  const baseline = scale(0);
-  const byHour = new Map(valid.map(row => [row.hourUtc, row]));
-  return { valid, min, max, baseline, scale, byHour };
-}
+const HOUR_CONFIG: ChartConfig = { primary: { label: "Incentives (USD)", color: "var(--chart-1)" } };
+const hourLabel = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
 
 function HourlyIncentives({ rows }: { rows: HourlyRecord[] }) {
-  const geometry = hourlyGeometry(rows);
+  const valid = rows.filter(row => Number.isSafeInteger(row.hourUtc) && row.hourUtc >= 0 && row.hourUtc < 24 && Number.isSafeInteger(row.sumMicros));
+  const byHour = new Map(valid.map(row => [row.hourUtc, row]));
+  const peak = valid.reduce<HourlyRecord | null>((best, row) => best === null || row.sumMicros > best.sumMicros ? row : best, null);
+  const domain = microsDomain(valid.map(row => BigInt(row.sumMicros)));
+  const points: SeriesChartPoint[] = Array.from({ length: 24 }, (_, hour) => {
+    const row = byHour.get(hour);
+    const summary = row ? `${hourLabel(hour)} UTC · ${formatRewards(row.sumMicros)} · ${row.allocationCount.toLocaleString()} allocations` : `${hourLabel(hour)} UTC · no record returned`;
+    return {
+      key: String(hour),
+      slot: hour,
+      value: row ? row.sumMicros : null,
+      label: summary,
+      title: row ? summary : undefined,
+      xLabel: hourLabel(hour),
+      tooltip: {
+        title: `${hourLabel(hour)} UTC`,
+        items: row
+          ? [{ key: "rewards", label: "Incentives", value: formatRewards(row.sumMicros), series: "primary", indicator: "bar" }, { key: "allocations", label: "Allocations", value: row.allocationCount.toLocaleString(), indicator: "dot", color: "var(--chart-2)", muted: true }]
+          : [{ key: "none", label: "No record returned", value: "—", indicator: "dot", color: "var(--chart-2)", muted: true }],
+      },
+    };
+  });
   return <Card className="chart-panel">
     <CardHeader><CardTitle>Hourly incentives</CardTitle><p className="panel-note">Returned account incentives grouped by UTC hour.</p></CardHeader>
     <CardContent>
-      {!geometry.valid.length ? <p className="py-10 text-center text-sm text-[var(--text-muted)]">Hourly incentives are unavailable or no records were returned.</p> : <>
-        <p className="mb-3 text-xs text-[var(--text-muted)]">USD gross reward value · UTC hour · unreturned hours remain unplotted</p>
-        <svg className="chart-svg h-auto min-h-40 w-full" viewBox="0 0 790 225" role="img" aria-label="Hourly account incentives in USD">
-          {[50, 95, 140, 190].map(y => <line key={y} x1="35" x2="755" y1={y} y2={y} stroke="var(--chart-grid)" strokeDasharray="4 4" />)}
-          <line x1="35" x2="755" y1={geometry.baseline} y2={geometry.baseline} stroke="var(--chart-axis)" />
-          <text x="27" y="54" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(geometry.max)}</text>
-          <text x="27" y="194" textAnchor="end" fontSize="11" fill="var(--chart-label)">{formatRewards(geometry.min)}</text>
-          {[0, 6, 12, 18, 23].map(hour => <text key={hour} x={35 + hour * 31} y="215" textAnchor={hour === 0 ? "start" : hour === 23 ? "end" : "middle"} fontSize="11" fill="var(--chart-label)">{String(hour).padStart(2, "0")}:00</text>)}
-          {[...geometry.byHour.entries()].map(([hour, row]) => {
-            const y = geometry.scale(row.sumMicros);
-            const x = 28 + hour * 31;
-            return <rect key={hour} x={x} y={Math.min(y, geometry.baseline)} width="16" height={Math.abs(geometry.baseline - y)} rx="3" fill="var(--chart-bar)"><title>{`${String(hour).padStart(2, "0")}:00 UTC · ${formatRewards(row.sumMicros)} · ${row.allocationCount.toLocaleString()} allocations`}</title></rect>;
-          })}
-        </svg>
+      {!valid.length ? <ChartEmpty>Hourly incentives are unavailable or no records were returned.</ChartEmpty> : <>
+        <div className="chart-summary">
+          <div className="chart-summary-stats">
+            <ChartHeadline label={`Peak hour · ${hourLabel(peak!.hourUtc)} UTC`} value={formatRewards(peak!.sumMicros)} detail={`${peak!.allocationCount.toLocaleString()} allocations`} />
+            <ChartStat label="Hours returned" value={`${valid.length} of 24`} />
+          </div>
+          <ChartLegend items={[{ key: "rewards", label: "USD gross reward value", indicator: "bar", series: "primary" }]} config={HOUR_CONFIG} />
+        </div>
+        <SeriesChart config={HOUR_CONFIG} ariaLabel="Hourly account incentives in USD" points={points} slots={24} type="bar" domain={domain} height={232} maxBarWidth={18} xLabelSpacing={48} />
+        <p className="chart-footnote">UTC hour · unreturned hours remain unplotted.</p>
         <details className="mt-3 text-sm text-[var(--text-muted)]">
           <summary className="min-h-11 cursor-pointer py-3">View hourly incentive data</summary>
-          <DataTable label="Hourly incentives" headers={["Hour (UTC)", "Rewards (USD)", "Allocations"]} rows={geometry.valid.sort((a, b) => a.hourUtc - b.hourUtc).map(row => [`${String(row.hourUtc).padStart(2, "0")}:00`, formatRewards(row.sumMicros), row.allocationCount.toLocaleString()])} empty="No hourly incentives returned." />
+          <DataTable label="Hourly incentives" headers={["Hour (UTC)", "Rewards (USD)", "Allocations"]} rows={[...valid].sort((a, b) => a.hourUtc - b.hourUtc).map(row => [hourLabel(row.hourUtc), formatRewards(row.sumMicros), row.allocationCount.toLocaleString()])} empty="No hourly incentives returned." />
         </details>
       </>}
     </CardContent>

@@ -10,6 +10,7 @@ import { formatUptime } from "../lib/uptime-format";
 import { sourceLabel } from "../lib/source-labels";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
+import { ChartSkeleton } from "./ui/chart";
 import { MetricStrip } from "./metric-strip";
 import { AttentionCenter } from "./attention-center";
 import { Trend } from "./earnings-trend";
@@ -102,7 +103,8 @@ export function DashboardWidgetView({ widget, context, history, onRangeChange }:
   ]} />;
   if (widget.type === "reward-history") return <Trend daily={context.data.daily} unavailable={context.missing.includes("rewards.daily-statistics")} overview widget={{ title: widget.title, range: widget.range as EarningsRange, display: widget.display as "bar" | "line" | "area" }} />;
   if (widget.type === "license-history") {
-    if (!history?.data) return <Unavailable title={widget.title}>{history?.error ?? "Loading license history…"}</Unavailable>;
+    if (!history?.data && !history?.error) return <Card className="chart-panel"><CardHeader><CardTitle>{widget.title}</CardTitle></CardHeader><CardContent><ChartSkeleton label="Loading license history…" height={220} /></CardContent></Card>;
+    if (!history.data) return <Unavailable title={widget.title}>{history.error}</Unavailable>;
     return <div>{history.refreshError && <p role="status" className="panel-note">{history.refreshError}</p>}<LicensePerformanceChart data={history.data} widget={{ title: widget.title, display: widget.display as "bar" | "line" | "area" }} /><Freshness source="Owned license history" observedAt={history.data.fetchedAt} /></div>;
   }
   if (widget.type === "ranking") return <RankWidget widget={widget} context={context} />;
