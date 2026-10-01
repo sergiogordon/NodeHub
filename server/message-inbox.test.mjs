@@ -134,14 +134,55 @@ test('pagination preserves PostgreSQL microseconds instead of skipping the remai
   assert.match(inboxProviderPath(selection), /100900Z/);
 });
 
-test('live details without licenseId fail closed until the subject-bound route is verified', async () => {
+test('live details without licenseId bind through a subject-checked summary and fail closed otherwise', async () => {
   const record = { conversation: { id: 'thread', leaseId: 'previous', unoUserId: 'uno', uloUserId: 'ulo' }, messages: [] };
-  const live = createLiveData({ request: async path => {
+  const session = { subjectId: 'uno', accessToken: 'session-token' };
+  let summary = [{ id: 'thread', licenseId: 'license', unoUserId: 'uno' }];
+  const listCalls = [];
+  const live = createLiveData({ request: async (path, init) => {
     if (path.endsWith('messaging_conversation_get')) return record;
+    if (path.includes('messaging_conversations_list?')) {
+      listCalls.push({ path, init });
+      return summary;
+    }
     if (path.includes('eligibility')) return [];
     throw new Error(path);
   } });
-  await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'uno' }, { licenseId: 'license', conversationId: 'thread' }), /MESSAGING_LICENSE_UNVERIFIED/);
+  const target = await live.readOwnedMessagingTarget(session, { licenseId: 'license', conversationId: 'thread' });
+  assert.equal(target.licenseId, 'license');
+  assert.equal(target.eligibility.isEligible, false);
+  assert.equal(target.eligibility.reason, 'HISTORICAL_CONVERSATION');
+  assert.equal(listCalls.length, 1);
+  assert.equal(listCalls[0].init.accessToken, 'session-token');
+  assert.deepEqual(listCalls[0].init.body, {});
+  assert.match(listCalls[0].path, /\/rest\/v1\/rpc\/messaging_conversations_list\?select=id,licenseId,unoUserId&limit=2&id=eq\.thread$/);
+  assert.doesNotMatch(listCalls[0].path, /licenseId=eq/);
+
+  summary = [{ id: 'thread', licenseId: 'license', unoUserId: 'other' }];
+  await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId: 'license', conversationId: 'thread' }), { code: 'UPSTREAM_SUBJECT_MISMATCH', status: 401 });
+  summary = [{ id: 'thread', licenseId: 'license' }];
+  await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId: 'license', conversationId: 'thread' }), { code: 'UPSTREAM_SUBJECT_MISMATCH', status: 401 });
+  summary = [{ id: 'thread', licenseId: 'other', unoUserId: 'uno' }];
+  await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId: 'license', conversationId: 'thread' }), { code: 'MESSAGING_LICENSE_MISMATCH', status: 502 });
+  summary = [{ id: 'thread', unoUserId: 'uno' }];
+  await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId: 'license', conversationId: 'thread' }), { code: 'MESSAGING_LICENSE_UNVERIFIED', status: 503 });
+  summary = [];
+  await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId: 'license', conversationId: 'thread' }), { code: 'MESSAGING_LICENSE_UNVERIFIED', status: 503 });
+  summary = [{ id: 'thread', licenseId: 'license', unoUserId: 'uno' }, { id: 'thread', licenseId: 'license', unoUserId: 'uno' }];
+  await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId: 'license', conversationId: 'thread' }), { code: 'MESSAGING_LICENSE_UNVERIFIED', status: 503 });
+  summary = [{ id: 'other', licenseId: 'license', unoUserId: 'uno' }];
+  await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId: 'license', conversationId: 'thread' }), { code: 'MESSAGING_CONVERSATION_MISMATCH', status: 502 });
+});
+
+test('an unsafe conversation id is not interpolated into the summary filter', async () => {
+  let listCalls = 0;
+  const live = createLiveData({ request: async path => {
+    if (path.endsWith('messaging_conversation_get')) return { conversation: { id: 'bad id', leaseId: 'previous', unoUserId: 'uno', uloUserId: 'ulo' }, messages: [] };
+    if (path.includes('messaging_conversations_list')) { listCalls += 1; return []; }
+    throw new Error(path);
+  } });
+  await assert.rejects(live.readOwnedMessagingTarget({ subjectId: 'uno', accessToken: 'session-token' }, { licenseId: 'license', conversationId: 'bad id' }), { code: 'MESSAGING_LICENSE_UNVERIFIED', status: 503 });
+  assert.equal(listCalls, 0);
 });
 
 test('scheduled unread discovery pages projected provider rows by a durable id cursor', async () => {
