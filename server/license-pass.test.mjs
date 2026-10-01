@@ -66,17 +66,32 @@ function fixture({ store = createInMemoryLicensePassStore(), now = () => START, 
     // licenses the session's own account holds.
     readOwnedLicenses: async (session, licenseIds) => {
       calls.push({ kind: "read", licenseIds: [...licenseIds] });
-      return licenseIds.map((id) => licenses[id]).filter(Boolean);
+      return licenseIds.map((id) => licenses[id]).filter(Boolean).map(row => ({ flagged: false, inTransit: false, ...row }));
     },
     request,
-    env,
+    env: { NODEHUB_LICENSE_PASS_PILOT_TENANT: tenants.a, ...env },
     now,
     origin: ORIGIN,
     writeGate,
     settingsCommand: writeCommands?.settingsCommand,
     command: writeCommands?.command,
   });
-  return { feature, store, calls };
+  if (!writeCommands) return { feature, store, calls };
+  // Explicit approved fake-provider fixtures use the new safe policy and a
+  // simulated trusted browser Origin; the legacy compatibility tests stay on
+  // the original config routes.
+  const guardedFeature = { ...feature, claim: body => feature.claim(body, { origin: ORIGIN }), ownerUpdate: async (ctx, body) => {
+    let data = (await feature.ownerConfig(ctx)).data;
+    if (!data.widget) data = (await feature.ownerPassUpdate(ctx, { action: "create", name: body.name ?? "Synthetic pass", terms: body.terms, policy: { hardLimit: 1000, allowedOrigins: [ORIGIN] } })).data;
+    let result = await feature.ownerPassUpdate(ctx, { ...body, widgetId: data.widget.widgetId, expectedRevision: data.widget.revision });
+    if (body.action === "publish" && result.data.widget.state === "closed") {
+      const token = result.data.token;
+      result = await feature.ownerPassUpdate(ctx, { widgetId: data.widget.widgetId, expectedRevision: result.data.widget.revision, action: "open" });
+      result.data.token = token;
+    }
+    return result;
+  } };
+  return { feature: guardedFeature, store, calls };
 }
 
 /** Publish, add every eligible license, and hand back the claim credentials. */

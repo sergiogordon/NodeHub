@@ -14,6 +14,7 @@ function fixtureHandler() {
       NODE_ENV: "development",
       BFF_MODE: "fixture",
       BFF_DEMO_SESSION: "1",
+      NODEHUB_LICENSE_PASS_PILOT_TENANT: "acct_fixture_license_pass_widget_00000000",
       UNETWORK_ALLOWED_ORIGINS: ORIGIN,
     },
     upstreamFetch: async () => { throw new Error("provider must not be reached"); },
@@ -29,22 +30,60 @@ function call(handler, pathname, { method = "GET", origin = ORIGIN, body, header
 }
 
 describe("License Pass BFF boundary", () => {
+  it("protects the account-scoped pass list and every setting action with session and origin checks", async () => {
+    const handler = fixtureHandler();
+    const route = "/api/license-pass/passes";
+    for (const action of ["create", "save", "publish", "open", "close", "add-pool", "remove-pool"]) {
+      for (const origin of [PARTNER_ORIGIN, null]) {
+        const response = await call(handler, route, { method: "POST", origin, body: { action } });
+        assert.equal(response.status, 403, `${action} must reject ${origin}`);
+      }
+    }
+    assert.equal((await call(handler, route, { origin: PARTNER_ORIGIN })).status, 403);
+    const anonymous = createBffRequestHandler({ env: { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: ORIGIN }, upstreamFetch: async () => { throw new Error("no provider"); } });
+    assert.equal((await call(anonymous, route)).status, 401);
+    assert.equal((await call(anonymous, route, { method: "POST", body: { action: "create" } })).status, 401);
+    const created = await call(handler, route, { method: "POST", body: { action: "create", name: "Scoped pass", leaseTerms: { sharePercentage: 35 } } });
+    assert.equal(created.status, 200, await created.clone().text());
+    const data = (await created.json()).data;
+    assert.equal(data.widget.state, "closed");
+    assert.equal(data.terms.unoSharePercentage, 65);
+    assert.equal(data.terms.sharePercentage, 35);
+    assert.equal((await call(handler, `${route}?widgetId=${data.widget.widgetId}`)).status, 200);
+    assert.equal((await call(handler, `${route}?widgetId=widget_other_account_1`)).status, 404);
+    assert.equal((await call(handler, route, { method: "POST", body: { action: "close", widgetId: "widget_other_account_1", expectedRevision: 1 } })).status, 404);
+  });
   it("does not let deployment flags bypass the source-controlled issuing approval", () => {
     assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1" }), false);
     assert.equal(licensePassIssuingEnabledFromEnv({ NODEHUB_LICENSE_PASS_ISSUING: "1" }), false);
     assert.equal(licensePassIssuingEnabledFromEnv({ UNETWORK_LIVE_MUTATIONS: "1" }), false);
   });
 
+  it("keeps legacy config reads compatible but refuses public reservations without the v2 policy", async () => {
+    const handler = fixtureHandler();
+    const saved = await call(handler, LICENSE_PASS_CONFIG_ROUTE, { method: "POST", body: { action: "publish", name: "Legacy fixture pass" } });
+    assert.equal(saved.status, 200);
+    const { widget, token } = (await saved.json()).data;
+    assert.equal((await call(handler, LICENSE_PASS_CONFIG_ROUTE)).status, 200);
+    const response = await call(handler, LICENSE_PASS_CLAIM_ROUTE, { method: "POST", origin: PARTNER_ORIGIN, body: { widgetId: widget.widgetId, token, requestKey: "synthetic-legacy-request-key" } });
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error.code, "LICENSE_PASS_POLICY_REQUIRED");
+  });
+
   it("serves the token-only widget contract cross-origin and keeps live generation gated", async () => {
     const handler = fixtureHandler();
-    const published = await call(handler, LICENSE_PASS_CONFIG_ROUTE, { method: "POST", body: { action: "publish", name: "Fixture pass" } });
+    const route = "/api/license-pass/passes";
+    let config = (await (await call(handler, route, { method: "POST", body: { action: "create", name: "Fixture pass", policy: { hardLimit: 10, allowedOrigins: [PARTNER_ORIGIN] } } })).json()).data;
+    const published = await call(handler, route, { method: "POST", body: { action: "publish", widgetId: config.widget.widgetId, expectedRevision: config.widget.revision } });
     assert.equal(published.status, 200, await published.clone().text());
     const publishedBody = await published.json();
     const widgetId = publishedBody.data.widget.widgetId;
     const token = publishedBody.data.token;
     assert.equal(typeof token, "string");
 
-    const added = await call(handler, LICENSE_PASS_CONFIG_ROUTE, { method: "POST", body: { action: "add-pool", licenseIds: ["fixture-pass-license-1"] } });
+    config = publishedBody.data;
+    config = (await (await call(handler, route, { method: "POST", body: { action: "open", widgetId, expectedRevision: config.widget.revision } })).json()).data;
+    const added = await call(handler, route, { method: "POST", body: { action: "add-pool", widgetId, expectedRevision: config.widget.revision, licenseIds: ["fixture-pass-license-1"] } });
     assert.equal(added.status, 200, await added.clone().text());
 
     const script = await call(handler, LICENSE_PASS_WIDGET_SCRIPT_PATH, { origin: PARTNER_ORIGIN });

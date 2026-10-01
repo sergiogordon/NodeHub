@@ -10,13 +10,14 @@ function harness({ count = 3, readMode = "confirmed", readLeaseCode: readLeaseCo
   const store = createInMemoryLicensePassStore();
   const rows = new Map(Array.from({ length: count }, (_, index) => {
     const id = `license-${index}`;
-    return [id, { id, alias: `License ${index}`, isLeased: false, isBound: false, ownerWalletAddress: WALLET }];
+    return [id, { id, alias: `License ${index}`, isLeased: false, isBound: false, flagged: false, inTransit: false, ownerWalletAddress: WALLET }];
   }));
   const calls = [];
   let leaseVisible = readMode === "confirmed";
   const session = { tenantId: "acct_aaaaaaaa", walletAddress: WALLET, accessToken: "provider-session" };
   const feature = createLicensePass({
     store,
+    env: { NODEHUB_LICENSE_PASS_PILOT_TENANT: "acct_aaaaaaaa" },
     sessions: { requireSession: async () => session, requireTenantSession: async () => session },
     providerSessionForTenant: async () => session,
     readOwnedLicenses: async (_session, ids) => ids.map(id => rows.get(id)).filter(Boolean),
@@ -31,13 +32,20 @@ function harness({ count = 3, readMode = "confirmed", readLeaseCode: readLeaseCo
     now,
     rateLimit,
   });
-  return { feature, store, rows, calls, setLeaseVisible: value => { leaseVisible = value; } };
+  const browserFeature = { ...feature, request: (body, options) => feature.request(body, { origin: "https://partner.example", ...options }) };
+  return { feature: browserFeature, store, rows, calls, setLeaseVisible: value => { leaseVisible = value; } };
 }
 
 async function published(state, ids = ["license-0", "license-1", "license-2"]) {
-  const result = await state.feature.ownerUpdate({}, { action: "publish", name: "Public dispenser" });
-  await state.feature.ownerUpdate({}, { action: "add-pool", licenseIds: ids });
-  return { widgetId: result.data.widget.widgetId, token: result.data.token };
+  let data = (await state.feature.ownerPassUpdate({}, { action: "create", name: "Public dispenser", policy: { hardLimit: 1000, allowedOrigins: ["https://partner.example"] } })).data;
+  const update = async (action, body = {}) => {
+    data = (await state.feature.ownerPassUpdate({}, { widgetId: data.widget.widgetId, expectedRevision: data.widget.revision, action, ...body })).data;
+  };
+  await update("publish");
+  const token = data.token;
+  await update("open");
+  await update("add-pool", { licenseIds: ids });
+  return { widgetId: data.widget.widgetId, token };
 }
 
 describe("public license dispenser", () => {

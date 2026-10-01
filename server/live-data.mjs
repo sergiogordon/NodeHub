@@ -726,14 +726,18 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     for (const licenseId of [...new Set(licenseIds)]) {
       const identity = identities.get(licenseId);
       if (!identity) continue;
-      const { row } = await readOwnedLicenseRow(session, licenseId);
+      const { row, identity: freshIdentity } = await readOwnedLicenseRow(session, licenseId);
       targets.push({
         id: row.id,
         alias: row.alias ?? identity.alias ?? null,
-        isBound: identity.isBound ?? row.isBound ?? null,
-        isLeased: identity.isLeased ?? row.isLeased ?? null,
+        isBound: freshIdentity.isBound === true || row.isBound === true ? true : freshIdentity.isBound ?? row.isBound ?? null,
+        isLeased: freshIdentity.isLeased === true || row.isLeased === true ? true : freshIdentity.isLeased ?? row.isLeased ?? null,
         leaseId: row.leaseId ?? null,
         ownerWalletAddress: row.ownerWalletAddress ?? null,
+        flagged: freshIdentity.flagged === true || row.flagged === true ? true : row.flagged ?? freshIdentity.flagged ?? null,
+        flagReason: row.flagReason ?? null,
+        inTransit: freshIdentity.inTransit === true || row.inTransit === true ? true : row.inTransit ?? freshIdentity.inTransit ?? null,
+        leaseState: row.leaseState ?? null,
       });
     }
     return targets;

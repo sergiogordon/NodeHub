@@ -1,0 +1,293 @@
+{
+  "starting_main": "c0df463939f44f65a522bc63c24cdfd9d15cbd62",
+  "current_main": "57e6bff1882301376b604d43d30a252b1914dc07",
+  "runtime": "Node 24.21.0 on Windows",
+  "starting_baseline_bff": {
+    "counts": {
+      "tests": 1119,
+      "pass": 1108,
+      "fail": 11
+    },
+    "failure_locations": [
+      "server\\account-plan-render.test.mjs:1:1",
+      "server\\audit-log.test.mjs:322:3",
+      "server\\auth-persistence.test.mjs:11:1",
+      "server\\auth-persistence.test.mjs:31:1",
+      "server\\earning-license-history.test.mjs:57:1",
+      "server\\production-http.test.mjs:67:1",
+      "server\\public-entry.test.mjs:1:1",
+      "server\\session-client.test.mjs:1:1",
+      "server\\session-ocr.test.mjs:1:1",
+      "server\\storage\\d1-license-pass-store.test.mjs:127:1",
+      "server\\tenant-directory.test.mjs:129:1",
+      "server\\wallet-session.test.mjs:192:1"
+    ]
+  },
+  "feature_bff": {
+    "counts": {
+      "tests": 1141,
+      "pass": 1130,
+      "fail": 11
+    },
+    "failure_locations": [
+      "server\\account-plan-render.test.mjs:1:1",
+      "server\\audit-log.test.mjs:322:3",
+      "server\\auth-persistence.test.mjs:11:1",
+      "server\\auth-persistence.test.mjs:31:1",
+      "server\\earning-license-history.test.mjs:57:1",
+      "server\\production-http.test.mjs:67:1",
+      "server\\public-entry.test.mjs:1:1",
+      "server\\session-client.test.mjs:1:1",
+      "server\\session-ocr.test.mjs:1:1",
+      "server\\storage\\d1-license-pass-store.test.mjs:127:1",
+      "server\\tenant-directory.test.mjs:129:1",
+      "server\\wallet-session.test.mjs:192:1"
+    ]
+  },
+  "baseline_ci": {
+    "counts": {
+      "tests": 119,
+      "pass": 93,
+      "fail": 26
+    },
+    "failure_locations": [
+      "scripts\\deploy-workflow.test.mjs:1:1",
+      "scripts\\nightly-review-range.test.mjs:94:1",
+      "scripts\\nightly-review-range.test.mjs:113:1",
+      "scripts\\nightly-review-range.test.mjs:140:1",
+      "scripts\\nightly-review-range.test.mjs:155:1",
+      "scripts\\nightly-review-range.test.mjs:189:1",
+      "scripts\\nightly-review-range.test.mjs:204:1",
+      "scripts\\nightly-review-range.test.mjs:222:1",
+      "scripts\\nightly-review-range.test.mjs:258:1",
+      "scripts\\nightly-review-range.test.mjs:295:1",
+      "scripts\\ocr-ci.test.mjs:735:1",
+      "scripts\\ocr-ci.test.mjs:844:1",
+      "scripts\\ocr-ci.test.mjs:943:1",
+      "scripts\\ocr-ci.test.mjs:986:1",
+      "scripts\\ocr-ci.test.mjs:1038:1",
+      "scripts\\ocr-ci.test.mjs:1062:1",
+      "scripts\\ocr-ci.test.mjs:1085:1",
+      "scripts\\ocr-ci.test.mjs:1504:1",
+      "scripts\\ocr-ci.test.mjs:1547:1",
+      "scripts\\ocr-ci.test.mjs:1606:1",
+      "scripts\\ocr-ci.test.mjs:1708:1",
+      "scripts\\ocr-ci.test.mjs:1746:1",
+      "scripts\\ocr-ci.test.mjs:1774:1",
+      "scripts\\ocr-ci.test.mjs:1807:1",
+      "scripts\\ocr-provider.test.mjs:48:1",
+      "scripts\\ocr-provider.test.mjs:63:1"
+    ]
+  },
+  "feature_ci": {
+    "counts": {
+      "tests": 119,
+      "pass": 93,
+      "fail": 26
+    },
+    "failure_locations": [
+      "scripts\\deploy-workflow.test.mjs:1:1",
+      "scripts\\nightly-review-range.test.mjs:94:1",
+      "scripts\\nightly-review-range.test.mjs:113:1",
+      "scripts\\nightly-review-range.test.mjs:140:1",
+      "scripts\\nightly-review-range.test.mjs:155:1",
+      "scripts\\nightly-review-range.test.mjs:189:1",
+      "scripts\\nightly-review-range.test.mjs:204:1",
+      "scripts\\nightly-review-range.test.mjs:222:1",
+      "scripts\\nightly-review-range.test.mjs:258:1",
+      "scripts\\nightly-review-range.test.mjs:295:1",
+      "scripts\\ocr-ci.test.mjs:735:1",
+      "scripts\\ocr-ci.test.mjs:844:1",
+      "scripts\\ocr-ci.test.mjs:943:1",
+      "scripts\\ocr-ci.test.mjs:986:1",
+      "scripts\\ocr-ci.test.mjs:1038:1",
+      "scripts\\ocr-ci.test.mjs:1062:1",
+      "scripts\\ocr-ci.test.mjs:1085:1",
+      "scripts\\ocr-ci.test.mjs:1504:1",
+      "scripts\\ocr-ci.test.mjs:1547:1",
+      "scripts\\ocr-ci.test.mjs:1606:1",
+      "scripts\\ocr-ci.test.mjs:1708:1",
+      "scripts\\ocr-ci.test.mjs:1746:1",
+      "scripts\\ocr-ci.test.mjs:1774:1",
+      "scripts\\ocr-ci.test.mjs:1807:1",
+      "scripts\\ocr-provider.test.mjs:48:1",
+      "scripts\\ocr-provider.test.mjs:63:1"
+    ]
+  },
+  "focused": {
+    "counts": {
+      "tests": 89,
+      "pass": 89,
+      "fail": 0
+    },
+    "failure_locations": []
+  },
+  "new_bff_failures": [],
+  "new_ci_failures": [],
+  "audits": [
+    {
+      "check": "security:scan",
+      "exit_code": 0
+    },
+    {
+      "check": "audit:contracts",
+      "exit_code": 0
+    },
+    {
+      "check": "audit:client",
+      "exit_code": 0
+    },
+    {
+      "check": "audit:bundle",
+      "exit_code": 0
+    }
+  ],
+  "worker_dry_runs": {
+    "development": 0,
+    "staging": 0,
+    "production": 0
+  },
+  "library_upload": {
+    "saved": false,
+    "reason": "Library prepare_uploads is not available in the Windows helper runtime"
+  },
+  "current_main_baseline_bff": {
+    "counts": {
+      "tests": 1119,
+      "pass": 1108,
+      "fail": 11
+    },
+    "failure_locations": [
+      "server\\account-plan-render.test.mjs:1:1",
+      "server\\audit-log.test.mjs:322:3",
+      "server\\auth-persistence.test.mjs:11:1",
+      "server\\auth-persistence.test.mjs:31:1",
+      "server\\earning-license-history.test.mjs:57:1",
+      "server\\production-http.test.mjs:67:1",
+      "server\\public-entry.test.mjs:1:1",
+      "server\\session-client.test.mjs:1:1",
+      "server\\session-ocr.test.mjs:1:1",
+      "server\\storage\\d1-license-pass-store.test.mjs:127:1",
+      "server\\tenant-directory.test.mjs:129:1",
+      "server\\wallet-session.test.mjs:192:1"
+    ]
+  },
+  "current_main_feature_bff": {
+    "counts": {
+      "tests": 1141,
+      "pass": 1130,
+      "fail": 11
+    },
+    "failure_locations": [
+      "server\\account-plan-render.test.mjs:1:1",
+      "server\\audit-log.test.mjs:322:3",
+      "server\\auth-persistence.test.mjs:11:1",
+      "server\\auth-persistence.test.mjs:31:1",
+      "server\\earning-license-history.test.mjs:57:1",
+      "server\\production-http.test.mjs:67:1",
+      "server\\public-entry.test.mjs:1:1",
+      "server\\session-client.test.mjs:1:1",
+      "server\\session-ocr.test.mjs:1:1",
+      "server\\storage\\d1-license-pass-store.test.mjs:127:1",
+      "server\\tenant-directory.test.mjs:129:1",
+      "server\\wallet-session.test.mjs:192:1"
+    ]
+  },
+  "current_main_baseline_ci": {
+    "counts": {
+      "tests": 119,
+      "pass": 93,
+      "fail": 26
+    },
+    "failure_locations": [
+      "scripts\\deploy-workflow.test.mjs:1:1",
+      "scripts\\nightly-review-range.test.mjs:94:1",
+      "scripts\\nightly-review-range.test.mjs:113:1",
+      "scripts\\nightly-review-range.test.mjs:140:1",
+      "scripts\\nightly-review-range.test.mjs:155:1",
+      "scripts\\nightly-review-range.test.mjs:189:1",
+      "scripts\\nightly-review-range.test.mjs:204:1",
+      "scripts\\nightly-review-range.test.mjs:222:1",
+      "scripts\\nightly-review-range.test.mjs:258:1",
+      "scripts\\nightly-review-range.test.mjs:295:1",
+      "scripts\\ocr-ci.test.mjs:735:1",
+      "scripts\\ocr-ci.test.mjs:844:1",
+      "scripts\\ocr-ci.test.mjs:943:1",
+      "scripts\\ocr-ci.test.mjs:986:1",
+      "scripts\\ocr-ci.test.mjs:1038:1",
+      "scripts\\ocr-ci.test.mjs:1062:1",
+      "scripts\\ocr-ci.test.mjs:1085:1",
+      "scripts\\ocr-ci.test.mjs:1504:1",
+      "scripts\\ocr-ci.test.mjs:1547:1",
+      "scripts\\ocr-ci.test.mjs:1606:1",
+      "scripts\\ocr-ci.test.mjs:1708:1",
+      "scripts\\ocr-ci.test.mjs:1746:1",
+      "scripts\\ocr-ci.test.mjs:1774:1",
+      "scripts\\ocr-ci.test.mjs:1807:1",
+      "scripts\\ocr-provider.test.mjs:48:1",
+      "scripts\\ocr-provider.test.mjs:63:1"
+    ]
+  },
+  "current_main_feature_ci": {
+    "counts": {
+      "tests": 119,
+      "pass": 93,
+      "fail": 26
+    },
+    "failure_locations": [
+      "scripts\\deploy-workflow.test.mjs:1:1",
+      "scripts\\nightly-review-range.test.mjs:94:1",
+      "scripts\\nightly-review-range.test.mjs:113:1",
+      "scripts\\nightly-review-range.test.mjs:140:1",
+      "scripts\\nightly-review-range.test.mjs:155:1",
+      "scripts\\nightly-review-range.test.mjs:189:1",
+      "scripts\\nightly-review-range.test.mjs:204:1",
+      "scripts\\nightly-review-range.test.mjs:222:1",
+      "scripts\\nightly-review-range.test.mjs:258:1",
+      "scripts\\nightly-review-range.test.mjs:295:1",
+      "scripts\\ocr-ci.test.mjs:735:1",
+      "scripts\\ocr-ci.test.mjs:844:1",
+      "scripts\\ocr-ci.test.mjs:943:1",
+      "scripts\\ocr-ci.test.mjs:986:1",
+      "scripts\\ocr-ci.test.mjs:1038:1",
+      "scripts\\ocr-ci.test.mjs:1062:1",
+      "scripts\\ocr-ci.test.mjs:1085:1",
+      "scripts\\ocr-ci.test.mjs:1504:1",
+      "scripts\\ocr-ci.test.mjs:1547:1",
+      "scripts\\ocr-ci.test.mjs:1606:1",
+      "scripts\\ocr-ci.test.mjs:1708:1",
+      "scripts\\ocr-ci.test.mjs:1746:1",
+      "scripts\\ocr-ci.test.mjs:1774:1",
+      "scripts\\ocr-ci.test.mjs:1807:1",
+      "scripts\\ocr-provider.test.mjs:48:1",
+      "scripts\\ocr-provider.test.mjs:63:1"
+    ]
+  },
+  "current_main_integration": {
+    "patch_applies_cleanly": true,
+    "pr38_assets_unchanged": true,
+    "lint_build": 0,
+    "checks": {
+      "ci_exit": 1,
+      "audits": [
+        {
+          "check": "security:scan",
+          "exit_code": 0
+        },
+        {
+          "check": "audit:contracts",
+          "exit_code": 0
+        },
+        {
+          "check": "audit:client",
+          "exit_code": 0
+        },
+        {
+          "check": "audit:bundle",
+          "exit_code": 0
+        }
+      ],
+      "worker_exit": 0
+    }
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "mode": "local-synthetic-only",
+  "browser": "headless Chromium",
+  "passes": [
+    {
+      "name": "Partner A",
+      "unoSharePercentage": 75,
+      "uloSharePercentage": 25,
+      "licenseId": "fixture-pass-license-1"
+    },
+    {
+      "name": "Partner B",
+      "unoSharePercentage": 30,
+      "uloSharePercentage": 70,
+      "licenseId": "fixture-pass-license-2"
+    }
+  ],
+  "repeatedCancelledEdits": true,
+  "rotationPreservesPause": true,
+  "pauseResume": true,
+  "errors": [],
+  "views": [
+    {
+      "width": 375,
+      "overflow": false,
+      "screenshot": "portal-375.png"
+    },
+    {
+      "width": 768,
+      "overflow": false,
+      "screenshot": "portal-768.png"
+    },
+    {
+      "width": 1280,
+      "overflow": false,
+      "screenshot": "portal-1280.png"
+    },
+    {
+      "width": 1440,
+      "overflow": false,
+      "screenshot": "portal-1440.png"
+    }
+  ]
+}

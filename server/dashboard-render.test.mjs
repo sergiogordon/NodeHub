@@ -770,10 +770,11 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
 
   const dispenserSource = readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8");
   const licensePass = render("DispenserWorkspace", dispenserProps({ indexedAt: today + "T11:00:00.000Z", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }] }));
-  assert.match(licensePass, /Loading durable dispenser configuration/); assert.match(dispenserSource, /Public dispenser/); assert.match(dispenserSource, /Pool inventory/); assert.match(dispenserSource, /Dispenser activity/);
-  assert.match(dispenserSource, /Configured membership is durable/); assert.match(dispenserSource, /Visitors receive a lease code/);
+  assert.match(licensePass, /Loading durable dispenser configuration/); assert.match(dispenserSource, /Pass settings/); assert.match(dispenserSource, /Pool inventory/); assert.match(dispenserSource, /Dispenser activity/);
+  assert.match(dispenserSource, /Pools are exclusive/); assert.match(dispenserSource, /Each pass has its own terms, token and exclusive license pool/);
   assert.doesNotMatch(licensePass, /Prepare local draft|Publishing unavailable|Build a license pass/);
-  assert.match(dispenserSource, /getLicensePassConfig/); assert.match(dispenserSource, /updateLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
+  assert.match(dispenserSource, /getLicensePasses/); assert.match(dispenserSource, /updateScopedLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
+  for (const label of ["Cancel edits", "Allowed site origins", "Lifetime hard issuance limit", "UNO", "ULO", "Stop new requests at", "Pause pass"]) assert.ok(dispenserSource.includes(label));
   assert.match(dispenserSource, /Configured in pool/); assert.match(dispenserSource, /Currently allocatable/);
   assert.match(dispenserSource, /isCompleteLicenseSnapshot/); assert.match(dispenserSource, /resolveLicensePassHandoff/); assert.match(dispenserSource, /useLicenseDirectorySearch/); assert.match(dispenserSource, /LicenseDirectoryPagination/);
   assert.match(dispenserSource, /selected from Licenses/); assert.match(dispenserSource, /different account/); assert.match(dispenserSource, /complete account inventory is still being built/);
