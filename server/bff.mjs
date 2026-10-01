@@ -2438,7 +2438,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if ([...url.searchParams.keys()].length) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
           const fetchedAt = new Date().toISOString();
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { source: "synthetic-fixture", totalLicenses: 1000, coverage: "complete", startedAt: new Date(Date.now() - 30 * 86_400_000).toISOString(), fetchedAt, rows: demoFixture.statistics.licensePerformance, metadataCoverage: { groups: "complete" } }, sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-performance", state: "ok" }] }, requestId, allowedOrigin);
-        } else if (["/api/licenses/history", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(url.pathname)) {
+        } else if (["/api/licenses/history", "/api/licenses/owner-rewards", "/api/licenses/management", "/api/statistics/earning-licenses", "/api/statistics/fleet-performance"].includes(url.pathname)) {
           json(res, 503, unavailableResponse(url.pathname, "real_account_required"), requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_INVENTORY_ROUTE) {
           // The fixture answers the same complete-inventory shape the live route

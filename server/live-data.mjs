@@ -16,6 +16,7 @@ import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTO
 import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs";
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
+import { LICENSE_OWNER_REWARDS_ROUTE, OWNER_REWARDS_PAGE_SIZE, parseOwnerRewardsQuery, projectOwnerRewardsPage } from "./license-owner-rewards.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -399,6 +400,19 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         data: { source: "upstream", licenseId: range.licenseId, startDate: range.startDate, endDate: range.endDate, days: range.days, daily: normalizeLicenseHistory(rows, range), fetchedAt: new Date().toISOString() },
         sources: [{ id: "licenses.ids", state: "ok" }, { id: "statistics.license-daily", state: "ok" }],
       });
+    }
+    if (pathname === LICENSE_OWNER_REWARDS_ROUTE) {
+      const selection = parseOwnerRewardsQuery(params);
+      await readOwnedLicenseRow(session, selection.licenseId);
+      const offset = (selection.page - 1) * OWNER_REWARDS_PAGE_SIZE;
+      const rows = await readSource("rewards.allocations", session, { source: "rewards.allocations", offset, pageSize: OWNER_REWARDS_PAGE_SIZE }, { licenseId: selection.licenseId });
+      const projection = projectOwnerRewardsPage(rows, selection);
+      // Do not mistake a provider-clamped short page for the end of history.
+      if (rows.length > 0 && rows.length < OWNER_REWARDS_PAGE_SIZE) {
+        const tail = await readSource("rewards.allocations", session, { source: "rewards.allocations", offset: offset + rows.length, pageSize: OWNER_REWARDS_PAGE_SIZE }, { licenseId: selection.licenseId });
+        if (tail.length) throw new ProviderError("OWNER_REWARDS_PAGINATION_UNAVAILABLE", 502);
+      }
+      return assertAppEnvelope(pathname, { version: 1, route: pathname, state: "ok", data: projection, sources: APP_READ_ROUTES[pathname].sources.map(id => ({ id, state: "ok" })) });
     }
     if (pathname === LICENSE_MANAGEMENT_ROUTE) {
       const selection = parseLicenseManagementQuery(params);
