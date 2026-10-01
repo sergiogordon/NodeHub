@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { BarChart3, Database, MessageCircle, Settings2, Users, Workflow } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { BrandMark } from '../brand-mark';
+import { ThemeToggle } from '../theme-toggle';
 import { Button } from '../ui/button';
+import { ACCENT_PALETTE } from '../../lib/accent-constants';
 import { useTheme, type Theme } from '../../lib/theme';
 import './landing.css';
 
@@ -11,13 +13,42 @@ export interface LandingPageProps {
   onDemo: () => void;
 }
 
-function ProductPreview({ name, alt, theme, eager = false, version = "v3" }: { name: string; alt: string; theme: Theme; eager?: boolean; version?: string }) {
-  return <div className={`landing-preview landing-preview-${name}`} data-preview={name}><img src={`/assets/landing/${name}-${theme}-${version}.webp`} alt={alt} width={1440} height={1000} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : 'auto'} decoding="async" /></div>;
+/** Captures are versioned because `/assets/landing/*` is served immutable. */
+const CAPTURE_VERSION = 'v4';
+
+const CAPTURES = {
+  overview: { width: 1440, height: 1240 },
+  'earnings-chart': { width: 1120, height: 524 },
+  nodes: { width: 1440, height: 900 },
+  licenses: { width: 1440, height: 1000 },
+  messages: { width: 1440, height: 900 },
+  'license-pass': { width: 1440, height: 1000 },
+  'license-pass-frame': { width: 380, height: 362 },
+  'overview-blue': { width: 1440, height: 1240 },
+} as const;
+
+type CaptureName = keyof typeof CAPTURES;
+
+const EMBED_SNIPPET = `<div data-nodehub-license-pass data-widget="your_widget_id" data-token="your_integration_token"></div>
+<script src="https://manage.unetworknodes.io/widget.js" async></script>`;
+
+function Capture({ name, alt, theme, eager = false, className }: { name: CaptureName; alt: string; theme: Theme; eager?: boolean; className?: string }) {
+  const { width, height } = CAPTURES[name];
+  return <div className={`landing-capture${className ? ` ${className}` : ''}`} data-capture={name}>
+    <img src={`/assets/landing/${name}-${theme}-${CAPTURE_VERSION}.webp`} alt={alt} width={width} height={height} loading={eager ? 'eager' : 'lazy'} fetchPriority={eager ? 'high' : 'auto'} decoding="async" />
+  </div>;
+}
+
+function demoStatusText(demoState: LandingPageProps['demoState']) {
+  if (demoState === 'unavailable') return 'The demo is not available on this deployment. Open NodeHub to connect your account.';
+  if (demoState === 'error') return 'The demo could not open. Try again, or open NodeHub.';
+  if (demoState === 'loading') return 'Preparing the synthetic demo workspace…';
+  return '';
 }
 
 export function LandingPage({ authenticated, demoState, onDemo }: LandingPageProps) {
-  const { theme } = useTheme();
-  const demoStatusRef = useRef<HTMLDivElement>(null);
+  const { theme, toggle } = useTheme();
+  const demoStatusRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (demoState === 'unavailable' || demoState === 'error') {
       demoStatusRef.current?.focus({ preventScroll: true });
@@ -25,37 +56,123 @@ export function LandingPage({ authenticated, demoState, onDemo }: LandingPagePro
     }
   }, [demoState]);
   const openLabel = authenticated ? 'Return to NodeHub' : 'Open NodeHub';
-  const demoButton = (label = 'View demo') => <Button variant="outline" className="landing-button" onClick={onDemo} disabled={demoState === 'loading'}>{demoState === 'loading' ? 'Opening demo…' : label}</Button>;
-  const openButton = () => <Button asChild className="landing-button"><a href="#/overview">{openLabel}</a></Button>;
-  return <div className="landing-page">
+  const demoLoading = demoState === 'loading';
+  const openButton = <Button asChild className="landing-button"><a href="#/overview">{openLabel}</a></Button>;
+
+  return <div className="app-shell landing-page">
     <a className="landing-skip" href="#landing-main">Skip to content</a>
     <header className="landing-header landing-container">
-      <a className="landing-brand" href="#" aria-label="NodeHub home"><BrandMark className="landing-mark" /><span>NodeHub</span></a>
-      <nav aria-label="Public navigation"><a href="#product">Product</a><a href="#features">Features</a><a href="#demo">Demo</a><a href="#pricing">Pricing</a></nav>
-      <div className="landing-header-actions"><a className="landing-signin" href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a>{openButton()}</div>
-    </header>
-    <main id="landing-main" tabIndex={-1}>
-      <section className="landing-hero landing-container" aria-labelledby="landing-title">
-        <div className="landing-hero-copy"><h1 id="landing-title">Run your Unetwork operation from one place.</h1><p>Monitor fleet health, manage licenses, review rewards, and support ULOs in one operator workspace.</p><div className="landing-actions">{openButton()}{demoButton()}</div></div>
-        <ProductPreview theme={theme} name="overview" eager alt="NodeHub Overview with synthetic fleet health, reward history, and operational attention signals." />
-      </section>
-      <ul className="landing-proof landing-container" aria-label="Product capabilities"><li>Fleet operations</li><li>License management</li><li>ULO support</li><li>Rewards analysis</li></ul>
-      <div id="product" className="landing-stories landing-container">
-        <section className="landing-story" aria-labelledby="landing-attention"><ProductPreview theme={theme} name="insights" alt="NodeHub Insights showing synthetic fleet performance and reward comparisons." /><div className="landing-story-copy"><p className="landing-kicker">Overview / Insights</p><h2 id="landing-attention">Know what needs attention.</h2><p>Review fleet health, rewards, and exceptions together, with clear data freshness and provider context.</p></div></section>
-        <section className="landing-story landing-story-reverse" aria-labelledby="landing-inventory"><div className="landing-story-copy"><p className="landing-kicker">Licenses</p><h2 id="landing-inventory">Your complete inventory. In context.</h2><p>Search your complete license inventory. Review lease state, explore license details, and keep your place as you work.</p></div><ProductPreview theme={theme} name="licenses" alt="NodeHub Licenses with synthetic inventory, search, filters, and license status." /></section>
-        <section className="landing-story" aria-labelledby="landing-conversations"><ProductPreview theme={theme} name="messages" alt="NodeHub Messages with a populated synthetic ULO conversation queue and leased-target review controls." /><div className="landing-story-copy"><p className="landing-kicker">Messages</p><h2 id="landing-conversations">Keep the conversation connected.</h2><p>Review ULO conversations alongside the license and operational context behind them, all in one workspace.</p></div></section>
+      <a className="landing-brand" href="#" aria-label="NodeHub home"><BrandMark className="landing-mark" /><span translate="no">NodeHub</span></a>
+      <nav className="landing-nav" aria-label="Public navigation"><a href="#earnings">Product</a><a href="#messages">Messages</a><a href="#license-pass">License Pass</a><a href="#demo">Demo</a></nav>
+      <div className="landing-header-actions">
+        <ThemeToggle theme={theme} onToggle={toggle} />
+        <a className="landing-signin" href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a>
+        {openButton}
       </div>
-      <section id="demo" className="landing-demo" aria-labelledby="landing-demo-title"><div className="landing-container landing-demo-inner"><div><h2 id="landing-demo-title">A real workspace. Synthetic data.</h2><p>Explore the actual NodeHub application with synthetic data to see how it all fits together.</p>{demoButton('Explore NodeHub demo')}<p className="landing-demo-note">Demo data is synthetic. No provider changes are made.</p><div className="landing-demo-status" ref={demoStatusRef} tabIndex={-1} role="status" aria-live="polite">{demoState === 'unavailable' ? 'Demo is unavailable in this deployment. Open NodeHub to connect your account.' : demoState === 'error' ? 'Demo could not be opened. Please try again or open NodeHub.' : demoState === 'loading' ? 'Preparing the synthetic demo workspace…' : 'Demo availability depends on this deployment.'}</div></div><ProductPreview theme={theme} name="overview" alt="Preview of the synthetic NodeHub demo Overview." /></div></section>
-      <section id="features" className="landing-features landing-container" aria-label="NodeHub features">
-        <div><h2><Workflow aria-hidden="true" />Operate</h2><p>Review fleet health, complete license inventory, license details, and network tasks.</p></div>
-        <div><h2><BarChart3 aria-hidden="true" />Analyze</h2><p>Explore reward history, trends, and fleet-level comparisons with source context.</p></div>
-        <div><h2><MessageCircle aria-hidden="true" />Support</h2><p>Review ULO conversations. Review eligible inventory and prepare License Pass settings.</p></div>
-        <div><h2><Settings2 aria-hidden="true" />Control</h2><p>Manage account security, settings, and operator preferences. See when data was refreshed.</p></div>
+    </header>
+
+    <main id="landing-main" tabIndex={-1}>
+      <section className="landing-hero" aria-labelledby="landing-title">
+        <div className="landing-hero-copy">
+          <h1 id="landing-title">Every node, license, and reward in one console.</h1>
+          <p>NodeHub is the operator console for Unetwork node owners. See what each node and license earns, answer the operators who lease your licenses, and hand out licenses from your own site.</p>
+          <div className="landing-actions">
+            {openButton}
+            <Button variant="ghost" className="landing-button landing-text-button" onClick={onDemo} disabled={demoLoading}>{demoLoading ? 'Opening demo…' : 'Explore the demo'}<ArrowRight size={16} aria-hidden="true" /></Button>
+          </div>
+          <p className="landing-hero-note">Sign in with your wallet. The demo runs on synthetic data and needs no wallet.</p>
+        </div>
+        <Capture theme={theme} name="overview" eager className="landing-hero-capture" alt="NodeHub Overview with synthetic data: reward totals, a $0.61 average per earning license, and a seven-day earnings trend chart." />
       </section>
-      <section className="landing-audience" aria-labelledby="landing-audience-title"><div className="landing-container landing-audience-inner"><div><h2 id="landing-audience-title">Built for operators with more to manage.</h2><p>Whether you’re just getting started or managing at scale, NodeHub helps you stay organized and in control.</p></div><div><h3><BarChart3 aria-hidden="true" />Growing fleet</h3><p>Keep visibility across an expanding license inventory.</p></div><div><h3><Users aria-hidden="true" />Support-heavy operation</h3><p>Keep ULO conversations organized with operational context.</p></div><div><h3><Database aria-hidden="true" />Large inventory</h3><p>Search hundreds or thousands of licenses without losing your place.</p></div></div></section>
-      <section id="pricing" className="landing-pricing landing-container" aria-labelledby="landing-pricing-title"><h2 id="landing-pricing-title">Pricing</h2><p>Commercial plans are not yet published.</p></section>
-      <section className="landing-final landing-container" aria-labelledby="landing-final-title"><h2 id="landing-final-title">Bring your operation into focus.</h2><p>Monitor, manage, analyze, and support — all in one place.</p><div className="landing-actions">{openButton()}{demoButton()}</div></section>
+
+      <section id="earnings" className="landing-section landing-container" aria-labelledby="landing-earnings">
+        <div className="landing-section-head">
+          <h2 id="landing-earnings">See how earnings move, day by day.</h2>
+          <p>Daily rewards split into unlocked and pending, next to the number of licenses that earned on each UTC day. Point at any day for its totals.</p>
+        </div>
+        <Capture theme={theme} name="earnings-chart" className="landing-chart-capture" alt="Earnings and earning licenses chart with synthetic data, showing 30 daily bars and a tooltip for September 20 with $447.47 earned by 781 licenses." />
+        <dl className="landing-facts">
+          <div><dt>Average per earning license</dt><dd>NodeHub counts complete days only, so the open UTC day never pulls it down.</dd></div>
+          <div><dt>Change against the prior window</dt><dd>Appears only when returned data covers both windows.</dd></div>
+          <div><dt>Today so far</dt><dd>Today’s bar stays marked open until the UTC day closes.</dd></div>
+        </dl>
+      </section>
+
+      <section id="fleet" className="landing-section landing-container" aria-labelledby="landing-fleet">
+        <div className="landing-section-head">
+          <h2 id="landing-fleet">From node totals down to a single license.</h2>
+        </div>
+        <div className="landing-pair">
+          <figure>
+            <Capture theme={theme} name="nodes" alt="Rewards by node with synthetic data: five nodes with license counts, earning licenses, and seven-day rewards." />
+            <figcaption><strong>Rewards by node.</strong> Seven-day totals summed from the earning licenses on each node. Select a node to see the licenses behind it.</figcaption>
+          </figure>
+          <figure>
+            <Capture theme={theme} name="licenses" alt="License inventory with synthetic data: totals for inventory, available, unassigned, and leased licenses above a searchable table." />
+            <figcaption><strong>License inventory.</strong> Search by alias or the last four characters, filter by status, and switch between owner (UNO) and operator (ULO) reward views.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="messages" className="landing-section landing-container landing-story" aria-labelledby="landing-messages">
+        <Capture theme={theme} name="messages" alt="Messages with a synthetic license operator conversation open, the Needs you queue, and a reply composer with Suggest reply." />
+        <div className="landing-story-copy">
+          <h2 id="landing-messages">Operator messages, sorted by who needs you.</h2>
+          <p>License operators (ULOs) who lease your licenses message you from the Unetwork app. The inbox sorts their threads into <strong>Needs you</strong>, <strong>Drafts ready</strong>, and <strong>Waiting</strong>. Open one to see the license behind it, ask for a suggested reply, or start from a template.</p>
+          <p>You review every reply before it sends. To reach a group of ULOs with one note, send a broadcast. NodeHub checks each operator’s messaging opt-in first.</p>
+        </div>
+      </section>
+
+      <section id="license-pass" className="landing-band" aria-labelledby="landing-license-pass">
+        <div className="landing-container landing-pass">
+          <div className="landing-pass-copy">
+            <h2 id="landing-license-pass">Hand out licenses from your own site.</h2>
+            <p>Build a pool of licenses, set the lease terms written at issuance, and paste one embed. Visitors press <strong>Get a lease code</strong> and redeem it in the Unetwork app. They never choose or see a license ID.</p>
+            <pre className="landing-code" aria-label="License Pass embed snippet" tabIndex={0} translate="no"><code>{EMBED_SNIPPET}</code></pre>
+            <p className="landing-fine">Already embedding a Udash dispenser? Keep the markup and point the script at NodeHub. The loader posts the integration token into the frame, never into its URL. Lease codes issue only while provider write access is enabled.</p>
+          </div>
+          <div className="landing-pass-visual">
+            <Capture theme={theme} name="license-pass" alt="License Pass settings with synthetic data: an enabled public dispenser, lease terms, and the website embed snippet with its token masked." />
+            <figure className="landing-pass-frame">
+              <Capture theme={theme} name="license-pass-frame" alt="The embedded License Pass frame as a visitor sees it: a Get a lease code button and three redemption steps." />
+              <figcaption>What a visitor sees</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section className="landing-section landing-container landing-story landing-story-reverse" aria-labelledby="landing-accent">
+        <div className="landing-story-copy">
+          <h2 id="landing-accent">Your accent, across the console.</h2>
+          <p>Pick one of {ACCENT_PALETTE.length} presets or any custom color in Settings. Charts, controls, and the canvas shade follow it in light and dark. NodeHub saves the choice for your wallet in this browser.</p>
+          <ul className="landing-swatches" aria-label="Accent presets">
+            {ACCENT_PALETTE.map(preset => <li key={preset.id} style={{ ['--swatch' as string]: preset.hex }}><span className="sr-only">{preset.label}</span></li>)}
+          </ul>
+        </div>
+        <Capture theme={theme} name="overview-blue" alt="NodeHub Overview with the blue accent: blue chart bars, controls, and canvas shade, using synthetic data." />
+      </section>
+
+      <section id="demo" className="landing-demo" aria-labelledby="landing-demo-title">
+        <div className="landing-container landing-demo-inner">
+          <div>
+            <h2 id="landing-demo-title">Try the full console on synthetic data.</h2>
+            <p>The demo opens the real NodeHub workspace with a synthetic fleet. You don’t need a wallet or provider account, and the demo sends nothing.</p>
+          </div>
+          <div className="landing-demo-actions">
+            <Button className="landing-button" onClick={onDemo} disabled={demoLoading}>{demoLoading ? 'Opening demo…' : 'Open the demo'}</Button>
+            <p className="landing-demo-status" ref={demoStatusRef} tabIndex={-1} role="status" aria-live="polite">{demoStatusText(demoState)}</p>
+          </div>
+        </div>
+      </section>
     </main>
-    <footer className="landing-footer landing-container"><div><a className="landing-brand" href="#"><BrandMark className="landing-mark" /><span>NodeHub</span></a><p>An independent operator-management product for Unetwork Node Operators.</p></div><nav aria-label="Footer navigation"><a href="#product">Product</a><a href="#features">Features</a><a href="#demo">Demo</a><a href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav><p className="landing-relationship">NodeHub is not the Unetwork platform and does not control network rewards, task assignments, or withdrawals.</p></footer>
+
+    <footer className="landing-footer landing-container">
+      <div>
+        <a className="landing-brand" href="#"><BrandMark className="landing-mark" /><span translate="no">NodeHub</span></a>
+        <p>An independent operator console for Unetwork node owners.</p>
+      </div>
+      <nav aria-label="Footer navigation"><a href="#earnings">Product</a><a href="#license-pass">License Pass</a><a href="#demo">Demo</a><a href="#/overview">{authenticated ? 'Workspace' : 'Sign in'}</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
+      <p className="landing-relationship">NodeHub is not the Unetwork platform and does not control network rewards, task assignments, or withdrawals.</p>
+    </footer>
   </div>;
 }
