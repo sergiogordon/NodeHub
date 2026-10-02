@@ -32,7 +32,7 @@ not a production credential or live-message test.
 - Before the fix, the HTTP reproduction failed five cases: ordinary flagged
   drafting, answered threads, empty threads, sensitive reason precedence, and
   escalation precedence.
-- The final browser run passed 24 checks: eight HTTP scenarios plus four
+- The initial fix's browser run passed 24 checks: eight HTTP scenarios plus four
   interaction scenarios at each of 375/768/1280/1440 pixels. It covered pending
   edits, refresh failure/recovery, cached-result protection, selected-thread
   identity, and saved-draft isolation across switches and reloads. No browser
@@ -61,6 +61,9 @@ Local drafts are keyed by conversation; older license-scoped drafts remain
 available through the license entry point. Failed refreshes cannot apply a
 cached suggestion. The inbox uses the selected thread's alias.
 
-No production deployment, migration, provider message, or external model call
-was performed. The production feature uses the deterministic policy engine;
-the separate native ULO model-assisted PR is not part of this fix.
+The production feature uses the deterministic policy engine; the separate native
+ULO model-assisted PR is not part of this fix. No migration, provider message,
+or external model call is part of validation. The follow-up interface review and
+expanded 56-check browser evidence are documented in
+[messages-fluidity-review.md](messages-fluidity-review.md). Release uses the
+normal merge-to-main Cloudflare workflow.

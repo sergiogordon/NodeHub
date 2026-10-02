@@ -120,6 +120,7 @@ export type LicenseMessage = {
 
 export type LicenseMessagingData = {
   source: "upstream" | "synthetic-fixture";
+  sendingEnabled?: boolean;
   licenseId: string;
   alias: string | null;
   lease: { startAt: string | null; endAt: string | null };

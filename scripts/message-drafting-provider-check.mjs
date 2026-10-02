@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createLiveData } from "../server/live-data.mjs";
 import { createMessageAssist } from "../server/message-assist.mjs";
+import { createLicenseMessaging } from "../server/license-messaging.mjs";
 
 const wallet = "0x" + "a".repeat(40);
 const session = { walletAddress: wallet, subjectId: "uno-user", accessToken: "synthetic" };
@@ -39,6 +40,12 @@ async function run(name, options, expected) {
       if (expected.draft) {
         assert.match(result.draft, /97\.00%/);
         assert.match(result.draft, /2027-09-01/);
+        for (const liveAccepted of [false, true]) for (const idempotencyAccepted of [false, true]) {
+          const messaging = createLicenseMessaging({ sessions, readOwnedMessagingTarget: live.readOwnedMessagingTarget, readMessagingConversation: live.readMessagingConversation, liveAccepted, idempotencyAccepted });
+          const read = await messaging.read({}, new URLSearchParams({ licenseId, page: "1", conversationId }));
+          assert.equal(read.data.sendingEnabled, liveAccepted && idempotencyAccepted);
+          report.passed.push(`send capability requires both contracts: live=${liveAccepted}, idempotency=${idempotencyAccepted}`);
+        }
       } else assert.equal(result.draft, null);
       if (expected.historical) assert.equal(calls.some(path => path.endsWith("licenses_get_licenses")), false);
     }

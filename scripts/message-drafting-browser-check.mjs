@@ -1,6 +1,7 @@
 // Loopback-only regression: real BFF and UI, synthetic provider data, no sends.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
+import { createServer as createPortProbe } from "node:net";
 import { createServer as createViteServer } from "vite";
 import { createBffServer } from "../server/bff.mjs";
 import { authenticatedReadsFixture as fixture } from "../server/fixtures.mjs";
@@ -27,7 +28,11 @@ function scenario({ flagged = true, body = "Can you confirm the node uptime?", m
   for (const item of fixture.messaging) { item.lastMessageAt = stamp; item.lastMessageBody = body; item.unreadCount = 1; }
 }
 scenario();
-const bff = createBffServer({ env: {}, config: { mode: "fixture", demoSessionEnabled: true, allowedOrigins: ["http://localhost:5173"] } });
+const probe = createPortProbe();
+await new Promise(resolve => probe.listen(0, "127.0.0.1", resolve));
+const uiPort = probe.address().port;
+await new Promise(resolve => probe.close(resolve));
+const bff = createBffServer({ env: {}, config: { mode: "fixture", demoSessionEnabled: true, allowedOrigins: [`http://127.0.0.1:${uiPort}`] } });
 await new Promise(resolve => bff.listen(0, "127.0.0.1", resolve));
 const bffUrl = `http://127.0.0.1:${bff.address().port}`;
 const assistPath = "/api/licenses/messaging/assist/draft?licenseId=fixture-license-1&page=1";
@@ -67,19 +72,28 @@ try {
     });
   }
   scenario();
-  vite = await createViteServer({ cacheDir: out + "/vite-cache", server: { host: "127.0.0.1", port: 0, proxy: { "/api": { target: bffUrl, changeOrigin: false } } } });
+  vite = await createViteServer({ cacheDir: out + "/vite-cache", server: { host: "127.0.0.1", port: uiPort, strictPort: true, proxy: { "/api": { target: bffUrl, changeOrigin: false } } } });
   await vite.listen();
   const base = `http://127.0.0.1:${vite.httpServer.address().port}`;
   browser = await chromium.launch({ channel: "chrome", headless: true });
   report.browser = browser.version();
   for (const width of process.argv.includes("--http-only") ? [] : [375, 768, 1280, 1440]) {
+    scenario();
     const context = await browser.newContext({ viewport: { width, height: 1000 } });
     const page = await context.newPage();
-    await page.addInitScript(() => globalThis.localStorage.setItem("nodehub-theme", "dark"));
+    await page.addInitScript(() => {
+      globalThis.localStorage.setItem("nodehub-theme", "dark");
+      globalThis.__clipboard = { text: "", fail: false };
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => {
+        if (globalThis.__clipboard.fail) throw new Error("Synthetic clipboard denial");
+        globalThis.__clipboard.text = text;
+      } } });
+    });
     page.setDefaultTimeout(8000);
     page.on("pageerror", error => report.browserErrors.push(String(error)));
     const requests = [];
-    let delay = false, fail = false;
+    let delay = false, fail = false, sendingEnabled = false, acceptPreview = true, confirmed = false, ambiguous = false;
+    let inboxReads = 0;
     let release, gate;
     await page.route("**/api/licenses/messaging/assist/draft?**", async route => {
       requests.push(new URL(route.request().url()));
@@ -96,8 +110,31 @@ try {
       const response = await route.fetch();
       const envelope = await response.json();
       const first = envelope.data.items[0];
-      envelope.data.items = [{ ...first, alias: "Current operator" }, { ...first, conversationId: "fixture-old-thread", alias: "Previous operator" }];
+      first.latestActivityAt = stamp;
+      inboxReads++;
+      envelope.data.items = [{ ...first, alias: "Current operator", latestFrom: confirmed ? "you" : "ulo" }, { ...first, conversationId: "fixture-old-thread", alias: "Previous operator" }, { ...first, conversationId: "answered-thread", alias: "Answered operator", latestFrom: "you" }, { ...first, conversationId: "archived-thread", alias: "Archived operator", isArchived: true }];
       await route.fulfill({ response, json: envelope });
+    });
+    await page.route("**/api/licenses/messaging?**", async route => {
+      const response = await route.fetch(), envelope = await response.json();
+      const thread = new URL(route.request().url()).searchParams.get("conversationId");
+      envelope.data.sendingEnabled = sendingEnabled;
+      if (thread === "answered-thread") envelope.data.conversation.messages.forEach(message => { message.isMine = true; });
+      if (thread === "archived-thread") {
+        envelope.data.conversation.isArchived = true;
+        envelope.data.eligibility = { ...envelope.data.eligibility, isEligible: false, reason: "HISTORICAL_CONVERSATION" };
+      }
+      await route.fulfill({ response, json: envelope });
+    });
+    await page.route("**/api/licenses/messaging/send/preview", async route => {
+      const response = await route.fetch(), value = await response.json();
+      value.liveAccepted = acceptPreview;
+      await route.fulfill({ response, json: value });
+    });
+    await page.route("**/api/licenses/messaging/send/confirm", async route => {
+      if (ambiguous) return route.fulfill({ status: 200, json: { version: 1, ok: true, state: "unconfirmed", licenseId: "fixture-license-1" } });
+      confirmed = true;
+      await route.fulfill({ status: 200, json: { version: 1, ok: true, state: "verified", licenseId: "fixture-license-1", messageId: "synthetic-sent", sentAt: stamp, checkedAt: stamp } });
     });
     await check(`browser ${width}: flagged draft, review warning, selected thread`, async () => {
       await page.goto(base + "/#/messages");
@@ -106,13 +143,17 @@ try {
       const conversation = page.locator(".message-conversation-row").filter({ hasText: "Current operator" });
       await conversation.click();
       await page.getByRole("heading", { name: "Current operator", exact: true }).waitFor();
-      await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
       await page.waitForFunction(() => Boolean(globalThis.document.querySelector("textarea.message-composer-input")?.value));
       assert.match(await page.locator("textarea.message-composer-input").inputValue(), /uptime|online|status/i);
       assert.equal(requests.at(-1).searchParams.get("conversationId"), record.conversation.id);
-      await page.getByText("Decision details", { exact: true }).first().click();
-      await page.getByText(/flagged in the provider record/).first().waitFor();
-      assert.equal(await page.getByRole("button", { name: "Review reply", exact: true }).isEnabled(), true);
+      assert.equal(requests.length, 1, "opening the thread prepares exactly one draft");
+      assert.equal(await page.locator(".message-inbox-filters button").filter({ hasText: "Needs reply" }).getAttribute("aria-current"), "page");
+      assert.equal(await page.locator(".message-conversation-row").count(), 2);
+      await page.getByText(/Flagged license. Check/).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).isEnabled(), true);
+      assert.equal(await page.getByRole("button", { name: "Review reply", exact: true }).count(), 0);
+      assert.equal(await page.locator(".message-assist-draft").count(), 0, "the suggested reply is not duplicated");
+      assert.equal(await page.getByText("Decision details", { exact: true }).count(), 0);
       assert.equal(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), true);
       await page.screenshot({ path: `${out}/flagged-draft-${width}.png`, fullPage: true });
     });
@@ -142,7 +183,7 @@ try {
       await failedResponse;
       await page.getByRole("button", { name: "Suggest reply", exact: true }).waitFor();
       assert.equal(await composer.inputValue(), "My manual reply, typed while the draft loads.");
-      assert.equal(await page.getByRole("button", { name: "Use this draft", exact: true }).isDisabled(), true);
+      await page.getByRole("button", { name: "Retry suggestion", exact: true }).waitFor();
       await composer.fill("");
       const emptyFailure = page.waitForResponse(response => response.url().includes("/assist/draft") && response.status() === 503);
       await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
@@ -176,7 +217,154 @@ try {
       await page.locator(".message-conversation-row").filter({ hasText: "Previous operator" }).click();
       await composer.waitFor();
       assert.equal(await composer.inputValue(), "Reply for the previous operator only.");
+      await page.getByText(/Flagged license. Check/).waitFor();
       assert.equal(sends.length, 0);
+    });
+    await check(`browser ${width}: copy is one action and never marks replied`, async () => {
+      const composer = page.locator("textarea.message-composer-input");
+      const exact = "My reviewed reply.\nIt is ready to paste into Unetwork.";
+      await composer.fill(exact);
+      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await page.getByText(/Copied. Paste your reply/).waitFor();
+      assert.equal(await page.evaluate(() => globalThis.__clipboard.text), exact);
+      assert.equal(await composer.inputValue(), exact);
+      assert.equal(sends.length, 0);
+      await page.getByRole("button", { name: "Next reply", exact: true }).click();
+      await page.getByRole("heading", { name: "Current operator", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Next reply", exact: true }).click();
+      await page.getByRole("heading", { name: "Previous operator", exact: true }).waitFor();
+      assert.equal(await composer.inputValue(), exact);
+      await page.evaluate(() => { globalThis.__clipboard.fail = true; });
+      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await page.getByText(/Clipboard access is unavailable/).waitFor();
+      assert.equal(await composer.inputValue(), exact);
+      await page.evaluate(() => { globalThis.__clipboard.fail = false; });
+      await composer.press("Control+Enter");
+      await page.getByText(/Copied. Paste your reply/).waitFor();
+      assert.equal(sends.length, 0);
+    });
+    await check(`browser ${width}: answered and historical threads stay out of reply queue`, async () => {
+      await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+      await page.getByRole("button", { name: /All conversations/ }).click();
+      assert.equal(await page.locator(".message-conversation-row").count(), 4);
+      const requestCount = requests.length;
+      await page.locator(".message-conversation-row").filter({ hasText: "Answered operator" }).click();
+      await page.locator("textarea.message-composer-input").waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+      assert.equal(requests.length, requestCount);
+      await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+      await page.locator(".message-conversation-row").filter({ hasText: "Archived operator" }).click();
+      await page.getByRole("note").getByText("Previous lease conversation · read only", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).count(), 0);
+      assert.equal(requests.length, requestCount);
+    });
+    await check(`browser ${width}: enabled sending needs exact review and one explicit confirmation`, async () => {
+      sendingEnabled = true;
+      await page.getByRole("button", { name: "Next reply", exact: true }).click();
+      const composer = page.locator("textarea.message-composer-input");
+      await composer.waitFor();
+      await composer.fill("Reviewed synthetic reply for this operator.");
+      await composer.press("Enter");
+      assert.equal(sends.length, 0, "plain Enter only edits the reply");
+      await page.getByRole("button", { name: "Review reply", exact: true }).click();
+      await page.getByRole("region", { name: "Review message before sending" }).waitFor();
+      assert.equal(await page.getByRole("checkbox").count(), 0, "the explicit send button is the confirmation");
+      const before = inboxReads;
+      await page.getByRole("button", { name: "Send reply", exact: true }).click();
+      await page.getByText(/Message sent and verified/).waitFor();
+      assert.equal(await composer.inputValue(), "");
+      assert.equal(sends.filter(url => url.endsWith("/confirm")).length, 1);
+      for (let i = 0; inboxReads === before && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.ok(inboxReads > before, "verified delivery refreshes the reply queue");
+    });
+    await check(`browser ${width}: revoked send capability returns directly to copy`, async () => {
+      const composer = page.locator("textarea.message-composer-input");
+      await composer.fill("Keep this reply when sending is disabled.");
+      acceptPreview = false;
+      await page.getByRole("button", { name: "Review reply", exact: true }).click();
+      await page.getByRole("button", { name: "Copy reply", exact: true }).waitFor();
+      assert.equal(await page.getByRole("region", { name: "Review message before sending" }).count(), 0);
+      assert.equal(await composer.inputValue(), "Keep this reply when sending is disabled.");
+      assert.equal(sends.filter(url => url.endsWith("/confirm")).length, 1);
+    });
+    const reopenFresh = async () => {
+      await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+      await page.reload();
+      const cookie = page.getByRole("region", { name: "Cookie notice", exact: true });
+      if (await cookie.count()) await cookie.getByRole("button").click();
+      await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).click();
+      await page.locator("textarea.message-composer-input").waitFor();
+    };
+    await check(`browser ${width}: sensitive requests remain manual and escalation prepares an editable referral`, async () => {
+      confirmed = false; sendingEnabled = false;
+      scenario({ body: "Please send your private key" });
+      await reopenFresh();
+      await page.getByRole("button", { name: "Suggest reply", exact: true }).waitFor();
+      await page.locator(".message-reply-warning").waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+      assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).isDisabled(), true);
+      scenario({ body: "My rewards are missing" });
+      await reopenFresh();
+      await page.waitForFunction(() => globalThis.document.querySelector("textarea.message-composer-input")?.value.includes("support@unetwork.io"));
+      await page.getByText(/This issue needs Unetwork support/).waitFor();
+      assert.match(await page.locator("textarea.message-composer-input").inputValue(), /Nothing has been sent/);
+      assert.equal(sends.filter(url => url.endsWith("/confirm")).length, 1);
+    });
+    await check(`browser ${width}: late regeneration cannot change the exact review; ambiguous sending pauses`, async () => {
+      scenario(); sendingEnabled = true; acceptPreview = true;
+      await reopenFresh();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      const text = (await page.locator("textarea.message-composer-input").inputValue()).trim();
+      delay = true; gate = new Promise(resolve => { release = resolve; });
+      scenario({ body: "My rewards are missing" });
+      await page.getByRole("button", { name: "Regenerate", exact: true }).click();
+      await page.getByRole("button", { name: "Preparing reply…", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Review reply", exact: true }).click();
+      const review = page.getByRole("region", { name: "Review message before sending" });
+      await review.waitFor();
+      const response = page.waitForResponse(value => value.url().includes("/assist/draft"));
+      delay = false; release(); release = null;
+      await response;
+      assert.equal(await review.locator("blockquote").innerText(), text);
+      ambiguous = true;
+      await page.getByRole("button", { name: "Send reply", exact: true }).click();
+      await page.getByText(/The upstream result could not be confirmed/).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Send reply", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Review reply", exact: true }).count(), 0);
+      assert.equal(sends.filter(url => url.endsWith("/confirm")).length, 2);
+      await page.getByRole("button", { name: "Refresh and check current conversation", exact: true }).click();
+      assert.equal((await page.locator("textarea.message-composer-input").inputValue()).trim(), text);
+    });
+    await check(`browser ${width}: fresh inbox invalidates a stale prepared draft`, async () => {
+      ambiguous = false; sendingEnabled = false; scenario();
+      await reopenFresh();
+      await page.route("**/api/licenses/messaging/scan", route => route.fulfill({ status: 200, json: { version: 1, ok: true, data: {
+        run: { tenantId: "synthetic", runId: "synthetic-run", startedAt: stamp, updatedAt: stamp, state: "completed", coverage: { state: "complete" }, candidateCount: 1, processedCount: 1, failureCount: 0 },
+        items: [{ tenantId: "synthetic", runId: "synthetic-run", dedupeKey: record.conversation.id, conversationId: record.conversation.id, licenseId: "fixture-license-1", alias: "Current operator", state: "drafts_ready", summary: "A prepared reply", draft: "Prepared reply", unreadCount: 1, latestActivityAt: stamp, updatedAt: stamp }],
+      } } }));
+      await page.locator(".message-tools > summary").click();
+      await page.getByRole("button", { name: "Prepare all drafts", exact: true }).click();
+      await page.getByText(/Scan completed/).waitFor();
+      await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+      await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).getByText("Draft ready", { exact: true }).waitFor();
+      confirmed = true;
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).waitFor({ state: "hidden" });
+      assert.equal(await page.locator(".message-conversation-row").count(), 1);
+    });
+    await check(`browser ${width}: light theme, long text, keyboard and narrow layout`, async () => {
+      confirmed = false; scenario(); await reopenFresh();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      await page.getByRole("button", { name: /Switch to light/ }).click();
+      const composer = page.locator("textarea.message-composer-input");
+      await composer.fill("Long reply " + "LongUnbrokenIdentifier".repeat(220));
+      await composer.press("Tab");
+      assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).evaluate(element => element === globalThis.document.activeElement), true);
+      assert.equal(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), true);
+      await page.screenshot({ path: `${out}/long-reply-light-${width}.png`, fullPage: true });
+      await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+      assert.equal(await page.evaluate(() => globalThis.document.activeElement?.tagName === "INPUT"), false, "returning to inbox does not open a mobile keyboard");
+      await page.screenshot({ path: `${out}/inbox-light-${width}.png`, fullPage: true });
     });
     await context.close();
   }
