@@ -679,8 +679,11 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
       try {
         statements = await statementsFor(batch);
       } catch (error) {
+        // A handled rotation conflict evicted the stale row and rebuilt pending.
+        // Report it to this request without poisoning the next read's flush.
+        const handledConflict = error instanceof ProviderError && error.code === "SIGN_IN_REQUIRED" && pending !== batch;
         if (pending === batch) pending = null;
-        pendingError = error;
+        if (!handledConflict) pendingError = error;
         throw error;
       }
       if (statements.length) {

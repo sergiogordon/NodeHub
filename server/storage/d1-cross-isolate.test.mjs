@@ -860,6 +860,37 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
     } finally { isolates.close(); }
   });
 
+  for (const resolution of ["deleted", "rotated"]) {
+    it(`a handled rotation conflict is not replayed after the session was ${resolution}`, async () => {
+      const isolates = openIsolates(`remembered-conflict-recovery-${resolution}`);
+      try {
+        const writer = createD1WalletSessionStore({ db: isolates.first, storageKey: STORAGE_KEY });
+        const reader = createD1WalletSessionStore({ db: isolates.second, storageKey: STORAGE_KEY });
+        await writer.hydrate(); await reader.hydrate();
+        const id = handle(), challengeId = handle(), original = liveSession();
+        writer.sessions.set(id, original); writer.persist(); await writer.flush();
+        const stale = await reader.loadSession(id);
+        if (resolution === "deleted") writer.sessions.delete(id);
+        else { original.accessToken = "winner-access"; original.refreshToken = "winner-refresh"; }
+        writer.persist(); await writer.flush();
+        stale.accessToken = "loser-access"; stale.refreshToken = "loser-refresh";
+        reader.challenges.set(challengeId, liveChallenge());
+        reader.persist();
+        await assert.rejects(reader.flush(), { code: "SIGN_IN_REQUIRED", status: 401 });
+        assert.equal(reader.sessions.has(id), false);
+        if (resolution === "rotated") assert.equal((await reader.loadSession(id)).refreshToken, "winner-refresh");
+        // The next read request flushes without persist(). It must process the
+        // rebuilt delta, without repeating the previous request's handled 401.
+        await reader.flush();
+        assert.ok(await isolates.first.prepare("SELECT id FROM auth_challenges WHERE id = ?").bind(challengeId).first());
+        const row = await isolates.first.prepare("SELECT id FROM sessions WHERE id = ?").bind(id).first();
+        assert.equal(Boolean(row), resolution === "rotated");
+        assert.equal(await reader.isSessionActive(id), resolution === "rotated");
+        await reader.flush();
+      } finally { isolates.close(); }
+    });
+  }
+
   it("publishes no authenticated session when its 30-day cap passes during the final durable refresh flush", async () => {
     const isolates = openIsolates("remembered-final-flush-expiry");
     const realNow = Date.now;
