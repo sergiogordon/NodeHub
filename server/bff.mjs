@@ -1715,13 +1715,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             return () => {
               try {
                 walletSessions.assertCurrentSession(sessionContext, expected);
-                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: session, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
+                const tenant = tenantDirectory.resolveSession(expected);
+                const lunaSettingsAvailable = selfServiceLuna && Boolean(env.DB) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
+                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
               }
             };
           }
-          json(res, 200, { version: 1, route: "/api/session", state: "ok", data: session, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable: false }, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);

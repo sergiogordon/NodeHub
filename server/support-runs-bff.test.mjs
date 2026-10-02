@@ -92,6 +92,7 @@ async function configuredLuna(t, gates = {}) {
 
 test("self-service account key enables native flagged drafts with no auto-send, then disable restores legacy", async t => {
   const h = await configuredLuna(t);
+  assert.equal((await h.call("/api/session")).body.data.lunaSettingsAvailable, true);
   assert.equal(h.state.calls.length, 0, "setup only checks model access, never generates");
   const response = await h.call(route, h.input);
   assert.equal(response.status, 200, JSON.stringify(response.body)); assert.equal(response.body.data.availability, "generated");
@@ -180,6 +181,7 @@ test("default-off D1 dashboard works before the separately approved support-run 
   const h = await harness(t, { omitSupportTable: true, env: { SUPPORT_ASSIST_ENABLED: "0" } });
   const read = await h.call("/api/licenses/messaging?licenseId=license-one&page=1"); assert.equal(read.status, 200, JSON.stringify(read.body)); assert.equal(read.body.data.replyAssist.mode, "legacy");
   const disabled = await h.call(route, h.input); assert.equal(disabled.status, 503); assert.equal(disabled.body.error.code, "SUPPORT_ASSIST_DISABLED"); assert.equal(h.state.calls.length, 0);
+  assert.equal((await h.call("/api/session")).body.data.lunaSettingsAvailable, false);
 });
 
 test("native D1 persists only encrypted run review state and never plaintext intermediate copies", async t => {

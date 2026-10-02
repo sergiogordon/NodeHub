@@ -26,7 +26,7 @@ try {
     const db = createSqliteD1(); db.exec(readMigrationSql());
     const context = await browser.newContext({ viewport: { width, height: 1000 } }); const page = await context.newPage(); page.setDefaultTimeout(10000);
     page.on("pageerror", error => report.browserErrors.push(String(error)));
-    let mode = "ok", release, commands = 0, accessChecks = 0;
+    let mode = "ok", release, commands = 0, accessChecks = 0, setupAvailable = false, settingsReads = 0;
     const service = createLunaSettings({ store: createD1SupportAISettingsStore({ db, storageKey: "ab".repeat(32) }), fetchImpl: async url => {
       assert.equal(url, "https://api.openai.com/v1/models/gpt-6-luna"); accessChecks++;
       if (mode === "slow") await new Promise(resolve => { release = resolve; });
@@ -34,9 +34,9 @@ try {
     } });
     const session = { tenantId: `acct_browser_${width}`, subjectId: "synthetic-owner" };
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.fallback() : route.abort("blockedbyclient"));
-    await page.route("**/api/session", async route => { const response = await route.fetch(); const body = await response.json(); body.data.demo = false; await route.fulfill({ response, json: body }); });
+    await page.route("**/api/session", async route => { const response = await route.fetch(); const body = await response.json(); body.data.demo = false; body.data.lunaSettingsAvailable = setupAvailable; await route.fulfill({ response, json: body }); });
     await page.route("**/api/settings/luna", async route => {
-      const body = route.request().postDataJSON(); if (body) commands++;
+      settingsReads++; const body = route.request().postDataJSON(); if (body) commands++;
       if (mode === "offline" || mode === "expired") return route.fulfill({ status: mode === "expired" ? 401 : 503, json: { error: { code: mode === "expired" ? "SIGN_IN_REQUIRED" : "LUNA_STORAGE_UNAVAILABLE" } } });
       try { const data = body ? await service.command(session, body) : await service.status(session); if (mode === "lost-write" && body) return route.abort("timedout"); await route.fulfill({ json: { version: 1, ok: true, data } }); }
       catch (error) { await route.fulfill({ status: error.status ?? 503, json: { error: { code: error.code ?? "LUNA_STORAGE_UNAVAILABLE" } } }); }
@@ -47,6 +47,11 @@ try {
     const save = card.getByRole("button", { name: "Save and verify key", exact: true });
     const syntheticKey = "sk-" + "synthetic-browser-fixture-key";
     try {
+      await check(`${width}: unavailable capability hides setup without settings/model requests`, async () => {
+        await page.goto(`${base}/#/settings`); await page.getByRole("heading", { name: "Lease preferences", exact: true }).waitFor();
+        assert.equal(await card.count(), 0); assert.equal(settingsReads, 0); assert.equal(accessChecks, 0);
+        setupAvailable = true;
+      });
       await check(`${width}: disabled initial state, responsive keyboard-accessible form`, async () => {
         await page.goto(`${base}/#/settings`); await card.getByText("No OpenAI key configured", { exact: false }).waitFor();
         const cookieNotice = page.getByRole("region", { name: "Cookie notice", exact: true }); if (await cookieNotice.count()) await cookieNotice.getByRole("button").click();

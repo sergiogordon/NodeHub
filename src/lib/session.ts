@@ -7,7 +7,7 @@ export type AccountEntitlements = {
   usage: { period: string; monthlyMessageAssist: number };
   limits: { monthlyMessageAssist: number | null; maxMembers: number };
 };
-export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements };
+export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements; lunaSettingsAvailable?: boolean };
 export const signedOutSession: AccountSession = { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
 
 export const authMessage = (code: string) => ({
@@ -100,6 +100,7 @@ export async function getAccountSession(signal?: AbortSignal): Promise<AccountSe
   if (response.status === 401) return signedOutSession;
   if (!response.ok || !result?.data || !["unetwork", "synthetic-fixture"].includes(result.data.source)) throw new SignInError("AUTH_INVALID_RESPONSE");
   const session = result.data;
+  if (session.lunaSettingsAvailable !== undefined && typeof session.lunaSettingsAvailable !== "boolean") throw new SignInError("AUTH_INVALID_RESPONSE");
   if (session.demo && session.source !== "synthetic-fixture") throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   if (session.authenticated && (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId))) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   return session;
