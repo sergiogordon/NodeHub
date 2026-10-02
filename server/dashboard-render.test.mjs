@@ -17,7 +17,7 @@ const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url)
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
 const indexSource = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const bundle = await build({
-  stdin: { contents: sourceWithRewardAnalytics + "\nexport { DataTable, Pagination, RecordDetails, Rewards, Licenses, Nodes, Bridge, Account, Surface, ConnectAccountCard, startResourceRead, DashboardShell };\nexport { Trend } from './components/earnings-trend';\nexport { Overview } from './components/overview-dashboard';\nexport { LicenseHistory } from './components/license-history';\nexport { LicenseInventory } from './components/license-inventory';\nexport { NetworkAnalytics } from './components/network-analytics';\nexport { WorkspaceActions } from './components/workspace-actions';\nexport { SettingsWorkspace } from './components/settings-workspace';\nexport { AccountPlanSummary } from './components/account-plan-summary';\nexport { ConnectionStatus } from './components/account-connection';\nexport { BffClientError } from './lib/bff-client';\nexport { ThemeToggle } from './components/theme-toggle';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  stdin: { contents: sourceWithRewardAnalytics + "\nexport { DataTable, Pagination, RecordDetails, Rewards, Licenses, Nodes, Bridge, Account, Surface, ConnectAccountCard, startResourceRead, DashboardShell };\nexport { Trend } from './components/earnings-trend';\nexport { Overview } from './components/overview-dashboard';\nexport { LicenseHistory } from './components/license-history';\nexport { LicenseInventory } from './components/license-inventory';\nexport { NetworkAnalytics } from './components/network-analytics';\nexport { WorkspaceActions } from './components/workspace-actions';\nexport { LunaSettings } from './components/luna-settings';\nexport { SettingsWorkspace } from './components/settings-workspace';\nexport { AccountPlanSummary } from './components/account-plan-summary';\nexport { ConnectionStatus } from './components/account-connection';\nexport { BffClientError } from './lib/bff-client';\nexport { ThemeToggle } from './components/theme-toggle';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
   platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", loader: { ".css": "empty" }, external: ["react", "react/jsx-runtime"], logLevel: "silent",
 });
 const compiled = { exports: {} };
@@ -44,6 +44,7 @@ globalThis.__NODEHUB_SYNC_COMPONENTS__ = {
   NetworkAnalytics: compiled.exports.NetworkAnalytics,
   WorkspaceActions: compiled.exports.WorkspaceActions,
   SettingsWorkspace: compiled.exports.SettingsWorkspace,
+  LunaSettings: compiled.exports.LunaSettings,
   AutomationWorkspace: compiled.exports.AutomationWorkspace,
   RewardReviewWorkspace: compiled.exports.RewardReviewWorkspace,
   AccountPlanSummary: compiled.exports.AccountPlanSummary,

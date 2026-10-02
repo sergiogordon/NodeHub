@@ -248,8 +248,13 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
       if (current.target.leaseId !== previewValue.leaseId || (current.target.conversationId ?? null) !== previewValue.conversationId) throw new ProviderError("MESSAGING_TARGET_CHANGED", 409);
       if (previewValue.supportRunId) {
         if (typeof authorizeDraftDelivery !== "function") throw new ProviderError("SUPPORT_RUN_DELIVERY_INVALID", 409);
-        await authorizeDraftDelivery({ session, runId: previewValue.supportRunId, licenseId: previewValue.licenseId, body: previewValue.body });
         if (await currentSession(context) !== session) throw new ProviderError("SESSION_CHANGED", 401);
+        if (typeof sessions.assertCurrentSession !== "function") throw new ProviderError("SESSION_VALIDATION_UNAVAILABLE", 503);
+        // Refresh/authentication may await a provider. Consent must be read
+        // after that wait, immediately before dispatch. The final session guard
+        // is synchronous so it cannot reopen a revocation window afterwards.
+        await authorizeDraftDelivery({ session, runId: previewValue.supportRunId, licenseId: previewValue.licenseId, body: previewValue.body });
+        sessions.assertCurrentSession(context, session);
       }
 
       let responseMessage = null;

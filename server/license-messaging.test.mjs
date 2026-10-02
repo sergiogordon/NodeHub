@@ -6,11 +6,52 @@ import { createLicenseMessaging, MESSAGING_CONFIRM_ROUTE, MESSAGING_PREVIEW_ROUT
 import { ProviderError } from "./provider-http.mjs";
 import { assertMessagingConversationForLease, normalizeMessagingConversationForLease } from "./schemas.mjs";
 import { confirmLicenseMessage, previewLicenseMessage } from "../src/lib/bff-client.ts";
+import { authorizeLunaDelivery, createLunaSettings, LUNA_TERMS } from "./support-ai-settings.mjs";
+import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
 const selection = { licenseId: "owned-license", page: 1 };
 const wallet = "0x" + "a".repeat(40);
 const firstSentAt = "2026-09-13T12:00:00.000Z";
 const emptyConversation = Object.fromEntries(["id", "leaseId", "unoUserId", "uloUserId", "createdAt", "updatedAt", "unoBlockedAt", "uloBlockedAt", "unoLastReadAt", "uloLastReadAt"].map(field => [field, null]));
+
+test("final confirmation rejects revoked Luna consent/key or a replaced settings revision before any provider send", async t => {
+  for (const timing of ["before_confirmation", "during_final_session_validation"]) {
+  for (const action of ["disable", "delete_key", "save_key", "disable_then_enable"]) {
+    const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
+    const settings = createLunaSettings({ store: createD1SupportAISettingsStore({ db, storageKey: "ab".repeat(32) }), fetchImpl: async () => Response.json({ object: "model", id: "gpt-6-luna" }) });
+    let run;
+    const h = harness({ authorizeDraftDelivery: input => authorizeLunaDelivery(input, { runs: { authorizeDelivery: async () => run }, settings, enabled: settings.enabled, selfService: true }) });
+    h.state.session.tenantId = "acct_synthetic_delivery";
+    const key = "sk-" + "synthetic-final-confirmation-key";
+    const saved = await settings.command(h.state.session, { action: "save_key", revision: null, apiKey: key });
+    const accepted = await settings.command(h.state.session, { action: "enable", revision: saved.revision, termsVersion: LUNA_TERMS.version, dataConsent: true, budgetConsent: true });
+    run = { settingsRevision: accepted.revision };
+    const preview = await h.service.preview({}, { ...selection, body: "Human reviewed reply" }, { supportRunId: "run-one" });
+    const revoke = async () => { if (action === "disable_then_enable") {
+      const disabled = await settings.command(h.state.session, { action: "disable", revision: accepted.revision });
+      await settings.command(h.state.session, { action: "enable", revision: disabled.revision, termsVersion: LUNA_TERMS.version, dataConsent: true, budgetConsent: true });
+    } else await settings.command(h.state.session, { action, revision: accepted.revision, ...(action === "save_key" ? { apiKey: key + "-replaced" } : {}) }); };
+    if (timing === "before_confirmation") await revoke();
+    else {
+      h.state.sessionReads = 0;
+      // Confirm's final session check follows initial auth and the two owned
+      // target reads. Revoke inside that awaited check, not before confirm.
+      h.state.onSessionRead = async read => { if (read === 4) await revoke(); };
+    }
+    await assert.rejects(h.service.confirm({}, { confirmationId: preview.confirmationId }), { code: action === "disable_then_enable" ? "LUNA_SETTINGS_CHANGED" : "SUPPORT_ASSIST_DISABLED" });
+    assert.equal(h.state.requestCalls.length, 0, action);
+  }
+  }
+});
+
+test("session expiry during the final Luna guard fails synchronously before provider dispatch", async () => {
+  const h = harness({ authorizeDraftDelivery: async () => { h.state.session = null; } });
+  const preview = await h.service.preview({}, { ...selection, body: "Human reviewed reply" }, { supportRunId: "run-one" });
+  await assert.rejects(h.service.confirm({}, { confirmationId: preview.confirmationId }), { code: "SIGN_IN_REQUIRED" });
+  assert.equal(h.state.requestCalls.length, 0);
+});
 
 test("provider empty conversation composite is absent, but partial identities are rejected", () => {
   assert.equal(assertMessagingConversationForLease(emptyConversation), null);
@@ -58,8 +99,13 @@ function harness({ liveAccepted = true, idempotencyAccepted = true, authorizeDra
 
   const sessions = {
     requireSession: async () => {
+      state.sessionReads = (state.sessionReads ?? 0) + 1;
+      if (state.onSessionRead) await state.onSessionRead(state.sessionReads);
       if (!state.session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
       return state.session;
+    },
+    assertCurrentSession: (_context, expected) => {
+      if (!state.session || state.session !== expected) throw new ProviderError("SIGN_IN_REQUIRED", 401);
     },
   };
   const target = async (session, requested) => {

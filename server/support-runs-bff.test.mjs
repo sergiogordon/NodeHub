@@ -6,6 +6,7 @@ import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
+import { LUNA_TERMS } from "./support-ai-settings.mjs";
 
 const origin = "http://localhost:5173";
 const route = "/api/licenses/messaging/support-brain/runs";
@@ -27,16 +28,22 @@ async function harness(t, gates = {}) {
   const state = { calls: [], owner: account.address, hasNewReply: false, cookie: "", optedIn: true, archived: false, eligible: true };
   const record = () => ({ conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
     { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: "2026-10-02T09:00:00Z", readAt: null },
-    { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: "2026-10-02T10:00:00Z", readAt: null },
+    { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: state.inbound ?? "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: "2026-10-02T10:00:00Z", readAt: null },
     ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: "2026-10-02T11:00:00Z", readAt: null }] : []),
   ] });
   const upstreamFetch = async (url, options = {}) => {
     const parsed = new URL(url);
     if (parsed.hostname === "api.openai.com") {
+      if (parsed.pathname === "/v1/models/gpt-6-luna") {
+        state.accessChecks = (state.accessChecks ?? 0) + 1;
+        if (gates.onAccessCheck) await gates.onAccessCheck(state);
+        return Response.json({ object: "model", id: "gpt-6-luna" });
+      }
+      state.modelRequests = (state.modelRequests ?? 0) + 1;
       const body = JSON.parse(options.body);
       if (parsed.pathname === "/v1/responses/input_tokens") return Response.json({ input_tokens: 16000 });
       state.calls.push(body);
-      assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, "Bearer synthetic-test-key");
+      assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, `Bearer ${state.settingsKey ?? "synthetic-test-key"}`);
       if (gates.onModel) await gates.onModel(state);
       return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. One license is used per device. Is the second license for a separate device?\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["ccv-runtime-skill"], claimSupport: [{ claim: "One license is used per device. Is the second license for a separate device?", sourceIds: ["ccv-runtime-skill"] }], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
     }
@@ -71,6 +78,77 @@ async function harness(t, gates = {}) {
   return { call, state, db, restart, tenantId: row.id, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
 }
 
+const lunaKey = "sk-" + "synthetic-personal-settings-key";
+async function configuredLuna(t, gates = {}) {
+  const h = await harness(t, { ...gates, env: { ...gates.env, SUPPORT_ASSIST_SELF_SERVICE: "1" } });
+  h.state.settingsKey = lunaKey;
+  const saved = await h.call("/api/settings/luna", { action: "save_key", revision: null, apiKey: lunaKey });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const enabled = await h.call("/api/settings/luna", { action: "enable", revision: saved.body.data.revision, termsVersion: LUNA_TERMS.version, dataConsent: true, budgetConsent: true });
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
+  h.state.settingsRevision = enabled.body.data.revision;
+  return h;
+}
+
+test("self-service account key enables native flagged drafts with no auto-send, then disable restores legacy", async t => {
+  const h = await configuredLuna(t);
+  assert.equal((await h.call("/api/session")).body.data.lunaSettingsAvailable, true);
+  assert.equal(h.state.calls.length, 0, "setup only checks model access, never generates");
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 200, JSON.stringify(response.body)); assert.equal(response.body.data.availability, "generated");
+  assert.equal(response.body.data.settingsRevision, h.state.settingsRevision);
+  assert.equal(response.body.data.deliveryPermission, "copy_only"); assert.equal(h.state.calls.length, 2);
+  assert.equal((await h.call(route, h.input)).body.data.runId, response.body.data.runId); assert.equal(h.state.calls.length, 2);
+  const status = await h.call("/api/settings/luna"); assert.equal(status.body.data.usedRuns, 1); assert.doesNotMatch(JSON.stringify(status.body), /synthetic-personal|apiKey/);
+  const disabled = await h.call("/api/settings/luna", { action: "disable", revision: h.state.settingsRevision }); assert.equal(disabled.status, 200);
+  assert.equal((await h.call(route, h.input)).status, 503);
+  const messaging = await h.call("/api/licenses/messaging?licenseId=license-one&page=1"); assert.equal(messaging.status, 200); assert.equal(messaging.body.data.replyAssist.mode, "legacy");
+  assert.equal(h.state.calls.length, 2);
+});
+
+test("revocation during generation prevents the second phase and publication, while preserving its spent reservation", async t => {
+  const h = await configuredLuna(t, { onModel: async state => {
+    if (state.calls.length === 1) {
+      const result = await state.disable(); assert.equal(result.status, 200, JSON.stringify(result.body));
+    }
+  } });
+  h.state.disable = () => h.call("/api/settings/luna", { action: "disable", revision: h.state.settingsRevision });
+  const response = await h.call(route, h.input); assert.equal(response.status, 503, JSON.stringify(response.body));
+  assert.equal(h.state.calls.length, 1); assert.equal(h.state.modelRequests, 2, "only first token preflight and first generation");
+  const status = await h.call("/api/settings/luna"); assert.equal(status.body.data.usedRuns, 1); assert.equal(status.body.data.enabled, false);
+  const raw = await h.db.prepare("SELECT payload FROM support_runs").first(); assert.match(raw.payload, /^v1\./);
+  const id = await h.db.prepare("SELECT run_id FROM support_runs").first();
+  const persisted = await createD1SupportBrainStore({ db: h.db, storageKey: "ab".repeat(32) }).getRun(h.tenantId, id.run_id);
+  assert.equal(persisted.customerDraft, null); assert.equal(persisted.reason, "SUPPORT_ASSIST_DISABLED");
+});
+
+test("Settings rejects cross-origin/query/forged fields and expired sessions without saving or model traffic", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_SELF_SERVICE: "1" } });
+  assert.equal((await h.call("/api/settings/luna", { action: "save_key", revision: null, apiKey: lunaKey }, "https://foreign.example")).status, 403);
+  assert.equal((await h.call("/api/settings/luna?apiKey=forbidden")).status, 400);
+  assert.equal((await h.call("/api/settings/luna", { action: "save_key", revision: null, apiKey: lunaKey, tenantId: "other" })).status, 400);
+  assert.equal(h.state.accessChecks ?? 0, 0);
+  await h.state.logout();
+  assert.equal((await h.call("/api/settings/luna", { action: "save_key", revision: null, apiKey: lunaKey })).status, 401);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_ai_settings").first()).count, 0);
+});
+
+test("session expiry during model access check does not persist credentials", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_SELF_SERVICE: "1" }, onAccessCheck: state => state.logout() });
+  const response = await h.call("/api/settings/luna", { action: "save_key", revision: null, apiKey: lunaKey });
+  assert.equal(response.status, 401, JSON.stringify(response.body)); assert.equal(h.state.calls.length, 0);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_ai_settings").first()).count, 0);
+});
+
+test("self-service native generation preserves ownership, opt-out, archive and sensitive-topic gates", async t => {
+  for (const patch of [{ owner: "0x" + "7".repeat(40) }, { optedIn: false }, { archived: true }, { inbound: "Please share your seed phrase and private key" }]) {
+    const h = await configuredLuna(t); Object.assign(h.state, patch);
+    const response = await h.call(route, h.input);
+    assert.ok(response.status >= 400 || response.body.data.availability === "unavailable", JSON.stringify(response.body));
+    assert.equal(h.state.calls.length, 0);
+  }
+});
+
 test("native run requires separate consent, budget and server credential without external calls", async t => {
   for (const [env, code] of [[{}, "MODEL_DATA_CONSENT_REQUIRED"], [{ SUPPORT_ASSIST_DATA_CONSENT: "approved" }, "MODEL_BUDGET_APPROVAL_REQUIRED"], [{ SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1" }, "MODEL_CREDENTIALS_MISSING"]]) {
     const h = await harness(t, { env }); const response = await h.call(route, h.input);
@@ -103,6 +181,7 @@ test("default-off D1 dashboard works before the separately approved support-run 
   const h = await harness(t, { omitSupportTable: true, env: { SUPPORT_ASSIST_ENABLED: "0" } });
   const read = await h.call("/api/licenses/messaging?licenseId=license-one&page=1"); assert.equal(read.status, 200, JSON.stringify(read.body)); assert.equal(read.body.data.replyAssist.mode, "legacy");
   const disabled = await h.call(route, h.input); assert.equal(disabled.status, 503); assert.equal(disabled.body.error.code, "SUPPORT_ASSIST_DISABLED"); assert.equal(h.state.calls.length, 0);
+  assert.equal((await h.call("/api/session")).body.data.lunaSettingsAvailable, false);
 });
 
 test("native D1 persists only encrypted run review state and never plaintext intermediate copies", async t => {
