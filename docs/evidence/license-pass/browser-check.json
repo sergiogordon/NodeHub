@@ -15,6 +15,10 @@
       "licenseId": "fixture-pass-license-2"
     }
   ],
+  "asymmetricProviderUnoConversions": [
+    55,
+    75
+  ],
   "repeatedCancelledEdits": true,
   "rotationPreservesPause": true,
   "pauseResume": true,

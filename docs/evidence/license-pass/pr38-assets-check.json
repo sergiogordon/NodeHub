@@ -1,0 +1,13 @@
+{
+  "base": "57e6bff1882301376b604d43d30a252b1914dc07",
+  "protectedPaths": [
+    "index.html",
+    "public/assets/landing",
+    "scripts/product-browser-check.py",
+    "src/components/landing",
+    "src/lib/public-metadata.ts"
+  ],
+  "changedProtectedPaths": [],
+  "assetCount": 16,
+  "assetsByteMatch": true
+}

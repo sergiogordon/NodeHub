@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createBffRequestHandler, licensePassIssuingEnabledFromEnv } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
-import { LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_WIDGET_ROUTE_PREFIX } from "./license-pass.mjs";
+import { LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX } from "./license-pass.mjs";
 import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
 
 const ORIGIN = "http://localhost:5173";
@@ -47,7 +47,8 @@ describe("License Pass BFF boundary", () => {
     assert.equal(created.status, 200, await created.clone().text());
     const data = (await created.json()).data;
     assert.equal(data.widget.state, "closed");
-    assert.equal(data.terms.unoSharePercentage, 65);
+    assert.equal(data.terms.unoSharePercentage, 35);
+    assert.equal(data.terms.uloSharePercentage, 65);
     assert.equal(data.terms.sharePercentage, 35);
     assert.equal((await call(handler, `${route}?widgetId=${data.widget.widgetId}`)).status, 200);
     assert.equal((await call(handler, `${route}?widgetId=widget_other_account_1`)).status, 404);
@@ -66,8 +67,8 @@ describe("License Pass BFF boundary", () => {
     const { widget, token } = (await saved.json()).data;
     assert.equal((await call(handler, LICENSE_PASS_CONFIG_ROUTE)).status, 200);
     const response = await call(handler, LICENSE_PASS_CLAIM_ROUTE, { method: "POST", origin: PARTNER_ORIGIN, body: { widgetId: widget.widgetId, token, requestKey: "synthetic-legacy-request-key" } });
-    assert.equal(response.status, 403);
-    assert.equal((await response.json()).error.code, "LICENSE_PASS_POLICY_REQUIRED");
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error.code, "LICENSE_PASS_GENERATION_DISABLED");
   });
 
   it("serves the token-only widget contract cross-origin and keeps live generation gated", async () => {
@@ -112,32 +113,19 @@ describe("License Pass BFF boundary", () => {
     assert.equal(descriptorBody.data.available, true);
     assert.equal(JSON.stringify(descriptorBody).includes("fixture-pass-license-1"), false);
 
-    const claim = await call(handler, LICENSE_PASS_CLAIM_ROUTE, {
-      method: "POST",
-      origin: PARTNER_ORIGIN,
-      body: { widgetId, token, requestKey: "request-key-bff-aaaaaaaa" },
-    });
-    assert.equal(claim.status, 200, await claim.clone().text());
-    assert.equal(claim.headers.get("access-control-allow-origin"), "*");
-    const claimBody = await claim.json();
-    assert.equal(claimBody.data.state, "reserved");
-    assert.equal(Object.hasOwn(claimBody.data, "license"), false);
-    assert.equal(claimBody.data.licenseLabel, "Fixture pass license");
-
-    const read = await call(handler, `${LICENSE_PASS_PASS_ROUTE_PREFIX}${claimBody.data.passId}`, {
-      origin: PARTNER_ORIGIN,
-      headers: { [LICENSE_PASS_CLAIM_HEADER]: "request-key-bff-aaaaaaaa" },
-    });
-    assert.equal(read.status, 200);
-    const readBody = await read.json();
-    assert.equal(readBody.data.state, "reserved");
-    assert.equal(Object.hasOwn(readBody.data, "license"), false);
-
-    const activate = await call(handler, "/api/license-pass/activate", {
-      method: "POST",
-      body: { reservationId: claimBody.data.passId },
-    });
-    assert.equal(activate.status, 503);
-    assert.equal((await activate.json()).error.code, "LICENSE_PASS_GENERATION_DISABLED");
+    for (const route of [LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_REQUEST_ROUTE]) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const denied = await call(handler, route, { method: "POST", origin: PARTNER_ORIGIN, body: { widgetId, token, requestKey: `request-key-bff-disabled-${attempt}` } });
+        assert.equal(denied.status, 503, await denied.clone().text());
+        assert.equal(denied.headers.get("access-control-allow-origin"), "*");
+        assert.equal((await denied.json()).error.code, "LICENSE_PASS_GENERATION_DISABLED");
+      }
+    }
+    const unchanged = (await (await call(handler, `/api/license-pass/passes?widgetId=${widgetId}`)).json()).data;
+    assert.equal(unchanged.admissions, 0);
+    assert.equal(unchanged.pool.available, 1);
+    assert.equal(unchanged.pool.reserved, 0);
+    const absent = await call(handler, `${LICENSE_PASS_PASS_ROUTE_PREFIX}reservation_not_created`, { origin: PARTNER_ORIGIN, headers: { [LICENSE_PASS_CLAIM_HEADER]: "request-key-bff-disabled-0" } });
+    assert.equal(absent.status, 404);
   });
 });

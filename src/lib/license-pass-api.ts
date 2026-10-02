@@ -31,7 +31,7 @@ export type LicensePassConfigData = {
   pool: { available: number; reserved: number; assigned: number; disabled: number; total: number };
   poolEntries: LicensePassPoolEntry[];
   defaults: LicensePassProviderTerms;
-  terms: { sharePercentage: number; durationMonths: number; minUptimePercentage: number; marketplaceOn: boolean };
+  terms: { sharePercentage: number; unoSharePercentage: number; uloSharePercentage: number; durationMonths: number; minUptimePercentage: number; marketplaceOn: boolean };
   termBounds: { sharePercentage: { min: number; max: number }; durationMonths: { min: number; max: number }; minUptimePercentage: { min: number; max: number } };
   writeGate: { enabled: boolean; reason: string };
   reservationTtlMs: number;
@@ -50,6 +50,7 @@ export type LicensePassAllocation = {
   leaseStartsAt: string | null;
   leaseEndsAt: string | null;
   uloSharePercentage: number | null;
+  unoSharePercentage: number | null;
   minimumUptimePercentage: number | null;
   createdAt: string;
   updatedAt: string;

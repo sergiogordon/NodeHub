@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createLicensePass, createInMemoryLicensePassStore } from "./license-pass.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
@@ -33,7 +34,7 @@ function harness(kind, options = {}) {
       return sessionFor(ctx.tenantId);
     } },
     readOwnedLicenses: async (session, ids) => { await options.afterOwnedRead?.(); return ids.map(id => rows.get(id)).filter(row => row?.ownerWalletAddress === session.walletAddress); },
-    providerSessionForTenant: async tenant => options.foreignSession ? sessionFor(OTHER) : sessionFor(tenant),
+    providerSessionForTenant: async tenant => options.sessionLookup ? options.sessionLookup(tenant) : options.foreignSession ? sessionFor(OTHER) : sessionFor(tenant),
     request: async (path, request) => {
       writes.push({ path, body: request.body });
       if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) {
@@ -42,14 +43,16 @@ function harness(kind, options = {}) {
         leases.set(body.licenseId, { licenseId: body.licenseId, leaseCode: `SYNTHETIC-CODE-${body.licenseId}`, sharePercentage: body.sharePercentage, minUptimePercentage: body.minUptimePercentage, startAt: new Date(clock).toISOString(), endAt: new Date(clock + 30 * 86400000).toISOString() });
       }
     },
-    readLeaseCode: async (_session, id) => options.uncertain ? null : leases.get(id) ?? null,
+    readLeaseCode: async (_session, id) => options.uncertain ? null : options.providerReadback?.[id] ?? leases.get(id) ?? null,
     writeGate: options.disabled ? undefined : () => ({ enabled: true, reason: "SYNTHETIC_TEST_ONLY" }),
     settingsCommand: options.disabled ? undefined : { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
     command: options.disabled ? undefined : { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
+    rateLimit: options.rateLimit,
   });
   const feature = makeFeature(store);
-  const second = makeFeature(db ? makeStore() : store);
-  return { feature, second, store, rows, writes, leases, db, env, advance: ms => { clock += ms; }, close: () => db?.close() };
+  const secondStore = db ? makeStore() : store;
+  const second = makeFeature(secondStore);
+  return { feature, second, store, secondStore, rows, writes, leases, db, env, advance: ms => { clock += ms; }, close: () => db?.close() };
 }
 
 async function change(h, widget, action, body = {}, feature = h.feature) {
@@ -67,6 +70,8 @@ async function pass(h, name, split, ids, extraPolicy = {}) {
 }
 const request = (h, p, key, feature = h.feature, origin = SITE) => feature.request({ ...p, requestKey: `synthetic-request-${key}` }, { origin, clientKey: key });
 const creates = h => h.writes.filter(write => write.path === LICENSE_PASS_CREATE_LEASE_COMMAND.path);
+const providerSplits = JSON.parse(readFileSync(new URL("./fixtures/license-pass-provider-splits.json", import.meta.url), "utf8")).cases;
+function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 
 test("production cannot issue or admit an HTTP claim using an ephemeral store", async () => {
   const h = harness("memory", { env: { NODE_ENV: "production" } });
@@ -101,6 +106,151 @@ test("fresh owned-license reads retain flags, transit, eligibility and owner ide
 });
 
 for (const kind of ["memory", "d1"]) {
+  test(`${kind}: provider UNO 55/45 and 75/25 evidence determines every split view without echoing requests`, async () => {
+    const h = harness(kind, { providerReadback: Object.fromEntries(providerSplits.map(row => [row.licenseId, row.providerLease])) });
+    try {
+      for (const row of providerSplits) {
+        const a = await pass(h, `UNO ${row.expectedUno}`, row.expectedUno, [row.licenseId]);
+        await change(h, a, "save", { leaseTerms: { marketplaceOn: true } });
+        const owner = (await h.feature.ownerList(context, a.widgetId)).data;
+        assert.equal(owner.terms.sharePercentage, row.providerLease.sharePercentage);
+        assert.equal(owner.terms.unoSharePercentage, row.expectedUno);
+        assert.equal(owner.terms.uloSharePercentage, row.expectedUlo);
+        const listed = owner.passes.find(p => p.widgetId === a.widgetId);
+        assert.equal(listed.unoSharePercentage, row.expectedUno);
+        assert.equal(listed.uloSharePercentage, row.expectedUlo);
+        const issued = await request(h, a, `provider-${row.expectedUno}`);
+        assert.equal(issued.data.unoSharePercentage, row.expectedUno);
+        assert.equal(issued.data.uloSharePercentage, row.expectedUlo);
+        assert.equal(issued.data.leaseCode, row.providerLease.leaseCode, "independently fixed provider readback, not a request echo");
+        assert.equal(creates(h).find(write => write.body.licenseId === row.licenseId).body.sharePercentage, row.providerLease.sharePercentage);
+        assert.equal(h.writes.find(write => write.path === LICENSE_PASS_SETTINGS_COMMAND.path && write.body.licenseId === row.licenseId).body.leaseDefaultSharePercentage, row.providerLease.sharePercentage);
+        const activity = (await h.feature.ownerActivity(context, { widgetId: a.widgetId })).data;
+        assert.equal(activity.allocations[0].unoSharePercentage, row.expectedUno);
+        assert.equal(activity.allocations[0].uloSharePercentage, row.expectedUlo);
+        assert.equal(activity.reservations[0].allocation.unoSharePercentage, row.expectedUno);
+        assert.equal(activity.reservations[0].allocation.uloSharePercentage, row.expectedUlo);
+        assert.equal((await h.store.readAllocation(activity.allocations[0].reservationId)).sharePercentage, row.providerLease.sharePercentage, "storage stays provider UNO");
+      }
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: public and owner counts exclude a sibling pass before and after reservation`, async () => {
+    const h = harness(kind);
+    try {
+      const a = await pass(h, "Empty", 55, []);
+      const b = await pass(h, "Sibling", 75, ["synthetic-0"]);
+      assert.deepEqual([(await h.feature.publicWidget(a.widgetId)).data.availableCount, (await h.feature.publicWidget(a.widgetId)).data.available], [0, false]);
+      assert.deepEqual([(await h.feature.publicWidget(b.widgetId)).data.availableCount, (await h.feature.publicWidget(b.widgetId)).data.available], [1, true]);
+      assert.equal((await h.feature.ownerList(context, a.widgetId)).data.pool.available, 0);
+      assert.equal((await h.feature.ownerList(context, b.widgetId)).data.pool.available, 1);
+      await change(h, a, "add-pool", { licenseIds: ["synthetic-1"] });
+      await h.feature.claim({ ...b, requestKey: "synthetic-sibling-reserved" }, { origin: SITE });
+      assert.equal((await h.feature.publicWidget(a.widgetId)).data.availableCount, 1);
+      assert.equal((await h.feature.publicWidget(a.widgetId)).data.available, true);
+      assert.equal((await h.feature.publicWidget(b.widgetId)).data.availableCount, 0);
+      assert.equal((await h.feature.publicWidget(b.widgetId)).data.available, false);
+      assert.equal((await h.feature.ownerList(context, a.widgetId)).data.pool.reserved, 0);
+      assert.equal((await h.feature.ownerList(context, b.widgetId)).data.pool.reserved, 1);
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: legacy HTTP admission obeys the disabled gate and rate limiter without spending cap`, async () => {
+    let limiterCalls = 0;
+    const disabled = harness(kind, { disabled: true, rateLimit: () => { limiterCalls += 1; return true; } });
+    try {
+      const a = await pass(disabled, "Disabled", 55, ["synthetic-0", "synthetic-1", "synthetic-2"], { hardLimit: 3 });
+      for (let i = 0; i < 3; i += 1) await assert.rejects(() => disabled.feature.claim({ ...a, requestKey: `synthetic-disabled-legacy-${i}` }, { origin: SITE, requirePolicy: true, clientKey: "legacy-client" }), e => e.code === "LICENSE_PASS_GENERATION_DISABLED");
+      assert.equal(await disabled.store.countAdmissions(ACCOUNT, a.widgetId), 0);
+      assert.equal((await disabled.store.countPool(ACCOUNT, { widgetId: a.widgetId })).available, 3);
+      assert.equal(limiterCalls, 0);
+      assert.equal(disabled.writes.length, 0);
+      // Deliberate module-only reservation compatibility is separately opted in
+      // by the default seam; it does not invoke any provider or HTTP route.
+      await disabled.feature.claim({ ...a, requestKey: "synthetic-internal-reservation" }, { origin: SITE });
+      assert.equal(await disabled.store.countAdmissions(ACCOUNT, a.widgetId), 1);
+      assert.equal(disabled.writes.length, 0);
+    } finally { disabled.close(); }
+    const h = harness(kind, { rateLimit: ({ clientKey }) => { assert.equal(clientKey, "legacy-client"); return false; } });
+    try {
+      const a = await pass(h, "Limited", 55, ["synthetic-0"]);
+      await assert.rejects(() => h.feature.claim({ ...a, requestKey: "synthetic-rate-limited-legacy" }, { origin: SITE, requirePolicy: true, clientKey: "legacy-client" }), e => e.code === "LICENSE_PASS_RATE_LIMITED");
+      assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 0);
+      assert.equal(h.writes.length, 0);
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: rotation during owner-session lookup rejects the original token before activation`, async () => {
+    const entered = deferred(), resume = deferred();
+    const h = harness(kind, { sessionLookup: async tenant => { entered.resolve(); await resume.promise; return sessionFor(tenant); } });
+    let pending;
+    try {
+      const a = await pass(h, "Early rotation", 75, ["synthetic-0"]);
+      pending = assert.rejects(() => request(h, a, "session-window"), e => e.code === "LICENSE_PASS_TOKEN_INVALID");
+      await entered.promise;
+      const rotated = await change(h, a, "publish");
+      resume.resolve();
+      await pending;
+      assert.equal(h.writes.length, 0);
+      assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 1);
+      const held = (await h.store.listReservations(ACCOUNT, { limit: 10, widgetId: a.widgetId }))[0];
+      assert.equal(held.updatedAt, held.createdAt, "stale token must not win the activation CAS");
+      assert.equal((await request(h, { ...a, token: rotated.token }, "session-window", h.second)).data.unoSharePercentage, 75);
+      assert.equal(creates(h).length, 1);
+      assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 1);
+    } finally { resume.resolve(); if (pending) await pending.catch(() => {}); h.close(); }
+  });
+
+  for (const failureStage of ["creating", "issued"]) test(`${kind}: late duplicate session failure cannot release ${failureStage} activation`, async () => {
+    const sessionEntered = deferred(), failSession = deferred(), createEntered = deferred(), completeCreate = deferred();
+    let lookups = 0;
+    const h = harness(kind, {
+      sessionLookup: async tenant => { if (++lookups === 1) { sessionEntered.resolve(); await failSession.promise; throw new Error("synthetic session lookup failed"); } return sessionFor(tenant); },
+      beforeCreate: async () => { createEntered.resolve(); await completeCreate.promise; },
+    });
+    let delayed, winner;
+    try {
+      const a = await pass(h, "Duplicate session", 75, ["synthetic-0"]);
+      delayed = assert.rejects(() => request(h, a, "same-key"), e => e.code === "PROVIDER_SESSION_UNAVAILABLE");
+      await sessionEntered.promise;
+      winner = request(h, a, "same-key", h.second).then(data => ({ data }), error => ({ error }));
+      await createEntered.promise;
+      if (failureStage === "issued") { completeCreate.resolve(); assert.ok((await winner).data); }
+      failSession.resolve();
+      await delayed;
+      assert.equal((await h.store.countPool(ACCOUNT, { widgetId: a.widgetId })).available, 0);
+      const allocation = (await h.store.listAllocations(ACCOUNT, { limit: 10, widgetId: a.widgetId }))[0];
+      assert.equal(allocation.state, failureStage === "creating" ? "reserved" : "issued");
+      await assert.rejects(() => request(h, a, "third-new-key"), e => e.code === "LICENSE_PASS_POOL_EMPTY");
+      assert.equal(creates(h).length, 1);
+      completeCreate.resolve();
+      assert.ok((await winner).data, "the winning provider call must settle normally");
+      assert.equal((await h.store.readAllocation(allocation.reservationId)).state, "issued");
+      assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 1);
+    } finally { failSession.resolve(); completeCreate.resolve(); await Promise.allSettled([delayed,winner].filter(Boolean)); h.close(); }
+  });
+
+  test(`${kind}: session failure cleanup and activation CAS have one atomic winner`, async () => {
+    for (const cleanupFirst of [true, false]) {
+      const h = harness(kind);
+      try {
+        const a = await pass(h, "Cleanup CAS", 75, ["synthetic-0"]);
+        const claimed = await h.feature.claim({ ...a, requestKey: "synthetic-cleanup-cas" }, { origin: SITE });
+        const held = await h.store.readReservationById(claimed.data.passId);
+        const updatedAt = new Date(START + 1).toISOString();
+        const cleanup = () => h.store.releaseUnstartedReservation({ tenantId: ACCOUNT, entryId: held.entryId, reservationId: held.reservationId, reason: "PROVIDER_SESSION_UNAVAILABLE", updatedAt });
+        const activation = () => h.secondStore.renewReservation({ reservationId: held.reservationId, expectedExpiresAt: held.expiresAt, expiresAt: new Date(Date.parse(held.expiresAt) + 60000).toISOString(), updatedAt });
+        const results = await Promise.all(cleanupFirst ? [cleanup(), activation()] : [activation(), cleanup()]);
+        assert.deepEqual(results, [true, false]);
+        const current = await h.store.readReservationById(held.reservationId);
+        assert.equal(current.state, cleanupFirst ? "released" : "reserved");
+        assert.equal((await h.store.countPool(ACCOUNT, { widgetId: a.widgetId })).available, cleanupFirst ? 1 : 0);
+        assert.equal((await h.store.readAllocation(held.reservationId)).state, cleanupFirst ? "failed_safe" : "reserved");
+        if (cleanupFirst) assert.equal((await h.store.listJobs(ACCOUNT, { limit: 10, widgetId: a.widgetId }))[0].status, "refused");
+      } finally { h.close(); }
+    }
+  });
+
   test(`${kind}: tenant session confusion and a pause or rotation during fresh verification cannot issue`, async () => {
     const foreign = harness(kind, { foreignSession: true });
     try {
@@ -125,13 +275,14 @@ for (const kind of ["memory", "d1"]) {
   test(`${kind}: two independent pools/splits, immutable terms, account isolation and strict settings`, async () => {
     const h = harness(kind);
     try {
-      const a = await pass(h, "Partner A", 25, ["synthetic-0"]);
-      const b = await pass(h, "Partner B", 70, ["synthetic-1"]);
+      const a = await pass(h, "Partner A", 75, ["synthetic-0"]);
+      const b = await pass(h, "Partner B", 30, ["synthetic-1"]);
       assert.equal((await h.feature.ownerList(context)).data.passes.length, 2);
       const claimed = await h.feature.claim({ ...a, requestKey: "synthetic-request-original" }, { origin: SITE });
       await change(h, a, "save", { leaseTerms: { sharePercentage: 40 } });
       const issued = await request(h, a, "original");
       assert.equal(issued.data.uloSharePercentage, 25);
+      assert.equal(issued.data.unoSharePercentage, 75);
       assert.equal((await h.store.readReservationById(claimed.data.passId)).termsSnapshot.durationMonths, 3);
       assert.equal((await request(h, b, "other")).data.uloSharePercentage, 70);
       assert.deepEqual(creates(h).map(write => write.body.licenseId).sort(), ["synthetic-0", "synthetic-1"]);
@@ -252,6 +403,27 @@ for (const kind of ["memory", "d1"]) {
     } finally { h.close(); }
   });
 }
+
+test("D1 unstarted cleanup rolls back pool, reservation, allocation and job on a transaction failure", async () => {
+  const h = harness("d1");
+  try {
+    const a = await pass(h, "Cleanup rollback", 75, ["synthetic-0"]);
+    const claim = await h.feature.claim({ ...a, requestKey: "synthetic-cleanup-rollback" }, { origin: SITE });
+    const held = await h.store.readReservationById(claim.data.passId);
+    const failingStore = createD1LicensePassStore({ db: {
+      prepare: h.db.prepare,
+      batch: statements => h.db.batch([statements[0], statements[1], h.db.prepare("UPDATE license_pass_allocations SET state = 'invalid_state' WHERE reservation_id = ?").bind(held.reservationId), statements[3]]),
+    }, storageKey: "5b".repeat(32) });
+    const cleanup = { tenantId: ACCOUNT, entryId: held.entryId, reservationId: held.reservationId, reason: "PROVIDER_SESSION_UNAVAILABLE", updatedAt: new Date(START + 1).toISOString() };
+    await assert.rejects(() => failingStore.releaseUnstartedReservation(cleanup), /CHECK constraint failed/);
+    assert.equal((await h.store.readReservationById(held.reservationId)).state, "reserved");
+    assert.equal((await h.store.countPool(ACCOUNT, { widgetId: a.widgetId })).reserved, 1);
+    assert.equal((await h.store.readAllocation(held.reservationId)).state, "reserved");
+    assert.equal((await h.store.listJobs(ACCOUNT, { limit: 10, widgetId: a.widgetId }))[0].status, "queued");
+    assert.equal(await h.store.releaseUnstartedReservation(cleanup), true);
+    assert.equal((await h.store.countPool(ACCOUNT, { widgetId: a.widgetId })).available, 1);
+  } finally { h.close(); }
+});
 
 test("legacy migration preserves hashes, terms and rollback tables but pauses imported passes", async () => {
   const db = createSqliteD1();

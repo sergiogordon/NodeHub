@@ -2300,9 +2300,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    // The anonymous half of the widget. No session, no cookie, and no origin
-    // allowlist: the tenant's page is a foreign origin by definition, and the
-    // widget token plus the visitor's own request key are the authorization.
+    // The anonymous half of the widget. Pass-scoped token and exact partner
+    // Origin policy govern admission; Origin is not visitor authentication.
+    // Both public admission routes obey the issuance gate and rate limiter.
     // Nothing here is cached and no answer carries a provider license id.
     if (url.pathname === LICENSE_PASS_CLAIM_ROUTE
       || url.pathname === LICENSE_PASS_REQUEST_ROUTE
@@ -2318,7 +2318,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
           result = url.pathname === LICENSE_PASS_REQUEST_ROUTE
             ? await feature.request(body, { clientKey: publicLicensePassClientKey(req), origin: requestOrigin })
-            : await feature.claim(body, { origin: requestOrigin, requirePolicy: true });
+            : await feature.claim(body, { origin: requestOrigin, requirePolicy: true, clientKey: publicLicensePassClientKey(req) });
         } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length));

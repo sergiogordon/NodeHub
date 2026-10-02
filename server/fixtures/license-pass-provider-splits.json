@@ -1,0 +1,24 @@
+{
+  "provenance": {
+    "source": "Official manage.unetwork.io split renderer binds leaseSharePercentage, leaseDefaultSharePercentage and lease sharePercentage to unoShare; ULO is 100 minus unoShare.",
+    "recordedEvidence": "docs/license-earnings-perspective.md:22",
+    "independentProjection": "server/live-data.mjs licenseDistribution (provider share becomes unoPercentage)",
+    "providerBundle": "https://manage.unetwork.io/assets/index-BGqiL0r9.js",
+    "recordedAt": "2026-10-01",
+    "synthetic": true
+  },
+  "cases": [
+    {
+      "licenseId": "synthetic-0",
+      "expectedUno": 55,
+      "expectedUlo": 45,
+      "providerLease": { "licenseId": "synthetic-0", "leaseCode": "SYNTHETIC-UNO-55", "sharePercentage": 55, "minUptimePercentage": 60, "startAt": "2026-10-01T00:00:00.000Z", "endAt": "2026-11-01T00:00:00.000Z" }
+    },
+    {
+      "licenseId": "synthetic-1",
+      "expectedUno": 75,
+      "expectedUlo": 25,
+      "providerLease": { "licenseId": "synthetic-1", "leaseCode": "SYNTHETIC-UNO-75", "sharePercentage": 75, "minUptimePercentage": 60, "startAt": "2026-10-01T00:00:00.000Z", "endAt": "2026-11-01T00:00:00.000Z" }
+    }
+  ]
+}

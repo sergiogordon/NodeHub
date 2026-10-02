@@ -1082,6 +1082,35 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return changesOf(await db.prepare(POOL_RELEASE).bind(...values).run()) === 1;
   }
 
+  async function releaseUnstartedReservation({ tenantId, entryId, reservationId, reason, updatedAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const entry = assertPattern(entryId, ENTRY_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const settledReason = assertPattern(reason, REASON);
+    const updated = stamp(updatedAt);
+    // The reservation CAS and all cleanup are one transaction. A competing
+    // renew/settlement either wins first, making this a no-op, or observes this
+    // released reservation and cannot start activation. Pool/allocation/job
+    // updates are scoped to that same terminal reservation, never a later hold.
+    const result = await db.batch([
+      db.prepare(`UPDATE license_pass_reservations SET state = 'released', updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved' AND updated_at = created_at
+        AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.reservation_id = license_pass_reservations.reservation_id AND p.state = 'reserved')
+        AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_reservations.tenant_id AND a.reservation_id = license_pass_reservations.reservation_id AND a.state = 'reserved')
+        RETURNING reservation_id`).bind(updated, tenant, entry, id),
+      db.prepare(`UPDATE license_pass_pool SET state = 'available', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved'
+        AND EXISTS (SELECT 1 FROM license_pass_reservations r WHERE r.tenant_id = license_pass_pool.tenant_id AND r.entry_id = license_pass_pool.entry_id AND r.reservation_id = license_pass_pool.reservation_id AND r.state = 'released' AND r.updated_at = ?)`).bind(updated, tenant, entry, id, updated),
+      db.prepare(`UPDATE license_pass_allocations SET state = 'failed_safe', reason = ?, updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'
+        AND EXISTS (SELECT 1 FROM license_pass_reservations r WHERE r.tenant_id = license_pass_allocations.tenant_id AND r.reservation_id = license_pass_allocations.reservation_id AND r.entry_id = ? AND r.state = 'released' AND r.updated_at = ?)`).bind(settledReason, updated, tenant, id, entry, updated),
+      db.prepare(`UPDATE license_pass_jobs SET status = 'refused', reason = ?, updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND status = 'queued'
+        AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_jobs.tenant_id AND a.reservation_id = license_pass_jobs.reservation_id AND a.state = 'failed_safe' AND a.reason = ? AND a.updated_at = ?)`).bind(settledReason, updated, tenant, id, settledReason, updated),
+    ]);
+    return rowsOf(result[0]).length === 1;
+  }
+
   async function assignPoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
     const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
     return changesOf(await db.prepare(POOL_ASSIGN).bind(...values).run()) === 1;
@@ -1365,6 +1394,7 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     reservePoolEntry,
     claimReservation,
     releasePoolEntry,
+    releaseUnstartedReservation,
     assignPoolEntry,
     assignReservation,
     reconcileReservation,

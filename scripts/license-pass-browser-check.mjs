@@ -38,17 +38,21 @@ try {
   if (await button("Continue with essential cookies").isVisible()) await button("Continue with essential cookies").click();
   await page.locator(".license-pass-settings-section").waitFor();
   const passes = [];
-  for (const [name, share, duration, uptime, limit, licenseId] of [["Partner A", 25, 3, 60, 5, "fixture-pass-license-1"], ["Partner B", 70, 6, 75, 8, "fixture-pass-license-2"]]) {
+  for (const [name, share, providerUno, duration, uptime, limit, licenseId] of [["Partner A", 25, 75, 3, 60, 5, "fixture-pass-license-1"], ["Partner B", 70, 30, 6, 75, 8, "fixture-pass-license-2"]]) {
     await button("New License Pass").click();
     for (const [id, value] of [["name", name], ["share", share], ["duration", duration], ["uptime", uptime], ["origins", `https://${name.endsWith("A") ? "alpha" : "beta"}.example`], ["limit", limit], ["expiry", "2026-12-31T23:59"]]) await page.locator(`#license-pass-${id}`).fill(String(value));
-    if (share >= 50) await page.locator("#license-pass-marketplace").check();
+    if (share <= 50) await page.locator("#license-pass-marketplace").check();
+    const creation = page.waitForResponse(response => response.url().endsWith("/api/license-pass/passes") && response.request().method() === "POST");
     await button("Create paused pass").click();
+    assert.equal((await creation).request().postDataJSON().leaseTerms.sharePercentage, providerUno, "ULO input must become the independently established provider UNO value");
     await waitIdle();
     const config = await selectedConfig();
-    assert.equal(config.terms.sharePercentage, share);
+    assert.equal(config.terms.sharePercentage, providerUno, "provider sharePercentage stores UNO, while the input edits ULO");
+    assert.equal(config.terms.unoSharePercentage, providerUno);
+    assert.equal(config.terms.uloSharePercentage, share);
     assert.equal(config.terms.durationMonths, duration);
     assert.equal(config.terms.minUptimePercentage, uptime);
-    assert.equal(config.terms.marketplaceOn, share >= 50);
+    assert.equal(config.terms.marketplaceOn, share <= 50);
     assert.equal(config.widget.state, "closed");
     assert.equal(config.widget.hardLimit, limit);
     assert.equal(config.widget.passExpiresAt, "2026-12-31T23:59:00.000Z");
@@ -72,6 +76,17 @@ try {
     }
   }
   await selectPass(passes[0].id);
+  for (const [uloInput, expectedUno] of [[45, 55], [25, 75]]) {
+    await page.locator("#license-pass-share").fill(String(uloInput));
+    const saved = page.waitForResponse(response => response.url().endsWith("/api/license-pass/passes") && response.request().method() === "POST");
+    await button("Save configuration").click();
+    const response = await saved;
+    assert.equal(response.request().postDataJSON().leaseTerms.sharePercentage, expectedUno);
+    const data = (await response.json()).data;
+    assert.equal(data.terms.unoSharePercentage, expectedUno);
+    assert.equal(data.terms.uloSharePercentage, uloInput);
+    await page.waitForFunction(() => ![...document.querySelectorAll("button")].find(button => button.textContent.trim() === "Save configuration")?.disabled);
+  }
   await button("Create integration token").click();
   await page.locator(".license-pass-snippet").waitFor();
   const first = await page.locator(".license-pass-token-callout code").textContent();
@@ -95,7 +110,7 @@ try {
     views.push({ width, overflow: false, screenshot: `portal-${width}.png` });
   }
   assert.deepEqual(errors, []);
-  const result = { mode: "local-synthetic-only", browser: "headless Chromium", passes: passes.map(({ name, share, licenseId }) => ({ name, unoSharePercentage: 100 - share, uloSharePercentage: share, licenseId })), repeatedCancelledEdits: true, rotationPreservesPause: true, pauseResume: true, errors, views };
+  const result = { mode: "local-synthetic-only", browser: "headless Chromium", passes: passes.map(({ name, share, licenseId }) => ({ name, unoSharePercentage: 100 - share, uloSharePercentage: share, licenseId })), asymmetricProviderUnoConversions: [55, 75], repeatedCancelledEdits: true, rotationPreservesPause: true, pauseResume: true, errors, views };
   writeFileSync(resolve(evidence, "browser-check.json"), JSON.stringify(result, null, 2) + "\n");
   console.log(JSON.stringify(result));
 } finally { await browser.close(); }

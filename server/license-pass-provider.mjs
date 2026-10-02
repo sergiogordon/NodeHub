@@ -148,7 +148,8 @@ export const LICENSE_PASS_TERM_BOUNDS = Object.freeze({
 
 /**
  * The portal's share slider clamps to 50 as soon as marketplace visibility is
- * on, so a discoverable license gives the lease operator at least half.
+ * on. sharePercentage is the provider's UNO share, as independently established
+ * by its unoShare split renderer and NodeHub's existing inventory projection.
  */
 export const LICENSE_PASS_MARKETPLACE_MIN_SHARE_PERCENTAGE = 50;
 

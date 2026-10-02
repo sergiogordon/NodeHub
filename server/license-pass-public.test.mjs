@@ -81,7 +81,7 @@ describe("public license dispenser", () => {
     const publicConfig = await published(state, ["license-0"]);
     const body = { ...publicConfig, requestKey: "request-key-public-aaaaaaaa" };
     const first = await state.feature.request(body, { clientKey: "198.51.100.10" });
-    assert.deepEqual(Object.keys(first.data).sort(), ["issuedAt", "leaseCode", "leaseEndsAt", "minimumUptimePercentage", "uloSharePercentage"].sort());
+    assert.deepEqual(Object.keys(first.data).sort(), ["issuedAt", "leaseCode", "leaseEndsAt", "minimumUptimePercentage", "unoSharePercentage", "uloSharePercentage"].sort());
     assert.equal(first.data.leaseCode, "LEASE-CODE-1");
     assert.equal(JSON.stringify(first).includes("license-0"), false);
     assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);

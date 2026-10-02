@@ -16,10 +16,10 @@ separate schema review and approval before any remote execution.**
 
 The account-scoped pass selector supports up to 20 independently named passes.
 Creation saves a paused draft. Each pass has its own widget identity, token hash,
-exclusive pool, ULO percentage and complementary UNO percentage, duration,
+exclusive pool, a ULO input converted to the stored provider UNO percentage, duration,
 minimum uptime, marketplace visibility, exact HTTPS origins, lifetime claim
 budget and optional UTC expiry. Marketplace visibility requires at least 50%
-ULO; shares and uptime are whole percentages, duration is 1–12 months.
+UNO under the existing provider constraint; shares and uptime are whole percentages, duration is 1–12 months.
 
 Tokens are generated locally only following the explicit integration-token
 action. They are displayed once, stored hashed, and absent from frame URLs,
@@ -33,7 +33,9 @@ reject stale concurrent settings updates instead of overwriting them.
 Every settings route retains session, account ownership, host/origin, method,
 content-type and bounded-body checks. Caller-supplied tenant selectors are
 rejected. Existing single-pass config and activity routes remain compatible;
-public HTTP claims through the legacy route require the new safety policy.
+public HTTP claims through the legacy route require the new safety policy,
+issuance kill switches and the same public rate limiter. With issuing disabled,
+both public admission routes return 503 before spending any lifetime budget.
 For migrated passes, writes on the legacy config endpoint also require
 `expectedRevision`; unversioned/stale writes return 409 and clients must refresh.
 Legacy reservation-only module/store helpers remain available for compatibility,
@@ -74,7 +76,9 @@ authenticated wallet and retain flags, transit, bound/leased facts and lease
 state. A newly reported restrictive fact wins over stale false values. V2
 issuance requires explicit false flagged/transit facts; unknown facts fail
 closed. Policy, token, pilot and kill switches are checked again at each provider
-command boundary after fresh verification. Configuration races cannot select a
+command boundary after fresh verification. The originally presented token hash
+is retained through owner-session lookup and checked before activation, so early
+rotation cannot silently authorize an old caller against a new config. Configuration races cannot select a
 different tenant or pass. External provider state can still change after its
 last read; no upstream atomic ownership/issuance primitive has been verified.
 
@@ -90,6 +94,8 @@ Durable cap/locks hold across isolates. Production admission and issuance refuse
 the ephemeral in-memory store; it is used only for local fixtures. The existing request limiter is an
 additional deployment control, not the durable cap.
 
+Session lookup failure uses an atomic cleanup that can release only an unstarted
+reservation; a late duplicate cannot free another request's active license.
 Activation uses a durable compare-and-set winner. A started activation that
 times out/crashes is quarantined rather than returned to the pool. Unknown
 provider outcomes are never automatically retried. Read-only owner
@@ -133,8 +139,8 @@ Live issuing remains off. A later activation review must separately approve
 0016 and deployment, choose the one pilot account and exact customer licenses,
 approve each pass's terms/origins/budget, and verify the provider contract and
 readback. Existing owner-session refresh/lifetime limits still block unattended
-operation; no persistent grants or new secrets were introduced. Baseline test
-failures and dependency advisories are recorded in the validation report.
+operation; no persistent grants or new secrets were introduced. The full BFF/CI verification is green after the authorized Windows compatibility
+port; existing development dependency advisories remain in the validation report.
 
 For a local review on Node 24: build, then run
 `node scripts/license-pass-local-preview.mjs`. It binds only loopback port 8897,
