@@ -1,7 +1,7 @@
 import { createDailyAllocationScan, parseDailyAllocationBatch, parseDailyAllocations, type DailyAllocations } from "./daily-allocations.ts";
 import type { EarningLicenseSnapshot } from "./earning-license-series";
 import { readOwnerHistory, type OwnerRewardsPage } from "./license-owner-history.ts";
-import { validSupportData, validSupportWindow } from "./support-data";
+import { validSupportData, validSupportWindow } from "./support-data.ts";
 
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
