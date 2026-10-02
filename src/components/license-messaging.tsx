@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
-import { confirmLicenseMessage, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
-import { formatDate, formatTimestampUtc } from "../lib/reward-format";
+import { confirmLicenseMessage, createSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type SupportRun, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
+import { formatDate, formatTimestampUtc, formatRewards } from "../lib/reward-format";
+import { supportRunAttempts } from "../lib/support-run-attempts";
+import type { SupportDataView } from "../lib/support-data";
 import { clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
@@ -32,6 +34,43 @@ function errorText(error: unknown) {
 
 function shortLicenseId(value: string) {
   return value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
+}
+
+function supportFailureText(code: string) {
+  const reasons: Record<string, string> = {
+    SUPPORT_RUN_PILOT_LIMIT: "The approved Luna pilot has reached its total run limit. Your text is kept. Continue editing manually; an administrator must review any extension.",
+    SUPPORT_RUN_DAILY_LIMIT: "Today's Luna run limit has been reached. Your text is kept. Continue editing manually or try on another day.",
+    SUPPORT_WINDOW_INCOMPLETE: "The provider's latest 100 messages do not cover the full last 48 hours. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
+    SUPPORT_WINDOW_TOO_LARGE: "The last 48 hours exceed the safe message limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
+    SUPPORT_CONTEXT_TOO_LARGE: "The last 48 hours exceed the safe text limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
+    MODEL_INPUT_TOO_LARGE: "The conversation exceeds Luna's safe input limit. Your text is kept. Review it in Unetwork and continue editing manually.",
+    SUPPORT_RUN_TIMEOUT: "Reply preparation outlasted this page's wait. The server may still finish. Try Suggest reply again to retrieve the same run; your text is kept.",
+    RUN_IN_PROGRESS: "Your existing reply run has not completed. Retry to retrieve that same run. If it stays unavailable, continue editing manually and ask an administrator to check it.",
+    SUPPORT_RUN_INTERRUPTED: "Reply preparation was interrupted. This run will not resume or use another model call on retry. Review the conversation manually; an administrator can check the reserved run.",
+    MODEL_UNGROUNDED_CLAIM: "Luna could not verify the sources for every part of this reply. Review the conversation and current support guidance manually.",
+    SUPPORT_RUN_RECOVERY_LIMIT: "Several prior requests have no confirmed result. Continue editing manually and ask an administrator to check them before starting more runs.",
+  };
+  return reasons[code] ?? `Reply preparation failed (${code}). Your text is kept. Try Suggest reply again.`;
+}
+
+function SupportFacts({ data }: { data: SupportDataView }) {
+  const daily = data.dailyLicense;
+  const kyc = data.ownerAccount.kyc;
+  const withdrawals = data.ownerAccount.withdrawals;
+  const latest = withdrawals.value?.[0];
+  return <details className="message-assist-panel">
+    <summary>Provider support facts</summary>
+    <p className="panel-note">Conversation context: last 48 hours. Provider facts retain their own dated measurement periods.</p>
+    <p><strong>Selected license, signed-in UNO view</strong></p>
+    {daily.state === "available" && daily.value?.length ? <ul>{daily.value.map(row => <li key={row.date}>{row.date}: uptime {row.uptime === null ? "Unknown" : `${(row.uptime * 100).toFixed(2)}%`}; recorded rewards {formatRewards(row.rewardMicros)} reward units; {row.allocationCount} allocations. Recorded task categories: {row.recordedTaskBuckets.length ? row.recordedTaskBuckets.join(", ") : "none returned"}.</li>)}</ul> : <p>Daily uptime and rewards: {daily.state === "available" ? "No rows returned for this period." : "Unknown; the provider read was unavailable."}</p>}
+    <p className="panel-note">Calendar-day records in UTC; today's record may be partial. These reward aggregates do not establish the ULO's earnings or total license rewards, and are not attributed to this participant or lease. Task categories record prior activity; open task inventory remains unknown.</p>
+    <p className="panel-note">Source: {daily.source}; read {formatTimestampUtc(daily.readAt)} UTC.</p>
+    <p><strong>Your UNO account</strong> (operator view only)</p>
+    <p>KYC: {kyc.value?.status ?? (kyc.value?.isVerified === true ? "Verified" : kyc.value?.isVerified === false ? "Not verified" : "Unknown")}. {kyc.value?.updatedAt ? `Record updated ${formatTimestampUtc(kyc.value.updatedAt)} UTC.` : "Record update time unknown."}</p>
+    <p>Latest returned withdrawal: {latest ? `${latest.status}, ${formatRewards(latest.amountMicros)} reward units, requested ${formatTimestampUtc(latest.requestedAt)} UTC.` : withdrawals.state === "available" ? "No records returned." : "Unknown; the provider read was unavailable."} {withdrawals.historyPartial && "History is limited to the latest 20 returned records."}</p>
+    <p className="panel-note">KYC source: {kyc.source}; read {formatTimestampUtc(kyc.readAt)} UTC. Withdrawal source: {withdrawals.source}; read {formatTimestampUtc(withdrawals.readAt)} UTC. These owner-account values are excluded from Luna input.</p>
+    <p><strong>ULO account</strong>: earnings, KYC, withdrawals and open task inventory are unknown. Authorized provider reads do not expose those customer account facts.</p>
+  </details>;
 }
 
 const ESCALATION_FACT_REQUESTS: Record<MessageAssistEscalationFact, string> = {
@@ -116,7 +155,8 @@ function MessageList({ conversation, query, unreadOnly, onQueryChange, onUnreadO
   const listRef = useRef<HTMLDivElement>(null);
   const initialScrollDone = useRef(false);
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const orderedMessages = useMemo(() => [...conversation.messages].sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt) || a.id.localeCompare(b.id)), [conversation.messages]);
+  // The BFF normalizes chronological order without losing timestamp precision.
+  const orderedMessages = conversation.messages;
   const visibleMessages = useMemo(() => orderedMessages.filter(message => {
     const matchesText = !normalizedQuery || message.body.toLocaleLowerCase().includes(normalizedQuery);
     return matchesText && (!unreadOnly || messageIsUnread(message));
@@ -211,6 +251,12 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<Resource<LicenseMessagingData> | null>(null);
   const [draft, setDraft] = useState("");
+  const [supportRun, setSupportRun] = useState<SupportRun | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelError, setModelError] = useState("");
+  const modelPending = useRef<AbortController | null>(null);
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
   const [draftHydratedKey, setDraftHydratedKey] = useState("");
   const [draftStatus, setDraftStatus] = useState<"idle" | "saved">("idle");
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
@@ -263,6 +309,8 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     return startResourceRead(readIdentity, signal => getLicenseMessageAssist(licenseId, page, undefined, signal, conversationId), setAssistResult, onUnauthorized, { previous: assistRef.current });
   }, [readIdentity, assistRetry, assistRequested, licenseId, conversationId, page, onUnauthorized]);
   useEffect(() => {
+    modelPending.current?.abort(); modelPending.current = null;
+    setSupportRun(null); setModelBusy(false); setModelError("");
     setDraftHydratedKey("");
     requestedDraft.current = null;
     setDraft(readMessageDraft(identity, draftStorageKey));
@@ -272,10 +320,10 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     return () => pending.current?.abort();
   }, [identity, draftStorageKey, draftKey]);
   useEffect(() => {
-    if (!autoAssist || draftHydratedKey !== draftKey || result?.identity !== readIdentity || !result.data || result.loading || result.refreshing || result.error || result.refreshError || autoPrepared.current === draftKey) return;
+    if (!autoAssist || draftHydratedKey !== draftKey || result?.identity !== readIdentity || !result.data || result.data.replyAssist?.mode === "model" || result.loading || result.refreshing || result.error || result.refreshError || autoPrepared.current === draftKey) return;
     autoPrepared.current = draftKey;
     if (!result.data.eligibility.isEligible || result.data.conversation?.isArchived) return;
-    const latest = result.data.conversation?.messages.reduce<LicenseMessage | null>((last, message) => !last || Date.parse(message.sentAt) > Date.parse(last.sentAt) || (message.sentAt === last.sentAt && message.id > last.id) ? message : last, null);
+    const latest = result.data.conversation?.messages.at(-1);
     if (!latest || latest.isMine) return;
     // Saved text still needs fresh flag/consent context, but the result may
     // only fill an empty composer; it cannot replace the saved reply.
@@ -284,7 +332,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     setAssistRequested(true);
   }, [autoAssist, draft, draftHydratedKey, draftKey, result, readIdentity]);
   useEffect(() => { onBusyChange?.(busy); return () => onBusyChange?.(false); }, [busy, onBusyChange]);
-  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => () => { pending.current?.abort(); modelPending.current?.abort(); }, []);
   useEffect(() => {
     if (draftHydratedKey !== draftKey || preview || uncertain) return;
     const timer = window.setTimeout(() => { if (writeMessageDraft(identity, draftStorageKey, draft)) setDraftStatus(draft ? "saved" : "idle"); }, 250);
@@ -311,24 +359,63 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   if (!data) return null;
   const conversation = data.conversation;
   const eligible = data.eligibility.isEligible && !conversation?.isArchived && !uncertain;
-  const sendingEnabled = data.sendingEnabled === true;
+  const sendingEnabled = data.sendingEnabled === true && (!supportRun || supportRun.availability !== 'generated' || supportRun.deliveryPermission === "manual_send");
   const archived = conversation?.isArchived === true;
   const displayAlias = licenseAlias?.trim() || data.alias || "this license";
   const refreshConversation = () => { if (busy) return; setRetry(value => value + 1); };
   const templateContext = { alias: displayAlias, licenseId, leaseEnd: formatDate(data.lease.endAt) };
   // A refresh keeps the last draft context on screen while it revalidates.
-  const requestAssist = () => { if (busy) return; requestedDraft.current = draft; replaceGenerated.current = assistApplied; setAssistRequested(true); setAssistRetry(value => value + 1); };
+  const requestModelDraft = async () => {
+    if (busy || modelPending.current || !data.conversationRef) return;
+    const controller = new AbortController(); modelPending.current = controller;
+    const original = draft; const replace = assistApplied;
+    const selection = { identity, licenseId, conversationRef: data.conversationRef, latestMessageId: conversation?.messages.at(-1)?.id ?? null };
+    setModelBusy(true); setModelError("");
+    try {
+      const idempotencyKey = await supportRunAttempts.reserve(selection);
+      if (controller.signal.aborted) return;
+      const run = await createSupportRun({ licenseId, conversationId: data.conversationRef, idempotencyKey, expectedLatestMessageId: conversation?.messages.at(-1)?.id }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (run.licenseId !== licenseId || run.conversationRef !== data.conversationRef || run.latestMessageId !== conversation?.messages.at(-1)?.id) throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
+      if (run.reason !== "RUN_IN_PROGRESS") await supportRunAttempts.complete(selection, idempotencyKey);
+      if (controller.signal.aborted) return;
+      setSupportRun(run);
+      if (run.customerDraft && latestDraft.current === original && (!original.trim() || replace)) { setDraft(run.customerDraft); setAssistApplied(true); setDraftStatus("idle"); }
+      else if (run.customerDraft) setNotice("Your edits are kept. Review the suggested alternative above.");
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setModelError(error instanceof LicenseMessagingError ? error.code : error instanceof Error && error.message === "SUPPORT_RUN_RECOVERY_LIMIT" ? error.message : "SUPPORT_RUN_REQUEST_FAILED");
+        if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized();
+      }
+    } finally { if (modelPending.current === controller) modelPending.current = null; if (!controller.signal.aborted) setModelBusy(false); }
+  };
+  const requestAssist = () => { if (busy || modelBusy) return; if (data.replyAssist?.mode === "model") { void requestModelDraft(); return; } requestedDraft.current = draft; replaceGenerated.current = assistApplied; setAssistRequested(true); setAssistRetry(value => value + 1); };
   const useAssistDraft = (value: string) => { if (busy) return; setDraft(value); setAssistApplied(true); setDraftStatus("idle"); setNotice(""); composerRef.current?.focus(); };
   const copyReply = async () => {
     if (busy || !draft.trim()) return;
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("");
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(draft);
+      if (supportRun?.availability === 'generated') await submitSupportRunFeedback(supportRun.runId, draft === supportRun.customerDraft ? "approved_unchanged" : "approved_edited", draft, controller.signal);
+      if (controller.signal.aborted) return;
+      try {
+        await navigator.clipboard.writeText(draft);
+      } catch {
+        // Manual selection is only a clipboard fallback, after server review.
+        if (!controller.signal.aborted) {
+          requestAnimationFrame(() => { if (!controller.signal.aborted) { composerRef.current?.focus(); composerRef.current?.select(); } });
+          setNotice("Clipboard access is unavailable. Select your reply and copy it with Ctrl+C or ⌘C.");
+        }
+        return;
+      }
+      copied = true;
+      if (controller.signal.aborted) return;
+      if (supportRun?.availability === 'generated') await recordSupportRunCopy(supportRun.runId, controller.signal);
       if (!controller.signal.aborted) setNotice("Copied. Paste your reply into Unetwork to send it. Your draft stays here.");
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
-        requestAnimationFrame(() => { if (!controller.signal.aborted) { composerRef.current?.focus(); composerRef.current?.select(); } });
-        setNotice("Clipboard access is unavailable. Select your reply and copy it with Ctrl+C or ⌘C.");
+        setNotice(copied ? `Your reply reached the clipboard, but its current review could not be verified. Do not use it until you refresh and review the conversation. ${errorText(error)}` : `Your reply was not approved for copying. ${errorText(error)}`);
+        if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized();
       }
     } finally {
       if (pending.current === controller) pending.current = null;
@@ -340,8 +427,9 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     // A late regeneration must not change the text shown for an already-bound
     // server preview. The operator confirms exactly the text they reviewed.
     requestedDraft.current = null;
+    modelPending.current?.abort(); modelPending.current = null; setModelBusy(false);
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice(""); setPreview(null);
-    try { const value = await previewLicenseMessage(licenseId, page, draft, controller.signal); if (!controller.signal.aborted) { if (value.liveAccepted) setPreview(value); else { setResult(previous => previous?.data ? { ...previous, data: { ...previous.data, sendingEnabled: false } } : previous); setNotice("Sending is unavailable. You can copy your reply instead."); } } }
+    try { if (supportRun?.availability === 'generated') await submitSupportRunFeedback(supportRun.runId, draft === supportRun.customerDraft ? 'approved_unchanged' : 'approved_edited', draft, controller.signal); const value = await previewLicenseMessage(licenseId, page, draft, controller.signal, undefined, supportRun?.availability === 'generated' ? supportRun.runId : undefined); if (!controller.signal.aborted) { if (value.liveAccepted) setPreview(value); else { setResult(previous => previous?.data ? { ...previous, data: { ...previous.data, sendingEnabled: false } } : previous); setNotice("Sending is unavailable. You can copy your reply instead."); } } }
     catch (error) { if (!controller.signal.aborted) { setNotice(errorText(error)); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
     finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }
   };
@@ -371,9 +459,21 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
           : <div className="message-composer">
             <div className="message-composer-heading">
               <label className="text-sm font-medium text-[var(--text-strong)]" htmlFor={`license-message-${licenseId}`}>Reply to {displayAlias}</label>
-              <Button type="button" variant="ghost" size="sm" disabled={busy || assistResult?.loading || assistResult?.refreshing} onClick={requestAssist}><Sparkles size={14} aria-hidden="true" />{assistResult?.loading || assistResult?.refreshing ? "Preparing reply…" : assistApplied ? "Regenerate" : "Suggest reply"}</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={busy || modelBusy || assistResult?.loading || assistResult?.refreshing} onClick={requestAssist}><Sparkles size={14} aria-hidden="true" />{modelBusy || assistResult?.loading || assistResult?.refreshing ? "Preparing reply…" : assistApplied ? "Regenerate" : "Suggest reply"}</Button>
             </div>
             {!sendingEnabled && <p className="message-delivery-note">Sending from NodeHub is unavailable. Copy your reply to send it in Unetwork.</p>}
+            <p className="panel-note">{data.replyAssist?.mode === "model" ? data.replyAssist.provider === "synthetic-support" ? "Synthetic support fixture · no model call" : "Luna support drafts · human review required" : "NodeHub policy drafts · Luna is not enabled"}</p>
+            {modelError && <p role="alert">{supportFailureText(modelError)}</p>}
+            {supportRun && <div className="message-assist-panel" role="status">
+              <p>{supportRun.availability === "generated" ? "Suggested reply ready for your review." : supportRun.availability === "no_reply" ? "No unanswered message in the last 48 hours needs a reply." : "Reply draft unavailable. Your text is kept."}</p>
+              {supportRun.historyWindow && <p className="panel-note">Context: {formatTimestampUtc(supportRun.historyWindow.startAt)} to {formatTimestampUtc(supportRun.historyWindow.endAt)} UTC.</p>}
+              {supportRun.provenance && <p className="panel-note">{[supportRun.provenance.provider, supportRun.provenance.modelVersion, supportRun.provenance.knowledgeVersion].filter(Boolean).join(" · ")}</p>}
+              {supportRun.reason && supportRun.reason !== "NO_UNANSWERED_MESSAGE_IN_WINDOW" && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before Luna can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before Luna can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "Luna requires approved server-side API access." : ["SUPPORT_CONTEXT_TOO_LARGE", "MODEL_INPUT_TOO_LARGE", "RUN_IN_PROGRESS", "SUPPORT_RUN_INTERRUPTED", "MODEL_UNGROUNDED_CLAIM"].includes(supportRun.reason) ? supportFailureText(supportRun.reason) : supportRun.reason.replaceAll("_", " ")}</p>}
+              {supportRun.reviewReasons.includes("provider_flag") && <p>The provider flagged this license. Review its record and the conversation before replying.</p>}
+              {supportRun.provenance?.toneCheck && <p className="panel-note">Tone reviewed: engaged, understanding, natural and personable.</p>}
+              {supportRun.customerDraft && draft !== supportRun.customerDraft && <><p className="whitespace-pre-wrap">{supportRun.customerDraft}</p><Button type="button" variant="outline" size="sm" disabled={busy || modelBusy} onClick={() => useAssistDraft(supportRun.customerDraft!)}>Use suggested draft</Button></>}
+            </div>}
+            {supportRun?.dataView && <SupportFacts data={supportRun.dataView} />}
             {displayedAssist && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} draft={draft} onRefresh={requestAssist} onUseDraft={useAssistDraft} />}
             <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendPreview(); else void copyReply(); } }} value={draft} onChange={event => { setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
             <div className="message-composer-footer">

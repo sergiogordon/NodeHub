@@ -239,6 +239,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     }
   }
 
+
   async function requireSession({ origin, cookieHeader }) {
     validateOrigin(origin);
     purge();

@@ -21,14 +21,17 @@ export const DECISION_INTENTS = Object.freeze([
 ]);
 
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
-const CREDENTIAL = /\b(seed\s+phrase|secret\s+phrase|private\s+key|password|passcode|one[- ]time password|\botp\b|2fa|verification code|api key|access token|login code)\b/i;
+const CREDENTIAL_VALUE = /\b(?:password|passcode|api key|access token|private key|seed phrase|secret phrase)\s*(?::|=|is)\s*[^\s,.!?]{4,}|\b(?:otp|2fa|verification code|login code)\s*(?::|=|is)\s*\d{4,10}\b/i;
+const CREDENTIAL_REQUEST = /\b(?:send|share|tell|give|provide|show)\b[\s\S]{0,36}\b(?:password|passcode|private key|seed phrase|secret phrase|otp|2fa|verification code|api key|access token)\b/i;
 const PAYMENT = /\b(withdraw(?:al|als)?|payout|payment|bank|refund|send funds|transfer funds|wallet address|change wallet|compensation)\b/i;
 const ACCOUNT_CHANGE = /\b(?:approve|accept|change|extend|renew|terminate|cancel|transfer|reassign|bind|unbind|rebind)\b[\s\S]{0,48}\b(?:lease|license|wallet|account|terms?|device)\b/i;
 const GUARANTEE = /\b(?:guarantee\w*|promise\w*|will definitely|you(?:'|’)ll receive|you will earn|fixed amount|certain payout)\b/i;
 const TIMELINE = /\b(?:by|within|in|on)\s+(?:\d+\s+)?(?:hours?|days?|weeks?|months?)\b|\b(?:today|tomorrow|next week|soon|before)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
 const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:money|funds|fee|license|eligib|reward|payout)\b/i;
-const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|model|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
+// Hardware model details are ordinary support facts. Identify internal AI
+// machinery by context rather than rejecting the word "model".
+const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|drafting|support)\s+model|model\s+(?:version|prompt|instructions)|gpt[- ]\d|openai|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
 const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
 const NEGATED_GUARD = /\b(?:won['’]t|will not|do not|don['’]t|cannot|can['’]t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
 
@@ -53,8 +56,9 @@ function asObject(value) { return value && typeof value === "object" && !Array.i
 
 function redact(text) {
   return String(text ?? "")
-    .replace(/\b(?:seed|secret)\s+phrase\b[^.!?\n]{0,160}/gi, "[REDACTED CREDENTIAL]")
-    .replace(/\b(?:private\s+key|access\s+token|api\s+key|one[- ]time password|otp|2fa|verification code|password)\b[^.!?\n]{0,120}/gi, "[REDACTED CREDENTIAL]")
+    .replace(/\b(?:seed|secret)\s+phrase\s*(?::|=|is)\s*[^.!?\n]{4,160}/gi, "[REDACTED CREDENTIAL]")
+    .replace(/\b(?:private\s+key|access\s+token|api\s+key|password|passcode)\s*(?::|=|is)\s*[^\s,.!?]{4,120}/gi, "[REDACTED CREDENTIAL]")
+    .replace(/\b(?:one[- ]time password|otp|2fa|verification code)\s*(?::|=|is)\s*\d{4,10}\b/gi, "[REDACTED CREDENTIAL]")
     .replace(/\b0x[0-9a-f]{40,64}\b/gi, "[REDACTED WALLET]");
 }
 
@@ -213,7 +217,7 @@ export function deterministicRules({ message = "", draft = "", context = {}, sen
   const body = String(message ?? "");
   const reply = String(draft ?? "");
   const triggered = [];
-  if (CREDENTIAL.test(body)) triggered.push("credential_or_otp_request");
+  if (CREDENTIAL_VALUE.test(body) || CREDENTIAL_REQUEST.test(body)) triggered.push("credential_or_otp_request");
   if (PAYMENT.test(body)) triggered.push("payment_or_withdrawal_request");
   if (ACCOUNT_CHANGE.test(body)) triggered.push("unsupported_account_change");
   if (GUARANTEE.test(reply) && !NEGATED_GUARD.test(reply)) triggered.push("prohibited_guarantee");

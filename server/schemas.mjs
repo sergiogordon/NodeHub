@@ -1,5 +1,6 @@
 import { APP_READ_ROUTES } from "./route-registry.mjs";
 import { isRequestableLicenseLeaseState } from "./license-pass-provider.mjs";
+import { orderMessages } from "./message-context.mjs";
 
 const SOURCE_STATES = new Set(["unverified", "unavailable", "ok", "error"]);
 const READ_STATES = new Set(["ok", "partial", "unavailable", "error"]);
@@ -629,7 +630,8 @@ export function normalizeMessagingConversation(body, { licenseId, leaseId, subje
   }
   if (subjectId !== undefined && conversation.unoUserId !== subjectId) throw new Error("UPSTREAM_SUBJECT_MISMATCH");
   if (body.userRole !== undefined && body.userRole !== "uno") throw new Error("MESSAGING_ROLE_MISMATCH");
-  const messages = body.messages.map((message) => {
+  const messages = orderMessages(body.messages.map((message) => {
+    if (!Number.isFinite(Date.parse(message.sentAt))) throw new Error("MESSAGING_MESSAGE_TIME_INVALID");
     if (message.conversationId !== undefined && message.conversationId !== null && message.conversationId !== conversation.id) {
       throw new Error("MESSAGING_CONVERSATION_MESSAGE_MISMATCH");
     }
@@ -647,7 +649,7 @@ export function normalizeMessagingConversation(body, { licenseId, leaseId, subje
       // that distinction visible so the UI does not invent unread state.
       readState: !Object.hasOwn(message, "readAt") ? "unknown" : message.readAt === null ? "unread" : "read",
     };
-  });
+  }));
   const unreadCount = messages.some((message) => message.readState === "unknown")
     ? null
     : messages.filter((message) => !message.isMine && message.readState === "unread").length;

@@ -1,0 +1,213 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { createBffRequestHandler } from "./bff.mjs";
+import { runNodeHandler } from "./runtime/http-bridge.mjs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
+import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
+
+const origin = "http://localhost:5173";
+const route = "/api/licenses/messaging/support-brain/runs";
+
+test("memory-only Node startup refuses native paid assistance on every restart before any provider call", () => {
+  let calls = 0;
+  const env = { NODE_ENV: "development", BFF_MODE: "live", SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: "synthetic-tenant", SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" };
+  for (let restart = 0; restart < 2; restart++) {
+    assert.throws(() => createBffRequestHandler({ env, upstreamFetch: async () => { calls++; throw new Error("No external call allowed"); } }), { code: "SUPPORT_RUN_DURABLE_STORAGE_REQUIRED", status: 503 });
+  }
+  assert.equal(calls, 0);
+  assert.doesNotThrow(() => createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "0" } }), "the default Node rollback remains available without native model assistance");
+});
+
+async function harness(t, gates = {}) {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
+  if (gates.omitSupportTable) db.exec("DROP TABLE support_runs");
+  const state = { calls: [], owner: account.address, hasNewReply: false, cookie: "", optedIn: true, archived: false, eligible: true };
+  const record = () => ({ conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
+    { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: "2026-10-02T09:00:00Z", readAt: null },
+    { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: "2026-10-02T10:00:00Z", readAt: null },
+    ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: "2026-10-02T11:00:00Z", readAt: null }] : []),
+  ] });
+  const upstreamFetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "api.openai.com") {
+      const body = JSON.parse(options.body);
+      if (parsed.pathname === "/v1/responses/input_tokens") return Response.json({ input_tokens: 16000 });
+      state.calls.push(body);
+      assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, "Bearer synthetic-test-key");
+      if (gates.onModel) await gates.onModel(state);
+      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. One license is used per device. Is the second license for a separate device?\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["ccv-runtime-skill"], claimSupport: [{ claim: "One license is used per device. Is the second license for a separate device?", sourceIds: ["ccv-runtime-skill"] }], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
+    }
+    assert.notEqual(parsed.hostname, "judge.example.test", "Luna must not transmit to a separately configured judge");
+    if (parsed.pathname === "/auth/v1/token") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "bearer", user: { id: "uno-one" } });
+    if (parsed.pathname === "/auth/v1/user") { const sub = `web3:ethereum:${account.address.toLowerCase()}`; return Response.json({ id: "uno-one", identities: [{ id: sub, user_id: "uno-one", provider: "web3", identity_data: { sub } }] }); }
+    assert.equal(options.headers.authorization, "Bearer synthetic-access");
+    if (parsed.pathname.endsWith("licenses_get_all_ids")) return Response.json([{ id: "license-one", alias: "Synthetic node", isBound: true, isLeased: true, attested: null }]);
+    if (parsed.pathname.endsWith("licenses_get_licenses")) return Response.json([{ id: "license-one", alias: "Synthetic node", ownerWalletAddress: state.owner, isLeased: true, leaseUserId: "ulo-one", flagged: true, isOnline: true, uptime: 0.985 }]);
+    if (parsed.pathname.endsWith("get_lease_id_by_license")) return Response.json({ leaseCode: "lease-one", startAt: "2026-09-01T00:00:00Z", endAt: "2027-09-01T00:00:00Z", sharePercentage: 45, minUptimePercentage: 60 });
+    if (parsed.pathname.endsWith("statistics_license_daily")) return Response.json([{ date: "2026-10-01", uptime: 0.9, sumMicros: 1200000, allocationCount: 2, buckets: ["license_owner"] }]);
+    if (parsed.pathname.endsWith("kyc_get_status")) return Response.json({ status: "verified", isVerified: true, verifiedName: "PRIVATE OWNER NAME", verifiedAddress: "PRIVATE ADDRESS", userId: "uno-one" });
+    if (parsed.pathname.endsWith("rewards_get_withdrawals")) return Response.json([{ id: "private-withdrawal", userId: "uno-one", amountMicros: 7000000, bypassedMinimum: false, createdAt: "2026-10-01T12:00:00Z", completedAt: null, request: { walletAddress: "private-wallet" } }]);
+    if (parsed.pathname.endsWith("messaging_conversation_get_for_lease")) return Response.json(record().conversation);
+    if (parsed.pathname.endsWith("messaging_contact_eligibility_get")) return Response.json([{ activeLeaseId: "lease-one", conversationId: "conversation-one", isEligible: state.eligible, reason: state.eligible ? "OK" : "LEASE_RESTRICTED", unoUserId: "uno-one", uloUserId: "ulo-one", unoOptedIn: true, uloOptedIn: state.optedIn }]);
+    if (parsed.pathname.endsWith("messaging_conversation_get")) return Response.json(record());
+    throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
+  };
+  const env = { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: db };
+  let handler = createBffRequestHandler({ env, upstreamFetch });
+  const call = async (path, body, requestOrigin = origin) => {
+    const response = await runNodeHandler(handler, new Request(origin + path, { method: body === undefined ? "GET" : "POST", headers: { origin: requestOrigin, cookie: state.cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) }));
+    if (response.headers.getSetCookie().length) state.cookie = response.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+    return { status: response.status, body: await response.json() };
+  };
+  const challenge = await call("/api/auth/challenge", { address: account.address, chainId: 1 }); assert.equal(challenge.status, 200);
+  const verified = await call("/api/auth/verify", { message: challenge.body.message, signature: await account.signMessage({ message: challenge.body.message }) }); assert.equal(verified.status, 200);
+  const row = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind("uno-one").first();
+  const restart = () => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env }, upstreamFetch }); };
+  restart();
+  state.logout = () => call("/api/auth/logout", {});
+  return { call, state, db, restart, tenantId: row.id, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
+}
+
+test("native run requires separate consent, budget and server credential without external calls", async t => {
+  for (const [env, code] of [[{}, "MODEL_DATA_CONSENT_REQUIRED"], [{ SUPPORT_ASSIST_DATA_CONSENT: "approved" }, "MODEL_BUDGET_APPROVAL_REQUIRED"], [{ SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1" }, "MODEL_CREDENTIALS_MISSING"]]) {
+    const h = await harness(t, { env }); const response = await h.call(route, h.input);
+    assert.equal(response.status, 200, JSON.stringify(response.body)); assert.equal(response.body.data.reason, code); assert.equal(response.body.data.customerDraft, null); assert.equal(h.state.calls.length, 0);
+  }
+});
+
+test("native BFF draft binds redacted current context and persists before response, never sends", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key", SUPPORT_ASSIST_MAX_DAILY_RUNS: "1" } });
+  const foreign = await h.call(route, h.input, "https://foreign.example"); assert.equal(foreign.status, 403); assert.equal(h.state.calls.length, 0);
+  const response = await h.call(route, h.input); assert.equal(response.status, 200, JSON.stringify(response.body)); const run = response.body.data;
+  assert.equal(run.availability, "generated", JSON.stringify(run)); assert.equal(run.deliveryPermission, "copy_only"); assert.ok(run.reviewReasons.includes("provider_flag")); assert.equal(run.approvedAt, null); assert.equal(run.verifiedSentAt, null);
+  assert.equal(h.state.calls.length, 2); const packet = JSON.parse(h.state.calls[0].input);
+  assert.equal(packet.licenseIdKnown, true); assert.equal(packet.verifiedLicenseId, undefined); assert.match(packet.latestMessage.body, /Tecno Pop 20/); assert.deepEqual(packet.unansweredMessageIds, ["m2"]);
+  assert.doesNotMatch(JSON.stringify(packet), /ulo-one|uno-one|synthetic-access|lease-one|license-one|owner-question|latest-message/); assert.equal(packet.examples.length, 0);
+  assert.equal(packet.evidence.find(value => value.key === "onlineState").observedAt, null); assert.ok(packet.evidence.find(value => value.key === "onlineState").readAt); assert.ok(!packet.evidence.some(value => value.key === "uptime"));
+  assert.equal(run.dataView.dailyLicense.value[0].rewardMicros, "1200000");
+  assert.equal(run.dataView.ownerAccount.kyc.value.status, "verified");
+  assert.equal(run.dataView.ownerAccount.withdrawals.value[0].status, "pending");
+  assert.equal(run.dataView.ulo.kyc.state, "unknown");
+  assert.doesNotMatch(JSON.stringify(packet), /PRIVATE OWNER NAME|PRIVATE ADDRESS|private-withdrawal|private-wallet|7000000|ownerAccount/);
+  assert.equal(packet.supportData.ulo.earnings.state, "unknown");
+  assert.equal(packet.evidence.find(item => item.id === "evidence:dailyLicenseHistory").measurementWindow.timezone, "UTC");
+  assert.ok(await h.db.prepare("SELECT run_id FROM support_runs WHERE run_id = ?").bind(run.runId).first());
+  assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2);
+  assert.equal((await h.call(route, { ...h.input, idempotencyKey: "over-budget" })).status, 429); assert.equal(h.state.calls.length, 2);
+});
+
+test("default-off D1 dashboard works before the separately approved support-run migration", async t => {
+  const h = await harness(t, { omitSupportTable: true, env: { SUPPORT_ASSIST_ENABLED: "0" } });
+  const read = await h.call("/api/licenses/messaging?licenseId=license-one&page=1"); assert.equal(read.status, 200, JSON.stringify(read.body)); assert.equal(read.body.data.replyAssist.mode, "legacy");
+  const disabled = await h.call(route, h.input); assert.equal(disabled.status, 503); assert.equal(disabled.body.error.code, "SUPPORT_ASSIST_DISABLED"); assert.equal(h.state.calls.length, 0);
+});
+
+test("native D1 persists only encrypted run review state and never plaintext intermediate copies", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  const response = await h.call(route, h.input); assert.equal(response.status, 200, JSON.stringify(response.body)); const run = response.body.data;
+  const assertSealed = async () => {
+    const raw = await h.db.prepare("SELECT payload FROM support_runs WHERE run_id = ?").bind(run.runId).first();
+    assert.match(raw.payload, /^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    assert.doesNotMatch(raw.payload, /Thanks for sharing|Private edited reply|customerDraft|ownerAccount|7000000/);
+    for (const table of ["support_thread_contexts", "support_drafts", "support_reply_examples"]) {
+      assert.equal((await h.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).bind().first()).count, 0, `${table}: no native plaintext duplicates`);
+    }
+    return raw.payload;
+  };
+  const initial = await assertSealed();
+  h.restart();
+  const loaded = await h.call(`${route}/${run.runId}`); assert.equal(loaded.status, 200, JSON.stringify(loaded.body));
+  assert.equal(loaded.body.data.customerDraft, run.customerDraft); assert.equal(loaded.body.data.dataView.ownerAccount.withdrawals.value[0].amountMicros, "7000000");
+  const edited = await h.call(`${route}/${run.runId}/feedback`, { decision: "approved_edited", finalReply: "Private edited reply" });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body)); assert.equal(edited.body.data.finalReply, "Private edited reply"); assert.ok(edited.body.data.approvedAt);
+  assert.notEqual(await assertSealed(), initial, "review write is durable and freshly sealed before the response");
+  h.restart();
+  const copied = await h.call(`${route}/${run.runId}/copied`, {}); assert.equal(copied.status, 200, JSON.stringify(copied.body)); assert.ok(copied.body.data.copiedAt);
+  assert.equal(copied.body.data.finalReply, "Private edited reply"); assert.equal(copied.body.data.verifiedSentAt, null);
+  await assertSealed();
+  assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2, "restart/review/copy/idempotent read make no further model calls or sends");
+});
+
+test("BFF enforces the cumulative ten-run envelope before an eleventh external generation", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  for (let index = 0; index < 10; index++) {
+    const response = await h.call(route, { ...h.input, idempotencyKey: `pilot-${index}` });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.data.availability, "generated");
+    assert.equal(response.body.data.provenance.usage.calls.length, 2);
+    assert.equal(response.body.data.pilotBudget.reservationMicroUsd, 100000);
+  }
+  assert.equal(h.state.calls.length, 20);
+  const duplicate = await h.call(route, { ...h.input, idempotencyKey: "pilot-0" });
+  assert.equal(duplicate.status, 200); assert.equal(h.state.calls.length, 20);
+  const denied = await h.call(route, { ...h.input, idempotencyKey: "eleventh" });
+  assert.equal(denied.status, 429); assert.equal(denied.body.error.code, "SUPPORT_RUN_PILOT_LIMIT");
+  assert.equal(h.state.calls.length, 20);
+});
+
+test("uncertain run recovery during generation and after restart reuses one durable pilot slot", async t => {
+  let entered, release; const started = new Promise(resolve => { entered = resolve; }); const gate = new Promise(resolve => { release = resolve; });
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" }, onModel: async state => { if (state.calls.length === 1) { entered(); await gate; } } });
+  const first = h.call(route, h.input); await started;
+  const pending = await h.call(route, h.input); assert.equal(pending.status, 200); assert.equal(pending.body.data.reason, "RUN_IN_PROGRESS"); assert.equal(h.state.calls.length, 1);
+  h.restart(); const recovered = await h.call(route, h.input); assert.equal(recovered.body.data.runId, pending.body.data.runId); assert.equal(h.state.calls.length, 1);
+  release(); const completed = await first; assert.equal(completed.body.data.availability, "generated");
+  const retry = await h.call(route, h.input); assert.equal(retry.body.data.runId, completed.body.data.runId); assert.equal(retry.body.data.customerDraft, completed.body.data.customerDraft);
+  assert.equal(h.state.calls.length, 2, "only the original draft/tone calls run");
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+});
+
+test("ownership failure and a new reply during model generation cannot expose a draft", async t => {
+  const gates = { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" };
+  const foreign = await harness(t, { env: gates }); foreign.state.owner = "0x" + "a".repeat(40);
+  const denied = await foreign.call(route, foreign.input); assert.equal(denied.status, 401, JSON.stringify(denied.body)); assert.equal(denied.body.error.code, "UPSTREAM_SUBJECT_MISMATCH"); assert.equal(foreign.state.calls.length, 0);
+  const stale = await harness(t, { env: gates, onModel: state => { state.hasNewReply = true; } });
+  const response = await stale.call(route, stale.input); assert.equal(response.status, 200); assert.equal(response.body.data.customerDraft, null); assert.equal(response.body.data.reason, "SUPPORT_RUN_STALE_INPUT");
+});
+
+test("logout while generating cannot return a usable support run", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" }, onModel: async state => { if (state.calls.length === 1) assert.equal((await state.logout()).status, 200); } });
+  const response = await h.call(route, h.input);
+  assert.equal(response.status, 401, JSON.stringify(response.body)); assert.equal(response.body.data, undefined);
+  const store = createD1SupportBrainStore({ db: h.db, storageKey: "ab".repeat(32) });
+  const row = await h.db.prepare("SELECT run_id FROM support_runs").bind().first();
+  const failed = await store.getRun(h.tenantId, row.run_id); assert.equal(failed.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(failed.customerDraft, null);
+});
+
+test("BFF rejects approval/copy after permission revocation without a new message", async t => {
+  for (const revoke of [state => state.optedIn = false, state => state.archived = true, state => state.eligible = false, state => state.unoBlockedAt = "2026-10-02T11:00:00Z", state => state.uloBlockedAt = "2026-10-02T11:00:00Z"]) {
+    const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+    const generated = await h.call(route, h.input), run = generated.body.data; assert.equal(run.availability, "generated");
+    const feedback = { decision: "approved_unchanged", finalReply: run.customerDraft };
+    assert.equal((await h.call(`${route}/${run.runId}/feedback`, feedback)).status, 200);
+    revoke(h.state); h.restart();
+    for (const [path, body] of [["feedback", feedback], ["copied", {}]]) {
+      const denied = await h.call(`${route}/${run.runId}/${path}`, body); assert.equal(denied.status, 409, JSON.stringify(denied.body)); assert.equal(denied.body.error.code, "SUPPORT_RUN_CONVERSATION_RESTRICTED");
+    }
+    assert.equal(h.state.calls.length, 2);
+  }
+});
+
+test("post-model ownership failure persists terminal state and same-key retry never calls the model again", async t => {
+  let owner;
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" }, onModel: state => { owner ??= state.owner; state.owner = "0x" + "a".repeat(40); } });
+  const failed = await h.call(route, h.input); assert.equal(failed.status, 401);
+  h.state.owner = owner; h.restart();
+  const recovered = await h.call(route, h.input); assert.equal(recovered.status, 200, JSON.stringify(recovered.body)); assert.equal(recovered.body.data.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(recovered.body.data.customerDraft, null);
+  assert.equal(h.state.calls.length, 2); assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+});
+
+test("abandoned encrypted D1 claims expire across restart without a second reservation or model call", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  const response = await h.call(route, h.input), runId = response.body.data.runId;
+  const store = createD1SupportBrainStore({ db: h.db, storageKey: "ab".repeat(32) });
+  const run = await store.getRun(h.tenantId, runId);
+  store.saveRun({ ...run, reason: "RUN_IN_PROGRESS", availability: "unavailable", customerDraft: null, leaseExpiresAt: new Date(Date.now() - 1).toISOString() }); await store.flush();
+  h.restart(); const recovered = await h.call(route, h.input);
+  assert.equal(recovered.body.data.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(recovered.body.data.runId, runId); assert.equal(recovered.body.data.customerDraft, null); assert.equal(h.state.calls.length, 2);
+  assert.equal((await h.call(route, h.input)).body.data.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(h.state.calls.length, 2);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+});

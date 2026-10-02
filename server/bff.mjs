@@ -49,6 +49,11 @@ import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
+import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from "./support-data.mjs";
+import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportConversationScope } from "./support-runs.mjs";
+import { CCV_SUPPORT_POLICIES } from "./support-knowledge.mjs";
+import { createOpenAIResponsesProvider, createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
+import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
 import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
 import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
@@ -214,7 +219,10 @@ function licensePassStoreFromEnv(env) {
  */
 function supportBrainStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
-  if (db) return createD1SupportBrainStore({ db, storageKey: requireStorageKey(env) });
+  if (db) return createD1SupportBrainStore({ db, storageKey: requireStorageKey(env), runsEnabled: env.SUPPORT_ASSIST_ENABLED === "1" || env.SUPPORT_ASSIST_FIXTURE_RUNS === "1" });
+  // A memory-only rollback/development process cannot enforce a cumulative
+  // paid pilot across restarts. Fail configuration before any provider call.
+  if (env.SUPPORT_ASSIST_ENABLED === "1") throw new ProviderError("SUPPORT_RUN_DURABLE_STORAGE_REQUIRED", 503);
   return createInMemorySupportBrainStore();
 }
 
@@ -403,9 +411,9 @@ function fixtureMessagingTarget(params, fixture = authenticatedFixture) {
   const conversationForLease = fixture === authenticatedFixture
     ? fixture.messagingDetail.conversationForLease
     : { id: conversationId, leaseId: lease.leaseCode, unoUserId: eligibility.unoUserId, uloUserId: eligibility.uloUserId, createdAt: lease.startAt, updatedAt: new Date().toISOString(), unoBlockedAt: null, uloBlockedAt: null, unoLastReadAt: new Date(Date.now() - 86_400_000).toISOString(), uloLastReadAt: null };
-  const conversation = fixture === authenticatedFixture
+  const conversation = fixture.supportConversationRecords?.[conversationId] ?? (fixture === authenticatedFixture
     ? fixture.messagingDetail.conversation
-: { conversation: { id: conversationId, leaseId: lease.leaseCode, unoUserId: eligibility.unoUserId, uloUserId: eligibility.uloUserId, licenseId: license.id, createdAt: lease.startAt, updatedAt: new Date().toISOString(), unoBlockedAt: null, uloBlockedAt: null, unoLastReadAt: new Date(Date.now() - 86_400_000).toISOString(), uloLastReadAt: null }, messages: [{ id: `${conversationId}-message-1`, body: "Hi, my node went offline after I restarted my router. The app is open and connected to Wi-Fi now. What should I check next?", sentAt: new Date(Date.now() - 3_600_000).toISOString(), senderUserId: eligibility.uloUserId, readAt: null }], hasMore: false, userRole: "uno", isArchived: false, myOptIn: true, theirOptIn: true };
+: { conversation: { id: conversationId, leaseId: lease.leaseCode, unoUserId: eligibility.unoUserId, uloUserId: eligibility.uloUserId, licenseId: license.id, createdAt: lease.startAt, updatedAt: new Date().toISOString(), unoBlockedAt: null, uloBlockedAt: null, unoLastReadAt: new Date(Date.now() - 86_400_000).toISOString(), uloLastReadAt: null }, messages: [{ id: `${conversationId}-message-1`, body: "Hi, my node went offline after I restarted my router. The app is open and connected to Wi-Fi now. What should I check next?", sentAt: new Date(Date.now() - 3_600_000).toISOString(), senderUserId: eligibility.uloUserId, readAt: null }], hasMore: false, userRole: "uno", isArchived: false, myOptIn: true, theirOptIn: true });
 
   return {
     licenseId: license.id,
@@ -429,7 +437,7 @@ function fixtureMessagingTarget(params, fixture = authenticatedFixture) {
   };
 }
 
-function fixtureMessagingData(params, fixture = authenticatedFixture) {
+function fixtureMessagingData(params, fixture = authenticatedFixture, supportFixture = false) {
   const target = fixtureMessagingTarget(params, fixture);
   const eligibility = target.eligibility;
   return {
@@ -439,7 +447,10 @@ function fixtureMessagingData(params, fixture = authenticatedFixture) {
     data: {
       source: "synthetic-fixture",
       sendingEnabled: false,
+      replyAssist: { mode: supportFixture ? "model" : "legacy", provider: "synthetic-support", model: "synthetic-2026-09-29" },
       licenseId: target.licenseId,
+      conversationRef: supportConversationScope([eligibility.unoUserId, eligibility.unoUserId, eligibility.uloUserId, target.licenseId, target.leaseId, target.conversationId]),
+      draftScope: supportConversationScope([eligibility.unoUserId, eligibility.unoUserId, eligibility.uloUserId, target.licenseId, target.leaseId, target.conversationId]),
       alias: target.alias,
       lease: { startAt: target.leaseStartAt, endAt: target.leaseEndAt },
       eligibility: {
@@ -488,7 +499,7 @@ function fixtureMessagingPreview(body, fixture = authenticatedFixture) {
   };
 }
 
-function supportBrainEvidenceForTarget(target) {
+export function supportBrainEvidenceForTarget(target) {
   const status = target?.status ?? {};
   const eligibility = target?.eligibility ?? {};
   return {
@@ -496,7 +507,12 @@ function supportBrainEvidenceForTarget(target) {
     boundState: status.isBound === true ? "bound" : status.isBound === false ? "unbound" : undefined,
     attestationState: status.attested === true ? "attested" : status.attested === false ? "not_attested" : undefined,
     deviceState: status.deviceName ?? undefined,
-    uptime: typeof status.uptime === "number" ? status.uptime : undefined,
+      // The current inventory projection supplies no uptime period. Do not
+      // turn that unwindowed value into a customer-facing measurement.
+      uptime: typeof status.uptime === "number" && target?.uptimeWindow ? status.uptime : undefined,
+      uptimeWindow: target?.uptimeWindow ?? undefined,
+      observedAt: target?.sourceObservedAt ?? null,
+      readAt: target?.readObservedAt ?? null,
     lastCheckIn: status.lastCheckIn ?? undefined,
     rewardWindows: target?.rewardWindows ?? undefined,
     pendingRewards: target?.pendingRewards ?? undefined,
@@ -504,7 +520,10 @@ function supportBrainEvidenceForTarget(target) {
     withdrawalStatus: target?.withdrawalStatus ?? undefined,
     withdrawalReference: target?.withdrawalReference ?? undefined,
     offerEligibility: target?.offerEligibility ?? undefined,
-    accountState: eligibility.isEligible === true ? "messaging_eligible" : eligibility.reason ?? "unknown",
+      accountState: eligibility.isEligible === true ? "messaging_eligible" : eligibility.reason ?? "unknown",
+      onlineState: typeof status.isOnline === "boolean" ? status.isOnline : undefined,
+      providerFlag: typeof status.flagged === "boolean" ? status.flagged : undefined,
+      leaseWindow: target?.leaseStartAt && target?.leaseEndAt ? { startAt: target.leaseStartAt, endAt: target.leaseEndAt } : undefined,
     leaseEndAt: target?.leaseEndAt ?? undefined,
   };
 }
@@ -1347,6 +1366,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
   const licenseMessaging = createLicenseMessaging({
+    authorizeDraftDelivery: input => supportRuns.authorizeDelivery(input),
     sessions: accountSessions,
     request: providerRequest,
     liveAccepted: runtimeConfig.messagingLiveAccepted,
@@ -1383,6 +1403,52 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const supportDecisionLayer = createSupportDecisionLayer({ jev: jevClient });
   const supportBrain = createSupportBrain({ store: supportBrainStore, decisionLayer: supportDecisionLayer });
+  // External judges are a separate data destination. Luna's approval gates
+  // authorize only its selected provider, so retain deterministic checks and
+  // human review without forwarding customer context to a configured Jev.
+  const supportRunDecisionLayer = createSupportDecisionLayer();
+  const supportAssistTenant = typeof env.SUPPORT_ASSIST_TENANT_ID === "string" ? env.SUPPORT_ASSIST_TENANT_ID : null;
+  const supportAssistEnabled = session => env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  const supportConsent = env.SUPPORT_ASSIST_DATA_CONSENT === "approved";
+  const supportBudgetApproved = env.SUPPORT_ASSIST_BUDGET_APPROVED === "1";
+  // Each native run rebuilds its authoritative window and discards intermediate
+  // context/drafts afterwards. Only encrypted support_runs carry durable native
+  // review state, never plaintext copies in the legacy brain tables.
+  const ephemeralRunBrain = options => ({ prepare: input => createSupportBrain(options).prepare(input) });
+  const supportRunBrain = ephemeralRunBrain({
+    decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
+    draftProvider: supportConsent && supportBudgetApproved && env.OPENAI_API_KEY
+      ? createOpenAIResponsesProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: upstreamFetch })
+      : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
+    policyPackForTenant: tenantId => tenantId === supportAssistTenant ? CCV_SUPPORT_POLICIES : null,
+  });
+  const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
+    draftProvider: createSyntheticSupportProvider(), policyPack: CCV_SUPPORT_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
+  const runDependencies = {
+    store: supportBrainStore, manualSendEnabled: runtimeConfig.messagingLiveAccepted,
+    maxDailyRuns: boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, { fallback: 10, min: 1, max: 10, errorCode: "SUPPORT_DAILY_LIMIT_INVALID" }),
+    loadTarget: async (session, selection) => {
+      const target = session.supportFixture
+        ? fixtureMessagingTarget({ licenseId: selection.licenseId, page: 1 }, session.supportFixture)
+        : await liveData.readOwnedMessagingTarget(session, selection);
+      return { ...target, supportEvidence: supportBrainEvidenceForTarget(target) };
+    },
+    loadSupportData: async (session, target, window) => {
+      if (!session.supportFixture) return liveData.readOwnedSupportData(session, target, window);
+      const fixture = session.supportFixture;
+      const fact = (value, scope) => ({ state: "available", value, source: "synthetic-support-fixture", scope, readAt: window.endAt, observedAt: null });
+      return { version: 1, conversationWindow: window,
+        dailyLicense: { ...fact(fixture.statistics.licenseDaily.filter(row => row.date >= window.startAt.slice(0, 10) && row.date <= window.endAt.slice(0, 10)).map(row => ({ date: row.date, uptime: row.uptime, rewardMicros: String(row.sumMicros), allocationCount: row.allocationCount, recordedTaskBuckets: row.buckets })), "authenticated_uno_license_view"), measurementWindow: { startDate: window.startAt.slice(0, 10), endDate: window.endAt.slice(0, 10), timezone: "UTC", granularity: "calendar_day", currentDayMayBePartial: true } },
+        ownerAccount: { kyc: fact(projectSupportKyc(fixture.kyc), "uno_owner_account"), withdrawals: { ...fact(projectSupportWithdrawals(fixture.rewards.withdrawals), "uno_owner_account"), historyPartial: false } },
+        ulo: { earnings: unknownSupportFact(), kyc: unknownSupportFact(), withdrawals: unknownSupportFact(), taskInventory: unknownSupportFact("NO_VERIFIED_TASK_INVENTORY_READ") },
+      };
+    },
+    loadConversation: async (session, target) => target.conversationRecord
+      ?? (session.supportFixture ? fixtureMessagingTarget({ licenseId: target.licenseId, page: 1 }, session.supportFixture).conversationRecord
+        : liveData.readMessagingConversation(session, target)),
+  };
+  const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
+  const fixtureSupportRuns = createSupportRuns({ ...runDependencies, brain: fixtureRunBrain, manualSendEnabled: false });
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
     readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
@@ -1408,7 +1474,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       if (automated && !isDemoSessionContext(context)) authorizeAccount(session, "account.read");
       if (isDemoSessionContext(context)) {
         const publicDemo = isPublicDemoContext(context);
-        const fixture = publicDemo ? demoFixture : authenticatedFixture;
+        const fixture = demoFixture;
         const summary = publicDemo
           ? fixture.messaging.find(row => row.isArchived !== true && row.unreadCount > 0) ?? fixture.messaging[0] ?? null
           : null;
@@ -1431,18 +1497,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         };
       }
       try {
-        if (automated) {
-          const page = await liveData.readUnreadMessagingConversationPage(session, { afterId: context?.messageCursor ?? null });
-          return {
-            coverage: { state: page.nextCursor ? "partial" : "complete", source: "messaging.conversations", reason: page.nextCursor ? "MORE_UNREAD_CONVERSATIONS" : null },
-            candidates: page.candidates,
-            nextCursor: page.nextCursor,
-          };
-        }
-        const rows = await liveData.readMessagingConversationSummaries(session);
+        const page = await liveData.readUnreadMessagingConversationPage(session, { afterId: context?.messageCursor ?? null });
         return {
-          coverage: { state: "complete", source: "messaging.conversations", reason: null },
-          candidates: rows.filter(row => row.isArchived !== true && row.unreadCount > 0),
+          coverage: { state: page.nextCursor ? "partial" : "complete", source: "messaging.conversations", reason: page.nextCursor ? "MORE_UNREAD_CONVERSATIONS" : null },
+          candidates: page.candidates,
+          nextCursor: page.nextCursor,
         };
       } catch (cause) {
         return { coverage: { state: "unavailable", source: "messaging.conversations", reason: cause?.code ?? "MESSAGING_ACCOUNT_DISCOVERY_UNAVAILABLE" }, candidates: [] };
@@ -2074,6 +2133,67 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    const supportRunMatch = url.pathname === SUPPORT_RUNS_ROUTE ? [null, null] : url.pathname.match(/^\/api\/licenses\/messaging\/support-brain\/runs\/([A-Za-z0-9_-]{1,160})(?:\/(feedback|copied))?$/);
+    if (supportRunMatch) {
+      try {
+        if (url.search) throw new ProviderError("SUPPORT_RUN_QUERY_INVALID", 400);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (fixtureRequest && !demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
+        if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        const session = fixtureRequest
+          ? { ...fixtureSession, supportFixture: demoFixture }
+          : await walletSessions.requireSession(sessionContext);
+        if (!fixtureRequest) {
+          authorizeAccount(session, "account.read");
+          if (!supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
+        }
+        const service = fixtureRequest ? fixtureSupportRuns : supportRuns;
+        let data;
+        if (supportRunMatch[1] === null) {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin && !fixtureRequest) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, 8 * 1024);
+          parseSupportRunCreate(body);
+          if (typeof body?.conversationId === "string" && /^threadref-[0-9a-f]{40}$/.test(body.conversationId)) {
+            const target = await runDependencies.loadTarget(session, { licenseId: body.licenseId });
+            const participant = target.conversation?.uloUserId ?? target.eligibility?.uloUserId;
+            const resolved = target.conversationId && participant
+              ? supportConversationScope([session.tenantId ?? session.subjectId, session.subjectId, participant, target.licenseId, target.leaseId, target.conversationId])
+              : null;
+            if (resolved !== body.conversationId) throw new ProviderError("SUPPORT_RUN_BINDING_INVALID", 409);
+            body.conversationId = target.conversationId;
+          }
+            data = await service.create({ ...body, session }, { assertSession: fixtureRequest ? () => {} : () => walletSessions.assertCurrentSession(sessionContext, session) });
+        } else if (supportRunMatch[2] === null || supportRunMatch[2] === undefined) {
+          if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          data = await service.get({ session, runId: supportRunMatch[1] });
+        } else {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin && !fixtureRequest) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, 8 * 1024);
+          if (!body || typeof body !== "object" || Array.isArray(body) || (supportRunMatch[2] === "feedback" && Object.keys(body).some(key => !["decision", "finalReply"].includes(key)))) throw new ProviderError("SUPPORT_RUN_REQUEST_INVALID", 400);
+          data = supportRunMatch[2] === "feedback"
+            ? await service.feedback({ ...body, session, runId: supportRunMatch[1] })
+            : await service.copied({ session, runId: supportRunMatch[1] });
+        }
+          const result = { version: 1, ok: true, route: url.pathname, state: "ok", data, sources: [] };
+          if (fixtureRequest) json(res, 200, result, requestId, allowedOrigin);
+          else return () => {
+            try {
+              walletSessions.assertCurrentSession(sessionContext, session);
+              json(res, 200, result, requestId, allowedOrigin);
+            } catch (error) {
+              json(res, error.status ?? 502, errorBody(error.code ?? "SUPPORT_RUN_REQUEST_FAILED"), requestId, allowedOrigin);
+            }
+          };
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "SUPPORT_RUN_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     // Support Brain is a server-side context boundary. It is deliberately
     // separate from the legacy deterministic assist routes: those routes keep
     // their exact contracts, while this path persists bounded context and
@@ -2180,6 +2300,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if (isAuthorizationDenial(error)) recordDenial(session, "message.assist", error);
             throw error;
           }
+          // Meter/storage completion can await I/O after the draft's own check.
+          // Bind the response to the same still-authenticated browser session.
+          if (await walletSessions.requireSession(sessionContext) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
           // Recorded for every handled request, including one that returned no
           // licenses and therefore moved the meter by zero.
           auditLog.record({
@@ -2187,7 +2310,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             accountId: session.tenantId,
             metadata: { route: isDraft ? "draft" : "batch", quantity: consumed },
           });
-          json(res, 200, result, requestId, allowedOrigin);
+          // The durable boundary can outlive this session. Defer publication
+          // on both hosts until every queued write has completed; the final
+          // guard is synchronous and cannot queue another unflushed mutation.
+          return () => {
+            try {
+              walletSessions.assertCurrentSession(sessionContext, session);
+              json(res, 200, result, requestId, allowedOrigin);
+            } catch (error) {
+              json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_ASSIST_REQUEST_FAILED"), requestId, allowedOrigin);
+            }
+          };
         }
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_ASSIST_REQUEST_FAILED"), requestId, allowedOrigin);
@@ -2201,7 +2334,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
           if (url.pathname === MESSAGING_READ_ROUTE) {
             if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-            json(res, 200, fixtureMessagingData(url.searchParams, demoSessionForRequest ? demoFixture : authenticatedFixture), requestId, allowedOrigin);
+            json(res, 200, fixtureMessagingData(url.searchParams, demoSessionForRequest ? demoFixture : authenticatedFixture, env.SUPPORT_ASSIST_FIXTURE_RUNS === "1"), requestId, allowedOrigin);
           } else {
             if (url.pathname === MESSAGING_CONFIRM_ROUTE) throw new ProviderError("LIVE_MESSAGING_NOT_ACCEPTED", 503);
             if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -2221,6 +2354,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (url.pathname === MESSAGING_READ_ROUTE) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await licenseMessaging.read(sessionContext, url.searchParams);
+          const session = await walletSessions.requireSession(sessionContext);
+          result.data.replyAssist = { mode: supportAssistEnabled(session) ? "model" : "legacy", provider: "openai-responses", model: "gpt-6-luna" };
           json(res, 200, result, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -2228,10 +2363,24 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           if ([...url.searchParams.keys()].length) throw new ProviderError("MESSAGING_REQUEST_INVALID", 400);
           const body = await readJsonBody(req, 16 * 1024);
-          const result = url.pathname === MESSAGING_PREVIEW_ROUTE
-            ? await licenseMessaging.preview(sessionContext, body)
-            : await licenseMessaging.confirm(sessionContext, body);
-          json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
+          let result;
+          if (url.pathname === MESSAGING_PREVIEW_ROUTE) {
+            const { supportRunId, ...messageBody } = body;
+            if (supportRunId !== undefined) {
+              const session = await walletSessions.requireSession(sessionContext);
+              if (!supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
+              await supportRuns.authorizeDelivery({ session, runId: supportRunId, licenseId: messageBody.licenseId, body: normalizeMessageBody(messageBody.body) });
+            }
+            result = await licenseMessaging.preview(sessionContext, messageBody, { supportRunId: supportRunId ?? null });
+          } else {
+            result = await licenseMessaging.confirm(sessionContext, body);
+            if (result.state === "verified" && result.supportRunId) {
+              const session = await walletSessions.requireSession(sessionContext);
+              await supportRuns.verifiedSent({ session, runId: result.supportRunId, body: result.supportRunBody, sentAt: result.sentAt });
+            }
+          }
+          const { supportRunId: _supportRunId, supportRunBody: _supportRunBody, ...publicResult } = result;
+          json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
         }
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGING_REQUEST_FAILED"), requestId, allowedOrigin);

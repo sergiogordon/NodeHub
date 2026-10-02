@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
 import { normalizeMessagingConversation, assertMessagingSendResponse } from "./schemas.mjs";
+import { supportConversationScope } from "./support-runs.mjs";
 
 export const MESSAGING_READ_ROUTE = "/api/licenses/messaging";
 export const MESSAGING_PREVIEW_ROUTE = "/api/licenses/messaging/send/preview";
@@ -111,11 +112,13 @@ function normalizePublicConversation(target, conversation) {
   }
 }
 
-function publicData(target, conversation, now, sendingEnabled = false) {
+function publicData(target, conversation, now, sendingEnabled = false, scope = null) {
   const eligibility = eligibilityFor(target);
   return envelope({
     licenseId: target.licenseId,
     sendingEnabled,
+    conversationRef: target.conversationId ? scope : null,
+    draftScope: scope,
     alias: target.alias ?? null,
     lease: { startAt: target.leaseStartAt ?? null, endAt: target.leaseEndAt ?? null },
     eligibility: {
@@ -153,7 +156,7 @@ function sentMessageFromConversation(conversation, { body, beforeIds, responseMe
   return messages.find((message) => belongsToConversation(message, conversation.conversation?.id) && !beforeIds.has(message.id) && message.body === body && message.senderUserId === subjectId) ?? null;
 }
 
-export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, readMessagingConversation, request, now = Date.now, liveAccepted = MESSAGING_COMMAND_CONTRACT.liveAccepted, idempotencyAccepted = MESSAGING_IDEMPOTENCY_ACCEPTED }) {
+export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, now = Date.now, liveAccepted = MESSAGING_COMMAND_CONTRACT.liveAccepted, idempotencyAccepted = MESSAGING_IDEMPOTENCY_ACCEPTED }) {
   const previews = new Map();
   const busy = new Set();
   const limits = new WeakMap();
@@ -182,10 +185,14 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
     const selection = parseMessagingQuery(params);
     const { session, target } = await owned(context, selection);
     const conversation = target.conversationId ? await readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
-    return publicData({ ...target, subjectId: session.subjectId }, conversation, now, liveAccepted === true && idempotencyAccepted === true);
+    const participantId = conversation?.conversation?.uloUserId ?? target.eligibility?.uloUserId;
+    const scope = typeof participantId === "string" && participantId
+      ? supportConversationScope([session.tenantId ?? session.subjectId, session.subjectId, participantId, target.licenseId, target.leaseId, target.conversationId ?? "new"])
+      : null;
+    return publicData({ ...target, subjectId: session.subjectId }, conversation, now, liveAccepted === true && idempotencyAccepted === true, scope);
   }
 
-  async function preview(context, body) {
+  async function preview(context, body, { supportRunId = null } = {}) {
     const session = await currentSession(context);
     limit(session);
     exact(body, ["licenseId", "page", "body"]);
@@ -205,6 +212,7 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
       conversationId: target.conversationId ?? null,
       beforeIds: messageIds(conversation),
       body: messageBody,
+      supportRunId,
       expiresAt,
     });
     return {
@@ -238,6 +246,11 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
       const current = await owned(context, previewValue.selection);
       assertEligible(current.target);
       if (current.target.leaseId !== previewValue.leaseId || (current.target.conversationId ?? null) !== previewValue.conversationId) throw new ProviderError("MESSAGING_TARGET_CHANGED", 409);
+      if (previewValue.supportRunId) {
+        if (typeof authorizeDraftDelivery !== "function") throw new ProviderError("SUPPORT_RUN_DELIVERY_INVALID", 409);
+        await authorizeDraftDelivery({ session, runId: previewValue.supportRunId, licenseId: previewValue.licenseId, body: previewValue.body });
+        if (await currentSession(context) !== session) throw new ProviderError("SESSION_CHANGED", 401);
+      }
 
       let responseMessage = null;
       let writeError = null;
@@ -270,6 +283,7 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
           messageId: sent.id,
           sentAt: sent.sentAt,
           checkedAt: new Date(now()).toISOString(),
+          ...(previewValue.supportRunId ? { supportRunId: previewValue.supportRunId, supportRunBody: previewValue.body } : {}),
         };
       } catch {
         // Deliberately avoid a false success when the readback cannot prove

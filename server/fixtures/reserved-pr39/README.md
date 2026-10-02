@@ -1,0 +1,1 @@
+Test-only reserved migration from PR39, head `b1aeaff00dcece235f719398224e20951cc52914`. Not an approved application migration and never read by the runtime or migration CLI. Combined-chain regression proves compatibility; publication and remote application of PR39 remain separate decisions.

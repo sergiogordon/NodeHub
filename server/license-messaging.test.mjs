@@ -40,7 +40,7 @@ function conversationFor(state) {
   };
 }
 
-function harness({ liveAccepted = true, idempotencyAccepted = true } = {}) {
+function harness({ liveAccepted = true, idempotencyAccepted = true, authorizeDraftDelivery } = {}) {
   const state = {
     session: { walletAddress: wallet, subjectId: "owner", accessToken: "unit-access" },
     leaseId: "lease-1",
@@ -98,7 +98,7 @@ function harness({ liveAccepted = true, idempotencyAccepted = true } = {}) {
     if (state.writeMode === "subject-mismatch") return { message: { ...message, senderUserId: "foreign-subject" } };
     return { message };
   };
-  const service = createLicenseMessaging({ sessions, readOwnedMessagingTarget: target, readMessagingConversation: detail, request, liveAccepted, idempotencyAccepted, now: () => state.now });
+  const service = createLicenseMessaging({ sessions, readOwnedMessagingTarget: target, readMessagingConversation: detail, request, authorizeDraftDelivery, liveAccepted, idempotencyAccepted, now: () => state.now });
   return { state, service };
 }
 
@@ -160,6 +160,19 @@ test("preview stores the exact trimmed body and confirmation is single-use with 
   assert.deepEqual(h.state.requestCalls[0].options.body, { leaseId: "lease-1", body: "Please check the node." });
   await assert.rejects(h.service.confirm({}, { confirmationId: preview.confirmationId }), { code: "MESSAGING_CONFIRMATION_INVALID" });
   assert.equal(h.state.requestCalls.length, 1);
+});
+
+test("model draft delivery is reauthorized at confirmation before any provider write", async () => {
+  let checks = 0;
+  const h = harness({ authorizeDraftDelivery: async ({ runId, body }) => { checks++; assert.equal(runId, "run-one"); assert.equal(body, "Reviewed reply"); throw Object.assign(new Error("SUPPORT_RUN_STALE_INPUT"), { code: "SUPPORT_RUN_STALE_INPUT" }); } });
+  const preview = await h.service.preview({}, { ...selection, body: "Reviewed reply" }, { supportRunId: "run-one" });
+  assert.equal(checks, 0); assert.equal(h.state.requestCalls.length, 0);
+  await assert.rejects(h.service.confirm({}, { confirmationId: preview.confirmationId }), /SUPPORT_RUN_STALE_INPUT/);
+  assert.equal(checks, 1); assert.equal(h.state.requestCalls.length, 0);
+  const noHook = harness();
+  const missing = await noHook.service.preview({}, { ...selection, body: "Reviewed reply" }, { supportRunId: "run-one" });
+  await assert.rejects(noHook.service.confirm({}, { confirmationId: missing.confirmationId }), /SUPPORT_RUN_DELIVERY_INVALID/);
+  assert.equal(noHook.state.requestCalls.length, 0);
 });
 
 test("confirmation rechecks lease, conversation, eligibility, and ownership before writing", async () => {

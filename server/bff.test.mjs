@@ -1219,7 +1219,7 @@ describe("fixture demo session guard", () => {
     const feedbackBody = await feedbackResponse.json();
     assert.equal(feedbackResponse.status, 200);
     assert.equal(feedbackBody.ok, true);
-    assert.equal(feedbackBody.data.eligibleForRetrieval, true);
+    assert.equal(feedbackBody.data.eligibleForRetrieval, false);
 
     const contextResponse = await fetch(`${localBaseUrl}/api/licenses/messaging/support-brain/context?threadId=fixture-conversation-1`, { headers });
     const contextBody = await contextResponse.json();
