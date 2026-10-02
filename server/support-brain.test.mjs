@@ -5,6 +5,7 @@ import {
   SUPPORT_POLICY_PACK,
   buildSupportThreadContext,
   buildThreadSummary,
+  normalizeSupportMessages,
   createInMemorySupportBrainStore,
   createSupportBrain,
   selectRelevantEvidence,
@@ -24,6 +25,26 @@ function messages(...bodies) {
 }
 
 describe("support brain context and retrieval", () => {
+  it("preserves precise provider chronology through normalization, summary and preparation", async () => {
+    const input = [
+      { id: "z-older", body: "Can you explain reward allocation?", isMine: false, sentAt: "2026-10-01T10:00:00.000100Z" },
+      { id: "a-newer", body: "My node is offline after the router restart.", isMine: false, sentAt: "2026-10-01T11:00:00.000900+01:00" },
+    ];
+    for (const messages of [input, [...input].reverse()]) {
+      const original = structuredClone(messages);
+      const normalized = normalizeSupportMessages(messages);
+      assert.deepEqual(normalized.map(message => message.id), ["z-older", "a-newer"]);
+      assert.equal(normalized.at(-1).sentAt, input[1].sentAt);
+      const context = buildSupportThreadContext({ tenantId: TENANT_A, threadId: "precise-thread", messages });
+      assert.equal(context.latestInboundMessageId, "a-newer");
+      assert.equal(context.durableSummary.unresolvedIssue, input[1].body);
+      const result = await createSupportBrain().prepare({ tenantId: TENANT_A, threadId: "precise-thread", messages });
+      assert.equal(result.provenance.inputMessageId, "a-newer");
+      assert.equal(result.intent, "troubleshooting");
+      assert.deepEqual(messages, original);
+    }
+  });
+
   it("builds a rebuildable summary without inventing facts", () => {
     const summary = buildThreadSummary(messages(
       "My uptime is fine but I did not receive rewards for this period.",

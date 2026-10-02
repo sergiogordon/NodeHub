@@ -2190,7 +2190,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             accountId: session.tenantId,
             metadata: { route: isDraft ? "draft" : "batch", quantity: consumed },
           });
-          json(res, 200, result, requestId, allowedOrigin);
+          // The durable boundary can outlive this session. Defer publication
+          // on both hosts until every queued write has completed; the final
+          // guard is synchronous and cannot queue another unflushed mutation.
+          return () => {
+            try {
+              walletSessions.assertCurrentSession(sessionContext, session);
+              json(res, 200, result, requestId, allowedOrigin);
+            } catch (error) {
+              json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_ASSIST_REQUEST_FAILED"), requestId, allowedOrigin);
+            }
+          };
         }
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_ASSIST_REQUEST_FAILED"), requestId, allowedOrigin);

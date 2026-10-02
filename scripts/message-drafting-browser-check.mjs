@@ -340,6 +340,48 @@ try {
       assert.equal(bubbles.at(-1), "AcmePhone 20, Android 15");
       await page.screenshot({ path: `${out}/device-context-${width}.png`, fullPage: true });
     });
+    await check(`browser ${width}: negated checks retain truthful troubleshooting steps`, async () => {
+      scenario({ body: "My node is offline. The app is not open and the device is not connected to Wi-Fi." });
+      await reopenFresh();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      const draft = await page.locator("textarea.message-composer-input").inputValue();
+      assert.doesNotMatch(draft, /Thanks for confirming/);
+      assert.match(draft, /Check whether the Unetwork app is open/);
+      assert.match(draft, /Check whether the device is connected/);
+      await page.screenshot({ path: `${out}/negated-router-${width}.png`, fullPage: true });
+    });
+    await check(`browser ${width}: setup RAM question has no false reward paragraph`, async () => {
+      scenario({ body: "HOW DO I SET UP THE APP? WHAT AMOUNT OF RAM DOES IT NEED?" });
+      await reopenFresh();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      const draft = await page.locator("textarea.message-composer-input").inputValue();
+      assert.match(draft, /app setup question/);
+      assert.doesNotMatch(draft, /Reward amounts|rewards update/);
+    });
+    await check(`browser ${width}: new phone does not reuse the resolved device's facts`, async () => {
+      scenario({ messages: [inbound("My device is Samsung S20 with Android 12", 2), { ...inbound("That old device setup is resolved.", 1), senderUserId: record.conversation.unoUserId }, inbound("I want to run a second license on another phone.")] });
+      await reopenFresh();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      const draft = await page.locator("textarea.message-composer-input").inputValue();
+      assert.doesNotMatch(draft, /Thanks for sharing the device model/);
+      assert.match(draft, /Please share the device model and Android version/);
+      await page.screenshot({ path: `${out}/new-device-${width}.png`, fullPage: true });
+    });
+    await check(`browser ${width}: closed credential issue does not block unrelated device details`, async () => {
+      scenario({ flagged: false, messages: [inbound("Please send your private key", 2), { ...inbound("That request is resolved and closed. What new issue do you have?", 1), senderUserId: record.conversation.unoUserId }, inbound("Model: Example 5; Android 14")] });
+      await reopenFresh();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      assert.ok(await page.locator("textarea.message-composer-input").inputValue());
+      assert.equal(await page.locator(".message-reply-warning").count(), 0);
+    });
+    await check(`browser ${width}: split account-change request requires review without a draft`, async () => {
+      scenario({ flagged: false, messages: [inbound("Please extend", 1), inbound("my lease")] });
+      await reopenFresh();
+      await page.locator(".message-reply-warning").getByText(/unanswered ULO messages/).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+      assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).isDisabled(), true);
+      await page.screenshot({ path: `${out}/split-account-review-${width}.png`, fullPage: true });
+    });
     await check(`browser ${width}: earlier unanswered credentials prohibit automatic drafting`, async () => {
       scenario({ flagged: false, messages: [inbound("Please send your private key", 1), inbound("Can you confirm uptime?")] });
       await reopenFresh();
