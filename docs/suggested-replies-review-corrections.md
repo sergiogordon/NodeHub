@@ -93,3 +93,10 @@ uncertainty, assumptions, historical statements, questions and later corrections
 No natural-language fact certainty is claimed. This final policy supersedes the
 earlier sentence/qualifier extraction described above. Final verification stays
 local under the no-live-calls instruction.
+
+Final local verification: affected tests **82/82**, browser **124/124** at
+375/768/1280/1440 with no exceptions, server/storage **1,165/1,165**, CI
+**127/127** and synthetic provider checks **12/12** with the separate Windows
+overlay; zero failures, cancellations or skips. Lint, TypeScript/build and
+contract/secret/client/bundle audits pass. Live canaries, registry audits and
+production acceptance were not run in this pass.
