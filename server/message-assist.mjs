@@ -414,10 +414,19 @@ function escalationResult({ target, source, classification, conversation, latest
 function confirmedTroubleshootingFact(messages, topic, positive) {
   let confirmed = false;
   for (const message of messages) {
-    for (const clause of message.body.toLowerCase().replace(/’/g, "'").split(/[.!?;\n]|\b(?:and|but|however)\b/)) {
-      if (!topic.test(clause)) continue;
-      const uncertain = /\b(?:not|never|no|closed|disconnected|was|were|before|previously|if|whether|will|might)\b|n't\b/.test(clause);
-      confirmed = !uncertain && positive.test(clause);
+    // Keep punctuation and shared sentence modality before splitting joined
+    // checks. “Is the app open and connected?” and “cannot remain open and
+    // connected” qualify both checks, not just the clause before “and”.
+    const sentences = message.body.toLowerCase().replace(/\u2019/g, "'").match(/[^.!?;\n]+[.!?;]*/g) ?? [];
+    for (const sentence of sentences) {
+      const uncertainSentence = sentence.includes("?")
+        || /^\s*(?:is|are|am|was|were|do|does|did|can|could|should|would|will|has|have|may|might|how|why|what|when|where|check|confirm|tell|keep|ensure|make sure)\b/.test(sentence)
+        || /\b(?:cannot|unable|could|would|should|must|may|might|will|was|were|before|previously|if|whether|wonder(?:ing)?|unsure|uncertain|unclear|maybe|perhaps|please|needs?|think|believe|seems?|guess|hope)\b|\bcan(?:\s+not|'t)\b|\bnot sure\b/.test(sentence);
+      for (const clause of sentence.split(/\b(?:and|but|however)\b/)) {
+        if (!topic.test(clause)) continue;
+        const negated = /\b(?:not|never|no|closed|disconnected)\b|n't\b/.test(clause);
+        confirmed = !uncertainSentence && !negated && positive.test(clause);
+      }
     }
   }
   return confirmed;

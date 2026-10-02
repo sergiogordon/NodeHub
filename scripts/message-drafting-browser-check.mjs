@@ -350,6 +350,21 @@ try {
       assert.match(draft, /Check whether the device is connected/);
       await page.screenshot({ path: `${out}/negated-router-${width}.png`, fullPage: true });
     });
+    for (const [name, detail] of [
+      ["inability", "The app cannot remain open and the device cannot stay connected to Wi-Fi."],
+      ["question", "Is the app open and connected to Wi-Fi?"],
+    ]) {
+      await check(`browser ${width}: ${name} never becomes a completed troubleshooting check`, async () => {
+        scenario({ body: `My node is offline. ${detail}` });
+        await reopenFresh();
+        await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+        const draft = await page.locator("textarea.message-composer-input").inputValue();
+        assert.doesNotMatch(draft, /Thanks for confirming/);
+        assert.match(draft, /Check whether the Unetwork app is open/);
+        assert.match(draft, /Check whether the device is connected/);
+        await page.screenshot({ path: `${out}/unconfirmed-${name}-${width}.png`, fullPage: true });
+      });
+    }
     await check(`browser ${width}: setup RAM question has no false reward paragraph`, async () => {
       scenario({ body: "HOW DO I SET UP THE APP? WHAT AMOUNT OF RAM DOES IT NEED?" });
       await reopenFresh();
