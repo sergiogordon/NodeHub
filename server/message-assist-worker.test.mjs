@@ -65,8 +65,9 @@ for (const route of ["draft", "batch"]) for (const expiry of ["browser", "access
       assert.equal(login.status, 200);
       const path = route === "draft" ? `/api/licenses/messaging/assist/draft?licenseId=${licenseId}&page=1` : "/api/licenses/messaging/assist/batch?page=1&limit=1";
       assert.equal((await call(path)).status, 200);
-      // Start the second draft one second before the eight-hour browser expiry.
-      // Token refresh may succeed; it does not extend the browser session TTL.
+      // Browser expiry begins one second before the fixed eight-hour limit.
+      // Access expiry crosses the token lifetime during the flush, while the
+      // browser session remains valid for the next request to refresh.
       mock.timers.tick(expiry === "browser" ? 8 * 3600000 - 1000 : 1000);
       armed = true;
       const expiredResponse = await call(path);
@@ -78,6 +79,6 @@ for (const route of ["draft", "batch"]) for (const expiry of ["browser", "access
       assert.equal(nextResponse.status, expiry === "browser" ? 401 : 200);
       assert.equal(calls.filter(path => /message_send|message_create/.test(path)).length, 0);
     } finally { mock.timers.reset(); }
-    
+
   });
 }
