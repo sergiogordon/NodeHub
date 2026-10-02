@@ -111,10 +111,11 @@ function normalizePublicConversation(target, conversation) {
   }
 }
 
-function publicData(target, conversation, now) {
+function publicData(target, conversation, now, sendingEnabled = false) {
   const eligibility = eligibilityFor(target);
   return envelope({
     licenseId: target.licenseId,
+    sendingEnabled,
     alias: target.alias ?? null,
     lease: { startAt: target.leaseStartAt ?? null, endAt: target.leaseEndAt ?? null },
     eligibility: {
@@ -181,7 +182,7 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
     const selection = parseMessagingQuery(params);
     const { session, target } = await owned(context, selection);
     const conversation = target.conversationId ? await readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
-    return publicData({ ...target, subjectId: session.subjectId }, conversation, now);
+    return publicData({ ...target, subjectId: session.subjectId }, conversation, now, liveAccepted === true && idempotencyAccepted === true);
   }
 
   async function preview(context, body) {

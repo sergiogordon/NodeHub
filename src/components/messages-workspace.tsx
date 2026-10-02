@@ -14,13 +14,12 @@ import { LicenseDirectoryPagination } from "./license-directory-pagination";
 
 type License = NonNullable<LicensesOverview["licenses"]>[number] & { preparedAssist?: MessageAssistItem; conversationId?: string };
 type ScanAssistItem = Omit<MessageAssistItem, "licenseId"> & { licenseId: string | null; scanKey: string; discoveryOnly?: boolean; isArchived?: boolean; conversationId?: string };
-type InboxFilter = "needs_you" | "drafts_ready" | "waiting" | "all";
+type InboxFilter = "needs_reply" | "waiting" | "all";
 type MessagesMode = "inbox" | "broadcast";
 type ScanState = { status: "idle" | "loading" | "complete" | "error"; data: MessageScanResult | null; error: string | null };
 
 const FILTERS: Array<{ id: InboxFilter; label: string }> = [
-  { id: "needs_you", label: "Needs you" },
-  { id: "drafts_ready", label: "Drafts ready" },
+  { id: "needs_reply", label: "Needs reply" },
   { id: "waiting", label: "Waiting" },
   { id: "all", label: "All conversations" },
 ];
@@ -30,7 +29,8 @@ const activity = (value: string | null | undefined) => {
   const formatted = formatTimestampUtc(value);
   return formatted === "—" ? "Activity not reported" : `${formatted} UTC`;
 };
-const statusFor = (item: ScanAssistItem): Exclude<InboxFilter, "all"> => {
+const statusFor = (item: ScanAssistItem): "needs_you" | "drafts_ready" | "waiting" => {
+  if (item.isArchived || item.context.latestFrom === "you") return "waiting";
   if (item.decision?.route === "no_action") return "waiting";
   if (item.decision?.route === "ready") return "drafts_ready";
   if (item.state === "ready") return "drafts_ready";
@@ -132,8 +132,9 @@ function ScanNotice({ scan, onRetry, onRetryFailed }: { scan: ScanState; onRetry
 
 export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading: _licensesLoading = false, targetPagination, historyContext }: { data?: AccountStatus | null; missing: string[]; scopeKey?: string; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
   const [mode, setMode] = useState<MessagesMode>("inbox");
-  const [filter, setFilter] = useState<InboxFilter>("all");
+  const [filter, setFilter] = useState<InboxFilter>("needs_reply");
   const [selected, setSelected] = useState<License | null>(null);
+  const [conversationBusy, setConversationBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
@@ -162,7 +163,11 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     const inboxIds = new Set(inbox.items.map(item => item.conversationId));
     const history = inbox.items.map(item => {
       const prepared = preparedByConversation.get(item.conversationId);
-      return prepared ? { ...prepared, conversationId: item.conversationId, scanKey: item.conversationId } : inboxItemToAssist(item);
+      // Fresh inbox activity invalidates older scan decisions, including a
+      // prepared draft for a conversation that has since been answered.
+      const stillCurrent = prepared && !item.isArchived && item.latestFrom !== "you"
+        && prepared.latestMessageAt === item.latestActivityAt;
+      return stillCurrent ? { ...prepared, alias: item.alias, conversationId: item.conversationId, scanKey: item.conversationId } : inboxItemToAssist(item);
     });
     // A scan can discover an older conversation outside the seven-day inbox
     // window. Keep that prepared item visible rather than dropping its draft or
@@ -171,12 +176,11 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     return [...history, ...scanOnly];
   }, [inbox.items, currentScanItems]);
   const counts = useMemo(() => ({
-    needs_you: items.filter(item => statusFor(item) === "needs_you").length,
-    drafts_ready: items.filter(item => statusFor(item) === "drafts_ready").length,
+    needs_reply: items.filter(item => statusFor(item) !== "waiting").length,
     waiting: items.filter(item => statusFor(item) === "waiting").length,
     all: items.length,
   }), [items]);
-  const visibleItems = useMemo(() => filter === "all" ? items : items.filter(item => statusFor(item) === filter), [filter, items]);
+  const visibleItems = useMemo(() => filter === "all" ? items : items.filter(item => filter === "needs_reply" ? statusFor(item) !== "waiting" : statusFor(item) === "waiting"), [filter, items]);
   const selectedItem = selected ? items.find(item => item.licenseId === selected.id && item.conversationId === selected.conversationId) : undefined;
   const clearSavedRun = useCallback(() => {
     savedRunId.current = null;
@@ -234,7 +238,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     selectedIdentity.current = historyContext?.identity;
     scanController.current?.abort();
     savedRunId.current = null;
-    setSelected(null); setScanItems([]); setScanItemsIdentity(historyContext?.identity); setScan({ status: "idle", data: null, error: null }); setLastScanRunId(null); setMode("inbox"); setFilter("all"); setQuery(""); setPage(1); setRetry(0);
+    setSelected(null); setScanItems([]); setScanItemsIdentity(historyContext?.identity); setScan({ status: "idle", data: null, error: null }); setLastScanRunId(null); setMode("inbox"); setFilter("needs_reply"); setQuery(""); setPage(1); setRetry(0);
   }, [historyContext?.identity]);
   useEffect(() => { if (focusSearch) setFocusSearch(false); }, [focusSearch]);
   useEffect(() => {
@@ -288,22 +292,34 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
   }, [applyScanResult, historyContext, lastScanRunId, pollScanStatus, scan.status, scan.data]);
 
   const openConversation = (itemOrTarget?: ScanAssistItem | License, explicitTarget?: License) => {
+    if (conversationBusy) return;
     const isAssist = Boolean(itemOrTarget && "state" in itemOrTarget);
     const item = isAssist ? itemOrTarget as ScanAssistItem : undefined;
     const next = explicitTarget ?? (isAssist && item?.licenseId ? targets.get(item.licenseId) : itemOrTarget as License | undefined);
     if (!next) return;
     const preparedAssist = !item?.discoveryOnly && item?.licenseId === next.id ? item as MessageAssistItem : undefined;
-    setSelected({ ...next, conversationId: item?.conversationId, ...(preparedAssist ? { preparedAssist } : {}) });
+    setSelected({ ...next, alias: item ? item.alias : next.alias, conversationId: item?.conversationId, ...(preparedAssist ? { preparedAssist } : {}) });
     setMode("inbox");
   };
-  const closeConversation = () => { setSelected(null); setFocusSearch(true); };
-  const selectedPreparedAssist = selectedItem && !selectedItem.discoveryOnly && selectedItem.licenseId === selected?.id ? selectedItem as MessageAssistItem : selected?.preparedAssist;
+  const closeConversation = () => { if (conversationBusy) return; setSelected(null); setFocusSearch(false); };
+  const selectedPreparedAssist = selectedItem ? !selectedItem.discoveryOnly && selectedItem.licenseId === selected?.id ? selectedItem as MessageAssistItem : undefined : selected?.preparedAssist;
   const selectedTarget = selected && selectedIdentity.current === historyContext?.identity ? { ...selected, preparedAssist: selectedPreparedAssist } : null;
+
+  const replyQueue = items.filter(item => statusFor(item) !== "waiting" && item.licenseId && targets.has(item.licenseId));
+  const queueIndex = replyQueue.findIndex(item => item.conversationId === selected?.conversationId && item.licenseId === selected?.id);
+  const nextReply = replyQueue.slice(queueIndex + 1).find(item => item.conversationId !== selected?.conversationId || item.licenseId !== selected?.id)
+    ?? replyQueue.slice(0, Math.max(queueIndex, 0)).find(item => item.conversationId !== selected?.conversationId || item.licenseId !== selected?.id);
 
   return <div className="messages-workspace" role="region" aria-label="Support inbox" data-message-mode={mode} data-message-selected={selected ? "true" : "false"}>
     <header className="message-inbox-header">
       <div><h2>Messages</h2></div>
-      <div className="message-inbox-header-actions"><Button size="sm" variant="outline" disabled={!historyContext || inbox.loading} onClick={() => void inbox.refresh()}><RefreshCw size={15} aria-hidden="true" />Refresh history</Button><Button size="sm" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading"}><MessageSquare size={15} aria-hidden="true" />{scan.status === "loading" ? "Scanning…" : "Prepare drafts"}</Button>{historyContext && <Button size="sm" variant="outline" onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />New broadcast</Button>}</div>
+      <div className="message-inbox-header-actions">
+        <Button size="sm" variant="outline" disabled={!historyContext || inbox.loading || conversationBusy} onClick={() => void inbox.refresh()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
+        <details className="message-tools"><summary>More actions</summary><div>
+          <Button size="sm" variant="ghost" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}><MessageSquare size={15} aria-hidden="true" />{scan.status === "loading" ? "Scanning…" : "Prepare all drafts"}</Button>
+          {historyContext && <Button size="sm" variant="ghost" disabled={conversationBusy} onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />{mode === "broadcast" ? "Back to messages" : "New broadcast"}</Button>}
+        </div></details>
+      </div>
     </header>
     <p className="message-coverage-note" role="status">{inbox.loading ? `Loading ${inbox.loadingOlder ? "older history" : "the last 7 days"}… ${inbox.items.length} conversations available.` : inbox.complete ? `Last 7 days loaded · ${inbox.items.length} ${inbox.items.length === 1 ? "conversation" : "conversations"}${inbox.olderLoaded ? " including older history" : ""}` : "Recent conversations load automatically when connected."}</p>
     {inbox.error && <div className="message-inline-error" role="alert"><span>{inbox.error}</span><Button size="sm" variant="outline" onClick={() => void (inbox.complete ? inbox.loadOlder() : inbox.refresh())}>Retry history</Button></div>}
@@ -323,7 +339,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
         </aside>
         <section className={`message-conversation-panel ${selected ? "has-selection" : ""}`} aria-label={selected ? "Selected conversation" : "Conversation workspace"}>
           {!selectedTarget && <div className="message-conversation-placeholder"><MessageSquare size={24} aria-hidden="true" /><h3>Select a conversation</h3><p>Choose someone from the inbox to read and reply.</p></div>}
-          {selectedTarget && historyContext && <><div className="message-conversation-header"><div><Button size="sm" variant="ghost" className="message-back-button" onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Back to inbox</Button><h3 ref={headingRef} tabIndex={-1}>{selectedTarget.alias || "Unnamed operator"}</h3><p>ULO conversation · {selectedTarget.alias ? "license alias" : "name not provided"}</p></div><Button size="icon" variant="ghost" aria-label="Close conversation" onClick={closeConversation}><X size={17} aria-hidden="true" /></Button></div><LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}:${selectedTarget.conversationId ?? "current"}`} licenseId={selectedTarget.id} conversationId={selectedTarget.conversationId} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedAssist} autoAssist={false} {...historyContext} /></>}
+          {selectedTarget && historyContext && <><div className="message-conversation-header"><div><Button size="sm" variant="ghost" className="message-back-button" disabled={conversationBusy} onClick={closeConversation}><ArrowLeft size={15} aria-hidden="true" />Back to inbox</Button><h3 ref={headingRef} tabIndex={-1}>{selectedTarget.alias || "Unnamed operator"}</h3><p>ULO conversation · {selectedTarget.alias ? "license alias" : "name not provided"}</p></div><Button size="sm" variant="outline" disabled={conversationBusy || !nextReply} onClick={() => { if (nextReply) openConversation(nextReply, targets.get(nextReply.licenseId ?? "")); }}>Next reply<ChevronRight size={15} aria-hidden="true" /></Button></div><LicenseMessaging key={`${historyContext.identity}:${selectedTarget.id}:${selectedTarget.conversationId ?? "current"}`} licenseId={selectedTarget.id} conversationId={selectedTarget.conversationId} page={selectedTarget.sourcePage ?? licenses?.pagination?.page ?? 1} licenseAlias={selectedTarget.alias} preparedAssist={selectedTarget.preparedAssist} autoAssist={true} onSent={() => void inbox.refresh()} onBusyChange={setConversationBusy} {...historyContext} /></>}
         </section>
       </div>
     </>}

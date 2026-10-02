@@ -787,7 +787,7 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   const messages = render("MessagesWorkspace", { data: { messaging: { conversationCount: 2, unreadCount: 1, lastMessageAt: today + "T12:00:00.000Z" }, optedIn: true }, missing: [] });
   assert.match(messages, /Search all licenses by alias or ID/);
   assert.match(messages, /Support inbox/);
-  assert.match(messages, /Needs you/); assert.match(messages, /Drafts ready/); assert.match(messages, /Waiting/); assert.match(messages, /All conversations/);
+  assert.match(messages, /Needs reply/); assert.match(messages, /Waiting/); assert.match(messages, /All conversations/);
   assert.doesNotMatch(messages, /unread reported by account summary/);
   assert.doesNotMatch(messages, /2 conversations|Last activity|Message counts are unavailable|Messaging status/);
 
@@ -829,7 +829,7 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   assert.ok(inbox.indexOf("Search all licenses by alias or ID") < inbox.indexOf("Browse leased operators"), "search must lead the browse fallback");
   // The inbox has explicit operational filters and a manual account-wide scan;
   // it does not imply that the current provider page is the whole queue.
-  for (const label of ["Needs you", "Drafts ready", "Waiting", "All conversations", "Prepare drafts", "Refresh history"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
+  for (const label of ["Needs reply", "Waiting", "All conversations", "Prepare all drafts", "Refresh"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
   assert.match(inbox, /Recent conversations load automatically when connected/);
   assert.doesNotMatch(inbox, /Reply triage queue|Prepare replies for this queue|Current page · max 12|does not scan thousands of licenses/);
   const workspaceSource = readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8");
@@ -854,20 +854,18 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   // Assist evidence is inspectable, escalation is explicit, archived threads
   // stay visible, and a failed revalidation keeps the last good conversation.
   const messagingSource = readFileSync(new URL("../src/components/license-messaging.tsx", import.meta.url), "utf8");
-  assert.match(messagingSource, /<details className="message-assist-why">/);
-  assert.match(messagingSource, /<summary>Decision details<\/summary>/);
-  assert.match(messagingSource, /Reason code/);
-  assert.match(messagingSource, /Limitations/);
-  assert.match(messagingSource, /aria-label="Escalation recommended"/);
-  assert.match(messagingSource, /<h3>Escalation recommended<\/h3>/);
-  assert.match(messagingSource, /support@unetwork\.io/);
-  assert.match(messagingSource, /NodeHub has not contacted Unetwork and cannot send on your behalf/);
+  assert.match(messagingSource, /<summary>Reply context<\/summary>/);
+  assert.match(messagingSource, /assist\.limitations/);
+  assert.match(messagingSource, /This issue needs Unetwork support/);
+  assert.match(messagingSource, /escalation\.destination/);
+  assert.match(messagingSource, /Nothing has been sent to Unetwork yet/);
   assert.match(messagingSource, /Archived/);
   assert.match(messagingSource, /refreshError/);
   assert.match(messagingSource, /\{ previous: resultRef\.current \}/);
   assert.doesNotMatch(messagingSource, /\{ previous: result\.current \}/);
-  assert.match(messagingSource, /Suggest reply/); assert.match(messagingSource, /Use this draft/);
-  assert.match(messagingSource, /NodeHub never sends automatically/); assert.match(messagingSource, /autoAssist/);
+  assert.match(messagingSource, /Suggest reply/); assert.match(messagingSource, /Use suggestion/);
+  // Automatic preparation, copy-only delivery, and explicit send confirmation
+  // are exercised by scripts/message-drafting-browser-check.mjs.
 
   // Broadcast is its own mode: the panel names the audience before any draft,
   // shows exclusions, and gates the final send behind a native dialog.

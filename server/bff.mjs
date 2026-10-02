@@ -438,6 +438,7 @@ function fixtureMessagingData(params, fixture = authenticatedFixture) {
     state: "ok",
     data: {
       source: "synthetic-fixture",
+      sendingEnabled: false,
       licenseId: target.licenseId,
       alias: target.alias,
       lease: { startAt: target.leaseStartAt, endAt: target.leaseEndAt },

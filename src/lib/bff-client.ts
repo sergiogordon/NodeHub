@@ -120,6 +120,7 @@ export type LicenseMessage = {
 
 export type LicenseMessagingData = {
   source: "upstream" | "synthetic-fixture";
+  sendingEnabled?: boolean;
   licenseId: string;
   alias: string | null;
   lease: { startAt: string | null; endAt: string | null };
@@ -649,8 +650,8 @@ function validateMessageAssistBatch(value: unknown): MessageAssistBatch {
   return value as MessageAssistBatch;
 }
 
-export function getLicenseMessageAssist(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal) {
-  const path = `/api/licenses/messaging/assist/draft?licenseId=${encodeURIComponent(licenseId)}&page=${page}`;
+export function getLicenseMessageAssist(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal, conversationId?: string) {
+  const path = `/api/licenses/messaging/assist/draft?licenseId=${encodeURIComponent(licenseId)}&page=${page}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ""}`;
   return readEnvelope<MessageAssistItem>(path, fetcher, signal).then(envelope => validateMessageAssistEnvelope(envelope, validateMessageAssistItem));
 }
 

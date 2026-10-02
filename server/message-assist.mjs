@@ -437,8 +437,12 @@ export function buildMessageAssist({ target, conversation = null, source = "upst
   if (target.eligibility.isEligible !== true) {
     return unavailableResult({ target, source, reasonCode: safeCode({ code: target.eligibility.reason }, "MESSAGING_NOT_ELIGIBLE"), summary: "This lease is not currently eligible for messaging, so NodeHub did not prepare a reply.", conversation: normalized, latest, now, contextCount });
   }
-  if (target.status?.flagged === true) {
-    return holdResult({ target, source, classification: { intent: "general", reasonCode: "LICENSE_FLAGGED" }, summary: "This license is flagged in the provider record. Review the conversation manually before replying.", conversation: normalized, latest, now, contextCount });
+  const restriction = target.conversation?.unoBlockedAt ? "BLOCKED_BY_ME"
+    : target.conversation?.uloBlockedAt ? "BLOCKED_BY_THEM"
+      : target.eligibility.unoOptedIn === false || normalized?.myOptIn === false ? "MY_OPT_IN_REQUIRED"
+        : target.eligibility.uloOptedIn === false || normalized?.theirOptIn === false ? "THEIR_OPT_IN_REQUIRED" : null;
+  if (restriction) {
+    return unavailableResult({ target, source, reasonCode: restriction, summary: "This conversation is blocked or messaging consent is missing. Refresh its messaging status before preparing a reply.", conversation: normalized, latest, now, contextCount });
   }
   if (!latest) {
     return noAction({ target, source, reasonCode: "NO_INBOUND_MESSAGE", summary: "No inbound ULO message was returned. There is no reply to prepare yet.", conversation: normalized, latest, now, contextCount });
@@ -454,16 +458,23 @@ export function buildMessageAssist({ target, conversation = null, source = "upst
   if (classification.risk === "review") {
     return holdResult({ target, source, classification, summary: "The latest ULO message touches an account, payment, credential, or lease-change decision. Review it manually before replying.", conversation: normalized, latest, now, contextCount });
   }
+  // An inventory flag requires operator review, but it is not a messaging
+  // prohibition. Preserve the content-specific decisions above and prepare an
+  // editable ordinary-support draft without claiming the flag was resolved.
+  const flagged = target.status?.flagged === true;
   return {
     source,
     engine: MESSAGE_ASSIST_CONTRACT.engine,
-    state: "ready",
+    state: flagged ? "hold" : "ready",
     licenseId: safeLicenseId(target.licenseId),
     alias: displayAlias(target.alias),
     intent: classification.intent,
-    risk: "assist",
+    risk: flagged ? "review" : "assist",
     confidence: classification.confidence,
-    summary: `Prepared a conservative ${classification.intent.replaceAll("_", " ")} reply from the latest ULO message and verified lease context.`,
+    summary: flagged
+      ? "This license is flagged in the provider record. A draft is available; review the flag and conversation before sending. The flag has not been resolved."
+      : `Prepared a conservative ${classification.intent.replaceAll("_", " ")} reply from the latest ULO message and verified lease context.`,
+    ...(flagged ? { reasonCode: "LICENSE_FLAGGED" } : {}),
     draft: draftBody(target, classification),
     evidence: evidenceFor(target, target.eligibility, latest, contextCount),
     limitations: commonLimitations(contextCount),
