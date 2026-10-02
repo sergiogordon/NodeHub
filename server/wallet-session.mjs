@@ -221,6 +221,11 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     return s;
   }
 
+  function currentSession(context) {
+    const id = readCookie(context.origin, "session", context.cookieHeader);
+    return assertCurrentSession(context, sessions.get(id));
+  }
+
   async function assertActive(id, s, origin) {
     if (!s || sessions.get(id) !== s || s.origin !== origin || !Number.isFinite(s.expires) || s.expires <= now()
       || (typeof store.isSessionActive === "function" && !await store.isSessionActive(id))) {
@@ -392,7 +397,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     };
   }
 
-  return Object.freeze({ challenge, verify, requireSession, assertCurrentSession, requireTenantSession, session, logout });
+  return Object.freeze({ challenge, verify, requireSession, currentSession, assertCurrentSession, requireTenantSession, session, logout });
 }
 
 // The per-isolate creation bound, exported alongside the file store's

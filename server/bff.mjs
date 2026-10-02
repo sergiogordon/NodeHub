@@ -1622,7 +1622,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const session = demoSessionForRequest ? demoSessionView() : await walletSessions.session(sessionContext);
           if (session.authenticated && !demoSessionForRequest) {
-            const expected = await walletSessions.requireSession(sessionContext);
+            const expected = walletSessions.currentSession(sessionContext);
             return () => {
               try {
                 walletSessions.assertCurrentSession(sessionContext, expected);
@@ -1679,7 +1679,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           const { setCookie, setCookies, ...publicResult } = result;
           if (url.pathname === "/api/auth/verify") {
             const verifiedContext = { ...sessionContext, cookieHeader: setCookies.map(value => value.split(";")[0]).join("; ") };
-            const expected = await walletSessions.requireSession(verifiedContext);
+            const expected = walletSessions.currentSession(verifiedContext);
             return () => {
               try {
                 walletSessions.assertCurrentSession(verifiedContext, expected);
