@@ -153,7 +153,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
             participantIdentity: participantId, messages: windowMessages, unansweredMessageIds: unanswered.map(message => message.id),
             historyWindow, historyPartial: runBase.historyPartial,
             guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {}, supportData: dataView,
-          });
+          }, { session, assertSession });
         } catch (error) {
           reason = typeof error?.code === "string" ? error.code : "DRAFT_PREPARATION_FAILED";
         }
@@ -179,6 +179,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
         availability, reviewReasons, deliveryPermission, customerDraft, dataView: reason === "SUPPORT_RUN_STALE_INPUT" ? null : dataView,
         summary: result?.summary ?? (unanswered.length ? "Draft unavailable" : "No unanswered ULO message in the last 48 hours"),
         provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : availability === "no_reply" ? "NO_UNANSWERED_MESSAGE_IN_WINDOW" : null),
+        settingsRevision: result?.settingsRevision ?? null,
       };
       if (clock() >= Date.parse(runBase.leaseExpiresAt)) return publicRun(await store.completeRun(interrupted(runBase)));
       return publicRun(await store.completeRun(run));
