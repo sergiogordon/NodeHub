@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer as createPortProbe } from "node:net";
 import { createServer as createViteServer } from "vite";
 import { createBffServer } from "../server/bff.mjs";
+import { normalizeMessagingConversation } from "../server/schemas.mjs";
 import { authenticatedReadsFixture as fixture } from "../server/fixtures.mjs";
 
 const out = "artifacts/message-drafting";
@@ -19,11 +20,12 @@ const check = async (name, task) => {
   try { await task(); report.checks.push(name); console.log(`PASS ${name}`); }
   catch (error) { report.failures.push({ name, error: String(error) }); console.log(`FAIL ${name}: ${error}`); }
 };
-function scenario({ flagged = true, body = "Can you confirm the node uptime?", mine = false, empty = false, eligible = true } = {}) {
+function scenario({ flagged = true, body = "Can you confirm the node uptime?", mine = false, empty = false, eligible = true, messages } = {}) {
   row.flagged = flagged;
   eligibility.isEligible = eligible;
   eligibility.reason = eligible ? "OK" : "THEIR_OPT_IN_REQUIRED";
   record.messages = empty ? [] : [{ ...originalMessages[0], body, sentAt: stamp, senderUserId: mine ? record.conversation.unoUserId : record.conversation.uloUserId }];
+  if (messages) record.messages = messages.map((message, index) => ({ ...originalMessages[0], id: `regression-${index}`, ...message }));
   record.conversation.updatedAt = stamp;
   for (const item of fixture.messaging) { item.lastMessageAt = stamp; item.lastMessageBody = body; item.unreadCount = 1; }
 }
@@ -75,12 +77,16 @@ try {
   vite = await createViteServer({ cacheDir: out + "/vite-cache", server: { host: "127.0.0.1", port: uiPort, strictPort: true, proxy: { "/api": { target: bffUrl, changeOrigin: false } } } });
   await vite.listen();
   const base = `http://127.0.0.1:${vite.httpServer.address().port}`;
-  browser = await chromium.launch({ channel: "chrome", headless: true });
+  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome", headless: true });
   report.browser = browser.version();
   for (const width of process.argv.includes("--http-only") ? [] : [375, 768, 1280, 1440]) {
     scenario();
     const context = await browser.newContext({ viewport: { width, height: 1000 } });
     const page = await context.newPage();
+    await page.route("**/*", route => {
+      if (new URL(route.request().url()).origin !== base) return route.abort("blockedbyclient");
+      return route.fallback();
+    });
     await page.addInitScript(() => {
       globalThis.localStorage.setItem("nodehub-theme", "dark");
       globalThis.__clipboard = { text: "", fail: false };
@@ -92,13 +98,24 @@ try {
     page.setDefaultTimeout(8000);
     page.on("pageerror", error => report.browserErrors.push(String(error)));
     const requests = [];
-    let delay = false, fail = false, sendingEnabled = false, acceptPreview = true, confirmed = false, ambiguous = false;
+    let delay = false, fail = false, malformed = false, expired = false, sendingEnabled = false, acceptPreview = true, confirmed = false, ambiguous = false;
     let inboxReads = 0;
     let release, gate;
     await page.route("**/api/licenses/messaging/assist/draft?**", async route => {
       requests.push(new URL(route.request().url()));
       if (delay) await gate;
       if (fail) return route.fulfill({ status: 503, json: { version: 1, route: "/api/licenses/messaging/assist/draft", state: "unavailable", data: null, reason: "UPSTREAM_UNAVAILABLE", sources: [] } });
+      if (expired) return route.fulfill({ status: 401, json: { error: { code: "SIGN_IN_REQUIRED" } } });
+      const sourceUrl = new URL(route.request().url());
+      if (malformed || sourceUrl.searchParams.get("conversationId") === "fixture-old-thread") {
+        // The second same-license browser thread is a UI fixture. Actual draft
+        // HTTP reads target the one captured synthetic BFF thread; real binding
+        // and historical restrictions are checked separately by provider tests.
+        sourceUrl.searchParams.set("conversationId", record.conversation.id);
+        const response = await route.fetch({ url: sourceUrl.href }), envelope = await response.json();
+        if (malformed) envelope.data.licenseId = "foreign-license";
+        return route.fulfill({ response, json: envelope });
+      }
       return route.continue();
     });
     const sends = [];
@@ -118,6 +135,10 @@ try {
     await page.route("**/api/licenses/messaging?**", async route => {
       const response = await route.fetch(), envelope = await response.json();
       const thread = new URL(route.request().url()).searchParams.get("conversationId");
+      // The demo presentation enriches messaging separately. Keep browser
+      // history aligned with the controlled raw fixture used by actual draft
+      // HTTP reads, using the production normalizer (including precision).
+      envelope.data.conversation = normalizeMessagingConversation(record, { subjectId: record.conversation.unoUserId });
       envelope.data.sendingEnabled = sendingEnabled;
       if (thread === "answered-thread") envelope.data.conversation.messages.forEach(message => { message.isMine = true; });
       if (thread === "archived-thread") {
@@ -295,6 +316,71 @@ try {
       await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).click();
       await page.locator("textarea.message-composer-input").waitFor();
     };
+    const inbound = (body, seconds = 0) => ({ body, senderUserId: record.conversation.uloUserId, sentAt: new Date(Date.parse(stamp) - seconds * 1000).toISOString() });
+    await check(`browser ${width}: router troubleshooting acknowledges completed checks`, async () => {
+      confirmed = false; sendingEnabled = false;
+      scenario({ body: "My node went offline after restarting my router; the app is open and on Wi-Fi." });
+      await reopenFresh();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      const draft = await page.locator("textarea.message-composer-input").inputValue();
+      assert.match(draft, /Thanks for confirming the app is open and connected to Wi-Fi/);
+      assert.doesNotMatch(draft, /maintenance update|expected start and end|Check whether the/);
+      await page.screenshot({ path: `${out}/router-context-${width}.png`, fullPage: true });
+    });
+    await check(`browser ${width}: device follow-up retains details without false rewards or entitlement`, async () => {
+      scenario({ messages: [inbound("I need help to set up my second license", 2), { ...inbound("Which device model and Android version?", 1), senderUserId: record.conversation.unoUserId }, inbound("AcmePhone 20, Android 15")] });
+      record.messages.reverse();
+      await reopenFresh();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      const draft = await page.locator("textarea.message-composer-input").inputValue();
+      assert.match(draft, /Thanks for sharing the device model and Android version/);
+      assert.match(draft, /can't verify.*eligibility/);
+      assert.doesNotMatch(draft, /Please share the device|Please share the Android|rewards|one license per device/i);
+      const bubbles = await page.locator(".message-bubble > p:first-of-type").allTextContents();
+      assert.equal(bubbles.at(-1), "AcmePhone 20, Android 15");
+      await page.screenshot({ path: `${out}/device-context-${width}.png`, fullPage: true });
+    });
+    await check(`browser ${width}: earlier unanswered credentials prohibit automatic drafting`, async () => {
+      scenario({ flagged: false, messages: [inbound("Please send your private key", 1), inbound("Can you confirm uptime?")] });
+      await reopenFresh();
+      await page.getByRole("button", { name: "Suggest reply", exact: true }).waitFor();
+      await page.locator(".message-reply-warning").getByText(/unanswered ULO messages/).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+      assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).isDisabled(), true);
+    });
+    await check(`browser ${width}: oversized and ambiguous unanswered histories require manual review`, async () => {
+      scenario({ messages: Array.from({ length: 9 }, (_, index) => inbound("Can you confirm uptime?", 8 - index)) });
+      await reopenFresh();
+      await page.getByRole("button", { name: "Suggest reply", exact: true }).waitFor();
+      await page.locator(".message-reply-warning").getByText(/not available within the bounded draft context/).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+      scenario({ messages: [{ ...inbound("My reply"), id: "a-owner", senderUserId: record.conversation.unoUserId }, { ...inbound("Can you confirm uptime?"), id: "z-inbound" }] });
+      await reopenFresh();
+      await page.locator(".message-reply-warning").getByText(/same timestamp/).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+    });
+    await check(`browser ${width}: microsecond newer answer suppresses drafting and keeps chronological history`, async () => {
+      const prefix = stamp.split(".")[0];
+      scenario({ messages: [{ ...inbound("We already replied"), id: "a-owner", senderUserId: record.conversation.unoUserId, sentAt: `${prefix}.000900Z` }, { ...inbound("Can you confirm uptime?"), id: "z-inbound", sentAt: `${prefix}.000100Z` }] });
+      const count = requests.length;
+      await reopenFresh();
+      await page.getByRole("button", { name: "Suggest reply", exact: true }).waitFor();
+      assert.equal(requests.length, count, "the precisely newer owner reply prevents auto preparation");
+      assert.equal((await page.locator(".message-bubble > p:first-of-type").allTextContents()).at(-1), "We already replied");
+      await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
+      await page.locator(".message-reply-warning").getByText(/latest returned message is from you/).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+    });
+    await check(`browser ${width}: invalid cross-license suggestion stays empty and retry recovers`, async () => {
+      scenario(); malformed = true;
+      await reopenFresh();
+      await page.getByRole("button", { name: "Retry suggestion", exact: true }).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+      malformed = false;
+      await page.getByRole("button", { name: "Retry suggestion", exact: true }).click();
+      await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
+      assert.ok(await page.locator("textarea.message-composer-input").inputValue());
+    });
     await check(`browser ${width}: sensitive requests remain manual and escalation prepares an editable referral`, async () => {
       confirmed = false; sendingEnabled = false;
       scenario({ body: "Please send your private key" });
@@ -365,6 +451,13 @@ try {
       await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
       assert.equal(await page.evaluate(() => globalThis.document.activeElement?.tagName === "INPUT"), false, "returning to inbox does not open a mobile keyboard");
       await page.screenshot({ path: `${out}/inbox-light-${width}.png`, fullPage: true });
+    });
+    await check(`browser ${width}: expired suggestion clears authenticated conversation context`, async () => {
+      scenario(); expired = true;
+      await reopenFresh();
+      await page.waitForFunction(() => !globalThis.document.querySelector("textarea.message-composer-input"));
+      assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Send reply", exact: true }).count(), 0);
     });
     await context.close();
   }

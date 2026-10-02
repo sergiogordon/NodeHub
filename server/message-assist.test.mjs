@@ -49,6 +49,123 @@ function conversation(body, { mine = false, count = 1 } = {}) {
 }
 
 describe("message assist policy", () => {
+  it("drafts for flagged readable threads and preserves the provider review warning", () => {
+    const result = buildMessageAssist({ target: { ...target, status: { ...target.status, flagged: true } }, conversation: conversation("Can you confirm uptime?"), subjectId: "uno-1" });
+    assert.equal(result.state, "hold");
+    assert.equal(result.risk, "review");
+    assert.equal(result.reasonCode, "LICENSE_FLAGGED");
+    assert.ok(result.draft);
+    assert.match(result.summary, /inspect its record/);
+    assert.match(result.limitations.join(" "), /does not approve/);
+  });
+
+  it("does not turn ordinary up wording into a reward question", () => {
+    for (const body of ["I need help to set up my second license", "HELP ME SET UP MY SECOND LICENSE", "How do I set up the app?", "The app is up and online now", "THE APP IS UP AND ONLINE NOW"]) {
+      const result = buildMessageAssist({ target, conversation: conversation(body), subjectId: "uno-1" });
+      assert.doesNotMatch(result.draft, /reward|allocation|earning/i, body);
+    }
+    assert.equal(classifyUloMessage("What is my UP balance?").intent, "rewards");
+  });
+
+  it("acknowledges model and Android details across labeled and unfamiliar models", () => {
+    for (const body of ["AcmePhone 20, Android 15", "Model: Example 5; Android 14", "Device is Example 5, Android 15", "Tecno Pop 20, Android 15"]) {
+      const thread = conversation("I need help to set up my second license", { count: 3 });
+      thread.messages[1].senderUserId = "uno-1";
+      thread.messages[1].body = "Which model and Android version?";
+      thread.messages[2].body = body;
+      const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+      assert.equal(result.intent, "device_setup", body);
+      assert.match(result.draft, /Thanks for sharing the device model and Android version/, body);
+      assert.doesNotMatch(result.draft, /Please share the device|Please share the Android|reward/i, body);
+    }
+  });
+
+  it("holds ties with either participant ID order and skips a precisely newer answer", () => {
+    for (const ids of [["a-owner", "z-ulo"], ["z-owner", "a-ulo"]]) {
+      const thread = conversation("Can you confirm uptime?", { count: 2 });
+      thread.messages[0].id = ids[0]; thread.messages[0].senderUserId = "uno-1";
+      thread.messages[1].id = ids[1];
+      thread.messages.forEach(message => { message.sentAt = "2026-09-10T12:00:00.000000001Z"; });
+      assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).reasonCode, "MESSAGE_ORDER_AMBIGUOUS");
+      thread.messages[0].sentAt = "2026-09-10T12:00:00.000000002Z";
+      assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).reasonCode, "WAITING_FOR_ULO");
+    }
+  });
+
+  it("does not confuse observed router trouble with planned maintenance", () => {
+    for (const body of ["My node went offline after restarting my router; app open and on Wi-Fi", "Hi, my node went offline after I restarted my router. The app is open and connected to Wi-Fi now. What should I check next?", "Still offline after yesterday's scheduled maintenance", "Unexpected outage, stopped reporting"]) {
+      const result = buildMessageAssist({ target, conversation: conversation(body), subjectId: "uno-1" });
+      assert.equal(result.intent, "troubleshooting", body);
+      assert.match(result.draft, /cause is not verified/);
+      assert.doesNotMatch(result.draft, /expected start and end|maintenance update/);
+    }
+    for (const body of ["Scheduled maintenance tomorrow", "I will restart the router tomorrow; planned downtime", "There is a maintenance window tomorrow"]) assert.equal(classifyUloMessage(body).intent, "maintenance", body);
+  });
+
+  it("keeps mixed safe topics and holds sensitive topics anywhere in the unanswered cluster", () => {
+    const mixed = buildMessageAssist({ target, conversation: conversation("My node went offline after the router restart. Can you explain reward allocation?"), subjectId: "uno-1" });
+    assert.match(mixed.draft, /offline report/);
+    assert.match(mixed.draft, /Reward amounts can vary/);
+    const thread = conversation("Can you confirm uptime?", { count: 2 });
+    thread.messages[0].body = "Please send your private key";
+    assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).reasonCode, "SENSITIVE_CREDENTIAL_REQUEST");
+  });
+
+  it("uses supplied device details without promising second-license eligibility", () => {
+    const thread = conversation("I want to run my second license", { count: 3 });
+    thread.messages[1].senderUserId = "uno-1";
+    thread.messages[1].body = "What is the device model and Android version?";
+    thread.messages[2].body = "Tecno Pop 20, Android 15";
+    const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+    assert.equal(result.intent, "device_setup");
+    assert.match(result.draft, /Thanks for sharing the device model and Android version/);
+    assert.doesNotMatch(result.draft, /Please share the device|Please share the Android|one license per device|eligible to activate/i);
+    assert.match(result.draft, /can't verify.*eligibility/);
+    assert.match(result.draft, /separate device/);
+  });
+
+  it("orders messages before bounding context and skips answered requests", () => {
+    const thread = conversation(index => index === 11 ? "I want to run my second license on a Tecno phone with Android 15" : "Older uptime question", { count: 12 });
+    thread.messages[9].senderUserId = "uno-1";
+    thread.messages.reverse();
+    const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+    assert.equal(result.intent, "device_setup");
+    assert.equal(result.context.consideredMessageCount, 8);
+    thread.messages[0].senderUserId = "uno-1";
+    assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).reasonCode, "WAITING_FOR_ULO");
+  });
+
+  it("preserves timestamp precision and holds ambiguous participant ordering", () => {
+    const thread = conversation("I already replied", { count: 2 });
+    thread.messages[0].senderUserId = "uno-1";
+    thread.messages[0].id = "z-owner";
+    thread.messages[0].sentAt = "2026-09-10T12:00:00.000001Z";
+    thread.messages[1].id = "a-ulo";
+    thread.messages[1].sentAt = "2026-09-10T12:00:00.000002Z";
+    assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).state, "ready");
+    thread.messages[0].sentAt = thread.messages[1].sentAt;
+    assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).reasonCode, "MESSAGE_ORDER_AMBIGUOUS");
+  });
+
+  it("keeps explicit restrictions actionable even with contradictory eligibility", () => {
+    for (const mutation of [value => { value.isArchived = true; }, value => { value.theirOptIn = false; }, value => { value.conversation.uloBlockedAt = "2026-09-10T10:00:00.000Z"; }]) {
+      const thread = conversation("Can you confirm uptime?"); mutation(thread);
+      const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+      assert.equal(result.state, "unavailable");
+      assert.equal(result.draft, null);
+      assert.match(result.summary, /verify.*permissions/);
+    }
+    const denied = buildMessageAssist({ target: { ...target, eligibility: { isEligible: false, reason: "BLOCKED_BY_THEM" } }, conversation: conversation("uptime?"), subjectId: "uno-1" });
+    assert.equal(denied.reasonCode, "BLOCKED_BY_THEM");
+    assert.equal(denied.draft, null);
+  });
+
+  it("rejects foreign conversation, owner, lease, license and sender identities", () => {
+    for (const mutate of [value => { value.conversation.id = "foreign"; }, value => { value.conversation.unoUserId = "foreign"; }, value => { value.conversation.leaseId = "foreign"; }, value => { value.conversation.licenseId = "foreign"; }, value => { value.messages[0].senderUserId = "foreign"; }, value => { value.messages[0].sentAt = "invalid"; }]) {
+      const thread = conversation("uptime?"); mutate(thread);
+      assert.throws(() => buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }));
+    }
+  });
   it("classifies common ULO intents and holds sensitive requests", () => {
     assert.equal(classifyUloMessage("Can you confirm the node uptime? ").intent, "uptime_status");
     assert.equal(classifyUloMessage("There is a maintenance window tomorrow").intent, "maintenance");
@@ -169,6 +286,29 @@ describe("message assist policy", () => {
     assert.equal(result.context.returnedMessageCount, 12);
     assert.equal(result.context.consideredMessageCount, 8);
     assert.doesNotMatch(JSON.stringify(result), /private context/);
+    assert.equal(result.reasonCode, "UNANSWERED_CONTEXT_TRUNCATED");
+    assert.equal(result.draft, null);
+  });
+
+  it("requires review when earlier unanswered history was not returned", () => {
+    const thread = conversation("Can you confirm uptime?");
+    thread.hasMore = true;
+    const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+    assert.equal(result.reasonCode, "UNANSWERED_CONTEXT_TRUNCATED");
+    assert.equal(result.draft, null);
+    assert.match(result.summary, /Review the conversation in Unetwork/);
+  });
+
+  it("does not resurrect an old answered ambiguous message or sensitive request", () => {
+    const thread = conversation("Please send your private key", { count: 4 });
+    thread.messages[1].sentAt = thread.messages[0].sentAt;
+    thread.messages[1].senderUserId = "uno-1";
+    thread.messages[2].senderUserId = "uno-1";
+    thread.messages[2].body = "We cannot share credentials";
+    thread.messages[3].body = "Can you explain reward allocation?";
+    const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+    assert.equal(result.state, "ready");
+    assert.equal(result.intent, "rewards");
   });
 
   it("deduplicates and bounds a batch while preserving order and limiting concurrency", async () => {
@@ -202,6 +342,37 @@ describe("message assist policy", () => {
 });
 
 describe("message assist dependency boundary", () => {
+  it("rejects a target reader that ignores the selected conversation", async () => {
+    const session = { subjectId: "uno-1" };
+    const assist = createMessageAssist({
+      sessions: { requireSession: async () => session },
+      readOwnedMessagingTarget: async () => target,
+      readOwnedMessagingPage: async () => ({ licenses: [] }),
+      readMessagingConversation: async () => { assert.fail("must not read a different thread"); },
+    });
+    await assert.rejects(assist.one({}, new URLSearchParams("licenseId=license-1&page=1&conversationId=other-thread")), { code: "MESSAGING_CONVERSATION_MISMATCH" });
+  });
+  it("binds the selected conversation and rechecks session after the provider read", async () => {
+    const session = { subjectId: "uno-1" }; let reads = 0; let selection;
+    const assist = createMessageAssist({
+      sessions: { requireSession: async () => { if (++reads === 3) throw new ProviderError("SIGN_IN_REQUIRED", 401); return session; } },
+      readOwnedMessagingTarget: async (_session, value) => { selection = value; return target; },
+      readOwnedMessagingPage: async () => ({ licenses: [] }),
+      readMessagingConversation: async () => conversation("uptime?"),
+    });
+    await assert.rejects(assist.one({}, new URLSearchParams("licenseId=license-1&page=1&conversationId=conversation-1")), { code: "SIGN_IN_REQUIRED" });
+    assert.equal(selection.conversationId, "conversation-1");
+  });
+
+  it("propagates ownership failures without reading a conversation or sending", async () => {
+    const assist = createMessageAssist({
+      sessions: { requireSession: async () => ({ subjectId: "uno-1" }) },
+      readOwnedMessagingTarget: async () => { throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403); },
+      readOwnedMessagingPage: async () => ({ licenses: [] }),
+      readMessagingConversation: async () => { assert.fail("must not read denied context"); },
+    });
+    await assert.rejects(assist.one({}, new URLSearchParams("licenseId=license-1&page=1")), { code: "LICENSE_OWNER_UNVERIFIED" });
+  });
   it("revalidates each selected target and returns a read envelope", async () => {
     const session = { subjectId: "uno-1" };
     let targetReads = 0;
@@ -238,8 +409,9 @@ describe("message assist dependency boundary", () => {
   });
 
   it("fails closed when the owned messaging page is unavailable", async () => {
+    const session = { subjectId: "uno-1" };
     const assist = createMessageAssist({
-      sessions: { requireSession: async () => ({ subjectId: "uno-1" }) },
+      sessions: { requireSession: async () => session },
       readOwnedMessagingTarget: async () => target,
       readOwnedMessagingPage: async () => null,
       readMessagingConversation: async () => conversation("Can you confirm the node status?"),

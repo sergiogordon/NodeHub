@@ -116,7 +116,8 @@ function MessageList({ conversation, query, unreadOnly, onQueryChange, onUnreadO
   const listRef = useRef<HTMLDivElement>(null);
   const initialScrollDone = useRef(false);
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const orderedMessages = useMemo(() => [...conversation.messages].sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt) || a.id.localeCompare(b.id)), [conversation.messages]);
+  // The BFF normalizes chronological order without losing timestamp precision.
+  const orderedMessages = conversation.messages;
   const visibleMessages = useMemo(() => orderedMessages.filter(message => {
     const matchesText = !normalizedQuery || message.body.toLocaleLowerCase().includes(normalizedQuery);
     return matchesText && (!unreadOnly || messageIsUnread(message));
@@ -275,7 +276,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     if (!autoAssist || draftHydratedKey !== draftKey || result?.identity !== readIdentity || !result.data || result.loading || result.refreshing || result.error || result.refreshError || autoPrepared.current === draftKey) return;
     autoPrepared.current = draftKey;
     if (!result.data.eligibility.isEligible || result.data.conversation?.isArchived) return;
-    const latest = result.data.conversation?.messages.reduce<LicenseMessage | null>((last, message) => !last || Date.parse(message.sentAt) > Date.parse(last.sentAt) || (message.sentAt === last.sentAt && message.id > last.id) ? message : last, null);
+    const latest = result.data.conversation?.messages.at(-1);
     if (!latest || latest.isMine) return;
     // Saved text still needs fresh flag/consent context, but the result may
     // only fill an empty composer; it cannot replace the saved reply.

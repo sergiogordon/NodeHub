@@ -2180,6 +2180,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if (isAuthorizationDenial(error)) recordDenial(session, "message.assist", error);
             throw error;
           }
+          // Meter/storage completion can await I/O after the draft's own check.
+          // Bind the response to the same still-authenticated browser session.
+          if (await walletSessions.requireSession(sessionContext) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
           // Recorded for every handled request, including one that returned no
           // licenses and therefore moved the meter by zero.
           auditLog.record({
