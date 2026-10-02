@@ -120,11 +120,12 @@ function MessageAssistPanel({ resource, context, onRefresh, onUseDraft, onDraftE
   const escalated = assist.state === "escalation" || Boolean(escalation);
   const ready = assist.state === "ready" && Boolean(assist.draft);
   const hold = assist.state === "hold";
+  const hasDraft = (ready || hold) && Boolean(assist.draft);
   return <section className={`message-assist-panel ${ready ? "is-ready" : hold || escalated ? "is-hold" : "is-neutral"}`} aria-label="Verified-context draft">
     {resource.refreshing && <p role="status" className="message-assist-loading"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" /><span>Refreshing the draft context…</span></p>}
     {resource.refreshError && <p role="alert" className="message-assist-limitations">{resource.refreshError}</p>}
     {!escalated && <div className="message-assist-heading"><span className="message-assist-icon" aria-hidden="true">{ready ? <Sparkles size={17} /> : hold ? <AlertTriangle size={17} /> : <Info size={17} />}</span><div><div className="message-assist-title-row"><h3>{ready ? "Suggested reply" : assistStateLabel(assist.state)}</h3><Badge variant={ready ? "success" : hold ? "warning" : "muted"}>{ready ? assistIntentLabel(assist.intent) : assistStateLabel(assist.state)}</Badge></div><p>{assist.summary}</p></div></div>}
-    {ready && <blockquote className="message-assist-draft" data-message-assist-draft="true">{assist.draft}</blockquote>}
+    {hasDraft && <blockquote className="message-assist-draft" data-message-assist-draft="true">{assist.draft}</blockquote>}
     {escalated && <EscalationPanel assist={assist} context={context} escalation={escalation ?? { recommended: true, destination: "support@unetwork.io", reasonCode: assist.reasonCode ?? "ESCALATION_RECOMMENDED", verifiedFacts: [], requestedFacts: [] }} onDraft={onDraftEscalation} />}
     <div className="text-[11px] font-semibold text-[var(--text-muted)]"><details className="message-assist-why">
       <summary>Decision details</summary>
@@ -134,7 +135,7 @@ function MessageAssistPanel({ resource, context, onRefresh, onUseDraft, onDraftE
         {assist.limitations.length > 0 && <div><div className="message-assist-section-label">Limitations</div><ul className="mt-2 list-disc space-y-1 pl-4 text-[10px] leading-5 text-[var(--text-subtle)]">{assist.limitations.map(limitation => <li key={limitation}>{limitation}</li>)}</ul></div>}
       </div>
     </details></div>
-    <div className="message-assist-actions">{ready && assist.draft && <Button size="sm" onClick={() => onUseDraft(assist.draft!)}><FileText size={14} aria-hidden="true" />Use this draft</Button>}<Button size="sm" variant="outline" disabled={resource.refreshing} onClick={onRefresh}><RefreshCw size={14} aria-hidden="true" />Refresh context</Button></div>
+    <div className="message-assist-actions">{hasDraft && assist.draft && <Button size="sm" disabled={resource.refreshing || Boolean(resource.refreshError)} onClick={() => onUseDraft(assist.draft!)}><FileText size={14} aria-hidden="true" />Use this draft</Button>}<Button size="sm" variant="outline" disabled={resource.refreshing} onClick={onRefresh}><RefreshCw size={14} aria-hidden="true" />Refresh context</Button></div>
     <p className="message-assist-boundary">This is a draft only. Edit it in the composer, then review the exact message before sending. NodeHub never sends automatically.</p>
   </section>;
 }
@@ -265,7 +266,8 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   // can hand back the last good snapshot while it revalidates and keep it on
   // screen if the refresh fails. `retry` only re-triggers the effect.
   const readIdentity = [identity, licenseId, conversationId, page, revision].join(":");
-  const draftKey = `${identity}:${licenseId}`;
+  const draftStorageKey = conversationId ? `thread/${conversationId}` : licenseId;
+  const draftKey = `${identity}:${draftStorageKey}`;
   const resultRef = useRef<Resource<LicenseMessagingData> | null>(null);
   resultRef.current = result;
   const assistRef = useRef<Resource<MessageAssistItem> | null>(null);
@@ -277,44 +279,45 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     const original = requestedDraft.current;
     requestedDraft.current = null;
     const suggestion = assistResult.data;
-    if (suggestion?.state === "ready" && suggestion.draft && draft === original && !draft.trim()) {
+    if (!assistResult.error && !assistResult.refreshError && (suggestion?.state === "ready" || suggestion?.state === "hold") && suggestion.draft && draft === original && !draft.trim()) {
       setDraft(suggestion.draft);
       setAssistApplied(true);
       setDraftStatus("idle");
-      setNotice("Suggested reply added. Edit it before review.");
+      setNotice(suggestion.reasonCode === "LICENSE_FLAGGED" ? "Suggested reply added. This license is flagged; review the flag and conversation before sending." : "Suggested reply added. Edit it before review.");
     } else {
-      setNotice(assistResult.error || "Open Decision details to review the suggestion. Your reply has been kept.");
+      setNotice(assistResult.error || assistResult.refreshError || "Open Decision details to review the suggestion. Your reply has been kept.");
     }
   }, [assistResult, draft, readIdentity]);
 
   useEffect(() => startResourceRead(readIdentity, signal => getLicenseMessaging(licenseId, page, undefined, signal, conversationId), setResult, onUnauthorized, { previous: resultRef.current }), [readIdentity, retry, licenseId, conversationId, page, onUnauthorized]);
   useEffect(() => {
     if (!assistRequested) return;
-    return startResourceRead(readIdentity, signal => getLicenseMessageAssist(licenseId, page, undefined, signal), setAssistResult, onUnauthorized, { previous: assistRef.current });
-  }, [readIdentity, assistRetry, assistRequested, licenseId, page, onUnauthorized]);
+    return startResourceRead(readIdentity, signal => getLicenseMessageAssist(licenseId, page, undefined, signal, conversationId), setAssistResult, onUnauthorized, { previous: assistRef.current });
+  }, [readIdentity, assistRetry, assistRequested, licenseId, conversationId, page, onUnauthorized]);
   useEffect(() => {
     setDraftHydratedKey("");
-    setDraft(readMessageDraft(identity, licenseId));
+    requestedDraft.current = null;
+    setDraft(readMessageDraft(identity, draftStorageKey));
     setDraftHydratedKey(draftKey);
     setTemplates(listMessageTemplates(identity));
     setPreview(null); setConfirmed(false); setUncertain(false); setNotice(""); setMessageQuery(""); setUnreadOnly(false); setDraftStatus("idle"); setAssistRequested(false); setAssistRetry(0); setAssistResult(null); setAssistApplied(false);
     return () => pending.current?.abort();
-  }, [identity, licenseId, draftKey]);
+  }, [identity, draftStorageKey, draftKey]);
   useEffect(() => { if (autoAssist) setAssistRequested(true); }, [autoAssist]);
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
     if (draftHydratedKey !== draftKey || preview || uncertain) return;
-    const timer = window.setTimeout(() => { if (writeMessageDraft(identity, licenseId, draft)) setDraftStatus(draft ? "saved" : "idle"); }, 250);
+    const timer = window.setTimeout(() => { if (writeMessageDraft(identity, draftStorageKey, draft)) setDraftStatus(draft ? "saved" : "idle"); }, 250);
     return () => window.clearTimeout(timer);
-  }, [draft, draftHydratedKey, draftKey, identity, licenseId, preview, uncertain]);
+  }, [draft, draftHydratedKey, draftKey, identity, draftStorageKey, preview, uncertain]);
   // Track the newest hydrated draft per key so leaving a conversation cannot
   // drop text the 250ms debounce has not written yet. Only a hydrated value is
   // ever queued: the previous render's value would otherwise be written back
   // after a verified send clears the draft, resurrecting a sent message.
   const draftFlush = useRef<{ identity: string; licenseId: string; value: string } | null>(null);
   useEffect(() => {
-    draftFlush.current = draftHydratedKey === draftKey ? { identity, licenseId, value: draft } : null;
-  }, [draft, draftHydratedKey, draftKey, identity, licenseId]);
+    draftFlush.current = draftHydratedKey === draftKey ? { identity, licenseId: draftStorageKey, value: draft } : null;
+  }, [draft, draftHydratedKey, draftKey, identity, draftStorageKey]);
   useEffect(() => () => {
     const queued = draftFlush.current;
     draftFlush.current = null;
@@ -349,7 +352,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     try {
       const value = await confirmLicenseMessage(preview.confirmationId, licenseId, controller.signal);
       if (controller.signal.aborted) return;
-      if (value.state === "verified") { setDraft(""); clearMessageDraft(identity, licenseId); setUncertain(false); setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`); setRetry(count => count + 1); }
+      if (value.state === "verified") { setDraft(""); clearMessageDraft(identity, draftStorageKey); setUncertain(false); setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`); setRetry(count => count + 1); }
       else { setUncertain(true); setNotice("The upstream result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); }
     } catch (error) { if (!controller.signal.aborted) { setUncertain(true); setNotice("The message result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
     finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }

@@ -293,7 +293,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     const next = explicitTarget ?? (isAssist && item?.licenseId ? targets.get(item.licenseId) : itemOrTarget as License | undefined);
     if (!next) return;
     const preparedAssist = !item?.discoveryOnly && item?.licenseId === next.id ? item as MessageAssistItem : undefined;
-    setSelected({ ...next, conversationId: item?.conversationId, ...(preparedAssist ? { preparedAssist } : {}) });
+    setSelected({ ...next, alias: item ? item.alias : next.alias, conversationId: item?.conversationId, ...(preparedAssist ? { preparedAssist } : {}) });
     setMode("inbox");
   };
   const closeConversation = () => { setSelected(null); setFocusSearch(true); };

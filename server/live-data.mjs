@@ -542,6 +542,17 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       }
       const eligibilityRows = await readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
       const active = eligibilityRows.find(row => row.conversationId === conversationId && row.activeLeaseId === record.conversation.leaseId && row.unoUserId === session.subjectId);
+      if (active?.isEligible === true) {
+        // Selected active threads need the same verified inventory/lease facts
+        // as the license entry point, including provider flags. Revalidate the
+        // binding so a lease change during these reads cannot mix recipients.
+        const current = await readOwnedMessagingTarget(session, { licenseId });
+        if (current.conversationId !== conversationId || current.leaseId !== record.conversation.leaseId
+          || current.eligibility.uloUserId !== record.conversation.uloUserId) {
+          throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+        }
+        return { ...current, conversation: record.conversation, conversationRecord: record };
+      }
       return {
         licenseId, alias: record.conversation.licenseAlias ?? null, leaseId: record.conversation.leaseId,
         conversationId, conversation: record.conversation, conversationRecord: record,
