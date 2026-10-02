@@ -172,18 +172,18 @@ const envFor = (db) => ({
 
 const isolateFor = (db, subject = "subject-one", upstreamOptions) => createBffRequestHandler({ env: envFor(db), upstreamFetch: upstreamFor(subject, upstreamOptions) });
 
-async function issueChallenge(handler) {
+async function issueChallenge(handler, rememberDevice = false) {
   const response = await call(handler, "/api/auth/challenge", {
     method: "POST",
     headers: { origin: ORIGIN, "content-type": "application/json" },
-    body: JSON.stringify({ address: owner.address, chainId: 8453 }),
+    body: JSON.stringify({ address: owner.address, chainId: 8453, rememberDevice }),
   });
   assert.equal(response.status, 200, await response.clone().text());
   return { response, body: await response.json(), cookie: response.headers.getSetCookie()[0].split(";")[0] };
 }
 
-async function signIn(handler) {
-  const issued = await issueChallenge(handler);
+async function signIn(handler, rememberDevice = false) {
+  const issued = await issueChallenge(handler, rememberDevice);
   const verified = await call(handler, "/api/auth/verify", {
     method: "POST",
     headers: { origin: ORIGIN, "content-type": "application/json", cookie: issued.cookie },
@@ -765,5 +765,98 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
     } finally {
       isolates.close();
     }
+  });
+
+  it("a cached 30-day session is revoked across isolates and a stale refresh cannot recreate its row", async () => {
+    const isolates = openIsolates("remembered-revocation");
+    try {
+      const writer = createD1WalletSessionStore({ db: isolates.first, storageKey: STORAGE_KEY });
+      const reader = createD1WalletSessionStore({ db: isolates.second, storageKey: STORAGE_KEY });
+      await writer.hydrate(); await reader.hydrate();
+      const id = handle();
+      const original = liveSession({ expires: Date.now() + 30 * 24 * 3600000 });
+      writer.sessions.set(id, original); writer.persist(); await writer.flush();
+      const cached = await reader.loadSession(id);
+      assert.equal(cached.expires, original.expires);
+      assert.equal(await reader.isSessionActive(id), true);
+      writer.sessions.delete(id); writer.persist(); await writer.flush();
+      assert.equal(await reader.isSessionActive(id), false);
+      cached.accessToken = "stale-rotated-access"; cached.refreshToken = "stale-rotated-refresh";
+      reader.persist();
+      await assert.rejects(reader.flush(), { code: "SIGN_IN_REQUIRED", status: 401 });
+      assert.equal(await isolates.first.prepare("SELECT id FROM sessions WHERE id = ?").bind(id).first(), null);
+      assert.equal(reader.sessions.has(id), false);
+    } finally { isolates.close(); }
+  });
+
+  it("a remembered challenge keeps its signed preference through a different D1 verifier and browser restart", async () => {
+    const isolates = openIsolates("remembered-signin");
+    try {
+      const issued = await issueChallenge(isolateFor(isolates.first), true);
+      const before = Date.now();
+      const verified = await call(isolateFor(isolates.second), "/api/auth/verify", { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", cookie: issued.cookie }, body: JSON.stringify({ message: issued.body.message, signature: await owner.signMessage({ message: issued.body.message }) }) });
+      assert.equal(verified.status, 200, await verified.clone().text());
+      assert.match(verified.headers.getSetCookie()[0], /Max-Age=2592000/);
+      const cookie = verified.headers.getSetCookie()[0].split(";")[0];
+      const session = await call(isolateFor(isolates.first), "/api/session", { headers: { origin: ORIGIN, cookie } });
+      const view = (await session.json()).data;
+      assert.equal(view.authenticated, true);
+      const expiry = Date.parse(view.expiresAt), ttl = 30 * 24 * 3600000;
+      assert.ok(expiry >= before + ttl && expiry <= Date.now() + ttl);
+      const row = await isolates.first.prepare("SELECT expires_at FROM sessions WHERE id = ?").bind(cookie.split("=")[1]).first();
+      assert.equal(row.expires_at, expiry);
+    } finally { isolates.close(); }
+  });
+
+  it("a racing DELETE between refresh preparation and D1 UPDATE prevents resurrection", async () => {
+    const isolates = openIsolates("remembered-delete-race");
+    try {
+      const writer = createD1WalletSessionStore({ db: isolates.first, storageKey: STORAGE_KEY });
+      await writer.hydrate();
+      const id = handle();
+      writer.sessions.set(id, liveSession()); writer.persist(); await writer.flush();
+      let raced = false;
+      const racingDb = {
+        prepare: sql => isolates.second.prepare(sql),
+        batch: async statements => {
+          if (statements.some(statement => statement.__sql.startsWith("UPDATE sessions"))) {
+            raced = true;
+            await isolates.first.prepare("DELETE FROM sessions WHERE id = ?").bind(id).run();
+          }
+          return isolates.second.batch(statements);
+        },
+      };
+      const reader = createD1WalletSessionStore({ db: racingDb, storageKey: STORAGE_KEY });
+      await reader.hydrate();
+      const cached = await reader.loadSession(id);
+      cached.accessToken = "racing-access"; cached.refreshToken = "racing-refresh";
+      reader.persist();
+      await assert.rejects(reader.flush(), { code: "SIGN_IN_REQUIRED" });
+      assert.equal(raced, true);
+      assert.equal(await isolates.first.prepare("SELECT id FROM sessions WHERE id = ?").bind(id).first(), null);
+    } finally { isolates.close(); }
+  });
+
+  it("a stale isolate cannot overwrite newer provider tokens or extend the absolute expiry", async () => {
+    const isolates = openIsolates("remembered-rotation-conflict");
+    try {
+      const writer = createD1WalletSessionStore({ db: isolates.first, storageKey: STORAGE_KEY });
+      const reader = createD1WalletSessionStore({ db: isolates.second, storageKey: STORAGE_KEY });
+      await writer.hydrate(); await reader.hydrate();
+      const id = handle(), original = liveSession({ expires: Date.now() + 30 * 24 * 3600000 });
+      writer.sessions.set(id, original); writer.persist(); await writer.flush();
+      const stale = await reader.loadSession(id);
+      original.accessToken = "winner-access"; original.refreshToken = "winner-refresh";
+      writer.persist(); await writer.flush();
+      stale.accessToken = "loser-access"; stale.refreshToken = "loser-refresh";
+      reader.persist();
+      await assert.rejects(reader.flush(), { code: "SIGN_IN_REQUIRED" });
+      assert.equal((await reader.loadSession(id)).refreshToken, "winner-refresh");
+      original.expires += 1;
+      writer.persist();
+      await assert.rejects(writer.flush(), /WALLET_SESSION_STORAGE_INVALID/);
+      const row = await isolates.first.prepare("SELECT expires_at FROM sessions WHERE id = ?").bind(id).first();
+      assert.equal(row.expires_at, stale.expires);
+    } finally { isolates.close(); }
   });
 });

@@ -34,9 +34,10 @@
  * stale negative.
  *
  * A delta is computed from the working set against the last baseline this
- * isolate saw land, so a record this isolate never loaded is still an upsert:
- * the statement is an `ON CONFLICT(id) DO UPDATE`, never an `UPDATE`, and it
- * needs no prior read. Two things can become a `DELETE`: a record the application
+ * isolate saw land. New records use an upsert; changes to a loaded session use
+ * a guarded UPDATE so revocation cannot be undone by a stale rotation. Cached
+ * browser handles are checked against the durable row on authentication.
+ * Two things can become a `DELETE`: a record the application
  * itself removed (see `WorkingSet`), and a challenge handle the application
  * revoked outright (`revokeChallenge`), which is how a row written by another
  * isolate is deleted without this one reading it back. Both are the application
@@ -49,6 +50,7 @@
  * silently becoming that session's token.
  */
 import { deriveStorageKey, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
+import { ProviderError } from "../provider-http.mjs";
 
 /**
  * The most records one isolate keeps in memory, per working set.
@@ -92,6 +94,11 @@ const SESSION_UPSERT = `INSERT INTO sessions (id, account_id, organization_id, u
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET account_id = excluded.account_id, organization_id = excluded.organization_id, unetwork_subject = excluded.unetwork_subject, wallet_address = excluded.wallet_address, chain_id = excluded.chain_id, origin = excluded.origin, key_version = excluded.key_version, encrypted_access_token = excluded.encrypted_access_token, encrypted_refresh_token = excluded.encrypted_refresh_token, access_expires_at = excluded.access_expires_at, expires_at = excluded.expires_at, updated_at = excluded.updated_at`;
 const SESSION_DELETE = "DELETE FROM sessions WHERE id = ?";
+// Refresh an existing row only. An upsert here could recreate a session after
+// another isolate signed it out. Compare the stored refresh ciphertext too so
+// a stale rotation cannot overwrite a newer rotation from another isolate.
+const SESSION_UPDATE = `UPDATE sessions SET account_id = ?, organization_id = ?, unetwork_subject = ?, wallet_address = ?, chain_id = ?, origin = ?, key_version = ?, encrypted_access_token = ?, encrypted_refresh_token = ?, access_expires_at = ?, updated_at = ?
+WHERE id = ? AND expires_at = ? AND expires_at > ? AND encrypted_refresh_token = ? RETURNING id`;
 // The key probe. Ordered by primary key, so the sample is spread across the table
 // rather than pinned to whichever rows happen to expire first, and bounded, so a
 // fresh isolate pays the same fixed cost whether the database holds ten rows or
@@ -307,6 +314,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
   let acceptedSessions = new Map();
   let pending = null;
   let pendingError = null;
+  const updateGuards = new WeakMap();
   let hydration = null;
   // Handles the application explicitly revoked, whether or not this isolate
   // ever loaded the row: `challenges.delete()` only records a removal, and a
@@ -561,7 +569,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
       const record = sessionRecord(id, value);
       const logical = JSON.stringify(record);
       nextSessions.set(id, logical);
-      if (acceptedSessions.get(id) !== logical) upsertSessions.push(record);
+      if (acceptedSessions.get(id) !== logical) upsertSessions.push({ ...record, previous: acceptedSessions.get(id) ?? null });
     }
     const deletedChallenges = removals(challenges, acceptedChallenges, revokedChallenges);
     const deletedSessions = removals(sessions, acceptedSessions);
@@ -614,6 +622,24 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
       for (const record of batch.upsertSessions) {
         const accessToken = await sealString(accessKey, record.accessToken, tokenAad(record.id, "access_token"));
         const refreshToken = await sealString(refreshKey, record.refreshToken, tokenAad(record.id, "refresh_token"));
+        if (record.previous) {
+          const rows = rowsOf(await db.prepare(SESSION_SELECT_ONE).bind(record.id, now()).all());
+          const row = rows[0];
+          const previous = JSON.parse(record.previous);
+          if (record.expires !== previous.expires) throw invalid();
+          // An idempotent retry can observe this exact write already landed.
+          const storedRefresh = row ? await decode(refreshKey, row.encrypted_refresh_token, tokenAad(record.id, "refresh_token")) : null;
+          if (!row || row.expires_at !== previous.expires || (storedRefresh !== previous.refreshToken && storedRefresh !== record.refreshToken)) {
+            sessions.evict(record.id);
+            acceptedSessions.delete(record.id);
+            pending = buildPending();
+            throw new ProviderError("SIGN_IN_REQUIRED", 401);
+          }
+          const statement = db.prepare(SESSION_UPDATE).bind(record.tenantId, record.organizationId, record.subjectId, record.walletAddress, record.chainId, record.origin, keyVersion, accessToken, refreshToken, record.accessExpires, timestamp, record.id, previous.expires, now(), row.encrypted_refresh_token);
+          updateGuards.set(statement, record.id);
+          statements.push(statement);
+          continue;
+        }
         statements.push(db.prepare(SESSION_UPSERT).bind(
           record.id,
           record.tenantId,
@@ -662,12 +688,24 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
           // Chunked rather than one unbounded batch: each session is an
           // independent record, and a retry re-sends upserts that are
           // already idempotent.
-          for (const group of chunk(statements, STATEMENTS_PER_BATCH)) await db.batch(group);
+          for (const group of chunk(statements, STATEMENTS_PER_BATCH)) {
+            const results = await db.batch(group);
+            for (const [index, statement] of group.entries()) {
+              const id = updateGuards.get(statement);
+              if (id && rowsOf(results?.[index]).length !== 1) {
+                sessions.evict(id);
+                acceptedSessions.delete(id);
+                pending = buildPending();
+                throw new ProviderError("SIGN_IN_REQUIRED", 401);
+              }
+            }
+          }
         } catch (error) {
           // Leave the delta queued. A later flush retries it, and a delta that
           // arrived meanwhile stays queued too because it is not this object.
           // The cause is preserved so an operator can tell a constraint failure
           // from a transient outage.
+          if (error instanceof ProviderError) throw error;
           throw new Error("SESSION_STORAGE_UNAVAILABLE", { cause: error });
         }
       }
@@ -854,6 +892,15 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     return value;
   }
 
+  // A cached handle is not proof of a live durable session. Check revocation
+  // on each authenticated read without replacing an in-flight local rotation.
+  async function isSessionActive(id) {
+    if (!sessions.has(id) || queuedForDeletion("session", id)) return false;
+    if (!acceptedSessions.has(id)) return true; // newly issued, not flushed yet
+    const rows = rowsOf(await db.prepare(SESSION_SELECT_ONE).bind(id, now()).all());
+    return rows.length === 1;
+  }
+
   async function loadSessionByTenant(tenantId) {
     if (typeof tenantId !== "string" || !TENANT_PATTERN.test(tenantId)) return null;
     const cutoff = now();
@@ -884,7 +931,7 @@ export function createD1WalletSessionStore({ db, storageKey, now = Date.now, key
     return null;
   }
 
-  return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, loadSessionByTenant, revokeChallenge, unreadable: () => ({ ...unreadable }) });
+  return Object.freeze({ challenges, sessions, persist, hydrate, flush, loadChallenge, loadSession, isSessionActive, loadSessionByTenant, revokeChallenge, unreadable: () => ({ ...unreadable }) });
 }
 
 export { WORKING_SET_CAP };

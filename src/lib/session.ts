@@ -123,15 +123,15 @@ export async function endDemoSession(signal?: AbortSignal) {
   return result;
 }
 
-export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal): Promise<AccountSession> {
+export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal, rememberDevice = false): Promise<AccountSession> {
   throwIfCancelled(signal);
   const provider = getInjectedWalletProvider();
   if (!provider || !wallet.address || !wallet.chainId) throw new SignInError("SIGN_IN_REQUIRED");
-  const challenge = await authRequest("/api/auth/challenge", { address: wallet.address, chainId: wallet.chainId }, signal);
+  const challenge = await authRequest("/api/auth/challenge", { address: wallet.address, chainId: wallet.chainId, rememberDevice }, signal);
   const message = challenge.message;
   if (typeof message !== "string" || !message.startsWith("unitynodes.io wants you to sign in with your Ethereum account:\n")
     || !message.includes("\nURI: https://unitynodes.io\n")
-    || !message.includes(`\nSign in to NodeHub at ${window.location.origin} to view my Unetwork account.\n`)
+    || !message.includes(`\nSign in to NodeHub at ${window.location.origin} to view my Unetwork account.${rememberDevice ? " Remember this device for up to 30 days." : ""}\n`)
     || !message.endsWith(`\nResources:\n- ${window.location.origin}/`)
     || !/\nNonce: [a-f0-9]{32}\n/.test(message)
     || !message.toLowerCase().includes(`\n${wallet.address.toLowerCase()}\n`)

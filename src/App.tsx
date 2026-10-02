@@ -444,6 +444,7 @@ export function App() {
   const insightsState = parseInsightsState(typeof window === "undefined" ? "" : window.location.hash);
   const { wallet, connect, cancelConnection, refreshWallet } = useWallet();
   const [session, setSession] = useState<AccountSession>(signedOutSession);
+  const [rememberDevice, setRememberDevice] = useState(false);
   const [checking, setChecking] = useState(true), [signing, setSigning] = useState(false), [authError, setAuthError] = useState<string | null>(null), [revision, setRevision] = useState(0), [taskLoading, setTaskLoading] = useState(false);
   const signInController = useRef<AbortController | null>(null), signInAttempt = useRef(0);
   const authenticated = session.authenticated && (session.demo || ((!wallet.address || session.walletAddress?.toLowerCase() === wallet.address.toLowerCase()) && (!wallet.chainId || wallet.chainId === session.chainId)));
@@ -501,6 +502,7 @@ export function App() {
     }
   }, [sessionKey]);
   const expireSession = useCallback(() => {
+    setRememberDevice(false);
     if (identity !== "signed-out") invalidateLicenseInventory(identity);
     clearMessageInboxCache();
     clearResourceCache(sessionKey);
@@ -576,7 +578,7 @@ export function App() {
     try {
       const connected = wallet.status === "connected" ? wallet : await connect(controller.signal);
       if (connected.status !== "connected") throw new Error(connected.message ?? "Wallet connection was cancelled.");
-      const s = await signIn(connected, controller.signal);
+      const s = await signIn(connected, controller.signal, rememberDevice);
       if (controller.signal.aborted || signInAttempt.current !== attempt) return;
       setSession(s); setRevision(v => v + 1);
     } catch (error) {
@@ -589,6 +591,7 @@ export function App() {
   };
   const cancelLogin = () => { if (!signing) return; signInAttempt.current += 1; signInController.current?.abort(); signInController.current = null; cancelConnection(); setSigning(false); setAuthErrorCode("SIGN_IN_CANCELLED"); setAuthError("Sign-in cancelled. You are still signed out."); void signOut().catch(() => {}); };
   const logout = async () => {
+    setRememberDevice(false);
     setSigning(true); setAuthError(null); setAuthErrorCode(null);
     try {
       if (session.demo) {
@@ -629,7 +632,7 @@ export function App() {
   const loading = summary.loading || pendingLicenseRewards.loading || fleet.resource?.loading === true || nodes.loading || bridge.loading || account.loading || taskLoading;
   return <DashboardShell active={active} connection={connection} walletLabel={session.demo ? "Demo wallet · Local chain" : wallet.address ? "Wallet · " + shortAddress(wallet.address) + " · Chain " + (wallet.chainId ?? "—") : wallet.status === "unsupported" ? "Use a wallet-enabled browser" : "Coinbase Wallet or another browser wallet"} authenticated={authenticated} busy={signing} loading={loading} onLogout={logout} onConnect={login} demoMode={Boolean(session.demo)} theme={theme.theme} onToggleTheme={theme.toggle} onRefresh={refresh}>
     {authError && connection.phase !== "blocked" && <div role="alert" className="state-callout mb-5 p-5 text-sm leading-6">{authError}</div>}
-    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <DailyAllocationsProvider key={"account-content:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} enabled={DAILY_ALLOCATIONS_SURFACES.has(active) && !(active === "Insights" && ["network", "reward-review"].includes(insightsState.view))}><Suspense fallback={<WorkspaceLoading />}>
+    {checking ? <p className="text-sm text-[var(--text-muted)]">Checking your account session…</p> : !authenticated ? <ConnectAccountCard state={connection} walletMessage={walletActionError ? authError : wallet.message} onSignIn={login} rememberDevice={rememberDevice} onRememberDeviceChange={setRememberDevice} onEnterDemo={enterDemo} onCancel={cancelLogin} chains={publicConfig.data?.chains} /> : <DailyAllocationsProvider key={"account-content:" + identity} identity={identity} revision={revision} onUnauthorized={expireSession} enabled={DAILY_ALLOCATIONS_SURFACES.has(active) && !(active === "Insights" && ["network", "reward-review"].includes(insightsState.view))}><Suspense fallback={<WorkspaceLoading />}>
       {["Settings", "Security"].includes(active) && <div className="mb-5"><LazyAccountPlanSummary session={session} /></div>}
       {["Overview", "Rewards"].includes(active) ? <>
         <Surface value={summary} onRetry={refresh} loadingFallback={active === "Overview" ? <OverviewLoading /> : undefined}>{(data, missing) => active === "Overview" ? <LazyOverview key={sessionKey} layouts={layouts} identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} fleet={fleet} data={data} missing={missing} demo={session.demo === true} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} statisticsError={nodes.error} statisticsRefreshError={nodes.refreshError} dataUpdatedAt={summary.updatedAt} statisticsUpdatedAt={nodes.updatedAt} onRetry={refresh} /> : <Rewards data={data} missing={missing} />}</Surface>

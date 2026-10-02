@@ -55,12 +55,18 @@ export const STORE_KIND_D1 = "d1";
  * `revokeChallenge` is optional, and is the one member that may be absent: a
  * store that implements it must implement it synchronously. A store that carries
  * something else under that name is a wiring error, not a store without it.
+ * `isSessionActive(handle)` is an optional asynchronous durable revocation
+ * check. Cached entries alone cannot attest that another isolate has not
+ * deleted a session. The broker rechecks local identity/expiry after awaiting it.
  */
 export function assertSessionStore(store) {
   if (!store || !(store.challenges instanceof Map) || !(store.sessions instanceof Map) || typeof store.persist !== "function") {
     throw new Error("WALLET_SESSION_STORE_INVALID");
   }
   if (store.revokeChallenge !== undefined && typeof store.revokeChallenge !== "function") {
+    throw new Error("WALLET_SESSION_STORE_INVALID");
+  }
+  if (store.isSessionActive !== undefined && typeof store.isSessionActive !== "function") {
     throw new Error("WALLET_SESSION_STORE_INVALID");
   }
   return store;
