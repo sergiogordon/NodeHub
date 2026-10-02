@@ -7,6 +7,137 @@ import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 
 const KEY = "ab".repeat(32);
 const TENANT = "acct_support_store";
+const privateRun = (overrides = {}) => ({ tenantId: TENANT, runId: "encrypted-one", scopeId: "scope-one", idempotencyKey: "key-one", conversationId: "conversation-one", licenseId: "license-one", createdAt: "2026-10-02T10:00:00.000Z", updatedAt: "2026-10-02T10:00:00.000Z", customerDraft: "Private customer draft", finalReply: "Private reviewed reply", dataView: { ownerAccount: { kyc: "verified", withdrawal: "7000000" } }, ...overrides });
+
+test("support runs are encrypted before D1 bindings and round-trip claims, edits, hydration and idempotency", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    const captured = [];
+    const observedDb = { ...db, prepare: sql => ({ bind: (...params) => { if (sql.startsWith("INSERT INTO support_runs")) captured.push(params); return db.prepare(sql).bind(...params); } }) };
+    const writer = createD1SupportBrainStore({ db: observedDb, storageKey: KEY });
+    const run = privateRun();
+    assert.deepEqual(await writer.claimRun(run), run);
+    const row = async () => db.prepare("SELECT payload FROM support_runs WHERE tenant_id = ? AND run_id = ?").bind(TENANT, run.runId).first();
+    const first = (await row()).payload;
+    const edited = { ...run, finalReply: "Private edited final reply", updatedAt: "2026-10-02T10:01:00.000Z" };
+    writer.saveRun(edited); await writer.flush();
+    const second = (await row()).payload;
+    writer.saveRun(edited); await writer.flush();
+    const third = (await row()).payload;
+    assert.notEqual(first.split(".")[1], second.split(".")[1]);
+    assert.notEqual(second.split(".")[1], third.split(".")[1], "identical updates still receive fresh nonces");
+    for (const params of captured) {
+      assert.match(params[6], /^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+      assert.doesNotMatch(JSON.stringify(params), /Private customer|Private reviewed|Private edited|ownerAccount|7000000/);
+    }
+    const reader = createD1SupportBrainStore({ db, storageKey: KEY }); await reader.hydrate();
+    assert.deepEqual(await reader.getRun(TENANT, run.runId), edited);
+    assert.deepEqual(await reader.findRunByIdempotency(TENANT, run.scopeId, run.idempotencyKey), edited);
+    assert.deepEqual(await reader.claimRun(run), edited);
+    assert.equal(await reader.getRun("foreign-tenant", run.runId), null);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+    // Six maximum-sized public identifiers exceed the shared AAD character cap
+    // unless the adapter bounds their canonical authenticated representation.
+    const long = privateRun({ runId: "r".repeat(160), scopeId: "s".repeat(160), idempotencyKey: "k".repeat(160), tenantId: "t".repeat(160), conversationId: "c".repeat(160), licenseId: "l".repeat(160) });
+    assert.deepEqual(await reader.claimRun(long), long);
+  } finally { db.close(); }
+});
+
+test("support run ciphertext cannot be replayed into another tenant, run or altered metadata", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    const store = createD1SupportBrainStore({ db, storageKey: KEY });
+    const run = privateRun(); await store.claimRun(run);
+    const original = await db.prepare("SELECT * FROM support_runs").bind().first();
+    for (const column of ["tenant_id", "run_id", "scope_id", "idempotency_key", "conversation_id", "license_id", "created_at", "updated_at"]) {
+      const replacement = column.endsWith("_at") ? "2026-10-02T12:00:00.000Z" : "replayed-value";
+      await db.prepare(`UPDATE support_runs SET ${column} = ?`).bind(replacement).run();
+      const tenant = column === "tenant_id" ? replacement : run.tenantId;
+      const id = column === "run_id" ? replacement : run.runId;
+      await assert.rejects(store.getRun(tenant, id), /STORAGE_DECRYPT_FAILED/, column);
+      await assert.rejects(createD1SupportBrainStore({ db, storageKey: KEY }).hydrate(), /STORAGE_DECRYPT_FAILED/, column);
+      await db.prepare(`UPDATE support_runs SET ${column} = ?`).bind(original[column]).run();
+    }
+    const other = privateRun({ tenantId: "other-tenant", runId: "other-run", idempotencyKey: "other-key" }); await store.claimRun(other);
+    await db.prepare("UPDATE support_runs SET payload = ? WHERE tenant_id = ?").bind(original.payload, other.tenantId).run();
+    await assert.rejects(store.getRun(other.tenantId, other.runId), /STORAGE_DECRYPT_FAILED/);
+    await assert.rejects(store.findRunByIdempotency(other.tenantId, other.scopeId, other.idempotencyKey), /STORAGE_DECRYPT_FAILED/);
+  } finally { db.close(); }
+});
+
+test("support run reads fail closed for missing/wrong keys, plaintext and corrupted envelopes", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    assert.throws(() => createD1SupportBrainStore({ db }), /STORAGE_KEY_INVALID/);
+    const run = privateRun(); const writer = createD1SupportBrainStore({ db, storageKey: KEY }); await writer.claimRun(run);
+    const wrong = createD1SupportBrainStore({ db, storageKey: "cd".repeat(32) });
+    await assert.rejects(wrong.getRun(TENANT, run.runId), /STORAGE_DECRYPT_FAILED/);
+    await assert.rejects(wrong.hydrate(), /STORAGE_DECRYPT_FAILED/);
+    await assert.rejects(wrong.claimRun(run), /STORAGE_DECRYPT_FAILED/);
+    const envelope = (await db.prepare("SELECT payload FROM support_runs").bind().first()).payload;
+    for (const bad of [JSON.stringify(run), "v1.not-a-valid-iv.truncated", envelope.slice(0, -4)]) {
+      await db.prepare("UPDATE support_runs SET payload = ?").bind(bad).run();
+      await assert.rejects(writer.getRun(TENANT, run.runId), /STORAGE_(ENVELOPE_INVALID|DECRYPT_FAILED)/);
+      await assert.rejects(writer.findRunByIdempotency(TENANT, run.scopeId, run.idempotencyKey), /STORAGE_(ENVELOPE_INVALID|DECRYPT_FAILED)/);
+      await assert.rejects(createD1SupportBrainStore({ db, storageKey: KEY }).hydrate(), /STORAGE_(ENVELOPE_INVALID|DECRYPT_FAILED)/);
+    }
+    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1, "unreadable reservations are never deleted/refunded");
+  } finally { db.close(); }
+});
+
+test("support run UTF-8 capacity failures leave no poisoned queue or consumed reservation", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql()); const store = createD1SupportBrainStore({ db, storageKey: KEY });
+    const oversized = privateRun({ customerDraft: "\u{1F600}".repeat(16400) });
+    assert.throws(() => store.saveRun(oversized), /SUPPORT_RUN_STORAGE_CAPACITY/);
+    await assert.rejects(store.claimRun(oversized), /SUPPORT_RUN_STORAGE_CAPACITY/);
+    await store.flush(); assert.equal(await store.getRun(TENANT, oversized.runId), null);
+    await store.claimRun(privateRun());
+    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+  } finally { db.close(); }
+});
+
+test("failed encrypted flush is retryable and pending cache is isolated by tenant and run", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql()); let failBatch = true;
+    const writer = createD1SupportBrainStore({ db: { ...db, batch: async statements => { if (failBatch) throw new Error("synthetic-write-failure"); return db.batch(statements); } }, storageKey: KEY });
+    const run = privateRun(); const other = privateRun({ tenantId: "other-tenant", customerDraft: "Other private draft" });
+    await writer.claimRun(run); await writer.claimRun(other);
+    writer.saveRun({ ...run, finalReply: "Pending edit" });
+    // With only a tenant-A edit pending, tenant B must read its durable row.
+    const external = createD1SupportBrainStore({ db, storageKey: KEY }); external.saveRun({ ...other, finalReply: "Other durable edit" }); await external.flush();
+    assert.equal((await writer.getRun(other.tenantId, other.runId)).finalReply, "Other durable edit");
+    await assert.rejects(writer.flush(), /synthetic-write-failure/);
+    assert.equal((await external.getRun(TENANT, run.runId)).finalReply, run.finalReply);
+    failBatch = false; await writer.flush();
+    assert.equal((await external.getRun(TENANT, run.runId)).finalReply, "Pending edit");
+    assert.match((await db.prepare("SELECT payload FROM support_runs WHERE tenant_id = ?").bind(TENANT).first()).payload, /^v1\./);
+  } finally { db.close(); }
+});
+
+test("overlapping encrypted flushes commit in order and do not drop newly queued review state", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    let release, entered;
+    const batchEntered = new Promise(resolve => { entered = resolve; });
+    const batchGate = new Promise(resolve => { release = resolve; });
+    let batches = 0;
+    const store = createD1SupportBrainStore({ db: { ...db, batch: async statements => { if (++batches === 1) { entered(); await batchGate; } return db.batch(statements); } }, storageKey: KEY });
+    const run = privateRun(); await store.claimRun(run);
+    store.saveRun({ ...run, finalReply: "First review" }); const first = store.flush(); await batchEntered;
+    store.saveRun({ ...run, finalReply: "Second review" }); const second = store.flush();
+    assert.equal(batches, 1, "second batch cannot overtake the in-flight encrypted write");
+    release(); await Promise.all([first, second]); assert.equal(batches, 2);
+    const reader = createD1SupportBrainStore({ db, storageKey: KEY }); await reader.hydrate();
+    assert.equal((await reader.getRun(TENANT, run.runId)).finalReply, "Second review");
+  } finally { db.close(); }
+});
 
 test("cumulative pilot counts failures and legacy rows across days, isolates and restart; duplicate at cap is free", async () => {
   const db = createSqliteD1();
@@ -14,13 +145,13 @@ test("cumulative pilot counts failures and legacy rows across days, isolates and
     db.exec(readMigrationSql());
     const run = (index, tenantId = TENANT) => ({ tenantId, runId: `run-${index}`, scopeId: "scope", idempotencyKey: `key-${index}`, conversationId: "conversation", licenseId: "license", reason: "MODEL_TIMEOUT", createdAt: `2026-10-${String(index + 1).padStart(2, "0")}T10:00:00.000Z`, updatedAt: "2026-10-02T10:00:00.000Z" });
     // Pre-pilot persisted rows count as consumed reservations too.
-    const legacy = createD1SupportBrainStore({ db }); legacy.saveRun(run(0)); await legacy.flush();
-    for (let index = 1; index < SUPPORT_PILOT.maxRuns - 1; index++) await createD1SupportBrainStore({ db }).claimRun(run(index));
-    const competitors = await Promise.allSettled([createD1SupportBrainStore({ db }).claimRun(run(9)), createD1SupportBrainStore({ db }).claimRun(run(10))]);
+    const legacy = createD1SupportBrainStore({ db, storageKey: KEY }); legacy.saveRun(run(0)); await legacy.flush();
+    for (let index = 1; index < SUPPORT_PILOT.maxRuns - 1; index++) await createD1SupportBrainStore({ db, storageKey: KEY }).claimRun(run(index));
+    const competitors = await Promise.allSettled([createD1SupportBrainStore({ db, storageKey: KEY }).claimRun(run(9)), createD1SupportBrainStore({ db, storageKey: KEY }).claimRun(run(10))]);
     assert.equal(competitors.filter(item => item.status === "fulfilled").length, 1);
     assert.equal(competitors.find(item => item.status === "rejected").reason.code, "SUPPORT_RUN_PILOT_LIMIT");
     const claimed = competitors.find(item => item.status === "fulfilled").value;
-    const restarted = createD1SupportBrainStore({ db }); await restarted.hydrate();
+    const restarted = createD1SupportBrainStore({ db, storageKey: KEY }); await restarted.hydrate();
     assert.equal((await restarted.claimRun(claimed)).runId, claimed.runId);
     await assert.rejects(restarted.claimRun(run(20), { maxDailyRuns: 1000 }), { code: "SUPPORT_RUN_PILOT_LIMIT" });
     assert.equal((await restarted.claimRun(run(20, "other-tenant"))).tenantId, "other-tenant");

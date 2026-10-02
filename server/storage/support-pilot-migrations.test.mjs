@@ -24,7 +24,7 @@ for (const order of ["reserved-0016-then-support-0017", "support-0017-then-later
         VALUES ('migration-tenant','reservation-one','widget-one','entry-one','license-one','${"a".repeat(64)}','expired','2026-10-02T00:00:00.000Z','2026-10-02T00:15:00.000Z','2026-10-02T00:00:00.000Z');`);
       if (order.startsWith("reserved")) db.exec(reservedPr39);
       db.exec(support.sql);
-      const store = createD1SupportBrainStore({ db });
+      const store = createD1SupportBrainStore({ db, storageKey: "ab".repeat(32) });
       const run = { tenantId: "migration-tenant", runId: "run-one", scopeId: "scope-one", idempotencyKey: "key-one", conversationId: "conversation-one", licenseId: "license-one", createdAt: "2026-10-02T10:00:00.000Z", updatedAt: "2026-10-02T10:00:00.000Z" };
       await store.claimRun(run);
       if (order.startsWith("support")) db.exec(reservedPr39);
@@ -35,7 +35,7 @@ for (const order of ["reserved-0016-then-support-0017", "support-0017-then-later
       assert.equal((await db.prepare("SELECT widget_id FROM license_pass_pool").bind().first()).widget_id, "widget-one");
       const terms = JSON.parse((await db.prepare("SELECT terms_json FROM license_pass_reservations").bind().first()).terms_json);
       assert.equal(terms.sharePercentage, 45); assert.equal(terms.minUptimePercentage, 60);
-      assert.equal((await createD1SupportBrainStore({ db }).getRun(run.tenantId, run.runId)).runId, run.runId);
+      assert.equal((await createD1SupportBrainStore({ db, storageKey: "ab".repeat(32) }).getRun(run.tenantId, run.runId)).runId, run.runId);
       await assert.rejects(db.prepare("UPDATE license_pass_definitions SET share_percentage = 101").bind().run(), /constraint/i);
     } finally { db.close(); }
   });

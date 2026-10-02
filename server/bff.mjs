@@ -1408,14 +1408,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const supportAssistEnabled = session => env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
   const supportConsent = env.SUPPORT_ASSIST_DATA_CONSENT === "approved";
   const supportBudgetApproved = env.SUPPORT_ASSIST_BUDGET_APPROVED === "1";
-  const supportRunBrain = createSupportBrain({
-    store: supportBrainStore, decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
+  // Each native run rebuilds its authoritative window and discards intermediate
+  // context/drafts afterwards. Only encrypted support_runs carry durable native
+  // review state, never plaintext copies in the legacy brain tables.
+  const ephemeralRunBrain = options => ({ prepare: input => createSupportBrain(options).prepare(input) });
+  const supportRunBrain = ephemeralRunBrain({
+    decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
     draftProvider: supportConsent && supportBudgetApproved && env.OPENAI_API_KEY
       ? createOpenAIResponsesProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: upstreamFetch })
       : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
     policyPackForTenant: tenantId => tenantId === supportAssistTenant ? CCV_SUPPORT_POLICIES : null,
   });
-  const fixtureRunBrain = createSupportBrain({ store: supportBrainStore, decisionLayer: supportRunDecisionLayer,
+  const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
     draftProvider: createSyntheticSupportProvider(), policyPack: CCV_SUPPORT_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
   const runDependencies = {
     store: supportBrainStore, manualSendEnabled: runtimeConfig.messagingLiveAccepted,

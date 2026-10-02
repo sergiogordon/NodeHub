@@ -53,9 +53,10 @@ async function harness(t, gates = {}) {
   const challenge = await call("/api/auth/challenge", { address: account.address, chainId: 1 }); assert.equal(challenge.status, 200);
   const verified = await call("/api/auth/verify", { message: challenge.body.message, signature: await account.signMessage({ message: challenge.body.message }) }); assert.equal(verified.status, 200);
   const row = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind("uno-one").first();
-  handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env }, upstreamFetch });
+  const restart = () => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env }, upstreamFetch }); };
+  restart();
   state.logout = () => call("/api/auth/logout", {});
-  return { call, state, db, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
+  return { call, state, db, restart, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
 }
 
 test("native run requires separate consent, budget and server credential without external calls", async t => {
@@ -84,6 +85,32 @@ test("native BFF draft binds redacted current context and persists before respon
   assert.ok(await h.db.prepare("SELECT run_id FROM support_runs WHERE run_id = ?").bind(run.runId).first());
   assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2);
   assert.equal((await h.call(route, { ...h.input, idempotencyKey: "over-budget" })).status, 429); assert.equal(h.state.calls.length, 2);
+});
+
+test("native D1 persists only encrypted run review state and never plaintext intermediate copies", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  const response = await h.call(route, h.input); assert.equal(response.status, 200, JSON.stringify(response.body)); const run = response.body.data;
+  const assertSealed = async () => {
+    const raw = await h.db.prepare("SELECT payload FROM support_runs WHERE run_id = ?").bind(run.runId).first();
+    assert.match(raw.payload, /^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    assert.doesNotMatch(raw.payload, /Thanks for sharing|Private edited reply|customerDraft|ownerAccount|7000000/);
+    for (const table of ["support_thread_contexts", "support_drafts", "support_reply_examples"]) {
+      assert.equal((await h.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).bind().first()).count, 0, `${table}: no native plaintext duplicates`);
+    }
+    return raw.payload;
+  };
+  const initial = await assertSealed();
+  h.restart();
+  const loaded = await h.call(`${route}/${run.runId}`); assert.equal(loaded.status, 200, JSON.stringify(loaded.body));
+  assert.equal(loaded.body.data.customerDraft, run.customerDraft); assert.equal(loaded.body.data.dataView.ownerAccount.withdrawals.value[0].amountMicros, "7000000");
+  const edited = await h.call(`${route}/${run.runId}/feedback`, { decision: "approved_edited", finalReply: "Private edited reply" });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body)); assert.equal(edited.body.data.finalReply, "Private edited reply"); assert.ok(edited.body.data.approvedAt);
+  assert.notEqual(await assertSealed(), initial, "review write is durable and freshly sealed before the response");
+  h.restart();
+  const copied = await h.call(`${route}/${run.runId}/copied`, {}); assert.equal(copied.status, 200, JSON.stringify(copied.body)); assert.ok(copied.body.data.copiedAt);
+  assert.equal(copied.body.data.finalReply, "Private edited reply"); assert.equal(copied.body.data.verifiedSentAt, null);
+  await assertSealed();
+  assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2, "restart/review/copy/idempotent read make no further model calls or sends");
 });
 
 test("BFF enforces the cumulative ten-run envelope before an eleventh external generation", async t => {

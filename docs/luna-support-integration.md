@@ -107,7 +107,7 @@ Current selected-target evidence supplies lease/binding/attestation/device/eligi
 | Read | Populated view | Role/window limits | Outbound to Luna |
 | --- | --- | --- | --- |
 | `statistics.license-daily` / `statistics_license_daily` | Selected-license dated uptime, `rewardMicros`, allocation count, recorded task categories | Authenticated UNO license view; UTC calendar dates intersecting 48h (up to three days), current day partial; no verified participant/lease attribution or total/ULO reward role | Yes, minimized records with source, scope, read time and calendar measurement window |
-| `kyc.status` / `kyc_get_user_status` | Minimal enum status, verified/blocked booleans, provider update/verification timestamps | Signed-in UNO **owner** account only; personal identity fields and failure text stripped | **No**, operator view only |
+| `kyc.status` / `kyc_get_status` | Minimal enum status, verified/blocked booleans, provider update/verification timestamps | Signed-in UNO **owner** account only; personal identity fields and failure text stripped | **No**, operator view only |
 | `rewards.withdrawals` / `rewards_get_withdrawals` | Latest 20 amounts in reward units, request/completion/failure timestamps and derived pending/completed/failed status | Signed-in UNO **owner** account only; bounded history, not a selected-license or ULO balance; IDs/wallets/quotes/metadata stripped | **No**, operator view only |
 
 All populated records show source and actual server read completion time. Provider measurement time is null unless explicitly supplied; a fresh read does not manufacture that timestamp. Failed optional reads are unknown. Empty rows are described as no returned records, not zero earnings or no tasks. No live provider data was fetched in this execution; wiring is verified with sanitized provider fixtures.
@@ -144,14 +144,25 @@ layer retains deterministic safety and marks optional remote judgment unavailabl
 requiring human review. Existing legacy judgment configuration remains separate.
 No real CCV support examples are retrieved or transmitted. `store=false` does not
 itself guarantee zero provider retention; confirm the API project's actual retention
-and regional settings before consenting. NodeHub run/context/draft storage contains
-redacted support content in D1, not model API keys; this new schema does not add
-application encryption or a new retention policy for support content.
+and regional settings before consenting. Native support-run payloads (drafts, final
+replies, provenance and operator-only facts) use the shared Cloudflare AES-256-GCM
+envelope with a purpose-derived key from the existing storage secret. Tenant, run,
+scope, idempotency key, target and timestamps are authenticated as row identity.
+Every write gets a fresh nonce; reads fail closed for plaintext, tampered or
+wrong-key records. Native intermediate context/drafts stay in request-local memory
+and do not write duplicate plaintext into the legacy brain tables. Those existing
+legacy tables and their separate legacy path are unchanged by this integration.
+Routing identifiers and timestamps remain queryable index columns; customer
+text, model provenance and operator-only fact values stay inside the envelope.
+No new retention policy or storage credential is introduced. This pre-release
+schema has not been remotely applied; if a staging prototype already has plaintext
+support-run rows, a separately reviewed encryption backfill is required before
+activation. Never delete reservations or accept plaintext as a fallback.
 
 ## Minimal activation and publication plan
 
 1. **Preferred cumulative publication:** with parent approval, publish this branch as a draft PR against main `53c7035`, explicitly including the unmerged PR41 corrections and its two follow-up fixes. Leave PR41 unchanged until the parent decides whether to supersede it. PR42 is already included via main and is not a stack dependency. If PR41 lands first, refresh main and cherry-pick only the Luna additions onto that reviewed base; resolve overlap and repeat verification. A stack against PR41's old SHA is not ready for merge because it lacks PR42 integration. In either route run the official Code Review on the final published SHA, resolve findings and verify that SHA. No push/open/merge/deploy was performed here.
-2. Review `migrations/0017_support_runs.sql`. PR39's 0016 is reserved, not copied into the executable migrations directory. A pinned **test-only** PR39 migration in `server/fixtures/reserved-pr39/` proves the combined 0001–0015 → PR39 0016 → support 0017 replay with existing records, and also proves later PR39 application after standalone support 0017. Runtime/CLI do not load that fixture. The support migration creates only tenant-bound runs/idempotency/payload constraints and indexes; it does not activate scans or delivery. Review the actual remote migration inventory before applying anything, and repeat the collision check if PR39 changes. The deployment workflow does not apply migrations; approved staging/production D1 application remains separate. Existing DB/storage-key bindings remain required.
+2. Review `migrations/0017_support_runs.sql`. PR39's 0016 is reserved, not copied into the executable migrations directory. A pinned **test-only** PR39 migration in `server/fixtures/reserved-pr39/` proves the combined 0001â€“0015 â†’ PR39 0016 â†’ support 0017 replay with existing records, and also proves later PR39 application after standalone support 0017. Runtime/CLI do not load that fixture. The support migration creates only tenant-bound runs/idempotency/payload constraints and indexes; it does not activate scans or delivery. Review the actual remote migration inventory before applying anything, and repeat the collision check if PR39 changes. The deployment workflow does not apply migrations; approved staging/production D1 application remains separate. Existing DB/storage-key bindings remain required.
 3. For one approved tenant, approve the exact OpenAI transmission packet above,
    provider retention/region and bounded test cost. Do not reuse permission to read
    real CCV examples as permission to send them to a model. Default external examples
@@ -161,7 +172,7 @@ application encryption or a new retention policy for support content.
    Never paste a secret into chat, source, `.env`, `wrangler.jsonc`, or logs. No secret
    was inspected or configured here. Verify that project's access to `gpt-6-luna`
    and available billing using read-only model/project checks before any paid probe.
-5. Request a bounded synthetic pilot of **10 total tenant runs**, at most **20 generation and 20 input-token-count requests**, within an approved **US$1 reservation envelope**. Fixed cumulative D1 insert predicates enforce ten across days/isolate restarts; errors, no-reply/pre-call holds and pre-pilot rows consume slots. No automatic refunds, resets or env override exist. Duplicates reuse their durable slot. Each run records a conservative US$0.10 reservation, with at most two 128,000-input / 2,200-output-token generation requests, 96,000-byte complete request cap and no retries. Observed input/output/cache-write/cached/reasoning usage is retained as a redacted operator receipt. Unknown/invalid usage stops further generation and preserves the reservation. The daily limit is additional (1–10), never a way to expand the cumulative cap. A new pilot requires a reviewed budget change; do not delete rows to reset the cap. No paid calls occurred.
+5. Request a bounded synthetic pilot of **10 total tenant runs**, at most **20 generation and 20 input-token-count requests**, within an approved **US$1 reservation envelope**. Fixed cumulative D1 insert predicates enforce ten across days/isolate restarts; errors, no-reply/pre-call holds and pre-pilot rows consume slots. No automatic refunds, resets or env override exist. Duplicates reuse their durable slot. Each run records a conservative US$0.10 reservation, with at most two 128,000-input / 2,200-output-token generation requests, 96,000-byte complete request cap and no retries. Observed input/output/cache-write/cached/reasoning usage is retained as a redacted operator receipt. Unknown/invalid usage stops further generation and preserves the reservation. The daily limit is additional (1â€“10), never a way to expand the cumulative cap. A new pilot requires a reviewed budget change; do not delete rows to reset the cap. No paid calls occurred.
 6. After the synthetic probe and approved customer-context acceptance, set only
    `SUPPORT_ASSIST_ENABLED=1`, exact `SUPPORT_ASSIST_TENANT_ID`,
    `SUPPORT_ASSIST_DATA_CONSENT=approved`, `SUPPORT_ASSIST_BUDGET_APPROVED=1`, and the
@@ -173,7 +184,7 @@ application encryption or a new retention policy for support content.
    and prove no live send. Rollback is `SUPPORT_ASSIST_ENABLED=0`, which returns
    Suggest to deterministic assistance without dropping tables or changing PR41.
 
-The enforced envelope bounds this component, not other API-key/project usage or an arbitrary future tariff. Under the approved Standard tariff (US$0.10 input / US$0.50 output per million tokens), even charging all input at the higher US$0.125 cache-write rate and a 10% regional premium, each maximum run costs at most `2 × (128000 × 0.125 + 2200 × 0.50) / 1000000 × 1.10 = US$0.03762`; ten total runs are at most **US$0.3762**, below the **US$1** reserved envelope, excluding unrelated usage/taxes. This is a rate-card calculation, not a measured invoice or account-wide hard-dollar cap. Verify the actual project tariff/tier and that token-count preflight has no additional charge before activation; any discrepancy blocks the proposed budget acceptance. Use a restricted project credential and reconcile measured usage after the approved probe.
+The enforced envelope bounds this component, not other API-key/project usage or an arbitrary future tariff. Under the approved Standard tariff (US$0.10 input / US$0.50 output per million tokens), even charging all input at the higher US$0.125 cache-write rate and a 10% regional premium, each maximum run costs at most `2 Ã— (128000 Ã— 0.125 + 2200 Ã— 0.50) / 1000000 Ã— 1.10 = US$0.03762`; ten total runs are at most **US$0.3762**, below the **US$1** reserved envelope, excluding unrelated usage/taxes. This is a rate-card calculation, not a measured invoice or account-wide hard-dollar cap. Verify the actual project tariff/tier and that token-count preflight has no additional charge before activation; any discrepancy blocks the proposed budget acceptance. Use a restricted project credential and reconcile measured usage after the approved probe.
 
 Public protocol/pricing checked 2026-10-02: [GPT-6 Luna model](https://developers.openai.com/api/docs/models/gpt-6-luna), [exact input-token count fields](https://developers.openai.com/api/reference/ruby/resources/responses/subresources/input_tokens/methods/count), [Standard service tier and output cap](https://developers.openai.com/api/reference/ruby/resources/responses/methods/create), [OpenAI per-run controller guidance](https://developers.openai.com/cookbook/articles/per_run_spending_controller_responses_api). Provider/project access, latency and real model quality still require the separately approved no-send live probe.
 ## Verification and evidence

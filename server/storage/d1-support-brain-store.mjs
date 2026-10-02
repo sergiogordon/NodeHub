@@ -7,16 +7,17 @@
  * persisted. Provider credentials and model keys never enter these tables.
  */
 import { createInMemorySupportBrainStore } from "../support-brain.mjs";
-import { parseStorageKey } from "./cloudflare-crypto.mjs";
+import { parseStorageKey, deriveStorageKey, sealString, openString } from "./cloudflare-crypto.mjs";
 import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 
 const POLICY_SELECT = "SELECT tenant_id, policy_id, version, category, effective_at, supersedes, authority, customer_safe, content, created_at, updated_at FROM support_policy_entries ORDER BY tenant_id, category, effective_at DESC, policy_id";
 const CONTEXT_SELECT = "SELECT tenant_id, thread_id, conversation_id, license_id, participant_identity, recent_messages, durable_summary, unresolved_issue, previous_guidance, support_ticket_number, last_operator_response, latest_inbound_message_id, latest_inbound_at, last_processed_message_id, updated_at FROM support_thread_contexts ORDER BY tenant_id, updated_at DESC";
 const EXAMPLE_SELECT = "SELECT tenant_id, example_id, intent, issue_shape, customer_tone, escalation_state, source_conversation_id, approved_reply, ai_edited, edit_distance, policy_version, sent_at, created_at FROM support_reply_examples ORDER BY tenant_id, created_at DESC";
 const DRAFT_SELECT = "SELECT tenant_id, draft_id, thread_id, input_message_id, intent, summary, draft, confidence, escalation_recommendation, missing_facts, cited_policy_ids, cited_evidence_ids, retrieved_example_ids, provider, model_version, generated_at, classification, state, original_draft, final_reply, decision, safety_decision, updated_at FROM support_drafts ORDER BY tenant_id, updated_at DESC";
-const RUN_SELECT = "SELECT payload FROM support_runs ORDER BY tenant_id, updated_at DESC";
-const RUN_BY_ID = "SELECT payload FROM support_runs WHERE tenant_id = ? AND run_id = ?";
-const RUN_BY_KEY = "SELECT payload FROM support_runs WHERE tenant_id = ? AND scope_id = ? AND idempotency_key = ?";
+const RUN_COLUMNS = "tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at";
+const RUN_SELECT = `SELECT ${RUN_COLUMNS} FROM support_runs ORDER BY tenant_id, updated_at DESC`;
+const RUN_BY_ID = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND run_id = ?`;
+const RUN_BY_KEY = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND scope_id = ? AND idempotency_key = ?`;
 const RUN_COUNT = "SELECT COUNT(*) AS count FROM support_runs WHERE tenant_id = ?";
 
 const POLICY_UPSERT = `INSERT INTO support_policy_entries (tenant_id, policy_id, version, category, effective_at, supersedes, authority, customer_safe, content, created_at, updated_at)
@@ -154,14 +155,50 @@ function draftParams(value) {
 }
 
 function runParams(value) {
-  return [value.tenantId, value.runId, value.scopeId, value.idempotencyKey, value.conversationId, value.licenseId, JSON.stringify(value), value.createdAt, value.updatedAt];
+  const payload = JSON.stringify(value);
+  // Match the shared envelope's UTF-8 limit before mutating memory or its queue.
+  if (typeof payload !== "string" || new TextEncoder().encode(payload).byteLength > 64 * 1024) throw new Error("SUPPORT_RUN_STORAGE_CAPACITY");
+  const params = [value.tenantId, value.runId, value.scopeId, value.idempotencyKey, value.conversationId, value.licenseId, payload, value.createdAt, value.updatedAt];
+  runIdentity(params);
+  return params;
+}
+
+function runIdentity(params) {
+  const identity = [...params.slice(0, 6), ...params.slice(7, 9)];
+  if (identity.length !== 8 || identity.some(value => typeof value !== "string" || !value.length)) throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
+  return JSON.stringify(identity);
+}
+
+function rowParams(row) {
+  return [row.tenant_id, row.run_id, row.scope_id, row.idempotency_key, row.conversation_id, row.license_id, row.payload, row.created_at, row.updated_at];
+}
+
+async function runAad(params) {
+  // Hash the canonical identity to bound AAD even for long provider identifiers.
+  // Tenant, run, scope, target, idempotency key and timestamps are all bound.
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(runIdentity(params))));
+  return `support-run:${Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
 export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } = {}) {
   if (!db || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
-  if (storageKey !== undefined) parseStorageKey(storageKey);
+  const rawKey = parseStorageKey(storageKey);
+  let runKey;
+  const key = () => runKey ??= deriveStorageKey(rawKey, "support-runs");
+  const sealRunParams = async params => {
+    const sealed = [...params];
+    sealed[6] = await sealString(await key(), params[6], await runAad(params));
+    return sealed;
+  };
+  const runFromRow = async row => {
+    const params = rowParams(row);
+    const value = json(await openString(await key(), row.payload, await runAad(params)));
+    if (runIdentity(runParams(value)) !== runIdentity(params)) throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
+    return value;
+  };
   const memory = createInMemorySupportBrainStore();
   const pending = [];
+  let flushTail = Promise.resolve();
   let hydration = null;
   let hydrated = false;
   const queue = (sql, params) => pending.push({ sql, params });
@@ -170,6 +207,13 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } 
     const rows = rowsOf(result);
     if (rows.length > maxRows) throw new Error("SUPPORT_BRAIN_STORAGE_CAPACITY");
     return rows;
+  };
+  const flushPending = async () => {
+    if (pending.length === 0) return;
+    const entries = pending.slice();
+    const statements = await Promise.all(entries.map(async ({ sql, params }) => db.prepare(sql).bind(...(sql === RUN_UPSERT ? await sealRunParams(params) : params))));
+    await db.batch(statements);
+    pending.splice(0, entries.length);
   };
   const store = {
     ...memory,
@@ -185,21 +229,23 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } 
             readAll(DRAFT_SELECT),
             readAll(RUN_SELECT),
           ]);
+          const openedRuns = await Promise.all(runs.map(runFromRow));
           for (const row of policies) memory.upsertPolicy(policyFromRow(row));
           for (const row of contexts) memory.upsertContext(contextFromRow(row));
           for (const row of examples) memory.upsertExample(exampleFromRow(row));
           for (const row of drafts) memory.saveDraft(draftFromRow(row));
-          for (const row of runs) memory.saveRun(json(row.payload));
+          for (const run of openedRuns) memory.saveRun(run);
           hydrated = true;
         })().catch(error => { hydration = null; throw error; });
       }
       await hydration;
     },
-    async flush() {
-      if (pending.length === 0) return;
-      const statements = pending.map(({ sql, params }) => db.prepare(sql).bind(...params));
-      await db.batch(statements);
-      pending.splice(0, statements.length);
+    flush() {
+      // Encryption is asynchronous: serialize snapshots so one request cannot
+      // remove another's queued edit or land an older state after a newer one.
+      const operation = flushTail.then(flushPending, flushPending);
+      flushTail = operation.catch(() => {});
+      return operation;
     },
     upsertPolicy(value) { const result = memory.upsertPolicy(value); queue(POLICY_UPSERT, policyParams(result)); return result; },
     upsertContext(value) { const result = memory.upsertContext(value); queue(CONTEXT_UPSERT, contextParams(result)); return result; },
@@ -208,29 +254,29 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } 
     updateDraft(value) { const result = memory.updateDraft(value); queue(DRAFT_UPSERT, draftParams(result)); return result; },
     async getRun(tenantId, runId) {
       const cached = memory.getRun(tenantId, runId);
-      if (cached && pending.some(entry => entry.sql === RUN_UPSERT && entry.params[1] === runId)) return cached;
+      if (cached && pending.some(entry => entry.sql === RUN_UPSERT && entry.params[0] === tenantId && entry.params[1] === runId)) return cached;
       const row = await db.prepare(RUN_BY_ID).bind(tenantId, runId).first();
-      return row ? json(row.payload) : null;
+      return row ? runFromRow(row) : null;
     },
     async findRunByIdempotency(tenantId, scopeId, idempotencyKey) {
       const row = await db.prepare(RUN_BY_KEY).bind(tenantId, scopeId, idempotencyKey).first();
-      return row ? json(row.payload) : null;
+      return row ? runFromRow(row) : null;
     },
     async claimRun(value, { maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
       const start = value.createdAt.slice(0, 10) + "T00:00:00.000Z";
       const end = new Date(Date.parse(start) + 86_400_000).toISOString();
-      await db.prepare(RUN_CLAIM).bind(...runParams(value), value.tenantId, start, end, maxDailyRuns, value.tenantId).run();
+      await db.prepare(RUN_CLAIM).bind(...await sealRunParams(runParams(value)), value.tenantId, start, end, maxDailyRuns, value.tenantId).run();
       const row = await db.prepare(RUN_BY_KEY).bind(value.tenantId, value.scopeId, value.idempotencyKey).first();
       if (!row) {
         const total = await db.prepare(RUN_COUNT).bind(value.tenantId).first();
         const code = total?.count >= SUPPORT_PILOT.maxRuns ? "SUPPORT_RUN_PILOT_LIMIT" : "SUPPORT_RUN_DAILY_LIMIT";
         throw Object.assign(new Error(code), { code, status: 429 });
       }
-      const claimed = json(row.payload);
+      const claimed = await runFromRow(row);
       memory.saveRun(claimed);
       return claimed;
     },
-    saveRun(value) { const result = memory.saveRun(value); queue(RUN_UPSERT, runParams(result)); return result; },
+    saveRun(value) { const params = runParams(value); const result = memory.saveRun(value); queue(RUN_UPSERT, params); return result; },
   };
   return store;
 }
