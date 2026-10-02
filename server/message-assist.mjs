@@ -199,7 +199,7 @@ export function classifyUloMessage(body) {
   // evidence of an attempted step, not evidence of a maintenance schedule.
   const planned = /\b(?:planned|scheduled|planning|will|tomorrow|next week|service window|maintenance window)\b/.test(lower)
     && /\b(?:maintenance|downtime|offline|reboot|restart|repair|service window)\b/.test(lower);
-  const troubleshooting = /\b(?:offline|outage|disconnected|not connecting|connection (?:lost|problem)|stopped reporting|router|wi[- ]?fi)\b/.test(lower)
+  const troubleshooting = /\b(?:offline|outage|disconnected|not connecting|connection (?:lost|problem)|stopped reporting)\b/.test(lower)
     && (!planned || /\b(?:after|still|unexpected|went offline|cannot|can't|problem)\b/.test(lower));
   const deviceSetup = /\b(?:second|another|two|2|additional)\b[\s\S]{0,60}\b(?:licen[cs]e|device|phone)\b|\b(?:install|run|setup|set up|activate)\b[\s\S]{0,60}\b(?:licen[cs]e|app)\b/.test(lower);
   const intents = [];
@@ -440,7 +440,10 @@ function draftBody(target, classification, currentMessages = []) {
     case "device_setup": {
       const secondLicense = /\b(?:second|another|two|2nd|additional|extra)\b[\s\S]{0,60}\blicen[cs]e\b/.test(supplied);
       const android = /\bandroid\s*\d+\b/.test(supplied);
-      const model = /\b(?:tecno|samsung|pixel|redmi|xiaomi|motorola|nokia|oneplus|oppo|vivo|iphone)\b|\b(?:model|device|phone)\s*(?:is|:|=)\s*\S+/.test(supplied)
+      // A device activity or operating-system statement is not a model name.
+      // Labeled unfamiliar models need an actual model designation.
+      const model = /\b(?:tecno|samsung|pixel|redmi|xiaomi|motorola|nokia|oneplus|oppo|vivo|iphone)\b/.test(supplied)
+        || /\b(?:model|device|phone)\s*(?:is|:|=)\s*(?!on\b|running\b|android\b)[a-z][a-z0-9 -]*\d[a-z0-9 -]*(?:[,;\n]|$)/.test(supplied)
         || /(?:^|\n)\s*[a-z][a-z0-9 -]{1,60}\d[a-z0-9 -]*[,;]\s*android\s*\d+/.test(supplied);
       const detail = android && model ? "Thanks for sharing the device model and Android version. " : "";
       const missing = !model && !android ? "Please share the device model and Android version. " : !model ? "Please share the device model. " : !android ? "Please share the Android version. " : "";

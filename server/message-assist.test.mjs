@@ -49,6 +49,22 @@ function conversation(body, { mine = false, count = 1 } = {}) {
 }
 
 describe("message assist policy", () => {
+  it("does not turn a healthy Wi-Fi status into an offline report", () => {
+    const result = buildMessageAssist({ target, conversation: conversation("My node is online and reporting normally on Wi-Fi."), subjectId: "uno-1" });
+    assert.equal(result.intent, "uptime_status");
+    assert.doesNotMatch(result.draft, /offline report|Check whether/);
+  });
+
+  it("does not treat an operating system or activity as a phone model", () => {
+    for (const body of ["How do I set up the app? My phone is on Android15.", "How do I set up the app? My device is running Android 15."]) {
+      const result = buildMessageAssist({ target, conversation: conversation(body), subjectId: "uno-1" });
+      assert.equal(result.intent, "device_setup");
+      assert.match(result.draft, /Please share the device model/);
+      assert.doesNotMatch(result.draft, /Thanks for sharing the device model/);
+      assert.doesNotMatch(result.draft, /Please share the Android version/);
+    }
+  });
+
   it("keeps current checks for negative, uncertain, historical and question wording", () => {
     for (const detail of [
       "The app cannot remain open and the device cannot stay connected to Wi-Fi.",
