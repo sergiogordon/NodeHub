@@ -859,4 +859,35 @@ describe("D1 read-through across isolates", { skip: sqliteUnavailable ? "node:sq
       assert.equal(row.expires_at, stale.expires);
     } finally { isolates.close(); }
   });
+
+  it("publishes no authenticated session when its 30-day cap passes during the final durable refresh flush", async () => {
+    const isolates = openIsolates("remembered-final-flush-expiry");
+    const realNow = Date.now;
+    let time = realNow(), expireDuringFlush = false;
+    Date.now = () => time;
+    try {
+      const db = {
+        prepare: sql => isolates.first.prepare(sql),
+        batch: async statements => {
+          const result = await isolates.first.batch(statements);
+          if (expireDuringFlush && statements.some(statement => statement.__sql.startsWith("UPDATE sessions"))) time += 1;
+          return result;
+        },
+      };
+      const handler = isolateFor(db);
+      const { verified } = await signIn(handler, true);
+      assert.equal(verified.status, 200, await verified.clone().text());
+      const cookie = verified.headers.getSetCookie()[0].split(";")[0];
+      time += 30 * 24 * 3600000 - 1;
+      expireDuringFlush = true;
+      const expired = await call(handler, "/api/session", { headers: { origin: ORIGIN, cookie } });
+      assert.equal(expired.status, 401, await expired.clone().text());
+      const body = await expired.json();
+      assert.equal(body.error.code, "SIGN_IN_REQUIRED");
+      assert.equal(body.data, undefined);
+      assert.equal(JSON.stringify(body).includes(owner.address), false);
+      const replay = await call(isolateFor(isolates.second), "/api/session", { headers: { origin: ORIGIN, cookie } });
+      assert.equal((await replay.json()).data.authenticated, false);
+    } finally { Date.now = realNow; isolates.close(); }
+  });
 });
