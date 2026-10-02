@@ -8,6 +8,8 @@ import { assertSessionStore, assertTenantDirectory } from "./storage/contract.mj
 
 const CHALLENGE_TTL = 300000;
 const SESSION_TTL = 8 * 3600000;
+const REMEMBERED_SESSION_TTL = 30 * 24 * 3600000;
+const REMEMBER_STATEMENT = " Remember this device for up to 30 days.";
 // The most records one isolate will create before refusing with a 429.
 //
 // This is no longer a deployment-wide bound. While the D1 store hydrated the
@@ -107,8 +109,9 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     return s;
   }
 
-  function challenge({ origin, address, chainId, clientId = "loopback", cookieHeader }) {
+  function challenge({ origin, address, chainId, rememberDevice = false, clientId = "loopback", cookieHeader }) {
     const url = validateOrigin(origin);
+    if (typeof rememberDevice !== "boolean") throw new ProviderError("AUTH_REMEMBER_DEVICE_INVALID", 400);
     limit(clientId);
     let walletAddress;
     try { walletAddress = getAddress(address); } catch { throw new ProviderError("WALLET_ADDRESS_INVALID", 400); }
@@ -141,7 +144,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     // remains explicit in the signed statement/resources and cookie-bound state.
     // GoTrue preserves address casing in its provider subject. Use the same
     // canonical lowercase address as Unetwork/U-Dash, not an alternate account.
-    const message = createSiweMessage({ domain: "unitynodes.io", uri: "https://unitynodes.io", address: walletAddress, chainId, version: "1", nonce: randomBytes(16).toString("hex"), issuedAt: new Date(issuedAt), notBefore: new Date(issuedAt), expirationTime: new Date(expires), statement: `Sign in to NodeHub at ${url.origin} to view my Unetwork account.`, resources: [`${url.origin}/`] })
+    const message = createSiweMessage({ domain: "unitynodes.io", uri: "https://unitynodes.io", address: walletAddress, chainId, version: "1", nonce: randomBytes(16).toString("hex"), issuedAt: new Date(issuedAt), notBefore: new Date(issuedAt), expirationTime: new Date(expires), statement: `Sign in to NodeHub at ${url.origin} to view my Unetwork account.${rememberDevice ? REMEMBER_STATEMENT : ""}`, resources: [`${url.origin}/`] })
       // viem always formats EIP-55, even when given a lowercase address.
       .replace(`\n${walletAddress}\n`, `\n${walletAddress.toLowerCase()}\n`);
     challenges.set(id, { origin, walletAddress, chainId, message, expires });
@@ -187,9 +190,16 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       throw error;
     }
     const old = readCookie(origin, "session", cookieHeader);
-    if (old) sessions.delete(old);
+    if (old) {
+      if (typeof store.loadSession === "function") await store.loadSession(old);
+      sessions.delete(old);
+    }
     const sessionHandle = handle();
-    const s = { ...tokens, origin, subjectId, walletAddress: c.walletAddress, chainId: c.chainId, tenantId: tenant.accountId, organizationId: tenant.organizationId, expires: now() + SESSION_TTL, refreshing: null };
+    // The preference is signed and persisted inside the server-issued SIWE
+    // message, so verify-time payloads cannot lengthen a default session. Both
+    // adapters already preserve the message; no storage migration is needed.
+    const sessionTtl = c.message.includes(`to view my Unetwork account.${REMEMBER_STATEMENT}\n`) ? REMEMBERED_SESSION_TTL : SESSION_TTL;
+    const s = { ...tokens, origin, subjectId, walletAddress: c.walletAddress, chainId: c.chainId, tenantId: tenant.accountId, organizationId: tenant.organizationId, expires: now() + sessionTtl, refreshing: null };
     sessions.set(sessionHandle, s);
     try { persist(); }
     catch (error) {
@@ -197,7 +207,36 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: s.accessToken }).catch(() => {});
       throw error;
     }
-    return { ...view(s), setCookies: [cookie(origin, "session", sessionHandle, SESSION_TTL / 1000), cookie(origin, "challenge", "", 0)] };
+    return { ...view(s), setCookies: [cookie(origin, "session", sessionHandle, sessionTtl / 1000), cookie(origin, "challenge", "", 0)] };
+  }
+
+  // Shared with PR #41: this synchronous guard queues no writes and can be
+  // called immediately before publishing after the final durable flush.
+  function assertCurrentSession({ origin, cookieHeader }, expected) {
+    validateOrigin(origin);
+    const id = readCookie(origin, "session", cookieHeader);
+    const s = sessions.get(id);
+    if (!s || s !== expected || s.origin !== origin || s.refreshing || !Number.isFinite(s.expires) || !Number.isFinite(s.accessExpires) || s.expires <= now() || s.accessExpires <= now()) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    tenantDirectory.resolveSession(s);
+    return s;
+  }
+
+  function currentSession(context) {
+    const id = readCookie(context.origin, "session", context.cookieHeader);
+    return assertCurrentSession(context, sessions.get(id));
+  }
+
+  async function assertActive(id, s, origin) {
+    if (!s || sessions.get(id) !== s || s.origin !== origin || !Number.isFinite(s.expires) || s.expires <= now()
+      || (typeof store.isSessionActive === "function" && !await store.isSessionActive(id))) {
+      if (s && s.origin === origin && sessions.get(id) === s) { sessions.delete(id); persist(); }
+      throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    }
+    // The storage check itself can suspend across expiry or local logout.
+    if (sessions.get(id) !== s || s.expires <= now()) {
+      if (sessions.get(id) === s) { sessions.delete(id); persist(); }
+      throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    }
   }
 
   async function requireSession({ origin, cookieHeader }) {
@@ -209,13 +248,14 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       await store.loadSession(id);
       s = sessions.get(id);
     }
-    if (!s || s.origin !== origin) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    await assertActive(id, s, origin);
     // A session records the tenant it was provisioned into, but the tenant's own
     // rows are loaded per isolate and `ensureTenant` resolves them synchronously,
     // failing closed with TENANT_NOT_FOUND. Read the tenant back first whenever
     // this isolate does not have it, or a session written by another isolate
     // authenticates and then fails on its first authorized read.
     if (s.tenantId && typeof tenantDirectory.loadTenant === "function") await tenantDirectory.loadTenant(s.tenantId);
+    await assertActive(id, s, origin);
     ensureTenant(s);
     if (s.accessExpires <= now() + 60000) {
       if (!s.refreshing) s.refreshing = (async () => {
@@ -229,11 +269,11 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
           const user = await request("/auth/v1/user", { accessToken: rotated.accessToken });
           assertWalletIdentity(user, s.walletAddress, s.subjectId);
           tenantDirectory.resolveSession(s);
-          if (sessions.get(id) !== s) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+          await assertActive(id, s, origin);
           persist();
           // Filed last, and only when the rotation is durable and this session
-          // is still the live one for the handle. The event says a session was
-          // extended, so a refresh a racing sign-out undid — or one whose token
+          // is still the live one for the handle. The event records a provider
+          // token rotation, so a refresh a racing sign-out undid - or one whose token
           // never landed in the store — is not recorded as one. The account is
           // the tenant `resolveSession` just proved this subject and wallet are a
           // member of, and the origin is the one this session was issued for;
@@ -255,7 +295,8 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
       await s.refreshing;
     }
     // A logout may have completed while an existing refresh was awaited.
-    if (sessions.get(id) !== s) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    await assertActive(id, s, origin);
+    assertCurrentSession({ origin, cookieHeader }, s);
     return s;
   }
 
@@ -295,8 +336,26 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
   }
 
   async function session(context) {
-    try { return view(await requireSession(context)); }
-    catch (error) { if (error.status === 401) return view(null); throw error; }
+    let s, id;
+    try {
+      s = await requireSession(context);
+      id = readCookie(context.origin, "session", context.cookieHeader);
+      // Browser bootstrap must not announce a remembered login whose bearer
+      // the provider has already revoked, even before its advertised TTL ends.
+      const user = await request("/auth/v1/user", { accessToken: s.accessToken });
+      assertWalletIdentity(user, s.walletAddress, s.subjectId);
+      await assertActive(id, s, context.origin);
+      assertCurrentSession(context, s);
+      return view(s);
+    }
+    catch (error) {
+      if (error.status === 401 && s && sessions.get(id) === s) {
+        sessions.delete(id); persist();
+        await request("/auth/v1/logout?scope=local", { method: "POST", accessToken: s.accessToken }).catch(() => {});
+      }
+      if (error.status === 401) return view(null);
+      throw error;
+    }
   }
 
   async function logout({ origin, cookieHeader }) {
@@ -338,7 +397,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     };
   }
 
-  return Object.freeze({ challenge, verify, requireSession, requireTenantSession, session, logout });
+  return Object.freeze({ challenge, verify, requireSession, currentSession, assertCurrentSession, requireTenantSession, session, logout });
 }
 
 // The per-isolate creation bound, exported alongside the file store's

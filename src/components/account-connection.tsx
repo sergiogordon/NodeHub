@@ -14,7 +14,7 @@ export function ConnectionStatus({ state, className = "" }: { state: ConnectionP
   </span>;
 }
 
-export function ConnectAccountCard({ state, onSignIn, onEnterDemo, onCancel, chains = [], walletMessage }: { state: ConnectionPresentation; onSignIn: () => void; onEnterDemo?: () => void; onCancel?: () => void; chains?: BridgeChain[]; walletMessage?: string | null }) {
+export function ConnectAccountCard({ state, onSignIn, rememberDevice = false, onRememberDeviceChange, onEnterDemo, onCancel, chains = [], walletMessage }: { state: ConnectionPresentation; onSignIn: () => void; rememberDevice?: boolean; onRememberDeviceChange?: (value: boolean) => void; onEnterDemo?: () => void; onCancel?: () => void; chains?: BridgeChain[]; walletMessage?: string | null }) {
   const blocked = state.phase === "blocked";
   const unsupported = state.phase === "unsupported";
   const walletError = state.phase === "wallet-error";
@@ -42,6 +42,13 @@ export function ConnectAccountCard({ state, onSignIn, onEnterDemo, onCancel, cha
         <div><p className="text-sm font-semibold text-[var(--text-strong)]">Sign in to Unetwork</p><p className="mt-1 text-xs text-[var(--text-subtle)]">{blocked ? "Authentication failed · Retry available" : walletError ? "Needs attention · Try again" : state.busy && state.walletReady ? "In progress…" : state.walletReady ? "Required · Account access" : "After wallet connection"}</p></div>
       </li>
     </ol>}
+    {!unsupported && onRememberDeviceChange && <div className="mt-6">
+      <label className="flex cursor-pointer items-center gap-3 text-sm text-[var(--text-strong)]">
+        <input type="checkbox" checked={rememberDevice} disabled={state.busy} onChange={event => onRememberDeviceChange(event.target.checked)} aria-describedby="remember-device-description" className="h-4 w-4 accent-[var(--accent-strong)]" />
+        Remember this device for 30 days
+      </label>
+      <p id="remember-device-description" className="mt-2 text-xs leading-5 text-[var(--text-subtle)]">Use only on a device you trust. Unchecked, your session lasts eight hours. Unetwork may require sign-in sooner.</p>
+    </div>}
     {!unsupported && <div className="mt-6 flex flex-wrap items-center gap-5">
       {blocked ? <>
         <Button variant="ghost" onClick={onSignIn} disabled={state.busy}>Retry sign-in</Button>

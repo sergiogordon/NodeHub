@@ -1621,6 +1621,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (url.pathname === "/api/session") {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const session = demoSessionForRequest ? demoSessionView() : await walletSessions.session(sessionContext);
+          if (session.authenticated && !demoSessionForRequest) {
+            const expected = walletSessions.currentSession(sessionContext);
+            return () => {
+              try {
+                walletSessions.assertCurrentSession(sessionContext, expected);
+                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: session, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
+              } catch (error) {
+                json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
+              }
+            };
+          }
           json(res, 200, { version: 1, route: "/api/session", state: "ok", data: session, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -1628,7 +1639,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           const body = await readJsonBody(req, LOCAL_AUTH_MAX_BODY_BYTES);
           let result;
-          if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId });
+          if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId, rememberDevice: body.rememberDevice });
           else if (url.pathname === "/api/auth/verify") {
             result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
             if (result.accountId) {
@@ -1666,8 +1677,23 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           }
           else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
           const { setCookie, setCookies, ...publicResult } = result;
-          if (setCookies || setCookie) res.setHeader("set-cookie", setCookies ?? setCookie);
-          json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
+          if (url.pathname === "/api/auth/verify") {
+            const verifiedContext = { ...sessionContext, cookieHeader: setCookies.map(value => value.split(";")[0]).join("; ") };
+            const expected = walletSessions.currentSession(verifiedContext);
+            return () => {
+              try {
+                walletSessions.assertCurrentSession(verifiedContext, expected);
+                res.setHeader("set-cookie", setCookies);
+                json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
+              } catch (error) {
+                json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
+              }
+            };
+          }
+          return () => {
+            if (setCookies || setCookie) res.setHeader("set-cookie", setCookies ?? setCookie);
+            json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
+          };
         }
       } catch (error) {
         // A failed exchange is the security event worth keeping: it is what a
@@ -2554,6 +2580,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
   const durableBffRequestHandler = async function durableBffRequestHandler(req, res) {
     let failure = null;
+    let publish = null;
     try {
       await storage.hydrate();
     } catch (error) {
@@ -2561,7 +2588,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
     if (!failure) {
       try {
-        await handleRequest(req, res);
+        publish = await handleRequest(req, res);
       } catch (error) {
         failure = error;
       }
@@ -2573,7 +2600,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     } catch (error) {
       failure ??= error;
     }
-    if (!failure) return;
+    if (!failure) {
+      if (typeof publish === "function") publish();
+      return;
+    }
     if (!bufferedResponse && res.headersSent) {
       // `headersSent` is true on both runtimes once the handler calls `end()`,
       // but only the Cloudflare bridge buffers: `runNodeHandler` collects the
