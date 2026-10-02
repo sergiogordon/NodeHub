@@ -15,7 +15,8 @@
  *
  *   node scripts/ocr-provider.mjs
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
+import { restrictPrivatePathSync, writePrivateFileSync } from "../server/private-file.mjs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,6 +27,10 @@ export const OCR_CONFIG_PATH = "~/.opencodereview/config.json";
 
 function shellQuote(value) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+function windowsCommand(script) {
+  return `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`;
 }
 
 function readKeyFile(fs, path) {
@@ -49,10 +54,12 @@ function readKeyFile(fs, path) {
 export function resolveCredential({ env = process.env, home = homedir(), fs = { existsSync, readFileSync } } = {}) {
   const path = expandHome(ROUTER_KEY_PATH, home);
   if (fs.existsSync(path)) {
-    if (readKeyFile(fs, path)) return { apiKeyCmd: `cat ${shellQuote(path)}`, source: ROUTER_KEY_PATH };
+    if (readKeyFile(fs, path)) return { apiKeyCmd: process.platform === "win32"
+      ? windowsCommand(`[Console]::Out.Write([System.IO.File]::ReadAllText('${path.replaceAll("'", "''")}'))`)
+      : `cat ${shellQuote(path)}`, source: ROUTER_KEY_PATH };
   }
   const fromEnv = typeof env.OPENCODE_GO_API_KEY === "string" ? env.OPENCODE_GO_API_KEY.trim() : "";
-  if (fromEnv) return { apiKeyCmd: "printenv OPENCODE_GO_API_KEY", source: "OPENCODE_GO_API_KEY" };
+  if (fromEnv) return { apiKeyCmd: process.platform === "win32" ? windowsCommand("[Console]::Out.Write($env:OPENCODE_GO_API_KEY)") : "printenv OPENCODE_GO_API_KEY", source: "OPENCODE_GO_API_KEY" };
   throw new Error(
     `No OpenCode Go API key found. Set OPENCODE_GO_API_KEY, or write the key to ${ROUTER_KEY_PATH}.`,
   );
@@ -112,15 +119,20 @@ export function configure({ env = process.env, home = homedir() } = {}) {
   const previous = readConfig(path, displayPath(path, home));
   const next = withOpenCodeGo(previous, credential);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  restrictPrivatePathSync(dirname(path), { directory: true });
   // Write beside the target and rename. The staged file is created 0600 and a
   // umask can only remove bits from that, so the config is never readable by
   // anyone else at any point; the rename then publishes it whole, so a failed
   // write cannot truncate a working config. The chmod is for the case a
   // pre-existing file was looser than the new one.
   const staged = `${path}.tmp-${process.pid}`;
-  writeFileSync(staged, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  renameSync(staged, path);
-  chmodSync(path, 0o600);
+  try {
+    writePrivateFileSync(staged, `${JSON.stringify(next, null, 2)}\n`);
+    renameSync(staged, path);
+  } catch (error) {
+    try { unlinkSync(staged); } catch { /* preserve the write failure */ }
+    throw error;
+  }
   return {
     path,
     source: credential.source,

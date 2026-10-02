@@ -22,6 +22,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
+import { writePrivateFileSync } from "../server/private-file.mjs";
 
 export const STATE_PATH = ".opencodereview/last-reviewed.json";
 export const FALLBACK_WINDOW = "24 hours ago";
@@ -200,9 +201,11 @@ export function markReviewed({ git, fs = NODE_FS, statePath, sha, now = () => ne
   // a half-written state file where a good one used to be.
   mkdirSync(dirname(statePath), { recursive: true });
   const staged = `${statePath}.tmp-${process.pid}`;
-  writeFileSync(staged, `${JSON.stringify({ reviewed_head: sha, reviewed_at: reviewedAt })}\n`, { mode: 0o644 });
+  const contents = `${JSON.stringify({ reviewed_head: sha, reviewed_at: reviewedAt })}\n`;
+  if (process.platform === "win32") writePrivateFileSync(staged, contents);
+  else writeFileSync(staged, contents, { mode: 0o644 });
   renameSync(staged, statePath);
-  chmodSync(statePath, 0o644);
+  if (process.platform !== "win32") chmodSync(statePath, 0o644);
   return { reviewedHead: sha, reviewedAt };
 }
 

@@ -1,3 +1,4 @@
+import { assertPrivatePathSync } from "./private-file.mjs";
 /**
  * The audit boundary, and the wiring that feeds it.
  *
@@ -17,7 +18,7 @@
  */
 import assert from "node:assert/strict";
 import { createCipheriv, createHmac, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -327,7 +328,7 @@ describe("the Node profile's audit store", () => {
 
     // The file is an envelope, not a log: neither the event type nor the reason
     // is readable without the key.
-    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+    assertPrivatePathSync(filePath);
     const raw = readFileSync(filePath, "utf8");
     for (const plaintext of ["login_failed", "WALLET_SIGNATURE_MISMATCH", ACCOUNT_A]) {
       assert.equal(raw.includes(plaintext), false, `the file must not contain ${plaintext}`);

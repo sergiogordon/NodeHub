@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { restrictPrivatePathSync, writePrivateFileSync } from "../server/private-file.mjs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,7 +61,7 @@ export function openCodeGoProvider({ apiKey, apiKeyCmd, sessionId } = {}) {
  */
 export function createIsolatedHome(prefix = "ocr-ci-home-") {
   const home = mkdtempSync(join(tmpdir(), prefix));
-  chmodSync(home, 0o700);
+  restrictPrivatePathSync(home, { directory: true });
   return home;
 }
 
@@ -73,9 +74,11 @@ export function writeOcrCiConfig(apiKey, home, { sessionId } = {}) {
   if (!home) throw new Error("writeOcrCiConfig requires an isolated HOME directory");
   const dir = join(home, ".opencodereview");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  restrictPrivatePathSync(dir, { directory: true });
   const path = configPathFor(home);
-  writeFileSync(
-    path,
+  const staged = `${path}.tmp-${randomUUID()}`;
+  writePrivateFileSync(
+    staged,
     `${JSON.stringify(
       {
         provider: OCR_PROVIDER,
@@ -86,9 +89,8 @@ export function writeOcrCiConfig(apiKey, home, { sessionId } = {}) {
       null,
       2,
     )}\n`,
-    { mode: 0o600 },
   );
-  chmodSync(path, 0o600);
+  renameSync(staged, path);
   return path;
 }
 

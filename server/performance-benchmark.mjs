@@ -1,9 +1,10 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 
-const ROOT = resolve(new URL("..", import.meta.url).pathname);
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DIST = join(ROOT, "dist");
 const BASE_URL = String(process.env.NODEHUB_PERF_BASE_URL ?? "http://localhost:5176").replace(/\/$/, "");
 const RUNS = Number.parseInt(process.env.NODEHUB_PERF_RUNS ?? "5", 10);

@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+const OCR_CLI = join(process.cwd(), "node_modules/@alibaba-group/open-code-review/bin/ocr.js");
 import {
   OCR_CI_MODEL,
   OCR_PROVIDER,
@@ -110,13 +111,13 @@ function describePreviewFailure(result, secret) {
 }
 
 function readScopePreview(args, home, secret) {
-  const result = spawnSync(join(process.cwd(), "node_modules/.bin/ocr"), args, {
+  const result = spawnSync(process.execPath, [OCR_CLI, ...args], {
     encoding: "utf8",
     // The preview makes no model call, so it is handed no credentials: only
     // PATH (the CLI's `env node` shebang), the run-scoped HOME the CLI reads
     // through os.homedir(), and OCR_NO_UPDATE, which skips the CLI's background
     // update check (node_modules/@alibaba-group/open-code-review/bin/ocr.js:89).
-    env: { PATH: process.env.PATH ?? "", HOME: home, OCR_NO_UPDATE: "1" },
+    env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}), OCR_NO_UPDATE: "1" },
     // A file list for a very large range can be big; the default 1MB pipe
     // buffer would turn a long push into a spurious scope failure.
     maxBuffer: 16 * 1024 * 1024,
@@ -172,9 +173,9 @@ try {
   scope = readScopePreview(previewArgs, isolatedHome, apiKey);
   if (scope.outcome === "review") {
     try {
-      execFileSync(join(process.cwd(), "node_modules/.bin/ocr"), args, {
+      execFileSync(process.execPath, [OCR_CLI, ...args], {
         stdio: "inherit",
-        env: { ...process.env, HOME: isolatedHome },
+        env: { ...process.env, HOME: isolatedHome, USERPROFILE: isolatedHome },
       });
     } catch (error) {
       cliError = error;

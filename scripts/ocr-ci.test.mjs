@@ -1,7 +1,8 @@
+import { assertPrivatePathSync } from "../server/private-file.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -739,7 +740,7 @@ test("isolated OCR config stays out of the operator HOME with 0600 permissions",
   assert.equal(configPath, configPathFor(home));
   assert.ok(configPath.startsWith(home));
   assert.notEqual(configPath, join(homedir(), ".opencodereview", "config.json"));
-  assert.equal(statSync(configPath).mode & 0o777, 0o600);
+  assertPrivatePathSync(configPath);
   // The provider is the OpenCode Go gate reached as a custom, OpenAI-compatible
   // provider, and every request has to name a session or the gate refuses it.
   const config = JSON.parse(readFileSync(configPath, "utf8"));
@@ -867,7 +868,8 @@ test("a CLI error is surfaced as status=error even when the run already fails", 
       },
     },
   };
-  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  const stubDirectory = join(dir, "node_modules", "@alibaba-group", "open-code-review", "bin");
+  mkdirSync(stubDirectory, { recursive: true });
   const previewPayload = JSON.stringify({
     files: [{ path: "a.mjs", status: "modified", will_review: true }],
     total_files: 1,
@@ -875,8 +877,8 @@ test("a CLI error is surfaced as status=error even when the run already fails", 
     excluded_count: 0,
   });
   writeFileSync(
-    join(dir, "node_modules", ".bin", "ocr"),
-    `#!/bin/bash\nif [[ " $* " == *" --preview "* ]]; then printf '%s' '${previewPayload}'; exit 0; fi\nmkdir -p .opencodereview/reports\nprintf '%s' '${JSON.stringify(report)}' > .opencodereview/reports/ci-review.json\nexit 1\n`,
+    join(stubDirectory, "ocr.js"),
+    `const fs = require('node:fs');\nif (process.argv.includes('--preview')) { process.stdout.write(${JSON.stringify(previewPayload)}); process.exit(0); }\nfs.mkdirSync('.opencodereview/reports', { recursive: true });\nfs.writeFileSync('.opencodereview/reports/ci-review.json', ${JSON.stringify(JSON.stringify(report))});\nprocess.exit(1);\n`,
     { mode: 0o755 },
   );
 
@@ -910,14 +912,15 @@ test("a CLI error is surfaced as status=error even when the run already fails", 
  * a marker behind if the real review is ever invoked.
  */
 function writePreviewStub(dir, previewText) {
-  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  const stubDirectory = join(dir, "node_modules", "@alibaba-group", "open-code-review", "bin");
+  mkdirSync(stubDirectory, { recursive: true });
   const script = [
-    "#!/bin/bash",
-    `if [[ " $* " == *" --preview "* ]]; then printf '%s' '${previewText}'; exit 0; fi`,
-    "touch review-ran",
-    "exit 0",
+    "const fs = require('node:fs');",
+    `if (process.argv.includes('--preview')) { process.stdout.write(${JSON.stringify(previewText)}); process.exit(0); }`,
+    "fs.writeFileSync('review-ran', 'ran');",
+    "process.exit(0);",
   ].join("\n");
-  writeFileSync(join(dir, "node_modules", ".bin", "ocr"), `${script}\n`, { mode: 0o755 });
+  writeFileSync(join(stubDirectory, "ocr.js"), `${script}\n`);
 }
 
 function runReviewer(dir, env = {}) {
@@ -1088,18 +1091,18 @@ test("a failing preview publishes neither the key nor unbounded stderr", (contex
   // A stand-in CLI that answers the preview with a long, key-bearing stderr
   // dump and a non-zero exit. runReviewer hands it the same literal key as
   // OPENCODE_GO_API_KEY, so any leak would be visible in the assertions below.
-  mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+  const stubDirectory = join(dir, "node_modules", "@alibaba-group", "open-code-review", "bin");
+  mkdirSync(stubDirectory, { recursive: true });
   writeFileSync(
-    join(dir, "node_modules", ".bin", "ocr"),
+    join(stubDirectory, "ocr.js"),
     [
-      "#!/bin/bash",
-      'if [[ " $* " == *" --preview "* ]]; then',
-      "  printf 'boom sk-test-not-real\\n' >&2",
-      "  printf '%s\\n' \"$(printf 'x%.0s' {1..4000})\" >&2",
-      "  exit 3",
-      "fi",
-      "touch review-ran",
-      "exit 0",
+      "const fs = require('node:fs');",
+      "if (process.argv.includes('--preview')) {",
+      "  process.stderr.write('boom sk-test-not-real\\n' + 'x'.repeat(4000));",
+      "  process.exit(3);",
+      "}",
+      "fs.writeFileSync('review-ran', 'ran');",
+      "process.exit(0);",
     ].join("\n"),
     { mode: 0o755 },
   );
@@ -1492,7 +1495,7 @@ test("report findings cannot inject Markdown or HTML into rendered handoff text"
 });
 
 function readOcrWorkflow() {
-  return readFileSync(new URL("../.github/workflows/ocr-review.yml", import.meta.url), "utf8");
+  return readFileSync(new URL("../.github/workflows/ocr-review.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 }
 
 function splitOcrJobs(workflow) {

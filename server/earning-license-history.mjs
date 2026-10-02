@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { isAbsoluteStorageFilePath, writePrivateFileSync } from "./private-file.mjs";
 import { dirname } from "node:path";
 
 const DAY_MS = 86_400_000;
@@ -102,10 +103,8 @@ function persistEntries(filePath, encryptionKey, bySubject) {
   if (Buffer.byteLength(envelope, "utf8") > MAX_PERSISTED_BYTES) throw new Error("EARNING_SNAPSHOT_STORAGE_TOO_LARGE");
   const temporaryPath = `${filePath}.tmp-${process.pid}-${randomBytes(8).toString("hex")}`;
   try {
-    writeFileSync(temporaryPath, envelope, { encoding: "utf8", mode: 0o600 });
-    chmodSync(temporaryPath, 0o600);
+    writePrivateFileSync(temporaryPath, envelope);
     renameSync(temporaryPath, filePath);
-    chmodSync(filePath, 0o600);
   } catch (error) {
     try { unlinkSync(temporaryPath); } catch { /* best-effort cleanup without hiding the write failure */ }
     throw error;
@@ -170,7 +169,7 @@ export function createEarningLicenseSnapshotStore({ now = Date.now, maxSnapshots
  * adapter with an encrypted transactional database implementation.
  */
 export function createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey, now = Date.now, maxSnapshots = DEFAULT_MAX_SNAPSHOTS } = {}) {
-  if (typeof filePath !== "string" || filePath.length === 0 || !filePath.startsWith("/") || filePath.endsWith("/")) throw new Error("EARNING_SNAPSHOT_STORAGE_PATH_INVALID");
+  if (!isAbsoluteStorageFilePath(filePath)) throw new Error("EARNING_SNAPSHOT_STORAGE_PATH_INVALID");
   if (!Buffer.isBuffer(encryptionKey) || encryptionKey.length !== 32) throw new Error("EARNING_SNAPSHOT_STORAGE_KEY_INVALID");
   try { if (!statSync(dirname(filePath)).isDirectory()) throw new Error("EARNING_SNAPSHOT_STORAGE_PATH_INVALID"); } catch (error) {
     if (error?.message === "EARNING_SNAPSHOT_STORAGE_PATH_INVALID") throw error;

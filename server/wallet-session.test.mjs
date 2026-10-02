@@ -1,3 +1,4 @@
+import { assertPrivatePathSync } from "./private-file.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomBytes } from "node:crypto";
@@ -6,7 +7,7 @@ import { WALLET_SESSION_CAPACITY, assertWalletIdentity, createWalletSessions } f
 import { parseSiweMessage } from "viem/siwe";
 import { createProviderHttp, ProviderError, assertProviderPath } from "./provider-http.mjs";
 import { createBffServer } from "./bff.mjs";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { request as httpRequest } from "node:http";
@@ -205,7 +206,7 @@ test("optional encrypted session storage survives restart without exposing token
     const persisted = readFileSync(filePath, "utf8");
     assert.equal(persisted.includes("test-upstream"), false);
     assert.equal(persisted.includes(signed.message), false);
-    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+    assertPrivatePathSync(filePath);
 
     const afterRestart = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }), tenantDirectory: createEncryptedFileTenantDirectory(tenantOptions) });
     assert.equal((await afterRestart.session({ origin, cookieHeader: cookieHeader(verified) })).authenticated, true);

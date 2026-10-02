@@ -1,6 +1,7 @@
+import { assertPrivatePathSync } from "./private-file.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createEncryptedFileEarningLicenseSnapshotStore, createEarningLicenseSnapshotStore } from "./earning-license-history.mjs";
@@ -65,7 +66,7 @@ test("encrypted file history survives reopening without plaintext account data",
     const onDisk = readFileSync(filePath, "utf8");
     assert.match(onDisk, /\"version\":1/);
     assert.doesNotMatch(onDisk, /provider-user|abcdef|2026-09-13T11:00:00\.000Z/);
-    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+    assertPrivatePathSync(filePath);
     const reopened = createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey, now });
     assert.deepEqual(reopened.read(session), [{ date: "2026-09-13", observedAt: "2026-09-13T11:00:00.000Z", totalLicenses: 10, last24h: 2, last7Days: 4, last30Days: 7 }]);
     assert.deepEqual(reopened.read(otherSession), []);
@@ -76,6 +77,6 @@ test("encrypted file history survives reopening without plaintext account data",
 });
 
 test("encrypted file history rejects incomplete storage configuration", () => {
-  assert.throws(() => createEncryptedFileEarningLicenseSnapshotStore({ filePath: "/tmp/history.enc", encryptionKey: Buffer.alloc(31) }), /EARNING_SNAPSHOT_STORAGE_KEY_INVALID/);
+  assert.throws(() => createEncryptedFileEarningLicenseSnapshotStore({ filePath: join(tmpdir(), "history.enc"), encryptionKey: Buffer.alloc(31) }), /EARNING_SNAPSHOT_STORAGE_KEY_INVALID/);
   assert.throws(() => createEncryptedFileEarningLicenseSnapshotStore({ filePath: "relative/history.enc", encryptionKey: Buffer.alloc(32) }), /EARNING_SNAPSHOT_STORAGE_PATH_INVALID/);
 });

@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { isAbsoluteStorageFilePath, writePrivateFileSync } from "./private-file.mjs";
 import { dirname } from "node:path";
 
 const PERSISTED_VERSION = 1;
@@ -136,10 +137,8 @@ function persist(filePath, encryptionKey, challenges, sessions) {
   if (Buffer.byteLength(envelope, "utf8") > MAX_PERSISTED_BYTES) throw new Error("WALLET_SESSION_STORAGE_TOO_LARGE");
   const temporaryPath = `${filePath}.tmp-${process.pid}-${randomBytes(8).toString("hex")}`;
   try {
-    writeFileSync(temporaryPath, envelope, { encoding: "utf8", mode: 0o600 });
-    chmodSync(temporaryPath, 0o600);
+    writePrivateFileSync(temporaryPath, envelope);
     renameSync(temporaryPath, filePath);
-    chmodSync(filePath, 0o600);
   } catch (error) {
     try { unlinkSync(temporaryPath); } catch { /* best-effort cleanup */ }
     throw error;
@@ -147,7 +146,7 @@ function persist(filePath, encryptionKey, challenges, sessions) {
 }
 
 function validatePath(filePath) {
-  if (typeof filePath !== "string" || filePath.length === 0 || !filePath.startsWith("/") || filePath.endsWith("/")) throw new Error("WALLET_SESSION_STORAGE_PATH_INVALID");
+  if (!isAbsoluteStorageFilePath(filePath)) throw new Error("WALLET_SESSION_STORAGE_PATH_INVALID");
   try { if (!statSync(dirname(filePath)).isDirectory()) throw new Error(); } catch { throw new Error("WALLET_SESSION_STORAGE_PATH_INVALID"); }
 }
 
