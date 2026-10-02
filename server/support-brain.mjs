@@ -97,7 +97,7 @@ function normalizeMessage(message, index) {
   if (!body) return null;
   const id = typeof message.id === "string" && SAFE_ID.test(message.id) ? message.id : `message-${index}`;
   const sentAt = typeof message.sentAt === "string" && Number.isFinite(Date.parse(message.sentAt))
-    ? new Date(message.sentAt).toISOString()
+    ? message.sentAt
     : null;
   if (!sentAt) return null;
   return Object.freeze({
@@ -220,7 +220,7 @@ function fitDurableSummary(summary) {
 /** Build a rebuildable summary from authoritative message history. */
 export function buildThreadSummary(messages) {
   const normalized = normalizeSupportMessages(messages);
-  const ordered = [...normalized].sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt) || a.id.localeCompare(b.id));
+  const ordered = normalized;
   const classifications = ordered.map(message => ({ message, classification: classifyUloMessage(message.body) }));
   const issueHistory = compactDistinct(classifications.map(({ classification, message }) => `${categoryFor(classification, message.body)} (${classification.intent})`));
   const troubleshooting = compactDistinct(classifications

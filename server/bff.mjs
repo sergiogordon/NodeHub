@@ -2164,7 +2164,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             accountId: session.tenantId,
             metadata: { route: isDraft ? "draft" : "batch", quantity: consumed },
           });
-          json(res, 200, result, requestId, allowedOrigin);
+          // The durable boundary can outlive this session. Defer publication
+          // on both hosts until every queued write has completed; the final
+          // guard is synchronous and cannot queue another unflushed mutation.
+          return () => {
+            try {
+              walletSessions.assertCurrentSession(sessionContext, session);
+              json(res, 200, result, requestId, allowedOrigin);
+            } catch (error) {
+              json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_ASSIST_REQUEST_FAILED"), requestId, allowedOrigin);
+            }
+          };
         }
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_ASSIST_REQUEST_FAILED"), requestId, allowedOrigin);
@@ -2557,6 +2567,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
   const durableBffRequestHandler = async function durableBffRequestHandler(req, res) {
     let failure = null;
+    let publish = null;
     try {
       await storage.hydrate();
     } catch (error) {
@@ -2564,7 +2575,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
     if (!failure) {
       try {
-        await handleRequest(req, res);
+        publish = await handleRequest(req, res);
       } catch (error) {
         failure = error;
       }
@@ -2576,7 +2587,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     } catch (error) {
       failure ??= error;
     }
-    if (!failure) return;
+    if (!failure) {
+      if (typeof publish === "function") publish();
+      return;
+    }
     if (!bufferedResponse && res.headersSent) {
       // `headersSent` is true on both runtimes once the handler calls `end()`,
       // but only the Cloudflare bridge buffers: `runNodeHandler` collects the

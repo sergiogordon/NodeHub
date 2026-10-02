@@ -168,7 +168,9 @@ export function parseMessageAssistBatchQuery(params = new URLSearchParams()) {
 
 export function classifyUloMessage(body) {
   const text = typeof body === "string" ? body.trim() : "";
-  const lower = text.toLocaleLowerCase();
+  // Consecutive unanswered messages form one request. Whitespace must not
+  // interrupt a safety rule when an action and its object arrive separately.
+  const lower = text.toLocaleLowerCase().replace(/\s+/g, " ");
   if (!text) return { intent: "general", risk: "review", confidence: "none", reasonCode: "EMPTY_MESSAGE" };
 
   // Credential, payment, and account-control requests never get an automatic
@@ -206,7 +208,9 @@ export function classifyUloMessage(body) {
   if (planned && !troubleshooting) intents.push("maintenance");
   // A token symbol needs denomination or financial context. Ordinary "set
   // up"/"app is up" stays ordinary even when the whole message is uppercase.
-  const tokenQuestion = bothOrders("\\bup\\b", "\\b(?:balance|tokens?|amount|worth|price)\\b", 40).test(lower)
+  const tokenContext = lower.replace(/\b(?:set|setting|sets|start|starting|boot|booting|wake|waking|sign|signing|turn|turning|back|(?:app|node) (?:is|was))\s+up\b/g, " ");
+  const tokenQuestion = bothOrders("\\bup\\b", "\\b(?:balance|tokens?|worth|price)\\b", 40).test(tokenContext)
+    || /\b(?:amount (?:of )?up|up amount)\b/.test(tokenContext)
     || /\b\d+(?:\.\d+)?\s+up\b/.test(lower)
     || /\b(?:what is|explain|meaning of)\s+(?:the\s+)?up\s*[?!.]?$/.test(lower);
   if (/\b(reward|rewards|earning|earnings|allocation|allocations|incentive|incentives)\b/i.test(lower) || tokenQuestion) {
@@ -404,16 +408,49 @@ function escalationResult({ target, source, classification, conversation, latest
   };
 }
 
-function draftBody(target, classification, recent = []) {
+// Facts belong to the current unanswered request. A positive check must be
+// explicit and current; negation, historical wording and later corrections
+// never become an acknowledgement that a check was completed.
+function confirmedTroubleshootingFact(messages, topic, positive) {
+  let confirmed = false;
+  for (const message of messages) {
+    for (const clause of message.body.toLowerCase().replace(/’/g, "'").split(/[.!?;\n]|\b(?:and|but|however)\b/)) {
+      if (!topic.test(clause)) continue;
+      const uncertain = /\b(?:not|never|no|closed|disconnected|was|were|before|previously|if|whether|will|might)\b|n't\b/.test(clause);
+      confirmed = !uncertain && positive.test(clause);
+    }
+  }
+  return confirmed;
+}
+
+function deviceFollowupContext(ordered, unanswered, hasMore) {
+  const ownerIndex = ordered.findLastIndex(message => message.isMine);
+  const prompt = ordered[ownerIndex]?.body ?? "";
+  const answer = unanswered.map(message => message.body).join("\n");
+  // Carry an issue across an owner reply only when that reply actually asks
+  // for device details and the new message supplies them. A resolved issue or
+  // a newly mentioned phone starts a fresh fact scope.
+  if (!/\b(?:which|what|please|share|provide|tell|confirm)\b/i.test(prompt)
+    || !/\b(?:model|android|device|phone)\b/i.test(prompt)
+    || /\b(?:resolved|closed|fixed|new issue)\b/i.test(prompt)
+    || !/\bandroid\s*\d+\b|\b(?:model|device)\s*(?:is|:)/i.test(answer)
+    || /\b(?:another|different|new|second)\s+(?:device|phone)\b/i.test(answer)) return { messages: [], truncated: false };
+  const prior = ordered.slice(0, ownerIndex);
+  const previousOwner = prior.findLastIndex(message => message.isMine);
+  const messages = prior.slice(previousOwner + 1);
+  return { messages, truncated: messages.length + unanswered.length + 1 > MAX_CONTEXT_MESSAGES || (hasMore === true && previousOwner < 0) };
+}
+
+function draftBody(target, classification, currentMessages = []) {
   const alias = displayAlias(target.alias);
   const leaseEnd = displayDate(target.leaseEndAt);
   const leaseWindow = leaseEnd ? ` The active lease is currently reported through ${leaseEnd} UTC.` : " The active lease is present, but its end date was not returned.";
   const nodeStatus = statusEvidence(target);
-  const supplied = recent.filter(message => !message.isMine).map(message => message.body.toLowerCase()).join("\n");
+  const supplied = currentMessages.map(message => message.body.toLowerCase()).join("\n");
   switch (classification.intent) {
     case "troubleshooting": {
-      const connected = /\b(?:connected|on)\b[\s\S]{0,20}\bwi[- ]?fi\b/.test(supplied);
-      const open = /\bapp\b[\s\S]{0,20}\bopen\b/.test(supplied);
+      const connected = confirmedTroubleshootingFact(currentMessages, /\b(?:wi[- ]?fi|network|disconnected)\b/, /\b(?:connected|on)\b[\s\S]{0,20}\bwi[- ]?fi\b/);
+      const open = confirmedTroubleshootingFact(currentMessages, /\bapp\b/, /\bapp\b[\s\S]{0,20}\bopen\b/);
       const acknowledged = connected && open ? "Thanks for confirming the app is open and connected to Wi-Fi. " : "";
       return `${acknowledged}For the offline report on ${alias}, compare the current app status with NodeHub's provider-reported status: ${nodeStatus.toLowerCase()} The cause is not verified from these records. ${open ? "" : "Check whether the Unetwork app is open. "}${connected ? "" : "Check whether the device is connected to the network. "}If the app and provider still disagree, please share the current status or error and when it last reported online. Unetwork support (${MESSAGE_ASSIST_ESCALATION_DESTINATION}) can investigate persistent app or reporting issues.`;
     }
@@ -452,7 +489,7 @@ export function buildMessageAssist({ target, conversation = null, source = "upst
     subjectId,
   });
   const messages = normalized?.messages ?? [];
-  const { latest, recent, unanswered, ambiguous, truncated } = replyContext(messages, MAX_CONTEXT_MESSAGES);
+  const { ordered, latest, recent, unanswered, ambiguous, truncated } = replyContext(messages, MAX_CONTEXT_MESSAGES);
   const contextCount = recent.length;
 
   if (!target.eligibility || typeof target.eligibility !== "object") {
@@ -476,13 +513,19 @@ export function buildMessageAssist({ target, conversation = null, source = "upst
   }
 
   let classification = classifyUloMessage(unanswered.map(message => message.body).join("\n"));
+  let currentMessages = unanswered;
+  let followupTruncated = false;
   // A short answer to the owner's question keeps the preceding issue in
   // context, but an unrelated new question never inherits an old restriction.
   if (classification.intent === "general" && /\bandroid\s*\d+\b|\b(?:model|device)\s*(?:is|:)/i.test(latest.body)) {
-    const priorInbound = recent.slice(0, -unanswered.length).findLast(message => !message.isMine);
-    if (priorInbound) classification = classifyUloMessage(`${priorInbound.body}\n${latest.body}`);
+    const followup = deviceFollowupContext(ordered, unanswered, normalized?.hasMore);
+    followupTruncated = followup.truncated;
+    if (!followupTruncated && followup.messages.length) {
+      currentMessages = [...followup.messages, ...unanswered];
+      classification = classifyUloMessage(currentMessages.map(message => message.body).join("\n"));
+    }
   }
-  if (truncated || (normalized?.hasMore === true && !messages.some(message => message.isMine))) return holdResult({ target, source, classification: { intent: "general", reasonCode: "UNANSWERED_CONTEXT_TRUNCATED" }, summary: "The full unanswered history is not available within the bounded draft context. Review the conversation in Unetwork before composing a reply so earlier requests are not missed.", conversation: normalized, latest, now, contextCount });
+  if (truncated || followupTruncated || (normalized?.hasMore === true && !messages.some(message => message.isMine))) return holdResult({ target, source, classification: { intent: "general", reasonCode: "UNANSWERED_CONTEXT_TRUNCATED" }, summary: "The full unanswered history is not available within the bounded draft context. Review the conversation in Unetwork before composing a reply so earlier requests are not missed.", conversation: normalized, latest, now, contextCount });
   if (classification.intent === "escalation") {
     return escalationResult({ target, source, classification, conversation: normalized, latest, now, contextCount });
   }
@@ -499,7 +542,7 @@ export function buildMessageAssist({ target, conversation = null, source = "upst
     risk: target.status?.flagged === true ? "review" : "assist",
     confidence: classification.confidence,
     summary: `Prepared an editable ${classification.intent.replaceAll("_", " ")} reply from the unanswered ULO messages and verified context.${target.status?.flagged === true ? " The provider record marks this license flagged; inspect its record before reviewing any reply." : ""}`,
-    draft: (classification.intents ?? [classification.intent]).map(intent => draftBody(target, { ...classification, intent }, recent)).join("\n\n"),
+    draft: (classification.intents ?? [classification.intent]).map(intent => draftBody(target, { ...classification, intent }, currentMessages)).join("\n\n"),
     ...(target.status?.flagged === true ? { reasonCode: "LICENSE_FLAGGED" } : {}),
     evidence: evidenceFor(target, target.eligibility, latest, contextCount),
     limitations: [...commonLimitations(contextCount), ...(target.status?.flagged === true ? ["The provider flag's cause is not verified. This draft does not approve a license, claim, binding, eligibility, or delivery."] : [])],

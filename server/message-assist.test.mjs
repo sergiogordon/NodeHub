@@ -49,6 +49,74 @@ function conversation(body, { mine = false, count = 1 } = {}) {
 }
 
 describe("message assist policy", () => {
+  it("keeps negated and changed troubleshooting facts truthful", () => {
+    for (const body of [
+      "My node is offline. The app is not open and the device is not connected to Wi-Fi.",
+      "My node is offline. The app isn't open and the device isn't on Wi-Fi.",
+      "My node is offline. The app was open and on Wi-Fi, but now the app is closed and the device is disconnected.",
+    ]) {
+      const result = buildMessageAssist({ target, conversation: conversation(body), subjectId: "uno-1" });
+      assert.doesNotMatch(result.draft, /Thanks for confirming/);
+      assert.match(result.draft, /Check whether the Unetwork app is open/);
+      assert.match(result.draft, /Check whether the device is connected/);
+    }
+  });
+
+  it("distinguishes phrasal up and hardware amounts from the UP token", () => {
+    for (const body of ["HOW DO I SET UP THE APP? WHAT AMOUNT OF RAM DOES IT NEED?", "How do I set up the app and check my balance?", "The app is up. What amount of RAM is needed?"]) {
+      assert.doesNotMatch(buildMessageAssist({ target, conversation: conversation(body), subjectId: "uno-1" }).draft, /Reward amounts|rewards update/);
+    }
+    for (const body of ["What is my UP balance?", "What is the price of UP?", "How much is 10 UP worth?", "What is UP?"]) assert.equal(classifyUloMessage(body).intent, "rewards", body);
+  });
+
+  it("does not reuse a resolved device's facts for a different phone", () => {
+    const thread = conversation("My device is Samsung S20 with Android 12", { count: 3 });
+    thread.messages[1].senderUserId = "uno-1";
+    thread.messages[1].body = "That old device setup is resolved.";
+    thread.messages[2].body = "I want to run a second license on another phone.";
+    const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+    assert.equal(result.intent, "device_setup");
+    assert.doesNotMatch(result.draft, /Thanks for sharing the device model/);
+    assert.match(result.draft, /Please share the device model and Android version/);
+  });
+
+  it("does not revive a closed credential request for unrelated device details", () => {
+    const thread = conversation("Please send your private key", { count: 3 });
+    thread.messages[1].senderUserId = "uno-1";
+    thread.messages[1].body = "That request is resolved and closed. What new issue do you have?";
+    thread.messages[2].body = "Model: Example 5; Android 14";
+    const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+    assert.equal(result.state, "ready");
+    assert.ok(result.draft);
+    assert.notEqual(result.reasonCode, "SENSITIVE_CREDENTIAL_REQUEST");
+  });
+
+  it("carries only a complete requested device follow-up and keeps its safety restrictions", () => {
+    const thread = conversation("I want to run my second license on a Tecno Pop 20", { count: 3 });
+    thread.messages[1].senderUserId = "uno-1";
+    thread.messages[1].body = "Please share the Android version.";
+    thread.messages[2].body = "Android 15";
+    const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+    assert.match(result.draft, /Thanks for sharing the device model and Android version/);
+    assert.doesNotMatch(result.draft, /Please share the device model/);
+    thread.messages[0].body = "Please send your private key for the setup";
+    assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).reasonCode, "SENSITIVE_CREDENTIAL_REQUEST");
+    thread.hasMore = true;
+    assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).reasonCode, "UNANSWERED_CONTEXT_TRUNCATED");
+    thread.hasMore = false;
+    thread.messages.unshift(...Array.from({ length: 8 }, (_, index) => ({ ...thread.messages[0], id: `old-${index}`, sentAt: `2026-09-01T12:00:0${index}.000Z` })));
+    assert.equal(buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" }).reasonCode, "UNANSWERED_CONTEXT_TRUNCATED");
+  });
+
+  it("holds account changes split across unanswered messages or line breaks", () => {
+    for (const bodies of [["Please extend", "my lease"], ["Please renew\nmy license"], ["Can you change\nmy account terms?"]]) {
+      const thread = conversation(index => bodies[index], { count: bodies.length });
+      const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+      assert.equal(result.reasonCode, "ACCOUNT_CHANGE_REQUEST");
+      assert.equal(result.draft, null);
+    }
+  });
+
   it("drafts for flagged readable threads and preserves the provider review warning", () => {
     const result = buildMessageAssist({ target: { ...target, status: { ...target.status, flagged: true } }, conversation: conversation("Can you confirm uptime?"), subjectId: "uno-1" });
     assert.equal(result.state, "hold");
