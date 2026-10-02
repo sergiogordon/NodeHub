@@ -383,15 +383,28 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const copyReply = async () => {
     if (busy || !draft.trim()) return;
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("");
+    let copied = false;
     try {
       if (supportRun?.availability === 'generated') await submitSupportRunFeedback(supportRun.runId, draft === supportRun.customerDraft ? "approved_unchanged" : "approved_edited", draft, controller.signal);
-      await navigator.clipboard.writeText(draft);
+      if (controller.signal.aborted) return;
+      try {
+        await navigator.clipboard.writeText(draft);
+      } catch {
+        // Manual selection is only a clipboard fallback, after server review.
+        if (!controller.signal.aborted) {
+          requestAnimationFrame(() => { if (!controller.signal.aborted) { composerRef.current?.focus(); composerRef.current?.select(); } });
+          setNotice("Clipboard access is unavailable. Select your reply and copy it with Ctrl+C or ⌘C.");
+        }
+        return;
+      }
+      copied = true;
+      if (controller.signal.aborted) return;
       if (supportRun?.availability === 'generated') await recordSupportRunCopy(supportRun.runId, controller.signal);
       if (!controller.signal.aborted) setNotice("Copied. Paste your reply into Unetwork to send it. Your draft stays here.");
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
-        requestAnimationFrame(() => { if (!controller.signal.aborted) { composerRef.current?.focus(); composerRef.current?.select(); } });
-        setNotice("Clipboard access is unavailable. Select your reply and copy it with Ctrl+C or ⌘C.");
+        setNotice(copied ? `Your reply reached the clipboard, but its current review could not be verified. Do not use it until you refresh and review the conversation. ${errorText(error)}` : `Your reply was not approved for copying. ${errorText(error)}`);
+        if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized();
       }
     } finally {
       if (pending.current === controller) pending.current = null;

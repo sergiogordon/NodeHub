@@ -47,7 +47,10 @@ try {
     const page = await context.newPage(); page.setDefaultTimeout(10000);
     page.on("pageerror", error => report.browserErrors.push(String(error)));
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.fallback() : route.abort("blockedbyclient"));
-    await page.addInitScript(() => { localStorage.setItem("nodehub-theme", "dark"); Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { globalThis.__copied = text; } } }); });
+    await page.addInitScript(() => { localStorage.setItem("nodehub-theme", "dark"); globalThis.__clipboardCalls = 0; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { globalThis.__clipboardCalls++; if (globalThis.__clipboardFailure) throw new Error("synthetic clipboard denial"); globalThis.__copied = text; } } }); });
+    let feedbackFailure = null, copyFailure = null, feedbackRequests = 0, copyRequests = 0;
+    await page.route("**/api/licenses/messaging/support-brain/runs/*/feedback", route => { feedbackRequests++; return feedbackFailure ? route.fulfill({ status: feedbackFailure.status, json: { error: { code: feedbackFailure.code } } }) : route.fallback(); });
+    await page.route("**/api/licenses/messaging/support-brain/runs/*/copied", route => { copyRequests++; return copyFailure ? route.fulfill({ status: copyFailure.status, json: { error: { code: copyFailure.code } } }) : route.fallback(); });
     let calls = 0, mode = "ok", release, gate;
     await page.route("**/api/licenses/messaging/inbox?**", async route => {
       const response = await route.fetch(), body = await response.json();
@@ -123,6 +126,35 @@ try {
       await page.getByText("Copied. Paste your reply into Unetwork to send it. Your draft stays here.", { exact: true }).waitFor();
       assert.equal(confirmRequests, 0);
     });
+    await check(`${width}: stale and rejected review never fall back to copying`, async () => {
+      const composer = page.locator("textarea.message-composer-input");
+      const text = await composer.inputValue(); const clipboardCalls = await page.evaluate(() => globalThis.__clipboardCalls); const copiedRequests = copyRequests;
+      for (const failure of [{ status: 409, code: "SUPPORT_RUN_STALE_INPUT" }, { status: 403, code: "SUPPORT_RUN_BINDING_INVALID" }]) {
+        feedbackFailure = failure; await composer.evaluate(input => input.setSelectionRange(2, 2));
+        await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+        await page.getByText("Your reply was not approved for copying.", { exact: false }).waitFor();
+        assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls); assert.equal(copyRequests, copiedRequests);
+        assert.equal(await composer.inputValue(), text); assert.deepEqual(await composer.evaluate(input => [input.selectionStart, input.selectionEnd]), [2, 2]);
+        assert.doesNotMatch(await page.locator("body").innerText(), /Clipboard access is unavailable/);
+      }
+      await page.screenshot({ path: `${out}/review-failure-${width}.png`, fullPage: true }); feedbackFailure = null;
+    });
+    await check(`${width}: approved review permits only actual clipboard-failure manual fallback`, async () => {
+      const reviews = feedbackRequests, receipts = copyRequests; await page.evaluate(() => { globalThis.__clipboardFailure = true; });
+      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await page.getByText("Clipboard access is unavailable.", { exact: false }).waitFor();
+      await page.waitForFunction(() => { const input = document.querySelector("textarea.message-composer-input"); return input.selectionStart === 0 && input.selectionEnd === input.value.length; });
+      assert.equal(feedbackRequests, reviews + 1); assert.equal(copyRequests, receipts); assert.equal(confirmRequests, 0);
+      await page.screenshot({ path: `${out}/clipboard-fallback-${width}.png`, fullPage: true }); await page.evaluate(() => { globalThis.__clipboardFailure = false; });
+    });
+    await check(`${width}: copy receipt failure warns against use without claiming clipboard denial`, async () => {
+      copyFailure = { status: 409, code: "SUPPORT_RUN_STALE_INPUT" }; const clipboardCalls = await page.evaluate(() => globalThis.__clipboardCalls);
+      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await page.getByText("Your reply reached the clipboard, but its current review could not be verified.", { exact: false }).waitFor();
+      assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls + 1); assert.doesNotMatch(await page.locator("body").innerText(), /Clipboard access is unavailable/);
+      copyFailure = null; await page.getByRole("button", { name: "Copy reply", exact: true }).click(); await page.getByText("Copied. Paste your reply into Unetwork to send it. Your draft stays here.", { exact: true }).waitFor();
+      assert.equal(confirmRequests, 0);
+    });
     await check(`${width}: human review retains separate send confirmation`, async () => {
       await back(); allowReview = true; mode = "review"; await open("Current operator");
       await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByRole("button", { name: "Review reply", exact: true }).waitFor();
@@ -148,6 +180,15 @@ try {
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), originalText);
       assert.equal(confirmRequests, 0);
       await page.screenshot({ path: `${out}/history-hold-${width}.png`, fullPage: true });
+    });
+    await check(`${width}: expired review cannot copy or offer manual copy`, async () => {
+      await back(); allowReview = false; mode = "ok"; await open("Current operator");
+      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
+      feedbackFailure = { status: 401, code: "SIGN_IN_REQUIRED" }; const clipboardCalls = await page.evaluate(() => globalThis.__clipboardCalls); const receipts = copyRequests;
+      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await page.getByText("Your reply was not approved for copying.", { exact: false }).waitFor();
+      assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls); assert.equal(copyRequests, receipts); assert.equal(confirmRequests, 0);
+      assert.doesNotMatch(await page.locator("body").innerText(), /Clipboard access is unavailable/);
     });
     await context.close();
   }

@@ -9,6 +9,16 @@ import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 const origin = "http://localhost:5173";
 const route = "/api/licenses/messaging/support-brain/runs";
 
+test("memory-only Node startup refuses native paid assistance on every restart before any provider call", () => {
+  let calls = 0;
+  const env = { NODE_ENV: "development", BFF_MODE: "live", SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: "synthetic-tenant", SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" };
+  for (let restart = 0; restart < 2; restart++) {
+    assert.throws(() => createBffRequestHandler({ env, upstreamFetch: async () => { calls++; throw new Error("No external call allowed"); } }), { code: "SUPPORT_RUN_DURABLE_STORAGE_REQUIRED", status: 503 });
+  }
+  assert.equal(calls, 0);
+  assert.doesNotThrow(() => createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "0" } }), "the default Node rollback remains available without native model assistance");
+});
+
 async function harness(t, gates = {}) {
   const account = privateKeyToAccount(generatePrivateKey());
   const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());

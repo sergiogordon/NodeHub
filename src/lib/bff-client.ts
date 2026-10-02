@@ -1306,6 +1306,11 @@ export function licenseMessagingErrorMessage(code: string) {
     UPSTREAM_SUBJECT_MISMATCH: "Unetwork returned messaging eligibility for a different account. NodeHub stopped this request; nothing was sent.",
     DEMO_SESSION_REQUIRED: "This demo session cannot read a broadcast audience. Sign in to the demo account again.",
     SIGN_IN_REQUIRED: "Your session ended. Sign in again to continue.",
+    SUPPORT_RUN_STALE_INPUT: "The conversation changed. Refresh it and review a new reply before copying or sending.",
+    SUPPORT_RUN_BINDING_INVALID: "NodeHub could not verify this reply's conversation. Refresh and review the conversation again.",
+    SUPPORT_RUN_NOT_FOUND: "This reply review is unavailable. Refresh the conversation and prepare a new review.",
+    SUPPORT_RUN_FEEDBACK_INVALID: "NodeHub could not approve this reply. Review the text and try again.",
+    SUPPORT_RUN_COPY_INVALID: "This reply has no current approval for copying. Refresh and review it again.",
   };
   return messages[code] ?? "NodeHub could not complete this message request. Refresh the license and try again.";
 }
