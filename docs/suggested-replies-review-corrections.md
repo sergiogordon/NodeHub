@@ -50,3 +50,27 @@ or financial action was performed. Parent approval and independent re-review
 remain before publication. The original Library screenshot transfer and
 deliverable upload limitations are reported in the evidence handoff; local
 fixture checks are not customer or deployed acceptance.
+
+## Subsequent false-confirmation correction
+
+Re-review found one remaining P2: “cannot remain open/stay connected” and
+“Is the app open and connected to Wi-Fi?” still became confirmed checks. The
+clause splitter discarded question punctuation and failed to carry inability
+or question modality across joined checks. Sentence punctuation is now retained
+before clause evaluation. Questions, inability, instructions, uncertainty and
+historical wording cannot confirm completed checks. This uncertainty applies
+to the joined checks in that sentence; a later clear positive sentence can
+confirm them. When uncertain, the draft omits the acknowledgement and retains
+the app/network checks. Ordinary positive statements remain acknowledged.
+
+Two new policy tests cover cannot/can't/curly-apostrophe contractions, unable,
+questions with/without question marks, declarative questions, requests,
+instructions, uncertainty, past status, positive assertions/fragments and
+later corrections. The browser suite adds both exact reviewer examples at
+every required width. Affected tests pass **82/82**; rendered checks pass
+**112/112**, no browser exceptions. Full verification with the same separate
+Windows overlay passes **1,165/1,165** server/storage, **127/127** CI and
+**12/12** provider checks, zero failures, skips or cancellations; all other
+verify gates pass. This change is confined to troubleshooting fact evaluation,
+regressions and evidence. Classification, editable flagged drafts, sensitive
+review, authorization and send confirmation are unchanged.
