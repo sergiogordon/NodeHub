@@ -1374,12 +1374,13 @@ export async function readEnvelope<T>(path: string, fetcher: typeof fetch = fetc
   }
 }
 
-async function messagingCommand<T>(path: string, body: object, validate: (result: any) => T, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<T> {
+async function messagingCommand<T>(path: string, body: object, validate: (result: any) => T, signal?: AbortSignal, fetcher: typeof fetch = fetch, timeoutMs = 45000, timeoutCode?: string): Promise<T> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   if (signal?.aborted) cancel();
   else signal?.addEventListener("abort", cancel, { once: true });
-  const timer = setTimeout(cancel, 45000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; cancel(); }, timeoutMs);
   try {
     controller.signal.throwIfAborted();
     const response = await fetcher(path, {
@@ -1396,6 +1397,7 @@ async function messagingCommand<T>(path: string, body: object, validate: (result
     return validate(result);
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (timedOut && timeoutCode) throw new LicenseMessagingError(timeoutCode, 504);
     if (error instanceof LicenseMessagingError) throw error;
     throw new LicenseMessagingError("MESSAGING_REQUEST_FAILED", 503);
   } finally {
@@ -1424,6 +1426,10 @@ export function confirmLicenseMessage(confirmationId: string, licenseId: string,
 }
 
 const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
+// Support creation includes serial ownership/provider reads before and after
+// the 30-second model pipeline. Keep send/feedback timers separate. Uncertain
+// support requests retain their key so even a lost response cannot buy a rerun.
+export const SUPPORT_RUN_TIMEOUT_MS = 240000;
 function validateSupportRun(value: unknown): SupportRun {
   if (!isRecord(value) || !safeMessagingId(value.runId) || !safeMessagingId(value.conversationRef)
     || !safeMessagingId(value.licenseId) || typeof value.scopeId !== "string"
@@ -1454,7 +1460,7 @@ export function createSupportRun(input: { licenseId: string; conversationId: str
     const run = validateSupportRun(result.data);
     if (run.licenseId !== input.licenseId || input.conversationId.startsWith("threadref-") && run.conversationRef !== input.conversationId || input.expectedLatestMessageId && run.latestMessageId !== input.expectedLatestMessageId) throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
     return run;
-  }, signal, fetcher);
+  }, signal, fetcher, SUPPORT_RUN_TIMEOUT_MS, "SUPPORT_RUN_TIMEOUT");
 }
 
 export function getSupportRun(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {

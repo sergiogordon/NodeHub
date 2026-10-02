@@ -167,6 +167,18 @@ profile without D1 refuses `SUPPORT_ASSIST_ENABLED=1` at startup with
 storage remains available for default-off legacy assistance and synthetic fixtures;
 it cannot reset or bypass a paid pilot's cumulative reservations.
 
+Support creation has a separate four-minute client deadline for ownership/provider
+preflight, the bounded 30-second model pipeline, final authorization and durable
+writes; reviewed send commands keep their existing timeout. A timed-out or lost
+response may leave server work running. The browser retains that attempt's random
+idempotency key until a terminal result, including in-progress replies, navigation
+and same-tab reload. Session storage contains only an opaque scope hash and the
+request key, not customer text or credentials. Retry retrieves the original durable
+reservation and does not automatically launch another paid run. If session storage
+is blocked, memory still covers navigation/retry; reload recovery is unavailable.
+An interrupted run can remain unavailable and require administrator review; this
+does not refund/delete its reservation. There is no automatic generation retry.
+
 1. **Preferred cumulative publication:** with parent approval, publish this branch as a draft PR against main `53c7035`, explicitly including the unmerged PR41 corrections and its two follow-up fixes. Leave PR41 unchanged until the parent decides whether to supersede it. PR42 is already included via main and is not a stack dependency. If PR41 lands first, refresh main and cherry-pick only the Luna additions onto that reviewed base; resolve overlap and repeat verification. A stack against PR41's old SHA is not ready for merge because it lacks PR42 integration. In either route run the official Code Review on the final published SHA, resolve findings and verify that SHA. No push/open/merge/deploy was performed here.
 2. Review `migrations/0017_support_runs.sql`. PR39's 0016 is reserved, not copied into the executable migrations directory. A pinned **test-only** PR39 migration in `server/fixtures/reserved-pr39/` proves the combined 0001â€“0015 â†’ PR39 0016 â†’ support 0017 replay with existing records, and also proves later PR39 application after standalone support 0017. Runtime/CLI do not load that fixture. The support migration creates only tenant-bound runs/idempotency/payload constraints and indexes; it does not activate scans or delivery. Review the actual remote migration inventory before applying anything, and repeat the collision check if PR39 changes. The deployment workflow does not apply migrations; approved staging/production D1 application remains separate. Existing DB/storage-key bindings remain required.
 3. For one approved tenant, approve the exact OpenAI transmission packet above,

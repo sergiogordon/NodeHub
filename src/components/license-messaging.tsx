@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import { confirmLicenseMessage, createSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type SupportRun, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
 import { formatDate, formatTimestampUtc, formatRewards } from "../lib/reward-format";
+import { supportRunAttempts } from "../lib/support-run-attempts";
 import type { SupportDataView } from "../lib/support-data";
 import { clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
 import { operatorContextHref } from "../lib/operator-context";
@@ -43,6 +44,9 @@ function supportFailureText(code: string) {
     SUPPORT_WINDOW_TOO_LARGE: "The last 48 hours exceed the safe message limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
     SUPPORT_CONTEXT_TOO_LARGE: "The last 48 hours exceed the safe text limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
     MODEL_INPUT_TOO_LARGE: "The conversation exceeds Luna's safe input limit. Your text is kept. Review it in Unetwork and continue editing manually.",
+    SUPPORT_RUN_TIMEOUT: "Reply preparation outlasted this page's wait. The server may still finish. Try Suggest reply again to retrieve the same run; your text is kept.",
+    RUN_IN_PROGRESS: "Your existing reply run has not completed. Retry to retrieve that same run. If it stays unavailable, continue editing manually and ask an administrator to check it.",
+    SUPPORT_RUN_RECOVERY_LIMIT: "Several prior requests have no confirmed result. Continue editing manually and ask an administrator to check them before starting more runs.",
   };
   return reasons[code] ?? `Reply preparation failed (${code}). Your text is kept. Try Suggest reply again.`;
 }
@@ -363,17 +367,22 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     if (busy || modelPending.current || !data.conversationRef) return;
     const controller = new AbortController(); modelPending.current = controller;
     const original = draft; const replace = assistApplied;
+    const selection = { identity, licenseId, conversationRef: data.conversationRef, latestMessageId: conversation?.messages.at(-1)?.id ?? null };
     setModelBusy(true); setModelError("");
     try {
-      const run = await createSupportRun({ licenseId, conversationId: data.conversationRef, idempotencyKey: crypto.randomUUID(), expectedLatestMessageId: conversation?.messages.at(-1)?.id }, controller.signal);
+      const idempotencyKey = await supportRunAttempts.reserve(selection);
+      if (controller.signal.aborted) return;
+      const run = await createSupportRun({ licenseId, conversationId: data.conversationRef, idempotencyKey, expectedLatestMessageId: conversation?.messages.at(-1)?.id }, controller.signal);
       if (controller.signal.aborted) return;
       if (run.licenseId !== licenseId || run.conversationRef !== data.conversationRef || run.latestMessageId !== conversation?.messages.at(-1)?.id) throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
+      if (run.reason !== "RUN_IN_PROGRESS") await supportRunAttempts.complete(selection, idempotencyKey);
+      if (controller.signal.aborted) return;
       setSupportRun(run);
       if (run.customerDraft && latestDraft.current === original && (!original.trim() || replace)) { setDraft(run.customerDraft); setAssistApplied(true); setDraftStatus("idle"); }
       else if (run.customerDraft) setNotice("Your edits are kept. Review the suggested alternative above.");
     } catch (error) {
       if (!controller.signal.aborted) {
-        setModelError(error instanceof LicenseMessagingError ? error.code : "SUPPORT_RUN_REQUEST_FAILED");
+        setModelError(error instanceof LicenseMessagingError ? error.code : error instanceof Error && error.message === "SUPPORT_RUN_RECOVERY_LIMIT" ? error.message : "SUPPORT_RUN_REQUEST_FAILED");
         if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized();
       }
     } finally { if (modelPending.current === controller) modelPending.current = null; if (!controller.signal.aborted) setModelBusy(false); }
@@ -457,7 +466,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
               <p>{supportRun.availability === "generated" ? "Suggested reply ready for your review." : supportRun.availability === "no_reply" ? "No unanswered message in the last 48 hours needs a reply." : "Reply draft unavailable. Your text is kept."}</p>
               {supportRun.historyWindow && <p className="panel-note">Context: {formatTimestampUtc(supportRun.historyWindow.startAt)} to {formatTimestampUtc(supportRun.historyWindow.endAt)} UTC.</p>}
               {supportRun.provenance && <p className="panel-note">{[supportRun.provenance.provider, supportRun.provenance.modelVersion, supportRun.provenance.knowledgeVersion].filter(Boolean).join(" · ")}</p>}
-              {supportRun.reason && supportRun.reason !== "NO_UNANSWERED_MESSAGE_IN_WINDOW" && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before Luna can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before Luna can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "Luna requires approved server-side API access." : ["SUPPORT_CONTEXT_TOO_LARGE", "MODEL_INPUT_TOO_LARGE"].includes(supportRun.reason) ? supportFailureText(supportRun.reason) : supportRun.reason.replaceAll("_", " ")}</p>}
+              {supportRun.reason && supportRun.reason !== "NO_UNANSWERED_MESSAGE_IN_WINDOW" && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before Luna can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before Luna can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "Luna requires approved server-side API access." : ["SUPPORT_CONTEXT_TOO_LARGE", "MODEL_INPUT_TOO_LARGE", "RUN_IN_PROGRESS"].includes(supportRun.reason) ? supportFailureText(supportRun.reason) : supportRun.reason.replaceAll("_", " ")}</p>}
               {supportRun.reviewReasons.includes("provider_flag") && <p>The provider flagged this license. Review its record and the conversation before replying.</p>}
               {supportRun.provenance?.toneCheck && <p className="panel-note">Tone reviewed: engaged, understanding, natural and personable.</p>}
               {supportRun.customerDraft && draft !== supportRun.customerDraft && <><p className="whitespace-pre-wrap">{supportRun.customerDraft}</p><Button type="button" variant="outline" size="sm" disabled={busy || modelBusy} onClick={() => useAssistDraft(supportRun.customerDraft!)}>Use suggested draft</Button></>}

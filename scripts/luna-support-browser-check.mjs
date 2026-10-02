@@ -52,6 +52,7 @@ try {
     await page.route("**/api/licenses/messaging/support-brain/runs/*/feedback", route => { feedbackRequests++; return feedbackFailure ? route.fulfill({ status: feedbackFailure.status, json: { error: { code: feedbackFailure.code } } }) : route.fallback(); });
     await page.route("**/api/licenses/messaging/support-brain/runs/*/copied", route => { copyRequests++; return copyFailure ? route.fulfill({ status: copyFailure.status, json: { error: { code: copyFailure.code } } }) : route.fallback(); });
     let calls = 0, mode = "ok", release, gate;
+    const runRequests = [], runResponses = [];
     await page.route("**/api/licenses/messaging/inbox?**", async route => {
       const response = await route.fetch(), body = await response.json();
       const item = body.data.items.find(row => row.licenseId === licenseId) ?? body.data.items[0];
@@ -60,10 +61,14 @@ try {
     });
     await page.route("**/api/licenses/messaging/support-brain/runs", async route => {
       calls++;
+      runRequests.push(JSON.parse(route.request().postData()));
       if (mode === "error") return route.fulfill({ status: 503, json: { error: { code: "MODEL_UNAVAILABLE" } } });
       if (mode === "pilot-limit") return route.fulfill({ status: 429, json: { error: { code: "SUPPORT_RUN_PILOT_LIMIT" } } });
       if (mode === "window-incomplete") return route.fulfill({ status: 409, json: { error: { code: "SUPPORT_WINDOW_INCOMPLETE" } } });
       const response = await route.fetch(), body = await response.json();
+      runResponses.push(body.data);
+      if (mode === "lost-response") return route.abort("timedout");
+      if (mode === "in-progress") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: "RUN_IN_PROGRESS", deliveryPermission: "prohibited" };
       if (mode === "delay") await gate;
       if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
       if (mode === "malformed") body.data.licenseId = "foreign-license";
@@ -125,6 +130,17 @@ try {
       await page.getByRole("button", { name: "Copy reply", exact: true }).click();
       await page.getByText("Copied. Paste your reply into Unetwork to send it. Your draft stays here.", { exact: true }).waitFor();
       assert.equal(confirmRequests, 0);
+    });
+    await check(`${width}: lost response, reload and in-progress retry recover the same reserved run`, async () => {
+      mode = "lost-response"; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
+      await page.getByText("Reply preparation failed", { exact: false }).waitFor();
+      const key = runRequests.at(-1).idempotencyKey, runId = runResponses.at(-1).runId;
+      await back(); await page.reload(); await open("Current operator");
+      mode = "in-progress"; await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
+      await page.getByText("Your existing reply run has not completed.", { exact: false }).waitFor();
+      assert.equal(runRequests.at(-1).idempotencyKey, key); assert.equal(runResponses.at(-1).runId, runId);
+      mode = "ok"; await page.getByRole("button", { name: "Suggest reply", exact: true }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
+      assert.equal(runRequests.at(-1).idempotencyKey, key); assert.equal(runResponses.at(-1).runId, runId); assert.equal(confirmRequests, 0);
     });
     await check(`${width}: stale and rejected review never fall back to copying`, async () => {
       const composer = page.locator("textarea.message-composer-input");

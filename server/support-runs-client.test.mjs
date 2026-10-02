@@ -1,11 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSupportRun } from "../src/lib/bff-client.ts";
+import { createSupportRun, SUPPORT_RUN_TIMEOUT_MS } from "../src/lib/bff-client.ts";
 
 const input = { licenseId: "license-one", conversationId: "threadref-" + "a".repeat(40), expectedLatestMessageId: "latest-one", idempotencyKey: "request-one" };
 const stamp = "2026-10-02T10:00:00Z";
 const run = { runId: "run-one", scopeId: input.conversationId, conversationRef: input.conversationId, licenseId: input.licenseId, latestMessageId: "latest-one", unansweredMessageIds: ["latest-one"], availability: "generated", customerDraft: "Thanks for sharing the details.", historyPartial: false, reviewReasons: ["operator_review"], deliveryPermission: "copy_only", summary: "Draft ready", reason: null, approvedAt: null, copiedAt: null, verifiedSentAt: null, createdAt: stamp, updatedAt: stamp };
 const response = data => async () => Response.json({ version: 1, ok: true, state: "ok", data });
+
+test("support creation remains pending beyond the shared messaging deadline and can return its draft", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] }); let finish, signal;
+  const pending = createSupportRun(input, undefined, async (_, options) => { signal = options.signal; return new Promise(resolve => { finish = () => resolve(Response.json({ version: 1, ok: true, data: run })); }); });
+  t.mock.timers.tick(45001); assert.equal(signal.aborted, false);
+  t.mock.timers.tick(SUPPORT_RUN_TIMEOUT_MS - 45002); assert.equal(signal.aborted, false);
+  finish(); assert.equal((await pending).runId, run.runId);
+});
+
+test("support deadline reports uncertainty distinctly and aborts only at its own bounded limit", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = createSupportRun(input, undefined, async (_, options) => new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true })));
+  const rejected = assert.rejects(pending, { code: "SUPPORT_RUN_TIMEOUT", status: 504 });
+  t.mock.timers.tick(SUPPORT_RUN_TIMEOUT_MS); await rejected;
+});
 
 test("client binds model draft to license, selected conversation and latest message without sending", async () => {
   let called;

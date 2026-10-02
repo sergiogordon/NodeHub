@@ -140,6 +140,18 @@ test("BFF enforces the cumulative ten-run envelope before an eleventh external g
   assert.equal(h.state.calls.length, 20);
 });
 
+test("uncertain run recovery during generation and after restart reuses one durable pilot slot", async t => {
+  let entered, release; const started = new Promise(resolve => { entered = resolve; }); const gate = new Promise(resolve => { release = resolve; });
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" }, onModel: async state => { if (state.calls.length === 1) { entered(); await gate; } } });
+  const first = h.call(route, h.input); await started;
+  const pending = await h.call(route, h.input); assert.equal(pending.status, 200); assert.equal(pending.body.data.reason, "RUN_IN_PROGRESS"); assert.equal(h.state.calls.length, 1);
+  h.restart(); const recovered = await h.call(route, h.input); assert.equal(recovered.body.data.runId, pending.body.data.runId); assert.equal(h.state.calls.length, 1);
+  release(); const completed = await first; assert.equal(completed.body.data.availability, "generated");
+  const retry = await h.call(route, h.input); assert.equal(retry.body.data.runId, completed.body.data.runId); assert.equal(retry.body.data.customerDraft, completed.body.data.customerDraft);
+  assert.equal(h.state.calls.length, 2, "only the original draft/tone calls run");
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+});
+
 test("ownership failure and a new reply during model generation cannot expose a draft", async t => {
   const gates = { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" };
   const foreign = await harness(t, { env: gates }); foreign.state.owner = "0x" + "a".repeat(40);
