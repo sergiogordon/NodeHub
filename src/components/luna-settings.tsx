@@ -49,7 +49,7 @@ export function LunaSettings({ demo = false, onUnauthorized = noop }: { demo?: b
     keyInput.current.value = "";
     void perform({ action: "save_key", revision: settings.revision, apiKey });
   }
-  return <Card id="luna-settings"><CardHeader><div className="flex flex-wrap items-center gap-2"><CardTitle>Luna suggested replies</CardTitle><Badge variant={settings?.enabled ? "success" : "muted"}>{settings?.enabled ? "Enabled" : "Disabled"}</Badge></div>
+  return <Card id="luna-settings"><CardHeader><div className="flex flex-wrap items-center gap-2"><CardTitle>Luna suggested replies</CardTitle><Badge variant={settings?.enabled ? "success" : "muted"}>{settings ? settings.enabled ? "Enabled" : "Disabled" : demo ? "Demo" : loading ? "Checking" : "Unavailable"}</Badge></div>
     <p className="panel-note mt-1">Use your own OpenAI key for conversation-aware drafts and a separate tone review. You review and edit every reply.</p></CardHeader><CardContent className="space-y-4">
     {demo ? <p className="state-callout p-4 text-sm">Luna setup is available after connecting your own account. Demo replies use synthetic fixtures.</p> : <>
       {loading && <p role="status">Loading Luna settings…</p>}
