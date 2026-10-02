@@ -49,6 +49,61 @@ function conversation(body, { mine = false, count = 1 } = {}) {
 }
 
 describe("message assist policy", () => {
+  it("never confirms inability, uncertainty, instructions or questions as completed checks", () => {
+    for (const detail of [
+      "The app cannot remain open and the device cannot stay connected to Wi-Fi.",
+      "The app can't remain open and the device can't stay connected to Wi-Fi.",
+      "The app can’t remain open and the device can’t stay connected to Wi-Fi.",
+      "The app can not remain open and connected to Wi-Fi.",
+      "I am unable to keep the app open and connected to Wi-Fi.",
+      "The app is unable to stay open and connected to Wi-Fi.",
+      "Is the app open and connected to Wi-Fi?",
+      "Is the app open and connected to Wi-Fi",
+      "The app is open and connected to Wi-Fi?",
+      "Can you confirm that the app is open and connected to Wi-Fi?",
+      "Could the app be open and connected to Wi-Fi",
+      "I wonder whether the app is open and connected to Wi-Fi.",
+      "Please check that the app is open and connected to Wi-Fi.",
+      "Keep the app open and connected to Wi-Fi.",
+      "Make sure the app is open and connected to Wi-Fi.",
+      "I am not sure the app is open and connected to Wi-Fi.",
+      "I think the app is open and connected to Wi-Fi.",
+      "The app should remain open and connected to Wi-Fi.",
+      "The app might be open and connected to Wi-Fi.",
+      "The app was open and connected to Wi-Fi.",
+    ]) {
+      const result = buildMessageAssist({ target, conversation: conversation(`My node is offline. ${detail}`), subjectId: "uno-1" });
+      assert.equal(result.state, "ready", detail);
+      assert.equal(result.intent, "troubleshooting", detail);
+      assert.doesNotMatch(result.draft, /Thanks for confirming/, detail);
+      assert.match(result.draft, /Check whether the Unetwork app is open/, detail);
+      assert.match(result.draft, /Check whether the device is connected/, detail);
+    }
+  });
+
+  it("retains explicit positive checks and scopes question uncertainty to its sentence", () => {
+    for (const detail of [
+      "The app is open and connected to Wi-Fi.",
+      "I can confirm the app is open and connected to Wi-Fi.",
+      "App open and on Wi-Fi.",
+      "The app is open and the device is connected to Wi-Fi!",
+      "The app is open. The device is on Wi-Fi.",
+      "The app is open and on Wi-Fi. Why is the node offline?",
+      "Is the app open? The app is open and on Wi-Fi now.",
+    ]) {
+      const result = buildMessageAssist({ target, conversation: conversation(`My node is offline. ${detail}`), subjectId: "uno-1" });
+      assert.match(result.draft, /Thanks for confirming the app is open and connected to Wi-Fi/, detail);
+      assert.doesNotMatch(result.draft, /Check whether the/, detail);
+    }
+    for (const detail of ["Is the app open and connected to Wi-Fi?", "The app cannot remain open and connected to Wi-Fi."]) {
+      const thread = conversation(index => index === 0 ? "My node is offline. The app is open and on Wi-Fi." : detail, { count: 2 });
+      const result = buildMessageAssist({ target, conversation: thread, subjectId: "uno-1" });
+      assert.doesNotMatch(result.draft, /Thanks for confirming/, detail);
+      assert.match(result.draft, /Check whether the Unetwork app is open/, detail);
+      assert.match(result.draft, /Check whether the device is connected/, detail);
+    }
+  });
+
   it("keeps negated and changed troubleshooting facts truthful", () => {
     for (const body of [
       "My node is offline. The app is not open and the device is not connected to Wi-Fi.",
