@@ -43,6 +43,8 @@ import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWi
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
+import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
+import { LUNA_SETTINGS_ROUTE, createLunaSettings } from "./support-ai-settings.mjs";
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
@@ -219,10 +221,10 @@ function licensePassStoreFromEnv(env) {
  */
 function supportBrainStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
-  if (db) return createD1SupportBrainStore({ db, storageKey: requireStorageKey(env), runsEnabled: env.SUPPORT_ASSIST_ENABLED === "1" || env.SUPPORT_ASSIST_FIXTURE_RUNS === "1" });
+  if (db) return createD1SupportBrainStore({ db, storageKey: requireStorageKey(env), runsEnabled: env.SUPPORT_ASSIST_ENABLED === "1" || env.SUPPORT_ASSIST_FIXTURE_RUNS === "1" || env.SUPPORT_ASSIST_SELF_SERVICE === "1" });
   // A memory-only rollback/development process cannot enforce a cumulative
   // paid pilot across restarts. Fail configuration before any provider call.
-  if (env.SUPPORT_ASSIST_ENABLED === "1") throw new ProviderError("SUPPORT_RUN_DURABLE_STORAGE_REQUIRED", 503);
+  if (env.SUPPORT_ASSIST_ENABLED === "1" || env.SUPPORT_ASSIST_SELF_SERVICE === "1") throw new ProviderError("SUPPORT_RUN_DURABLE_STORAGE_REQUIRED", 503);
   return createInMemorySupportBrainStore();
 }
 
@@ -1408,20 +1410,47 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // human review without forwarding customer context to a configured Jev.
   const supportRunDecisionLayer = createSupportDecisionLayer();
   const supportAssistTenant = typeof env.SUPPORT_ASSIST_TENANT_ID === "string" ? env.SUPPORT_ASSIST_TENANT_ID : null;
-  const supportAssistEnabled = session => env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  const selfServiceLuna = env.SUPPORT_ASSIST_SELF_SERVICE === "1";
+  const lunaSettings = createLunaSettings({
+    store: selfServiceLuna && env.DB ? createD1SupportAISettingsStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null,
+    fetchImpl: upstreamFetch,
+    assertOwner: session => {
+      authorizeAccount(session, "account.read");
+      const tenant = tenantDirectory.resolveSession(session);
+      if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError("LUNA_OWNER_REQUIRED", 403);
+    },
+  });
+  const supportAssistEnabled = async session => selfServiceLuna ? lunaSettings.enabled(session)
+    : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
   const supportConsent = env.SUPPORT_ASSIST_DATA_CONSENT === "approved";
   const supportBudgetApproved = env.SUPPORT_ASSIST_BUDGET_APPROVED === "1";
   // Each native run rebuilds its authoritative window and discards intermediate
   // context/drafts afterwards. Only encrypted support_runs carry durable native
   // review state, never plaintext copies in the legacy brain tables.
   const ephemeralRunBrain = options => ({ prepare: input => createSupportBrain(options).prepare(input) });
-  const supportRunBrain = ephemeralRunBrain({
+  const environmentRunBrain = ephemeralRunBrain({
     decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
     draftProvider: supportConsent && supportBudgetApproved && env.OPENAI_API_KEY
       ? createOpenAIResponsesProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: upstreamFetch })
       : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
     policyPackForTenant: tenantId => tenantId === supportAssistTenant ? CCV_SUPPORT_POLICIES : null,
   });
+  const supportRunBrain = { async prepare(input, { session, assertSession = () => {} } = {}) {
+    if (!selfServiceLuna) return environmentRunBrain.prepare(input);
+    const settings = await lunaSettings.runtime(session);
+    const current = async () => {
+      assertSession();
+      // A saved replacement, disable or deletion invalidates an in-flight run.
+      await lunaSettings.runtime(session, settings.revision);
+      assertSession();
+    };
+    const guardedFetch = async (...args) => { await current(); return upstreamFetch(...args); };
+    const brain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
+      draftProvider: createOpenAIResponsesProvider({ apiKey: settings.apiKey, fetchImpl: guardedFetch }), policyPack: CCV_SUPPORT_POLICIES });
+    const result = await brain.prepare(input);
+    await current();
+    return { ...result, settingsRevision: settings.revision };
+  } };
   const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
     draftProvider: createSyntheticSupportProvider(), policyPack: CCV_SUPPORT_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
   const runDependencies = {
@@ -1942,6 +1971,32 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === LUNA_SETTINGS_ROUTE) {
+      try {
+        if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site"
+          || (req.method !== "GET" && requestOrigin !== hostOrigin)) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (url.search) throw new ProviderError("LUNA_SETTINGS_INVALID", 400);
+        if (!["GET", "POST"].includes(req.method)) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, "account.read");
+        let data;
+        if (req.method === "POST") {
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, 4096);
+          await flushStorage();
+          data = await lunaSettings.command(session, body, { assertSession: () => walletSessions.assertCurrentSession(sessionContext, session) });
+        } else data = await lunaSettings.status(session);
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, ok: true, route: LUNA_SETTINGS_ROUTE, data }, requestId, allowedOrigin);
+      } catch (error) {
+        // Provider error bodies and credential-bearing request bodies are never
+        // reflected or logged. Only the stable public code crosses this boundary.
+        json(res, error.status ?? 503, errorBody(error.code ?? "LUNA_STORAGE_UNAVAILABLE"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     if (url.pathname === DASHBOARD_LAYOUTS_ROUTE) {
       try {
         if (!["GET", "POST"].includes(req.method)) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -2145,7 +2200,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           : await walletSessions.requireSession(sessionContext);
         if (!fixtureRequest) {
           authorizeAccount(session, "account.read");
-          if (!supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
+          if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
         }
         const service = fixtureRequest ? fixtureSupportRuns : supportRuns;
         let data;
@@ -2180,8 +2235,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         }
           const result = { version: 1, ok: true, route: url.pathname, state: "ok", data, sources: [] };
           if (fixtureRequest) json(res, 200, result, requestId, allowedOrigin);
-          else return () => {
+          else return async () => {
             try {
+              walletSessions.assertCurrentSession(sessionContext, session);
+              if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
+              if (selfServiceLuna && data.settingsRevision) await lunaSettings.runtime(session, data.settingsRevision);
               walletSessions.assertCurrentSession(sessionContext, session);
               json(res, 200, result, requestId, allowedOrigin);
             } catch (error) {
@@ -2355,7 +2413,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await licenseMessaging.read(sessionContext, url.searchParams);
           const session = await walletSessions.requireSession(sessionContext);
-          result.data.replyAssist = { mode: supportAssistEnabled(session) ? "model" : "legacy", provider: "openai-responses", model: "gpt-6-luna" };
+          result.data.replyAssist = { mode: await supportAssistEnabled(session) ? "model" : "legacy", provider: "openai-responses", model: "gpt-6-luna" };
           json(res, 200, result, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -2368,7 +2426,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             const { supportRunId, ...messageBody } = body;
             if (supportRunId !== undefined) {
               const session = await walletSessions.requireSession(sessionContext);
-              if (!supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
+              if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
               await supportRuns.authorizeDelivery({ session, runId: supportRunId, licenseId: messageBody.licenseId, body: normalizeMessageBody(messageBody.body) });
             }
             result = await licenseMessaging.preview(sessionContext, messageBody, { supportRunId: supportRunId ?? null });
@@ -2750,7 +2808,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       failure ??= error;
     }
     if (!failure) {
-      if (typeof publish === "function") publish();
+      if (typeof publish === "function") await publish();
       return;
     }
     if (!bufferedResponse && res.headersSent) {
