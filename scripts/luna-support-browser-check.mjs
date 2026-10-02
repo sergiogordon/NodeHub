@@ -186,7 +186,8 @@ try {
       await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
       feedbackFailure = { status: 401, code: "SIGN_IN_REQUIRED" }; const clipboardCalls = await page.evaluate(() => globalThis.__clipboardCalls); const receipts = copyRequests;
       await page.getByRole("button", { name: "Copy reply", exact: true }).click();
-      await page.getByText("Your reply was not approved for copying.", { exact: false }).waitFor();
+      await page.getByText("Your account session has ended. Sign in to Unetwork again to reload your data.", { exact: true }).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").count(), 0, "expiry removes private conversation content");
       assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls); assert.equal(copyRequests, receipts); assert.equal(confirmRequests, 0);
       assert.doesNotMatch(await page.locator("body").innerText(), /Clipboard access is unavailable/);
     });
