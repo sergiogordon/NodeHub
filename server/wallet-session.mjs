@@ -224,7 +224,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
   async function assertActive(id, s, origin) {
     if (!s || sessions.get(id) !== s || s.origin !== origin || !Number.isFinite(s.expires) || s.expires <= now()
       || (typeof store.isSessionActive === "function" && !await store.isSessionActive(id))) {
-      if (s && sessions.get(id) === s) { sessions.delete(id); persist(); }
+      if (s && s.origin === origin && sessions.get(id) === s) { sessions.delete(id); persist(); }
       throw new ProviderError("SIGN_IN_REQUIRED", 401);
     }
     // The storage check itself can suspend across expiry or local logout.

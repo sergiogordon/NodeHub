@@ -52,8 +52,8 @@ export const STORE_KIND_D1 = "d1";
  * The session store is consumed through `store.challenges` and
  * `store.sessions`; both are keyed by the opaque cookie handle.
  *
- * `revokeChallenge` is optional, and is the one member that may be absent: a
- * store that implements it must implement it synchronously. A store that carries
+ * `revokeChallenge` is optional: a store that implements it must implement it
+ * synchronously. A store that carries
  * something else under that name is a wiring error, not a store without it.
  * `isSessionActive(handle)` is an optional asynchronous durable revocation
  * check. Cached entries alone cannot attest that another isolate has not
