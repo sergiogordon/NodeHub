@@ -44,7 +44,7 @@ import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICEN
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
 import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
-import { LUNA_SETTINGS_ROUTE, createLunaSettings } from "./support-ai-settings.mjs";
+import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery } from "./support-ai-settings.mjs";
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
@@ -1368,7 +1368,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
   const licenseMessaging = createLicenseMessaging({
-    authorizeDraftDelivery: input => supportRuns.authorizeDelivery(input),
+    authorizeDraftDelivery: input => authorizeSupportDelivery(input),
     sessions: accountSessions,
     request: providerRequest,
     liveAccepted: runtimeConfig.messagingLiveAccepted,
@@ -1477,6 +1477,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         : liveData.readMessagingConversation(session, target)),
   };
   const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
+  const authorizeSupportDelivery = input => authorizeLunaDelivery(input, { runs: supportRuns, settings: lunaSettings, enabled: supportAssistEnabled, selfService: selfServiceLuna });
   const fixtureSupportRuns = createSupportRuns({ ...runDependencies, brain: fixtureRunBrain, manualSendEnabled: false });
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
@@ -2426,8 +2427,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             const { supportRunId, ...messageBody } = body;
             if (supportRunId !== undefined) {
               const session = await walletSessions.requireSession(sessionContext);
-              if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
-              await supportRuns.authorizeDelivery({ session, runId: supportRunId, licenseId: messageBody.licenseId, body: normalizeMessageBody(messageBody.body) });
+              await authorizeSupportDelivery({ session, runId: supportRunId, licenseId: messageBody.licenseId, body: normalizeMessageBody(messageBody.body) });
             }
             result = await licenseMessaging.preview(sessionContext, messageBody, { supportRunId: supportRunId ?? null });
           } else {

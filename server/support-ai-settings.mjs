@@ -109,3 +109,14 @@ export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, a
   }
   return Object.freeze({ status, command, runtime, enabled });
 }
+
+/** Shared preview/confirmation gate; a reviewed draft is not enduring consent. */
+export async function authorizeLunaDelivery(input, { runs, settings, enabled, selfService } = {}) {
+  if (!await enabled(input.session)) throw failure("SUPPORT_ASSIST_DISABLED", 503);
+  const run = await runs.authorizeDelivery(input);
+  if (selfService) {
+    if (!run.settingsRevision || !revisionValid(run.settingsRevision)) throw failure("LUNA_SETTINGS_CHANGED", 409);
+    await settings.runtime(input.session, run.settingsRevision);
+  }
+  return run;
+}
