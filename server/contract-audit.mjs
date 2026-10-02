@@ -14,6 +14,7 @@ import { SESSION_READ_IDS } from "./live-data.mjs";
 import { ALIAS_COMMAND_CONTRACT } from "./license-alias.mjs";
 import { MESSAGING_COMMAND_CONTRACT } from "./license-messaging.mjs";
 import { LEASE_WRITE_COMMANDS } from "./lease-actions.mjs";
+import { ACCOUNT_SETTINGS_COMMAND } from "./account-settings.mjs";
 import { LICENSE_PASS_WRITE_COMMANDS } from "./license-pass-provider.mjs";
 
 // The only provider writes approved for live submission. Every other command in
@@ -23,6 +24,7 @@ import { LICENSE_PASS_WRITE_COMMANDS } from "./license-pass-provider.mjs";
 const APPROVED_LIVE_WRITE_COMMANDS = Object.freeze(new Set([
   "licenses.update-alias",
   "licenses.save-settings",
+  "wallet.settings-save",
 ]));
 
 const ENABLED_FIXTURES = Object.freeze({
@@ -167,6 +169,8 @@ export function runContractAudit() {
   }
 
   const authStatus = authContractStatus(OBSERVED_AUTH_EVIDENCE);
+  const walletSource = OBSERVED_UPSTREAM_ROUTES[ACCOUNT_SETTINGS_COMMAND.id];
+  if (walletSource?.path !== ACCOUNT_SETTINGS_COMMAND.path || walletSource?.method !== ACCOUNT_SETTINGS_COMMAND.method || !ACCOUNT_SETTINGS_COMMAND.confirmationRequired || !ACCOUNT_SETTINGS_COMMAND.readbackRequired || ACCOUNT_SETTINGS_COMMAND.liveAccepted !== APPROVED_LIVE_WRITE_COMMANDS.has(ACCOUNT_SETTINGS_COMMAND.id)) addError(errors, "ACCOUNT_SETTINGS_COMMAND_CONTRACT_INVALID");
   const aliasSource = SOURCE_ONLY_UPSTREAM_ROUTES[ALIAS_COMMAND_CONTRACT.id];
   if (aliasSource?.path !== ALIAS_COMMAND_CONTRACT.path || aliasSource?.method !== ALIAS_COMMAND_CONTRACT.method || !ALIAS_COMMAND_CONTRACT.confirmationRequired || !ALIAS_COMMAND_CONTRACT.readbackRequired) addError(errors, "ALIAS_COMMAND_CONTRACT_INVALID");
   if (ALIAS_COMMAND_CONTRACT.liveAccepted !== APPROVED_LIVE_WRITE_COMMANDS.has(ALIAS_COMMAND_CONTRACT.id)) addError(errors, "ALIAS_COMMAND_APPROVAL_MISMATCH");

@@ -79,6 +79,7 @@
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
+        "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",
         // Deployment intent for the two source-approved provider writes
         // (alias rename and future-lease-default saves). It is inert on its
         // own: each command also carries a source-controlled approval, and
@@ -132,6 +133,7 @@
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
+        "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",
         // Deployment intent for the two source-approved provider writes
         // (alias rename and future-lease-default saves). It is inert on its
         // own: each command also carries a source-controlled approval, and

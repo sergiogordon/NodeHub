@@ -1,4 +1,5 @@
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
+import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
 import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
 import { createD1DashboardLayoutStore } from "./storage/d1-dashboard-layout-store.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -907,6 +908,7 @@ export function configFromEnv(env) {
     // registry, so this opt-in can only enable writes that were approved in
     // code.
     providerWritesOptedIn: env.UNETWORK_LIVE_MUTATIONS === "1",
+    accountSettingsEnabled: env.NODEHUB_ACCOUNT_SETTINGS_ENABLED === "1",
     messagingLiveAccepted: LIVE_MESSAGING_COMMAND_IMPLEMENTED
       && localEnvironment
       && env.UNETWORK_LIVE_MESSAGING === "1"
@@ -1150,6 +1152,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       && env.UNETWORK_LIVE_MUTATIONS === "1"
       && env.NODE_ENV !== "production"
       && allowedOrigins.every(isLoopbackOrigin),
+    // Separate, narrow rollout for the verified wallet-preference command.
+    // This does not enable any of the existing loopback-only mutation paths.
+    accountSettingsEnabled: config.mode === "live" && config.accountSettingsEnabled === true && env.NODEHUB_ACCOUNT_SETTINGS_ENABLED === "1",
     messagingLiveAccepted: config.messagingLiveAccepted === true,
     // Idempotent provider sends are still a loopback-only test seam. Production
     // and external origins cannot turn it on through runtime configuration.
@@ -1268,6 +1273,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // at the provider's 100-row cap; Cloudflare keeps the bounded durable path.
     licenseDirectorySubrequestBudget: runtimeConfig.mode === "live" && licenseIndexStore === null ? 100 : undefined,
   });
+  const accountSettings = createAccountSettings({ sessions: accountSessions, readWallet: liveData.readWalletSettings, request: providerRequest, enabled: runtimeConfig.accountSettingsEnabled === true && ACCOUNT_SETTINGS_COMMAND.liveAccepted === true, auditLog });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",
     walletAddress: DEMO_SESSION_WALLET_ADDRESS,
@@ -1897,6 +1903,21 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_ACTION_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === ACCOUNT_SETTINGS_ROUTE) {
+      try {
+        if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("ACCOUNT_SETTINGS_REQUEST_INVALID", 400);
+        const result = await accountSettings.save(sessionContext, await readJsonBody(req, 4096));
+        json(res, 200, { version: 1, route: ACCOUNT_SETTINGS_ROUTE, state: "ok", data: result, sources: [] }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "ACCOUNT_SETTINGS_SAVE_FAILED"), requestId, allowedOrigin);
       }
       return;
     }
@@ -2716,6 +2737,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const result = await liveData.load(url.pathname, sessionContext, url.searchParams, {
           background: work => scheduleLicenseIndexRefresh(req, work),
         });
+        if (url.pathname === "/api/account/status" && result.data) result.data.leasePreferencesWritable = runtimeConfig.accountSettingsEnabled === true && ACCOUNT_SETTINGS_COMMAND.liveAccepted === true;
         json(res, result.state === "unavailable" ? 503 : 200, result, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "LIVE_READ_FAILED"), requestId, allowedOrigin);

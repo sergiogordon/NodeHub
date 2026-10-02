@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { checkEntitlement, DEFAULT_PLAN_ID, getPlanDefinition, publicEntitlements, usagePeriod } from "./entitlements.mjs";
 
 const PERSISTED_VERSION = 1;
@@ -274,7 +274,7 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
 }
 
 function validatePath(filePath) {
-  if (typeof filePath !== "string" || !filePath.startsWith("/") || filePath.endsWith("/")) throw new Error("TENANT_DIRECTORY_STORAGE_PATH_INVALID");
+  if (typeof filePath !== "string" || !isAbsolute(filePath) || /[\\/]$/.test(filePath)) throw new Error("TENANT_DIRECTORY_STORAGE_PATH_INVALID");
   try { if (!statSync(dirname(filePath)).isDirectory()) throw new Error(); } catch { throw new Error("TENANT_DIRECTORY_STORAGE_PATH_INVALID"); }
 }
 

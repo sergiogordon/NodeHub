@@ -83,6 +83,7 @@ describe("audit boundary", () => {
     // The deployment's complete event list, in its stable order.
     assert.deepEqual(AUDIT_EVENT_TYPES, [
       "account_created",
+      "account_settings_saved",
       "login_success",
       "login_failed",
       "session_refreshed",
@@ -327,7 +328,8 @@ describe("the Node profile's audit store", () => {
 
     // The file is an envelope, not a log: neither the event type nor the reason
     // is readable without the key.
-    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+    // Windows exposes synthesized mode bits; POSIX ownership mode is checked on POSIX.
+    if (process.platform !== "win32") assert.equal(statSync(filePath).mode & 0o777, 0o600);
     const raw = readFileSync(filePath, "utf8");
     for (const plaintext of ["login_failed", "WALLET_SIGNATURE_MISMATCH", ACCOUNT_A]) {
       assert.equal(raw.includes(plaintext), false, `the file must not contain ${plaintext}`);

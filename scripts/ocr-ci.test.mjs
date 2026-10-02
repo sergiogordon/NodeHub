@@ -739,7 +739,7 @@ test("isolated OCR config stays out of the operator HOME with 0600 permissions",
   assert.equal(configPath, configPathFor(home));
   assert.ok(configPath.startsWith(home));
   assert.notEqual(configPath, join(homedir(), ".opencodereview", "config.json"));
-  assert.equal(statSync(configPath).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(statSync(configPath).mode & 0o777, 0o600);
   // The provider is the OpenCode Go gate reached as a custom, OpenAI-compatible
   // provider, and every request has to name a session or the gate refuses it.
   const config = JSON.parse(readFileSync(configPath, "utf8"));
@@ -841,7 +841,7 @@ test("notify refuses to load or publish without a valid expected head", async (c
   }
 });
 
-test("a CLI error is surfaced as status=error even when the run already fails", (context) => {
+test("a CLI error is surfaced as status=error even when the run already fails", { skip: process.platform === "win32" ? "POSIX executable fixture; exercised by Linux CI" : false }, (context) => {
   const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-cli-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const expected = "a".repeat(40);
@@ -940,7 +940,7 @@ function runReviewer(dir, env = {}) {
   });
 }
 
-test("a range whose only changes are out of scope exits 0 with a notice and no report", (context) => {
+test("a range whose only changes are out of scope exits 0 with a notice and no report", { skip: process.platform === "win32" ? "POSIX executable fixture; exercised by Linux CI" : false }, (context) => {
   const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-scope-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   writePreviewStub(
@@ -983,7 +983,7 @@ test("a range whose only changes are out of scope exits 0 with a notice and no r
   );
 });
 
-test("a hosted run consumes the gate outputs and step summary from the Actions files", (context) => {
+test("a hosted run consumes the gate outputs and step summary from the Actions files", { skip: process.platform === "win32" ? "POSIX executable fixture; exercised by Linux CI" : false }, (context) => {
   const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-sinks-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   writePreviewStub(
@@ -1035,7 +1035,7 @@ test("a hosted run consumes the gate outputs and step summary from the Actions f
   assert.equal(existsSync(join(dir, "review-ran")), false, "the stub review must not run");
 });
 
-test("a preview counter of zero cannot stop a review whose file will be reviewed", (context) => {
+test("a preview counter of zero cannot stop a review whose file will be reviewed", { skip: process.platform === "win32" ? "POSIX executable fixture; exercised by Linux CI" : false }, (context) => {
   const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-negative-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   // The counters say "nothing to review" while the file list says otherwise.
@@ -1059,7 +1059,7 @@ test("a preview counter of zero cannot stop a review whose file will be reviewed
   assert.match(stdout, /produced no report file/);
 });
 
-test("an unreadable or empty preview fails closed and never reaches the review", (context) => {
+test("an unreadable or empty preview fails closed and never reaches the review", { skip: process.platform === "win32" ? "POSIX executable fixture; exercised by Linux CI" : false }, (context) => {
   const cases = [
     ["not-json", "not json at all", /scope preview did not return JSON/],
     ["missing-counts", JSON.stringify({ files: [] }), /preview\.total_files must be an integer >= 0/],
@@ -1082,7 +1082,7 @@ test("an unreadable or empty preview fails closed and never reaches the review",
   }
 });
 
-test("a failing preview publishes neither the key nor unbounded stderr", (context) => {
+test("a failing preview publishes neither the key nor unbounded stderr", { skip: process.platform === "win32" ? "POSIX executable fixture; exercised by Linux CI" : false }, (context) => {
   const dir = mkdtempSync(join(tmpdir(), "ocr-ci-runner-stderr-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   // A stand-in CLI that answers the preview with a long, key-bearing stderr
@@ -1492,7 +1492,7 @@ test("report findings cannot inject Markdown or HTML into rendered handoff text"
 });
 
 function readOcrWorkflow() {
-  return readFileSync(new URL("../.github/workflows/ocr-review.yml", import.meta.url), "utf8");
+  return readFileSync(new URL("../.github/workflows/ocr-review.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 }
 
 function splitOcrJobs(workflow) {

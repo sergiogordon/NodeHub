@@ -228,7 +228,7 @@ test("optional encrypted session storage survives restart without exposing token
     const persisted = readFileSync(filePath, "utf8");
     assert.equal(persisted.includes("test-upstream"), false);
     assert.equal(persisted.includes(signed.message), false);
-    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(statSync(filePath).mode & 0o777, 0o600);
 
     const afterRestart = createWalletSessions({ origins: [origin], request, store: createEncryptedFileWalletSessionStore({ filePath, encryptionKey }), tenantDirectory: createEncryptedFileTenantDirectory(tenantOptions) });
     assert.equal((await afterRestart.session({ origin, cookieHeader: cookieHeader(verified) })).authenticated, true);

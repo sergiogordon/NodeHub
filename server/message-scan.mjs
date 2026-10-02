@@ -167,9 +167,11 @@ export function createMessageScanStore({ now = Date.now, maxRuns = MESSAGE_SCAN_
   const active = new Map();
 
   function purge() {
-    if (runs.size <= maxRuns) return;
+    if (runs.size < maxRuns) return;
     const terminalRuns = [...runs.values()].filter(run => TERMINAL.has(run.state)).sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
-    while (runs.size > maxRuns && terminalRuns.length) runs.delete(terminalRuns.shift().runId);
+    // Leave a slot for the next run, including after durable hydration restored
+    // more history than this isolate retains. Never evict running work or items.
+    while (runs.size >= maxRuns && terminalRuns.length) runs.delete(terminalRuns.shift().runId);
   }
 
   function createRun({ tenantId, startedBy, runId = makeId(), coverage = {}, mode = "scan" } = {}) {

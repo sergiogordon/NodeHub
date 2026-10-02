@@ -126,16 +126,19 @@ try {
 
 describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unavailable" : false }, () => {
   const directories = [];
+  const databases = [];
 
   function freshStore() {
     const directory = mkdtempSync(join(tmpdir(), "nodehub-license-pass-"));
     directories.push(directory);
     const db = createSqliteD1({ filePath: join(directory, "nodehub.sqlite") });
+    databases.push(db);
     db.exec(MIGRATION);
     return { db, store: createD1LicensePassStore({ db, storageKey: STORAGE_KEY }) };
   }
 
   after(() => {
+    for (const db of databases) db.close();
     for (const directory of directories) rmSync(directory, { recursive: true, force: true });
   });
 
