@@ -12,8 +12,9 @@ have no draft. Provider delivery gates and confirmation semantics are unchanged.
 
 ## Corrections
 
-- Planned maintenance is distinct from observed connection trouble. Completed
-  app-open/Wi-Fi checks are acknowledged; multiple ordinary intents are retained.
+- Planned maintenance is distinct from observed connection trouble. Router/offline
+  replies always ask for current app/network verification without inferring
+  completed checks from message wording; multiple ordinary intents are retained.
 - A token denomination or financial context identifies UP questions. Ordinary
   "set up" and "app is up", including uppercase wording, do not create rewards
   paragraphs.
