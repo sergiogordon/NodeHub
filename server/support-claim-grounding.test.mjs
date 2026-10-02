@@ -26,6 +26,7 @@ test("policy and customer reports cannot establish an unknown current ULO accoun
     const customerDraft = "Your withdrawal is queued.";
     assert.equal(validateClaimGrounding({ customerDraft, usedPolicyIds: ["device-rule"], claimSupport: [{ claim: customerDraft, sourceIds }] }, packet), false);
   }
+  assert.equal(validateClaimGrounding({ customerDraft: "Your withdrawal is queued.", usedPolicyIds: ["device-rule"], claimSupport: [{ claim: "Your withdrawal", sourceIds: ["device-rule"] }, { claim: "is queued.", sourceIds: ["m2"] }] }, packet), false, "splitting the assertion cannot hide its account scope");
 });
 
 test("source coverage handles multiline text, punctuation, repeated spans and partial omissions", () => {
@@ -33,4 +34,5 @@ test("source coverage handles multiline text, punctuation, repeated spans and pa
   const value = { customerDraft, usedPolicyIds: [], claimSupport: [{ claim: "Your phone model is Tecno Pop 20.", sourceIds: ["m2"] }, { claim: "What do you see in the app?", sourceIds: ["m2"] }] };
   assert.equal(validateClaimGrounding(value, packet), true);
   assert.equal(validateClaimGrounding({ ...value, customerDraft: customerDraft.replace("What do you", "You have received 20 rewards. What do you") }, packet), false);
+  assert.equal(validateClaimGrounding({ ...value, customerDraft: "𝔘𝔫𝔰𝔬𝔲𝔯𝔠𝔢𝔡." , claimSupport: [] }, packet), false, "Unicode letters outside the BMP still require source coverage");
 });
