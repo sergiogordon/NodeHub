@@ -79,6 +79,9 @@
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
+        // Requires separately verified 0017/0018 schema. Every account remains
+        // off until its owner submits a key and accepts data/spend terms.
+        "SUPPORT_ASSIST_SELF_SERVICE": "1",
         // Deployment intent for the two source-approved provider writes
         // (alias rename and future-lease-default saves). It is inert on its
         // own: each command also carries a source-controlled approval, and
@@ -132,6 +135,9 @@
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
+        // Requires separately verified 0017/0018 schema. Every account remains
+        // off until its owner submits a key and accepts data/spend terms.
+        "SUPPORT_ASSIST_SELF_SERVICE": "1",
         // Deployment intent for the two source-approved provider writes
         // (alias rename and future-lease-default saves). It is inert on its
         // own: each command also carries a source-controlled approval, and
