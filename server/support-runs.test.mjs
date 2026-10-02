@@ -13,7 +13,7 @@ function harness({ rows = messages, conversationId = "conversation-1", leaseId =
   const store = createInMemorySupportBrainStore();
   const calls = [];
   const target = { licenseId: "license-1", conversationId, leaseId, eligibility: { isEligible: eligible, uloUserId: "ulo-1" } };
-  const conversation = { conversation: { id: conversationId, licenseId: "license-1", leaseId, unoUserId: "uno-1", uloUserId }, messages: structuredClone(rows) };
+  const conversation = { conversation: { id: conversationId, licenseId: "license-1", leaseId, unoUserId: "uno-1", uloUserId }, messages: structuredClone(rows), hasMore: false };
   const brain = { async prepare(input) {
     calls.push(input);
     await onPrepare({ target, conversation });

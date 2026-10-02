@@ -18,6 +18,6 @@ export function selectSupportWindow(messages, { window = supportContextWindow(),
   // The verified API exposes only its latest p_take (max 100), without a
   // captured pagination cursor. Do not claim all 48h if that bounded read ends
   // inside the requested window and the provider reports additional history.
-  if (hasMore && (!ordered.length || Date.parse(ordered[0].sentAt) > start)) throw new Error("SUPPORT_WINDOW_INCOMPLETE");
+  if (hasMore !== false && (!ordered.length || Date.parse(ordered[0].sentAt) > start)) throw new Error("SUPPORT_WINDOW_INCOMPLETE");
   return { window, messages: ordered.filter(message => Date.parse(message.sentAt) >= start) };
 }

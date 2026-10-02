@@ -101,7 +101,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     if (input.parentRunId && (!parent || parent.scopeId !== scope)) throw failure("SUPPORT_RUN_PARENT_INVALID", 409);
     const historyWindow = supportContextWindow(now);
     let windowMessages;
-    try { windowMessages = selectSupportWindow(ordered, { window: historyWindow, hasMore: record.hasMore === true }).messages; }
+    try { windowMessages = selectSupportWindow(ordered, { window: historyWindow, hasMore: record.hasMore ?? null }).messages; }
     catch (error) { throw failure(error.message, 409); }
     const lastOperator = windowMessages.findLastIndex(message => message.isMine);
     const unanswered = windowMessages.slice(lastOperator + 1).filter(message => !message.isMine);

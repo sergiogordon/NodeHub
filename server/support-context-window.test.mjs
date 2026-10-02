@@ -33,7 +33,17 @@ test("a provider-bounded read ending inside 48h holds even if it includes an ope
   const window = supportContextWindow(now);
   const messages = [row("owner", now - 3600000, "Which model?", true), row("ulo", now - 60000)];
   assert.throws(() => selectSupportWindow(messages, { window, hasMore: true }), /SUPPORT_WINDOW_INCOMPLETE/);
+  assert.throws(() => selectSupportWindow(messages, { window, hasMore: null }), /SUPPORT_WINDOW_INCOMPLETE/);
   assert.equal(selectSupportWindow([row("older", now - 49 * 3600000), ...messages], { window, hasMore: true }).messages.length, 2);
+});
+
+test("unknown provider completeness cannot silently become a complete 48h run", async () => {
+  let called = false;
+  const session = { tenantId: "tenant-one", subjectId: "uno-one" };
+  const target = { licenseId: "license-one", conversationId: "conversation-one", leaseId: "lease-one", eligibility: { isEligible: true, uloUserId: "ulo-one" } };
+  const service = createSupportRuns({ store: createInMemorySupportBrainStore(), now: () => now, brain: { prepare: async () => { called = true; } }, loadTarget: async () => target, loadConversation: async () => ({ conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one" }, messages: [{ ...row("latest", now), senderUserId: "ulo-one" }] }) });
+  await assert.rejects(service.create({ session, licenseId: "license-one", conversationId: "conversation-one", idempotencyKey: "window-unknown" }), { code: "SUPPORT_WINDOW_INCOMPLETE" });
+  assert.equal(called, false);
 });
 
 test("an older unanswered message is truthfully outside the reply window and never invokes a provider", async () => {
