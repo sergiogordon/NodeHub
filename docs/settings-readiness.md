@@ -13,6 +13,8 @@
 - Authenticated pages must never silently use synthetic data, fabricated zeroes, example rows, or local placeholder charts after a failed provider read.
 - A stale public-demo cookie must not override an authenticated account, and sign-in/sign-out must clear it. Starting a demo during a real session must require leaving that session first.
 - Settings must remain usable at 375, 768, 1280, and 1440px, with keyboard labels, visible save/error states, and no horizontal overflow.
+- Deployment acceptance must require separate session, expired challenge, and expired demo cookie headers; joined or missing headers must fail.
+- An explicit live lease-default acceptance run must refuse production, reused wallets, mismatched sessions, incomplete/nonempty inventory, and unavailable original values before writing. It changes one uptime point on a freshly generated empty staging wallet, checks persistence and stale-review rejection, then restores the original defaults. An uncertain response is never retried; an unexpected concurrent value is never overwritten during restoration.
 
 ## Provider contract evidence
 
@@ -56,7 +58,8 @@ and the public read-only provider canary. Staging Worker packaging dry run passe
 
 Evidence is under ignored `artifacts/settings-readiness/`: `report.json`,
 `browser-check.log`, eight `after-*` screenshots, `verify.log`, and
-`worker-dry-run.log`. Existing Windows checks now use native absolute paths,
+`worker-dry-run.log`. The acceptance follow-up also passed full verification,
+recorded in `verify-continuation.log`. Existing Windows checks now use native absolute paths,
 close SQLite handles before cleanup, normalize workflow line endings, and reserve
 POSIX permission/executable checks for Linux. Seven POSIX OCR fixtures explicitly
 skip on Windows and still run in Linux CI. No OCR model review was invoked.
@@ -103,3 +106,21 @@ must be verified after the reviewed change is released through the normal
 staging-first workflow. Local simulation and a packaging dry run do not establish
 those live results. Luna's real API key and data/spending acceptance belong to the
 account owner, as documented in `docs/luna-self-service.md`.
+
+The deployment sign-in check now validates all three separate cookies, including
+the expired demo cookie. The Settings request E2E also exercises the exact live
+acceptance helper against the actual BFF with a simulated provider: target and
+wallet guards, incomplete inventory, missing defaults, verified save/restore,
+lost responses, ignored writes, unreadable results, and concurrent changes.
+
+After release authorization, an explicit staging acceptance run can enable
+`ACCEPT_ACCOUNT_SETTINGS_WRITE=1` on `scripts/cloudflare-acceptance.mjs`, with
+`ACCEPT_BASE_URL=https://staging.unetworknodes.io` and a temporary
+`ACCEPT_STATE_FILE` outside the checkout. Do not set `ACCEPT_PRIVATE_KEY` or
+`ACCEPT_RESUME`. The helper requires a fresh wallet and a complete empty inventory,
+changes minimum uptime by one percentage point, verifies a new provider read and
+stale-review refusal, and restores the exact original preferences. It fails closed
+if the original values are unavailable. A restoration failure requires operator
+attention; it never retries or overwrites an unexpected value. This opt-in check
+has not been run against a remote provider, and normal deployment does not opt in
+automatically.

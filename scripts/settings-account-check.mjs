@@ -41,6 +41,9 @@ const upstreamFetch = async (url, init) => {
     return Response.json(rows);
   }
   if (parsed.pathname.endsWith("messaging_opt_in_get")) return Response.json(false);
+  if (parsed.pathname.endsWith("licenses_get_uno_licenses_summary")) return Response.json([{ totalLicensesCount: 0, activeLicensesCount: 0, leasedLicensesCount: 0, boundLicensesCount: 0, recentlyValidLicensesCount: 0 }]);
+  if (parsed.pathname.endsWith("licenses_get_activation_credits_balance")) return Response.json(0);
+  if (["licenses_get_licenses", "license_groups_get_all", "licenses_get_all_ids"].some(name => parsed.pathname.endsWith(name))) return Response.json([]);
   if (parsed.pathname.endsWith("/logout")) return new Response(null, { status: 204 });
   throw new Error(`Unexpected provider read: ${parsed.pathname}`);
 };
@@ -144,6 +147,63 @@ assert.equal((await (await hostedCall("/api/account/status")).json()).data.sourc
 assert.equal((await hostedCall("/api/demo/session")).status, 409, "A real account cannot silently enter demo");
 const hostedLogout = await hostedCall("/api/auth/logout", {});
 assert.ok(hostedLogout.headers.getSetCookie().some(value => value.startsWith("__Host-nodehub_demo=;") && value.includes("Max-Age=0")), "Sign-out cannot fall back into a lingering demo");
+
+// The same acceptance helper used by the deployed staging lane, through the
+// actual authenticated BFF. Only provider responses are simulated here.
+const { validSignInCookies, runLeaseDefaultsAcceptance } = await import("./settings-live-acceptance.mjs");
+const exchangeCookies = hostedVerified.headers.getSetCookie();
+assert.equal(validSignInCookies(exchangeCookies, true), true);
+assert.equal(validSignInCookies([exchangeCookies.join(", ")], true), false);
+assert.equal(validSignInCookies(exchangeCookies.slice(0, 2), true), false);
+assert.equal(validSignInCookies(exchangeCookies.map(line => line.startsWith("__Host-nodehub_demo=") ? line.replace("Max-Age=0", "Max-Age=100") : line), true), false);
+const staging = "https://staging.unetworknodes.io";
+const acceptanceCall = async (path, options = {}) => {
+  const response = await request(path, options.body);
+  return { status: response.status, json: await response.json() };
+};
+let acceptanceResults = [];
+const acceptance = overrides => runLeaseDefaultsAcceptance({ baseUrl: staging, freshWallet: true, walletAddress: account.address, call: acceptanceCall, record: (name, ok, detail) => acceptanceResults.push({ name, ok, detail }), ...overrides });
+for (const guard of [{ baseUrl: "https://manage.unetworknodes.io" }, { freshWallet: false }, { baseUrl: `${staging}/unexpected` }]) {
+  assert.equal(await acceptance({ ...guard, call: async () => { throw new Error("Guard must run before requests"); } }), false);
+}
+wallet = { ...initial }; behavior = "save"; writes = []; acceptanceResults = [];
+assert.equal(await acceptance({ walletAddress: "0x1111111111111111111111111111111111111111" }), false);
+assert.equal(writes.length, 0, "Mismatched session cannot write");
+const inventoryFault = async (path, options) => {
+  const read = await acceptanceCall(path, options);
+  if (path === "/api/licenses/inventory") read.json.data.providerTotal = 1;
+  return read;
+};
+assert.equal(await acceptance({ call: inventoryFault }), false);
+assert.equal(writes.length, 0, "Unproven empty inventory cannot write");
+wallet.licenseLeaseDefaultDurationMonths = null;
+assert.equal(await acceptance({}), false);
+assert.equal(writes.length, 0, "Unknown original values cannot write");
+wallet = { ...initial }; acceptanceResults = [];
+assert.equal(await acceptance({}), true, JSON.stringify(acceptanceResults));
+assert.ok(acceptanceResults.every(result => result.ok));
+assert.equal(writes.length, 2, "One change and one restoration, with no provider write for stale review");
+assert.deepEqual(wallet, initial);
+behavior = "lost-response"; writes = [];
+assert.equal(await acceptance({}), true);
+assert.equal(writes.length, 2, "Response loss is verified by readback, never retried");
+assert.deepEqual(wallet, initial);
+behavior = "ignore"; writes = [];
+assert.equal(await acceptance({}), false);
+assert.equal(writes.length, 1, "Unconfirmed no-op does not retry or perform an unnecessary restore");
+behavior = "failed-readback"; writes = []; acceptanceResults = [];
+assert.equal(await acceptance({}), false);
+assert.equal(writes.length, 1, "Unreadable result must not cause blind restoration");
+assert.ok(acceptanceResults.some(result => !result.ok && result.name.includes("restoration")));
+readBehavior = "normal"; behavior = "save"; wallet = { ...initial }; writes = [];
+const concurrentChange = async (path, options) => {
+  if (path === "/api/account/settings" && options.body.expected.licenseLeaseDefaultMinUptimePercentage === initial.licenseLeaseDefaultMinUptimePercentage && writes.length === 1) wallet.licenseLeaseDefaultDurationMonths = 6;
+  return acceptanceCall(path, options);
+};
+assert.equal(await acceptance({ call: concurrentChange }), false);
+assert.equal(writes.length, 1, "Restoration cannot overwrite an external value");
+assert.equal(wallet.licenseLeaseDefaultDurationMonths, 6);
+wallet = { ...initial };
 
 // Retention checks use the same workflow that scheduled triage uses, including
 // a new D1 adapter instance after each group of runs, not just a single map.
