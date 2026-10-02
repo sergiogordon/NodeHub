@@ -180,8 +180,9 @@ async function runAad(params) {
   return `support-run:${Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
-export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } = {}) {
+export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, runsEnabled = true } = {}) {
   if (!db || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
+  if (typeof runsEnabled !== "boolean") throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
   const rawKey = parseStorageKey(storageKey);
   let runKey;
   const key = () => runKey ??= deriveStorageKey(rawKey, "support-runs");
@@ -227,7 +228,7 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } 
             readAll(CONTEXT_SELECT),
             readAll(EXAMPLE_SELECT),
             readAll(DRAFT_SELECT),
-            readAll(RUN_SELECT),
+            runsEnabled ? readAll(RUN_SELECT) : [],
           ]);
           const openedRuns = await Promise.all(runs.map(runFromRow));
           for (const row of policies) memory.upsertPolicy(policyFromRow(row));
@@ -253,16 +254,19 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } 
     saveDraft(value) { const result = memory.saveDraft(value); queue(DRAFT_UPSERT, draftParams(result)); return result; },
     updateDraft(value) { const result = memory.updateDraft(value); queue(DRAFT_UPSERT, draftParams(result)); return result; },
     async getRun(tenantId, runId) {
+      if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
       const cached = memory.getRun(tenantId, runId);
       if (cached && pending.some(entry => entry.sql === RUN_UPSERT && entry.params[0] === tenantId && entry.params[1] === runId)) return cached;
       const row = await db.prepare(RUN_BY_ID).bind(tenantId, runId).first();
       return row ? runFromRow(row) : null;
     },
     async findRunByIdempotency(tenantId, scopeId, idempotencyKey) {
+      if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
       const row = await db.prepare(RUN_BY_KEY).bind(tenantId, scopeId, idempotencyKey).first();
       return row ? runFromRow(row) : null;
     },
     async claimRun(value, { maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
+      if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
       const start = value.createdAt.slice(0, 10) + "T00:00:00.000Z";
       const end = new Date(Date.parse(start) + 86_400_000).toISOString();
       await db.prepare(RUN_CLAIM).bind(...await sealRunParams(runParams(value)), value.tenantId, start, end, maxDailyRuns, value.tenantId).run();
@@ -276,7 +280,7 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } 
       memory.saveRun(claimed);
       return claimed;
     },
-    saveRun(value) { const params = runParams(value); const result = memory.saveRun(value); queue(RUN_UPSERT, params); return result; },
+    saveRun(value) { if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED"); const params = runParams(value); const result = memory.saveRun(value); queue(RUN_UPSERT, params); return result; },
   };
   return store;
 }

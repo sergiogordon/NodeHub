@@ -166,6 +166,9 @@ profile without D1 refuses `SUPPORT_ASSIST_ENABLED=1` at startup with
 `SUPPORT_RUN_DURABLE_STORAGE_REQUIRED`, before any provider request. Memory-only
 storage remains available for default-off legacy assistance and synthetic fixtures;
 it cannot reset or bypass a paid pilot's cumulative reservations.
+Default-off D1 deployments do not hydrate the new support-run table; the legacy
+dashboard can run before the separately approved 0017 migration. Enabling native
+assistance requires that migration first; missing schema is never a memory fallback.
 
 Support creation has a separate four-minute client deadline for ownership/provider
 preflight, the bounded 30-second model pipeline, final authorization and durable

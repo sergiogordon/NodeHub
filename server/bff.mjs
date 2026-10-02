@@ -219,7 +219,7 @@ function licensePassStoreFromEnv(env) {
  */
 function supportBrainStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
-  if (db) return createD1SupportBrainStore({ db, storageKey: requireStorageKey(env) });
+  if (db) return createD1SupportBrainStore({ db, storageKey: requireStorageKey(env), runsEnabled: env.SUPPORT_ASSIST_ENABLED === "1" || env.SUPPORT_ASSIST_FIXTURE_RUNS === "1" });
   // A memory-only rollback/development process cannot enforce a cumulative
   // paid pilot across restarts. Fail configuration before any provider call.
   if (env.SUPPORT_ASSIST_ENABLED === "1") throw new ProviderError("SUPPORT_RUN_DURABLE_STORAGE_REQUIRED", 503);

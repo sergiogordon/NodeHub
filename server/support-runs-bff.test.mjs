@@ -22,6 +22,7 @@ test("memory-only Node startup refuses native paid assistance on every restart b
 async function harness(t, gates = {}) {
   const account = privateKeyToAccount(generatePrivateKey());
   const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
+  if (gates.omitSupportTable) db.exec("DROP TABLE support_runs");
   const state = { calls: [], owner: account.address, hasNewReply: false, cookie: "" };
   const record = () => ({ conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: true, isArchived: false, hasMore: false, messages: [
     { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: "2026-10-02T09:00:00Z", readAt: null },
@@ -95,6 +96,12 @@ test("native BFF draft binds redacted current context and persists before respon
   assert.ok(await h.db.prepare("SELECT run_id FROM support_runs WHERE run_id = ?").bind(run.runId).first());
   assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2);
   assert.equal((await h.call(route, { ...h.input, idempotencyKey: "over-budget" })).status, 429); assert.equal(h.state.calls.length, 2);
+});
+
+test("default-off D1 dashboard works before the separately approved support-run migration", async t => {
+  const h = await harness(t, { omitSupportTable: true, env: { SUPPORT_ASSIST_ENABLED: "0" } });
+  const read = await h.call("/api/licenses/messaging?licenseId=license-one&page=1"); assert.equal(read.status, 200, JSON.stringify(read.body)); assert.equal(read.body.data.replyAssist.mode, "legacy");
+  const disabled = await h.call(route, h.input); assert.equal(disabled.status, 503); assert.equal(disabled.body.error.code, "SUPPORT_ASSIST_DISABLED"); assert.equal(h.state.calls.length, 0);
 });
 
 test("native D1 persists only encrypted run review state and never plaintext intermediate copies", async t => {
