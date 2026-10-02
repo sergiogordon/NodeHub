@@ -144,7 +144,7 @@ export type LicenseMessagingData = {
 };
 
 export type MessageAssistState = "ready" | "hold" | "unavailable" | "no_action" | "escalation";
-export type MessageAssistIntent = "uptime_status" | "maintenance" | "rewards" | "lease" | "general" | "sensitive_request" | "escalation";
+export type MessageAssistIntent = "uptime_status" | "troubleshooting" | "device_setup" | "maintenance" | "rewards" | "lease" | "general" | "sensitive_request" | "escalation";
 export type MessageAssistEvidence = { label: string; value: string; source: string };
 /** Facts only the ULO can supply; NodeHub never invents a value for these. */
 export type MessageAssistEscalationFact =
@@ -576,7 +576,7 @@ export function getLicenseMessaging(licenseId: string, page: number, fetcher?: t
 }
 
 const MESSAGE_ASSIST_STATES = new Set<MessageAssistState>(["ready", "hold", "unavailable", "no_action", "escalation"]);
-const MESSAGE_ASSIST_INTENTS = new Set<MessageAssistIntent>(["uptime_status", "maintenance", "rewards", "lease", "general", "sensitive_request", "escalation"]);
+const MESSAGE_ASSIST_INTENTS = new Set<MessageAssistIntent>(["uptime_status", "troubleshooting", "device_setup", "maintenance", "rewards", "lease", "general", "sensitive_request", "escalation"]);
 const MESSAGE_ASSIST_CONFIDENCE = new Set<MessageAssistItem["confidence"]>(["high", "medium", "none"]);
 const MESSAGE_ASSIST_SOURCES = new Set<MessageAssistItem["source"]>(["upstream", "synthetic-fixture"]);
 const MESSAGE_ASSIST_ESCALATION_DESTINATION = "support@unetwork.io";
@@ -626,6 +626,14 @@ function validateMessageAssistItem(value: unknown): MessageAssistItem {
   } else if (value.state !== "escalation" || value.intent !== "escalation" || value.draft !== null || !validMessageAssistEscalation(value.escalation)) {
     throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
   }
+  const flaggedDraft = value.state === "hold" && value.risk === "review" && value.reasonCode === "LICENSE_FLAGGED"
+    && value.intent !== "sensitive_request" && value.intent !== "escalation" && value.confidence !== "none";
+  if ((value.state === "ready" && (value.draft === null || value.risk !== "assist" || value.confidence === "none" || value.intent === "sensitive_request" || value.reasonCode === "LICENSE_FLAGGED"))
+    || (value.draft !== null && value.state !== "ready" && !flaggedDraft)
+    || (value.draft !== null && (context.latestFrom !== "ulo" || consideredMessageCount === 0))
+    || consideredMessageCount > returnedMessageCount || consideredMessageCount > 8 || returnedMessageCount > 100) {
+    throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
+  }
   return value as MessageAssistItem;
 }
 
@@ -652,7 +660,11 @@ function validateMessageAssistBatch(value: unknown): MessageAssistBatch {
 
 export function getLicenseMessageAssist(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal, conversationId?: string) {
   const path = `/api/licenses/messaging/assist/draft?licenseId=${encodeURIComponent(licenseId)}&page=${page}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ""}`;
-  return readEnvelope<MessageAssistItem>(path, fetcher, signal).then(envelope => validateMessageAssistEnvelope(envelope, validateMessageAssistItem));
+  return readEnvelope<MessageAssistItem>(path, fetcher, signal).then(envelope => {
+    const validated = validateMessageAssistEnvelope(envelope, validateMessageAssistItem);
+    if (validated.data && validated.data.licenseId !== licenseId) throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
+    return validated;
+  });
 }
 
 export function getMessageAssistBatch(page = 1, limit = 12, fetcher?: typeof fetch, signal?: AbortSignal) {

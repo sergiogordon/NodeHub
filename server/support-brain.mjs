@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { classifyUloMessage } from "./message-assist.mjs";
+import { orderMessages } from "./message-context.mjs";
 
 /**
  * Server-side context and drafting boundary for Unetwork support.
@@ -150,6 +151,7 @@ function categoryFor(classification, body = "") {
   if (classification?.reasonCode === "ESCALATE_LOGIN_ACCESS") return "login_access";
   if (classification?.intent === "rewards") return /\b(?:missing|incorrect|wrong|short|not receive|did not receive)\b/i.test(lower) ? "missing_incorrect_rewards" : "low_rewards";
   if (classification?.intent === "uptime_status") return "uptime";
+  if (classification?.intent === "troubleshooting") return "uptime";
   if (classification?.intent === "maintenance" && /\b(?:task|call|scout|runner|scoutquest)\b/i.test(lower)) return "no_tasks_calls";
   if (classification?.intent === "lease") return "inactivity_license_rules";
   if (classification?.intent === "sensitive_request" && /\b(?:withdraw|payout|payment|funds|transfer)\b/i.test(lower)) return "withdrawals";
@@ -169,7 +171,7 @@ function categoriesFor(classification, body) {
 
 export function normalizeSupportMessages(messages) {
   if (!Array.isArray(messages)) return [];
-  return messages.map(normalizeMessage).filter(Boolean).slice(-MAX_RECENT_MESSAGES);
+  return orderMessages(messages.map(normalizeMessage).filter(Boolean)).slice(-MAX_RECENT_MESSAGES);
 }
 
 function compactDistinct(values, max = 6) {
