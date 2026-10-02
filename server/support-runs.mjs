@@ -1,0 +1,217 @@
+import { createHash, randomUUID } from "node:crypto";
+import { replyContext } from "./message-context.mjs";
+import { classifyUloMessage } from "./message-assist.mjs";
+
+export const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
+const ID = /^[A-Za-z0-9_-]{1,160}$/;
+const KEY = /^[A-Za-z0-9:_-]{1,160}$/;
+
+function failure(code, status = 400) {
+  return Object.assign(new Error(code), { code, status });
+}
+
+function valid(value, pattern = ID) {
+  return typeof value === "string" && pattern.test(value);
+}
+
+export function parseSupportRunCreate(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)
+    || Object.keys(body).some(key => !["licenseId", "conversationId", "idempotencyKey", "expectedLatestMessageId", "guidance", "parentRunId"].includes(key))
+    || !valid(body.licenseId) || !valid(body.conversationId) || !valid(body.idempotencyKey, KEY)
+    || body.expectedLatestMessageId !== undefined && !valid(body.expectedLatestMessageId)
+    || body.parentRunId !== undefined && !valid(body.parentRunId)
+    || body.guidance !== undefined && (typeof body.guidance !== "string" || body.guidance.length > 500 || /[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(body.guidance))) {
+    throw failure("SUPPORT_RUN_REQUEST_INVALID");
+  }
+  return body;
+}
+
+function boundMessages(session, target, selectedConversationId, record) {
+  const conversation = record?.conversation;
+  if (!conversation || conversation.id !== selectedConversationId || target?.conversationId !== selectedConversationId
+    || conversation.licenseId !== target.licenseId || conversation.leaseId !== target.leaseId
+    || conversation.unoUserId !== session.subjectId || !valid(conversation.uloUserId)
+    || target?.eligibility?.uloUserId && target.eligibility.uloUserId !== conversation.uloUserId
+    || target?.conversation?.uloUserId && target.conversation.uloUserId !== conversation.uloUserId) {
+    throw failure("SUPPORT_RUN_BINDING_INVALID", 409);
+  }
+  if (!Array.isArray(record.messages) || record.messages.length > 100) throw failure("SUPPORT_RUN_MESSAGES_INVALID", 502);
+  const ordered = record.messages.map((message, sourceOrder) => {
+    if (!valid(message?.id) || typeof message?.body !== "string" || message.body.length > 5000
+      || !Number.isFinite(Date.parse(message.sentAt))) throw failure("SUPPORT_RUN_MESSAGES_INVALID", 502);
+    if (message.senderUserId !== conversation.unoUserId && message.senderUserId !== conversation.uloUserId) {
+      throw failure("SUPPORT_RUN_SENDER_INVALID", 502);
+    }
+    return { id: message.id, body: message.body, sentAt: message.sentAt, isMine: message.senderUserId === conversation.unoUserId, sourceOrder };
+  });
+  const context = replyContext(ordered, 16);
+  if (context.ambiguous) throw failure("MESSAGE_ORDER_AMBIGUOUS", 409);
+  if (context.truncated || record.hasMore === true && !ordered.some(message => message.isMine)) throw failure("UNANSWERED_CONTEXT_TRUNCATED", 409);
+  return { ordered: context.ordered, participantId: conversation.uloUserId };
+}
+
+export function supportConversationScope(parts) {
+  return `threadref-${createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 40)}`;
+}
+
+function publicRun(run) {
+  const { tenantId: _tenantId, subjectId: _subjectId, participantId: _participantId, leaseId: _leaseId, conversationId: _conversationId, idempotencyKey: _idempotencyKey, ...publicFields } = run;
+  return structuredClone({ ...publicFields, conversationRef: run.scopeId });
+}
+
+export function createSupportRuns({ store, brain, loadTarget, loadConversation, now = Date.now, manualSendEnabled = false, maxDailyRuns = 100 } = {}) {
+  if (!store || typeof store.saveRun !== "function" || typeof store.claimRun !== "function" || typeof store.getRun !== "function" || typeof store.findRunByIdempotency !== "function"
+    || !brain || typeof brain.prepare !== "function" || typeof loadTarget !== "function" || typeof loadConversation !== "function"
+    || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > 1000) {
+    throw new Error("SUPPORT_RUN_DEPENDENCY_INVALID");
+  }
+
+  async function authorized(session, run) {
+    if (!session?.tenantId && !session?.subjectId || run.tenantId !== (session.tenantId ?? session.subjectId) || run.subjectId !== session.subjectId) {
+      throw failure("SUPPORT_RUN_NOT_FOUND", 404);
+    }
+    const target = await loadTarget(session, { licenseId: run.licenseId, conversationId: run.conversationId });
+    if (target.licenseId !== run.licenseId) throw failure("SUPPORT_RUN_BINDING_INVALID", 409);
+    const record = await loadConversation(session, target);
+    const bound = boundMessages(session, target, run.conversationId, record);
+    if (target.leaseId !== run.leaseId || bound.participantId !== run.participantId) throw failure("SUPPORT_RUN_BINDING_INVALID", 409);
+    return { target, record, bound };
+  }
+
+  async function create({ session, ...raw }, { assertSession = () => {} } = {}) {
+    const input = parseSupportRunCreate(raw);
+    if (!valid(session?.subjectId) || !valid(session?.tenantId ?? session?.subjectId)) throw failure("SUPPORT_RUN_SESSION_INVALID", 401);
+    const tenantId = session.tenantId ?? session.subjectId;
+    const target = await loadTarget(session, { licenseId: input.licenseId, conversationId: input.conversationId });
+    if (target.licenseId !== input.licenseId) throw failure("SUPPORT_RUN_BINDING_INVALID", 409);
+    const record = await loadConversation(session, target);
+    assertSession();
+    const { ordered, participantId } = boundMessages(session, target, input.conversationId, record);
+    const newest = ordered.at(-1) ?? null;
+    if (input.expectedLatestMessageId && input.expectedLatestMessageId !== newest?.id) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
+    const scope = supportConversationScope([tenantId, session.subjectId, participantId, input.licenseId, target.leaseId, input.conversationId]);
+    const prior = await store.findRunByIdempotency(tenantId, scope, input.idempotencyKey);
+    if (prior) {
+      if (prior.latestMessageId !== (newest?.id ?? null)) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
+      return publicRun(prior);
+    }
+    const parent = input.parentRunId ? await store.getRun(tenantId, input.parentRunId) : null;
+    if (input.parentRunId && (!parent || parent.scopeId !== scope)) throw failure("SUPPORT_RUN_PARENT_INVALID", 409);
+    const lastOperator = ordered.findLastIndex(message => message.isMine);
+    const unanswered = ordered.slice(lastOperator + 1).filter(message => !message.isMine);
+    const stamp = new Date(typeof now === "function" ? now() : now).toISOString();
+    const runBase = {
+      tenantId, subjectId: session.subjectId, participantId, licenseId: input.licenseId, leaseId: target.leaseId,
+      conversationId: input.conversationId, scopeId: scope, runId: randomUUID(), idempotencyKey: input.idempotencyKey,
+      parentRunId: parent?.runId ?? null, latestMessageId: newest?.id ?? null, unansweredMessageIds: unanswered.map(message => message.id),
+      historyPartial: record.hasMore === true || ordered.length > 16,
+      availability: "unavailable", reviewReasons: [], deliveryPermission: "prohibited", customerDraft: null,
+      summary: "Reply preparation is in progress.", provenance: null, reason: "RUN_IN_PROGRESS",
+      approvedAt: null, copiedAt: null, verifiedSentAt: null, decision: null, finalReply: null, createdAt: stamp, updatedAt: stamp,
+    };
+    const claimed = await store.claimRun(runBase, { maxDailyRuns });
+    if (claimed.runId !== runBase.runId) return publicRun(claimed);
+    let result = null;
+    const classification = classifyUloMessage(unanswered.map(message => message.body).join(" ").replace(/\s+/g, " "));
+    const restricted = record.isArchived === true || record.myOptIn === false || record.theirOptIn === false
+      || record.conversation.unoBlockedAt || record.conversation.uloBlockedAt
+      || target.eligibility?.isEligible !== true && target.eligibility?.reason !== "HISTORICAL_CONVERSATION";
+    let reason = restricted ? "CONVERSATION_RESTRICTED" : classification.intent === "sensitive_request" ? classification.reasonCode : null;
+    if (unanswered.length && !reason) {
+      try {
+        assertSession();
+        result = await brain.prepare({
+          tenantId, threadId: scope, conversationId: input.conversationId, licenseId: input.licenseId,
+          participantIdentity: participantId, messages: ordered, unansweredMessageIds: unanswered.map(message => message.id),
+          historyPartial: runBase.historyPartial,
+          guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {},
+        });
+      } catch (error) {
+        reason = typeof error?.code === "string" ? error.code : "DRAFT_PREPARATION_FAILED";
+      }
+    }
+    // A long model call can outlive a reply, lease change or permission change.
+    const current = await authorized(session, runBase);
+    assertSession();
+    if (current.bound.ordered.at(-1)?.id !== newest?.id || current.record.myOptIn === false || current.record.theirOptIn === false
+      || current.record.isArchived === true || current.record.conversation.unoBlockedAt || current.record.conversation.uloBlockedAt
+      || current.target.eligibility?.isEligible !== true && current.target.eligibility?.reason !== "HISTORICAL_CONVERSATION") {
+      result = null; reason = "SUPPORT_RUN_STALE_INPUT";
+    }
+    const customerDraft = !reason && typeof result?.draft === "string" && result.draft.trim() ? result.draft : null;
+    const availability = !unanswered.length || result?.replyNeeded === false ? "no_reply" : customerDraft ? "generated" : "unavailable";
+    const reviewReasons = customerDraft ? ["operator_review"] : [];
+    if (current.target.status?.flagged === true) reviewReasons.push("provider_flag");
+    if (current.target.eligibility?.reason === "HISTORICAL_CONVERSATION") reviewReasons.push("historical_conversation");
+    if (runBase.historyPartial) reviewReasons.push("partial_history");
+    if (customerDraft && (result?.decision?.jev?.routing?.available === false || result?.decision?.jev?.draft?.available === false || result?.decision?.reason?.includes("Jev unavailable"))) reviewReasons.push("optional_judge_unavailable");
+    if (result?.decision?.route === "escalation") reviewReasons.push("escalation");
+    const deliveryPermission = availability !== "generated" || current.target.eligibility?.reason === "HISTORICAL_CONVERSATION" ? "prohibited"
+      : manualSendEnabled && current.target.eligibility?.isEligible === true ? "manual_send" : "copy_only";
+    const run = {
+      ...runBase,
+      availability, reviewReasons, deliveryPermission, customerDraft, summary: result?.summary ?? (unanswered.length ? "Draft unavailable" : "No unanswered ULO message"),
+      provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : null),
+    };
+    await store.saveRun(run);
+    return publicRun(run);
+  }
+
+  async function get({ session, runId }) {
+    if (!valid(runId)) throw failure("SUPPORT_RUN_ID_INVALID");
+    const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
+    if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
+    await authorized(session, run);
+    return publicRun(run);
+  }
+
+  async function update({ session, runId, changes }) {
+    const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
+    if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
+    await authorized(session, run);
+    const stamp = new Date(typeof now === "function" ? now() : now).toISOString();
+    const updated = { ...run, ...changes, updatedAt: stamp };
+    await store.saveRun(updated);
+    return publicRun(updated);
+  }
+
+  async function feedback({ session, runId, decision, finalReply = null }) {
+    if (!["approved_unchanged", "approved_edited", "rejected"].includes(decision)
+      || decision !== "rejected" && (typeof finalReply !== "string" || !finalReply.trim() || finalReply.length > 5000)) {
+      throw failure("SUPPORT_RUN_FEEDBACK_INVALID");
+    }
+    const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
+    if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
+    const { bound } = await authorized(session, run);
+    if (run.availability !== "generated" || bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
+    return update({ session, runId, changes: { decision, finalReply: decision === "rejected" ? null : finalReply.trim(), approvedAt: decision === "rejected" ? null : new Date(typeof now === "function" ? now() : now).toISOString() } });
+  }
+
+  async function authorizeDelivery({ session, runId, licenseId, body }) {
+    const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
+    if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
+    const { target, record, bound } = await authorized(session, run);
+    if (target.eligibility?.isEligible !== true || record.isArchived === true || record.myOptIn === false || record.theirOptIn === false
+      || record.conversation.unoBlockedAt || record.conversation.uloBlockedAt
+      || run.licenseId !== licenseId || run.deliveryPermission !== "manual_send" || run.approvedAt === null
+      || run.finalReply !== body || bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_DELIVERY_INVALID", 409);
+    return run;
+  }
+
+  async function copied({ session, runId }) {
+    const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
+    if (!run || run.availability !== "generated" || !run.approvedAt) throw failure("SUPPORT_RUN_COPY_INVALID", 409);
+    const { bound } = await authorized(session, run);
+    if (bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
+    return update({ session, runId, changes: { copiedAt: new Date(typeof now === "function" ? now() : now).toISOString() } });
+  }
+
+  async function verifiedSent({ session, runId, body, sentAt }) {
+    if (typeof body !== "string" || !Number.isFinite(Date.parse(sentAt))) throw failure("SUPPORT_RUN_DELIVERY_INVALID");
+    const run = await get({ session, runId });
+    if (run.deliveryPermission !== "manual_send" || (run.finalReply ?? run.customerDraft) !== body) throw failure("SUPPORT_RUN_DELIVERY_INVALID", 409);
+    return update({ session, runId, changes: { verifiedSentAt: new Date(sentAt).toISOString() } });
+  }
+
+  return Object.freeze({ create, get, feedback, copied, authorizeDelivery, verifiedSent });
+}

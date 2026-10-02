@@ -604,6 +604,9 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       leaseId: lease.leaseCode,
       leaseStartAt: lease.startAt,
       leaseEndAt: lease.endAt,
+      // This is the completion time of these uncached provider reads, not
+      // a device measurement or provider-side last-update timestamp.
+      readObservedAt: new Date().toISOString(),
       conversationId: conversation?.id ?? eligibility.conversationId ?? null,
       conversation,
       eligibility,

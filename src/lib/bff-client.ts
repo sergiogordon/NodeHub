@@ -121,7 +121,10 @@ export type LicenseMessage = {
 export type LicenseMessagingData = {
   source: "upstream" | "synthetic-fixture";
   sendingEnabled?: boolean;
+  replyAssist?: { mode: "model" | "legacy"; provider: string; model: string };
   licenseId: string;
+  conversationRef: string | null;
+  draftScope: string | null;
   alias: string | null;
   lease: { startAt: string | null; endAt: string | null };
   eligibility: {
@@ -141,6 +144,18 @@ export type LicenseMessagingData = {
     messages: LicenseMessage[];
   } | null;
   fetchedAt: string;
+};
+
+export type SupportRun = {
+  runId: string; scopeId: string; conversationRef: string; licenseId: string;
+  parentRunId: string | null; latestMessageId: string | null; unansweredMessageIds: string[];
+  historyPartial: boolean;
+  availability: "generated" | "unavailable" | "no_reply";
+  reviewReasons: string[]; deliveryPermission: "manual_send" | "copy_only" | "prohibited";
+  customerDraft: string | null; summary: string; reason: string | null;
+    provenance: { provider?: string; modelVersion?: string; knowledgeVersion?: string; toneCheck?: { enthusiastic: boolean; sympathetic: boolean; naturalSpokenEnglish: boolean; personableCare: boolean; revised: boolean } | null; policyVersionIds?: string[]; evidenceIds?: string[] } | null;
+  approvedAt: string | null; copiedAt: string | null; verifiedSentAt: string | null;
+  decision: string | null; finalReply: string | null; createdAt: string; updatedAt: string;
 };
 
 export type MessageAssistState = "ready" | "hold" | "unavailable" | "no_action" | "escalation";
@@ -225,6 +240,7 @@ export type MessageScanRun = {
 export type MessageScanItem = {
   tenantId: string;
   runId: string;
+  supportRunId: string | null;
   dedupeKey: string;
   providerMessageId: string | null;
   conversationId: string | null;
@@ -1383,8 +1399,8 @@ async function messagingCommand<T>(path: string, body: object, validate: (result
 const safeMessagingId = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const safeMessagingTime = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
 
-export function previewLicenseMessage(licenseId: string, page: number, body: string, signal?: AbortSignal, fetcher?: typeof fetch) {
-  return messagingCommand<LicenseMessagePreview>("/api/licenses/messaging/send/preview", { licenseId, page, body }, result => {
+export function previewLicenseMessage(licenseId: string, page: number, body: string, signal?: AbortSignal, fetcher?: typeof fetch, supportRunId?: string) {
+  return messagingCommand<LicenseMessagePreview>("/api/licenses/messaging/send/preview", { licenseId, page, body, ...(supportRunId ? { supportRunId } : {}) }, result => {
     if (result.state !== "preview" || !safeMessagingId(result.licenseId) || result.licenseId !== licenseId || typeof result.alias !== "string" && result.alias !== null || !Number.isSafeInteger(result.messageLength) || result.messageLength < 1 || result.messageLength > 5000 || typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || !safeMessagingTime(result.expiresAt) || result.confirmationRequired !== true || result.readbackRequired !== true || typeof result.liveAccepted !== "boolean") throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
     return result as LicenseMessagePreview;
   }, signal, fetcher);
@@ -1397,6 +1413,49 @@ export function confirmLicenseMessage(confirmationId: string, licenseId: string,
     if (result.state === "unconfirmed" && result.checkedAt !== undefined) throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
     return result as LicenseMessageResult;
   }, signal, fetcher);
+}
+
+const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
+function validateSupportRun(value: unknown): SupportRun {
+  if (!isRecord(value) || !safeMessagingId(value.runId) || !safeMessagingId(value.conversationRef)
+    || !safeMessagingId(value.licenseId) || typeof value.scopeId !== "string"
+    || !["generated", "unavailable", "no_reply"].includes(String(value.availability))
+    || !["manual_send", "copy_only", "prohibited"].includes(String(value.deliveryPermission))
+    || !Array.isArray(value.reviewReasons) || value.reviewReasons.some(reason => typeof reason !== "string")
+    || !(value.customerDraft === null || validMessageAssistString(value.customerDraft))
+    || value.availability === "generated" && !validMessageAssistString(value.customerDraft)
+    || value.availability !== "generated" && value.customerDraft !== null
+    || !validMessageAssistString(value.summary, 12000) || !Array.isArray(value.unansweredMessageIds)
+    || value.unansweredMessageIds.length > 16 || value.unansweredMessageIds.some(id => !safeMessagingId(id))
+    || !(value.latestMessageId === null || safeMessagingId(value.latestMessageId))
+    || typeof value.historyPartial !== "boolean" || !safeMessagingTime(value.createdAt) || !safeMessagingTime(value.updatedAt)
+    || !(value.reason === null || typeof value.reason === "string" && value.reason.length <= 600)
+    || value.reviewReasons.length > 16 || value.reviewReasons.some(reason => typeof reason !== "string" || reason.length > 96)
+    || ![value.approvedAt, value.copiedAt, value.verifiedSentAt].every(stamp => stamp === null || safeMessagingTime(stamp))) {
+    throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
+  }
+  return value as SupportRun;
+}
+
+export function createSupportRun(input: { licenseId: string; conversationId: string; idempotencyKey: string; expectedLatestMessageId?: string; guidance?: string; parentRunId?: string }, signal?: AbortSignal, fetcher?: typeof fetch) {
+  return messagingCommand<SupportRun>(SUPPORT_RUNS_ROUTE, input, result => {
+    const run = validateSupportRun(result.data);
+    if (run.licenseId !== input.licenseId || input.conversationId.startsWith("threadref-") && run.conversationRef !== input.conversationId || input.expectedLatestMessageId && run.latestMessageId !== input.expectedLatestMessageId) throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
+    return run;
+  }, signal, fetcher);
+}
+
+export function getSupportRun(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  if (!safeMessagingId(runId)) return Promise.reject(new LicenseMessagingError("SUPPORT_RUN_ID_INVALID", 400));
+  return readEnvelope<SupportRun>(`${SUPPORT_RUNS_ROUTE}/${encodeURIComponent(runId)}`, fetcher, signal).then(result => validateSupportRun(result.data));
+}
+
+export function submitSupportRunFeedback(runId: string, decision: "approved_unchanged" | "approved_edited" | "rejected", finalReply: string | null, signal?: AbortSignal, fetcher?: typeof fetch) {
+  return messagingCommand<SupportRun>(`${SUPPORT_RUNS_ROUTE}/${encodeURIComponent(runId)}/feedback`, { decision, finalReply }, result => validateSupportRun(result.data), signal, fetcher);
+}
+
+export function recordSupportRunCopy(runId: string, signal?: AbortSignal, fetcher?: typeof fetch) {
+  return messagingCommand<SupportRun>(`${SUPPORT_RUNS_ROUTE}/${encodeURIComponent(runId)}/copied`, {}, result => validateSupportRun(result.data), signal, fetcher);
 }
 
 // One audience read asks the provider about every bound lease, so it is given a

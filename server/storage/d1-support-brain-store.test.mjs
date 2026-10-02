@@ -7,6 +7,24 @@ import { readMigrationSql } from "./migration-fixtures.mjs";
 const KEY = "ab".repeat(32);
 const TENANT = "acct_support_store";
 
+test("durable run reservations enforce daily budget across instances without charging duplicate runs", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    const first = createD1SupportBrainStore({ db, storageKey: KEY });
+    const second = createD1SupportBrainStore({ db, storageKey: KEY });
+    const run = id => ({ tenantId: TENANT, runId: id, scopeId: "scope-one", idempotencyKey: id, conversationId: "conversation-one", licenseId: "license-one", createdAt: "2026-10-02T10:00:00.000Z", updatedAt: "2026-10-02T10:00:00.000Z" });
+    const claims = await Promise.allSettled([first.claimRun(run("one"), { maxDailyRuns: 1 }), second.claimRun(run("two"), { maxDailyRuns: 1 })]);
+    assert.equal(claims.filter(item => item.status === "fulfilled").length, 1);
+    assert.match(claims.find(item => item.status === "rejected").reason.message, /SUPPORT_RUN_DAILY_LIMIT/);
+    const claimed = claims.find(item => item.status === "fulfilled").value;
+    assert.equal((await second.claimRun(claimed, { maxDailyRuns: 1 })).runId, claimed.runId);
+    await first.saveRun({ ...claimed, customerDraft: "Edited reply" }); await first.flush();
+    assert.equal((await second.getRun(TENANT, claimed.runId)).customerDraft, "Edited reply");
+    assert.equal(await second.getRun("other-tenant", claimed.runId), null);
+  } finally { db.close(); }
+});
+
 test("D1 support brain store round-trips tenant-scoped context, examples, and drafts", async () => {
   const db = createSqliteD1();
   try {

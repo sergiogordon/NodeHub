@@ -13,6 +13,9 @@ const POLICY_SELECT = "SELECT tenant_id, policy_id, version, category, effective
 const CONTEXT_SELECT = "SELECT tenant_id, thread_id, conversation_id, license_id, participant_identity, recent_messages, durable_summary, unresolved_issue, previous_guidance, support_ticket_number, last_operator_response, latest_inbound_message_id, latest_inbound_at, last_processed_message_id, updated_at FROM support_thread_contexts ORDER BY tenant_id, updated_at DESC";
 const EXAMPLE_SELECT = "SELECT tenant_id, example_id, intent, issue_shape, customer_tone, escalation_state, source_conversation_id, approved_reply, ai_edited, edit_distance, policy_version, sent_at, created_at FROM support_reply_examples ORDER BY tenant_id, created_at DESC";
 const DRAFT_SELECT = "SELECT tenant_id, draft_id, thread_id, input_message_id, intent, summary, draft, confidence, escalation_recommendation, missing_facts, cited_policy_ids, cited_evidence_ids, retrieved_example_ids, provider, model_version, generated_at, classification, state, original_draft, final_reply, decision, safety_decision, updated_at FROM support_drafts ORDER BY tenant_id, updated_at DESC";
+const RUN_SELECT = "SELECT payload FROM support_runs ORDER BY tenant_id, updated_at DESC";
+const RUN_BY_ID = "SELECT payload FROM support_runs WHERE tenant_id = ? AND run_id = ?";
+const RUN_BY_KEY = "SELECT payload FROM support_runs WHERE tenant_id = ? AND scope_id = ? AND idempotency_key = ?";
 
 const POLICY_UPSERT = `INSERT INTO support_policy_entries (tenant_id, policy_id, version, category, effective_at, supersedes, authority, customer_safe, content, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -26,6 +29,13 @@ const EXAMPLE_UPSERT = `INSERT INTO support_reply_examples (tenant_id, example_i
 const DRAFT_UPSERT = `INSERT INTO support_drafts (tenant_id, draft_id, thread_id, input_message_id, intent, summary, draft, confidence, escalation_recommendation, missing_facts, cited_policy_ids, cited_evidence_ids, retrieved_example_ids, provider, model_version, generated_at, classification, state, original_draft, final_reply, decision, safety_decision, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(tenant_id, draft_id) DO UPDATE SET thread_id = excluded.thread_id, input_message_id = excluded.input_message_id, intent = excluded.intent, summary = excluded.summary, draft = excluded.draft, confidence = excluded.confidence, escalation_recommendation = excluded.escalation_recommendation, missing_facts = excluded.missing_facts, cited_policy_ids = excluded.cited_policy_ids, cited_evidence_ids = excluded.cited_evidence_ids, retrieved_example_ids = excluded.retrieved_example_ids, provider = excluded.provider, model_version = excluded.model_version, generated_at = excluded.generated_at, classification = excluded.classification, state = excluded.state, original_draft = excluded.original_draft, final_reply = excluded.final_reply, decision = excluded.decision, safety_decision = excluded.safety_decision, updated_at = excluded.updated_at`;
+const RUN_UPSERT = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(tenant_id, run_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`;
+const RUN_CLAIM = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
+  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+  WHERE (SELECT COUNT(*) FROM support_runs WHERE tenant_id = ? AND created_at >= ? AND created_at < ?) < ?
+  ON CONFLICT(tenant_id, scope_id, idempotency_key) DO NOTHING`;
 
 function rowsOf(result) {
   if (!result || !Array.isArray(result.results)) throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
@@ -140,6 +150,10 @@ function draftParams(value) {
   return [value.tenantId, value.draftId, value.threadId, value.inputMessageId ?? null, value.intent, value.summary, value.draft ?? null, value.confidence, JSON.stringify(value.escalationRecommendation ?? null), JSON.stringify(value.missingFacts ?? []), JSON.stringify(value.citedPolicyIds ?? []), JSON.stringify(value.citedEvidenceIds ?? []), JSON.stringify(value.retrievedExampleIds ?? []), value.provider, value.modelVersion, value.generatedAt, JSON.stringify(value.classification ?? {}), value.state, value.originalDraft ?? null, value.finalReply ?? null, value.decision ?? null, JSON.stringify(value.safetyDecision ?? null), value.updatedAt];
 }
 
+function runParams(value) {
+  return [value.tenantId, value.runId, value.scopeId, value.idempotencyKey, value.conversationId, value.licenseId, JSON.stringify(value), value.createdAt, value.updatedAt];
+}
+
 export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } = {}) {
   if (!db || typeof db.prepare !== "function" || typeof db.batch !== "function") throw new Error("SUPPORT_BRAIN_STORAGE_INVALID");
   if (storageKey !== undefined) parseStorageKey(storageKey);
@@ -161,16 +175,18 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } 
       if (hydrated) return;
       if (!hydration) {
         hydration = (async () => {
-          const [policies, contexts, examples, drafts] = await Promise.all([
+          const [policies, contexts, examples, drafts, runs] = await Promise.all([
             readAll(POLICY_SELECT),
             readAll(CONTEXT_SELECT),
             readAll(EXAMPLE_SELECT),
             readAll(DRAFT_SELECT),
+            readAll(RUN_SELECT),
           ]);
           for (const row of policies) memory.upsertPolicy(policyFromRow(row));
           for (const row of contexts) memory.upsertContext(contextFromRow(row));
           for (const row of examples) memory.upsertExample(exampleFromRow(row));
           for (const row of drafts) memory.saveDraft(draftFromRow(row));
+          for (const row of runs) memory.saveRun(json(row.payload));
           hydrated = true;
         })().catch(error => { hydration = null; throw error; });
       }
@@ -187,6 +203,27 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000 } 
     upsertExample(value) { const result = memory.upsertExample(value); queue(EXAMPLE_UPSERT, exampleParams(result)); return result; },
     saveDraft(value) { const result = memory.saveDraft(value); queue(DRAFT_UPSERT, draftParams(result)); return result; },
     updateDraft(value) { const result = memory.updateDraft(value); queue(DRAFT_UPSERT, draftParams(result)); return result; },
+    async getRun(tenantId, runId) {
+      const cached = memory.getRun(tenantId, runId);
+      if (cached && pending.some(entry => entry.sql === RUN_UPSERT && entry.params[1] === runId)) return cached;
+      const row = await db.prepare(RUN_BY_ID).bind(tenantId, runId).first();
+      return row ? json(row.payload) : null;
+    },
+    async findRunByIdempotency(tenantId, scopeId, idempotencyKey) {
+      const row = await db.prepare(RUN_BY_KEY).bind(tenantId, scopeId, idempotencyKey).first();
+      return row ? json(row.payload) : null;
+    },
+    async claimRun(value, { maxDailyRuns = 100 } = {}) {
+      const start = value.createdAt.slice(0, 10) + "T00:00:00.000Z";
+      const end = new Date(Date.parse(start) + 86_400_000).toISOString();
+      await db.prepare(RUN_CLAIM).bind(...runParams(value), value.tenantId, start, end, maxDailyRuns).run();
+      const row = await db.prepare(RUN_BY_KEY).bind(value.tenantId, value.scopeId, value.idempotencyKey).first();
+      if (!row) throw Object.assign(new Error("SUPPORT_RUN_DAILY_LIMIT"), { code: "SUPPORT_RUN_DAILY_LIMIT", status: 429 });
+      const claimed = json(row.payload);
+      memory.saveRun(claimed);
+      return claimed;
+    },
+    saveRun(value) { const result = memory.saveRun(value); queue(RUN_UPSERT, runParams(result)); return result; },
   };
   return store;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
-import { confirmLicenseMessage, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
+import { confirmLicenseMessage, createSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type SupportRun, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
 import { formatDate, formatTimestampUtc } from "../lib/reward-format";
 import { clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
 import { operatorContextHref } from "../lib/operator-context";
@@ -212,6 +212,12 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<Resource<LicenseMessagingData> | null>(null);
   const [draft, setDraft] = useState("");
+  const [supportRun, setSupportRun] = useState<SupportRun | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelError, setModelError] = useState("");
+  const modelPending = useRef<AbortController | null>(null);
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
   const [draftHydratedKey, setDraftHydratedKey] = useState("");
   const [draftStatus, setDraftStatus] = useState<"idle" | "saved">("idle");
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
@@ -264,6 +270,8 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     return startResourceRead(readIdentity, signal => getLicenseMessageAssist(licenseId, page, undefined, signal, conversationId), setAssistResult, onUnauthorized, { previous: assistRef.current });
   }, [readIdentity, assistRetry, assistRequested, licenseId, conversationId, page, onUnauthorized]);
   useEffect(() => {
+    modelPending.current?.abort(); modelPending.current = null;
+    setSupportRun(null); setModelBusy(false); setModelError("");
     setDraftHydratedKey("");
     requestedDraft.current = null;
     setDraft(readMessageDraft(identity, draftStorageKey));
@@ -273,7 +281,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     return () => pending.current?.abort();
   }, [identity, draftStorageKey, draftKey]);
   useEffect(() => {
-    if (!autoAssist || draftHydratedKey !== draftKey || result?.identity !== readIdentity || !result.data || result.loading || result.refreshing || result.error || result.refreshError || autoPrepared.current === draftKey) return;
+    if (!autoAssist || draftHydratedKey !== draftKey || result?.identity !== readIdentity || !result.data || result.data.replyAssist?.mode === "model" || result.loading || result.refreshing || result.error || result.refreshError || autoPrepared.current === draftKey) return;
     autoPrepared.current = draftKey;
     if (!result.data.eligibility.isEligible || result.data.conversation?.isArchived) return;
     const latest = result.data.conversation?.messages.at(-1);
@@ -285,7 +293,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     setAssistRequested(true);
   }, [autoAssist, draft, draftHydratedKey, draftKey, result, readIdentity]);
   useEffect(() => { onBusyChange?.(busy); return () => onBusyChange?.(false); }, [busy, onBusyChange]);
-  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => () => { pending.current?.abort(); modelPending.current?.abort(); }, []);
   useEffect(() => {
     if (draftHydratedKey !== draftKey || preview || uncertain) return;
     const timer = window.setTimeout(() => { if (writeMessageDraft(identity, draftStorageKey, draft)) setDraftStatus(draft ? "saved" : "idle"); }, 250);
@@ -312,19 +320,40 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   if (!data) return null;
   const conversation = data.conversation;
   const eligible = data.eligibility.isEligible && !conversation?.isArchived && !uncertain;
-  const sendingEnabled = data.sendingEnabled === true;
+  const sendingEnabled = data.sendingEnabled === true && (!supportRun || supportRun.availability !== 'generated' || supportRun.deliveryPermission === "manual_send");
   const archived = conversation?.isArchived === true;
   const displayAlias = licenseAlias?.trim() || data.alias || "this license";
   const refreshConversation = () => { if (busy) return; setRetry(value => value + 1); };
   const templateContext = { alias: displayAlias, licenseId, leaseEnd: formatDate(data.lease.endAt) };
   // A refresh keeps the last draft context on screen while it revalidates.
-  const requestAssist = () => { if (busy) return; requestedDraft.current = draft; replaceGenerated.current = assistApplied; setAssistRequested(true); setAssistRetry(value => value + 1); };
+  const requestModelDraft = async () => {
+    if (busy || modelPending.current || !data.conversationRef) return;
+    const controller = new AbortController(); modelPending.current = controller;
+    const original = draft; const replace = assistApplied;
+    setModelBusy(true); setModelError("");
+    try {
+      const run = await createSupportRun({ licenseId, conversationId: data.conversationRef, idempotencyKey: crypto.randomUUID(), expectedLatestMessageId: conversation?.messages.at(-1)?.id }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (run.licenseId !== licenseId || run.conversationRef !== data.conversationRef || run.latestMessageId !== conversation?.messages.at(-1)?.id) throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
+      setSupportRun(run);
+      if (run.customerDraft && latestDraft.current === original && (!original.trim() || replace)) { setDraft(run.customerDraft); setAssistApplied(true); setDraftStatus("idle"); }
+      else if (run.customerDraft) setNotice("Your edits are kept. Review the suggested alternative above.");
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setModelError(error instanceof LicenseMessagingError ? error.code : "SUPPORT_RUN_REQUEST_FAILED");
+        if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized();
+      }
+    } finally { if (modelPending.current === controller) modelPending.current = null; if (!controller.signal.aborted) setModelBusy(false); }
+  };
+  const requestAssist = () => { if (busy || modelBusy) return; if (data.replyAssist?.mode === "model") { void requestModelDraft(); return; } requestedDraft.current = draft; replaceGenerated.current = assistApplied; setAssistRequested(true); setAssistRetry(value => value + 1); };
   const useAssistDraft = (value: string) => { if (busy) return; setDraft(value); setAssistApplied(true); setDraftStatus("idle"); setNotice(""); composerRef.current?.focus(); };
   const copyReply = async () => {
     if (busy || !draft.trim()) return;
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("");
     try {
+      if (supportRun?.availability === 'generated') await submitSupportRunFeedback(supportRun.runId, draft === supportRun.customerDraft ? "approved_unchanged" : "approved_edited", draft, controller.signal);
       await navigator.clipboard.writeText(draft);
+      if (supportRun?.availability === 'generated') await recordSupportRunCopy(supportRun.runId, controller.signal);
       if (!controller.signal.aborted) setNotice("Copied. Paste your reply into Unetwork to send it. Your draft stays here.");
     } catch {
       if (!controller.signal.aborted) {
@@ -341,8 +370,9 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     // A late regeneration must not change the text shown for an already-bound
     // server preview. The operator confirms exactly the text they reviewed.
     requestedDraft.current = null;
+    modelPending.current?.abort(); modelPending.current = null; setModelBusy(false);
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice(""); setPreview(null);
-    try { const value = await previewLicenseMessage(licenseId, page, draft, controller.signal); if (!controller.signal.aborted) { if (value.liveAccepted) setPreview(value); else { setResult(previous => previous?.data ? { ...previous, data: { ...previous.data, sendingEnabled: false } } : previous); setNotice("Sending is unavailable. You can copy your reply instead."); } } }
+    try { if (supportRun?.availability === 'generated') await submitSupportRunFeedback(supportRun.runId, draft === supportRun.customerDraft ? 'approved_unchanged' : 'approved_edited', draft, controller.signal); const value = await previewLicenseMessage(licenseId, page, draft, controller.signal, undefined, supportRun?.availability === 'generated' ? supportRun.runId : undefined); if (!controller.signal.aborted) { if (value.liveAccepted) setPreview(value); else { setResult(previous => previous?.data ? { ...previous, data: { ...previous.data, sendingEnabled: false } } : previous); setNotice("Sending is unavailable. You can copy your reply instead."); } } }
     catch (error) { if (!controller.signal.aborted) { setNotice(errorText(error)); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
     finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }
   };
@@ -372,9 +402,19 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
           : <div className="message-composer">
             <div className="message-composer-heading">
               <label className="text-sm font-medium text-[var(--text-strong)]" htmlFor={`license-message-${licenseId}`}>Reply to {displayAlias}</label>
-              <Button type="button" variant="ghost" size="sm" disabled={busy || assistResult?.loading || assistResult?.refreshing} onClick={requestAssist}><Sparkles size={14} aria-hidden="true" />{assistResult?.loading || assistResult?.refreshing ? "Preparing reply…" : assistApplied ? "Regenerate" : "Suggest reply"}</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={busy || modelBusy || assistResult?.loading || assistResult?.refreshing} onClick={requestAssist}><Sparkles size={14} aria-hidden="true" />{modelBusy || assistResult?.loading || assistResult?.refreshing ? "Preparing reply…" : assistApplied ? "Regenerate" : "Suggest reply"}</Button>
             </div>
             {!sendingEnabled && <p className="message-delivery-note">Sending from NodeHub is unavailable. Copy your reply to send it in Unetwork.</p>}
+            <p className="panel-note">{data.replyAssist?.mode === "model" ? data.replyAssist.provider === "synthetic-support" ? "Synthetic support fixture · no model call" : "Luna support drafts · human review required" : "NodeHub policy drafts · Luna is not enabled"}</p>
+            {modelError && <p role="alert">Reply preparation failed ({modelError}). Your text is kept. Try Suggest reply again.</p>}
+            {supportRun && <div className="message-assist-panel" role="status">
+              <p>{supportRun.availability === "generated" ? "Suggested reply ready for your review." : supportRun.availability === "no_reply" ? "No unanswered message needs a reply." : "Reply draft unavailable. Your text is kept."}</p>
+              {supportRun.provenance && <p className="panel-note">{[supportRun.provenance.provider, supportRun.provenance.modelVersion, supportRun.provenance.knowledgeVersion].filter(Boolean).join(" · ")}</p>}
+              {supportRun.reason && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before Luna can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before Luna can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "Luna requires approved server-side API access." : supportRun.reason.replaceAll("_", " ")}</p>}
+              {supportRun.reviewReasons.includes("provider_flag") && <p>The provider flagged this license. Review its record and the conversation before replying.</p>}
+              {supportRun.provenance?.toneCheck && <p className="panel-note">Tone reviewed: engaged, understanding, natural and personable.</p>}
+              {supportRun.customerDraft && draft !== supportRun.customerDraft && <><p className="whitespace-pre-wrap">{supportRun.customerDraft}</p><Button type="button" variant="outline" size="sm" disabled={busy || modelBusy} onClick={() => useAssistDraft(supportRun.customerDraft!)}>Use suggested draft</Button></>}
+            </div>}
             {displayedAssist && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} draft={draft} onRefresh={requestAssist} onUseDraft={useAssistDraft} />}
             <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendPreview(); else void copyReply(); } }} value={draft} onChange={event => { setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
             <div className="message-composer-footer">

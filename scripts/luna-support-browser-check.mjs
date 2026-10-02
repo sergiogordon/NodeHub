@@ -1,0 +1,115 @@
+// Local-only UI acceptance. All customer content is synthetic; sends are blocked.
+/* global document, innerWidth */
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createServer as createProbe } from "node:net";
+import { createServer as createViteServer } from "vite";
+import { createBffServer } from "../server/bff.mjs";
+import { demoAuthenticatedReadsFixture as fixture } from "../server/demo-fixture.mjs";
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const out = "artifacts/luna-support";
+await mkdir(out, { recursive: true });
+const record = fixture.messagingDetail.conversation;
+const licenseId = record.conversation.licenseId;
+fixture.licenses.list.find(row => row.id === licenseId).flagged = true;
+const stamp = new Date().toISOString();
+record.messages = [
+  { id: "fixture-question", senderUserId: record.conversation.uloUserId, body: "I wanted to run my second license.", sentAt: new Date(Date.parse(stamp) - 2000).toISOString(), readAt: null },
+  { id: "fixture-owner", senderUserId: record.conversation.unoUserId, body: "What is the device model and Android version?", sentAt: new Date(Date.parse(stamp) - 1000).toISOString(), readAt: null },
+  { id: "fixture-followup", senderUserId: record.conversation.uloUserId, body: "Tecno Pop 20, Android15. I applied for two licenses when I started.", sentAt: stamp, readAt: null },
+];
+fixture.supportConversationRecords = { [record.conversation.id]: record };
+const probe = createProbe(); await new Promise(resolve => probe.listen(0, "127.0.0.1", resolve));
+const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
+const base = `http://127.0.0.1:${port}`;
+const bff = createBffServer({ env: { SUPPORT_ASSIST_FIXTURE_RUNS: "1" }, config: { mode: "fixture", demoSessionEnabled: true, allowedOrigins: [base] } });
+await new Promise(resolve => bff.listen(0, "127.0.0.1", resolve));
+const vite = await createViteServer({ cacheDir: `${out}/vite-cache`, server: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": { target: `http://127.0.0.1:${bff.address().port}`, changeOrigin: false } } } });
+const report = { scope: "synthetic BFF/UI; no live model, customer data or sends", checks: [], failures: [], browserErrors: [] };
+const check = async (name, task) => { try { await task(); report.checks.push(name); console.log(`PASS ${name}`); } catch (error) { report.failures.push({ name, error: String(error) }); console.log(`FAIL ${name}: ${error}`); } };
+let browser;
+try {
+  await vite.listen();
+  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge", headless: true });
+  for (const width of [375, 768, 1280, 1440]) {
+    const context = await browser.newContext({ viewport: { width, height: 1000 } });
+    const page = await context.newPage(); page.setDefaultTimeout(10000);
+    page.on("pageerror", error => report.browserErrors.push(String(error)));
+    await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.fallback() : route.abort("blockedbyclient"));
+    await page.addInitScript(() => { localStorage.setItem("nodehub-theme", "dark"); Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { globalThis.__copied = text; } } }); });
+    let calls = 0, mode = "ok", release, gate;
+    await page.route("**/api/licenses/messaging/inbox?**", async route => {
+      const response = await route.fetch(), body = await response.json();
+      const item = body.data.items.find(row => row.licenseId === licenseId) ?? body.data.items[0];
+      body.data.items = [{ ...item, licenseId, conversationId: record.conversation.id, alias: "Current operator", latestFrom: "ulo", latestActivityAt: stamp }, { ...item, licenseId, conversationId: "fixture-other-thread", alias: "Other operator", latestFrom: "ulo", latestActivityAt: stamp }];
+      await route.fulfill({ response, json: body });
+    });
+    await page.route("**/api/licenses/messaging/support-brain/runs", async route => {
+      calls++;
+      const response = await route.fetch(), body = await response.json();
+      if (mode === "delay") await gate;
+      if (mode === "error") return route.fulfill({ status: 503, json: { error: { code: "MODEL_UNAVAILABLE" } } });
+      if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
+      if (mode === "malformed") body.data.licenseId = "foreign-license";
+      // Only the browser confirmation test simulates a send-capable UI.
+      if (mode === "review") body.data.deliveryPermission = "manual_send";
+      await route.fulfill({ response, json: body });
+    });
+    let allowReview = false, previewRequests = 0, confirmRequests = 0;
+    await page.route("**/api/licenses/messaging?**", async route => { const response = await route.fetch(), body = await response.json(); body.data.sendingEnabled = allowReview; await route.fulfill({ response, json: body }); });
+    await page.route("**/api/licenses/messaging/send/preview", async route => { previewRequests++; await route.fulfill({ status: 200, json: { version: 1, ok: true, state: "preview", licenseId, alias: "Current operator", messageLength: JSON.parse(route.request().postData()).body.length, confirmationId: "a".repeat(43), expiresAt: new Date(Date.now() + 60000).toISOString(), confirmationRequired: true, readbackRequired: true, liveAccepted: true } }); });
+    await page.route("**/api/licenses/messaging/send/confirm", route => { confirmRequests++; return route.abort("blockedbyclient"); });
+    const open = async name => { await page.locator(".message-conversation-row").filter({ hasText: name }).click(); await page.locator("textarea.message-composer-input").waitFor(); };
+    const back = async () => page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+    await check(`${width}: dev server renders and navigation works`, async () => {
+      await page.goto(base + "/#/messages"); const cookies = page.getByRole("region", { name: "Cookie notice", exact: true }); if (await cookies.count()) await cookies.getByRole("button").click();
+      await open("Current operator"); assert.ok((await page.locator("body").innerText()).length > 200);
+      assert.equal(await page.locator("vite-error-overlay").count(), 0);
+      await page.screenshot({ path: `${out}/before-suggest-${width}.png`, fullPage: true });
+    });
+    await check(`${width}: explicit suggest, flagged editable follow-up, repeated clicks`, async () => {
+      assert.equal(calls, 0, "opening a thread cannot make a model run");
+      const suggest = page.getByRole("button", { name: "Suggest reply", exact: true }); await suggest.click();
+      await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
+      const text = await page.locator("textarea.message-composer-input").inputValue(); assert.match(text, /One license is used per device/); assert.doesNotMatch(text, /share.*model|share.*Android/);
+      await page.getByText("The provider flagged this license.", { exact: false }).waitFor();
+      assert.equal(calls, 1); assert.equal(previewRequests, 0); assert.equal(confirmRequests, 0);
+      await page.screenshot({ path: `${out}/after-draft-${width}.png`, fullPage: true });
+      mode = "delay"; gate = new Promise(resolve => { release = resolve; }); await page.getByRole("button", { name: "Regenerate", exact: true }).click();
+      await page.getByRole("button", { name: "Preparing reply", exact: false }).waitFor(); assert.equal(await page.getByRole("button", { name: "Preparing reply", exact: false }).isDisabled(), true);
+      await page.locator("textarea.message-composer-input").fill("My own reply, edited while preparing."); mode = "ok"; release();
+      await page.getByText("Your edits are kept. Review the suggested alternative above.", { exact: true }).waitFor(); assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My own reply, edited while preparing.");
+      await page.screenshot({ path: `${out}/followup-${width}.png`, fullPage: true });
+    });
+    await check(`${width}: switching threads drops a late result`, async () => {
+      mode = "delay"; gate = new Promise(resolve => { release = resolve; }); await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
+      await page.getByRole("button", { name: "Preparing reply", exact: false }).waitFor(); await back(); await open("Other operator");
+      await page.locator("textarea.message-composer-input").fill("Other thread reply."); mode = "ok"; release();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "Other thread reply.");
+      await back(); await open("Current operator");
+    });
+    await check(`${width}: error, invalid and empty results preserve text and retry`, async () => {
+      for (const next of ["error", "malformed", "empty"]) {
+        mode = next; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
+        await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).waitFor();
+        assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My own reply, edited while preparing.");
+      }
+      mode = "ok"; await page.locator("textarea.message-composer-input").fill(""); await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
+      await page.waitForFunction(() => document.querySelector("textarea.message-composer-input").value.length > 0);
+      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await page.getByText("Copied. Paste your reply into Unetwork to send it. Your draft stays here.", { exact: true }).waitFor();
+      assert.equal(confirmRequests, 0);
+    });
+    await check(`${width}: human review retains separate send confirmation`, async () => {
+      await back(); allowReview = true; mode = "review"; await open("Current operator");
+      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByRole("button", { name: "Review reply", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Review reply", exact: true }).click(); await page.getByRole("button", { name: "Send reply", exact: true }).waitFor();
+      assert.equal(previewRequests, 1); assert.equal(confirmRequests, 0); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: `${out}/send-review-${width}.png`, fullPage: true });
+    });
+    await context.close();
+  }
+  assert.deepEqual(report.browserErrors, []);
+} finally { await browser?.close(); await vite.close(); await new Promise(resolve => bff.close(resolve)); await writeFile(`${out}/report.json`, JSON.stringify(report, null, 2)); }
+if (report.failures.length || report.browserErrors.length) process.exitCode = 1;
