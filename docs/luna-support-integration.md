@@ -4,15 +4,9 @@ Prepared 2026-10-02. This describes local work, not a deployed or paid-model acc
 
 ## Verified revision and scope
 
-Current main was verified at `7ecd3ff9b816dbb3ebccccaba9166bf24f73f226`.
-PR40's flagged-thread editable-draft fix is already on main. PR41 remains draft/open,
-unmerged at `04ab25d141c5eacdc6bbae83e136ce6e2ae3588a`; this work does not update it.
-PR30 remains draft/open, unmerged at `7e573238a11db8b0d7535cd29d4cab8f4e0e12a1`.
-Its adapter/storage concepts were selectively integrated locally, rather than merging
-its earlier UI or activating its provider. The independent local branch is
-`codex/luna-grounded-support-20261002`, based on PR41. Local commit `a9b0a4a`
-corrects the healthy-Wi-Fi and incomplete-model legacy regressions.
+Verified main is `53c703516073c0d1dffbd6e5cc6bf241b1935ef1`, including merged PR42 head `2e62147e16dc040ac65d53f7c749343b9fde9017`. Parent confirmed deployment workflow 37019481666 passed. Local branch `codex/luna-pilot-ready-20261002` rebases the cumulative PR41 plus Luna changes onto that exact main. The only rebase conflict was wallet-session exports: both `currentSession` and `assertCurrentSession` are retained, as are PR42 absolute session expiry/refresh/revocation and PR41 final-response guards.
 
+PR40's flagged editable assistance is already on main. PR41 remains draft/open and unmerged at `04ab25d141c5eacdc6bbae83e136ce6e2ae3588a`; its original branch and remote PR are unchanged. This cumulative branch also fixes the two additional healthy-Wi-Fi and incomplete-phone-model regressions. PR30 remains draft/open, unmerged at `7e573238a11db8b0d7535cd29d4cab8f4e0e12a1`; only selected local concepts were integrated, without merging or activation. PR39 remains draft/open at `b1aeaff00dcece235f719398224e20951cc52914`, reserving `0016_license_pass_definitions.sql`; support runs are renumbered to additive `0017_support_runs.sql`.
 No real ULO message, claim, payment, remote migration, deployment, new credential,
 or paid/customer-context model request was performed. Original development checkout
 and PR41 are preserved. Before any new PR is presented for merge, run the requested
@@ -65,8 +59,8 @@ separate actions, with no automatic send or automatic retry of a provider write.
 | `server/message-assist.mjs` | Hardcoded classifier and reply functions, `nodehub-policy-v1`; no Markdown skill or model | Retained fallback, including the additional router/model fixes |
 | `server/support-brain.mjs` | Separate deterministic Support Brain/inbox-scan path, 14 inline `SUPPORT_POLICY_PACK` entries, `ccv-unetwork-policy-v1`; no supplied draft provider | Separate grounded run brain; deterministic safety checks and human-review route retained |
 | `server/support-knowledge.mjs` | Absent | Imports the full runtime skill JSON and secondary index; adds a citation descriptor for the full skill |
-| `support/knowledge/unetwork-ccv-support.md` | Absent | Complete original user-authored skill, frontmatter version 1.1, plus dated runtime/tone/privacy amendments |
-| `support/knowledge/runtime-skill.json` | Absent | Full Markdown text supplied in the instructions of every draft and tone request; version `ccv-support-skill-2026-10-02-v1.1`; retained Library provenance |
+| `support/knowledge/unetwork-ccv-support.md` | Absent | Complete original user-authored skill, frontmatter version 1.2, plus dated runtime/tone/privacy amendments |
+| `support/knowledge/runtime-skill.json` | Absent | Full Markdown text supplied in the instructions of every draft and tone request; version `ccv-support-skill-2026-10-02-v1.2`; retained Library provenance |
 | `support/knowledge/ccv-2026-09-29.json` | Absent | PR30's 15-entry secondary index; full revised skill amendments take precedence |
 | `support/knowledge/manifest.json` | Absent | Explicit authority, source identity, import/access limitations and disabled example retrieval |
 | `.agents`, `AGENTS.md`, PR design docs | Development instructions, not customer prompt knowledge | Still development instructions; not silently included in model input |
@@ -114,12 +108,11 @@ partial history without an owner-response boundary fail safely rather than guess
 Omitted older history is marked partial. Nanosecond timestamp precision is retained;
 IDs do not establish causal order across participants. An already answered thread
 does not call the model. Request input plus full skill is capped at 64,000 characters
-on each phase (with fixed schema/instruction overhead); oversized input is unavailable.
+on each phase. The complete serialized request is additionally capped at 96,000 UTF-8 bytes, including schema/instruction overhead. Exact API input-token preflight must return at most 128,000 tokens before either generation phase; unknown/oversized counts fail closed.
 
 Current live target supplies license ID, alias, lease ID/start/end, eligibility,
 bound/leased, flagged, attested, online, unwindowed uptime and device name. Binding
-IDs stay server-side except the verified license ID, which the model needs to avoid
-asking for it again. Alias is used by legacy UI/prose; it is not a separate Luna
+Binding identifiers stay server-side. The packet sends `licenseIdKnown=true` instead of the license ID, and uses local m1/m2 message labels instead of provider message IDs. Alias is used by legacy UI/prose; it is not a separate Luna
 packet field. The Luna evidence projection can currently supply:
 
 - `leaseState`, `boundState`, `attestationState`, `deviceState`;
@@ -140,35 +133,29 @@ without validated role semantics. No value is invented or coerced to zero.
 
 ## Exact external transmission and privacy boundary
 
-The sole Luna destination is OpenAI `https://api.openai.com/v1/responses`, model
+The only external host is OpenAI `api.openai.com`: `/v1/responses/input_tokens` counts the exact input before each `/v1/responses` generation. The model
 identifier **`gpt-6-luna`**, `reasoning.effort=low`, `store=false`, no tools, no
 background request, no previous-response ID and no model-side conversation memory.
 The model ID and Responses/structured-output support are publicly verified, not
 verified for the user's specific API project. Draft then tone-review use at most
-two requests per run, shared 30-second timeout, 2,200 output tokens per phase,
+two generation requests plus two token-count requests per run, all within a shared 30-second timeout, 2,200 output tokens (including reasoning) per phase, Standard `service_tier=default`,
 and no automatic retries. The tone phase additionally contains the initial
 structured result, including draft, citations, missing facts and tone booleans.
 
 Both phases receive the complete revised support skill and policy index plus:
 
 - `version`, `roleBoundaries`, `classification`, `historyPartial`;
-- `latestMessage` body, sent time and role; `verifiedLicenseId`; `unknownFacts`;
-- `transcript`: provider message ID, operator/ULO role, body and sent time;
+- `latestMessage` body, sent time and role; `licenseIdKnown` boolean; `unknownFacts`;
+- `transcript`: local message label (m1, m2...), operator/ULO role, body and sent time;
 - `unansweredMessageIds`, optional operator `guidance` (max 500 chars; UI currently omits it);
 - `context`: issue history, troubleshooting text, prior operator commitments,
-  source message IDs/roles/categories/times, escalation status and unresolved issue;
+  local source message labels/roles/categories/times, escalation status and unresolved issue;
 - allowlisted `policies` with ID/version/category/authority/content/times;
 - allowlisted evidence described above; `examples=[]`.
 
-Tenant, subject, wallet, participant, lease and conversation IDs, access/refresh
-tokens, provider credentials and all other licenses are not packet fields. Customer
-email (except official support address), labelled credentials/OTP/seed phrases,
-common OpenAI-key/Bearer-token patterns and hexadecimal wallet addresses are
-redacted in bounded text. This is **not complete anonymization**: arbitrary names,
-phone numbers, locations and other personal information inside customer/operator
-free text may remain. The verified license ID and provider message IDs are transmitted.
-Customer-data approval must cover those facts and support-policy content explicitly.
+Tenant, subject, wallet, participant, lease, license, conversation and provider message IDs are not structured outbound fields. Known binding identifiers of at least eight characters are also replaced when embedded in packet text; short IDs are not globally replaced because that could corrupt ordinary language. Labelled license-ID text is redacted separately. Access/refresh tokens, provider credentials and all other licenses are not packet fields. Recognized emails (except official support), labelled credential/OTP/seed values, common API-key/Bearer patterns, hexadecimal wallets, labelled personal names/phone numbers/home or postal addresses, international phone-like numbers and arbitrary customer URLs are redacted. Only exact authored support destinations are retained; links with private query/fragment/path data are removed.
 
+This is **not complete anonymization**. Unlabelled names, domestic phone-like numbers, locations, custom device names, short embedded identifiers, other personal information and unfamiliar secret formats may remain in bounded customer/operator text. Original support knowledge includes its authored brand/signature and approved support address/links. Data-use approval must cover that remaining free text and policy content, and the two input-token preflight requests as well as generation. Full original examples and cross-conversation retrieval remain disabled.
 Luna does not inherit a configured TypeSafe/Jev destination. Its separate decision
 layer retains deterministic safety and marks optional remote judgment unavailable,
 requiring human review. Existing legacy judgment configuration remains separate.
@@ -180,17 +167,8 @@ application encryption or a new retention policy for support content.
 
 ## Minimal activation and publication plan
 
-1. Review the local diff and select a publication revision. With approval, publish
-   a separate draft PR; leave PR41 unchanged. Run the required official Code Review
-   on that PR and resolve findings, then re-run relevant verification on its final SHA.
-   Merge/deployment remains a separate approval; main automatically deploys through
-   the Cloudflare workflow, not a Vercel or manual production publish.
-2. Review `migrations/0016_support_runs.sql`. It creates `support_runs` with tenant/run
-   identity, a unique tenant/scope/idempotency key, payload constraint and conversation
-   index. It does not alter scan items or activate delivery. It was replayed locally
-   on real SQLite; staging/production D1 application is a separate reviewed action
-   because the deploy workflow does not apply migrations. Existing DB/storage-key
-   bindings remain required. No remote migration has been applied.
+1. **Preferred cumulative publication:** with parent approval, publish this branch as a draft PR against main `53c7035`, explicitly including the unmerged PR41 corrections and its two follow-up fixes. Leave PR41 unchanged until the parent decides whether to supersede it. PR42 is already included via main and is not a stack dependency. If PR41 lands first, refresh main and cherry-pick only the Luna additions onto that reviewed base; resolve overlap and repeat verification. A stack against PR41's old SHA is not ready for merge because it lacks PR42 integration. In either route run the official Code Review on the final published SHA, resolve findings and verify that SHA. No push/open/merge/deploy was performed here.
+2. Review `migrations/0017_support_runs.sql`. PR39's 0016 is reserved, not copied into the executable migrations directory. A pinned **test-only** PR39 migration in `server/fixtures/reserved-pr39/` proves the combined 0001–0015 → PR39 0016 → support 0017 replay with existing records, and also proves later PR39 application after standalone support 0017. Runtime/CLI do not load that fixture. The support migration creates only tenant-bound runs/idempotency/payload constraints and indexes; it does not activate scans or delivery. Review the actual remote migration inventory before applying anything, and repeat the collision check if PR39 changes. The deployment workflow does not apply migrations; approved staging/production D1 application remains separate. Existing DB/storage-key bindings remain required.
 3. For one approved tenant, approve the exact OpenAI transmission packet above,
    provider retention/region and bounded test cost. Do not reuse permission to read
    real CCV examples as permission to send them to a model. Default external examples
@@ -200,12 +178,7 @@ application encryption or a new retention policy for support content.
    Never paste a secret into chat, source, `.env`, `wrangler.jsonc`, or logs. No secret
    was inspected or configured here. Verify that project's access to `gpt-6-luna`
    and available billing using read-only model/project checks before any paid probe.
-5. Initially authorize **10 synthetic support drafts**, at most 20 Responses requests,
-   a **US$1 test budget**, and `SUPPORT_ASSIST_MAX_DAILY_RUNS=10`. This is a proposed
-   budget, not authorization already granted or a hard USD limiter. Local atomic D1
-   reservations bound runs per tenant/day, including failed runs; duplicates reuse
-   their reservation. Provider/project usage controls and observed usage are needed
-   for a real spending limit. No paid calls have occurred.
+5. Request a bounded synthetic pilot of **10 total tenant runs**, at most **20 generation and 20 input-token-count requests**, within an approved **US$1 reservation envelope**. Fixed cumulative D1 insert predicates enforce ten across days/isolate restarts; errors, no-reply/pre-call holds and pre-pilot rows consume slots. No automatic refunds, resets or env override exist. Duplicates reuse their durable slot. Each run records a conservative US$0.10 reservation, with at most two 128,000-input / 2,200-output-token generation requests, 96,000-byte complete request cap and no retries. Observed input/output/cache-write/cached/reasoning usage is retained as a redacted operator receipt. Unknown/invalid usage stops further generation and preserves the reservation. The daily limit is additional (1–10), never a way to expand the cumulative cap. A new pilot requires a reviewed budget change; do not delete rows to reset the cap. No paid calls occurred.
 6. After the synthetic probe and approved customer-context acceptance, set only
    `SUPPORT_ASSIST_ENABLED=1`, exact `SUPPORT_ASSIST_TENANT_ID`,
    `SUPPORT_ASSIST_DATA_CONSENT=approved`, `SUPPORT_ASSIST_BUDGET_APPROVED=1`, and the
@@ -217,16 +190,9 @@ application encryption or a new retention policy for support content.
    and prove no live send. Rollback is `SUPPORT_ASSIST_ENABLED=0`, which returns
    Suggest to deterministic assistance without dropping tables or changing PR41.
 
-The official model page lists Standard input **US$0.10 / million tokens**, output
-**US$0.50 / million**. With about 16k input tokens per phase and 4,400 combined output
-tokens, a two-phase draft is approximately **US$0.0054** before extra tone input,
-fixed schema overhead, account-specific processing and any regional premium. A
-rough English-text estimate is **under US$0.01 per ordinary draft**; this is not
-a measured bill or worst-case guarantee. Ten drafts are roughly US$0.10 at that
-estimate, inside the proposed US$1 test budget. Tokens are not characters; validate
-actual provider usage during the approved probe. Pricing and model support checked
-2026-10-02: [official GPT-6 Luna model page](https://developers.openai.com/api/docs/models/gpt-6-luna).
+The enforced envelope bounds this component, not other API-key/project usage or an arbitrary future tariff. Under the approved Standard tariff (US$0.10 input / US$0.50 output per million tokens), even charging all input at the higher US$0.125 cache-write rate and a 10% regional premium, each maximum run costs at most `2 × (128000 × 0.125 + 2200 × 0.50) / 1000000 × 1.10 = US$0.03762`; ten total runs are at most **US$0.3762**, below the **US$1** reserved envelope, excluding unrelated usage/taxes. This is a rate-card calculation, not a measured invoice or account-wide hard-dollar cap. Verify the actual project tariff/tier and that token-count preflight has no additional charge before activation; any discrepancy blocks the proposed budget acceptance. Use a restricted project credential and reconcile measured usage after the approved probe.
 
+Public protocol/pricing checked 2026-10-02: [GPT-6 Luna model](https://developers.openai.com/api/docs/models/gpt-6-luna), [exact input-token count fields](https://developers.openai.com/api/reference/ruby/resources/responses/subresources/input_tokens/methods/count), [Standard service tier and output cap](https://developers.openai.com/api/reference/ruby/resources/responses/methods/create), [OpenAI per-run controller guidance](https://developers.openai.com/cookbook/articles/per_run_spending_controller_responses_api). Provider/project access, latency and real model quality still require the separately approved no-send live probe.
 ## Verification and evidence
 
 Raw check logs and screenshots live in the consumer PC workspace `../evidence/`

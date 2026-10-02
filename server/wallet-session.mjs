@@ -239,17 +239,6 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     }
   }
 
-  // Synchronous publication guard: requires the same already-validated local
-  // session and queues no storage writes. Call after the final awaited flush,
-  // immediately before publishing protected content.
-  function assertCurrentSession({ origin, cookieHeader }, expected) {
-    validateOrigin(origin);
-    const id = readCookie(origin, "session", cookieHeader);
-    const s = sessions.get(id);
-    if (!s || s !== expected || s.origin !== origin || s.refreshing || !Number.isFinite(s.expires) || !Number.isFinite(s.accessExpires) || s.expires <= now() || s.accessExpires <= now()) throw new ProviderError("SIGN_IN_REQUIRED", 401);
-    tenantDirectory.resolveSession(s);
-    return s;
-  }
 
   async function requireSession({ origin, cookieHeader }) {
     validateOrigin(origin);

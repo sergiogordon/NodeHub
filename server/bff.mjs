@@ -1418,7 +1418,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     draftProvider: createSyntheticSupportProvider(), policyPack: CCV_SUPPORT_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
   const runDependencies = {
     store: supportBrainStore, manualSendEnabled: runtimeConfig.messagingLiveAccepted,
-    maxDailyRuns: boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, { fallback: 100, min: 1, max: 1000, errorCode: "SUPPORT_DAILY_LIMIT_INVALID" }),
+    maxDailyRuns: boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, { fallback: 10, min: 1, max: 10, errorCode: "SUPPORT_DAILY_LIMIT_INVALID" }),
     loadTarget: async (session, selection) => {
       const target = session.supportFixture
         ? fixtureMessagingTarget({ licenseId: selection.licenseId, page: 1 }, session.supportFixture)

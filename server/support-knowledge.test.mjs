@@ -8,8 +8,8 @@ import { supportBrainEvidenceForTarget } from "./bff.mjs";
 test("runtime knowledge is the complete authored skill plus dated grounding and tone amendments", () => {
   const markdown = readFileSync(new URL("../support/knowledge/unetwork-ccv-support.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   assert.equal(markdown.trimEnd(), CCV_SUPPORT_RUNTIME_SKILL.trimEnd());
-  assert.equal(CCV_SUPPORT_PACK_VERSION, "ccv-support-skill-2026-10-02-v1.1");
-  const original = CCV_SUPPORT_RUNTIME_SKILL.split("\n## NodeHub runtime amendments")[0].trimEnd().replace("version: 1.1", "version: 1.0");
+  assert.equal(CCV_SUPPORT_PACK_VERSION, "ccv-support-skill-2026-10-02-v1.2");
+  const original = CCV_SUPPORT_RUNTIME_SKILL.split("\n## NodeHub runtime amendments")[0].trimEnd().replace("version: 1.2", "version: 1.0");
   assert.equal(original.split("\n").length, 713);
   assert.equal(Buffer.byteLength(original + "\n"), 22002);
   for (const section of ["## U-Grid", "## KYC / Identity Verification", "## ScoutQuest", "## CCV Reward Split", "## Common Reply Patterns", "## Final Quality Check", "One license is used per device.", "separate tone review", "historical guidance", "estimated share"]) assert.ok(CCV_SUPPORT_RUNTIME_SKILL.includes(section), section);
@@ -21,6 +21,22 @@ test("provider-read freshness does not invent a device measurement time or uptim
   assert.equal(evidence.observedAt, null); assert.equal(evidence.readAt, target.readObservedAt);
   assert.equal(evidence.uptime, undefined); assert.equal(evidence.uptimeWindow, undefined);
   assert.equal(evidence.onlineState, true);
+});
+
+test("outbound minimization preserves device facts, order and sources while removing identifiers and labelled personal details", async () => {
+  let packet;
+  const brain = createSupportBrain({ groundedModelContext: true, exampleRetrievalEnabled: false, draftProvider: { provider: "synthetic-support", modelVersion: "test", async generate(input) { packet = input; return { draft: "Thanks for the details." }; } } });
+  await brain.prepare({ tenantId: "private-tenant", threadId: "private-thread", licenseId: "private-license", conversationId: "private-conversation", participantIdentity: "private-participant", unansweredMessageIds: ["provider-message-2"], guidance: "Phone number: +1 (202) 555-0199", messages: [
+    { id: "provider-message-1", isMine: true, sentAt: "2026-10-01T10:00:00Z", body: "Which phone model and Android version?" },
+    { id: "provider-message-2", isMine: false, sentAt: "2026-10-01T11:00:00Z", body: "My name is Fixture Person; my home address is 123 Test Street; phone number is +1 (202) 555-0199. Tecno Pop 20, Android 15. I restarted my router. My license ID is private-license. https://example.test/people/identifier?access=secret" },
+  ] });
+  assert.match(packet.latestMessage.body, /Tecno Pop 20, Android 15/);
+  assert.match(packet.latestMessage.body, /restarted my router/);
+  assert.equal(packet.licenseIdKnown, true); assert.equal(packet.verifiedLicenseId, undefined);
+  assert.deepEqual(packet.transcript.map(item => item.id), ["m1", "m2"]);
+  assert.deepEqual(packet.unansweredMessageIds, ["m2"]);
+  assert.deepEqual(packet.context.sourceRefs.map(item => item.messageId), ["m1", "m2"]);
+  assert.doesNotMatch(JSON.stringify(packet), /private-|provider-message-|Fixture Person|123 Test Street|555-0199|example.test|access=secret/);
 });
 
 test("historical credentials are removed before model requests even after a benign follow-up", async () => {
@@ -49,5 +65,5 @@ test("model grounding carries current follow-up and mixed-intent facts without s
   assert.equal(packet.evidence.find(item => item.key === "onlineState").observedAt, input.evidence.observedAt);
   assert.ok(packet.unknownFacts.includes("ULO earnings")); assert.equal(packet.examples.length, 0);
   await brain.prepare({ ...input, messages: input.messages.slice(-1) });
-  assert.deepEqual(packet.transcript.map(message => message.id), ["followup"]);
+  assert.deepEqual(packet.transcript.map(message => message.id), ["m1"]);
 });

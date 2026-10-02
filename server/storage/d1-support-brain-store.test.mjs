@@ -3,9 +3,30 @@ import { test } from "node:test";
 import { createD1SupportBrainStore } from "./d1-support-brain-store.mjs";
 import { createSqliteD1 } from "./d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./migration-fixtures.mjs";
+import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 
 const KEY = "ab".repeat(32);
 const TENANT = "acct_support_store";
+
+test("cumulative pilot counts failures and legacy rows across days, isolates and restart; duplicate at cap is free", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    const run = (index, tenantId = TENANT) => ({ tenantId, runId: `run-${index}`, scopeId: "scope", idempotencyKey: `key-${index}`, conversationId: "conversation", licenseId: "license", reason: "MODEL_TIMEOUT", createdAt: `2026-10-${String(index + 1).padStart(2, "0")}T10:00:00.000Z`, updatedAt: "2026-10-02T10:00:00.000Z" });
+    // Pre-pilot persisted rows count as consumed reservations too.
+    const legacy = createD1SupportBrainStore({ db }); legacy.saveRun(run(0)); await legacy.flush();
+    for (let index = 1; index < SUPPORT_PILOT.maxRuns - 1; index++) await createD1SupportBrainStore({ db }).claimRun(run(index));
+    const competitors = await Promise.allSettled([createD1SupportBrainStore({ db }).claimRun(run(9)), createD1SupportBrainStore({ db }).claimRun(run(10))]);
+    assert.equal(competitors.filter(item => item.status === "fulfilled").length, 1);
+    assert.equal(competitors.find(item => item.status === "rejected").reason.code, "SUPPORT_RUN_PILOT_LIMIT");
+    const claimed = competitors.find(item => item.status === "fulfilled").value;
+    const restarted = createD1SupportBrainStore({ db }); await restarted.hydrate();
+    assert.equal((await restarted.claimRun(claimed)).runId, claimed.runId);
+    await assert.rejects(restarted.claimRun(run(20), { maxDailyRuns: 1000 }), { code: "SUPPORT_RUN_PILOT_LIMIT" });
+    assert.equal((await restarted.claimRun(run(20, "other-tenant"))).tenantId, "other-tenant");
+    assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM support_runs WHERE tenant_id = ?").bind(TENANT).first()).count, 10);
+  } finally { db.close(); }
+});
 
 test("durable run reservations enforce daily budget across instances without charging duplicate runs", async () => {
   const db = createSqliteD1();

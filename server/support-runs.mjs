@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { replyContext } from "./message-context.mjs";
 import { classifyUloMessage } from "./message-assist.mjs";
+import { SUPPORT_PILOT, pilotReservation } from "./support-pilot-budget.mjs";
 
 export const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
@@ -59,10 +60,10 @@ function publicRun(run) {
   return structuredClone({ ...publicFields, conversationRef: run.scopeId });
 }
 
-export function createSupportRuns({ store, brain, loadTarget, loadConversation, now = Date.now, manualSendEnabled = false, maxDailyRuns = 100 } = {}) {
+export function createSupportRuns({ store, brain, loadTarget, loadConversation, now = Date.now, manualSendEnabled = false, maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
   if (!store || typeof store.saveRun !== "function" || typeof store.claimRun !== "function" || typeof store.getRun !== "function" || typeof store.findRunByIdempotency !== "function"
     || !brain || typeof brain.prepare !== "function" || typeof loadTarget !== "function" || typeof loadConversation !== "function"
-    || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > 1000) {
+    || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > SUPPORT_PILOT.maxRuns) {
     throw new Error("SUPPORT_RUN_DEPENDENCY_INVALID");
   }
 
@@ -108,6 +109,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       availability: "unavailable", reviewReasons: [], deliveryPermission: "prohibited", customerDraft: null,
       summary: "Reply preparation is in progress.", provenance: null, reason: "RUN_IN_PROGRESS",
       approvedAt: null, copiedAt: null, verifiedSentAt: null, decision: null, finalReply: null, createdAt: stamp, updatedAt: stamp,
+      pilotBudget: pilotReservation(),
     };
     const claimed = await store.claimRun(runBase, { maxDailyRuns });
     if (claimed.runId !== runBase.runId) return publicRun(claimed);

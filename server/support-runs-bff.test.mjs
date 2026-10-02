@@ -21,10 +21,12 @@ async function harness(t, gates = {}) {
   const upstreamFetch = async (url, options = {}) => {
     const parsed = new URL(url);
     if (parsed.hostname === "api.openai.com") {
-      const body = JSON.parse(options.body); state.calls.push(body);
+      const body = JSON.parse(options.body);
+      if (parsed.pathname === "/v1/responses/input_tokens") return Response.json({ input_tokens: 16000 });
+      state.calls.push(body);
       assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, "Bearer synthetic-test-key");
       if (gates.onModel) await gates.onModel(state);
-      return Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. One license is used per device. Is the second license for a separate device?\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["ccv-runtime-skill"], claimSupport: [], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
+      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. One license is used per device. Is the second license for a separate device?\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["ccv-runtime-skill"], claimSupport: [], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
     }
     assert.notEqual(parsed.hostname, "judge.example.test", "Luna must not transmit to a separately configured judge");
     if (parsed.pathname === "/auth/v1/token") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "bearer", user: { id: "uno-one" } });
@@ -66,12 +68,29 @@ test("native BFF draft binds redacted current context and persists before respon
   const response = await h.call(route, h.input); assert.equal(response.status, 200, JSON.stringify(response.body)); const run = response.body.data;
   assert.equal(run.availability, "generated", JSON.stringify(run)); assert.equal(run.deliveryPermission, "copy_only"); assert.ok(run.reviewReasons.includes("provider_flag")); assert.equal(run.approvedAt, null); assert.equal(run.verifiedSentAt, null);
   assert.equal(h.state.calls.length, 2); const packet = JSON.parse(h.state.calls[0].input);
-  assert.equal(packet.verifiedLicenseId, "license-one"); assert.match(packet.latestMessage.body, /Tecno Pop 20/); assert.deepEqual(packet.unansweredMessageIds, ["latest-message"]);
-  assert.doesNotMatch(JSON.stringify(packet), /ulo-one|uno-one|synthetic-access|lease-one/); assert.equal(packet.examples.length, 0);
+  assert.equal(packet.licenseIdKnown, true); assert.equal(packet.verifiedLicenseId, undefined); assert.match(packet.latestMessage.body, /Tecno Pop 20/); assert.deepEqual(packet.unansweredMessageIds, ["m2"]);
+  assert.doesNotMatch(JSON.stringify(packet), /ulo-one|uno-one|synthetic-access|lease-one|license-one|owner-question|latest-message/); assert.equal(packet.examples.length, 0);
   assert.equal(packet.evidence.find(value => value.key === "onlineState").observedAt, null); assert.ok(packet.evidence.find(value => value.key === "onlineState").readAt); assert.ok(!packet.evidence.some(value => value.key === "uptime"));
   assert.ok(await h.db.prepare("SELECT run_id FROM support_runs WHERE run_id = ?").bind(run.runId).first());
   assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2);
   assert.equal((await h.call(route, { ...h.input, idempotencyKey: "over-budget" })).status, 429); assert.equal(h.state.calls.length, 2);
+});
+
+test("BFF enforces the cumulative ten-run envelope before an eleventh external generation", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  for (let index = 0; index < 10; index++) {
+    const response = await h.call(route, { ...h.input, idempotencyKey: `pilot-${index}` });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.data.availability, "generated");
+    assert.equal(response.body.data.provenance.usage.calls.length, 2);
+    assert.equal(response.body.data.pilotBudget.reservationMicroUsd, 100000);
+  }
+  assert.equal(h.state.calls.length, 20);
+  const duplicate = await h.call(route, { ...h.input, idempotencyKey: "pilot-0" });
+  assert.equal(duplicate.status, 200); assert.equal(h.state.calls.length, 20);
+  const denied = await h.call(route, { ...h.input, idempotencyKey: "eleventh" });
+  assert.equal(denied.status, 429); assert.equal(denied.body.error.code, "SUPPORT_RUN_PILOT_LIMIT");
+  assert.equal(h.state.calls.length, 20);
 });
 
 test("ownership failure and a new reply during model generation cannot expose a draft", async t => {

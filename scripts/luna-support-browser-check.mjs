@@ -23,8 +23,10 @@ fixture.supportConversationRecords = { [record.conversation.id]: record };
 const probe = createProbe(); await new Promise(resolve => probe.listen(0, "127.0.0.1", resolve));
 const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
 const base = `http://127.0.0.1:${port}`;
-const bff = createBffServer({ env: { SUPPORT_ASSIST_FIXTURE_RUNS: "1" }, config: { mode: "fixture", demoSessionEnabled: true, allowedOrigins: [base] } });
+const makeFixtureBff = () => createBffServer({ env: { SUPPORT_ASSIST_FIXTURE_RUNS: "1" }, config: { mode: "fixture", demoSessionEnabled: true, allowedOrigins: [base] } });
+let bff = makeFixtureBff();
 await new Promise(resolve => bff.listen(0, "127.0.0.1", resolve));
+const bffPort = bff.address().port;
 const vite = await createViteServer({ cacheDir: `${out}/vite-cache`, server: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": { target: `http://127.0.0.1:${bff.address().port}`, changeOrigin: false } } } });
 const report = { scope: "synthetic BFF/UI; no live model, customer data or sends", checks: [], failures: [], browserErrors: [] };
 const check = async (name, task) => { try { await task(); report.checks.push(name); console.log(`PASS ${name}`); } catch (error) { report.failures.push({ name, error: String(error) }); console.log(`FAIL ${name}: ${error}`); } };
@@ -33,6 +35,12 @@ try {
   await vite.listen();
   browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge", headless: true });
   for (const width of [375, 768, 1280, 1440]) {
+    // Each viewport gets a fresh local in-memory fixture pilot. Production D1
+    // never resets this way; cumulative persistence is tested in real SQLite.
+    if (width !== 375) {
+      await new Promise(resolve => bff.close(resolve)); bff = makeFixtureBff();
+      await new Promise(resolve => bff.listen(bffPort, "127.0.0.1", resolve));
+    }
     const context = await browser.newContext({ viewport: { width, height: 1000 } });
     const page = await context.newPage(); page.setDefaultTimeout(10000);
     page.on("pageerror", error => report.browserErrors.push(String(error)));
@@ -50,6 +58,7 @@ try {
       const response = await route.fetch(), body = await response.json();
       if (mode === "delay") await gate;
       if (mode === "error") return route.fulfill({ status: 503, json: { error: { code: "MODEL_UNAVAILABLE" } } });
+      if (mode === "pilot-limit") return route.fulfill({ status: 429, json: { error: { code: "SUPPORT_RUN_PILOT_LIMIT" } } });
       if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
       if (mode === "malformed") body.data.licenseId = "foreign-license";
       // Only the browser confirmation test simulates a send-capable UI.
@@ -107,6 +116,16 @@ try {
       await page.getByRole("button", { name: "Review reply", exact: true }).click(); await page.getByRole("button", { name: "Send reply", exact: true }).waitFor();
       assert.equal(previewRequests, 1); assert.equal(confirmRequests, 0); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await page.screenshot({ path: `${out}/send-review-${width}.png`, fullPage: true });
+    });
+    await check(`${width}: cumulative pilot limit offers truthful manual assistance`, async () => {
+      await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+      mode = "pilot-limit";
+      const originalText = await page.locator("textarea.message-composer-input").inputValue();
+      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
+      await page.getByText("The approved Luna pilot has reached its total run limit.", { exact: false }).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), originalText);
+      assert.equal(confirmRequests, 0);
+      await page.screenshot({ path: `${out}/pilot-limit-${width}.png`, fullPage: true });
     });
     await context.close();
   }

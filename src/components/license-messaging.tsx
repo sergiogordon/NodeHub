@@ -406,7 +406,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
             </div>
             {!sendingEnabled && <p className="message-delivery-note">Sending from NodeHub is unavailable. Copy your reply to send it in Unetwork.</p>}
             <p className="panel-note">{data.replyAssist?.mode === "model" ? data.replyAssist.provider === "synthetic-support" ? "Synthetic support fixture · no model call" : "Luna support drafts · human review required" : "NodeHub policy drafts · Luna is not enabled"}</p>
-            {modelError && <p role="alert">Reply preparation failed ({modelError}). Your text is kept. Try Suggest reply again.</p>}
+            {modelError && <p role="alert">{modelError === "SUPPORT_RUN_PILOT_LIMIT" ? "The approved Luna pilot has reached its total run limit. Your text is kept. Continue editing manually; an administrator must review any extension." : modelError === "SUPPORT_RUN_DAILY_LIMIT" ? "Today's Luna run limit has been reached. Your text is kept. Continue editing manually or try on another day." : `Reply preparation failed (${modelError}). Your text is kept. Try Suggest reply again.`}</p>}
             {supportRun && <div className="message-assist-panel" role="status">
               <p>{supportRun.availability === "generated" ? "Suggested reply ready for your review." : supportRun.availability === "no_reply" ? "No unanswered message needs a reply." : "Reply draft unavailable. Your text is kept."}</p>
               {supportRun.provenance && <p className="panel-note">{[supportRun.provenance.provider, supportRun.provenance.modelVersion, supportRun.provenance.knowledgeVersion].filter(Boolean).join(" · ")}</p>}

@@ -3,11 +3,13 @@ import test from "node:test";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createBffRequestHandler } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
 for (const route of ["draft", "batch"]) for (const expiry of ["browser", "access"]) {
   test(`Worker ${route} refuses ${expiry} expiry during its final D1 flush`, async t => {
     const mock = t.mock;
-    // No network calls: the real Worker/BFF bridge, a synthetic D1 binding, and an
+    // No network calls: the real Worker/BFF bridge, a local SQLite D1 binding, and an
     // ephemeral wallet. Advance the clock during the final durable usage write.
     mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-02T06:00:00Z") });
     const account = privateKeyToAccount(generatePrivateKey());
@@ -15,21 +17,16 @@ for (const route of ["draft", "batch"]) for (const expiry of ["browser", "access
     const subject = "review-owner", licenseId = "review-license", leaseId = "review-lease", thread = "review-thread";
     let armed = false, advanced = false;
     const batches = [];
-    const db = {
-      prepare(sql) {
-        const statement = { sql: String(sql).replace(/\s+/g, " ").trim(), bind: () => statement,
-          all: async () => ({ results: [] }), first: async () => null,
-          run: async () => ({ success: true, meta: { changes: 1 } }) };
-        return statement;
-      },
-      async batch(items) {
-        batches.push(items.map(item => item.sql));
-        if (armed && !advanced && items.some(item => item.sql.startsWith("INSERT INTO usage_counters"))) {
-          advanced = true;
-          mock.timers.tick(expiry === "browser" ? 1001 : 3601000);
-        }
-        return items.map(() => ({ success: true, meta: { changes: 1 } }));
-      },
+    const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
+    const persistBatch = db.batch.bind(db);
+    db.batch = async items => {
+      batches.push(items.map(item => item.__sql));
+      const result = await persistBatch(items);
+      if (armed && !advanced && items.some(item => /^INSERT INTO usage_counters/.test(item.__sql))) {
+        advanced = true;
+        mock.timers.tick(expiry === "browser" ? 1001 : 3601000);
+      }
+      return result;
     };
     const conversation = { id: thread, licenseId, leaseId, unoUserId: subject, uloUserId: "review-ulo", createdAt: "2026-09-01T12:00:00Z", updatedAt: "2026-10-02T05:00:00Z" };
     const calls = [];
@@ -69,6 +66,10 @@ for (const route of ["draft", "batch"]) for (const expiry of ["browser", "access
       // Access expiry crosses the token lifetime during the flush, while the
       // browser session remains valid for the next request to refresh.
       mock.timers.tick(expiry === "browser" ? 8 * 3600000 - 1000 : 1000);
+      // Persist any token rotation before the critical usage flush. This case
+      // exercises publication expiry, while PR42's real-D1 tests separately
+      // exercise expiry/conflicts during rotation persistence itself.
+      if (expiry === "browser") assert.equal((await call(path)).status, 200);
       armed = true;
       const expiredResponse = await call(path);
       const nextResponse = await call(path);

@@ -78,6 +78,25 @@ test("daily reservation limit is tenant-scoped and idempotent", async () => {
   assert.equal(store.claimRun({ ...value, tenantId: "other", runId: "other" }, { maxDailyRuns: 1 }).runId, "other");
 });
 
+test("in-memory cumulative envelope cannot reset by changing day or raising a daily option", () => {
+  const store = createInMemorySupportBrainStore();
+  const run = index => ({ tenantId: "pilot", scopeId: "scope", idempotencyKey: `key-${index}`, runId: `run-${index}`, createdAt: `2026-10-${String(index + 1).padStart(2, "0")}T00:00:00Z` });
+  for (let index = 0; index < 10; index++) store.claimRun(run(index));
+  assert.equal(store.claimRun(run(0)).runId, "run-0");
+  assert.throws(() => store.claimRun(run(10), { maxDailyRuns: 1000 }), { code: "SUPPORT_RUN_PILOT_LIMIT" });
+});
+
+test("the eleventh run is rejected before brain invocation, including model errors", async () => {
+  const h = harness({ onPrepare() { throw new Error("Synthetic generation failure"); } });
+  for (let index = 0; index < 10; index++) {
+    const result = await h.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: `run-${index}` });
+    assert.equal(result.pilotBudget.reservationMicroUsd, 100000);
+  }
+  assert.equal(h.calls.length, 10);
+  await assert.rejects(h.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "eleventh" }), { code: "SUPPORT_RUN_PILOT_LIMIT" });
+  assert.equal(h.calls.length, 10);
+});
+
 test("rejects a mismatched participant, lease, or selected conversation before drafting", async () => {
   for (const changed of [
     { uloUserId: "ulo-2" },

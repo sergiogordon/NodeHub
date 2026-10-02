@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { classifyUloMessage } from "./message-assist.mjs";
 import { orderMessages } from "./message-context.mjs";
+import { SUPPORT_PILOT } from "./support-pilot-budget.mjs";
 
 /**
  * Server-side context and drafting boundary for Unetwork support.
@@ -89,12 +90,30 @@ function redactSensitive(text) {
     .replace(/\b(?:one[- ]time password|otp|2fa|verification code)\s*(?::|=|is)\s*\d{4,10}\b/gi, "[REDACTED CREDENTIAL]")
     .replace(/\b0x[0-9a-f]{40,64}\b/gi, "[REDACTED WALLET]")
     .replace(/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}\b/g, "[REDACTED API KEY]")
-    .replace(/\bBearer\s+[A-Za-z0-9_.-]{16,}\b/gi, "[REDACTED ACCESS TOKEN]");
+    .replace(/\bBearer\s+[A-Za-z0-9_.-]{16,}\b/gi, "[REDACTED ACCESS TOKEN]")
+    .replace(/\b(?:my\s+)?(?:phone\s*(?:number)?|mobile\s*number|whatsapp|contact\s*number)\s*(?::|=|is)\s*\+?\d[\d ()-]{6,}\d/gi, "[REDACTED PHONE]")
+    .replace(/\+\d[\d ()-]{6,}\d/g, "[REDACTED PHONE]")
+    .replace(/\bmy\s+(?:full\s+)?name\s*(?::|=|is)\s*[^,;.!?\n]{1,80}/gi, "[REDACTED NAME]")
+    .replace(/\b(?:my\s+)?(?:home|postal|street)\s+address\s*(?::|=|is)\s*[^;.!?\n]{1,160}/gi, "[REDACTED ADDRESS]")
+    .replace(/\blicense\s*(?:id|number)\s*(?::|=|is)\s*[A-Za-z0-9_-]+/gi, "[REDACTED LICENSE ID]")
+    // Customer URLs can carry private identifiers in paths, queries or fragments.
+    // Preserve only authored support destinations; do not send arbitrary links.
+    .replace(/https?:\/\/[^\s<>]+/gi, url => {
+      const destination = url.replace(/[.,;!?]+$/, "");
+      return ["https://manage.unetwork.io", "https://releases.unetwork.io/android/", "https://unetwork.crowncapitalventures.us/guide/withdrawal-unetwork-rewards", "https://unetwork.crowncapitalventures.us/claim"].includes(destination) ? destination : "[REDACTED LINK]";
+    });
 }
 
 function safeMessageBody(value) {
   const body = boundedText(value, "", MAX_MESSAGE_LENGTH);
   return redactSensitive(body);
+}
+
+function minimizeBoundIdentifiers(value, identifiers) {
+  if (typeof value === "string") return identifiers.reduce((text, id) => text.split(id).join("[REDACTED PROVIDER ID]"), value);
+  if (Array.isArray(value)) return value.map(item => minimizeBoundIdentifiers(item, identifiers));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, minimizeBoundIdentifiers(item, identifiers)]));
+  return value;
 }
 
 function normalizeMessage(message, index) {
@@ -411,6 +430,7 @@ function normalizeProviderResult(result, request) {
     claimSupport: Array.isArray(value.claimSupport) ? value.claimSupport.slice(0, 12) : [],
     toneCheck: value.toneCheck ?? null,
     knowledgeVersion: value.knowledgeVersion ?? null,
+    usage: clone(value.usage ?? null),
     errorCode: boundedText(value.errorCode, null, 96),
   };
 }
@@ -501,9 +521,10 @@ export function createInMemorySupportBrainStore() {
     findRunByIdempotency(tenantId, scopeId, idempotencyKey) {
       return clone([...runs.values()].find(run => run.tenantId === tenantId && run.scopeId === scopeId && run.idempotencyKey === idempotencyKey) ?? null);
     },
-    claimRun(run, { maxDailyRuns = 100 } = {}) {
+    claimRun(run, { maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
       const existing = [...runs.values()].find(value => value.tenantId === run.tenantId && value.scopeId === run.scopeId && value.idempotencyKey === run.idempotencyKey);
       if (existing) return clone(existing);
+      if ([...runs.values()].filter(value => value.tenantId === run.tenantId).length >= SUPPORT_PILOT.maxRuns) throw Object.assign(new Error("SUPPORT_RUN_PILOT_LIMIT"), { code: "SUPPORT_RUN_PILOT_LIMIT", status: 429 });
       if ([...runs.values()].filter(value => value.tenantId === run.tenantId && value.createdAt.slice(0, 10) === run.createdAt.slice(0, 10)).length >= maxDailyRuns) throw Object.assign(new Error("SUPPORT_RUN_DAILY_LIMIT"), { code: "SUPPORT_RUN_DAILY_LIMIT", status: 429 });
       runs.set(key(run.tenantId, run.runId), clone(run));
       return clone(run);
@@ -575,17 +596,20 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     const preDecision = typeof decisionLayer?.preDraft === "function"
       ? await decisionLayer.preDraft({ message: issueText || latestInbound?.body || "", context: context.durableSummary, evidence, classification })
       : null;
+    const localMessageIds = new Map(messages.flatMap((message, index) => [[message.id, `m${index + 1}`], [message.providerMessageId, `m${index + 1}`]]));
+    const modelContext = clone(context.durableSummary);
+    if (groundedModelContext) modelContext.sourceRefs = modelContext.sourceRefs.map(ref => ({ ...ref, messageId: localMessageIds.get(ref.messageId) ?? null }));
     const request = {
       version: SUPPORT_BRAIN_VERSION,
       roleBoundaries: ["NodeHub owns truth and context; the provider only drafts language.", "Never invent account facts, guarantees, credentials, or provider timelines.", "CCV and Unetwork ownership must remain explicit."],
       latestMessage: latestInbound ? { body: latestInbound.body, sentAt: latestInbound.sentAt, isMine: latestInbound.isMine } : null,
-      verifiedLicenseId: context.licenseId,
+      licenseIdKnown: Boolean(context.licenseId),
       unknownFacts: ["ULO account email", "ULO earnings", "ULO share of rewards", "ULO withdrawal state", "uptime measurement window", "task inventory", "second-license/device eligibility"],
       historyPartial: input.historyPartial === true,
-      transcript: messages.map(message => ({ id: message.providerMessageId ?? null, role: message.isMine ? "operator" : "ulo", body: message.body, sentAt: message.sentAt })),
-      unansweredMessageIds: Array.isArray(input.unansweredMessageIds) ? input.unansweredMessageIds : [],
-      guidance: boundedText(input.guidance, null, 500),
-      context: clone(context.durableSummary),
+      transcript: messages.map(message => ({ id: groundedModelContext ? localMessageIds.get(message.id) : message.providerMessageId ?? null, role: message.isMine ? "operator" : "ulo", body: message.body, sentAt: message.sentAt })),
+      unansweredMessageIds: Array.isArray(input.unansweredMessageIds) ? input.unansweredMessageIds.map(id => groundedModelContext ? localMessageIds.get(id) : id).filter(Boolean) : [],
+      guidance: redactSensitive(boundedText(input.guidance, "", 500)) || null,
+      context: modelContext,
       policies: policies.map(({ tenantId: _tenantId, ...policy }) => policy),
       evidence: clone(evidence),
       // An approved reply is useful training context, but its original
@@ -595,7 +619,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     };
     const generated = normalizeProviderResult(preDecision?.route === "blocked"
       ? { draft: null, errorCode: "SUPPORT_POLICY_BLOCKED" }
-      : await draftProvider.generate(request), request);
+      : await draftProvider.generate(groundedModelContext ? minimizeBoundIdentifiers(request, [tenantId, context.threadId, context.conversationId, context.licenseId, context.participantIdentity].filter(id => typeof id === "string" && id.length >= 8)) : request), request);
     const postDecision = generated.draft && typeof decisionLayer?.postDraft === "function"
       ? await decisionLayer.postDraft({ draft: generated.draft, message: issueText || latestInbound?.body || "", evidence, policy: policies })
       : { safe: true, available: true, deterministicRules: [], jev: {}, reason: null };
@@ -654,6 +678,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
         modelVersion: record.modelVersion,
         knowledgeVersion: generated.knowledgeVersion,
         toneCheck: generated.toneCheck,
+        usage: generated.usage,
         policyVersionIds: policies.filter(policy => record.citedPolicyIds.includes(policy.policyId)).map(policy => `${policy.policyId}:${policy.version}`),
         providedSourceIds: [...policies.map(policy => policy.policyId), ...evidence.map(item => item.id), ...examples.map(item => item.exampleId)],
         claimSupport: record.claimSupport,

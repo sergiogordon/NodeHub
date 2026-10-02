@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createOpenAIResponsesProvider } from "./openai-responses.mjs";
+import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 import { CCV_SUPPORT_RUNTIME_SKILL } from "../support-knowledge.mjs";
+
+const countedFetch = impl => async (url, options) => url.endsWith("/input_tokens") ? { ok: true, json: async () => ({ input_tokens: 16000 }) } : impl(url, options);
 
 const request = {
   latestMessage: { body: "Why are rewards low?", sentAt: "2026-09-29T10:00:00.000Z" },
@@ -12,18 +15,20 @@ const request = {
 
 test("Luna request is stateless, strict, bounded, and does not grant tools", async () => {
   let sent;
-  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async (_url, options) => {
+  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async (_url, options) => {
     assert.equal(options.redirect, "error");
     sent = JSON.parse(options.body);
-    return { ok: true, json: async () => ({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({
+    return { ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({
       replyNeeded: true, intent: "low_rewards", issueSummary: "Low rewards", customerDraft: "I hear you.\n\nRegards, Serg",
       escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: ["low-rewards"], claimSupport: [],
       toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
     }) }] }] }) };
-  } });
+  }) });
   const result = await provider.generate(request);
   assert.equal(sent.model, "gpt-6-luna");
-  assert.equal(sent.store, false);
+  assert.equal(sent.store, false); assert.equal(sent.service_tier, "default");
+  assert.equal(sent.max_output_tokens, SUPPORT_PILOT.maxOutputTokensPerCall);
+  assert.equal(result.usage.calls.length, 2);
   assert.equal(sent.text.format.strict, true);
   assert.equal(sent.tools, undefined);
   assert.equal(result.draft, "I hear you.\n\nRegards, Serg");
@@ -31,29 +36,29 @@ test("Luna request is stateless, strict, bounded, and does not grant tools", asy
 });
 
 test("refusals and invented source IDs remain unavailable", async () => {
-  const refusal = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async () => ({ ok: true, json: async () => ({ status: "completed", output: [{ type: "message", content: [{ type: "refusal", refusal: "No" }] }] }) }) });
+  const refusal = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => ({ ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "refusal", refusal: "No" }] }] }) })) });
   assert.equal((await refusal.generate(request)).draft, null);
-  const invented = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async () => ({ ok: true, json: async () => ({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "low_rewards", issueSummary: "Low rewards", customerDraft: "A response", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: ["made-up"], claimSupport: [] }) }] }] }) }) });
+  const invented = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => ({ ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "low_rewards", issueSummary: "Low rewards", customerDraft: "A response", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: ["made-up"], claimSupport: [] }) }] }] }) })) });
   assert.equal((await invented.generate(request)).draft, null);
 });
 
 const tone = { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false };
 const output = { replyNeeded: true, intent: "uptime", issueSummary: "Reporting problem", customerDraft: "I understand why this is frustrating. Thanks for the update.\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: [], claimSupport: [], toneCheck: tone };
-const response = value => ({ ok: true, json: async () => ({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] }) });
+const response = value => ({ ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] }) });
 
 test("hardware model acknowledgments are safe while internal AI details remain blocked", async () => {
   for (const [draft, allowed] of [["Thanks for sharing the model and Android version. One license is used per device.", true], ["Your phone model is Tecno Pop 20.", true], ["Our AI model generated this.", false], ["Our model version is gpt-6-luna.", false], ["The system prompt requires this.", false]]) {
-    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async () => response({ ...output, customerDraft: draft }) });
+    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => response({ ...output, customerDraft: draft })) });
     assert.equal(Boolean((await provider.generate(request)).draft), allowed, draft);
   }
 });
 
 test("a separate tone revision checks care without forced cheerfulness or promises", async () => {
   const calls = [];
-  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async (_url, options) => {
+  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async (_url, options) => {
     calls.push(JSON.parse(options.body));
     return response(calls.length === 1 ? { ...output, customerDraft: "Check the app.", toneCheck: { ...tone, sympathetic: false } } : { ...output, toneCheck: { ...tone, revised: true } });
-  } });
+  }) });
   const result = await provider.generate({ ...request, latestMessage: { body: "I'm frustrated; I already restarted the router." } });
   assert.equal(calls.length, 2);
   assert.equal(JSON.parse(calls[0].input).phase, "draft"); assert.equal(JSON.parse(calls[1].input).phase, "tone_review");
@@ -64,11 +69,11 @@ test("a separate tone revision checks care without forced cheerfulness or promis
 
 test("failed tone, malformed drafts, guarantees, timeout and missing key fail honestly", async () => {
   for (const value of [{ ...output, toneCheck: { ...tone, sympathetic: false } }, { ...output, customerDraft: "x".repeat(5001) }, { ...output, customerDraft: "We guarantee your rewards." }, { ...output, missingFacts: [4] }, { ...output, claimSupport: [{ claim: "checked", sourceIds: ["invented"] }] }]) {
-    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async () => response(value) });
+    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => response(value)) });
     assert.equal((await provider.generate(request)).draft, null);
   }
   let calls = 0;
-  const timeout = createOpenAIResponsesProvider({ apiKey: "test-key", timeoutMs: 5, fetchImpl: async (_url, options) => { calls++; await new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(Object.assign(new Error("timeout"), { name: "AbortError" })))); } });
+  const timeout = createOpenAIResponsesProvider({ apiKey: "test-key", timeoutMs: 5, fetchImpl: countedFetch( async (_url, options) => { calls++; await new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(Object.assign(new Error("timeout"), { name: "AbortError" })))); }) });
   assert.equal((await timeout.generate(request)).errorCode, "MODEL_TIMEOUT"); assert.equal(calls, 1);
   assert.throws(() => createOpenAIResponsesProvider(), /SUPPORT_MODEL_KEY_REQUIRED/);
   assert.throws(() => createOpenAIResponsesProvider({ apiKey: "test-key", model: "Luna" }), /SUPPORT_MODEL_CONFIG_INVALID/);
@@ -76,9 +81,63 @@ test("failed tone, malformed drafts, guarantees, timeout and missing key fail ho
 
 test("tone review input stays bounded when the first draft approaches the context limit", async () => {
   let calls = 0;
-  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async () => { calls++; return response({ ...output, customerDraft: "Thanks for the update. ".repeat(180) }); } });
+  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => { calls++; return response({ ...output, customerDraft: "Thanks for the update. ".repeat(180) }); }) });
   const base = { ...request, extra: "" };
   base.extra = "x".repeat(64000 - CCV_SUPPORT_RUNTIME_SKILL.length - JSON.stringify({ ...base, phase: "draft", initialDraft: null }).length - 100);
   const result = await provider.generate(base);
   assert.equal(calls, 1); assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_INPUT_TOO_LARGE");
+});
+
+test("both phases count the exact grounded input before generation with a fixed token envelope", async () => {
+  const calls = [];
+  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body) });
+    return url.endsWith("/input_tokens") ? { ok: true, json: async () => ({ input_tokens: SUPPORT_PILOT.maxInputTokensPerCall }) } : response(output);
+  } });
+  const result = await provider.generate(request);
+  assert.ok(result.draft); assert.equal(calls.length, 4);
+  for (const index of [0, 2]) {
+    const count = calls[index], generation = calls[index + 1];
+    assert.equal(count.url, "https://api.openai.com/v1/responses/input_tokens");
+    for (const key of ["model", "instructions", "input", "reasoning", "text"]) assert.deepEqual(count.body[key], generation.body[key]);
+    assert.equal(count.body.store, undefined); assert.equal(count.body.max_output_tokens, undefined);
+    assert.equal(generation.body.max_output_tokens, 2200); assert.equal(generation.body.service_tier, "default");
+    assert.equal(result.usage.calls[index / 2].inputTokens, 128000);
+    assert.equal(result.usage.calls[index / 2].usage.reasoningTokens, 20);
+  }
+});
+
+test("unknown, oversized and failed token counts never cross the generation boundary", async () => {
+  for (const count of [null, -1, 1.5, 128001, "100"]) {
+    const urls = [];
+    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async url => { urls.push(url); return { ok: true, json: async () => ({ input_tokens: count }) }; } });
+    const result = await provider.generate(request);
+    assert.equal(result.draft, null); assert.equal(result.usage.calls[0].modelCallStarted, false);
+    assert.deepEqual(urls, ["https://api.openai.com/v1/responses/input_tokens"]);
+    assert.equal(result.errorCode, count === 128001 ? "MODEL_INPUT_TOKEN_LIMIT" : "MODEL_TOKEN_COUNT_UNAVAILABLE");
+  }
+  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async () => ({ ok: false, status: 429 }) });
+  assert.equal((await provider.generate(request)).errorCode, "MODEL_RATE_LIMITED");
+});
+
+test("full serialized UTF-8 requests are bounded before any transmission, including multibyte text", async () => {
+  let calls = 0;
+  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async () => { calls++; throw new Error("must not transmit"); } });
+  const packet = { ...request, extra: "汉".repeat(26000) };
+  assert.ok(JSON.stringify(packet).length + CCV_SUPPORT_RUNTIME_SKILL.length < 64000);
+  const result = await provider.generate(packet);
+  assert.equal(result.errorCode, "MODEL_INPUT_TOO_LARGE"); assert.equal(calls, 0);
+});
+
+test("missing or implausible usage holds the full reservation and prevents a tone call", async () => {
+  for (const usage of [null, { input_tokens: 128001, output_tokens: 100 }, { input_tokens: 16000, output_tokens: 2201 }, { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 101 } }]) {
+    let generations = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch(async () => {
+      generations++; const original = await response(output).json();
+      return { ok: true, json: async () => ({ ...original, usage }) };
+    }) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_USAGE_UNAVAILABLE"); assert.equal(result.draft, null);
+    assert.equal(generations, 1); assert.equal(result.usage.calls[0].modelCallStarted, true); assert.equal(result.usage.calls[0].usage, null);
+  }
 });
