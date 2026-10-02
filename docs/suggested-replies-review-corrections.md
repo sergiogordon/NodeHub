@@ -9,7 +9,7 @@ enabled.
 | Finding | Cause and correction | Regression |
 | --- | --- | --- |
 | P1 expired Worker response | The draft was serialized before the final D1 usage/audit flush. Successful draft/batch responses now wait for that flush, then synchronously verify the same session, browser/token expiry and tenant binding before publication. The guard queues no writes. | `message-assist-worker.test.mjs`: draft/batch × browser/access expiry during the final usage write; 401 without draft data, browser expiry remains denied, access expiry can refresh on the next request. `wallet-session.test.mjs`: revoked/replaced/expired sessions fail without persistence. |
-| P2 negated app/network checks | Presence-only matching acknowledged “not open/not connected” as completed checks. Current unanswered clauses are evaluated conservatively for explicit positive status, negation, historical wording and later corrections. | Negative, contracted negative and changed-status cases in `message-assist.test.mjs`, plus rendered negative-router fixtures. |
+| P2 inferred app/network checks | Message matching could invent completed/current checks. Router/offline replies now always ask for current app/network verification; the fact parser and inferred acknowledgements are removed. | Direct positive, negated, uncertain, assumed, historical, question and later-correction cases in `message-assist.test.mjs`, plus rendered router fixtures. |
 | P2 SET UP/RAM reward paragraph | Ordinary phrasal “up” and a nearby hardware “amount” were interpreted as a token question. Phrasal uses are excluded; amount needs direct UP denomination and other financial context remains supported. | Uppercase RAM/setup, ordinary app-up/balance wording and genuine UP balance/price/denomination questions. |
 | P2 facts from an old phone | Device facts pooled all recent inbound messages, including answered issues. Facts now belong to the current unanswered issue; prior facts carry only through a requested, bounded device follow-up. | A resolved Samsung/Android setup followed by an unknown different phone asks for that phone's details; a requested Android-only follow-up retains the model already supplied. |
 | P2 revived answered credential request | Any labeled model/Android answer inherited the previous inbound issue, regardless of the owner's reply. Carrying context now requires an actual device-detail request and rejects resolved/closed/new-issue boundaries or another device. | A closed credential request followed by unrelated device details produces ordinary assistance. A related requested follow-up still retains sensitive review and incomplete-context holds. |
@@ -74,3 +74,22 @@ Windows overlay passes **1,165/1,165** server/storage, **127/127** CI and
 verify gates pass. This change is confined to troubleshooting fact evaluation,
 regressions and evidence. Classification, editable flagged drafts, sensitive
 review, authorization and send confirmation are unchanged.
+
+## Final router policy
+
+Further review found that qualifiers such as “probably”, “possibly”, “I assume”
+and “Yesterday I kept” could still become false current confirmations. Extending
+a language blacklist cannot establish current facts. The router/offline path
+therefore removes the fact parser and all inferred “Thanks for confirming”
+acknowledgements. Every such draft asks: “Check whether the Unetwork app is open
+now. Check whether the device is connected to the network now.” This deliberately
+retains the current check even when the customer already mentioned it.
+
+The original observed-router-versus-planned-maintenance classification and
+verified provider evidence remain. Device/model/version follow-ups, bounded
+issue relevance, precise ordering, sensitive holds, final durable authorization
+and reviewed sending are unaffected. Tests cover direct positives, negation,
+uncertainty, assumptions, historical statements, questions and later corrections.
+No natural-language fact certainty is claimed. This final policy supersedes the
+earlier sentence/qualifier extraction described above. Final verification stays
+local under the no-live-calls instruction.

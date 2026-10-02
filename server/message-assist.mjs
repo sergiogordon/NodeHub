@@ -408,30 +408,6 @@ function escalationResult({ target, source, classification, conversation, latest
   };
 }
 
-// Facts belong to the current unanswered request. A positive check must be
-// explicit and current; negation, historical wording and later corrections
-// never become an acknowledgement that a check was completed.
-function confirmedTroubleshootingFact(messages, topic, positive) {
-  let confirmed = false;
-  for (const message of messages) {
-    // Keep punctuation and shared sentence modality before splitting joined
-    // checks. “Is the app open and connected?” and “cannot remain open and
-    // connected” qualify both checks, not just the clause before “and”.
-    const sentences = message.body.toLowerCase().replace(/\u2019/g, "'").match(/[^.!?;\n]+[.!?;]*/g) ?? [];
-    for (const sentence of sentences) {
-      const uncertainSentence = sentence.includes("?")
-        || /^\s*(?:is|are|am|was|were|do|does|did|can|could|should|would|will|has|have|may|might|how|why|what|when|where|check|confirm|tell|keep|ensure|make sure)\b/.test(sentence)
-        || /\b(?:cannot|unable|could|would|should|must|may|might|will|was|were|before|previously|if|whether|wonder(?:ing)?|unsure|uncertain|unclear|maybe|perhaps|please|needs?|think|believe|seems?|guess|hope)\b|\bcan(?:\s+not|'t)\b|\bnot sure\b/.test(sentence);
-      for (const clause of sentence.split(/\b(?:and|but|however)\b/)) {
-        if (!topic.test(clause)) continue;
-        const negated = /\b(?:not|never|no|closed|disconnected)\b|n't\b/.test(clause);
-        confirmed = !uncertainSentence && !negated && positive.test(clause);
-      }
-    }
-  }
-  return confirmed;
-}
-
 function deviceFollowupContext(ordered, unanswered, hasMore) {
   const ownerIndex = ordered.findLastIndex(message => message.isMine);
   const prompt = ordered[ownerIndex]?.body ?? "";
@@ -457,12 +433,10 @@ function draftBody(target, classification, currentMessages = []) {
   const nodeStatus = statusEvidence(target);
   const supplied = currentMessages.map(message => message.body.toLowerCase()).join("\n");
   switch (classification.intent) {
-    case "troubleshooting": {
-      const connected = confirmedTroubleshootingFact(currentMessages, /\b(?:wi[- ]?fi|network|disconnected)\b/, /\b(?:connected|on)\b[\s\S]{0,20}\bwi[- ]?fi\b/);
-      const open = confirmedTroubleshootingFact(currentMessages, /\bapp\b/, /\bapp\b[\s\S]{0,20}\bopen\b/);
-      const acknowledged = connected && open ? "Thanks for confirming the app is open and connected to Wi-Fi. " : "";
-      return `${acknowledged}For the offline report on ${alias}, compare the current app status with NodeHub's provider-reported status: ${nodeStatus.toLowerCase()} The cause is not verified from these records. ${open ? "" : "Check whether the Unetwork app is open. "}${connected ? "" : "Check whether the device is connected to the network. "}If the app and provider still disagree, please share the current status or error and when it last reported online. Unetwork support (${MESSAGE_ASSIST_ESCALATION_DESTINATION}) can investigate persistent app or reporting issues.`;
-    }
+    case "troubleshooting":
+      // Free-form message wording does not prove current app/network status.
+      // Keep a short current check even when the ULO mentioned doing it before.
+      return `For the offline report on ${alias}, compare the current app status with NodeHub's provider-reported status: ${nodeStatus.toLowerCase()} The cause is not verified from these records. Check whether the Unetwork app is open now. Check whether the device is connected to the network now. If the app and provider still disagree, please share the current status or error and when it last reported online. Unetwork support (${MESSAGE_ASSIST_ESCALATION_DESTINATION}) can investigate persistent app or reporting issues.`;
     case "device_setup": {
       const secondLicense = /\b(?:second|another|two|2nd|additional|extra)\b[\s\S]{0,60}\blicen[cs]e\b/.test(supplied);
       const android = /\bandroid\s*\d+\b/.test(supplied);

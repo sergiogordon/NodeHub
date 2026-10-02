@@ -317,14 +317,15 @@ try {
       await page.locator("textarea.message-composer-input").waitFor();
     };
     const inbound = (body, seconds = 0) => ({ body, senderUserId: record.conversation.uloUserId, sentAt: new Date(Date.parse(stamp) - seconds * 1000).toISOString() });
-    await check(`browser ${width}: router troubleshooting acknowledges completed checks`, async () => {
+    await check(`browser ${width}: router troubleshooting verifies current status after positive wording`, async () => {
       confirmed = false; sendingEnabled = false;
       scenario({ body: "My node went offline after restarting my router; the app is open and on Wi-Fi." });
       await reopenFresh();
       await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
       const draft = await page.locator("textarea.message-composer-input").inputValue();
-      assert.match(draft, /Thanks for confirming the app is open and connected to Wi-Fi/);
-      assert.doesNotMatch(draft, /maintenance update|expected start and end|Check whether the/);
+      assert.doesNotMatch(draft, /Thanks for confirming|maintenance update|expected start and end/);
+      assert.match(draft, /Check whether the Unetwork app is open now/);
+      assert.match(draft, /Check whether the device is connected to the network now/);
       await page.screenshot({ path: `${out}/router-context-${width}.png`, fullPage: true });
     });
     await check(`browser ${width}: device follow-up retains details without false rewards or entitlement`, async () => {
@@ -353,6 +354,9 @@ try {
     for (const [name, detail] of [
       ["inability", "The app cannot remain open and the device cannot stay connected to Wi-Fi."],
       ["question", "Is the app open and connected to Wi-Fi?"],
+      ["uncertainty", "The app is probably open and possibly connected to Wi-Fi."],
+      ["assumption", "I assume the app is open and connected to Wi-Fi."],
+      ["history", "Yesterday I kept the app open and connected to Wi-Fi."],
     ]) {
       await check(`browser ${width}: ${name} never becomes a completed troubleshooting check`, async () => {
         scenario({ body: `My node is offline. ${detail}` });
@@ -360,8 +364,8 @@ try {
         await page.getByRole("button", { name: "Regenerate", exact: true }).waitFor();
         const draft = await page.locator("textarea.message-composer-input").inputValue();
         assert.doesNotMatch(draft, /Thanks for confirming/);
-        assert.match(draft, /Check whether the Unetwork app is open/);
-        assert.match(draft, /Check whether the device is connected/);
+        assert.match(draft, /Check whether the Unetwork app is open now/);
+        assert.match(draft, /Check whether the device is connected to the network now/);
         await page.screenshot({ path: `${out}/unconfirmed-${name}-${width}.png`, fullPage: true });
       });
     }

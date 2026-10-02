@@ -49,7 +49,7 @@ function conversation(body, { mine = false, count = 1 } = {}) {
 }
 
 describe("message assist policy", () => {
-  it("never confirms inability, uncertainty, instructions or questions as completed checks", () => {
+  it("keeps current checks for negative, uncertain, historical and question wording", () => {
     for (const detail of [
       "The app cannot remain open and the device cannot stay connected to Wi-Fi.",
       "The app can't remain open and the device can't stay connected to Wi-Fi.",
@@ -71,17 +71,21 @@ describe("message assist policy", () => {
       "The app should remain open and connected to Wi-Fi.",
       "The app might be open and connected to Wi-Fi.",
       "The app was open and connected to Wi-Fi.",
+      "The app is probably open and connected to Wi-Fi.",
+      "The app is possibly open and connected to Wi-Fi.",
+      "I assume the app is open and connected to Wi-Fi.",
+      "Yesterday I kept the app open and connected to Wi-Fi.",
     ]) {
       const result = buildMessageAssist({ target, conversation: conversation(`My node is offline. ${detail}`), subjectId: "uno-1" });
       assert.equal(result.state, "ready", detail);
       assert.equal(result.intent, "troubleshooting", detail);
       assert.doesNotMatch(result.draft, /Thanks for confirming/, detail);
-      assert.match(result.draft, /Check whether the Unetwork app is open/, detail);
-      assert.match(result.draft, /Check whether the device is connected/, detail);
+      assert.match(result.draft, /Check whether the Unetwork app is open now/, detail);
+      assert.match(result.draft, /Check whether the device is connected to the network now/, detail);
     }
   });
 
-  it("retains explicit positive checks and scopes question uncertainty to its sentence", () => {
+  it("verifies current app/network status even after direct positive statements or later corrections", () => {
     for (const detail of [
       "The app is open and connected to Wi-Fi.",
       "I can confirm the app is open and connected to Wi-Fi.",
@@ -92,8 +96,9 @@ describe("message assist policy", () => {
       "Is the app open? The app is open and on Wi-Fi now.",
     ]) {
       const result = buildMessageAssist({ target, conversation: conversation(`My node is offline. ${detail}`), subjectId: "uno-1" });
-      assert.match(result.draft, /Thanks for confirming the app is open and connected to Wi-Fi/, detail);
-      assert.doesNotMatch(result.draft, /Check whether the/, detail);
+      assert.doesNotMatch(result.draft, /Thanks for confirming/, detail);
+      assert.match(result.draft, /Check whether the Unetwork app is open now/, detail);
+      assert.match(result.draft, /Check whether the device is connected to the network now/, detail);
     }
     for (const detail of ["Is the app open and connected to Wi-Fi?", "The app cannot remain open and connected to Wi-Fi."]) {
       const thread = conversation(index => index === 0 ? "My node is offline. The app is open and on Wi-Fi." : detail, { count: 2 });
