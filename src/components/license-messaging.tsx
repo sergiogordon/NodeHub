@@ -52,7 +52,7 @@ function SupportFacts({ data }: { data: SupportDataView }) {
   const kyc = data.ownerAccount.kyc;
   const withdrawals = data.ownerAccount.withdrawals;
   const latest = withdrawals.value?.[0];
-  return <details className="message-assist-panel" open>
+  return <details className="message-assist-panel">
     <summary>Provider support facts</summary>
     <p className="panel-note">Conversation context: last 48 hours. Provider facts retain their own dated measurement periods.</p>
     <p><strong>Selected license, signed-in UNO view</strong></p>

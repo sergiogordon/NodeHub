@@ -79,6 +79,7 @@ try {
       await page.goto(base + "/#/messages"); const cookies = page.getByRole("region", { name: "Cookie notice", exact: true }); if (await cookies.count()) await cookies.getByRole("button").click();
       await open("Current operator"); assert.ok((await page.locator("body").innerText()).length > 200);
       assert.equal(await page.locator("vite-error-overlay").count(), 0);
+      await page.waitForFunction(() => { const list = document.querySelector(".message-thread-list"); return list.scrollTop + list.clientHeight >= list.scrollHeight - 1; });
       await page.screenshot({ path: `${out}/before-suggest-${width}.png`, fullPage: true });
     });
     await check(`${width}: explicit suggest, flagged editable follow-up, repeated clicks`, async () => {
@@ -87,11 +88,14 @@ try {
       await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
       const text = await page.locator("textarea.message-composer-input").inputValue(); assert.match(text, /One license is used per device/); assert.doesNotMatch(text, /share.*model|share.*Android/);
       await page.getByText("The provider flagged this license.", { exact: false }).waitFor();
-      await page.getByText("Provider support facts", { exact: true }).waitFor();
+      const facts = page.getByText("Provider support facts", { exact: true });
+      await facts.click();
       await page.getByText("These owner-account values are excluded from Luna input.", { exact: false }).waitFor();
       await page.getByText("ULO account", { exact: false }).waitFor();
       assert.match(await page.locator("body").innerText(), /recorded rewards.*reward units/);
       assert.match(await page.locator("body").innerText(), /open task inventory are unknown/);
+      await page.screenshot({ path: `${out}/provider-facts-${width}.png`, fullPage: true });
+      await facts.click();
       assert.equal(calls, 1); assert.equal(previewRequests, 0); assert.equal(confirmRequests, 0);
       await page.screenshot({ path: `${out}/after-draft-${width}.png`, fullPage: true });
       mode = "delay"; gate = new Promise(resolve => { release = resolve; }); await page.getByRole("button", { name: "Regenerate", exact: true }).click();
