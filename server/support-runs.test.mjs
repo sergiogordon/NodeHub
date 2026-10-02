@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createInMemorySupportBrainStore } from "./support-brain.mjs";
-import { createSupportRuns } from "./support-runs.mjs";
+import { createSupportRuns, SUPPORT_RUN_LEASE_MS } from "./support-runs.mjs";
 
 const session = { tenantId: "ccv", subjectId: "uno-1" };
 const messages = [
@@ -9,7 +9,7 @@ const messages = [
   { id: "m2", senderUserId: "ulo-1", sentAt: "2026-09-29T10:01:00.000Z", body: "Why are my rewards low?" },
 ];
 
-function harness({ rows = messages, conversationId = "conversation-1", leaseId = "lease-1", uloUserId = "ulo-1", eligible = true, manualSendEnabled = false, onPrepare = () => {} } = {}) {
+function harness({ rows = messages, conversationId = "conversation-1", leaseId = "lease-1", uloUserId = "ulo-1", eligible = true, manualSendEnabled = false, onPrepare = () => {}, clock = () => Date.parse("2026-09-29T11:00:00.000Z"), onTarget = () => {} } = {}) {
   const store = createInMemorySupportBrainStore();
   const calls = [];
   const target = { licenseId: "license-1", conversationId, leaseId, eligibility: { isEligible: eligible, uloUserId: "ulo-1" } };
@@ -19,7 +19,7 @@ function harness({ rows = messages, conversationId = "conversation-1", leaseId =
     await onPrepare({ target, conversation });
     return { state: "hold", draft: "I can help with that.\n\nRegards, Serg", summary: "Low rewards", decision: { route: "review", reason: "Jev unavailable" }, provenance: { draftId: "draft-1", provider: "openai-responses", modelVersion: "gpt-6-luna", policyVersionIds: ["low-rewards:ccv-2026-09-29"], evidenceIds: [] } };
   } };
-  const service = createSupportRuns({ store, brain, loadTarget: async () => target, loadConversation: async () => conversation, manualSendEnabled, now: () => Date.parse("2026-09-29T11:00:00.000Z") });
+  const service = createSupportRuns({ store, brain, loadTarget: async () => { onTarget({ target, conversation }); return target; }, loadConversation: async () => conversation, manualSendEnabled, now: clock });
   return { service, calls, store, target, conversation };
 }
 
@@ -33,6 +33,50 @@ test("binds the exact conversation and combines the latest unanswered ULO cluste
   assert.equal(run.customerDraft, "I can help with that.\n\nRegards, Serg");
   assert.equal(run.deliveryPermission, "copy_only");
   assert.equal(run.latestMessageId, "m2");
+});
+
+test("approval and copy revalidate every current restriction without a new message", async () => {
+  for (const restrict of [h => h.target.eligibility.isEligible = false, h => h.conversation.myOptIn = false, h => h.conversation.theirOptIn = false, h => h.conversation.isArchived = true, h => h.conversation.conversation.unoBlockedAt = messages[0].sentAt, h => h.conversation.conversation.uloBlockedAt = messages[0].sentAt]) {
+    const h = harness(); h.target.status = { flagged: true };
+    const run = await h.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "restricted-copy" });
+    await h.service.feedback({ session, runId: run.runId, decision: "approved_unchanged", finalReply: run.customerDraft });
+    restrict(h);
+    await assert.rejects(h.service.feedback({ session, runId: run.runId, decision: "approved_edited", finalReply: "Edited" }), { code: "SUPPORT_RUN_CONVERSATION_RESTRICTED" });
+    await assert.rejects(h.service.copied({ session, runId: run.runId }), { code: "SUPPORT_RUN_CONVERSATION_RESTRICTED" });
+    assert.equal(h.store.getRun("ccv", run.runId).copiedAt, null);
+    assert.equal((await h.service.feedback({ session, runId: run.runId, decision: "rejected" })).approvedAt, null, "operator can still reject restricted content");
+  }
+  let revoke = false, reads = 0;
+  const h = harness({ onTarget: ({ conversation }) => { if (revoke && ++reads === 2) conversation.theirOptIn = false; } });
+  const run = await h.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "double-check" });
+  revoke = true;
+  await assert.rejects(h.service.feedback({ session, runId: run.runId, decision: "approved_unchanged", finalReply: run.customerDraft }), { code: "SUPPORT_RUN_CONVERSATION_RESTRICTED" });
+  assert.equal(h.store.getRun("ccv", run.runId).approvedAt, null);
+});
+
+test("post-claim ownership or session failures terminate the reservation without regeneration", async () => {
+  for (const kind of ["ownership", "session"]) {
+    let changed = false;
+    const h = harness({ onPrepare: ({ target }) => { changed = true; if (kind === "ownership") target.leaseId = "lease-2"; } });
+    const input = { session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: `failed-${kind}` };
+    await assert.rejects(h.service.create(input, { assertSession: () => { if (kind === "session" && changed) throw new Error("SESSION_CHANGED"); } }));
+    h.target.leaseId = "lease-1";
+    const retry = await h.service.create(input);
+    assert.equal(retry.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(retry.customerDraft, null); assert.equal(retry.deliveryPermission, "prohibited"); assert.equal(h.calls.length, 1);
+  }
+});
+
+test("expired leases terminate atomically and a late original request cannot resurrect a draft", async () => {
+  let stamp = Date.parse("2026-09-29T11:00:00Z"), entered, release;
+  const started = new Promise(resolve => { entered = resolve; }), gate = new Promise(resolve => { release = resolve; });
+  const h = harness({ clock: () => stamp, onPrepare: async () => { entered(); await gate; } });
+  const input = { session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "abandoned" };
+  const first = h.service.create(input); await started;
+  const pending = await h.service.create(input); assert.equal(pending.reason, "RUN_IN_PROGRESS");
+  stamp += SUPPORT_RUN_LEASE_MS;
+  const expired = await h.service.create(input); assert.equal(expired.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(expired.runId, pending.runId);
+  release(); const late = await first; assert.equal(late.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(late.customerDraft, null);
+  assert.equal((await h.service.get({ session, runId: late.runId })).reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(h.calls.length, 1);
 });
 
 test("flagged readable runs stay editable, while actual restrictions prevent drafting", async () => {

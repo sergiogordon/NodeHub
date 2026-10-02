@@ -19,6 +19,7 @@ const RUN_SELECT = `SELECT ${RUN_COLUMNS} FROM support_runs ORDER BY tenant_id, 
 const RUN_BY_ID = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND run_id = ?`;
 const RUN_BY_KEY = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND scope_id = ? AND idempotency_key = ?`;
 const RUN_COUNT = "SELECT COUNT(*) AS count FROM support_runs WHERE tenant_id = ?";
+const RUN_COMPLETE = "UPDATE support_runs SET payload = ?, updated_at = ? WHERE tenant_id = ? AND run_id = ? AND payload = ?";
 
 const POLICY_UPSERT = `INSERT INTO support_policy_entries (tenant_id, policy_id, version, category, effective_at, supersedes, authority, customer_safe, content, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -279,6 +280,21 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
       const claimed = await runFromRow(row);
       memory.saveRun(claimed);
       return claimed;
+    },
+    async completeRun(value) {
+      if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
+      const row = await db.prepare(RUN_BY_ID).bind(value.tenantId, value.runId).first();
+      if (!row) throw new Error("SUPPORT_RUN_NOT_FOUND");
+      const current = await runFromRow(row);
+      if (current.reason !== "RUN_IN_PROGRESS") return current;
+      if (["scopeId", "idempotencyKey", "conversationId", "licenseId", "createdAt"].some(key => value[key] !== current[key])) throw new Error("SUPPORT_RUN_BINDING_INVALID");
+      const params = await sealRunParams(runParams(value));
+      // Compare the authenticated original envelope, so an expired lease and
+      // the original request cannot overwrite each other's terminal result.
+      await db.prepare(RUN_COMPLETE).bind(params[6], params[8], value.tenantId, value.runId, row.payload).run();
+      const completed = await runFromRow(await db.prepare(RUN_BY_ID).bind(value.tenantId, value.runId).first());
+      memory.saveRun(completed);
+      return completed;
     },
     saveRun(value) { if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED"); const params = runParams(value); const result = memory.saveRun(value); queue(RUN_UPSERT, params); return result; },
   };

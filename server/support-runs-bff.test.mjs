@@ -5,6 +5,7 @@ import { createBffRequestHandler } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
+import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
 
 const origin = "http://localhost:5173";
 const route = "/api/licenses/messaging/support-brain/runs";
@@ -23,8 +24,8 @@ async function harness(t, gates = {}) {
   const account = privateKeyToAccount(generatePrivateKey());
   const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
   if (gates.omitSupportTable) db.exec("DROP TABLE support_runs");
-  const state = { calls: [], owner: account.address, hasNewReply: false, cookie: "" };
-  const record = () => ({ conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: true, isArchived: false, hasMore: false, messages: [
+  const state = { calls: [], owner: account.address, hasNewReply: false, cookie: "", optedIn: true, archived: false, eligible: true };
+  const record = () => ({ conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
     { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: "2026-10-02T09:00:00Z", readAt: null },
     { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: "2026-10-02T10:00:00Z", readAt: null },
     ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: "2026-10-02T11:00:00Z", readAt: null }] : []),
@@ -37,7 +38,7 @@ async function harness(t, gates = {}) {
       state.calls.push(body);
       assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, "Bearer synthetic-test-key");
       if (gates.onModel) await gates.onModel(state);
-      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. One license is used per device. Is the second license for a separate device?\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["ccv-runtime-skill"], claimSupport: [], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
+      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. One license is used per device. Is the second license for a separate device?\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["ccv-runtime-skill"], claimSupport: [{ claim: "One license is used per device. Is the second license for a separate device?", sourceIds: ["ccv-runtime-skill"] }], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
     }
     assert.notEqual(parsed.hostname, "judge.example.test", "Luna must not transmit to a separately configured judge");
     if (parsed.pathname === "/auth/v1/token") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "bearer", user: { id: "uno-one" } });
@@ -50,7 +51,7 @@ async function harness(t, gates = {}) {
     if (parsed.pathname.endsWith("kyc_get_status")) return Response.json({ status: "verified", isVerified: true, verifiedName: "PRIVATE OWNER NAME", verifiedAddress: "PRIVATE ADDRESS", userId: "uno-one" });
     if (parsed.pathname.endsWith("rewards_get_withdrawals")) return Response.json([{ id: "private-withdrawal", userId: "uno-one", amountMicros: 7000000, bypassedMinimum: false, createdAt: "2026-10-01T12:00:00Z", completedAt: null, request: { walletAddress: "private-wallet" } }]);
     if (parsed.pathname.endsWith("messaging_conversation_get_for_lease")) return Response.json(record().conversation);
-    if (parsed.pathname.endsWith("messaging_contact_eligibility_get")) return Response.json([{ activeLeaseId: "lease-one", conversationId: "conversation-one", isEligible: true, reason: "OK", unoUserId: "uno-one", uloUserId: "ulo-one", unoOptedIn: true, uloOptedIn: true }]);
+    if (parsed.pathname.endsWith("messaging_contact_eligibility_get")) return Response.json([{ activeLeaseId: "lease-one", conversationId: "conversation-one", isEligible: state.eligible, reason: state.eligible ? "OK" : "LEASE_RESTRICTED", unoUserId: "uno-one", uloUserId: "ulo-one", unoOptedIn: true, uloOptedIn: state.optedIn }]);
     if (parsed.pathname.endsWith("messaging_conversation_get")) return Response.json(record());
     throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
   };
@@ -67,7 +68,7 @@ async function harness(t, gates = {}) {
   const restart = () => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "1", SUPPORT_ASSIST_TENANT_ID: row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env }, upstreamFetch }); };
   restart();
   state.logout = () => call("/api/auth/logout", {});
-  return { call, state, db, restart, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
+  return { call, state, db, restart, tenantId: row.id, input: { licenseId: "license-one", conversationId: "conversation-one", expectedLatestMessageId: "latest-message", idempotencyKey: "request-one" } };
 }
 
 test("native run requires separate consent, budget and server credential without external calls", async t => {
@@ -171,4 +172,42 @@ test("logout while generating cannot return a usable support run", async t => {
   const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" }, onModel: async state => { if (state.calls.length === 1) assert.equal((await state.logout()).status, 200); } });
   const response = await h.call(route, h.input);
   assert.equal(response.status, 401, JSON.stringify(response.body)); assert.equal(response.body.data, undefined);
+  const store = createD1SupportBrainStore({ db: h.db, storageKey: "ab".repeat(32) });
+  const row = await h.db.prepare("SELECT run_id FROM support_runs").bind().first();
+  const failed = await store.getRun(h.tenantId, row.run_id); assert.equal(failed.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(failed.customerDraft, null);
+});
+
+test("BFF rejects approval/copy after permission revocation without a new message", async t => {
+  for (const revoke of [state => state.optedIn = false, state => state.archived = true, state => state.eligible = false, state => state.unoBlockedAt = "2026-10-02T11:00:00Z", state => state.uloBlockedAt = "2026-10-02T11:00:00Z"]) {
+    const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+    const generated = await h.call(route, h.input), run = generated.body.data; assert.equal(run.availability, "generated");
+    const feedback = { decision: "approved_unchanged", finalReply: run.customerDraft };
+    assert.equal((await h.call(`${route}/${run.runId}/feedback`, feedback)).status, 200);
+    revoke(h.state); h.restart();
+    for (const [path, body] of [["feedback", feedback], ["copied", {}]]) {
+      const denied = await h.call(`${route}/${run.runId}/${path}`, body); assert.equal(denied.status, 409, JSON.stringify(denied.body)); assert.equal(denied.body.error.code, "SUPPORT_RUN_CONVERSATION_RESTRICTED");
+    }
+    assert.equal(h.state.calls.length, 2);
+  }
+});
+
+test("post-model ownership failure persists terminal state and same-key retry never calls the model again", async t => {
+  let owner;
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" }, onModel: state => { owner ??= state.owner; state.owner = "0x" + "a".repeat(40); } });
+  const failed = await h.call(route, h.input); assert.equal(failed.status, 401);
+  h.state.owner = owner; h.restart();
+  const recovered = await h.call(route, h.input); assert.equal(recovered.status, 200, JSON.stringify(recovered.body)); assert.equal(recovered.body.data.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(recovered.body.data.customerDraft, null);
+  assert.equal(h.state.calls.length, 2); assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+});
+
+test("abandoned encrypted D1 claims expire across restart without a second reservation or model call", async t => {
+  const h = await harness(t, { env: { SUPPORT_ASSIST_DATA_CONSENT: "approved", SUPPORT_ASSIST_BUDGET_APPROVED: "1", OPENAI_API_KEY: "synthetic-test-key" } });
+  const response = await h.call(route, h.input), runId = response.body.data.runId;
+  const store = createD1SupportBrainStore({ db: h.db, storageKey: "ab".repeat(32) });
+  const run = await store.getRun(h.tenantId, runId);
+  store.saveRun({ ...run, reason: "RUN_IN_PROGRESS", availability: "unavailable", customerDraft: null, leaseExpiresAt: new Date(Date.now() - 1).toISOString() }); await store.flush();
+  h.restart(); const recovered = await h.call(route, h.input);
+  assert.equal(recovered.body.data.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(recovered.body.data.runId, runId); assert.equal(recovered.body.data.customerDraft, null); assert.equal(h.state.calls.length, 2);
+  assert.equal((await h.call(route, h.input)).body.data.reason, "SUPPORT_RUN_INTERRUPTED"); assert.equal(h.state.calls.length, 2);
+  assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
 });

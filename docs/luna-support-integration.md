@@ -179,8 +179,32 @@ and same-tab reload. Session storage contains only an opaque scope hash and the
 request key, not customer text or credentials. Retry retrieves the original durable
 reservation and does not automatically launch another paid run. If session storage
 is blocked, memory still covers navigation/retry; reload recovery is unavailable.
-An interrupted run can remain unavailable and require administrator review; this
-does not refund/delete its reservation. There is no automatic generation retry.
+An interrupted run becomes a terminal unavailable result rather than remaining
+pending indefinitely. Each durable claim has a five-minute lease. Session,
+ownership or provider errors after reservation persist terminal failure before
+returning the error; a Worker interruption is terminated on a same-key retry or
+authorized read after lease expiry. Encrypted compare-and-swap completion prevents
+a late original request from resurrecting a failed run or overwriting the winning
+terminal result. This never launches another model call, refunds or deletes the
+reservation. Manual review remains available, and an administrator can inspect the
+reserved run. There is no automatic generation retry.
+
+Approval for copying rechecks the current eligibility, both opt-ins, archive and
+both participant blocks, plus target binding and latest-message identity. It checks
+again at the persistence step and for the copied receipt. A readable provider flag
+alone does not revoke editable assistance. Actual restrictions prevent approval;
+operator rejection remains available. Send authorization keeps its own checks.
+
+Both model phases require source coverage computed by the server. Every substantive
+reply span, question and instruction must be covered by exact verbatim draft excerpts
+with nonempty supplied source IDs; cited policies must also appear in usedPolicyIds.
+Only a closed set of greetings, thanks, sympathy and the sign-off may be uncited.
+Local transcript IDs support customer reports/questions; examples cannot establish
+facts. General policies or customer reports cannot establish current ULO account
+status, for which this pilot has no evidence. Missing or partial support produces
+MODEL_UNGROUNDED_CLAIM and a manual-review alternative. This verifies coverage and
+source scope, not arbitrary semantic entailment of a paraphrase; human review is
+still required, and real model quality remains unvalidated until an approved probe.
 
 1. **Published cumulative draft:** [PR43](https://github.com/sergiogordon/unetwork-uno-dashboard/pull/43) is published with parent approval against verified main `53c7035`, including the unmerged PR41 corrections and follow-up fixes. PR41 remains open and unchanged; the parent decides whether to supersede it. PR42 is already included via main and is not a stack dependency. If PR41 lands first, refresh this branch against main, reconcile overlap and repeat verification. Official Code Review findings are corrected and re-reviewed on the exact published head with exact-head CI. No merge, auto-merge or deployment is authorized by draft publication.
 2. Review `migrations/0017_support_runs.sql`. PR39's 0016 is reserved, not copied into the executable migrations directory. A pinned **test-only** PR39 migration in `server/fixtures/reserved-pr39/` proves the combined 0001â€“0015 â†’ PR39 0016 â†’ support 0017 replay with existing records, and also proves later PR39 application after standalone support 0017. Runtime/CLI do not load that fixture. The support migration creates only tenant-bound runs/idempotency/payload constraints and indexes; it does not activate scans or delivery. Review the actual remote migration inventory before applying anything, and repeat the collision check if PR39 changes. The deployment workflow does not apply migrations; approved staging/production D1 application remains separate. Existing DB/storage-key bindings remain required.

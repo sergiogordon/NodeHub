@@ -1310,7 +1310,8 @@ export function licenseMessagingErrorMessage(code: string) {
     SUPPORT_RUN_BINDING_INVALID: "NodeHub could not verify this reply's conversation. Refresh and review the conversation again.",
     SUPPORT_RUN_NOT_FOUND: "This reply review is unavailable. Refresh the conversation and prepare a new review.",
     SUPPORT_RUN_FEEDBACK_INVALID: "NodeHub could not approve this reply. Review the text and try again.",
-    SUPPORT_RUN_COPY_INVALID: "This reply has no current approval for copying. Refresh and review it again.",
+      SUPPORT_RUN_COPY_INVALID: "This reply has no current approval for copying. Refresh and review it again.",
+      SUPPORT_RUN_CONVERSATION_RESTRICTED: "This conversation no longer permits a reply. Refresh its permissions and review it manually before continuing.",
   };
   return messages[code] ?? "NodeHub could not complete this message request. Refresh the license and try again.";
 }

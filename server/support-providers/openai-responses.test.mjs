@@ -48,8 +48,8 @@ const response = value => ({ ok: true, json: async () => ({ status: "completed",
 
 test("hardware model acknowledgments are safe while internal AI details remain blocked", async () => {
   for (const [draft, allowed] of [["Thanks for sharing the model and Android version. One license is used per device.", true], ["Your phone model is Tecno Pop 20.", true], ["Our AI model generated this.", false], ["Our model version is gpt-6-luna.", false], ["The system prompt requires this.", false]]) {
-    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => response({ ...output, customerDraft: draft })) });
-    assert.equal(Boolean((await provider.generate(request)).draft), allowed, draft);
+    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => response({ ...output, customerDraft: draft, claimSupport: [{ claim: draft, sourceIds: ["m2"] }] })) });
+    assert.equal(Boolean((await provider.generate({ ...request, transcript: [{ id: "m2", body: "Tecno Pop 20, Android 15. One license on each device?" }] })).draft), allowed, draft);
   }
 });
 
@@ -57,7 +57,7 @@ test("a separate tone revision checks care without forced cheerfulness or promis
   const calls = [];
   const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async (_url, options) => {
     calls.push(JSON.parse(options.body));
-    return response(calls.length === 1 ? { ...output, customerDraft: "Check the app.", toneCheck: { ...tone, sympathetic: false } } : { ...output, toneCheck: { ...tone, revised: true } });
+    return response(calls.length === 1 ? { ...output, customerDraft: "Check the app.", usedPolicyIds: ["low-rewards"], claimSupport: [{ claim: "Check the app.", sourceIds: ["low-rewards"] }], toneCheck: { ...tone, sympathetic: false } } : { ...output, toneCheck: { ...tone, revised: true } });
   }) });
   const result = await provider.generate({ ...request, latestMessage: { body: "I'm frustrated; I already restarted the router." } });
   assert.equal(calls.length, 2);
@@ -86,6 +86,21 @@ test("tone review input stays bounded when the first draft approaches the contex
   base.extra = "x".repeat(64000 - CCV_SUPPORT_RUNTIME_SKILL.length - JSON.stringify({ ...base, phase: "draft", initialDraft: null }).length - 100);
   const result = await provider.generate(base);
   assert.equal(calls, 1); assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_INPUT_TOO_LARGE");
+});
+
+test("uncited facts, empty sources and tone-introduced assertions cannot become drafts", async () => {
+  for (const [changes, code] of [
+    [{ customerDraft: "Your withdrawal is queued.", claimSupport: [] }, "MODEL_UNGROUNDED_CLAIM"],
+    [{ customerDraft: "Your withdrawal is queued.", claimSupport: [{ claim: "Your withdrawal is queued.", sourceIds: [] }] }, "MODEL_OUTPUT_INVALID"],
+    [{ customerDraft: "Your withdrawal is queued.", usedPolicyIds: ["low-rewards"], claimSupport: [{ claim: "Your withdrawal is queued.", sourceIds: ["low-rewards"] }] }, "MODEL_UNGROUNDED_CLAIM"],
+  ]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, ...changes }); }) });
+    const result = await provider.generate(request); assert.equal(result.draft, null); assert.equal(result.errorCode, code); assert.equal(calls, 1);
+  }
+  let calls = 0;
+  const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? output : { ...output, customerDraft: "I hear you. Your account has been verified." })) });
+  const result = await provider.generate(request); assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM"); assert.equal(result.draft, null); assert.equal(calls, 2);
 });
 
 test("both phases count the exact grounded input before generation with a fixed token envelope", async () => {

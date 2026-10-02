@@ -7,6 +7,13 @@ import { supportContextWindow, selectSupportWindow, SUPPORT_CONTEXT_MAX_MESSAGES
 export const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
 const KEY = /^[A-Za-z0-9:_-]{1,160}$/;
+export const SUPPORT_RUN_LEASE_MS = 5 * 60_000;
+
+function conversationRestricted(target, record, { allowHistorical = false } = {}) {
+  return record.isArchived === true || record.myOptIn === false || record.theirOptIn === false
+    || Boolean(record.conversation.unoBlockedAt || record.conversation.uloBlockedAt)
+    || target.eligibility?.isEligible !== true && !(allowHistorical && target.eligibility?.reason === "HISTORICAL_CONVERSATION");
+}
 
 function failure(code, status = 400) {
   return Object.assign(new Error(code), { code, status });
@@ -62,10 +69,18 @@ function publicRun(run) {
 }
 
 export function createSupportRuns({ store, brain, loadTarget, loadConversation, loadSupportData = null, now = Date.now, manualSendEnabled = false, maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
-  if (!store || typeof store.saveRun !== "function" || typeof store.claimRun !== "function" || typeof store.getRun !== "function" || typeof store.findRunByIdempotency !== "function"
+  if (!store || typeof store.saveRun !== "function" || typeof store.completeRun !== "function" || typeof store.claimRun !== "function" || typeof store.getRun !== "function" || typeof store.findRunByIdempotency !== "function"
     || !brain || typeof brain.prepare !== "function" || typeof loadTarget !== "function" || typeof loadConversation !== "function"
     || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > SUPPORT_PILOT.maxRuns) {
     throw new Error("SUPPORT_RUN_DEPENDENCY_INVALID");
+  }
+
+  const clock = () => typeof now === "function" ? now() : now;
+  const interrupted = run => ({ ...run, availability: "unavailable", reason: "SUPPORT_RUN_INTERRUPTED", summary: "Reply preparation was interrupted. Review the conversation manually; retrying this reserved run will not make another model call.", customerDraft: null, dataView: null, provenance: null, reviewReasons: [], deliveryPermission: "prohibited", updatedAt: new Date(clock()).toISOString() });
+  async function recover(run) {
+    const expiresAt = Date.parse(run.leaseExpiresAt ?? "") || Date.parse(run.createdAt) + SUPPORT_RUN_LEASE_MS;
+    if (run.reason === "RUN_IN_PROGRESS" && clock() >= expiresAt) return store.completeRun(interrupted(run));
+    return run;
   }
 
   async function authorized(session, run) {
@@ -95,7 +110,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     const prior = await store.findRunByIdempotency(tenantId, scope, input.idempotencyKey);
     if (prior) {
       if (prior.latestMessageId !== (newest?.id ?? null)) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
-      return publicRun(prior);
+      return publicRun(await recover(prior));
     }
     const parent = input.parentRunId ? await store.getRun(tenantId, input.parentRunId) : null;
     if (input.parentRunId && (!parent || parent.scopeId !== scope)) throw failure("SUPPORT_RUN_PARENT_INVALID", 409);
@@ -116,59 +131,63 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       approvedAt: null, copiedAt: null, verifiedSentAt: null, decision: null, finalReply: null, createdAt: stamp, updatedAt: stamp,
       pilotBudget: pilotReservation(),
       dataView: null,
+      leaseExpiresAt: new Date(Date.parse(stamp) + SUPPORT_RUN_LEASE_MS).toISOString(),
     };
     const claimed = await store.claimRun(runBase, { maxDailyRuns });
-    if (claimed.runId !== runBase.runId) return publicRun(claimed);
-    let result = null;
-    const classification = classifyUloMessage(unanswered.map(message => message.body).join(" ").replace(/\s+/g, " "));
-    const restricted = record.isArchived === true || record.myOptIn === false || record.theirOptIn === false
-      || record.conversation.unoBlockedAt || record.conversation.uloBlockedAt
-      || target.eligibility?.isEligible !== true && target.eligibility?.reason !== "HISTORICAL_CONVERSATION";
-    let reason = restricted ? "CONVERSATION_RESTRICTED" : classification.intent === "sensitive_request" ? classification.reasonCode : null;
-    let dataView = null;
-    if (!restricted && typeof loadSupportData === "function") {
-      dataView = await loadSupportData(session, target, historyWindow);
-      assertSession();
-    }
-    if (unanswered.length && !reason) {
-      try {
+    if (claimed.runId !== runBase.runId) return publicRun(await recover(claimed));
+    try {
+      let result = null;
+      const classification = classifyUloMessage(unanswered.map(message => message.body).join(" ").replace(/\s+/g, " "));
+      const restricted = conversationRestricted(target, record, { allowHistorical: true });
+      let reason = restricted ? "CONVERSATION_RESTRICTED" : classification.intent === "sensitive_request" ? classification.reasonCode : null;
+      let dataView = null;
+      if (!restricted && typeof loadSupportData === "function") {
+        dataView = await loadSupportData(session, target, historyWindow);
         assertSession();
-        result = await brain.prepare({
-          tenantId, threadId: scope, conversationId: input.conversationId, licenseId: input.licenseId,
-          participantIdentity: participantId, messages: windowMessages, unansweredMessageIds: unanswered.map(message => message.id),
-          historyWindow, historyPartial: runBase.historyPartial,
-          guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {}, supportData: dataView,
-        });
-      } catch (error) {
-        reason = typeof error?.code === "string" ? error.code : "DRAFT_PREPARATION_FAILED";
       }
+      if (unanswered.length && !reason) {
+        try {
+          assertSession();
+          result = await brain.prepare({
+            tenantId, threadId: scope, conversationId: input.conversationId, licenseId: input.licenseId,
+            participantIdentity: participantId, messages: windowMessages, unansweredMessageIds: unanswered.map(message => message.id),
+            historyWindow, historyPartial: runBase.historyPartial,
+            guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {}, supportData: dataView,
+          });
+        } catch (error) {
+          reason = typeof error?.code === "string" ? error.code : "DRAFT_PREPARATION_FAILED";
+        }
+      }
+      // A long model call can outlive a reply, lease change or permission change.
+      const current = await authorized(session, runBase);
+      assertSession();
+      if (current.bound.ordered.at(-1)?.id !== newest?.id || conversationRestricted(current.target, current.record, { allowHistorical: true })) {
+        result = null; reason = "SUPPORT_RUN_STALE_INPUT";
+      }
+      const customerDraft = !reason && typeof result?.draft === "string" && result.draft.trim() ? result.draft : null;
+      const availability = !unanswered.length || result?.replyNeeded === false ? "no_reply" : customerDraft ? "generated" : "unavailable";
+      const reviewReasons = customerDraft ? ["operator_review"] : [];
+      if (current.target.status?.flagged === true) reviewReasons.push("provider_flag");
+      if (current.target.eligibility?.reason === "HISTORICAL_CONVERSATION") reviewReasons.push("historical_conversation");
+      if (runBase.historyPartial) reviewReasons.push("partial_history");
+      if (customerDraft && (result?.decision?.jev?.routing?.available === false || result?.decision?.jev?.draft?.available === false || result?.decision?.reason?.includes("Jev unavailable"))) reviewReasons.push("optional_judge_unavailable");
+      if (result?.decision?.route === "escalation") reviewReasons.push("escalation");
+      const deliveryPermission = availability !== "generated" || current.target.eligibility?.reason === "HISTORICAL_CONVERSATION" ? "prohibited"
+        : manualSendEnabled && current.target.eligibility?.isEligible === true ? "manual_send" : "copy_only";
+      const run = {
+        ...runBase,
+        availability, reviewReasons, deliveryPermission, customerDraft, dataView: reason === "SUPPORT_RUN_STALE_INPUT" ? null : dataView,
+        summary: result?.summary ?? (unanswered.length ? "Draft unavailable" : "No unanswered ULO message in the last 48 hours"),
+        provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : availability === "no_reply" ? "NO_UNANSWERED_MESSAGE_IN_WINDOW" : null),
+      };
+      if (clock() >= Date.parse(runBase.leaseExpiresAt)) return publicRun(await store.completeRun(interrupted(runBase)));
+      return publicRun(await store.completeRun(run));
+    } catch (error) {
+      // Session/ownership/provider failures after the durable reservation must
+      // leave a terminal failure. A Worker interruption is recovered by lease.
+      await store.completeRun(interrupted(runBase));
+      throw error;
     }
-    // A long model call can outlive a reply, lease change or permission change.
-    const current = await authorized(session, runBase);
-    assertSession();
-    if (current.bound.ordered.at(-1)?.id !== newest?.id || current.record.myOptIn === false || current.record.theirOptIn === false
-      || current.record.isArchived === true || current.record.conversation.unoBlockedAt || current.record.conversation.uloBlockedAt
-      || current.target.eligibility?.isEligible !== true && current.target.eligibility?.reason !== "HISTORICAL_CONVERSATION") {
-      result = null; reason = "SUPPORT_RUN_STALE_INPUT";
-    }
-    const customerDraft = !reason && typeof result?.draft === "string" && result.draft.trim() ? result.draft : null;
-    const availability = !unanswered.length || result?.replyNeeded === false ? "no_reply" : customerDraft ? "generated" : "unavailable";
-    const reviewReasons = customerDraft ? ["operator_review"] : [];
-    if (current.target.status?.flagged === true) reviewReasons.push("provider_flag");
-    if (current.target.eligibility?.reason === "HISTORICAL_CONVERSATION") reviewReasons.push("historical_conversation");
-    if (runBase.historyPartial) reviewReasons.push("partial_history");
-    if (customerDraft && (result?.decision?.jev?.routing?.available === false || result?.decision?.jev?.draft?.available === false || result?.decision?.reason?.includes("Jev unavailable"))) reviewReasons.push("optional_judge_unavailable");
-    if (result?.decision?.route === "escalation") reviewReasons.push("escalation");
-    const deliveryPermission = availability !== "generated" || current.target.eligibility?.reason === "HISTORICAL_CONVERSATION" ? "prohibited"
-      : manualSendEnabled && current.target.eligibility?.isEligible === true ? "manual_send" : "copy_only";
-    const run = {
-      ...runBase,
-      availability, reviewReasons, deliveryPermission, customerDraft, dataView: reason === "SUPPORT_RUN_STALE_INPUT" ? null : dataView,
-      summary: result?.summary ?? (unanswered.length ? "Draft unavailable" : "No unanswered ULO message in the last 48 hours"),
-      provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : availability === "no_reply" ? "NO_UNANSWERED_MESSAGE_IN_WINDOW" : null),
-    };
-    await store.saveRun(run);
-    return publicRun(run);
   }
 
   async function get({ session, runId }) {
@@ -176,17 +195,23 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
     if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
     await authorized(session, run);
-    return publicRun(run);
+    return publicRun(await recover(run));
   }
 
-  async function update({ session, runId, changes }) {
+  async function update({ session, runId, changes, requireCopyPermission = false }) {
     const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
     if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
-    await authorized(session, run);
+    const current = await authorized(session, run);
+    if (requireCopyPermission) assertCopyPermission(run, current);
     const stamp = new Date(typeof now === "function" ? now() : now).toISOString();
     const updated = { ...run, ...changes, updatedAt: stamp };
     await store.saveRun(updated);
     return publicRun(updated);
+  }
+
+  function assertCopyPermission(run, { target, record, bound }) {
+    if (conversationRestricted(target, record) || run.deliveryPermission === "prohibited") throw failure("SUPPORT_RUN_CONVERSATION_RESTRICTED", 409);
+    if (run.availability !== "generated" || bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
   }
 
   async function feedback({ session, runId, decision, finalReply = null }) {
@@ -196,17 +221,16 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     }
     const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
     if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
-    const { bound } = await authorized(session, run);
-    if (run.availability !== "generated" || bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
-    return update({ session, runId, changes: { decision, finalReply: decision === "rejected" ? null : finalReply.trim(), approvedAt: decision === "rejected" ? null : new Date(typeof now === "function" ? now() : now).toISOString() } });
+    const current = await authorized(session, run);
+    if (decision !== "rejected") assertCopyPermission(run, current);
+    return update({ session, runId, requireCopyPermission: decision !== "rejected", changes: { decision, finalReply: decision === "rejected" ? null : finalReply.trim(), approvedAt: decision === "rejected" ? null : new Date(clock()).toISOString() } });
   }
 
   async function authorizeDelivery({ session, runId, licenseId, body }) {
     const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
     if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
     const { target, record, bound } = await authorized(session, run);
-    if (target.eligibility?.isEligible !== true || record.isArchived === true || record.myOptIn === false || record.theirOptIn === false
-      || record.conversation.unoBlockedAt || record.conversation.uloBlockedAt
+    if (conversationRestricted(target, record)
       || run.licenseId !== licenseId || run.deliveryPermission !== "manual_send" || run.approvedAt === null
       || run.finalReply !== body || bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_DELIVERY_INVALID", 409);
     return run;
@@ -215,9 +239,8 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
   async function copied({ session, runId }) {
     const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
     if (!run || run.availability !== "generated" || !run.approvedAt) throw failure("SUPPORT_RUN_COPY_INVALID", 409);
-    const { bound } = await authorized(session, run);
-    if (bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
-    return update({ session, runId, changes: { copiedAt: new Date(typeof now === "function" ? now() : now).toISOString() } });
+    assertCopyPermission(run, await authorized(session, run));
+    return update({ session, runId, requireCopyPermission: true, changes: { copiedAt: new Date(clock()).toISOString() } });
   }
 
   async function verifiedSent({ session, runId, body, sentAt }) {

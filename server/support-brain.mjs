@@ -518,6 +518,14 @@ export function createInMemorySupportBrainStore() {
     updateDraft(draft) { drafts.set(key(draft.tenantId, draft.draftId), clone(draft)); return clone(draft); },
     listDrafts(tenantId) { return [...drafts.values()].filter(draft => draft.tenantId === tenantId).map(clone); },
     saveRun(run) { runs.set(key(run.tenantId, run.runId), clone(run)); return clone(run); },
+    completeRun(run) {
+      const current = runs.get(key(run.tenantId, run.runId));
+      if (!current) throw new Error("SUPPORT_RUN_NOT_FOUND");
+      if (current.reason !== "RUN_IN_PROGRESS") return clone(current);
+      if (["scopeId", "idempotencyKey", "conversationId", "licenseId", "createdAt"].some(field => run[field] !== current[field])) throw new Error("SUPPORT_RUN_BINDING_INVALID");
+      runs.set(key(run.tenantId, run.runId), clone(run));
+      return clone(run);
+    },
     getRun(tenantId, runId) { return clone(runs.get(key(tenantId, runId)) ?? null); },
     findRunByIdempotency(tenantId, scopeId, idempotencyKey) {
       return clone([...runs.values()].find(run => run.tenantId === tenantId && run.scopeId === scopeId && run.idempotencyKey === idempotencyKey) ?? null);
@@ -694,7 +702,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
         toneCheck: generated.toneCheck,
         usage: generated.usage,
         policyVersionIds: policies.filter(policy => record.citedPolicyIds.includes(policy.policyId)).map(policy => `${policy.policyId}:${policy.version}`),
-        providedSourceIds: [...policies.map(policy => policy.policyId), ...evidence.map(item => item.id), ...examples.map(item => item.exampleId)],
+        providedSourceIds: [...policies.map(policy => policy.policyId), ...evidence.map(item => item.id), ...examples.map(item => item.exampleId), ...(groundedModelContext ? request.transcript.map(item => item.id) : [])],
         claimSupport: record.claimSupport,
         evidenceIds: record.citedEvidenceIds,
         retrievedExampleIds: record.retrievedExampleIds,

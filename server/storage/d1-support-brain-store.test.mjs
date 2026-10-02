@@ -9,6 +9,21 @@ const KEY = "ab".repeat(32);
 const TENANT = "acct_support_store";
 const privateRun = (overrides = {}) => ({ tenantId: TENANT, runId: "encrypted-one", scopeId: "scope-one", idempotencyKey: "key-one", conversationId: "conversation-one", licenseId: "license-one", createdAt: "2026-10-02T10:00:00.000Z", updatedAt: "2026-10-02T10:00:00.000Z", customerDraft: "Private customer draft", finalReply: "Private reviewed reply", dataView: { ownerAccount: { kyc: "verified", withdrawal: "7000000" } }, ...overrides });
 
+test("encrypted terminal completion is atomic across instances and cannot resurrect an expired claim", async t => {
+  const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
+  const original = createD1SupportBrainStore({ db, storageKey: KEY }), recovery = createD1SupportBrainStore({ db, storageKey: KEY });
+  const claim = privateRun({ reason: "RUN_IN_PROGRESS", customerDraft: null }); await original.claimRun(claim);
+  const interrupted = { ...claim, reason: "SUPPORT_RUN_INTERRUPTED", updatedAt: "2026-10-02T10:05:00.000Z" };
+  const generated = { ...claim, reason: null, customerDraft: "Private late draft", updatedAt: "2026-10-02T10:05:00.000Z" };
+  const [left, right] = await Promise.all([recovery.completeRun(interrupted), original.completeRun(generated)]);
+  assert.equal(left.reason, right.reason); assert.equal(left.customerDraft, right.customerDraft);
+  const persisted = await createD1SupportBrainStore({ db, storageKey: KEY }).getRun(TENANT, claim.runId);
+  assert.deepEqual(await original.completeRun(generated), persisted);
+  assert.deepEqual(await recovery.completeRun(interrupted), persisted);
+  const raw = await db.prepare("SELECT payload FROM support_runs").bind().first(); assert.match(raw.payload, /^v1\./); assert.doesNotMatch(raw.payload, /Private late draft/);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM support_runs").bind().first()).count, 1);
+});
+
 test("support runs are encrypted before D1 bindings and round-trip claims, edits, hydration and idempotency", async () => {
   const db = createSqliteD1();
   try {

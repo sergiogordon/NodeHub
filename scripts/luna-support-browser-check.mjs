@@ -69,6 +69,7 @@ try {
       runResponses.push(body.data);
       if (mode === "lost-response") return route.abort("timedout");
       if (mode === "in-progress") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: "RUN_IN_PROGRESS", deliveryPermission: "prohibited" };
+      if (mode === "interrupted" || mode === "ungrounded") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: mode === "interrupted" ? "SUPPORT_RUN_INTERRUPTED" : "MODEL_UNGROUNDED_CLAIM", deliveryPermission: "prohibited" };
       if (mode === "delay") await gate;
       if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
       if (mode === "malformed") body.data.licenseId = "foreign-license";
@@ -145,7 +146,7 @@ try {
     await check(`${width}: stale and rejected review never fall back to copying`, async () => {
       const composer = page.locator("textarea.message-composer-input");
       const text = await composer.inputValue(); const clipboardCalls = await page.evaluate(() => globalThis.__clipboardCalls); const copiedRequests = copyRequests;
-      for (const failure of [{ status: 409, code: "SUPPORT_RUN_STALE_INPUT" }, { status: 403, code: "SUPPORT_RUN_BINDING_INVALID" }]) {
+      for (const failure of [{ status: 409, code: "SUPPORT_RUN_STALE_INPUT" }, { status: 403, code: "SUPPORT_RUN_BINDING_INVALID" }, { status: 409, code: "SUPPORT_RUN_CONVERSATION_RESTRICTED" }]) {
         feedbackFailure = failure; await composer.evaluate(input => input.setSelectionRange(2, 2));
         await page.getByRole("button", { name: "Copy reply", exact: true }).click();
         await page.getByText("Your reply was not approved for copying.", { exact: false }).waitFor();
@@ -154,6 +155,16 @@ try {
         assert.doesNotMatch(await page.locator("body").innerText(), /Clipboard access is unavailable/);
       }
       await page.screenshot({ path: `${out}/review-failure-${width}.png`, fullPage: true }); feedbackFailure = null;
+    });
+    await check(`${width}: interrupted and ungrounded runs offer truthful manual assistance`, async () => {
+      const composer = page.locator("textarea.message-composer-input"), originalText = await composer.inputValue();
+      for (const next of ["interrupted", "ungrounded"]) {
+        mode = next; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
+        await page.getByText(next === "interrupted" ? "Reply preparation was interrupted." : "Luna could not verify the sources", { exact: false }).waitFor();
+        assert.equal(await composer.inputValue(), originalText); assert.equal(confirmRequests, 0);
+        await page.screenshot({ path: `${out}/${next}-${width}.png`, fullPage: true });
+      }
+      mode = "ok"; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
     });
     await check(`${width}: approved review permits only actual clipboard-failure manual fallback`, async () => {
       const reviews = feedbackRequests, receipts = copyRequests; await page.evaluate(() => { globalThis.__clipboardFailure = true; });
