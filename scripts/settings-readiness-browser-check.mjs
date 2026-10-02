@@ -8,6 +8,8 @@ import { createServer as portProbe } from "node:net";
 import { createServer as createViteServer } from "vite";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createBffServer } from "../server/bff.mjs";
+import { createSqliteD1 } from "../server/storage/d1-sqlite-shim.mjs";
+import { readMigrationSql } from "../server/storage/migration-fixtures.mjs";
 
 const out = process.env.NODEHUB_SETTINGS_EVIDENCE ?? "artifacts/settings-readiness";
 await mkdir(out, { recursive: true });
@@ -21,8 +23,9 @@ await new Promise(resolve => probe.listen(0, "127.0.0.1", resolve));
 const port = probe.address().port;
 await new Promise(resolve => probe.close(resolve));
 const origin = `http://127.0.0.1:${port}`;
+const db = createSqliteD1(); db.exec(readMigrationSql());
 const bff = createBffServer({
-  env: { NODEHUB_ACCOUNT_SETTINGS_ENABLED: "1" }, config: { mode: "live", accountSettingsEnabled: true, allowedOrigins: [origin] },
+  env: { NODEHUB_ACCOUNT_SETTINGS_ENABLED: "1", SUPPORT_ASSIST_SELF_SERVICE: "1", DB: db, NODEHUB_STORAGE_KEY: "cd".repeat(32) }, config: { mode: "live", accountSettingsEnabled: true, allowedOrigins: [origin] },
   upstreamFetch: async (url, init) => {
     const parsed = new URL(url), rpc = parsed.pathname.split("/").at(-1);
     if (parsed.searchParams.has("grant_type")) return Response.json({ access_token: "browser-settings-access", refresh_token: "browser-settings-refresh", expires_in: 3600, token_type: "bearer", user: { id: subject } });
@@ -59,6 +62,7 @@ try {
   if (await consent.isVisible()) await consent.click();
   const share = page.getByRole("slider", { name: "Default owner share percentage" });
   await share.waitFor();
+  await page.locator("#luna-settings").getByText("No OpenAI key configured", { exact: false }).waitFor();
   assert.equal(await share.isEnabled(), true);
   assert.equal(await page.getByRole("button", { name: "Review changes", exact: true }).isEnabled(), false);
   await page.screenshot({ path: `${out}/before-1440.png`, fullPage: true });
@@ -140,6 +144,7 @@ try {
       report.layouts.push({ theme, width, ...geometry });
     }
   }
+  await page.locator(".settings-workspace").screenshot({ path: `${out}/lease-preferences-review.png` });
   await page.goto(origin + "/");
   await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
   assert.equal(await page.locator(".landing-capture").count(), 0, "Real signed-in home never shows synthetic marketing captures");
@@ -159,4 +164,5 @@ try {
   await writeFile(`${out}/report.json`, JSON.stringify(report, null, 2) + "\n");
   await browser?.close(); await vite?.close();
   await new Promise(resolve => bff.close(resolve));
+  db.close();
 }

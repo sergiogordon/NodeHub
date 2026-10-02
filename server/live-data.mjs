@@ -100,6 +100,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     // be provider-clamped; keyset ordering proves progress without large bodies.
     const output = [];
     let afterId = null;
+    let unreadTotal = 0;
     for (let page = 0; page < 25; page++) {
       const path = "/rest/v1/rpc/messaging_conversations_list?select=id,unoUserId,unreadCount,lastMessageAt&order=id.asc&limit=1000"
         + (afterId ? `&id=gt.${afterId}` : "");
@@ -111,6 +112,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
         if (typeof row.unoUserId !== "string" || row.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
         if (!MESSAGING_ID.test(row.id ?? "") || !Number.isSafeInteger(row.unreadCount) || row.unreadCount < 0
           || afterId !== null && row.id <= afterId) throw new ProviderError("MESSAGING_COUNTS_INVALID", 502);
+        unreadTotal += row.unreadCount;
+        if (!Number.isSafeInteger(unreadTotal)) throw new ProviderError("MESSAGING_COUNTS_INVALID", 502);
         output.push(row);
         afterId = row.id;
       }

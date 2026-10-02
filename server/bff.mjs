@@ -1282,11 +1282,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     chainId: DEMO_SESSION_CHAIN_ID,
     accessToken: "fixture-access-token",
   });
+  const hasCurrentLiveSession = context => {
+    try { walletSessions.currentSession(context); return true; }
+    catch (error) { if (error.status === 401) return false; throw error; }
+  };
   const isDemoSessionContext = (context) => runtimeConfig.mode === "fixture"
-    || (runtimeConfig.publicDemoEnabled === true && typeof context?.origin === "string" && hasPublicDemoCookie(context.origin, context.cookieHeader));
+    || (runtimeConfig.publicDemoEnabled === true && typeof context?.origin === "string" && hasPublicDemoCookie(context.origin, context.cookieHeader) && !hasCurrentLiveSession(context));
   const isPublicDemoContext = (context) => runtimeConfig.publicDemoEnabled === true
     && typeof context?.origin === "string"
-    && hasPublicDemoCookie(context.origin, context.cookieHeader);
+    && hasPublicDemoCookie(context.origin, context.cookieHeader) && !hasCurrentLiveSession(context);
   /**
    * The account-scoped license rows the pool and the activation readback are
    * judged against. `licenses.ids` is the read that carries the bound/leased
@@ -1650,11 +1654,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const localDemoSession = runtimeConfig.demoSessionEnabled
       && isLoopbackRequest(req)
       && (!requestOrigin || isLoopbackOrigin(requestOrigin));
-    const publicDemoSession = runtimeConfig.publicDemoEnabled
+    let publicDemoSession = runtimeConfig.publicDemoEnabled
       && hostOrigin
       && hasPublicDemoCookie(hostOrigin, req.headers.cookie);
-    const demoSessionForRequest = Boolean(localDemoSession || publicDemoSession);
-    const fixtureRequest = runtimeConfig.mode === "fixture" || demoSessionForRequest;
     const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
 
     if (requestOrigin && !allowedOrigin && !publicLicensePassRequest) {
@@ -1681,6 +1683,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
 
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
+    let liveSessionPresent = false;
+    if (runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
+      try { await walletSessions.requireSession(sessionContext); liveSessionPresent = true; publicDemoSession = false; }
+      catch (error) {
+        if (error.status !== 401) { json(res, error.status ?? 503, errorBody(error.code ?? "AUTHENTICATION_UNAVAILABLE"), requestId, allowedOrigin); return; }
+      }
+    }
+    const demoSessionForRequest = Boolean((localDemoSession || publicDemoSession) && !liveSessionPresent);
+    const fixtureRequest = runtimeConfig.mode === "fixture" || demoSessionForRequest;
 
     if (url.pathname === "/api/demo/session") {
       if (req.method !== "GET" && req.method !== "DELETE") {
@@ -1690,6 +1701,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       const demoRouteEnabled = runtimeConfig.demoSessionEnabled || runtimeConfig.publicDemoEnabled;
       if (!demoRouteEnabled || !hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") {
         json(res, 404, errorBody("DEMO_MODE_DISABLED"), requestId, allowedOrigin);
+        return;
+      }
+      if (req.method === "GET" && liveSessionPresent) {
+        json(res, 409, errorBody("DEMO_SESSION_CONFLICT"), requestId, allowedOrigin);
         return;
       }
       res.setHeader("set-cookie", serializePublicDemoCookie(hostOrigin, req.method === "GET" ? PUBLIC_DEMO_MAX_AGE_SECONDS : 0));
@@ -1780,7 +1795,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             return () => {
               try {
                 walletSessions.assertCurrentSession(verifiedContext, expected);
-                res.setHeader("set-cookie", setCookies);
+                res.setHeader("set-cookie", [...setCookies, serializePublicDemoCookie(hostOrigin, 0)]);
                 json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
@@ -1788,7 +1803,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             };
           }
           return () => {
-            if (setCookies || setCookie) res.setHeader("set-cookie", setCookies ?? setCookie);
+            if (setCookies || setCookie) res.setHeader("set-cookie", url.pathname === "/api/auth/logout" ? [...(setCookies ?? [setCookie]), serializePublicDemoCookie(hostOrigin, 0)] : setCookies ?? setCookie);
             json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
           };
         }

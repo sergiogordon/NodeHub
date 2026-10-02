@@ -11,6 +11,7 @@
 - Rapid double clicks, leaving the page, account changes, refreshes, and validation errors must not overwrite a newer draft or leave controls stuck.
 - Terminal message-scan history at exactly the retention limit must make room for new scans. Running work and deduplication items must survive retention and D1 rehydration.
 - Authenticated pages must never silently use synthetic data, fabricated zeroes, example rows, or local placeholder charts after a failed provider read.
+- A stale public-demo cookie must not override an authenticated account, and sign-in/sign-out must clear it. Starting a demo during a real session must require leaving that session first.
 - Settings must remain usable at 375, 768, 1280, and 1440px, with keyboard labels, visible save/error states, and no horizontal overflow.
 
 ## Provider contract evidence
@@ -28,5 +29,77 @@ command; existing mutation registries and loopback-only gates remain unchanged.
 
 ## Evidence and remaining checks
 
-Implementation, browser evidence, signed-in page audit, and provider-dependent limitations
-are recorded here as they are verified. Local provider simulation is not production proof.
+Local provider simulation is not production proof. No real account preference was
+changed, no customer message was sent, and no migration or deployment was performed
+for this change.
+
+The request-boundary E2E script signs a real wallet challenge and exercises the
+actual BFF and provider transport with synthetic upstream responses. It verifies
+authentication/origin isolation, complete typed values, stale reviews, unchanged
+submissions, exact fresh readback, ambiguous network results without retries,
+missing/foreign inbox fields, a 2,205-conversation paginated count, demo/live cookie
+coexistence, and scan retention through an actual SQLite-backed D1 restart.
+
+The browser script exercises the same live-mode BFF with synthetic upstream
+records and a real encrypted SQLite Luna settings store. Eight flows passed:
+discard, four preference boundaries and reload persistence, stale review recovery,
+unconfirmed saves, accent/custom/reset persistence, automation threshold and triage
+opt-in persistence and manual triage, authenticated home entry, and failed session
+recovery. Dark and light layouts passed at 375, 768, 1280, and 1440px without
+horizontal overflow. The existing Luna browser/service checks also passed 32/32
+after incorporating the latest main branch.
+
+Final `npm run verify` passed: lint, typecheck/build, 1,284 server checks,
+121 script checks plus seven explicit Windows POSIX skips, provider-drafting
+checks, the Settings request-boundary E2E, contract/security/client/bundle audits,
+and the public read-only provider canary. Staging Worker packaging dry run passed.
+
+Evidence is under ignored `artifacts/settings-readiness/`: `report.json`,
+`browser-check.log`, eight `after-*` screenshots, `verify.log`, and
+`worker-dry-run.log`. Existing Windows checks now use native absolute paths,
+close SQLite handles before cleanup, normalize workflow line endings, and reserve
+POSIX permission/executable checks for Linux. Seven POSIX OCR fixtures explicitly
+skip on Windows and still run in Linux CI. No OCR model review was invoked.
+
+## Signed-in production audit, October 2, 2026
+
+The existing authorized production session was inspected through rendered browser
+UI. Provider values were inspected without copying credentials or private message
+content into this report. New releases arrived during the audit; the latest
+Settings page was inspected again after the Luna release completed.
+
+| Page | Observed account data and unavailable states |
+| --- | --- |
+| Overview | Real balances, reward windows and UTC history; no synthetic account rows. |
+| Nodes | A live complete ownership-checked calculation finished, returning 23 node groups. Totals were withheld until completion. |
+| Licenses | Complete 5,005-license owned inventory, provider assignment/lease/flag states and explicitly labelled ULO estimates. |
+| Insights | Returned period comparisons and fleet coverage; Network incentives shows returned hourly/withdrawal records. Reward review explicitly reports not evaluated. |
+| Trends | Returned UTC history; absent observations and per-license history remain unavailable, without backfilled data. |
+| Rewards | Real withdrawal and allocation pages; page scope, completion status and missing availability timestamps are explicit. |
+| Messages | Real returned conversations and Needs reply/Waiting counts. Missing operator names say Unnamed operator. No outgoing message was sent. |
+| License Pass | Real complete inventory and allocatability. Unconfigured dispenser and provider issuance gate are explicit. |
+| Tasks | Returned allocation families and records; stopped history walk retains discovered families with unavailable totals. No fake aggregate task ranking. |
+| Bridge | Provider network configuration and actual empty request/transit results. Transactions remain explicitly read-only. |
+| Security | Actual KYC and account/plan status; oversized message count source was unavailable. The bounded replacement is covered locally and awaits release. |
+| Settings | Actual account defaults, local accent, persisted automation settings and real run history. Capacity failures are addressed by terminal scan retention. Luna correctly reports no configured key and remains disabled until the owner completes setup. |
+| Privacy / Terms | Published NodeHub policy and service boundaries; no example account data or placeholder sections. |
+
+Two lazy page chunks failed after concurrent releases (Insights and License Pass).
+Reloading restored each page. The error boundary now offers an explicit reload
+action. Real signed-in home navigation now opens Overview, and a session lookup
+failure shows recovery instead of marketing example captures. Demo cookies no
+longer take precedence over live authentication.
+
+## Remaining external evidence
+
+Daily reward review still requires the provider statement and account comparisons
+specified in `docs/reward-review-provider-gate.md`. Its owner-attribution,
+UTC-boundary and pending/settlement semantics have not been confirmed; enabling
+that automation would present uncertain classifications as verified findings.
+The gate remains closed. No provider inquiry has been sent.
+
+Live preference save/readback and the repaired production triage/count workflows
+must be verified after the reviewed change is released through the normal
+staging-first workflow. Local simulation and a packaging dry run do not establish
+those live results. Luna's real API key and data/spending acceptance belong to the
+account owner, as documented in `docs/luna-self-service.md`.

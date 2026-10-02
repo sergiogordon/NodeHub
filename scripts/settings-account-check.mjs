@@ -102,6 +102,9 @@ conversations[0].unreadCount = 0;
 conversations[0].unoUserId = "foreign-subject";
 assert.equal((await request("/api/account/status")).status, 401);
 conversations[0].unoUserId = subject;
+conversations[0].unreadCount = Number.MAX_SAFE_INTEGER;
+assert.equal((await (await request("/api/account/status")).json()).data.messaging, null, "Unread total overflow remains unavailable");
+conversations[0].unreadCount = 0;
 conversationBehavior = "ignore-query";
 assert.equal((await (await request("/api/account/status")).json()).data.messaging, null, "An ignored page limit cannot look complete");
 conversationBehavior = "normal";
@@ -117,6 +120,30 @@ assert.equal((await (await save(initial, proposed)).json()).data.state, "unconfi
 assert.equal(writes.length, 4);
 readBehavior = "normal";
 assert.equal((await save(initial, proposed, {}, createBffRequestHandler({ env: {}, config: { mode: "fixture", allowedOrigins: [origin] }, upstreamFetch }))).status, 503);
+
+// A demo cookie left by another tab must never override a real signed-in account.
+const hostedOrigin = "https://localhost:5173";
+const hosted = createBffRequestHandler({ env: { NODEHUB_PUBLIC_DEMO: "1" }, config: { mode: "live", publicDemoEnabled: true, allowedOrigins: [hostedOrigin] }, upstreamFetch });
+let hostedCookies = "";
+const hostedCall = (path, body) => runNodeHandler(hosted, new Request(hostedOrigin + path, { method: body === undefined ? "GET" : "POST", headers: { origin: hostedOrigin, cookie: hostedCookies, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+const demo = await hostedCall("/api/demo/session");
+assert.equal(demo.status, 200);
+const demoCookie = demo.headers.getSetCookie()[0].split(";")[0];
+hostedCookies = demoCookie;
+const hostedChallenge = await hostedCall("/api/auth/challenge", { address: account.address, chainId: 1 });
+hostedCookies += "; " + hostedChallenge.headers.getSetCookie()[0].split(";")[0];
+const signedChallenge = await hostedChallenge.json();
+const hostedVerified = await hostedCall("/api/auth/verify", { message: signedChallenge.message, signature: await account.signMessage({ message: signedChallenge.message }) });
+assert.equal(hostedVerified.status, 200);
+assert.ok(hostedVerified.headers.getSetCookie().some(value => value.startsWith("__Host-nodehub_demo=;") && value.includes("Max-Age=0")), "Real sign-in clears demo cookie");
+hostedCookies = demoCookie + "; " + hostedVerified.headers.getSetCookie().find(value => value.startsWith("__Host-nodehub_session=")).split(";")[0];
+const coexist = await (await hostedCall("/api/session")).json();
+assert.equal(coexist.data.source, "unetwork");
+assert.notEqual(coexist.data.demo, true);
+assert.equal((await (await hostedCall("/api/account/status")).json()).data.source, "upstream");
+assert.equal((await hostedCall("/api/demo/session")).status, 409, "A real account cannot silently enter demo");
+const hostedLogout = await hostedCall("/api/auth/logout", {});
+assert.ok(hostedLogout.headers.getSetCookie().some(value => value.startsWith("__Host-nodehub_demo=;") && value.includes("Max-Age=0")), "Sign-out cannot fall back into a lingering demo");
 
 // Retention checks use the same workflow that scheduled triage uses, including
 // a new D1 adapter instance after each group of runs, not just a single map.
