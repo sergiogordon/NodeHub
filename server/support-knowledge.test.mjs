@@ -6,7 +6,7 @@ import { createSupportBrain } from "./support-brain.mjs";
 import { supportBrainEvidenceForTarget } from "./bff.mjs";
 
 test("runtime knowledge is the complete authored skill plus dated grounding and tone amendments", () => {
-  const markdown = readFileSync(new URL("../support/knowledge/unetwork-ccv-support.md", import.meta.url), "utf8");
+  const markdown = readFileSync(new URL("../support/knowledge/unetwork-ccv-support.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   assert.equal(markdown.trimEnd(), CCV_SUPPORT_RUNTIME_SKILL.trimEnd());
   assert.equal(CCV_SUPPORT_PACK_VERSION, "ccv-support-skill-2026-10-02-v1.1");
   const original = CCV_SUPPORT_RUNTIME_SKILL.split("\n## NodeHub runtime amendments")[0].trimEnd().replace("version: 1.1", "version: 1.0");
