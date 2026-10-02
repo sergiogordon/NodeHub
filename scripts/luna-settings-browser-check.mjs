@@ -53,7 +53,9 @@ try {
         setupAvailable = true;
       });
       await check(`${width}: disabled initial state, responsive keyboard-accessible form`, async () => {
-        await page.goto(`${base}/#/settings`); await card.getByText("No OpenAI key configured", { exact: false }).waitFor();
+        // Reload the document so the changed fixture capability is read from a
+        // new /api/session response; navigating to the same hash does not do so.
+        await page.reload(); await card.getByText("No OpenAI key configured", { exact: false }).waitFor();
         const cookieNotice = page.getByRole("region", { name: "Cookie notice", exact: true }); if (await cookieNotice.count()) await cookieNotice.getByRole("button").click();
         assert.equal(accessChecks, 0); assert.equal(await key.getAttribute("type"), "password"); assert.equal(await key.getAttribute("autocomplete"), "off");
         assert.equal(await card.getByRole("button", { name: "Enable Luna", exact: true }).isEnabled(), false);
@@ -87,14 +89,25 @@ try {
         const state = await service.status(session); await service.command(session, { action: "disable", revision: state.revision });
         await card.getByRole("button", { name: "Disable Luna", exact: true }).click(); await card.getByRole("alert").filter({ hasText: "Settings changed" }).waitFor();
         await card.getByRole("button", { name: "Refresh Luna settings" }).click(); await card.getByText("Settings refreshed.", { exact: true }).waitFor();
-        await card.getByRole("button", { name: "Delete stored key and disable Luna" }).click(); await card.getByText("Stored key deleted", { exact: false }).waitFor();
+      });
+      await check(`${width}: deleting a key requires confirmation and cancellation preserves it`, async () => {
+        const before = commands;
+        await card.getByRole("button", { name: "Delete stored key and disable Luna" }).click();
+        await card.getByRole("group", { name: "Delete the stored OpenAI key?" }).waitFor();
+        assert.equal(commands, before); assert.equal((await service.status(session)).keyConfigured, true);
+        await card.getByRole("button", { name: "Cancel deletion", exact: true }).click();
+        assert.equal(commands, before); assert.equal((await service.status(session)).keyConfigured, true);
+        await card.getByRole("button", { name: "Delete stored key and disable Luna" }).click();
+        await card.getByRole("button", { name: "Confirm delete stored key", exact: true }).click(); await card.getByText("Stored key deleted", { exact: false }).waitFor();
+        assert.equal(commands, before + 1);
         assert.equal((await service.status(session)).keyConfigured, false);
       });
       await check(`${width}: error/retry stays truthful, unmount clears input, session expiry clears private UI`, async () => {
         mode = "lost-write"; await key.fill(syntheticKey); await save.click(); await card.getByRole("alert").waitFor();
         assert.equal(await key.inputValue(), ""); assert.equal((await service.status(session)).keyConfigured, true);
         mode = "ok"; await card.getByRole("button", { name: "Refresh Luna settings" }).click(); await card.getByText("Settings refreshed.", { exact: true }).waitFor();
-        await card.getByRole("button", { name: "Delete stored key and disable Luna" }).click(); await card.getByText("Stored key deleted", { exact: false }).waitFor();
+        await card.getByRole("button", { name: "Delete stored key and disable Luna" }).click();
+        await card.getByRole("button", { name: "Confirm delete stored key", exact: true }).click(); await card.getByText("Stored key deleted", { exact: false }).waitFor();
         mode = "offline"; await card.getByRole("button", { name: "Refresh Luna settings" }).click(); await card.getByRole("alert").waitFor();
         mode = "ok"; await card.getByRole("button", { name: "Refresh Luna settings" }).click(); await card.getByText("Settings refreshed.", { exact: true }).waitFor();
         await key.fill(syntheticKey); await page.goto(`${base}/#/security`); await page.goto(`${base}/#/settings`); await key.waitFor(); assert.equal(await key.inputValue(), "");

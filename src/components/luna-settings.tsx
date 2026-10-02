@@ -12,6 +12,7 @@ export function LunaSettings({ demo = false, onUnauthorized = noop }: { demo?: b
   const [loading, setLoading] = useState(!demo), [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
   const [dataConsent, setDataConsent] = useState(false), [budgetConsent, setBudgetConsent] = useState(false);
+  const [confirmDeletion, setConfirmDeletion] = useState(false);
   const keyInput = useRef<HTMLInputElement>(null), active = useRef<AbortController | null>(null);
   function handleError(cause: unknown) {
     setError(lunaSettingsError(cause));
@@ -28,7 +29,7 @@ export function LunaSettings({ demo = false, onUnauthorized = noop }: { demo?: b
   async function perform(command?: LunaCommand) {
     if (busy || demo) return;
     active.current?.abort(); const controller = new AbortController(); active.current = controller;
-    setBusy(true); setError(null); setNotice(null);
+    setBusy(true); setError(null); setNotice(null); setConfirmDeletion(false);
     try {
       const value = await requestLunaSettings(command, controller.signal);
       if (controller.signal.aborted) return;
@@ -76,7 +77,11 @@ export function LunaSettings({ demo = false, onUnauthorized = noop }: { demo?: b
         </fieldset>}
         {!settings.pricingCurrent && <p role="status">Luna is paused pending a pricing review.</p>}
         {settings.remainingRuns === 0 && <p role="status">The ten-run pilot allowance is exhausted. More runs require a new reviewed budget.</p>}
-        {settings.keyConfigured && <Button variant="ghost" disabled={busy} onClick={() => void perform({ action: "delete_key", revision: settings.revision })}>Delete stored key and disable Luna</Button>}
+        {settings.keyConfigured && (confirmDeletion ? <div role="group" aria-labelledby="luna-delete-title" className="state-callout p-4 space-y-3">
+          <p id="luna-delete-title" className="text-sm font-medium">Delete the stored OpenAI key?</p>
+          <p className="panel-note">This removes the encrypted key and disables Luna. To use Luna again, you must re-enter a key and accept the terms. Pilot reservations remain used.</p>
+          <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => setConfirmDeletion(false)}>Cancel deletion</Button><Button disabled={busy} onClick={() => void perform({ action: "delete_key", revision: settings.revision })}>Confirm delete stored key</Button></div>
+        </div> : <Button variant="ghost" disabled={busy} onClick={() => setConfirmDeletion(true)}>Delete stored key and disable Luna</Button>)}
       </>}
     </>}
   </CardContent></Card>;
