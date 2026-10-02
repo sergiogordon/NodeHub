@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import { confirmLicenseMessage, createSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type SupportRun, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
-import { formatDate, formatTimestampUtc } from "../lib/reward-format";
+import { formatDate, formatTimestampUtc, formatRewards } from "../lib/reward-format";
+import type { SupportDataView } from "../lib/support-data";
 import { clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
@@ -32,6 +33,38 @@ function errorText(error: unknown) {
 
 function shortLicenseId(value: string) {
   return value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
+}
+
+function supportFailureText(code: string) {
+  const reasons: Record<string, string> = {
+    SUPPORT_RUN_PILOT_LIMIT: "The approved Luna pilot has reached its total run limit. Your text is kept. Continue editing manually; an administrator must review any extension.",
+    SUPPORT_RUN_DAILY_LIMIT: "Today's Luna run limit has been reached. Your text is kept. Continue editing manually or try on another day.",
+    SUPPORT_WINDOW_INCOMPLETE: "The provider's latest 100 messages do not cover the full last 48 hours. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
+    SUPPORT_WINDOW_TOO_LARGE: "The last 48 hours exceed the safe message limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
+    SUPPORT_CONTEXT_TOO_LARGE: "The last 48 hours exceed the safe text limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
+    MODEL_INPUT_TOO_LARGE: "The conversation exceeds Luna's safe input limit. Your text is kept. Review it in Unetwork and continue editing manually.",
+  };
+  return reasons[code] ?? `Reply preparation failed (${code}). Your text is kept. Try Suggest reply again.`;
+}
+
+function SupportFacts({ data }: { data: SupportDataView }) {
+  const daily = data.dailyLicense;
+  const kyc = data.ownerAccount.kyc;
+  const withdrawals = data.ownerAccount.withdrawals;
+  const latest = withdrawals.value?.[0];
+  return <details className="message-assist-panel" open>
+    <summary>Provider support facts</summary>
+    <p className="panel-note">Conversation context: last 48 hours. Provider facts retain their own dated measurement periods.</p>
+    <p><strong>Selected license, signed-in UNO view</strong></p>
+    {daily.state === "available" && daily.value?.length ? <ul>{daily.value.map(row => <li key={row.date}>{row.date}: uptime {row.uptime === null ? "Unknown" : `${(row.uptime * 100).toFixed(2)}%`}; recorded rewards {formatRewards(row.rewardMicros)} reward units; {row.allocationCount} allocations. Recorded task categories: {row.recordedTaskBuckets.length ? row.recordedTaskBuckets.join(", ") : "none returned"}.</li>)}</ul> : <p>Daily uptime and rewards: {daily.state === "available" ? "No rows returned for this period." : "Unknown; the provider read was unavailable."}</p>}
+    <p className="panel-note">Calendar-day records in UTC; today's record may be partial. These reward aggregates do not establish the ULO's earnings or total license rewards, and are not attributed to this participant or lease. Task categories record prior activity; open task inventory remains unknown.</p>
+    <p className="panel-note">Source: {daily.source}; read {formatTimestampUtc(daily.readAt)} UTC.</p>
+    <p><strong>Your UNO account</strong> (operator view only)</p>
+    <p>KYC: {kyc.value?.status ?? (kyc.value?.isVerified === true ? "Verified" : kyc.value?.isVerified === false ? "Not verified" : "Unknown")}. {kyc.value?.updatedAt ? `Record updated ${formatTimestampUtc(kyc.value.updatedAt)} UTC.` : "Record update time unknown."}</p>
+    <p>Latest returned withdrawal: {latest ? `${latest.status}, ${formatRewards(latest.amountMicros)} reward units, requested ${formatTimestampUtc(latest.requestedAt)} UTC.` : withdrawals.state === "available" ? "No records returned." : "Unknown; the provider read was unavailable."} {withdrawals.historyPartial && "History is limited to the latest 20 returned records."}</p>
+    <p className="panel-note">KYC source: {kyc.source}; read {formatTimestampUtc(kyc.readAt)} UTC. Withdrawal source: {withdrawals.source}; read {formatTimestampUtc(withdrawals.readAt)} UTC. These owner-account values are excluded from Luna input.</p>
+    <p><strong>ULO account</strong>: earnings, KYC, withdrawals and open task inventory are unknown. Authorized provider reads do not expose those customer account facts.</p>
+  </details>;
 }
 
 const ESCALATION_FACT_REQUESTS: Record<MessageAssistEscalationFact, string> = {
@@ -406,15 +439,17 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
             </div>
             {!sendingEnabled && <p className="message-delivery-note">Sending from NodeHub is unavailable. Copy your reply to send it in Unetwork.</p>}
             <p className="panel-note">{data.replyAssist?.mode === "model" ? data.replyAssist.provider === "synthetic-support" ? "Synthetic support fixture · no model call" : "Luna support drafts · human review required" : "NodeHub policy drafts · Luna is not enabled"}</p>
-            {modelError && <p role="alert">{modelError === "SUPPORT_RUN_PILOT_LIMIT" ? "The approved Luna pilot has reached its total run limit. Your text is kept. Continue editing manually; an administrator must review any extension." : modelError === "SUPPORT_RUN_DAILY_LIMIT" ? "Today's Luna run limit has been reached. Your text is kept. Continue editing manually or try on another day." : `Reply preparation failed (${modelError}). Your text is kept. Try Suggest reply again.`}</p>}
+            {modelError && <p role="alert">{supportFailureText(modelError)}</p>}
             {supportRun && <div className="message-assist-panel" role="status">
-              <p>{supportRun.availability === "generated" ? "Suggested reply ready for your review." : supportRun.availability === "no_reply" ? "No unanswered message needs a reply." : "Reply draft unavailable. Your text is kept."}</p>
+              <p>{supportRun.availability === "generated" ? "Suggested reply ready for your review." : supportRun.availability === "no_reply" ? "No unanswered message in the last 48 hours needs a reply." : "Reply draft unavailable. Your text is kept."}</p>
+              {supportRun.historyWindow && <p className="panel-note">Context: {formatTimestampUtc(supportRun.historyWindow.startAt)} to {formatTimestampUtc(supportRun.historyWindow.endAt)} UTC.</p>}
               {supportRun.provenance && <p className="panel-note">{[supportRun.provenance.provider, supportRun.provenance.modelVersion, supportRun.provenance.knowledgeVersion].filter(Boolean).join(" · ")}</p>}
-              {supportRun.reason && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before Luna can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before Luna can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "Luna requires approved server-side API access." : supportRun.reason.replaceAll("_", " ")}</p>}
+              {supportRun.reason && supportRun.reason !== "NO_UNANSWERED_MESSAGE_IN_WINDOW" && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before Luna can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before Luna can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "Luna requires approved server-side API access." : ["SUPPORT_CONTEXT_TOO_LARGE", "MODEL_INPUT_TOO_LARGE"].includes(supportRun.reason) ? supportFailureText(supportRun.reason) : supportRun.reason.replaceAll("_", " ")}</p>}
               {supportRun.reviewReasons.includes("provider_flag") && <p>The provider flagged this license. Review its record and the conversation before replying.</p>}
               {supportRun.provenance?.toneCheck && <p className="panel-note">Tone reviewed: engaged, understanding, natural and personable.</p>}
               {supportRun.customerDraft && draft !== supportRun.customerDraft && <><p className="whitespace-pre-wrap">{supportRun.customerDraft}</p><Button type="button" variant="outline" size="sm" disabled={busy || modelBusy} onClick={() => useAssistDraft(supportRun.customerDraft!)}>Use suggested draft</Button></>}
             </div>}
+            {supportRun?.dataView && <SupportFacts data={supportRun.dataView} />}
             {displayedAssist && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} draft={draft} onRefresh={requestAssist} onUseDraft={useAssistDraft} />}
             <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendPreview(); else void copyReply(); } }} value={draft} onChange={event => { setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
             <div className="message-composer-footer">

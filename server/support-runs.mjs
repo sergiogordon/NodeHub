@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { replyContext } from "./message-context.mjs";
 import { classifyUloMessage } from "./message-assist.mjs";
 import { SUPPORT_PILOT, pilotReservation } from "./support-pilot-budget.mjs";
+import { supportContextWindow, selectSupportWindow, SUPPORT_CONTEXT_MAX_MESSAGES } from "./support-context-window.mjs";
 
 export const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
@@ -45,9 +46,9 @@ function boundMessages(session, target, selectedConversationId, record) {
     }
     return { id: message.id, body: message.body, sentAt: message.sentAt, isMine: message.senderUserId === conversation.unoUserId, sourceOrder };
   });
-  const context = replyContext(ordered, 16);
+  const context = replyContext(ordered, SUPPORT_CONTEXT_MAX_MESSAGES);
   if (context.ambiguous) throw failure("MESSAGE_ORDER_AMBIGUOUS", 409);
-  if (context.truncated || record.hasMore === true && !ordered.some(message => message.isMine)) throw failure("UNANSWERED_CONTEXT_TRUNCATED", 409);
+  if (context.truncated) throw failure("UNANSWERED_CONTEXT_TRUNCATED", 409);
   return { ordered: context.ordered, participantId: conversation.uloUserId };
 }
 
@@ -60,7 +61,7 @@ function publicRun(run) {
   return structuredClone({ ...publicFields, conversationRef: run.scopeId });
 }
 
-export function createSupportRuns({ store, brain, loadTarget, loadConversation, now = Date.now, manualSendEnabled = false, maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
+export function createSupportRuns({ store, brain, loadTarget, loadConversation, loadSupportData = null, now = Date.now, manualSendEnabled = false, maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
   if (!store || typeof store.saveRun !== "function" || typeof store.claimRun !== "function" || typeof store.getRun !== "function" || typeof store.findRunByIdempotency !== "function"
     || !brain || typeof brain.prepare !== "function" || typeof loadTarget !== "function" || typeof loadConversation !== "function"
     || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > SUPPORT_PILOT.maxRuns) {
@@ -98,18 +99,23 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     }
     const parent = input.parentRunId ? await store.getRun(tenantId, input.parentRunId) : null;
     if (input.parentRunId && (!parent || parent.scopeId !== scope)) throw failure("SUPPORT_RUN_PARENT_INVALID", 409);
-    const lastOperator = ordered.findLastIndex(message => message.isMine);
-    const unanswered = ordered.slice(lastOperator + 1).filter(message => !message.isMine);
-    const stamp = new Date(typeof now === "function" ? now() : now).toISOString();
+    const historyWindow = supportContextWindow(now);
+    let windowMessages;
+    try { windowMessages = selectSupportWindow(ordered, { window: historyWindow, hasMore: record.hasMore === true }).messages; }
+    catch (error) { throw failure(error.message, 409); }
+    const lastOperator = windowMessages.findLastIndex(message => message.isMine);
+    const unanswered = windowMessages.slice(lastOperator + 1).filter(message => !message.isMine);
+    const stamp = historyWindow.endAt;
     const runBase = {
       tenantId, subjectId: session.subjectId, participantId, licenseId: input.licenseId, leaseId: target.leaseId,
       conversationId: input.conversationId, scopeId: scope, runId: randomUUID(), idempotencyKey: input.idempotencyKey,
       parentRunId: parent?.runId ?? null, latestMessageId: newest?.id ?? null, unansweredMessageIds: unanswered.map(message => message.id),
-      historyPartial: record.hasMore === true || ordered.length > 16,
+      historyWindow, historyPartial: false,
       availability: "unavailable", reviewReasons: [], deliveryPermission: "prohibited", customerDraft: null,
       summary: "Reply preparation is in progress.", provenance: null, reason: "RUN_IN_PROGRESS",
       approvedAt: null, copiedAt: null, verifiedSentAt: null, decision: null, finalReply: null, createdAt: stamp, updatedAt: stamp,
       pilotBudget: pilotReservation(),
+      dataView: null,
     };
     const claimed = await store.claimRun(runBase, { maxDailyRuns });
     if (claimed.runId !== runBase.runId) return publicRun(claimed);
@@ -119,14 +125,19 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       || record.conversation.unoBlockedAt || record.conversation.uloBlockedAt
       || target.eligibility?.isEligible !== true && target.eligibility?.reason !== "HISTORICAL_CONVERSATION";
     let reason = restricted ? "CONVERSATION_RESTRICTED" : classification.intent === "sensitive_request" ? classification.reasonCode : null;
+    let dataView = null;
+    if (!restricted && typeof loadSupportData === "function") {
+      dataView = await loadSupportData(session, target, historyWindow);
+      assertSession();
+    }
     if (unanswered.length && !reason) {
       try {
         assertSession();
         result = await brain.prepare({
           tenantId, threadId: scope, conversationId: input.conversationId, licenseId: input.licenseId,
-          participantIdentity: participantId, messages: ordered, unansweredMessageIds: unanswered.map(message => message.id),
-          historyPartial: runBase.historyPartial,
-          guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {},
+          participantIdentity: participantId, messages: windowMessages, unansweredMessageIds: unanswered.map(message => message.id),
+          historyWindow, historyPartial: runBase.historyPartial,
+          guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {}, supportData: dataView,
         });
       } catch (error) {
         reason = typeof error?.code === "string" ? error.code : "DRAFT_PREPARATION_FAILED";
@@ -152,8 +163,9 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       : manualSendEnabled && current.target.eligibility?.isEligible === true ? "manual_send" : "copy_only";
     const run = {
       ...runBase,
-      availability, reviewReasons, deliveryPermission, customerDraft, summary: result?.summary ?? (unanswered.length ? "Draft unavailable" : "No unanswered ULO message"),
-      provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : null),
+      availability, reviewReasons, deliveryPermission, customerDraft, dataView: reason === "SUPPORT_RUN_STALE_INPUT" ? null : dataView,
+      summary: result?.summary ?? (unanswered.length ? "Draft unavailable" : "No unanswered ULO message in the last 48 hours"),
+      provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : availability === "no_reply" ? "NO_UNANSWERED_MESSAGE_IN_WINDOW" : null),
     };
     await store.saveRun(run);
     return publicRun(run);

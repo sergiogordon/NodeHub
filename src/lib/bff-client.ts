@@ -1,6 +1,7 @@
 import { createDailyAllocationScan, parseDailyAllocationBatch, parseDailyAllocations, type DailyAllocations } from "./daily-allocations.ts";
 import type { EarningLicenseSnapshot } from "./earning-license-series";
 import { readOwnerHistory, type OwnerRewardsPage } from "./license-owner-history.ts";
+import { validSupportData, validSupportWindow } from "./support-data";
 
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
@@ -150,6 +151,8 @@ export type SupportRun = {
   runId: string; scopeId: string; conversationRef: string; licenseId: string;
   parentRunId: string | null; latestMessageId: string | null; unansweredMessageIds: string[];
   historyPartial: boolean;
+  historyWindow?: import("./support-data").SupportWindow;
+  dataView?: import("./support-data").SupportDataView | null;
   availability: "generated" | "unavailable" | "no_reply";
   reviewReasons: string[]; deliveryPermission: "manual_send" | "copy_only" | "prohibited";
   customerDraft: string | null; summary: string; reason: string | null;
@@ -1426,7 +1429,11 @@ function validateSupportRun(value: unknown): SupportRun {
     || value.availability === "generated" && !validMessageAssistString(value.customerDraft)
     || value.availability !== "generated" && value.customerDraft !== null
     || !validMessageAssistString(value.summary, 12000) || !Array.isArray(value.unansweredMessageIds)
-    || value.unansweredMessageIds.length > 16 || value.unansweredMessageIds.some(id => !safeMessagingId(id))
+      || value.unansweredMessageIds.length > 100 || value.unansweredMessageIds.some(id => !safeMessagingId(id))
+      || value.historyWindow !== undefined && !validSupportWindow(value.historyWindow)
+      || value.dataView !== undefined && value.dataView !== null && !validSupportData(value.dataView)
+      || isRecord(value.dataView) && (!validSupportWindow(value.historyWindow) || !validSupportWindow(value.dataView.conversationWindow)
+        || value.dataView.conversationWindow.startAt !== value.historyWindow.startAt || value.dataView.conversationWindow.endAt !== value.historyWindow.endAt)
     || !(value.latestMessageId === null || safeMessagingId(value.latestMessageId))
     || typeof value.historyPartial !== "boolean" || !safeMessagingTime(value.createdAt) || !safeMessagingTime(value.updatedAt)
     || !(value.reason === null || typeof value.reason === "string" && value.reason.length <= 600)

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { classifyUloMessage } from "./message-assist.mjs";
 import { orderMessages } from "./message-context.mjs";
 import { SUPPORT_PILOT } from "./support-pilot-budget.mjs";
+import { selectSupportWindow, supportContextWindow, SUPPORT_CONTEXT_MAX_MESSAGES } from "./support-context-window.mjs";
+import { supportDataPacket } from "./support-data.mjs";
 
 /**
  * Server-side context and drafting boundary for Unetwork support.
@@ -44,7 +46,6 @@ const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const PRINTABLE = /^[^\u0000-\u001F\u007F]*$/;
 const SAFE_ID = /^[A-Za-z0-9_.:-]{1,160}$/;
 const MAX_RECENT_MESSAGES = 16;
-const MAX_GROUNDED_RECENT_MESSAGES = 16;
 const MAX_MESSAGE_LENGTH = 1200;
 const MAX_SUMMARY_FIELD = 1200;
 const MAX_DURABLE_SUMMARY_CHARS = 12000;
@@ -104,21 +105,21 @@ function redactSensitive(text) {
     });
 }
 
-function safeMessageBody(value) {
-  const body = boundedText(value, "", MAX_MESSAGE_LENGTH);
+function safeMessageBody(value, maxBodyLength = MAX_MESSAGE_LENGTH) {
+  const body = boundedText(value, "", maxBodyLength);
   return redactSensitive(body);
 }
 
 function minimizeBoundIdentifiers(value, identifiers) {
-  if (typeof value === "string") return identifiers.reduce((text, id) => text.split(id).join("[REDACTED PROVIDER ID]"), value);
+  if (typeof value === "string") return identifiers.reduce((text, id) => text.split(id).join("[REDACTED PROVIDER ID]"), redactSensitive(value));
   if (Array.isArray(value)) return value.map(item => minimizeBoundIdentifiers(item, identifiers));
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, minimizeBoundIdentifiers(item, identifiers)]));
   return value;
 }
 
-function normalizeMessage(message, index) {
+function normalizeMessage(message, index, maxBodyLength = MAX_MESSAGE_LENGTH) {
   if (!message || typeof message !== "object") return null;
-  const body = safeMessageBody(message.body);
+  const body = safeMessageBody(message.body, maxBodyLength);
   if (!body) return null;
   const id = typeof message.id === "string" && SAFE_ID.test(message.id) ? message.id : `local-message-${index}`;
   const sentAt = typeof message.sentAt === "string" && Number.isFinite(Date.parse(message.sentAt))
@@ -196,9 +197,9 @@ function categoriesFor(classification, body) {
   return categories;
 }
 
-export function normalizeSupportMessages(messages) {
+export function normalizeSupportMessages(messages, { limit = MAX_RECENT_MESSAGES, maxBodyLength = MAX_MESSAGE_LENGTH } = {}) {
   if (!Array.isArray(messages)) return [];
-  return orderMessages(messages.map(normalizeMessage).filter(Boolean)).slice(-MAX_RECENT_MESSAGES);
+  return orderMessages(messages.map((message, index) => normalizeMessage(message, index, maxBodyLength)).filter(Boolean)).slice(-limit);
 }
 
 function compactDistinct(values, max = 6) {
@@ -250,8 +251,8 @@ function fitDurableSummary(summary) {
 }
 
 /** Build a rebuildable summary from authoritative message history. */
-export function buildThreadSummary(messages) {
-  const normalized = normalizeSupportMessages(messages);
+export function buildThreadSummary(messages, messageOptions) {
+  const normalized = normalizeSupportMessages(messages, messageOptions);
   const ordered = normalized;
   const classifications = ordered.map(message => ({ message, classification: classifyUloMessage(message.body) }));
   const issueHistory = compactDistinct(classifications.map(({ classification, message }) => `${categoryFor(classification, message.body)} (${classification.intent})`));
@@ -288,11 +289,11 @@ export function buildThreadSummary(messages) {
   });
 }
 
-export function buildSupportThreadContext({ tenantId, threadId, conversationId = null, licenseId = null, participantIdentity = null, messages = [], supportTicketNumber = null, now = Date.now } = {}) {
+export function buildSupportThreadContext({ tenantId, threadId, conversationId = null, licenseId = null, participantIdentity = null, messages = [], supportTicketNumber = null, now = Date.now, messageOptions } = {}) {
   const account = requiredText(tenantId, "SUPPORT_BRAIN_TENANT_INVALID");
   const thread = safeId(threadId, "SUPPORT_BRAIN_THREAD_INVALID");
-  const recentMessages = normalizeSupportMessages(messages);
-  const summary = buildThreadSummary(recentMessages);
+  const recentMessages = normalizeSupportMessages(messages, messageOptions);
+  const summary = buildThreadSummary(recentMessages, messageOptions);
   const latestInbound = [...recentMessages].reverse().find(message => !message.isMine) ?? null;
   const lastOperator = [...recentMessages].reverse().find(message => message.isMine) ?? null;
   return {
@@ -556,17 +557,23 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
   async function prepare(input = {}) {
     const tenantId = requiredText(input.tenantId, "SUPPORT_BRAIN_TENANT_INVALID");
     const previous = input.threadId ? await store.getContext(tenantId, input.threadId) : null;
-    const normalizedIncoming = normalizeSupportMessages(input.messages ?? input.context?.recentMessages ?? []);
-    const incoming = groundedModelContext ? normalizedIncoming.slice(-MAX_GROUNDED_RECENT_MESSAGES) : normalizedIncoming;
+    const messageOptions = groundedModelContext ? { limit: SUPPORT_CONTEXT_MAX_MESSAGES, maxBodyLength: 5000 } : undefined;
+    const window = groundedModelContext ? input.historyWindow ?? supportContextWindow(now) : null;
+    const supplied = input.messages ?? input.context?.recentMessages ?? [];
+    const selected = groundedModelContext ? selectSupportWindow(supplied, { window, hasMore: input.historyPartial === true }).messages : supplied;
+    if (groundedModelContext && selected.some(message => typeof message.body !== "string" || message.body.length > 5000)) throw Object.assign(new Error("SUPPORT_CONTEXT_TOO_LARGE"), { code: "SUPPORT_CONTEXT_TOO_LARGE" });
+    const incoming = normalizeSupportMessages(selected, messageOptions);
+    if (groundedModelContext && incoming.length !== selected.length) throw Object.assign(new Error("SUPPORT_CONTEXT_INVALID"), { code: "SUPPORT_CONTEXT_INVALID" });
+    if (groundedModelContext && JSON.stringify(incoming).length > 60000) throw Object.assign(new Error("SUPPORT_CONTEXT_TOO_LARGE"), { code: "SUPPORT_CONTEXT_TOO_LARGE" });
     const sameThread = previous && previous.conversationId === input.conversationId && previous.licenseId === input.licenseId && previous.participantIdentity === input.participantIdentity;
     // The verified provider snapshot owns the current transcript. Never revive
     // a removed/answered message from a previous model run.
     const byId = new Map((sameThread && !groundedModelContext ? previous.recentMessages : []).map(message => [message.id, message]));
     for (const message of incoming) byId.set(message.id, message);
-    const messages = normalizeSupportMessages([...byId.values()]);
+    const messages = normalizeSupportMessages([...byId.values()], messageOptions);
     const threadId = input.threadId ?? input.context?.threadId ?? input.conversationId ?? input.licenseId ?? messages.at(-1)?.id;
     if (!threadId) throw new Error("SUPPORT_BRAIN_THREAD_INVALID");
-    const context = buildSupportThreadContext({ ...input, tenantId, threadId, messages, now });
+    const context = buildSupportThreadContext({ ...input, tenantId, threadId, messages, now, messageOptions });
     await store.upsertContext(context);
     const latestInbound = [...context.recentMessages].reverse().find(message => !message.isMine) ?? null;
     const unansweredSet = new Set(Array.isArray(input.unansweredMessageIds) ? input.unansweredMessageIds : []);
@@ -582,6 +589,12 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     const evidence = groundedModelContext
       ? [...new Map(Object.keys(SUPPORT_EVIDENCE_BY_INTENT).flatMap(category => selectRelevantEvidence(category, evidenceInput, { tenantId })).map(item => [item.id, item])).values()].slice(0, MAX_EVIDENCE)
       : selectRelevantEvidence(categories[0], evidenceInput, { tenantId });
+    const supportData = groundedModelContext ? supportDataPacket(input.supportData) : null;
+    if (supportData?.dailyLicense?.state === "available") {
+      const daily = supportData.dailyLicense;
+      evidence.unshift({ id: "evidence:dailyLicenseHistory", key: "dailyLicenseHistory", value: clone(daily.value), source: daily.source, scope: daily.scope, readAt: daily.readAt, observedAt: null, measurementWindow: clone(daily.measurementWindow) });
+      evidence.splice(MAX_EVIDENCE);
+    }
     const issueShape = categories[0];
     const escalationState = context.durableSummary.escalationStatus;
     const retrievedExamples = (exampleRetrievalEnabled && typeof store.retrieveExamples === "function" ? await store.retrieveExamples(tenantId, { intent: classification.intent, issueShape, escalationState, limit: MAX_EXAMPLES }) : []).map(example => normalizeExample(example, tenantId));
@@ -606,6 +619,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
       licenseIdKnown: Boolean(context.licenseId),
       unknownFacts: ["ULO account email", "ULO earnings", "ULO share of rewards", "ULO withdrawal state", "uptime measurement window", "task inventory", "second-license/device eligibility"],
       historyPartial: input.historyPartial === true,
+      ...(groundedModelContext ? { historyWindow: window, supportData } : {}),
       transcript: messages.map(message => ({ id: groundedModelContext ? localMessageIds.get(message.id) : message.providerMessageId ?? null, role: message.isMine ? "operator" : "ulo", body: message.body, sentAt: message.sentAt })),
       unansweredMessageIds: Array.isArray(input.unansweredMessageIds) ? input.unansweredMessageIds.map(id => groundedModelContext ? localMessageIds.get(id) : id).filter(Boolean) : [],
       guidance: redactSensitive(boundedText(input.guidance, "", 500)) || null,

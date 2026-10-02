@@ -15,6 +15,8 @@ const licenseId = record.conversation.licenseId;
 fixture.licenses.list.find(row => row.id === licenseId).flagged = true;
 const stamp = new Date().toISOString();
 record.messages = [
+  { id: "fixture-outside", senderUserId: record.conversation.unoUserId, body: "Outside-window synthetic commitment, must not enter model context.", sentAt: new Date(Date.parse(stamp) - 49 * 3600000).toISOString(), readAt: null },
+  ...Array.from({ length: 27 }, (_, index) => ({ id: `fixture-earlier-${index}`, senderUserId: record.conversation.uloUserId, body: "Synthetic conversation context.", sentAt: new Date(Date.parse(stamp) - (47 - index) * 3600000).toISOString(), readAt: null })),
   { id: "fixture-question", senderUserId: record.conversation.uloUserId, body: "I wanted to run my second license.", sentAt: new Date(Date.parse(stamp) - 2000).toISOString(), readAt: null },
   { id: "fixture-owner", senderUserId: record.conversation.unoUserId, body: "What is the device model and Android version?", sentAt: new Date(Date.parse(stamp) - 1000).toISOString(), readAt: null },
   { id: "fixture-followup", senderUserId: record.conversation.uloUserId, body: "Tecno Pop 20, Android15. I applied for two licenses when I started.", sentAt: stamp, readAt: null },
@@ -55,12 +57,14 @@ try {
     });
     await page.route("**/api/licenses/messaging/support-brain/runs", async route => {
       calls++;
-      const response = await route.fetch(), body = await response.json();
-      if (mode === "delay") await gate;
       if (mode === "error") return route.fulfill({ status: 503, json: { error: { code: "MODEL_UNAVAILABLE" } } });
       if (mode === "pilot-limit") return route.fulfill({ status: 429, json: { error: { code: "SUPPORT_RUN_PILOT_LIMIT" } } });
+      if (mode === "window-incomplete") return route.fulfill({ status: 409, json: { error: { code: "SUPPORT_WINDOW_INCOMPLETE" } } });
+      const response = await route.fetch(), body = await response.json();
+      if (mode === "delay") await gate;
       if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
       if (mode === "malformed") body.data.licenseId = "foreign-license";
+      if (mode === "malformed-facts") body.data.dataView.dailyLicense.scope = "ulo_account";
       // Only the browser confirmation test simulates a send-capable UI.
       if (mode === "review") body.data.deliveryPermission = "manual_send";
       await route.fulfill({ response, json: body });
@@ -83,6 +87,11 @@ try {
       await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
       const text = await page.locator("textarea.message-composer-input").inputValue(); assert.match(text, /One license is used per device/); assert.doesNotMatch(text, /share.*model|share.*Android/);
       await page.getByText("The provider flagged this license.", { exact: false }).waitFor();
+      await page.getByText("Provider support facts", { exact: true }).waitFor();
+      await page.getByText("These owner-account values are excluded from Luna input.", { exact: false }).waitFor();
+      await page.getByText("ULO account", { exact: false }).waitFor();
+      assert.match(await page.locator("body").innerText(), /recorded rewards.*reward units/);
+      assert.match(await page.locator("body").innerText(), /open task inventory are unknown/);
       assert.equal(calls, 1); assert.equal(previewRequests, 0); assert.equal(confirmRequests, 0);
       await page.screenshot({ path: `${out}/after-draft-${width}.png`, fullPage: true });
       mode = "delay"; gate = new Promise(resolve => { release = resolve; }); await page.getByRole("button", { name: "Regenerate", exact: true }).click();
@@ -99,7 +108,7 @@ try {
       await back(); await open("Current operator");
     });
     await check(`${width}: error, invalid and empty results preserve text and retry`, async () => {
-      for (const next of ["error", "malformed", "empty"]) {
+      for (const next of ["error", "malformed", "malformed-facts", "empty"]) {
         mode = next; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
         await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).waitFor();
         assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My own reply, edited while preparing.");
@@ -126,6 +135,15 @@ try {
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), originalText);
       assert.equal(confirmRequests, 0);
       await page.screenshot({ path: `${out}/pilot-limit-${width}.png`, fullPage: true });
+    });
+    await check(`${width}: incomplete 48h history offers complete-conversation manual review`, async () => {
+      mode = "window-incomplete";
+      const originalText = await page.locator("textarea.message-composer-input").inputValue();
+      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
+      await page.getByText("The provider's latest 100 messages do not cover the full last 48 hours.", { exact: false }).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), originalText);
+      assert.equal(confirmRequests, 0);
+      await page.screenshot({ path: `${out}/history-hold-${width}.png`, fullPage: true });
     });
     await context.close();
   }

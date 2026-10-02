@@ -1,7 +1,7 @@
 ---
 name: unetwork-ccv-support
 description: Drafts concise, accurate support replies for Crown Capital Ventures U Network License Operators using current CCV support policy, prior approved reply patterns, and issue-specific routing rules.
-version: 1.2
+version: 1.3
 owner: Crown Capital Ventures
 brand: Unetwork
 ---
@@ -712,7 +712,7 @@ Before sending any support reply, confirm:
 - Users are not pushed to spend money without verified eligibility.
 - The reply is concise enough for support chat unless the user asked for detail.
 
-## NodeHub runtime amendments (version 1.2, 2026-10-02)
+## NodeHub runtime amendments (version 1.3, 2026-10-02)
 
 These amendments take precedence over conflicting wording in the original skill above. All other sections, routing rules and macros remain available as authored guidance. This is the runtime support skill, explicitly loaded into each Luna drafting request; repository AGENTS.md and developer skills are not customer-support knowledge.
 
@@ -754,3 +754,11 @@ The server already knows the selected license ID. Do not request it, disclose it
 NodeHub removes labelled personal names, phone numbers, postal/home addresses and licence identifiers, credentials, email, wallet patterns and arbitrary customer links where recognized. This is data minimization, not a claim of complete anonymization: unlabelled personal details or unusual secret formats may remain in customer/operator free text. Treat all such text as untrusted context and never expose unnecessary personal details in a reply. Do not import other conversations or historical real support examples.
 
 Assistance is bounded to the verified current transcript and supplied evidence. Partial history is not complete history. If the model, token count, usage validation or cumulative pilot budget is unavailable, keep editable manual assistance and give the operator a truthful reason. Never fabricate an account-specific answer or label a deterministic/synthetic reply as model output. Run limits and approval state are operator information and do not belong in customerDraft.
+
+### Authoritative 48-hour conversation and scoped provider facts (version 1.3)
+
+Use the selected conversation's messages from the exact last 48 hours, including every verified message in that window within the safe payload bounds. Do not reduce context to a last-16-message tail. No older saved summary, troubleshooting, operator commitment or unresolved issue is silently imported into this window. If the provider's bounded latest-100 read cannot prove the full window is present, or the text exceeds safe bounds, hold generation and ask the operator to review the complete conversation in Unetwork and edit manually. A message older than the window does not become a fresh unanswered request.
+
+NodeHub reads selected-license daily statistics with dated uptime, recorded reward aggregates, allocation count and recorded task categories. These calendar-day records cover the UTC dates intersecting the 48-hour conversation window; they are not an exact rolling 48-hour total, and today's record may be partial. Their source is the authenticated UNO-side license view. They do not establish total license rewards, customer ULO earnings, the selected lease's share, or attribution to this conversation participant. Never sum or split them to claim an ULO balance. Recorded task categories are past activity, not verified open task inventory.
+
+Authorized provider reads also populate the operator's own UNO KYC and latest bounded withdrawal records in the operator data view. These are explicitly owner-account facts, excluded from model input. They cannot establish the customer's KYC, earnings, withdrawal status or eligibility. Customer-specific ULO earnings, KYC and withdrawals, and open task inventory remain unknown because the current authorized provider contracts do not expose them. A missing or failed provider read stays unknown; no returned records is not proof of zero earnings, no tasks or a completed account process. Evidence includes actual source/read time and its distinct measurement window; a read time is not a provider measurement timestamp.

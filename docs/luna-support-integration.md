@@ -59,8 +59,8 @@ separate actions, with no automatic send or automatic retry of a provider write.
 | `server/message-assist.mjs` | Hardcoded classifier and reply functions, `nodehub-policy-v1`; no Markdown skill or model | Retained fallback, including the additional router/model fixes |
 | `server/support-brain.mjs` | Separate deterministic Support Brain/inbox-scan path, 14 inline `SUPPORT_POLICY_PACK` entries, `ccv-unetwork-policy-v1`; no supplied draft provider | Separate grounded run brain; deterministic safety checks and human-review route retained |
 | `server/support-knowledge.mjs` | Absent | Imports the full runtime skill JSON and secondary index; adds a citation descriptor for the full skill |
-| `support/knowledge/unetwork-ccv-support.md` | Absent | Complete original user-authored skill, frontmatter version 1.2, plus dated runtime/tone/privacy amendments |
-| `support/knowledge/runtime-skill.json` | Absent | Full Markdown text supplied in the instructions of every draft and tone request; version `ccv-support-skill-2026-10-02-v1.2`; retained Library provenance |
+| `support/knowledge/unetwork-ccv-support.md` | Absent | Complete original user-authored skill, frontmatter version 1.3, plus dated runtime/tone/privacy amendments |
+| `support/knowledge/runtime-skill.json` | Absent | Full Markdown text supplied in the instructions of every draft and tone request; version `ccv-support-skill-2026-10-02-v1.3`; retained Library provenance |
 | `support/knowledge/ccv-2026-09-29.json` | Absent | PR30's 15-entry secondary index; full revised skill amendments take precedence |
 | `support/knowledge/manifest.json` | Absent | Explicit authority, source identity, import/access limitations and disabled example retrieval |
 | `.agents`, `AGENTS.md`, PR design docs | Development instructions, not customer prompt knowledge | Still development instructions; not silently included in model input |
@@ -98,38 +98,21 @@ messages and checks sender identity. Generation reloads that target and conversa
 after the provider returns. A changed session is checked before request work and
 again after durable flush, before the successful response is released.
 
-Main's Suggest metadata keeps the latest eight messages, but classification and
-reply prose primarily use the latest inbound body. Main's separate Support Brain
-normalizes up to 16 recent bodies, each limited to 1,200 characters. Luna takes the
-latest **16** current bodies, each 1,200 characters; summary max 12,000 characters;
-up to 12 evidence entries; up to 24 policy entries (currently 16); **zero examples**.
-More than 16 unanswered messages, ambiguous cross-participant timestamp ties, or
-partial history without an owner-response boundary fail safely rather than guessing.
-Omitted older history is marked partial. Nanosecond timestamp precision is retained;
-IDs do not establish causal order across participants. An already answered thread
-does not call the model. Request input plus full skill is capped at 64,000 characters
-on each phase. The complete serialized request is additionally capped at 96,000 UTF-8 bytes, including schema/instruction overhead. Exact API input-token preflight must return at most 128,000 tokens before either generation phase; unknown/oversized counts fail closed.
+Luna uses the authoritative **last 48 hours**, with exact UTC `startAt`/`endAt`, all verified messages in that window up to 100 messages and 5,000 characters per body. It never silently takes a 16-message tail or imports an older stored summary/commitment. The verified provider contract exposes only latest `p_take=100`, with no captured cursor. If `hasMore` is true and the oldest returned message is inside the window, generation holds with `SUPPORT_WINDOW_INCOMPLETE` and offers complete-conversation/manual review. More than 100 messages, invalid/future messages, ambiguous participant ordering, an individual oversized body or transcript JSON over 60,000 characters hold safely. An already answered or entirely older thread does not call the model. Nanosecond ordering is retained. Redacted summary is bounded at 12,000 characters; evidence at 12 entries; policy index at 24 (currently 16); **zero examples**. Each complete request plus full skill is capped at 64,000 characters and 96,000 UTF-8 bytes; exact input-token preflight must return at most 128,000 tokens before either generation phase.
 
-Current live target supplies license ID, alias, lease ID/start/end, eligibility,
-bound/leased, flagged, attested, online, unwindowed uptime and device name. Binding
-Binding identifiers stay server-side. The packet sends `licenseIdKnown=true` instead of the license ID, and uses local m1/m2 message labels instead of provider message IDs. Alias is used by legacy UI/prose; it is not a separate Luna
-packet field. The Luna evidence projection can currently supply:
+Current selected-target evidence supplies lease/binding/attestation/device/eligibility/online/provider-flag/lease-window facts. License, lease, participant, conversation and provider message IDs stay server-side: `licenseIdKnown=true` and local m1/m2 labels replace structured identifiers. The target and source ownership are rechecked uncached before scoped extra reads; identity mismatches fail closed, not unknown.
 
-- `leaseState`, `boundState`, `attestationState`, `deviceState`;
-- `accountState` (messaging eligibility), `onlineState`, `providerFlag`;
-- `leaseWindow` and `leaseEndAt`, when available.
+`readOwnedSupportData` adds these **actual authorized reads** without new scopes or endpoints:
 
-Evidence records carry citation `id`, `key`, `value`, `source`, `readAt`,
-`observedAt`, and `measurementWindow`. `readAt` is server completion time of the
-uncached read. Device/provider measurement `observedAt` remains null unless explicitly
-reported. Online status is a current read, not a historical uptime percentage.
-Unwindowed inventory uptime is omitted from Luna; `uptimeWindow` is currently absent.
-The generic evidence helper also supports `lastCheckIn`, `rewardWindows`,
-`pendingRewards`, `taskState`, `withdrawalStatus`, `withdrawalReference` and
-`offerEligibility`, but this live messaging projection **does not supply them**.
-This implementation does not yet fetch daily statistics or customer reward data to
-calculate ULO earnings. Lease `sharePercentage` is not transmitted as a reward split
-without validated role semantics. No value is invented or coerced to zero.
+| Read | Populated view | Role/window limits | Outbound to Luna |
+| --- | --- | --- | --- |
+| `statistics.license-daily` / `statistics_license_daily` | Selected-license dated uptime, `rewardMicros`, allocation count, recorded task categories | Authenticated UNO license view; UTC calendar dates intersecting 48h (up to three days), current day partial; no verified participant/lease attribution or total/ULO reward role | Yes, minimized records with source, scope, read time and calendar measurement window |
+| `kyc.status` / `kyc_get_user_status` | Minimal enum status, verified/blocked booleans, provider update/verification timestamps | Signed-in UNO **owner** account only; personal identity fields and failure text stripped | **No**, operator view only |
+| `rewards.withdrawals` / `rewards_get_withdrawals` | Latest 20 amounts in reward units, request/completion/failure timestamps and derived pending/completed/failed status | Signed-in UNO **owner** account only; bounded history, not a selected-license or ULO balance; IDs/wallets/quotes/metadata stripped | **No**, operator view only |
+
+All populated records show source and actual server read completion time. Provider measurement time is null unless explicitly supplied; a fresh read does not manufacture that timestamp. Failed optional reads are unknown. Empty rows are described as no returned records, not zero earnings or no tasks. No live provider data was fetched in this execution; wiring is verified with sanitized provider fixtures.
+
+**Unsupported sources:** the current authorized contracts do not expose this ULO's earnings, KYC or withdrawals, or verified open task inventory. They remain structured unknowns (`NOT_EXPOSED_FOR_ULO`, `NO_VERIFIED_TASK_INVENTORY_READ`). License-day task buckets are recorded activity categories, never current task inventory. No new OAuth scopes, customer credentials, external transmission or account actions were added. No UNO owner value is reinterpreted as a customer value. `sharePercentage` remains excluded from model calculations; PR39 identifies it as UNO owner share, not ULO share.
 
 ## Exact external transmission and privacy boundary
 
@@ -144,14 +127,14 @@ structured result, including draft, citations, missing facts and tone booleans.
 
 Both phases receive the complete revised support skill and policy index plus:
 
-- `version`, `roleBoundaries`, `classification`, `historyPartial`;
+- `version`, `roleBoundaries`, `classification`, `historyPartial=false`, authoritative `historyWindow` (48 hours/start/end);
 - `latestMessage` body, sent time and role; `licenseIdKnown` boolean; `unknownFacts`;
 - `transcript`: local message label (m1, m2...), operator/ULO role, body and sent time;
 - `unansweredMessageIds`, optional operator `guidance` (max 500 chars; UI currently omits it);
 - `context`: issue history, troubleshooting text, prior operator commitments,
   local source message labels/roles/categories/times, escalation status and unresolved issue;
 - allowlisted `policies` with ID/version/category/authority/content/times;
-- allowlisted evidence described above; `examples=[]`.
+- allowlisted evidence described above; `supportData` contains selected-license daily rows with their role/window metadata and four explicit ULO unknowns plus the ownership note; **no owner KYC or withdrawal values**; `examples=[]`.
 
 Tenant, subject, wallet, participant, lease, license, conversation and provider message IDs are not structured outbound fields. Known binding identifiers of at least eight characters are also replaced when embedded in packet text; short IDs are not globally replaced because that could corrupt ordinary language. Labelled license-ID text is redacted separately. Access/refresh tokens, provider credentials and all other licenses are not packet fields. Recognized emails (except official support), labelled credential/OTP/seed values, common API-key/Bearer patterns, hexadecimal wallets, labelled personal names/phone numbers/home or postal addresses, international phone-like numbers and arbitrary customer URLs are redacted. Only exact authored support destinations are retained; links with private query/fragment/path data are removed.
 
@@ -198,7 +181,7 @@ Public protocol/pricing checked 2026-10-02: [GPT-6 Luna model](https://developer
 Raw check logs and screenshots live in the consumer PC workspace `../evidence/`
 and `artifacts/luna-support/`. The browser test uses synthetic customer content,
 actual local BFF/Vite and Microsoft Edge; all external destinations and sends are
-blocked. It covers 375, 768, 1280 and 1440 pixel widths, flagged readable follow-up,
+blocked. It verifies 48-hour context, source-scoped facts and manual alternatives for incomplete history. It covers 375, 768, 1280 and 1440 pixel widths, flagged readable follow-up,
 repeat Suggest, thread switching while pending, preserved edits, empty/error/retry,
 malformed draft, copy feedback and separate send review. The confirmation-panel
 render uses a synthetic preview response; no confirm request is allowed. Screenshots

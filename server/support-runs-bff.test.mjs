@@ -35,6 +35,9 @@ async function harness(t, gates = {}) {
     if (parsed.pathname.endsWith("licenses_get_all_ids")) return Response.json([{ id: "license-one", alias: "Synthetic node", isBound: true, isLeased: true, attested: null }]);
     if (parsed.pathname.endsWith("licenses_get_licenses")) return Response.json([{ id: "license-one", alias: "Synthetic node", ownerWalletAddress: state.owner, isLeased: true, leaseUserId: "ulo-one", flagged: true, isOnline: true, uptime: 0.985 }]);
     if (parsed.pathname.endsWith("get_lease_id_by_license")) return Response.json({ leaseCode: "lease-one", startAt: "2026-09-01T00:00:00Z", endAt: "2027-09-01T00:00:00Z", sharePercentage: 45, minUptimePercentage: 60 });
+    if (parsed.pathname.endsWith("statistics_license_daily")) return Response.json([{ date: "2026-10-01", uptime: 0.9, sumMicros: 1200000, allocationCount: 2, buckets: ["license_owner"] }]);
+    if (parsed.pathname.endsWith("kyc_get_status")) return Response.json({ status: "verified", isVerified: true, verifiedName: "PRIVATE OWNER NAME", verifiedAddress: "PRIVATE ADDRESS", userId: "uno-one" });
+    if (parsed.pathname.endsWith("rewards_get_withdrawals")) return Response.json([{ id: "private-withdrawal", userId: "uno-one", amountMicros: 7000000, bypassedMinimum: false, createdAt: "2026-10-01T12:00:00Z", completedAt: null, request: { walletAddress: "private-wallet" } }]);
     if (parsed.pathname.endsWith("messaging_conversation_get_for_lease")) return Response.json(record().conversation);
     if (parsed.pathname.endsWith("messaging_contact_eligibility_get")) return Response.json([{ activeLeaseId: "lease-one", conversationId: "conversation-one", isEligible: true, reason: "OK", unoUserId: "uno-one", uloUserId: "ulo-one", unoOptedIn: true, uloOptedIn: true }]);
     if (parsed.pathname.endsWith("messaging_conversation_get")) return Response.json(record());
@@ -71,6 +74,13 @@ test("native BFF draft binds redacted current context and persists before respon
   assert.equal(packet.licenseIdKnown, true); assert.equal(packet.verifiedLicenseId, undefined); assert.match(packet.latestMessage.body, /Tecno Pop 20/); assert.deepEqual(packet.unansweredMessageIds, ["m2"]);
   assert.doesNotMatch(JSON.stringify(packet), /ulo-one|uno-one|synthetic-access|lease-one|license-one|owner-question|latest-message/); assert.equal(packet.examples.length, 0);
   assert.equal(packet.evidence.find(value => value.key === "onlineState").observedAt, null); assert.ok(packet.evidence.find(value => value.key === "onlineState").readAt); assert.ok(!packet.evidence.some(value => value.key === "uptime"));
+  assert.equal(run.dataView.dailyLicense.value[0].rewardMicros, "1200000");
+  assert.equal(run.dataView.ownerAccount.kyc.value.status, "verified");
+  assert.equal(run.dataView.ownerAccount.withdrawals.value[0].status, "pending");
+  assert.equal(run.dataView.ulo.kyc.state, "unknown");
+  assert.doesNotMatch(JSON.stringify(packet), /PRIVATE OWNER NAME|PRIVATE ADDRESS|private-withdrawal|private-wallet|7000000|ownerAccount/);
+  assert.equal(packet.supportData.ulo.earnings.state, "unknown");
+  assert.equal(packet.evidence.find(item => item.id === "evidence:dailyLicenseHistory").measurementWindow.timezone, "UTC");
   assert.ok(await h.db.prepare("SELECT run_id FROM support_runs WHERE run_id = ?").bind(run.runId).first());
   assert.equal((await h.call(route, h.input)).body.data.runId, run.runId); assert.equal(h.state.calls.length, 2);
   assert.equal((await h.call(route, { ...h.input, idempotencyKey: "over-budget" })).status, 429); assert.equal(h.state.calls.length, 2);

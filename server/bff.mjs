@@ -49,6 +49,7 @@ import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
+import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from "./support-data.mjs";
 import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportConversationScope } from "./support-runs.mjs";
 import { CCV_SUPPORT_POLICIES } from "./support-knowledge.mjs";
 import { createOpenAIResponsesProvider, createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
@@ -1424,6 +1425,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         ? fixtureMessagingTarget({ licenseId: selection.licenseId, page: 1 }, session.supportFixture)
         : await liveData.readOwnedMessagingTarget(session, selection);
       return { ...target, supportEvidence: supportBrainEvidenceForTarget(target) };
+    },
+    loadSupportData: async (session, target, window) => {
+      if (!session.supportFixture) return liveData.readOwnedSupportData(session, target, window);
+      const fixture = session.supportFixture;
+      const fact = (value, scope) => ({ state: "available", value, source: "synthetic-support-fixture", scope, readAt: window.endAt, observedAt: null });
+      return { version: 1, conversationWindow: window,
+        dailyLicense: { ...fact(fixture.statistics.licenseDaily.filter(row => row.date >= window.startAt.slice(0, 10) && row.date <= window.endAt.slice(0, 10)).map(row => ({ date: row.date, uptime: row.uptime, rewardMicros: String(row.sumMicros), allocationCount: row.allocationCount, recordedTaskBuckets: row.buckets })), "authenticated_uno_license_view"), measurementWindow: { startDate: window.startAt.slice(0, 10), endDate: window.endAt.slice(0, 10), timezone: "UTC", granularity: "calendar_day", currentDayMayBePartial: true } },
+        ownerAccount: { kyc: fact(projectSupportKyc(fixture.kyc), "uno_owner_account"), withdrawals: { ...fact(projectSupportWithdrawals(fixture.rewards.withdrawals), "uno_owner_account"), historyPartial: false } },
+        ulo: { earnings: unknownSupportFact(), kyc: unknownSupportFact(), withdrawals: unknownSupportFact(), taskInventory: unknownSupportFact("NO_VERIFIED_TASK_INVENTORY_READ") },
+      };
     },
     loadConversation: async (session, target) => target.conversationRecord
       ?? (session.supportFixture ? fixtureMessagingTarget({ licenseId: target.licenseId, page: 1 }, session.supportFixture).conversationRecord

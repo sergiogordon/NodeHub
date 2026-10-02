@@ -54,7 +54,7 @@ test("precise chronology, partial unanswered history and credentials fail safely
   const tied = harness({ rows: [owner, { ...messages[0], sentAt: owner.sentAt }] });
   await assert.rejects(tied.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "tie" }), /MESSAGE_ORDER_AMBIGUOUS/);
   const partial = harness(); partial.conversation.hasMore = true;
-  await assert.rejects(partial.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "partial" }), /UNANSWERED_CONTEXT_TRUNCATED/);
+  await assert.rejects(partial.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "partial" }), /SUPPORT_WINDOW_INCOMPLETE/);
   const credential = harness({ rows: [{ ...messages[0], body: "Please send your private key" }, { ...messages[1], body: "How do I set up the app?" }] });
   assert.equal((await credential.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "secret" })).customerDraft, null);
   assert.equal(credential.calls.length, 0);

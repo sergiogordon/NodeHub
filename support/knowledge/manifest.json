@@ -6,7 +6,7 @@
       "id": "ccv-runtime-skill",
       "path": "support/knowledge/unetwork-ccv-support.md",
       "runtimePath": "support/knowledge/runtime-skill.json",
-      "version": "ccv-support-skill-2026-10-02-v1.2",
+      "version": "ccv-support-skill-2026-10-02-v1.3",
       "authority": "Complete user-authored skill plus dated grounding, privacy and tone amendments; takes precedence over secondary index",
       "approval": "local integration authorized; customer-context transmission unactivated",
       "libraryFileId": "libfile_4a909e3838808191b7ed81c80715e471",

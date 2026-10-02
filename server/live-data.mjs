@@ -17,6 +17,7 @@ import { createLicenseLookup, supportsDirectLookup } from "./license-lookup.mjs"
 import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
 import { LICENSE_OWNER_REWARDS_ROUTE, OWNER_REWARDS_PAGE_SIZE, parseOwnerRewardsQuery, projectOwnerRewardsPage } from "./license-owner-rewards.mjs";
+import { projectSupportKyc, projectSupportWithdrawals, unknownSupportFact } from "./support-data.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -512,6 +513,42 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return { id: row.id, alias: row.alias ?? "" };
   }
 
+  async function readOwnedSupportData(session, target, window) {
+    // Repeat the exact ownership check immediately before these authorized
+    // reads; caller-provided IDs never grant access to another account.
+    await readOwnedLicenseRow(session, target.licenseId);
+    const startDate = window.startAt.slice(0, 10), endDate = window.endAt.slice(0, 10);
+    const read = async (source, scope, action) => {
+      try {
+        const value = await action();
+        return { state: "available", value, source, scope, readAt: new Date().toISOString(), observedAt: null };
+      } catch (error) {
+        if ([401, 403, 404].includes(error?.status)) throw error;
+        return { ...unknownSupportFact("PROVIDER_READ_UNAVAILABLE"), source, scope, readAt: new Date().toISOString(), observedAt: null };
+      }
+    };
+    const [dailyLicense, ownerKyc, ownerWithdrawals] = await Promise.all([
+      read("statistics.license-daily", "authenticated_uno_license_view", async () => {
+        const range = validateLicenseHistoryRange({ licenseId: target.licenseId, startDate, endDate });
+        const raw = await readSource("statistics.license-daily", session, undefined, range);
+        if (raw.some(row => row.licenseId !== undefined && row.licenseId !== target.licenseId || row.userId !== undefined && row.userId !== session.subjectId)) throw new ProviderError("UPSTREAM_LICENSE_MISMATCH", 403);
+        const rows = normalizeLicenseHistory(raw, range);
+        return rows.map(row => ({ date: row.date, uptime: row.uptime, rewardMicros: row.amountMicros, allocationCount: row.allocationCount, recordedTaskBuckets: row.buckets }));
+      }),
+      read("kyc.status", "uno_owner_account", async () => {
+        const raw = await readSource("kyc.status", session);
+        if (raw?.userId !== undefined && raw.userId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+        return projectSupportKyc(raw);
+      }),
+      read("rewards.withdrawals", "uno_owner_account", async () => projectSupportWithdrawals(await readSource("rewards.withdrawals", session, { source: "rewards.withdrawals", offset: 0, pageSize: 20 }))),
+    ]);
+    dailyLicense.measurementWindow = { startDate, endDate, timezone: "UTC", granularity: "calendar_day", currentDayMayBePartial: true };
+    ownerWithdrawals.historyPartial = ownerWithdrawals.state === "available" && ownerWithdrawals.value.length === 20;
+    return { version: 1, conversationWindow: window, dailyLicense, ownerAccount: { kyc: ownerKyc, withdrawals: ownerWithdrawals }, ulo: {
+      earnings: unknownSupportFact(), kyc: unknownSupportFact(), withdrawals: unknownSupportFact(), taskInventory: unknownSupportFact("NO_VERIFIED_TASK_INVENTORY_READ"),
+    } };
+  }
+
   /**
    * The bound/leased facts a license action is gated on live on the validated
    * identity row, not on the list row, so they are joined by exact license ID
@@ -781,5 +818,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readOwnedLicense, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readOwnedLicense, readOwnedSupportData, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }
