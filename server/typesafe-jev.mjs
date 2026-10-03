@@ -31,10 +31,14 @@ const RELATIVE_ORDER = /\b(?:before|after|until)\b/i;
 const INSTRUCTION_ACTION = "(?:check|keep|wait|leave|try|look|inspect|review|test|retry|follow|verify|confirm|use|save|select|choose|sign|run|stop|turn|enable|disable|allow|uninstall|install|download|restart|reboot|close|open|tap|press|connect|disconnect|switch|copy|paste)";
 const INSTRUCTION_START = new RegExp(`^(?:(?:please|first|then)\\s+)?${INSTRUCTION_ACTION}\\b`, "i");
 const FRONTED_INSTRUCTION = new RegExp(`^(?:before|after|until)\\b[^;?]*,\\s*${INSTRUCTION_ACTION}\\b`, "i");
+// An imperative is not enough: "wait until your payout arrives" presupposes
+// a provider outcome. Permit only relative events describing local device
+// actions or app sync; every other event remains a review-only assertion.
+const LOCAL_ORDER_EVENT = /^(?:(?:you\s+)?(?:have\s+)?(?:restart(?:ing|ed)?|reboot(?:ing|ed)?|install(?:ing|ed)?|uninstall(?:ing|ed)?|open(?:ing|ed)?|clos(?:e|ing|ed)|check(?:ing|ed)?|connect(?:ing|ed)?|disconnect(?:ing|ed)?)\s+(?:to\s+)?(?:(?:the|your|a|an|old|new)\s+)*(?:app|apk|(?:play store\s+)?version|device|phone|router|wi-fi(?:\s+connection)?|wifi(?:\s+connection)?|connection)(?:\s+(?:again|manually|first))?|(?:(?:the|your)\s+)?(?:app\s+)?sync\s+(?:completes|finishes))$/i;
 const DIAGNOSTIC_REQUEST = /^(?:please\s+)?(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?what (?:changed|happened)(?: (?:before|after) (?:that|this|the|your) (?:step|restart|reboot|installation|update|change|sync))?[.!?]?$/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
-const HISTORICAL_OBSERVATION = /\b(?:arrived|received|earned|went (?:offline|online)|stopped working|(?:was|were|had been) (?:offline|online|working|open|running|available|unavailable|credited|processed|approved|resolved|fixed|restored|completed))\s+(?:earlier\s+)?today[.!]?$/i;
+const HISTORICAL_PREDICATE = /\b(?:arrived|received|earned|went (?:offline|online)|stopped working|(?:was|were|had been) (?:offline|online|working|open|running|available|unavailable|credited|processed|approved|resolved|fixed|restored|completed))\s+(?:earlier\s+)?$/i;
 const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|be|being|becomes?)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
 const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:money|funds|fee|license|eligib|reward|payout)\b/i;
@@ -48,6 +52,27 @@ function draftClauses(text) {
   return text.split(/\b(?:but|and)\b|[;\n]+|(?<=[.!?])\s+/i).map(clause => clause.trim()).filter(Boolean);
 }
 
+function localInstructionOrder(clause) {
+  if (!INSTRUCTION_START.test(clause) && !FRONTED_INSTRUCTION.test(clause)) return false;
+  const event = clause.match(/\b(?:before|after|until)\s+([^;.!?]+)/i)?.[1];
+  if (!event) return false;
+  const relativeEvent = FRONTED_INSTRUCTION.test(clause) ? event.split(",")[0] : event;
+  return LOCAL_ORDER_EVENT.test(relativeEvent.trim());
+}
+
+function historicalObservation(clause) {
+  if (clause.includes(",") || PRESENT_AUXILIARY.test(clause)
+    || COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause)) return false;
+  const dates = [...clause.matchAll(new RegExp(TIME_REFERENCE.source, "ig"))];
+  if (dates.length !== 1) return false;
+  const date = dates[0];
+  if (/\b(?:tomorrow|tonight|soon|next|this)\b/i.test(date[0])) return false;
+  // The past predicate must directly precede the single date. An earlier
+  // historical modifier cannot lend its tense to a later provider assertion.
+  return HISTORICAL_PREDICATE.test(clause.slice(0, date.index))
+    && /^(?:\s+\d{1,2}(?:\s+\d{4})?)?[.!]?\s*$/.test(clause.slice(date.index + date[0].length));
+}
+
 function promisesTimeline(clause) {
   // Screen every dated assertion, regardless of its verb. Only non-assertive
   // support questions, acknowledgements, past observations and procedural
@@ -55,7 +80,7 @@ function promisesTimeline(clause) {
   const dated = TIME_REFERENCE.test(clause), relative = RELATIVE_ORDER.test(clause);
   if (!dated && !relative) return false;
   if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)
-    && (INSTRUCTION_START.test(clause) || FRONTED_INSTRUCTION.test(clause))) return false;
+    && localInstructionOrder(clause)) return false;
   if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)) {
     // A non-temporal quantity threshold or a request for diagnostic facts
     // describes a condition/order, not a promised provider deadline.
@@ -69,9 +94,7 @@ function promisesTimeline(clause) {
   if (/^(?:thanks|thank you)(?: for (?:the|your) (?:update|message|details|information))? today[.!]?$/i.test(clause)) return false;
   // Grounded historical observations are not future deadlines. Present-tense
   // dated outcomes ("payout arrives tomorrow") still assert a deadline.
-  if (!clause.includes(",") && HISTORICAL_OBSERVATION.test(clause) && !PRESENT_AUXILIARY.test(clause)
-    && !TIME_REFERENCE.test(clause.replace(/\b(?:earlier\s+)?today\b/i, "")) && !relative
-    && !COMMITMENT.test(clause) && !RECURRING_DEADLINE.test(clause)) return false;
+  if (historicalObservation(clause)) return false;
   return true;
 }
 

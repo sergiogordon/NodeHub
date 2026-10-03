@@ -212,3 +212,27 @@ it("negation cannot mask a separate dated outcome under punctuation and coordina
     }
   }
 });
+
+it("imperative wrappers cannot turn provider outcomes into local device ordering", () => {
+  const events = ["your payout arrives", "your rewards are credited", "your claim is approved", "your node reconnects", "your account activates", "your access resumes"];
+  for (const action of ["Wait", "Please wait", "Keep the app open", "Check the app", "Leave the app open"])
+    for (const relation of ["before", "after", "until"]) for (const event of events) {
+      const draft = `${action} ${relation} ${event}.`;
+      assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+    }
+  for (const draft of ["Wait until restarting the app until your payout arrives.", "After your payout arrives, check the app."])
+    assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+});
+
+it("past predicates bind to any supported past date without borrowing tense for a provider deadline", () => {
+  const predicates = ["Your payment arrived", "Your rewards were credited", "The node went offline", "The app stopped working"];
+  const dates = ["today", "on Monday", "on September 30", "on 9/30", "within two days"];
+  for (const predicate of predicates) for (const date of dates) {
+    const fact = `${predicate} ${date}.`;
+    assert.equal(deterministicRules({ draft: fact }).includes("unsupported_timeline"), false, fact);
+    const mixed = `${predicate} ${date} and your account activates tomorrow.`;
+    assert.ok(deterministicRules({ draft: mixed }).includes("unsupported_timeline"), mixed);
+  }
+  for (const draft of ["Your payment arrived tomorrow.", "The report received on Monday confirms your payout arrives today."])
+    assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+});

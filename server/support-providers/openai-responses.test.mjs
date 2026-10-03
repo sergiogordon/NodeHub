@@ -132,6 +132,33 @@ test("a grounded greeting using today reaches the separate tone review and yield
   assert.equal(result.draft, draft); assert.equal(calls, 2);
 });
 
+test("transcript citations cannot rescue imperative provider promises in either model phase", async () => {
+  for (const unsafePhase of [1, 2]) for (const draft of ["Please wait until your payout arrives.", "Keep the app open until your rewards are credited."]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
+      calls++;
+      return response(calls === unsafePhase ? { ...output, customerDraft: draft, claimSupport: [{ claim: draft, sourceIds: ["m2"] }] } : output);
+    }) });
+    const result = await provider.generate({ ...request, transcript: [{ id: "m2", body: draft }] });
+    assert.equal(result.draft, null); assert.equal(result.errorCode, unsafePhase === 1 ? "MODEL_OUTPUT_INVALID" : "MODEL_UNSUPPORTED_CLAIM");
+    assert.equal(result.usage.calls.at(-1).validationFailure, "CUSTOMER_TEXT_UNSAFE");
+    assert.equal(calls, unsafePhase);
+  }
+});
+
+test("cited historical dates survive both phases but uncited facts remain unavailable", async () => {
+  for (const draft of ["Your payment arrived on Monday.", "The node went offline on September 30."]) for (const cited of [true, false]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
+      calls++;
+      return response({ ...output, customerDraft: draft, claimSupport: cited ? [{ claim: draft, sourceIds: ["m2"] }] : [] });
+    }) });
+    const result = await provider.generate({ ...request, transcript: [{ id: "m2", body: draft }] });
+    assert.equal(result.draft, cited ? draft : null); assert.equal(calls, cited ? 2 : 1);
+    if (!cited) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
+  }
+});
+
 test("a separate tone revision checks care without forced cheerfulness or promises", async () => {
   const calls = [];
   const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async (_url, options) => {

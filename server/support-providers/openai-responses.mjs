@@ -175,7 +175,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         const draft = parsed.replyNeeded && typeof parsed.customerDraft === "string" && parsed.customerDraft.trim() ? parsed.customerDraft.trim() : null;
         if (draft && (draft.length > 5000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(draft))) return fail("MODEL_OUTPUT_INVALID");
         if (draft && (!parsed.toneCheck || ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare"].some(key => parsed.toneCheck[key] !== true) || typeof parsed.toneCheck.revised !== "boolean")) return fail("MODEL_TONE_REVIEW_FAILED");
-        if (draft && !customerTextIsSourceSafe(draft)) return fail("MODEL_UNSUPPORTED_CLAIM");
+        if (draft && !customerTextIsSourceSafe(draft)) { usage.calls.at(-1).validationFailure = "CUSTOMER_TEXT_UNSAFE"; return fail("MODEL_UNSUPPORTED_CLAIM"); }
         return {
           intent: parsed.intent.slice(0, 96), summary: parsed.issueSummary.slice(0, 1200), draft,
           replyNeeded: parsed.replyNeeded,
