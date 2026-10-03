@@ -277,3 +277,17 @@ it("fronted local events take bounded main instructions and preserve every coord
       assert.ok(deterministicRules({ draft: mixed }).includes("unsupported_timeline"), mixed);
     }
 });
+
+it("historical exceptions are complete fact frames rather than suffixes of provider outcome assertions", () => {
+  for (const outcome of ["Your payout arrives", "Your node reconnects", "Your account activates", "Your rewards are credited"])
+    for (const relation of ["after", "before", "when", "because", "once", "since", "although"])
+      for (const past of ["the app stopped working today", "the device was offline on Monday"]) {
+        const draft = `${outcome} ${relation} ${past}.`;
+        assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+      }
+  for (const prefix of ["", "You said ", "You reported that ", "According to your message "])
+    for (const fact of ["the app stopped working today", "the device was offline on Monday"]) {
+      const draft = `${prefix}${fact}.`;
+      assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
+    }
+});
