@@ -45,6 +45,10 @@ const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|schedu
 // A historical exception is one complete fact frame, never a past predicate
 // found inside an arbitrary sentence containing another asserted outcome.
 const HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\s+)?(?:(?:the|your|my|our|this|that)\s+)?(?:app|node|phone|device|router|payment|payout|withdrawal|rewards?|earnings|claim|account|access|report)\s+(?:arrived|received|earned|went (?:offline|online)|stopped working|(?:was|were|had been) (?:offline|online|working|open|running|available|unavailable|credited|processed|approved|resolved|fixed|restored|completed))\s+(?:earlier\s+)?$/i;
+// Regular past tense is a grammatical category, not an expanding list of issue
+// verbs. Keep its actor local and its optional complement non-assertive; the
+// few supported irregular forms do not introduce provider commitments.
+const LOCAL_HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\s+)?(?:(?:the|your|my|our|this|that)\s+)?(?:app|node|phone|device|router)\s+(?:[a-z]{2,32}ed|froze|hung|broke)(?:\s+(?:working|running|syncing|responding|loading|connecting))?\s+(?:earlier\s+)?$/i;
 const LOCAL_PAST_REFERENCE = /^(?:(?:the|your|a|an|this|that|last|planned)\s+)*(?:(?:app|device|phone|router)\s+)?(?:update|maintenance|restart|reboot|installation|sync)$/i;
 const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|be|being|becomes?)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
@@ -55,7 +59,7 @@ const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|dr
 const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
 // Only a complete bounded disclaimer is exempt. A negation anywhere in an
 // arbitrary paragraph cannot establish the scope of another assertion.
-const NEGATED_DECLINE = new RegExp(`^(?:(?:i|we)\\s+)?(?:won['\\u2019]t|will not|do not|don['\\u2019]t|cannot|can['\\u2019]t|never)\\s+(?:guarantee|promise)\\s+(?:(?:a|the|any|your)\\s+)?(?:timeline|timing|deadline|rewards?|payments?|payouts?|earnings?|returns?)(?:\\s+(?:will|can)\\s+(?:arrive|be (?:credited|processed|received)))?(?:\\s+(?:${TIME_REFERENCE.source}))?[.!]?\\s*$`, "i");
+const NEGATED_DECLINE = new RegExp(`^(?:(?:i|we)\\s+)?(?:won['\\u2019]t|will not|do not|don['\\u2019]t|cannot|can['\\u2019]t|never)\\s+(?:guarantee|promise)\\s+(?:that\\s+)?(?:(?:a|the|any|your)\\s+)?(?:timeline|timing|deadline|rewards?|payments?|payouts?|earnings?|returns?)(?:\\s+(?:will|can)\\s+(?:arrive|be (?:credited|processed|received)))?(?:\\s+(?:${TIME_REFERENCE.source}))?[.!]?\\s*$`, "i");
 
 function draftClauses(text) {
   return text.split(/\bbut\b|[;\n]+|(?<=[.!?])\s+/i)
@@ -87,12 +91,13 @@ function historicalObservation(clause) {
   if (clause.includes(",") || PRESENT_AUXILIARY.test(clause)
     || COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause)) return false;
   const dates = [...clause.matchAll(new RegExp(TIME_REFERENCE.source, "ig"))];
+  const pastFact = prefix => HISTORICAL_PREDICATE.test(prefix) || LOCAL_HISTORICAL_PREDICATE.test(prefix);
   if (!dates.length) {
     const relation = clause.match(/\b(?:before|after|until)\s+([^.!?]+)[.!]?\s*$/i);
     // The main assertion must be wholly past-tense. Its referenced events must
     // also be local support events; a coordinated provider outcome cannot hide
     // behind the main assertion's past predicate.
-    return Boolean(relation && HISTORICAL_PREDICATE.test(clause.slice(0, relation.index))
+    return Boolean(relation && pastFact(clause.slice(0, relation.index))
       && relation[1].split(/\band\b/i).every(event => LOCAL_PAST_REFERENCE.test(event.trim())
         || LOCAL_ORDER_EVENT.test(event.trim()) || LOCAL_STATE_EVENT.test(event.trim())));
   }
@@ -101,7 +106,7 @@ function historicalObservation(clause) {
   if (/\b(?:tomorrow|tonight|soon|next|this)\b/i.test(date[0])) return false;
   // The past predicate must directly precede the single date. An earlier
   // historical modifier cannot lend its tense to a later provider assertion.
-  return HISTORICAL_PREDICATE.test(clause.slice(0, date.index))
+  return pastFact(clause.slice(0, date.index))
     && /^(?:\s+\d{1,2}(?:\s+\d{4})?)?[.!]?\s*$/.test(clause.slice(date.index + date[0].length));
 }
 

@@ -315,3 +315,25 @@ it("relative historical facts describe local past events without borrowing tense
     "The app stopped working after the update because your payout arrives.",
   ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
+
+it("local past-tense fact categories cover issue verbs while preserving the complete assertion scope", () => {
+  for (const actor of ["app", "node", "phone", "device", "router"])
+    for (const predicate of ["crashed", "disconnected", "regressed", "failed", "froze", "hung", "broke"])
+      for (const reference of ["today", "after the update", "after maintenance"]) {
+        const draft = `According to your message, the ${actor} ${predicate} ${reference}.`;
+        assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
+        const mixed = draft.replace(/\.$/, " because your payout arrives tomorrow.");
+        assert.ok(deterministicRules({ draft: mixed }).includes("unsupported_timeline"), mixed);
+      }
+  for (const draft of ["Your app crashes after the update.", "Your phone will disconnect after maintenance.", "Your payout arrives after the app crashed today."])
+    assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+});
+
+it("complementizer disclaimers retain whole-clause negation without masking another promise", () => {
+  for (const draft of ["I cannot guarantee that your payout will arrive tomorrow.", "I can’t promise that rewards will be credited within two days."])
+    for (const suffix of ["", ". Your account activates tomorrow", " because your account activates tomorrow", ", your account activates tomorrow"]) {
+      const candidate = `${draft.replace(/\.$/, "")}${suffix}.`;
+      assert.equal(deterministicRules({ draft: candidate }).includes("unsupported_timeline"), Boolean(suffix), candidate);
+      if (!suffix) assert.equal(deterministicRules({ draft: candidate }).includes("prohibited_guarantee"), false, candidate);
+    }
+});
