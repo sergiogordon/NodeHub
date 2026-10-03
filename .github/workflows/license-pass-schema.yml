@@ -23,8 +23,21 @@ on:
         description: Privately reviewed target D1 pre-change recovery bookmark
         type: string
         required: false
+      rollback_version:
+        description: Exact freeze-aware target Worker version annotated with expected_head
+        type: string
+        required: false
+      staging_verified_run_id:
+        description: Production apply requires the successful staging apply run ID at expected_head
+        type: string
+        required: false
+      node_rollback_sha256:
+        description: Inspect artifact digest; apply only after the frozen Node fallback is retained on the rollback host
+        type: string
+        required: false
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: deploy-cloudflare
   cancel-in-progress: false
@@ -48,6 +61,14 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Prepare freeze-aware Node rollback artifact
+        run: node scripts/build-frozen-node-rollback.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: frozen-node-rollback-${{ inputs.expected_head }}
+          path: .wrangler/rollback/*
+          if-no-files-found: error
       - name: Inspect or apply only reviewed migration 0016
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -56,4 +77,9 @@ jobs:
           PASS_SCHEMA_OPERATION: ${{ inputs.operation }}
           PASS_SCHEMA_FREEZE_VERIFIED_AT: ${{ inputs.freeze_verified_at }}
           PASS_SCHEMA_RECOVERY_BOOKMARK: ${{ inputs.recovery_bookmark }}
+          PASS_SCHEMA_REVIEWED_HEAD: ${{ inputs.expected_head }}
+          PASS_SCHEMA_ROLLBACK_VERSION: ${{ inputs.rollback_version }}
+          PASS_SCHEMA_STAGING_VERIFIED_RUN_ID: ${{ inputs.staging_verified_run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PASS_SCHEMA_NODE_ROLLBACK_SHA256: ${{ inputs.node_rollback_sha256 }}
         run: node scripts/license-pass-schema.mjs

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readMigrations } from "../server/storage/migration-fixtures.mjs";
 import { LICENSE_PASS_WRITE_APPROVED } from "../server/license-pass-provider.mjs";
+import { assertFrozenWorkerVersion, readVerifiedStagingRun } from "./license-pass-release-receipts.mjs";
 
 export const PASS_MIGRATION = "0016_license_pass_definitions.sql";
 export const PASS_MIGRATION_SHA256 = "fbbed7ac8e824d022ce013e2a22b37dc9b117e1d36e9c50e4a8795a08fbc4e5e";
@@ -34,10 +35,10 @@ export function assertPassApplyPrerequisites({ freezeVerifiedAt, recoveryBookmar
   if (typeof recoveryBookmark !== "string" || !/^[A-Za-z0-9:_-]{8,256}$/.test(recoveryBookmark)) throw new Error("PASS_RECOVERY_BOOKMARK_REQUIRED");
   if (LICENSE_PASS_WRITE_APPROVED !== false) throw new Error("PASS_ISSUANCE_MUST_REMAIN_OFF");
 }
-function wrangler(config, args) {
-  const remote = args[0] === "time-travel" ? [] : ["--remote"];
+function wrangler(config, args, namespace = "d1") {
+  const remote = namespace === "d1" && args[0] !== "time-travel" ? ["--remote"] : [];
   try {
-    return execFileSync(process.execPath, [fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url)), "d1", ...args, "--config", config, ...remote], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" } });
+    return execFileSync(process.execPath, [fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url)), ...(namespace ? [namespace] : []), ...args, "--config", config, ...remote], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" } });
   } catch { throw new Error("PASS_SCHEMA_WRANGLER_FAILED"); }
 }
 function jsonResult(value) {
@@ -96,9 +97,23 @@ async function operate(targetName, operation, config) {
   const before = capturePassRows(q);
   if (inventory.applied) assertImported(q);
   console.log(JSON.stringify({ target: targetName, database: target.database, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, ...inventory, counts: Object.fromEntries(Object.entries(before).map(([table, value]) => [table, value.count])) }));
-  if (operation === "inspect" || inventory.applied) return;
+  if (operation === "inspect") return;
+  assertPassApplyState(inventory.applied);
   assertPassApplyPrerequisites({ freezeVerifiedAt: process.env.PASS_SCHEMA_FREEZE_VERIFIED_AT, recoveryBookmark: process.env.PASS_SCHEMA_RECOVERY_BOOKMARK });
+  const nodeReceipt = jsonResult(readFileSync(new URL("../.wrangler/rollback/receipt.json", import.meta.url), "utf8"));
+  if (!/^[0-9a-f]{64}$/.test(process.env.PASS_SCHEMA_NODE_ROLLBACK_SHA256 ?? "") || nodeReceipt.sha256 !== process.env.PASS_SCHEMA_NODE_ROLLBACK_SHA256
+    || nodeReceipt.reviewedHead !== process.env.PASS_SCHEMA_REVIEWED_HEAD || nodeReceipt.entrypoint !== "scripts/start-frozen-node-rollback.mjs"
+    || nodeReceipt.passWritesFrozen !== true || nodeReceipt.issuanceApproved !== false
+    || nodeReceipt.filename !== `nodehub-frozen-node-${nodeReceipt.reviewedHead}.tar.gz`
+    || hash(readFileSync(new URL(`../.wrangler/rollback/${nodeReceipt.filename}`, import.meta.url))) !== nodeReceipt.sha256) throw new Error("PASS_REVIEWED_NODE_ROLLBACK_ARTIFACT_REQUIRED");
   await assertFreeze(target);
+  const reviewedHead = process.env.PASS_SCHEMA_REVIEWED_HEAD;
+  const actualHead = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  if (!/^[0-9a-f]{40}$/.test(reviewedHead ?? "") || actualHead !== reviewedHead) throw new Error("PASS_REVIEWED_ROLLBACK_HEAD_REQUIRED");
+  const versionId = process.env.PASS_SCHEMA_ROLLBACK_VERSION;
+  if (!/^[0-9a-f-]{36}$/.test(versionId ?? "")) throw new Error("PASS_FROZEN_ROLLBACK_VERSION_REQUIRED");
+  const version = jsonResult(wrangler(config, ["versions", "view", versionId, "--name", targetName === "staging" ? "nodehub-staging" : "nodehub", "--json"], ""));
+  assertFrozenWorkerVersion(version, { versionId, reviewedHead, databaseId: target.id });
   const recovery = jsonResult(wrangler(config, ["time-travel", "info", target.database, "--timestamp", process.env.PASS_SCHEMA_FREEZE_VERIFIED_AT, "--json"]));
   if (recovery?.bookmark !== process.env.PASS_SCHEMA_RECOVERY_BOOKMARK) throw new Error("PASS_RECOVERY_BOOKMARK_TARGET_MISMATCH");
   if (q("SELECT name FROM sqlite_master WHERE name LIKE 'license_pass_definitions%'").length
@@ -110,6 +125,8 @@ async function operate(targetName, operation, config) {
   if (q("SELECT COUNT(*) AS n FROM license_pass_jobs WHERE status = 'queued'")[0]?.n !== 0
     || q("SELECT COUNT(*) AS n FROM license_pass_allocations WHERE state IN ('reserved','ambiguous')")[0]?.n !== 0) throw new Error("PASS_UNRESOLVED_WORK_REQUIRES_REVIEW");
   if (targetName === "production") {
+    await readVerifiedStagingRun({ runId: process.env.PASS_SCHEMA_STAGING_VERIFIED_RUN_ID, token: process.env.GITHUB_TOKEN, reviewedHead,
+      migration: PASS_MIGRATION, migrationHash: PASS_MIGRATION_SHA256, databaseId: TARGETS.staging.id });
     const stagingConfig = createConfig("staging", process.env.PASS_SCHEMA_TEMP_DIR);
     await operate("staging", "inspect", stagingConfig);
     const staging = TARGETS.staging;
@@ -121,7 +138,10 @@ async function operate(targetName, operation, config) {
   wrangler(config, ["migrations", "apply", target.database]);
   if (!assertPassMigrationInventory(q("SELECT name FROM d1_migrations ORDER BY id")).applied) throw new Error("PASS_SCHEMA_LEDGER_MISSING");
   assertImported(q); assertPreserved(q, before); checkIntegrity(q); await assertFreeze(target);
-  console.log(JSON.stringify({ target: targetName, migration: PASS_MIGRATION, result: "applied-and-verified", existingPassRowsPreserved: true }));
+  console.log(JSON.stringify({ target: targetName, databaseId: target.id, reviewedHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, rollbackVersionId: versionId, result: "applied-and-verified", existingPassRowsPreserved: true }));
+}
+export function assertPassApplyState(alreadyApplied) {
+  if (alreadyApplied !== false) throw new Error("PASS_ALREADY_APPLIED_REQUIRES_SUCCESS_RECEIPT_REVIEW");
 }
 function createConfig(targetName, directory) {
   const target = TARGETS[targetName], path = join(directory, `${targetName}.json`);
@@ -131,6 +151,7 @@ function createConfig(targetName, directory) {
 async function main() {
   const targetName = process.env.PASS_SCHEMA_TARGET, operation = process.env.PASS_SCHEMA_OPERATION ?? "inspect";
   if (!TARGETS[targetName] || !["inspect", "apply"].includes(operation)) throw new Error("PASS_SCHEMA_COMMAND_INVALID");
+  assertPassSchemaInputShape(process.env);
   const sql = readFileSync(new URL(`../docs/release-migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"); assertPassMigrationDigest(sql);
   const directory = mkdtempSync(join(tmpdir(), "nodehub-pass-schema-"));
   try {
@@ -138,5 +159,18 @@ async function main() {
     process.env.PASS_SCHEMA_TEMP_DIR = directory;
     await operate(targetName, operation, createConfig(targetName, directory));
   } finally { delete process.env.PASS_SCHEMA_TEMP_DIR; rmSync(directory, { recursive: true, force: true }); }
+}
+export function assertPassSchemaInputShape(env) {
+  const optional = {
+    PASS_SCHEMA_FREEZE_VERIFIED_AT: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/,
+    PASS_SCHEMA_RECOVERY_BOOKMARK: /^[A-Za-z0-9:_-]{8,256}$/,
+    PASS_SCHEMA_REVIEWED_HEAD: /^[0-9a-f]{40}$/,
+    PASS_SCHEMA_ROLLBACK_VERSION: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    PASS_SCHEMA_STAGING_VERIFIED_RUN_ID: /^[1-9]\d{0,15}$/,
+    PASS_SCHEMA_NODE_ROLLBACK_SHA256: /^[0-9a-f]{64}$/,
+  };
+  // Validate even unused inspection inputs: none can forge a success receipt
+  // by injecting JSON/newlines into the workflow's environment log.
+  for (const [key, pattern] of Object.entries(optional)) if (env[key] !== undefined && env[key] !== "" && !pattern.test(env[key])) throw new Error("PASS_SCHEMA_INPUT_INVALID");
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

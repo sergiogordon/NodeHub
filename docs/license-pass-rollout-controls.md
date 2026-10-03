@@ -27,12 +27,22 @@ that already passed its gate in an old isolate.
    The reviewed preparation SQL lives outside the normal migrations directory, so
    it cannot make the PC writer’s outbox-only workflow discover a pending 0016.
    Those migrations belong to separate reviews; never run a bulk apply command.
-3. Capture a privately reviewed Time Travel bookmark for the exact target at
+   The inspection workflow also builds/uploads a deterministic freeze-aware
+   Node fallback bundle from the pinned source and built assets. Retain that
+   artifact on the rollback host, verify its digest, and use only its frozen
+   launcher with the existing Node environment; it does not start a server here.
+3. Record an exact freeze-aware Worker rollback version for each environment.
+   It must carry the reviewed main SHA in `workers/message`, the frozen plain-text
+   binding and the correct D1 database binding; the schema lane reads and
+   validates that version before apply. Older unfrozen Worker/Node versions are
+   removed from the permitted rollback procedure.
+   Capture a privately reviewed Time Travel bookmark for the exact target at
    the recorded verified-freeze timestamp. Confirm its backend/retention and
    recovery use before approving apply. Wait at least ten minutes after that
    timestamp; no local sleeping or remote operation is part of this task.
 4. Approve `operation=apply`, staging only, for the pinned main SHA, exact SQL
-   below, recorded freeze time and target recovery bookmark. The script rechecks
+   below, recorded freeze time, target recovery bookmark, frozen Worker version and
+   retained Node bundle digest. All are revalidated; no rollback is performed. The script rechecks
    the live freeze, matches the bookmark to that target/time using read-only
    Time Travel, stops on invalid legacy records/orphans/schema collisions or
    queued/reserved/ambiguous provider work, and applies only the selected file.
@@ -42,7 +52,12 @@ that already passed its gate in an old isolate.
    the public receipt. Oversized or failed reads stop before apply.
 5. After the staging schema receipt and current-main compatibility checks pass,
    approve the same bounded production apply with its own receipt/bookmark.
-   Production requires a verified staging import and active staging freeze.
+   Production requires a verified staging import, active staging freeze and the
+   successful staging **apply** run ID from this exact reviewed source. It reads
+   the completed run/job and the source-bound success receipt through ephemeral
+   GitHub Actions read access. An inspection or failed postflight run cannot pass.
+   An already-applied migration refuses `apply` retries and requires separate
+   receipt/recovery review; rerunning cannot erase a failed preservation baseline.
 6. Approve the reviewed PR39 final head only after both schema receipts pass.
    Reconcile current main first, retain the freeze in both environments, and
    require exact-head CI plus staging acceptance before production. PR39 remains
@@ -66,14 +81,17 @@ production database ID and a migration directory containing only that file.
 The normal `d1_migrations` ledger is retained. This uses Cloudflare's documented
 [`migrations_dir` customization](https://developers.cloudflare.com/d1/reference/migrations/).
 No manual ledger insertion, down migration, destructive restore or bulk apply
-is implemented. A repeated apply sees the existing tracked import and performs
-read-only verification; it never reruns the import.
+is implemented. Inspection can read the tracked import; an already-applied `apply` is refused.
+Only a completed original successful apply receipt can authorize the next stage.
 
 ## Rollback and remaining activation prerequisites
 
-Leave the additive schema and original records in place. A code rollback must
-retain the pass freeze because legacy configuration writes would diverge from
-the imported definitions. Never restore the whole shared database merely to
+Leave the additive schema and original records in place. Level-1 rollback targets only the validated frozen Worker version, whose code
+and binding snapshot retain the freeze. Level-2 Node rollback uses only the
+retained artifact’s `scripts/start-frozen-node-rollback.mjs` launcher, which
+forces the freeze before importing production startup. The previous generic
+“activate the older version” procedure is superseded for this migration because
+legacy configuration writes would diverge from the imported definitions. Never restore the whole shared database merely to
 roll back pass code: that would also discard intervening Luna/message/session
 writes. A disaster restore requires separate approval of the scope and loss
 window. Failed migration/postflight/preservation checks stop deployment and
