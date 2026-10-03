@@ -135,6 +135,12 @@ export function licensePassIssuingEnabledFromEnv(env = {}) {
     && env.UNETWORK_LIVE_MUTATIONS === "1";
 }
 
+export function licensePassWritesFrozenFromEnv(env = {}) {
+  const flag = env.NODEHUB_LICENSE_PASS_WRITES_FROZEN;
+  if (flag !== undefined && flag !== "0" && flag !== "1") throw new Error("LICENSE_PASS_FREEZE_CONFIG_INVALID");
+  return flag === "1";
+}
+
 function earningLicenseSnapshotStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
   if (db) return createD1EarningLicenseSnapshotStore({ db, storageKey: requireStorageKey(env) });
@@ -1121,6 +1127,7 @@ function isAuthorizationDenial(error) {
 }
 
 export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+  const licensePassWritesFrozen = licensePassWritesFrozenFromEnv(env);
   // Checked before any store is constructed: with a D1 binding present, any
   // filesystem store configuration is an ambiguity rather than a preference
   // order. A Worker has no persistent filesystem, so a store left on the
@@ -2601,6 +2608,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         let result;
         if (url.pathname === LICENSE_PASS_CLAIM_ROUTE || url.pathname === LICENSE_PASS_REQUEST_ROUTE) {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (licensePassWritesFrozen) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
@@ -2610,6 +2618,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length));
+          if (licensePassWritesFrozen) result = { ...result, data: { ...result.data, available: false, writesFrozen: true } };
         } else {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           result = await feature.readPass(url.pathname.slice(LICENSE_PASS_PASS_ROUTE_PREFIX.length), req.headers[LICENSE_PASS_CLAIM_HEADER]);
@@ -2638,12 +2647,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_CONFIG_ROUTE && req.method === "GET") {
           const result = await feature.ownerConfig(sessionContext);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, maintenance: { passWritesFrozen: licensePassWritesFrozen } }, requestId, allowedOrigin);
         } else {
           // One body read for the two commands. Both are same-origin POSTs from
           // the tenant's own dashboard, so the origin equality is required here
           // rather than merely checked.
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (licensePassWritesFrozen) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
           if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
