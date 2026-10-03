@@ -91,7 +91,7 @@ function assertTargetShape(target, selection) {
   }
 }
 
-function assertEligible(target) {
+export function assertMessagingEligible(target) {
   const eligibility = eligibilityFor(target);
   if (target.conversation?.unoBlockedAt || target.conversation?.uloBlockedAt) throw new ProviderError("MESSAGING_BLOCKED", 409);
   if (eligibility.unoOptedIn === false) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
@@ -142,11 +142,11 @@ function belongsToConversation(message, conversationId) {
   return message && (message.conversationId === undefined || message.conversationId === null || message.conversationId === conversationId);
 }
 
-function messageIds(conversation) {
+export function messageIds(conversation) {
   return new Set((conversation?.messages ?? []).map((message) => message.id));
 }
 
-function sentMessageFromConversation(conversation, { body, beforeIds, responseMessage, subjectId }) {
+export function sentMessageFromConversation(conversation, { body, beforeIds, responseMessage, subjectId }) {
   if (!conversation) return null;
   const messages = conversation.messages ?? [];
   if (responseMessage?.id) {
@@ -199,7 +199,7 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
     const selection = parseTarget(body);
     const messageBody = normalizeMessageBody(body.body);
     const { target } = await owned(context, selection);
-    assertEligible(target);
+    assertMessagingEligible(target);
     const conversation = target.conversationId ? await readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
     const confirmationId = randomBytes(32).toString("base64url");
     if (previews.size >= MAX_PREVIEWS) throw new ProviderError("MESSAGING_CAPACITY", 429);
@@ -244,7 +244,7 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
     busy.add(previewValue.licenseId);
     try {
       const current = await owned(context, previewValue.selection);
-      assertEligible(current.target);
+      assertMessagingEligible(current.target);
       if (current.target.leaseId !== previewValue.leaseId || (current.target.conversationId ?? null) !== previewValue.conversationId) throw new ProviderError("MESSAGING_TARGET_CHANGED", 409);
       if (previewValue.supportRunId) {
         if (typeof authorizeDraftDelivery !== "function") throw new ProviderError("SUPPORT_RUN_DELIVERY_INVALID", 409);

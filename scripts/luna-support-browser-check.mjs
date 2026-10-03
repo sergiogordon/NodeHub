@@ -78,8 +78,8 @@ try {
       if (mode === "review") body.data.deliveryPermission = "manual_send";
       await route.fulfill({ response, json: body });
     });
-    let allowReview = false, previewRequests = 0, confirmRequests = 0;
-    await page.route("**/api/licenses/messaging?**", async route => { const response = await route.fetch(), body = await response.json(); body.data.sendingEnabled = allowReview; await route.fulfill({ response, json: body }); });
+    let allowReview = false, deliveryUnconfirmed = false, previewRequests = 0, confirmRequests = 0;
+    await page.route("**/api/licenses/messaging?**", async route => { const response = await route.fetch(), body = await response.json(); body.data.sendingEnabled = allowReview; body.data.deliveryUnconfirmed = deliveryUnconfirmed; await route.fulfill({ response, json: body }); });
     await page.route("**/api/licenses/messaging/send/preview", async route => { previewRequests++; await route.fulfill({ status: 200, json: { version: 1, ok: true, state: "preview", licenseId, alias: "Current operator", messageLength: JSON.parse(route.request().postData()).body.length, confirmationId: "a".repeat(43), expiresAt: new Date(Date.now() + 60000).toISOString(), confirmationRequired: true, readbackRequired: true, liveAccepted: true } }); });
     await page.route("**/api/licenses/messaging/send/confirm", route => { confirmRequests++; return route.abort("blockedbyclient"); });
     const open = async name => { await page.locator(".message-conversation-row").filter({ hasText: name }).click(); await page.locator("textarea.message-composer-input").waitFor(); };
@@ -188,6 +188,22 @@ try {
       await page.getByRole("button", { name: "Review reply", exact: true }).click(); await page.getByRole("button", { name: "Send reply", exact: true }).waitFor();
       assert.equal(previewRequests, 1); assert.equal(confirmRequests, 0); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await page.screenshot({ path: `${out}/send-review-${width}.png`, fullPage: true });
+    });
+    await check(`${width}: unknown delivery survives reload and blocks resend until a fresh verified read`, async () => {
+      await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+      await back(); deliveryUnconfirmed = true; await page.reload();
+      await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).click();
+      await page.getByText("Check the last send result before replying again.", { exact: false }).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Review reply", exact: true }).count(), 0);
+      await page.screenshot({ path: `${out}/unknown-delivery-${width}.png`, fullPage: true });
+      deliveryUnconfirmed = false;
+      await page.getByRole("button", { name: "Refresh and check current conversation", exact: true }).click();
+      await page.locator("textarea.message-composer-input").waitFor();
+      assert.equal(confirmRequests, 0);
+      // Keep the following pilot-limit check in its existing review state.
+      await page.getByRole("button", { name: "Review reply", exact: true }).click();
+      await page.getByRole("button", { name: "Send reply", exact: true }).waitFor();
     });
     await check(`${width}: cumulative pilot limit offers truthful manual assistance`, async () => {
       await page.getByRole("button", { name: "Keep editing", exact: true }).click();
