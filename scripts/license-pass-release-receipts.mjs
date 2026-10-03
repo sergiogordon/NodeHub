@@ -9,7 +9,7 @@ export function assertFrozenWorkerVersion(version, { versionId, reviewedHead, da
 }
 export function assertVerifiedStagingRun(run, jobs, logs, { runId, reviewedHead, migration, migrationHash, databaseId }) {
   if (run?.id !== Number(runId) || run?.repository?.full_name !== "sergiogordon/unetwork-uno-dashboard"
-    || run?.event !== "workflow_dispatch" || run?.path !== ".github/workflows/license-pass-schema.yml"
+    || run?.event !== "workflow_dispatch" || typeof run?.path !== "string" || run.path.split("@")[0] !== ".github/workflows/license-pass-schema.yml"
     || run?.head_sha !== reviewedHead || run?.conclusion !== "success" || run?.status !== "completed"
     || !Array.isArray(jobs) || !jobs.some(job => job.name === "schema" && job.conclusion === "success")) throw new Error("PASS_SUCCESSFUL_STAGING_APPLY_RUN_REQUIRED");
   const receipts = logs.split("\n").flatMap(line => {

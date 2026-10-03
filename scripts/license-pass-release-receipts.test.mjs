@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertFrozenWorkerVersion, assertVerifiedStagingRun } from "./license-pass-release-receipts.mjs";
+import { assertFrozenWorkerVersion, assertVerifiedStagingRun, readVerifiedStagingRun } from "./license-pass-release-receipts.mjs";
 import { assertPassApplyState, assertPassSchemaInputShape, PASS_MIGRATION, PASS_MIGRATION_SHA256 } from "./license-pass-schema.mjs";
 import { frozenNodeRollbackEnv } from "./start-frozen-node-rollback.mjs";
 const reviewedHead = "a".repeat(40), versionId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", databaseId = "staging-database-fixture";
@@ -27,4 +27,19 @@ test("production needs a completed source-bound staging apply receipt, never ins
   assertVerifiedStagingRun(run, jobs, logs, expected);
   for (const invalid of [{ ...run, conclusion: "failure" }, { ...run, head_sha: "b".repeat(40) }, { ...run, event: "pull_request" }]) assert.throws(() => assertVerifiedStagingRun(invalid, jobs, logs, expected));
   for (const invalid of [{ ...receipt, result: "inspected" }, { ...receipt, existingPassRowsPreserved: false }, { ...receipt, databaseId: "wrong" }, { ...receipt, sha256: "wrong" }]) assert.throws(() => assertVerifiedStagingRun(run, jobs, JSON.stringify(invalid), expected));
+});
+test("authorized receipt reads follow only the GitHub log capability without forwarding its bearer", async () => {
+  const run = { id: 123, repository: { full_name: "sergiogordon/unetwork-uno-dashboard" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml@main", head_sha: reviewedHead, conclusion: "success", status: "completed" };
+  const receipt = { target: "staging", databaseId, reviewedHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, result: "applied-and-verified", existingPassRowsPreserved: true };
+  const seen = [];
+  await readVerifiedStagingRun({ runId: "123", token: "synthetic-ephemeral-token", reviewedHead, migration: PASS_MIGRATION, migrationHash: PASS_MIGRATION_SHA256, databaseId, fetchImpl: async (url, options) => {
+    seen.push(url);
+    if (url.startsWith("https://api.github.com/")) assert.equal(options.headers.authorization, "Bearer synthetic-ephemeral-token");
+    else assert.equal(options.headers, undefined);
+    if (url.endsWith("/runs/123")) return Response.json(run);
+    if (url.endsWith("/jobs?per_page=100")) return Response.json({ jobs: [{ id: 456, name: "schema", conclusion: "success" }] });
+    if (url.endsWith("/jobs/456/logs")) return new Response(null, { status: 302, headers: { location: "https://fixture-download.example/log-capability" } });
+    return new Response(JSON.stringify(receipt));
+  } });
+  assert.equal(seen.length, 4);
 });
