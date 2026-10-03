@@ -38,6 +38,7 @@ const LOCAL_ORDER_EVENT = /^(?:(?:you\s+)?(?:have\s+)?(?:restart(?:ing|ed)?|rebo
 // Equivalent finite/completed constructions retain the same local actor and
 // operation boundary. Provider account/node outcomes cannot match this grammar.
 const LOCAL_STATE_EVENT = /^(?:(?:the|your)\s+)?(?:app|device|phone|router)\s+(?:restarts|reboots|opens|closes|loads|starts|(?:finishes|completes)\s+(?:syncing|loading|installing)|has\s+(?:(?:finished|completed)\s+(?:syncing|loading|installing)|restarted|rebooted)|is\s+(?:open|running))$/i;
+const LOCAL_MAIN_INSTRUCTION = new RegExp(`^(?:please\\s+)?(?:${INSTRUCTION_ACTION}\\s+(?:(?:the|your|a|an|old|new)\\s+)*(?:status|app status|settings|app settings|permissions|version|screen|connection|wi-fi|wifi)|(?:try|retry)\\s+(?:again|once more))$`, "i");
 const DIAGNOSTIC_REQUEST = /^(?:please\s+)?(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?what (?:changed|happened)(?: (?:before|after) (?:that|this|the|your) (?:step|restart|reboot|installation|update|change|sync))?[.!?]?$/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
@@ -68,7 +69,10 @@ function localInstructionOrder(clause) {
   const fronted = FRONTED_INSTRUCTION.test(clause);
   const parts = event.split(",");
   const local = item => LOCAL_ORDER_EVENT.test(item.trim()) || LOCAL_STATE_EVENT.test(item.trim());
-  if (fronted && (parts.length !== 2 || !parts[1].split(/\band\b/i).every(local))) return false;
+  // The event before the comma and imperative after it have different forms.
+  // Every coordinated main instruction must still be a bounded local action.
+  const instruction = item => LOCAL_ORDER_EVENT.test(item.trim()) || LOCAL_MAIN_INSTRUCTION.test(item.trim());
+  if (fronted && (parts.length !== 2 || !parts[1].split(/\band\b/i).every(instruction))) return false;
   const relativeEvent = fronted ? parts[0] : event;
   return relativeEvent.split(/\band\b/i).every(local);
 }

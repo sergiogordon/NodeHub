@@ -267,3 +267,13 @@ it("finite and completed local device events remain usable without authorizing c
         assert.ok(deterministicRules({ draft: mixed }).includes("unsupported_timeline"), mixed);
       }
 });
+
+it("fronted local events take bounded main instructions and preserve every coordinated outcome", () => {
+  for (const event of ["restarting the app", "rebooting your phone", "the app restarts", "the device reboots", "the app has finished syncing"])
+    for (const relation of ["Before", "After"]) for (const instruction of ["check the status", "try again", "uninstall the Play Store version", "keep the app open"]) {
+      const draft = `${relation} ${event}, ${instruction}.`;
+      assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
+      const mixed = draft.replace(/\.$/, " and your payout arrives.");
+      assert.ok(deterministicRules({ draft: mixed }).includes("unsupported_timeline"), mixed);
+    }
+});
