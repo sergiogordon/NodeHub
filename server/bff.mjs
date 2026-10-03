@@ -32,6 +32,8 @@ import { LICENSE_GROUP_ROUTES, createLicenseGroupCommands } from "./license-grou
 import { LEASE_ACTION_CONFIRM_ROUTE, LEASE_ACTION_PREVIEW_ROUTE, createLeaseActionPreviews } from "./lease-action-preview.mjs";
 import { LICENSE_MANAGEMENT_ROUTE } from "./license-management.mjs";
 import { MESSAGING_CONFIRM_ROUTE, MESSAGING_IDEMPOTENCY_ACCEPTED, MESSAGING_PREVIEW_ROUTE, MESSAGING_READ_ROUTE, MESSAGING_ROUTES, createLicenseMessaging, normalizeMessageBody, parseMessagingQuery } from "./license-messaging.mjs";
+import { createDurableLicenseMessaging, HOSTED_MESSAGING_CONTRACT } from "./durable-license-messaging.mjs";
+import { createD1MessagingOutbox } from "./storage/d1-messaging-outbox.mjs";
 import { MESSAGING_BROADCAST_AUDIENCE_ROUTE, MESSAGING_BROADCAST_CONFIRM_ROUTE, MESSAGING_BROADCAST_PREVIEW_ROUTE, MESSAGING_BROADCAST_ROUTES, createMessagingBroadcast } from "./license-broadcast.mjs";
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
@@ -1157,6 +1159,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // Separate, narrow rollout for the verified wallet-preference command.
     // This does not enable any of the existing loopback-only mutation paths.
     accountSettingsEnabled: config.mode === "live" && config.accountSettingsEnabled === true && env.NODEHUB_ACCOUNT_SETTINGS_ENABLED === "1",
+    // A separately reviewed single-thread transport with durable at-most-once
+    // claims. This never accepts provider idempotency or enables broadcasts,
+    // automation sends, the general mutation registry or a memory-only host.
+    hostedMessagingEnabled: HOSTED_MESSAGING_CONTRACT.implemented === true
+      && config.mode === "live" && env.NODEHUB_DEPLOYMENT === "cloudflare-workers"
+      && env.NODEHUB_REVIEWED_MESSAGING === "1" && !!d1DatabaseFromEnv(env),
     messagingLiveAccepted: config.messagingLiveAccepted === true,
     // Idempotent provider sends are still a loopback-only test seam. Production
     // and external origins cannot turn it on through runtime configuration.
@@ -1377,7 +1385,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     liveAccepted: runtimeConfig.providerWritesOptedIn,
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
-  const licenseMessaging = createLicenseMessaging({
+  const licenseMessaging = (runtimeConfig.hostedMessagingEnabled ? createDurableLicenseMessaging : createLicenseMessaging)({
+    ...(runtimeConfig.hostedMessagingEnabled ? { outbox: createD1MessagingOutbox({ db: d1DatabaseFromEnv(env), storageKey: requireStorageKey(env) }) } : {}),
     authorizeDraftDelivery: input => authorizeSupportDelivery(input),
     sessions: accountSessions,
     request: providerRequest,
@@ -1464,7 +1473,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
     draftProvider: createSyntheticSupportProvider(), policyPack: CCV_SUPPORT_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
   const runDependencies = {
-    store: supportBrainStore, manualSendEnabled: runtimeConfig.messagingLiveAccepted,
+    store: supportBrainStore, manualSendEnabled: runtimeConfig.hostedMessagingEnabled || runtimeConfig.messagingLiveAccepted,
     maxDailyRuns: boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, { fallback: 10, min: 1, max: 10, errorCode: "SUPPORT_DAILY_LIMIT_INVALID" }),
     loadTarget: async (session, selection) => {
       const target = session.supportFixture
@@ -1482,9 +1491,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         ulo: { earnings: unknownSupportFact(), kyc: unknownSupportFact(), withdrawals: unknownSupportFact(), taskInventory: unknownSupportFact("NO_VERIFIED_TASK_INVENTORY_READ") },
       };
     },
-    loadConversation: async (session, target) => target.conversationRecord
-      ?? (session.supportFixture ? fixtureMessagingTarget({ licenseId: target.licenseId, page: 1 }, session.supportFixture).conversationRecord
-        : liveData.readMessagingConversation(session, target)),
+    loadConversation: async (session, target) => session.supportFixture
+      ? fixtureMessagingTarget({ licenseId: target.licenseId, page: 1 }, session.supportFixture).conversationRecord
+      : liveData.readMessagingConversation(session, target),
   };
   const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
   const authorizeSupportDelivery = input => authorizeLunaDelivery(input, { runs: supportRuns, settings: lunaSettings, enabled: supportAssistEnabled, selfService: selfServiceLuna });
@@ -2452,7 +2461,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await licenseMessaging.read(sessionContext, url.searchParams);
           const session = await walletSessions.requireSession(sessionContext);
+          const receipt = result.deliveryReceipt;
+          delete result.deliveryReceipt;
+          if (receipt) {
+            if (receipt.supportRunId) await supportRuns.verifiedSent({ session, runId: receipt.supportRunId, body: receipt.supportRunBody, sentAt: receipt.sentAt });
+            result.data.deliveryReceipt = { messageId: receipt.messageId, sentAt: receipt.sentAt, body: receipt.body };
+          }
           result.data.replyAssist = { mode: await supportAssistEnabled(session) ? "model" : "legacy", provider: "openai-responses", model: "gpt-6-luna" };
+          walletSessions.assertCurrentSession(sessionContext, session);
           json(res, 200, result, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);

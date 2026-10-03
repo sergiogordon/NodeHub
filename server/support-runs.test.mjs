@@ -23,6 +23,22 @@ function harness({ rows = messages, conversationId = "conversation-1", leaseId =
   return { service, calls, store, target, conversation };
 }
 
+test("verified delivery replay is durably idempotent and does not reread provider targets", async () => {
+  let replay = false, now = Date.parse("2026-09-29T11:00:00Z"), reads = 0;
+  const h = harness({ manualSendEnabled: true, clock: () => now, onTarget: () => { reads++; if (replay) throw new Error("Provider unavailable during replay"); } });
+  const run = await h.service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "verified-replay" });
+  await h.service.feedback({ session, runId: run.runId, decision: "approved_unchanged", finalReply: run.customerDraft });
+  const input = { session, runId: run.runId, body: run.customerDraft, sentAt: new Date(now).toISOString() };
+  const first = await h.service.verifiedSent(input), beforeReads = reads;
+  replay = true; now += 60000;
+  assert.deepEqual(await h.service.verifiedSent(input), first);
+  assert.equal(reads, beforeReads);
+  assert.equal(h.store.getRun("ccv", run.runId).updatedAt, first.updatedAt);
+  await assert.rejects(h.service.verifiedSent({ ...input, session: { ...session, subjectId: "foreign" } }), { code: "SUPPORT_RUN_NOT_FOUND" });
+  await assert.rejects(h.service.verifiedSent({ ...input, body: "Other text" }), { code: "SUPPORT_RUN_DELIVERY_INVALID" });
+  await assert.rejects(h.service.verifiedSent({ ...input, sentAt: new Date(now).toISOString() }), { code: "SUPPORT_RUN_DELIVERY_INVALID" });
+});
+
 test("binds the exact conversation and combines the latest unanswered ULO cluster", async () => {
   const { service, calls } = harness();
   const run = await service.create({ session, licenseId: "license-1", conversationId: "conversation-1", idempotencyKey: "request-1", expectedLatestMessageId: "m2" });

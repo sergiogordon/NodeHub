@@ -245,10 +245,19 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
   }
 
   async function verifiedSent({ session, runId, body, sentAt }) {
-    if (typeof body !== "string" || !Number.isFinite(Date.parse(sentAt))) throw failure("SUPPORT_RUN_DELIVERY_INVALID");
-    const run = await get({ session, runId });
+    if (!valid(runId) || typeof body !== "string" || !Number.isFinite(Date.parse(sentAt))) throw failure("SUPPORT_RUN_DELIVERY_INVALID");
+    const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
+    if (!run || run.tenantId !== (session?.tenantId ?? session?.subjectId) || run.subjectId !== session?.subjectId) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
     if (run.deliveryPermission !== "manual_send" || (run.finalReply ?? run.customerDraft) !== body) throw failure("SUPPORT_RUN_DELIVERY_INVALID", 409);
-    return update({ session, runId, changes: { verifiedSentAt: new Date(sentAt).toISOString() } });
+    const verifiedSentAt = new Date(sentAt).toISOString();
+    if (run.verifiedSentAt) {
+      if (run.verifiedSentAt !== verifiedSentAt) throw failure("SUPPORT_RUN_DELIVERY_INVALID", 409);
+      return publicRun(run);
+    }
+    await authorized(session, run);
+    const updated = { ...run, verifiedSentAt, updatedAt: new Date(clock()).toISOString() };
+    await store.saveRun(updated);
+    return publicRun(updated);
   }
 
   return Object.freeze({ create, get, feedback, copied, authorizeDelivery, verifiedSent });

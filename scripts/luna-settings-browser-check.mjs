@@ -21,15 +21,17 @@ const report = { scope: "synthetic UI plus real encrypted SQLite settings servic
 const check = async (name, task) => { try { await task(); report.checks.push(name); console.log(`PASS ${name}`); } catch (error) { report.failures.push({ name, error: String(error) }); console.log(`FAIL ${name}: ${error}`); } };
 let browser;
 try {
-  await vite.listen(); browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge", headless: true });
+  await vite.listen(); browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : { channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge" }), headless: true });
   for (const width of [375, 768, 1280, 1440]) {
     const db = createSqliteD1(); db.exec(readMigrationSql());
     const context = await browser.newContext({ viewport: { width, height: 1000 } }); const page = await context.newPage(); page.setDefaultTimeout(10000);
     page.on("pageerror", error => report.browserErrors.push(String(error)));
     let mode = "ok", release, commands = 0, accessChecks = 0, setupAvailable = false, settingsReads = 0;
-    const service = createLunaSettings({ store: createD1SupportAISettingsStore({ db, storageKey: "ab".repeat(32) }), fetchImpl: async url => {
+    const service = createLunaSettings({ store: createD1SupportAISettingsStore({ db, storageKey: "ab".repeat(32) }), fetchImpl: async (url, options) => {
       assert.equal(url, "https://api.openai.com/v1/models/gpt-6-luna"); accessChecks++;
+      assert.equal(options.redirect, "manual");
       if (mode === "slow") await new Promise(resolve => { release = resolve; });
+      if (mode === "redirect") return new Response("synthetic redirect", { status: 302, headers: { location: "https://redirect.invalid/leak" } });
       return mode === "denied" ? new Response("synthetic provider rejection", { status: 401 }) : Response.json({ object: "model", id: "gpt-6-luna" });
     } });
     const session = { tenantId: `acct_browser_${width}`, subjectId: "synthetic-owner" };
@@ -66,6 +68,14 @@ try {
       await check(`${width}: rejected key stays cleared, disabled and retryable`, async () => {
         mode = "denied"; await key.fill(syntheticKey); await save.click(); await card.getByRole("alert").filter({ hasText: "OpenAI rejected" }).waitFor();
         assert.equal(await key.inputValue(), ""); assert.equal((await service.status(session)).keyConfigured, false); assert.equal(await save.isEnabled(), true);
+      });
+      await check(`${width}: model-check failure keeps key cleared and disabled without blaming the key`, async () => {
+        mode = "redirect"; const before = accessChecks; await key.fill(syntheticKey); await save.click();
+        await card.getByRole("alert").filter({ hasText: "NodeHub could not complete the OpenAI model check" }).waitFor();
+        assert.equal(await key.inputValue(), ""); assert.equal(accessChecks, before + 1);
+        assert.equal((await service.status(session)).keyConfigured, false); assert.equal((await service.status(session)).enabled, false);
+        assert.equal(await save.isEnabled(), true); assert.equal(await card.getByRole("button", { name: "Enable Luna", exact: true }).isEnabled(), false);
+        await page.screenshot({ path: `${out}/model-check-failed-${width}.png`, fullPage: true });
       });
       await check(`${width}: one save while checking, no browser key persistence`, async () => {
         mode = "slow"; const before = commands; await key.fill(syntheticKey); await save.click();

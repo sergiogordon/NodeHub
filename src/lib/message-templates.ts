@@ -15,6 +15,7 @@ export type MessageStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">
 
 const TEMPLATE_STORAGE_PREFIX = "nodehub.message.templates.v1:";
 const DRAFT_STORAGE_PREFIX = "nodehub.message.draft.v1:";
+const RECEIPT_STORAGE_PREFIX = "nodehub.message.delivery-receipt.v1:";
 const MAX_TEMPLATES = 40;
 const MAX_TEMPLATE_NAME = 80;
 const MAX_TEMPLATE_BODY = 5000;
@@ -50,6 +51,17 @@ function storageFor(storage?: MessageStorage): MessageStorage | null {
 
 function storageKey(prefix: string, identity: string) {
   return prefix + encodeURIComponent(identity);
+}
+
+/** Consume a verified delivery once; later edits, even identical text, stay put. */
+export function acceptMessageDeliveryReceipt(identity: string, thread: string, messageId: string) {
+  const source = storageFor();
+  try {
+    const key = storageKey(RECEIPT_STORAGE_PREFIX, `${identity}:${thread}`);
+    if (source?.getItem(key) === messageId) return false;
+    source?.setItem(key, messageId);
+  } catch { /* the component also guards repeated processing in memory */ }
+  return true;
 }
 
 function validTemplate(value: unknown): value is MessageTemplate {

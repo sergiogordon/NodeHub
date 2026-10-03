@@ -5,6 +5,10 @@ import { CCV_SUPPORT_RUNTIME_SKILL, CCV_SUPPORT_PACK_VERSION } from "./support-k
 import { createSupportBrain } from "./support-brain.mjs";
 import { supportBrainEvidenceForTarget } from "./bff.mjs";
 
+// Keep the dated transcript inside the 48-hour window; these cases verify
+// minimization and grounding, independently of when the suite is run.
+const fixtureNow = () => Date.parse("2026-10-02T12:00:00Z");
+
 test("runtime knowledge is the complete authored skill plus dated grounding and tone amendments", () => {
   const markdown = readFileSync(new URL("../support/knowledge/unetwork-ccv-support.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   assert.equal(markdown.trimEnd(), CCV_SUPPORT_RUNTIME_SKILL.trimEnd());
@@ -25,7 +29,7 @@ test("provider-read freshness does not invent a device measurement time or uptim
 
 test("outbound minimization preserves device facts, order and sources while removing identifiers and labelled personal details", async () => {
   let packet;
-  const brain = createSupportBrain({ groundedModelContext: true, exampleRetrievalEnabled: false, draftProvider: { provider: "synthetic-support", modelVersion: "test", async generate(input) { packet = input; return { draft: "Thanks for the details." }; } } });
+  const brain = createSupportBrain({ now: fixtureNow, groundedModelContext: true, exampleRetrievalEnabled: false, draftProvider: { provider: "synthetic-support", modelVersion: "test", async generate(input) { packet = input; return { draft: "Thanks for the details." }; } } });
   await brain.prepare({ tenantId: "private-tenant", threadId: "private-thread", licenseId: "private-license", conversationId: "private-conversation", participantIdentity: "private-participant", unansweredMessageIds: ["provider-message-2"], guidance: "Phone number: +1 (202) 555-0199", messages: [
     { id: "provider-message-1", isMine: true, sentAt: "2026-10-01T10:00:00Z", body: "Which phone model and Android version?" },
     { id: "provider-message-2", isMine: false, sentAt: "2026-10-01T11:00:00Z", body: "My name is Fixture Person; my home address is 123 Test Street; phone number is +1 (202) 555-0199. Tecno Pop 20, Android 15. I restarted my router. My license ID is private-license. https://example.test/people/identifier?access=secret" },
@@ -41,7 +45,7 @@ test("outbound minimization preserves device facts, order and sources while remo
 
 test("historical credentials are removed before model requests even after a benign follow-up", async () => {
   let packet;
-  const brain = createSupportBrain({ groundedModelContext: true, exampleRetrievalEnabled: false, draftProvider: { provider: "synthetic-support", modelVersion: "test", async generate(input) { packet = input; return { draft: "Thanks for the update." }; } } });
+  const brain = createSupportBrain({ now: fixtureNow, groundedModelContext: true, exampleRetrievalEnabled: false, draftProvider: { provider: "synthetic-support", modelVersion: "test", async generate(input) { packet = input; return { draft: "Thanks for the update." }; } } });
   await brain.prepare({ tenantId: "fixture-tenant", threadId: "thread-1", licenseId: "license-1", unansweredMessageIds: ["latest"], messages: [
     { id: "secret", isMine: false, sentAt: "2026-10-01T10:00:00Z", body: "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 Bearer abcdefghijklmnopqrstuvwxyz. My email is fixture@example.test" },
     { id: "answered", isMine: true, sentAt: "2026-10-01T10:01:00Z", body: "Please keep access details private." },
@@ -53,7 +57,7 @@ test("historical credentials are removed before model requests even after a beni
 
 test("model grounding carries current follow-up and mixed-intent facts without stale tenant context or email", async () => {
   let packet;
-  const brain = createSupportBrain({ groundedModelContext: true, exampleRetrievalEnabled: false, draftProvider: { provider: "synthetic-support", modelVersion: "test", async generate(input) { packet = input; return { draft: "Thanks for the detail." }; } } });
+  const brain = createSupportBrain({ now: fixtureNow, groundedModelContext: true, exampleRetrievalEnabled: false, draftProvider: { provider: "synthetic-support", modelVersion: "test", async generate(input) { packet = input; return { draft: "Thanks for the detail." }; } } });
   const input = { tenantId: "fixture-tenant", threadId: "thread-1", licenseId: "license-1", conversationId: "conversation-1", participantIdentity: "ulo-1", unansweredMessageIds: ["followup"], messages: [
     { id: "old", body: "How do I run a second license?", sentAt: "2026-10-01T10:00:00Z", isMine: false },
     { id: "question", body: "Which phone model and Android version?", sentAt: "2026-10-01T10:01:00Z", isMine: true },
