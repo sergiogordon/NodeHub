@@ -297,3 +297,21 @@ it("historical exceptions are complete fact frames rather than suffixes of provi
     "According to your message, the app stopped working today and your payout arrives tomorrow.",
   ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
+
+it("relative historical facts describe local past events without borrowing tense for provider outcomes", () => {
+  for (const prefix of ["", "You said ", "According to your message, "])
+    for (const fact of ["the app stopped working", "the node went offline"])
+      for (const relation of ["before", "after", "until"])
+        for (const event of ["the update", "maintenance", "restarting your router", "the app restarted"]) {
+          const draft = `${prefix}${fact} ${relation} ${event}.`;
+          assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
+          const mixed = draft.replace(/\.$/, " and your payout arrives.");
+          assert.ok(deterministicRules({ draft: mixed }).includes("unsupported_timeline"), mixed);
+        }
+  for (const draft of [
+    "Your payout arrives after the app stopped working.",
+    "According to your message, the app stopped working after your payout arrives.",
+    "The node went offline after maintenance and reconnects tomorrow.",
+    "The app stopped working after the update because your payout arrives.",
+  ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+});

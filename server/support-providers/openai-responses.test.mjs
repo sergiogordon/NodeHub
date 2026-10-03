@@ -180,8 +180,8 @@ test("transcript citations cannot rescue imperative provider promises in either 
   }
 });
 
-test("cited historical dates survive both phases but uncited facts remain unavailable", async () => {
-  for (const draft of ["Your payment arrived on Monday.", "The node went offline on September 30."]) for (const cited of [true, false]) {
+test("cited historical dates and relative facts survive both phases but uncited facts remain unavailable", async () => {
+  for (const draft of ["Your payment arrived on Monday.", "The node went offline on September 30.", "You said the app stopped working after the update.", "According to your message, the node went offline after maintenance."]) for (const cited of [true, false]) {
     let calls = 0;
     const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
       calls++;

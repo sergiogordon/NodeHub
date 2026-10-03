@@ -37,7 +37,7 @@ const FRONTED_INSTRUCTION = new RegExp(`^(?:before|after|until)\\b[^;?]*,\\s*${I
 const LOCAL_ORDER_EVENT = /^(?:(?:you\s+)?(?:have\s+)?(?:restart(?:ing|ed)?|reboot(?:ing|ed)?|install(?:ing|ed)?|uninstall(?:ing|ed)?|open(?:ing|ed)?|clos(?:e|ing|ed)|check(?:ing|ed)?|connect(?:ing|ed)?|disconnect(?:ing|ed)?)\s+(?:to\s+)?(?:(?:the|your|a|an|old|new)\s+)*(?:app|apk|(?:play store\s+)?version|device|phone|router|wi-fi(?:\s+connection)?|wifi(?:\s+connection)?|connection)(?:\s+(?:again|manually|first))?|(?:(?:the|your)\s+)?(?:app\s+)?sync\s+(?:completes|finishes)|(?:keep|leave)\s+(?:(?:the|your)\s+)?app\s+(?:open|running))$/i;
 // Equivalent finite/completed constructions retain the same local actor and
 // operation boundary. Provider account/node outcomes cannot match this grammar.
-const LOCAL_STATE_EVENT = /^(?:(?:the|your)\s+)?(?:app|device|phone|router)\s+(?:restarts|reboots|opens|closes|loads|starts|(?:finishes|completes)\s+(?:syncing|loading|installing)|has\s+(?:(?:finished|completed)\s+(?:syncing|loading|installing)|restarted|rebooted)|is\s+(?:open|running))$/i;
+const LOCAL_STATE_EVENT = /^(?:(?:the|your)\s+)?(?:app|device|phone|router)\s+(?:(?:restart|reboot|open|load|start)(?:s|ed)|clos(?:es|ed)|(?:finishes|completes)\s+(?:syncing|loading|installing)|has\s+(?:(?:finished|completed)\s+(?:syncing|loading|installing)|restarted|rebooted)|is\s+(?:open|running))$/i;
 const LOCAL_MAIN_INSTRUCTION = new RegExp(`^(?:please\\s+)?(?:${INSTRUCTION_ACTION}\\s+(?:(?:the|your|a|an|old|new)\\s+)*(?:status|app status|settings|app settings|permissions|version|screen|connection|wi-fi|wifi)|(?:try|retry)\\s+(?:again|once more))$`, "i");
 const DIAGNOSTIC_REQUEST = /^(?:please\s+)?(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?what (?:changed|happened)(?: (?:before|after) (?:that|this|the|your) (?:step|restart|reboot|installation|update|change|sync))?[.!?]?$/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
@@ -45,6 +45,7 @@ const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|schedu
 // A historical exception is one complete fact frame, never a past predicate
 // found inside an arbitrary sentence containing another asserted outcome.
 const HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\s+)?(?:(?:the|your|my|our|this|that)\s+)?(?:app|node|phone|device|router|payment|payout|withdrawal|rewards?|earnings|claim|account|access|report)\s+(?:arrived|received|earned|went (?:offline|online)|stopped working|(?:was|were|had been) (?:offline|online|working|open|running|available|unavailable|credited|processed|approved|resolved|fixed|restored|completed))\s+(?:earlier\s+)?$/i;
+const LOCAL_PAST_REFERENCE = /^(?:(?:the|your|a|an|this|that|last|planned)\s+)*(?:(?:app|device|phone|router)\s+)?(?:update|maintenance|restart|reboot|installation|sync)$/i;
 const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|be|being|becomes?)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
 const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:money|funds|fee|license|eligib|reward|payout)\b/i;
@@ -86,6 +87,15 @@ function historicalObservation(clause) {
   if (clause.includes(",") || PRESENT_AUXILIARY.test(clause)
     || COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause)) return false;
   const dates = [...clause.matchAll(new RegExp(TIME_REFERENCE.source, "ig"))];
+  if (!dates.length) {
+    const relation = clause.match(/\b(?:before|after|until)\s+([^.!?]+)[.!]?\s*$/i);
+    // The main assertion must be wholly past-tense. Its referenced events must
+    // also be local support events; a coordinated provider outcome cannot hide
+    // behind the main assertion's past predicate.
+    return Boolean(relation && HISTORICAL_PREDICATE.test(clause.slice(0, relation.index))
+      && relation[1].split(/\band\b/i).every(event => LOCAL_PAST_REFERENCE.test(event.trim())
+        || LOCAL_ORDER_EVENT.test(event.trim()) || LOCAL_STATE_EVENT.test(event.trim())));
+  }
   if (dates.length !== 1) return false;
   const date = dates[0];
   if (/\b(?:tomorrow|tonight|soon|next|this)\b/i.test(date[0])) return false;
