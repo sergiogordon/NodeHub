@@ -4,8 +4,10 @@ PR39 is the single multi-pass merge path. Its original head was
 `b1aeaff00dcece235f719398224e20951cc52914`; the cloud reconciliation incorporates
 main `a106a4945c65defd327a54935f608ef02d611598` in
 `350636936cff54d0180f83800c5ae635e60236cd`. Settings PR47, live Luna Settings,
-remembered sessions and reply fixes are retained. Their production code has no
-feature-branch diff against this main. Work is isolated at
+remembered sessions and reply fixes are retained. Settings, Luna, reply
+components and session logic are unchanged from this main. PR39 retains its
+native owner-only file-permission helpers for encrypted local stores.
+Work is isolated at
 `/workspace/unetwork-uno-dashboard-multipass`; the original checkout is retained.
 Official-review corrections are implemented in `709bb26b4882a006c8afdff5871c4469c87d0d46`.
 
