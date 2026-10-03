@@ -139,6 +139,9 @@ it("rejects fronted, appended and present-tense deadlines without masking a late
     "Your payment will arrive, within two days.", "Your payout arrives tomorrow.",
     "Your payment is arriving tomorrow.", "I cannot promise, your payout arrives tomorrow.",
     "I cannot promise, tomorrow, your payout will arrive.",
+    "Your node will reconnect tomorrow.", "Your account will activate tomorrow.",
+    "Your account activates tomorrow.", "We received your report, and your payout arrives today.",
+    "We received your report and your payout arrives today.",
   ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
 

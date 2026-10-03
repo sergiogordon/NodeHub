@@ -41,7 +41,7 @@ const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+mes
 const NEGATED_GUARD = /\b(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
 
 function draftClauses(text) {
-  return text.split(/\bbut\b|[;\n]+|(?<=[.!?])\s+/i).map(clause => clause.trim()).filter(Boolean);
+  return text.split(/\b(?:but|and)\b|[;\n]+|(?<=[.!?])\s+/i).map(clause => clause.trim()).filter(Boolean);
 }
 
 function promisesTimeline(clause) {
@@ -49,12 +49,15 @@ function promisesTimeline(clause) {
   // observations and installation step order use the same words. Require a
   // dated outcome assertion. Grounding still checks every substantive span.
   if (/^(?:when|how|what|can|could|would|will|do|does|did|is|are)\b[\s\S]*\?$/i.test(clause)) return false;
-  if (!TIME_REFERENCE.test(clause) || !OUTCOME.test(clause)) return false;
+  if (!TIME_REFERENCE.test(clause)) return false;
   // Grounded historical observations are not future deadlines. Present-tense
   // dated outcomes ("payout arrives tomorrow") still assert a deadline.
-  if (PAST_OBSERVATION.test(clause) && !FUTURE_REFERENCE.test(clause)
+  if (!clause.includes(",") && PAST_OBSERVATION.test(clause) && !FUTURE_REFERENCE.test(clause)
     && !COMMITMENT.test(clause) && !RECURRING_DEADLINE.test(clause)) return false;
-  return true;
+  // A dated commitment or future assertion can concern any provider state,
+  // including verbs not present in the narrow reward/repair vocabulary.
+  return COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause)
+    || FUTURE_REFERENCE.test(clause) || OUTCOME.test(clause);
 }
 
 function negatesWholeAssertion(clause) {
