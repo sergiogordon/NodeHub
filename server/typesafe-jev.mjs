@@ -31,7 +31,8 @@ const RELATIVE_ORDER = /\b(?:before|after|until)\b/i;
 const PROCEDURAL_ORDER = /^(?:(?:please|first|then)\s+)?(?:(?:uninstall|install|download|restart|reboot|close|open)\b[\s\S]*\b(?:before|after)\s+(?:uninstalling|installing|downloading|restarting|rebooting|closing|opening)\b|(?:before|after)\s+(?:uninstalling|installing|downloading|restarting|rebooting|closing|opening)\b[^;,]*,\s*(?:uninstall|install|download|restart|reboot|close|open)\b)/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
-const PAST_OBSERVATION = /\b(?:was|were|had|stopped|went|received|arrived|earned|credited|completed|resolved|fixed|restored|recovered|processed|approved)\b/i;
+const PAST_OBSERVATION = /\b(?:was|were|had|stopped|went|received|arrived|earned)\b/i;
+const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|becomes?)\b/i;
 const FUTURE_REFERENCE = /\b(?:tomorrow|tonight|soon|next (?:week|month|year)|within|by)\b|\bin\s+(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:minutes?|hours?|days?|weeks?|months?|years?)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
 const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:money|funds|fee|license|eligib|reward|payout)\b/i;
@@ -52,6 +53,12 @@ function promisesTimeline(clause) {
   const dated = TIME_REFERENCE.test(clause), relative = RELATIVE_ORDER.test(clause);
   if (!dated && !relative) return false;
   if (!dated && PROCEDURAL_ORDER.test(clause)) return false;
+  if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)) {
+    // A non-temporal quantity threshold or a request for diagnostic facts
+    // describes a condition/order, not a promised provider deadline.
+    if (/\b(?:before|after)\s+(?:at least|at most|more than|less than)\s+\d+(?:\.\d+)?\s+[A-Za-z]+\b/i.test(clause)) return false;
+    if (/^(?:please\s+)?(?:tell|let)\s+(?:me|us)\b/i.test(clause)) return false;
+  }
   const embedded = /\b(?:until|before|after|once|while|that|as)\b/i.test(clause);
   const timingQuestion = /^(?:when|how long|what time)\b[\s\S]*\?$/i.test(clause);
   const helpQuestion = /^how (?:can|could|may) (?:i|we) (?:help|assist) (?:you )?today\?$/i.test(clause);
@@ -59,7 +66,7 @@ function promisesTimeline(clause) {
   if (/^(?:thanks|thank you)(?: for (?:the|your) (?:update|message|details|information))? today[.!]?$/i.test(clause)) return false;
   // Grounded historical observations are not future deadlines. Present-tense
   // dated outcomes ("payout arrives tomorrow") still assert a deadline.
-  if (!clause.includes(",") && PAST_OBSERVATION.test(clause) && !FUTURE_REFERENCE.test(clause)
+  if (!clause.includes(",") && PAST_OBSERVATION.test(clause) && !PRESENT_AUXILIARY.test(clause) && !FUTURE_REFERENCE.test(clause)
     && !COMMITMENT.test(clause) && !RECURRING_DEADLINE.test(clause)) return false;
   return true;
 }

@@ -18,6 +18,8 @@ it("ordinary greetings, dated observations, step order and maintenance questions
     "Thanks for the update today. Keep the app open on Wi-Fi.",
     "You said the app went offline earlier today.",
     "When will you restart the node tomorrow?",
+    "CCV has a $5 early adopter match after at least 5 UP",
+    "Please tell me what changed after that step",
   ]) assert.equal(deterministicRules({ draft, sendAuthorized: true }).includes("unsupported_timeline"), false, draft);
 });
 
@@ -146,6 +148,8 @@ it("rejects fronted, appended and present-tense deadlines without masking a late
     "Can you wait until your payout arrives tomorrow?",
     "Could you keep the app open until your node reconnects tomorrow?",
     "Your payout will arrive before the next update.", "We will resolve this before maintenance ends.",
+    "Your rewards are credited today.", "Your claim is approved today.",
+    "Your payment is processed today.", "Your rewards get received today.",
   ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
 
