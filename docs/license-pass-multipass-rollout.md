@@ -32,13 +32,21 @@ reject stale concurrent settings updates instead of overwriting them.
 Every settings route retains session, account ownership, host/origin, method,
 content-type and bounded-body checks. Caller-supplied tenant selectors are
 rejected. Existing single-pass config and activity routes remain compatible;
-public HTTP claims through the legacy route require the new safety policy,
-issuance kill switches and the same public rate limiter. With issuing disabled,
+the legacy public claim route runs the complete issuance flow, sharing the
+request route's idempotency, safety policy, kill switches and rate limiter.
+It cannot reserve a license without attempting issuance. With issuing disabled,
 both public admission routes return 503 before spending any lifetime budget.
 For migrated passes, writes on the legacy config endpoint also require
 `expectedRevision`; unversioned/stale writes return 409 and clients must refresh.
 Legacy reservation-only module/store helpers remain available for compatibility,
 and cannot bypass policy through an HTTP route or issue through a legacy config.
+
+The public widget advertises an actionable request only when the write gate,
+exact pilot, open state, allowed-origin policy and unexpired pass permit it.
+Its eligible capacity is the smaller of available pool rows and remaining
+lifetime admissions. Zero or exhausted caps and expired passes disable the
+request even if unused pool rows remain. Owner pool counts remain physical
+inventory counts, so they do not conceal unissued rows after cap exhaustion.
 
 Pausing, rotating or expiring a pass stops further authorized requests. This is
 **local pass policy**, not provider token expiry. The upstream provider has no

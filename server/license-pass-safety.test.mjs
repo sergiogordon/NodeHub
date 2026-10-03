@@ -155,7 +155,7 @@ for (const kind of ["memory", "d1"]) {
     } finally { h.close(); }
   });
 
-  test(`${kind}: legacy HTTP admission obeys the disabled gate and rate limiter without spending cap`, async () => {
+  test(`${kind}: legacy HTTP issuance obeys the disabled gate and rate limiter without spending cap`, async () => {
     let limiterCalls = 0;
     const disabled = harness(kind, { disabled: true, rateLimit: () => { limiterCalls += 1; return true; } });
     try {
@@ -178,6 +178,54 @@ for (const kind of ["memory", "d1"]) {
       assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 0);
       assert.equal(h.writes.length, 0);
     } finally { h.close(); }
+  });
+
+  test(`${kind}: legacy HTTP claim issues once and shares idempotency with the request route`, async () => {
+    const h = harness(kind);
+    try {
+      const a = await pass(h, "Legacy complete issuance", 75, ["synthetic-0", "synthetic-1"], { hardLimit: 1 });
+      const body = { ...a, requestKey: "synthetic-legacy-complete-key" };
+      const issued = await h.feature.claim(body, { origin: SITE, requirePolicy: true, clientKey: "legacy-issued" });
+      assert.equal(creates(h).length, 1);
+      const assigned = (await h.store.listReservations(ACCOUNT, { limit: 10, widgetId: a.widgetId }))[0];
+      assert.equal(assigned.state, "assigned");
+      assert.equal(issued.data.leaseCode, `SYNTHETIC-CODE-${creates(h)[0].body.licenseId}`);
+      assert.equal((await h.store.readAllocation(assigned.reservationId)).state, "issued");
+      assert.deepEqual((await h.second.request(body, { origin: SITE, clientKey: "request-replay" })).data, issued.data);
+      assert.equal(creates(h).length, 1);
+      assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 1);
+      await assert.rejects(() => h.feature.claim({ ...a, requestKey: "synthetic-legacy-new-key" }, { origin: SITE, requirePolicy: true, clientKey: "legacy-second" }), e => e.code === "LICENSE_PASS_LIMIT_REACHED");
+      assert.equal(creates(h).length, 1);
+      assert.equal((await h.store.countPool(ACCOUNT, { widgetId: a.widgetId })).available, 1);
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: widget availability includes lifetime capacity, expiry, origins, pilot and write gate`, async () => {
+    const h = harness(kind);
+    try {
+      const a = await pass(h, "Descriptor capacity", 75, ["synthetic-0", "synthetic-1", "synthetic-2"], { hardLimit: 1, passExpiresAt: new Date(START + 1000).toISOString() });
+      const descriptor = () => h.second.publicWidget(a.widgetId).then(result => result.data);
+      assert.deepEqual([(await descriptor()).available, (await descriptor()).availableCount], [true, 1]);
+      await request(h, a, "descriptor-exhausted");
+      assert.equal((await h.store.countPool(ACCOUNT, { widgetId: a.widgetId })).available, 2);
+      assert.deepEqual([(await descriptor()).available, (await descriptor()).availableCount], [false, 0]);
+      await change(h, a, "save", { policy: { hardLimit: 3 } });
+      assert.deepEqual([(await descriptor()).available, (await descriptor()).availableCount], [true, 2]);
+      h.advance(1000);
+      assert.deepEqual([(await descriptor()).available, (await descriptor()).availableCount], [false, 0]);
+      await change(h, a, "save", { policy: { passExpiresAt: null, hardLimit: 0 } });
+      assert.deepEqual([(await descriptor()).available, (await descriptor()).availableCount], [false, 0]);
+      await change(h, a, "save", { policy: { hardLimit: 3, allowedOrigins: [] } });
+      assert.deepEqual([(await descriptor()).available, (await descriptor()).availableCount], [false, 0]);
+      await change(h, a, "save", { policy: { allowedOrigins: [SITE] } });
+      h.env.NODEHUB_LICENSE_PASS_PILOT_TENANT = OTHER;
+      assert.equal((await descriptor()).available, false);
+    } finally { h.close(); }
+    const disabled = harness(kind, { disabled: true });
+    try {
+      const a = await pass(disabled, "Descriptor disabled", 75, ["synthetic-0"]);
+      assert.equal((await disabled.feature.publicWidget(a.widgetId)).data.available, false);
+    } finally { disabled.close(); }
   });
 
   test(`${kind}: rotation during owner-session lookup rejects the original token before activation`, async () => {

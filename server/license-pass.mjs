@@ -1270,14 +1270,20 @@ export function createLicensePass({
       const config = await store.readConfigByWidget(id);
       if (!config || config.tokenHash === null) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
       const counts = await store.countPool(config.tenantId, config.policyVersion === 2 ? { widgetId: config.widgetId } : {});
+      const admissions = config.policyVersion === 2 ? await store.countAdmissions(config.tenantId, config.widgetId) : 0;
+      const remaining = config.policyVersion === 2 ? Math.max(0, config.hardLimit - admissions) : counts.available;
+      const policyAvailable = config.policyVersion === 2 && config.allowedOrigins?.length > 0
+        && (!config.passExpiresAt || Date.parse(config.passExpiresAt) > now());
+      let pilotAvailable = false;
+      try { assertPassPilot(config, env); pilotAvailable = true; } catch { /* no public admission without the exact pilot */ }
       return {
         data: {
           widgetId: config.widgetId,
           name: config.name,
           terms: config.terms,
           state: config.state,
-          available: config.state === "open" && counts.available > 0,
-          availableCount: counts.available,
+          available: effectiveWriteGate()?.enabled === true && pilotAvailable && config.state === "open" && policyAvailable && remaining > 0 && counts.available > 0,
+          availableCount: config.policyVersion === 2 ? policyAvailable ? Math.min(counts.available, remaining) : 0 : counts.available,
           reservationTtlMs: LICENSE_PASS_RESERVATION_TTL_MS,
         },
       };
@@ -1295,10 +1301,10 @@ export function createLicensePass({
      * key.
      */
     async claim(body, { origin: requestOrigin, requirePolicy = false, clientKey = "anonymous" } = {}) {
-      // The internal reservation-only compatibility seam is distinct from
-      // public HTTP admission, which must obey the same kill switch and limiter
-      // as /request before it can consume durable lifetime budget.
-      if (requirePolicy && effectiveWriteGate()?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
+      // The legacy HTTP route must run the complete issuance flow. Exposing a
+      // reservation-only step would let browser-visible tokens consume lifetime
+      // budget without attempting issuance. Only module callers retain that seam.
+      if (requirePolicy) return feature.request(body, { origin: requestOrigin, clientKey });
       const widgetId = assertPattern(body?.widgetId, WIDGET_ID, "LICENSE_PASS_WIDGET_NOT_FOUND", 404);
       const token = assertPattern(body?.token, TOKEN, "LICENSE_PASS_TOKEN_INVALID", 401);
       const requestKey = assertPattern(body?.requestKey, REQUEST_KEY, "LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
@@ -1307,11 +1313,7 @@ export function createLicensePass({
       const presented = await hashLicensePassToken(token);
       if (!timingSafeHexEqual(presented, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
       if (config.state !== "open") throw invalid("LICENSE_PASS_WIDGET_CLOSED", 403);
-      // Legacy reservation-only helpers remain compatible; every HTTP claim
-      // requires the reviewed v2 policy, including migrated single passes.
-      if (requirePolicy && env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
-      if (requirePolicy || config.policyVersion === 2) { assertPassPilot(config, env); assertPassPolicy(config, { origin: requestOrigin, now: now() }); }
-      if (requirePolicy) await checkRequestRate({ widgetId, clientKey });
+      if (config.policyVersion === 2) { assertPassPilot(config, env); assertPassPolicy(config, { origin: requestOrigin, now: now() }); }
       const claimHash = await hashLicensePassToken(requestKey);
       const gate = effectiveWriteGate();
       const replay = await store.readReservationByClaim({ widgetId, claimHash });

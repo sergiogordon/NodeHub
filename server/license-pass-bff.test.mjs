@@ -110,7 +110,8 @@ describe("License Pass BFF boundary", () => {
     assert.equal(descriptor.status, 200);
     assert.equal(descriptor.headers.get("access-control-allow-origin"), "*");
     const descriptorBody = await descriptor.json();
-    assert.equal(descriptorBody.data.available, true);
+    assert.equal(descriptorBody.data.available, false, "disabled real issuance must not advertise an actionable request");
+    assert.equal(descriptorBody.data.availableCount, 1, "the prepared pass retains its eligible capacity");
     assert.equal(JSON.stringify(descriptorBody).includes("fixture-pass-license-1"), false);
 
     for (const route of [LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_REQUEST_ROUTE]) {
