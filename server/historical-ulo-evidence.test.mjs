@@ -18,6 +18,31 @@ test("direct actual ULO credits are exact and do not decide eligibility", () => 
   const result = evaluateHistoricalUloEvidence(fixture());
   assert.equal(result.outcome, "evidence_verified"); assert.equal(result.amount.valueMicros, "5000000"); assert.equal(result.thresholdComparison, "unknown");
 });
+test("unsupported timestamp precision cannot move earnings across period or lease boundaries", () => {
+  const periodInput = fixture();
+  periodInput.expected.period = { ...periodInput.expected.period, startAt: "2026-09-01T00:00:00.000001Z" };
+  periodInput.snapshot.period = { ...periodInput.expected.period };
+  periodInput.snapshot.rows[0].earnedAt = "2026-09-01T00:00:00Z";
+  assert.equal(evaluateHistoricalUloEvidence(periodInput).amount, null);
+  const leaseInput = fixture("historical-owner-share");
+  leaseInput.snapshot.rows[0].earnedAt = "2026-09-20T00:00:00Z";
+  leaseInput.snapshot.rows[0].historicalLease.validFrom = "2026-09-20T00:00:00.000001Z";
+  assert.equal(evaluateHistoricalUloEvidence(leaseInput).amount, null);
+  for (const field of ["observedAt", "finalizedAt"]) {
+    const input = fixture(); input.snapshot[field] = input.snapshot[field].replace("Z", ".000001Z");
+    assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
+  }
+  const earningInput = fixture(); earningInput.snapshot.rows[0].earnedAt = "2026-09-20T00:00:00.000001Z";
+  assert.equal(evaluateHistoricalUloEvidence(earningInput).amount, null);
+});
+test("zero-padded millisecond timestamps preserve exact half-open boundaries", () => {
+  const input = fixture("historical-owner-share");
+  input.snapshot.rows[0].earnedAt = "2026-09-20T00:00:00.123000000Z";
+  input.snapshot.rows[0].historicalLease.validFrom = "2026-09-20T00:00:00.123Z";
+  assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "5500000");
+  input.snapshot.rows[0].historicalLease.validThrough = "2026-09-20T00:00:00.123000Z";
+  assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
+});
 test("historical owner amounts use the bound share ratio, never today's percentage", () => {
   const input = fixture("historical-owner-share");
   assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "5500000");
@@ -72,9 +97,15 @@ for (const [name, mutate] of Object.entries({
 })) test(`historical ratio fails closed: ${name}`, () => {
   const input = fixture("historical-owner-share"); mutate(input); assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
 });
-test("independent gross share rounding handles the three-micro counterexample exactly", () => {
+test("independent gross share rounding handles inverse-ratio undercounts and overcounts exactly", () => {
   const input = fixture("historical-owner-share"); input.snapshot.rows[0].grossAmountMicros = "3"; input.snapshot.rows[0].amountMicros = "1";
   assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "2");
+  input.snapshot.rows[0].grossAmountMicros = "5";
+  Object.assign(input.snapshot.rows[0].historicalLease, { unoShareBps: 1000, uloShareBps: 9000 });
+  assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "5");
+  assert.equal(BigInt(input.snapshot.rows[0].amountMicros) * 9000n / 1000n, 9n, "flooring the inverse rounded owner credit overstates the actual operator credit");
+  delete input.snapshot.rows[0].grossAmountMicros;
+  assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
 });
 test("empty historical evidence still requires certified representation and rounding semantics", () => {
   for (const key of ["rounding", "shareParity", "amountRepresentation"]) {

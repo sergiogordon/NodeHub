@@ -6,6 +6,13 @@ not a new provider API, deployed endpoint, configured credential, or eligibility
 decision. The CCV writer owns claimant capture, the earning window, permitted
 reward categories, the 5 UP policy and claim review UI.
 
+The October 3 policy clarification restricts qualifying evidence to earnings
+from CCV-issued licenses. The server-owned expected license/lease binding must
+come from the verified CCV assignment, rather than the claimant's other
+licenses or account-wide totals. Whether withdrawn credits count, whether the
+policy requires credited earnings or current balance, and the earning window
+remain unresolved. This validator does not decide those policy questions.
+
 `server/historical-ulo-evidence.mjs` returns either `evidence_verified` with an
 exact decimal micro-UP amount or `unknown` with no amount. It deliberately
 leaves `thresholdComparison` unknown: certification of evidence cannot approve
@@ -33,6 +40,11 @@ certification flags directly from an applicant. The approved integration must
 derive them from authenticated claim/policy records and independently bind the
 provider subject to the claimant. Tenant and license ownership alone do not
 establish historical operator identity.
+
+UTC timestamps must be exactly representable in milliseconds. Zero-padding
+after the millisecond fraction is accepted; nonzero submillisecond fractions
+return unknown until a separately reviewed precision adapter exists. Earning,
+lease, observation and finality boundaries are never silently truncated.
 
 Two evidence bases are defined:
 

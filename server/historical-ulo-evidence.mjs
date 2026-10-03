@@ -10,7 +10,14 @@ const MICROS = /^-?(?:0|[1-9]\d{0,29})$/;
 const EXACT = new Set(["direct-ulo-credit", "historical-owner-share"]);
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const id = value => typeof value === "string" && ID.test(value);
-const instant = value => typeof value === "string" && value.endsWith("Z") ? parseInstant(value) : null;
+function instant(value) {
+  if (typeof value !== "string") return null;
+  const match = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?Z$/.exec(value);
+  // Date.parse truncates submillisecond fractions. Never let that truncation
+  // change an earning, lease, finality or freshness boundary.
+  if (!match || /[1-9]/.test((match[1] ?? "").slice(3))) return null;
+  return parseInstant(value);
+}
 const period = value => plain(value) && instant(value.startAt) !== null && instant(value.endAt) !== null && instant(value.startAt) < instant(value.endAt);
 const samePeriod = (a, b) => period(a) && period(b) && a.startAt === b.startAt && a.endAt === b.endAt;
 const micros = value => typeof value === "string" && MICROS.test(value) && value !== "-0";
