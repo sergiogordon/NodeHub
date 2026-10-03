@@ -10,6 +10,7 @@ import { LUNA_TERMS } from "./support-ai-settings.mjs";
 
 const origin = "http://localhost:5173";
 const route = "/api/licenses/messaging/support-brain/runs";
+const fixtureClocks = new WeakSet();
 
 test("memory-only Node startup refuses native paid assistance on every restart before any provider call", () => {
   let calls = 0;
@@ -22,11 +23,16 @@ test("memory-only Node startup refuses native paid assistance on every restart b
 });
 
 async function harness(t, gates = {}) {
+  // This fixture's October 2 transcript tests binding, not wall-clock expiry.
+  if (!fixtureClocks.has(t)) {
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-03T12:00:00Z") });
+    fixtureClocks.add(t);
+  }
   const account = privateKeyToAccount(generatePrivateKey());
   const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
   if (gates.omitSupportTable) db.exec("DROP TABLE support_runs");
   const state = { calls: [], owner: account.address, hasNewReply: false, cookie: "", optedIn: true, archived: false, eligible: true };
-  const record = () => ({ conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
+  const record = () => ({ conversation: { id: "conversation-one", ...(gates.omitConversationLicense ? {} : { licenseId: gates.recordLicenseId ?? "license-one" }), leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one", unoBlockedAt: state.unoBlockedAt ?? null, uloBlockedAt: state.uloBlockedAt ?? null, createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-10-02T10:00:00Z" }, userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: [
     { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: "2026-10-02T09:00:00Z", readAt: null },
     { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: state.inbound ?? "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: "2026-10-02T10:00:00Z", readAt: null },
     ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: "2026-10-02T11:00:00Z", readAt: null }] : []),
@@ -58,6 +64,7 @@ async function harness(t, gates = {}) {
     if (parsed.pathname.endsWith("kyc_get_status")) return Response.json({ status: "verified", isVerified: true, verifiedName: "PRIVATE OWNER NAME", verifiedAddress: "PRIVATE ADDRESS", userId: "uno-one" });
     if (parsed.pathname.endsWith("rewards_get_withdrawals")) return Response.json([{ id: "private-withdrawal", userId: "uno-one", amountMicros: 7000000, bypassedMinimum: false, createdAt: "2026-10-01T12:00:00Z", completedAt: null, request: { walletAddress: "private-wallet" } }]);
     if (parsed.pathname.endsWith("messaging_conversation_get_for_lease")) return Response.json(record().conversation);
+    if (parsed.pathname.endsWith("messaging_conversations_list")) return Response.json([{ id: "conversation-one", licenseId: gates.summaryLicenseId ?? "license-one", unoUserId: "uno-one" }]);
     if (parsed.pathname.endsWith("messaging_contact_eligibility_get")) return Response.json([{ activeLeaseId: "lease-one", conversationId: "conversation-one", isEligible: state.eligible, reason: state.eligible ? "OK" : "LEASE_RESTRICTED", unoUserId: "uno-one", uloUserId: "ulo-one", unoOptedIn: true, uloOptedIn: state.optedIn }]);
     if (parsed.pathname.endsWith("messaging_conversation_get")) return Response.json(record());
     throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
@@ -89,6 +96,35 @@ async function configuredLuna(t, gates = {}) {
   h.state.settingsRevision = enabled.body.data.revision;
   return h;
 }
+
+test("the live provider's omitted conversation license ID remains bound through verified ownership and lease before drafting", async t => {
+  const h = await configuredLuna(t, { omitConversationLicense: true });
+  const read = await h.call("/api/licenses/messaging?licenseId=license-one&page=1");
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  const input = { ...h.input, conversationId: read.body.data.conversationRef };
+  const result = await h.call(route, input);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.data.availability, "generated");
+  assert.equal(result.body.data.conversationRef, read.body.data.conversationRef);
+  assert.equal(result.body.data.deliveryPermission, "copy_only");
+  assert.equal(h.state.calls.length, 2);
+});
+
+test("an omitted conversation license ID never lets a conflicting owner-scoped summary reach the model", async t => {
+  const h = await configuredLuna(t, { omitConversationLicense: true, summaryLicenseId: "foreign-license" });
+  const result = await h.call(route, h.input);
+  assert.equal(result.status, 502); assert.equal(result.body.error.code, "MESSAGING_LICENSE_MISMATCH");
+  assert.equal(h.state.calls.length, 0);
+  assert.equal((await h.call("/api/settings/luna")).body.data.usedRuns, 0);
+});
+
+test("a present conflicting conversation license ID is rejected instead of replaced with the verified target", async t => {
+  const h = await configuredLuna(t, { recordLicenseId: "foreign-license" });
+  const result = await h.call(route, h.input);
+  assert.equal(result.status, 502); assert.equal(result.body.error.code, "MESSAGING_LICENSE_MISMATCH");
+  assert.equal(h.state.calls.length, 0);
+  assert.equal((await h.call("/api/settings/luna")).body.data.usedRuns, 0);
+});
 
 test("self-service account key enables native flagged drafts with no auto-send, then disable restores legacy", async t => {
   const h = await configuredLuna(t);

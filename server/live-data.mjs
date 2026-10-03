@@ -768,7 +768,10 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     if (body.conversation.id !== target.conversationId || body.conversation.leaseId !== target.leaseId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
     if (body.conversation.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     if (body.conversation.licenseId && body.conversation.licenseId !== target.licenseId) throw new ProviderError("MESSAGING_LICENSE_MISMATCH", 502);
-    return body;
+    // The live RPC omits licenseId. Ownership/current-lease or selected-thread
+    // summary reads already bind this target; retain every conflict check above
+    // and pass that verified identity to consumers with strict binding checks.
+    return { ...body, conversation: { ...body.conversation, licenseId: target.licenseId } };
   }
 
   // The broadcast audience is assembled from three account reads that already
