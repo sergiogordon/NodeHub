@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { getAddress, recoverMessageAddress } from "viem";
 import { createSiweMessage } from "viem/siwe";
 import { ProviderError } from "./provider-http.mjs";
@@ -398,7 +398,14 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     };
   }
 
-  return Object.freeze({ challenge, verify, requireSession, currentSession, assertCurrentSession, requireTenantSession, session, logout });
+  function confirmationSessionKey(context, expected) {
+    assertCurrentSession(context, expected);
+    // Bind confirmations across isolates to the server-issued browser session.
+    // Only its one-way digest leaves this boundary, never the cookie or bearer.
+    return createHash("sha256").update(JSON.stringify([context.origin, readCookie(context.origin, "session", context.cookieHeader)])).digest("hex");
+  }
+
+  return Object.freeze({ challenge, verify, requireSession, currentSession, assertCurrentSession, confirmationSessionKey, requireTenantSession, session, logout });
 }
 
 // The per-isolate creation bound, exported alongside the file store's
