@@ -100,7 +100,9 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
           if (usage.calls.length >= SUPPORT_PILOT.maxModelCallsPerRun) throw Object.assign(new Error("MODEL_CALL_LIMIT"), { code: "MODEL_CALL_LIMIT" });
           const receipt = { phase, requestBytes, inputTokens: null, modelCallStarted: false, usage: null };
           usage.calls.push(receipt);
-          const options = { method: "POST", signal: controller.signal, redirect: "error", headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" } };
+          // workerd supports manual redirects; each count/generation !ok gate
+          // refuses them without forwarding the key or conversation elsewhere.
+          const options = { method: "POST", signal: controller.signal, redirect: "manual", headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" } };
           // Count the exact supported input fields, including instructions and
           // structured schema. No generation proceeds on a failed/unknown count.
           const { model: countModel, instructions, input: countInput, reasoning, text } = request;

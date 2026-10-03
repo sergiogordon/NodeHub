@@ -16,7 +16,7 @@ const request = {
 test("Luna request is stateless, strict, bounded, and does not grant tools", async () => {
   let sent;
   const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async (_url, options) => {
-    assert.equal(options.redirect, "error");
+    assert.equal(options.redirect, "manual");
     sent = JSON.parse(options.body);
     return { ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({
       replyNeeded: true, intent: "low_rewards", issueSummary: "Low rewards", customerDraft: "I hear you.\n\nRegards, Serg",
