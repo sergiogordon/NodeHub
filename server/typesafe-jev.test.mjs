@@ -236,3 +236,23 @@ it("past predicates bind to any supported past date without borrowing tense for 
   for (const draft of ["Your payment arrived tomorrow.", "The report received on Monday confirms your payout arrives today."])
     assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
+
+it("relative operators cover every coordinated event and negation never masks causal or concessive claims", () => {
+  const outcomes = ["your payout arrives", "your rewards are credited", "your claim is approved", "your node reconnects", "your access resumes"];
+  for (const relation of ["before", "after", "until"]) for (const event of outcomes) {
+    const draft = `Wait ${relation} the app sync completes and ${event}.`;
+    assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+  }
+  for (const disclaimer of ["I can't guarantee rewards", "I cannot promise a timeline", "I can\u2019t guarantee rewards"])
+    for (const join of ["because", "even though", "although", "since", "while", "given that", "despite the fact that"])
+      for (const event of outcomes) {
+        const draft = `${disclaimer} ${join} ${event} tomorrow.`;
+        assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+      }
+  for (const draft of ["Check the app after restarting the app and checking the connection.", "Wait until the app sync completes and keep the app open."])
+    assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
+  for (const event of outcomes) {
+    const draft = `Before installing the APK, uninstall the Play Store version and ${event}.`;
+    assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+  }
+});

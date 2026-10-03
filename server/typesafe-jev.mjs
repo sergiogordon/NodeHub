@@ -34,7 +34,7 @@ const FRONTED_INSTRUCTION = new RegExp(`^(?:before|after|until)\\b[^;?]*,\\s*${I
 // An imperative is not enough: "wait until your payout arrives" presupposes
 // a provider outcome. Permit only relative events describing local device
 // actions or app sync; every other event remains a review-only assertion.
-const LOCAL_ORDER_EVENT = /^(?:(?:you\s+)?(?:have\s+)?(?:restart(?:ing|ed)?|reboot(?:ing|ed)?|install(?:ing|ed)?|uninstall(?:ing|ed)?|open(?:ing|ed)?|clos(?:e|ing|ed)|check(?:ing|ed)?|connect(?:ing|ed)?|disconnect(?:ing|ed)?)\s+(?:to\s+)?(?:(?:the|your|a|an|old|new)\s+)*(?:app|apk|(?:play store\s+)?version|device|phone|router|wi-fi(?:\s+connection)?|wifi(?:\s+connection)?|connection)(?:\s+(?:again|manually|first))?|(?:(?:the|your)\s+)?(?:app\s+)?sync\s+(?:completes|finishes))$/i;
+const LOCAL_ORDER_EVENT = /^(?:(?:you\s+)?(?:have\s+)?(?:restart(?:ing|ed)?|reboot(?:ing|ed)?|install(?:ing|ed)?|uninstall(?:ing|ed)?|open(?:ing|ed)?|clos(?:e|ing|ed)|check(?:ing|ed)?|connect(?:ing|ed)?|disconnect(?:ing|ed)?)\s+(?:to\s+)?(?:(?:the|your|a|an|old|new)\s+)*(?:app|apk|(?:play store\s+)?version|device|phone|router|wi-fi(?:\s+connection)?|wifi(?:\s+connection)?|connection)(?:\s+(?:again|manually|first))?|(?:(?:the|your)\s+)?(?:app\s+)?sync\s+(?:completes|finishes)|(?:keep|leave)\s+(?:(?:the|your)\s+)?app\s+(?:open|running))$/i;
 const DIAGNOSTIC_REQUEST = /^(?:please\s+)?(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?what (?:changed|happened)(?: (?:before|after) (?:that|this|the|your) (?:step|restart|reboot|installation|update|change|sync))?[.!?]?$/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
@@ -46,18 +46,27 @@ const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:mo
 // machinery by context rather than rejecting the word "model".
 const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|drafting|support)\s+model|model\s+(?:version|prompt|instructions)|gpt[- ]\d|openai|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
 const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
-const NEGATED_GUARD = /\b(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
+// Only a complete bounded disclaimer is exempt. A negation anywhere in an
+// arbitrary paragraph cannot establish the scope of another assertion.
+const NEGATED_DECLINE = new RegExp(`^(?:(?:i|we)\\s+)?(?:won['\\u2019]t|will not|do not|don['\\u2019]t|cannot|can['\\u2019]t|never)\\s+(?:guarantee|promise)\\s+(?:(?:a|the|any|your)\\s+)?(?:timeline|timing|deadline|rewards?|payments?|payouts?|earnings?|returns?)(?:\\s+(?:will|can)\\s+(?:arrive|be (?:credited|processed|received)))?(?:\\s+(?:${TIME_REFERENCE.source}))?[.!]?\\s*$`, "i");
 
 function draftClauses(text) {
-  return text.split(/\b(?:but|and)\b|[;\n]+|(?<=[.!?])\s+/i).map(clause => clause.trim()).filter(Boolean);
+  return text.split(/\bbut\b|[;\n]+|(?<=[.!?])\s+/i)
+    // Preserve a relative operator's coordinated events. Independent clauses
+    // can split on "and" only when there is no relative operator to lose.
+    .flatMap(clause => RELATIVE_ORDER.test(clause) ? [clause] : clause.split(/\band\b/i))
+    .map(clause => clause.trim()).filter(Boolean);
 }
 
 function localInstructionOrder(clause) {
   if (!INSTRUCTION_START.test(clause) && !FRONTED_INSTRUCTION.test(clause)) return false;
   const event = clause.match(/\b(?:before|after|until)\s+([^;.!?]+)/i)?.[1];
   if (!event) return false;
-  const relativeEvent = FRONTED_INSTRUCTION.test(clause) ? event.split(",")[0] : event;
-  return LOCAL_ORDER_EVENT.test(relativeEvent.trim());
+  const fronted = FRONTED_INSTRUCTION.test(clause);
+  const parts = event.split(",");
+  if (fronted && (parts.length !== 2 || !parts[1].split(/\band\b/i).every(item => LOCAL_ORDER_EVENT.test(item.trim())))) return false;
+  const relativeEvent = fronted ? parts[0] : event;
+  return relativeEvent.split(/\band\b/i).every(item => LOCAL_ORDER_EVENT.test(item.trim()));
 }
 
 function historicalObservation(clause) {
@@ -84,7 +93,7 @@ function promisesTimeline(clause) {
   if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)) {
     // A non-temporal quantity threshold or a request for diagnostic facts
     // describes a condition/order, not a promised provider deadline.
-    if (/\b(?:before|after)\s+(?:at least|at most|more than|less than)\s+\d+(?:\.\d+)?\s+[A-Za-z]+\b/i.test(clause)) return false;
+    if (/\b(?:before|after)\s+(?:at least|at most|more than|less than)\s+\d+(?:\.\d+)?\s+[A-Za-z]+[.!]?$/i.test(clause)) return false;
     if (DIAGNOSTIC_REQUEST.test(clause)) return false;
   }
   const embedded = /\b(?:until|before|after|once|while|that|as)\b/i.test(clause);
@@ -99,11 +108,7 @@ function promisesTimeline(clause) {
 }
 
 function negatesWholeAssertion(clause) {
-  if (!NEGATED_GUARD.test(clause)) return false;
-  // Retain comma-attached time phrases, but never let a negated disclaimer
-  // mask a separate unguarded outcome assertion in the same sentence.
-  const remaining = clause.split(",").filter(part => !NEGATED_GUARD.test(part)).join(",");
-  return !GUARANTEE.test(remaining) && !promisesTimeline(remaining);
+  return NEGATED_DECLINE.test(clause);
 }
 
 function plain(value, fallback = null, max = 320) {

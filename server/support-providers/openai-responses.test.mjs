@@ -133,7 +133,7 @@ test("a grounded greeting using today reaches the separate tone review and yield
 });
 
 test("transcript citations cannot rescue imperative provider promises in either model phase", async () => {
-  for (const unsafePhase of [1, 2]) for (const draft of ["Please wait until your payout arrives.", "Keep the app open until your rewards are credited."]) {
+  for (const unsafePhase of [1, 2]) for (const draft of ["Please wait until your payout arrives.", "Keep the app open until your rewards are credited.", "Wait until the app sync completes and your payout arrives.", "I cannot promise a timeline because your payout arrives tomorrow."]) {
     let calls = 0;
     const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
       calls++;
