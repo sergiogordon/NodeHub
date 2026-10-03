@@ -24,6 +24,8 @@ that already passed its gate in an old isolate.
    Cloudflare credentials in Actions. This is read-only. Review prerequisite
    ledger entries, pass row counts, schema state and integrity. A pending
    `0019_messaging_outbox.sql` or `0020_trial_plans.sql` is reported and excluded.
+   The reviewed preparation SQL lives outside the normal migrations directory, so
+   it cannot make the PC writer’s outbox-only workflow discover a pending 0016.
    Those migrations belong to separate reviews; never run a bulk apply command.
 3. Capture a privately reviewed Time Travel bookmark for the exact target at
    the recorded verified-freeze timestamp. Confirm its backend/retention and
@@ -55,7 +57,8 @@ that already passed its gate in an old isolate.
    in the same unfreeze change; simply deleting the gate is not acceptable.
 
 Exact reviewed SQL:
-`migrations/0016_license_pass_definitions.sql`, SHA-256
+`docs/release-migrations/0016_license_pass_definitions.sql` (the byte-identical
+PR39 `migrations/0016_license_pass_definitions.sql`), SHA-256
 `fbbed7ac8e824d022ce013e2a22b37dc9b117e1d36e9c50e4a8795a08fbc4e5e`.
 Wrangler uses a temporary configuration bound to the exact staging or
 production database ID and a migration directory containing only that file.

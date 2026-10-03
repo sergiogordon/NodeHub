@@ -83,7 +83,7 @@ function assertImported(q) {
   assertPassSchemaObjects(q("SELECT name, sql FROM sqlite_master WHERE name IN ('license_pass_definitions','license_pass_definitions_widget','license_pass_definitions_token','license_pass_pool_by_pass','license_pass_reservations_budget')"));
 }
 export function assertPassSchemaObjects(rows) {
-  const sql = readFileSync(new URL(`../migrations/${PASS_MIGRATION}`, import.meta.url), "utf8").replace(/--[^\n]*/g, "");
+  const sql = readFileSync(new URL(`../docs/release-migrations/${PASS_MIGRATION}`, import.meta.url), "utf8").replace(/--[^\n]*/g, "");
   const expected = sql.match(/CREATE (?:UNIQUE )?(?:TABLE|INDEX)[\s\S]*?;/g) ?? [];
   const normalize = value => typeof value === "string" ? value.replace(/--[^\n]*/g, "").replace(/IF NOT EXISTS\s*/gi, "").replace(/\s+/g, " ").replace(/;$/, "").trim() : null;
   if (!Array.isArray(rows) || rows.length !== 5 || new Set(rows.map(row => row.name)).size !== 5
@@ -131,7 +131,7 @@ function createConfig(targetName, directory) {
 async function main() {
   const targetName = process.env.PASS_SCHEMA_TARGET, operation = process.env.PASS_SCHEMA_OPERATION ?? "inspect";
   if (!TARGETS[targetName] || !["inspect", "apply"].includes(operation)) throw new Error("PASS_SCHEMA_COMMAND_INVALID");
-  const sql = readFileSync(new URL(`../migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"); assertPassMigrationDigest(sql);
+  const sql = readFileSync(new URL(`../docs/release-migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"); assertPassMigrationDigest(sql);
   const directory = mkdtempSync(join(tmpdir(), "nodehub-pass-schema-"));
   try {
     writeFileSync(join(directory, PASS_MIGRATION), sql, { mode: 0o600 });

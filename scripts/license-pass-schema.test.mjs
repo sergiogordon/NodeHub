@@ -15,7 +15,7 @@ test("an unrelated outbox or trial migration remains pending and cannot join the
   assert.throws(() => assertPassMigrationInventory([...baseline, { name: "0016_other.sql" }]), /PREREQUISITE/);
 });
 test("SQL changes, missing drain receipts and missing recovery bookmarks refuse apply", () => {
-  const sql = readFileSync(new URL(`../migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"); assertPassMigrationDigest(sql);
+  const sql = readFileSync(new URL(`../docs/release-migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"); assertPassMigrationDigest(sql);
   assert.throws(() => assertPassMigrationDigest(sql + "\n"), /HASH_MISMATCH/);
   const nowMs = Date.parse("2026-10-03T12:00:00Z");
   const receipt = { nowMs, freezeVerifiedAt: "2026-10-03T11:50:00Z", recoveryBookmark: "synthetic-bookmark" }; assertPassApplyPrerequisites(receipt);
@@ -37,7 +37,7 @@ test("staging gate checks repeated writes and fails if a single route escapes th
   }
 });
 test("real SQLite schema must match the pinned table and all four indexes", async t => {
-  const db = createSqliteD1(); t.after(() => db.close()); db.exec(migrations.map(row => row.sql).join("\n"));
+  const db = createSqliteD1(); t.after(() => db.close()); db.exec(migrations.map(row => row.sql).join("\n")); db.exec(readFileSync(new URL(`../docs/release-migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"));
   const rows = (await db.prepare("SELECT name, sql FROM sqlite_master WHERE name IN ('license_pass_definitions','license_pass_definitions_widget','license_pass_definitions_token','license_pass_pool_by_pass','license_pass_reservations_budget')").all()).results;
   assertPassSchemaObjects(rows);
   assert.throws(() => assertPassSchemaObjects(rows.slice(1)), /OBJECT_MISMATCH/);
