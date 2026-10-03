@@ -16,7 +16,7 @@
   },
   "full_verify": {
     "exit": 0,
-    "bff_tests": 1330,
+    "bff_tests": 1333,
     "ci_tests": 128,
     "failures": 0,
     "skips": 0,
@@ -77,16 +77,24 @@
     }
   },
   "verification_logs": [
-    "/tmp/uno-trial-final-verify.log",
+    "/tmp/uno-trial-review-verify.log",
     "/tmp/uno-trial-final-browser.log",
     "/tmp/uno-trial-audit.log",
     "/tmp/uno-trial-worker-development.log",
     "/tmp/uno-trial-worker-staging.log",
-    "/tmp/uno-trial-worker-production.log"
+    "/tmp/uno-trial-worker-production.log",
+    "/tmp/uno-trial-review-regressions.log",
+    "/tmp/uno-trial-worker-review-production.log"
   ],
   "reply_browser_retry": {
     "initial_concurrent_run": "two 8-second UI timeouts at 768 and 1280; no browser exceptions",
     "isolated_rerun": "passed all 124 checks; no failures or browser exceptions",
     "note": "Concurrent UI runs and writes to watched docs can reload Vite; the rerun passed without source changes."
-  }
+  },
+  "official_review_fixes": [
+    "Required fixed admission cutoff; interrupted admission before/after write retains original deadline on restart",
+    "Paid invoice settlement deadline stays immutable, including through unpaid revocation; new event IDs cannot renew the same invoice",
+    "Account settings save joins the expired/upgrade-required mutation gate before provider reads/writes"
+  ],
+  "external_audit_retry": "The cutoff follow-up and its audit retry failed while fetching the portal entry asset (0 assets scanned). Final review-fix full verify subsequently passed with all 85 assets and both public canaries; no audit limits were weakened."
 }

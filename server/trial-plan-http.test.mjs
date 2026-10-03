@@ -15,7 +15,7 @@ const request = (url, options = {}) => new Promise((resolve, reject) => {
     res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(Buffer.concat(chunks).toString()) }));
   }); req.on("error", reject); req.end(options.body);
 });
-async function fixture(t, nodeOwnership = null) {
+async function fixture(t, nodeOwnership = null, settingsEnabled = false) {
   let clock = Date.now(); const admittedAt = clock; const store = createMemoryPlanStore(); const calls = [];
   let billingSnapshot;
   const readTestBillingSnapshot = Object.assign(async () => ({ ...structuredClone(billingSnapshot), observedAt: new Date(Math.max(clock, Date.now())).toISOString() }), { testOnly: true });
@@ -28,7 +28,7 @@ async function fixture(t, nodeOwnership = null) {
     }
     throw new Error(`Unapproved fixture network path ${url}`);
   };
-  const server = createBffServer({ env: { NODE_ENV: "test", NODEHUB_PLANS_TEST_MODE: "1", STRIPE_WEBHOOK_SECRET: secret }, config: { mode: "live", allowedOrigins: [origin] }, upstreamFetch, planTest: { store, now: () => Math.max(clock, Date.now()), admissionAfter: admittedAt, readTestBillingSnapshot, ...(nodeOwnership ? { nodeOwnership } : {}) } });
+  const server = createBffServer({ env: { NODE_ENV: "test", NODEHUB_ACCOUNT_SETTINGS_ENABLED: settingsEnabled ? "1" : "0", NODEHUB_PLANS_TEST_MODE: "1", STRIPE_WEBHOOK_SECRET: secret }, config: { mode: "live", allowedOrigins: [origin], accountSettingsEnabled: settingsEnabled }, upstreamFetch, planTest: { store, now: () => Math.max(clock, Date.now()), admissionAfter: admittedAt, readTestBillingSnapshot, ...(nodeOwnership ? { nodeOwnership } : {}) } });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
   const challenge = await request(`${base}/api/auth/challenge`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address: account.address, chainId: 8453 }) });
@@ -102,6 +102,7 @@ test("signed existing webhook handles only explicitly consented test prices; fai
 test("runtime rejects production plan activation and unmocked test configuration", () => {
   assert.throws(() => createBffRequestHandler({ env: { NODEHUB_PLAN_ACTIVATION: "on" }, config: { mode: "disabled", allowedOrigins: [origin] } }), /PRODUCTION_PLAN_ACTIVATION_UNAPPROVED/);
   assert.throws(() => createBffRequestHandler({ env: { NODEHUB_PLANS_TEST_MODE: "1" }, config: { mode: "disabled", allowedOrigins: [origin] } }), /PLAN_TEST_REQUIRES_LOCAL_MOCK_PROVIDER/);
+  assert.throws(() => createBffRequestHandler({ env: { NODEHUB_PLANS_TEST_MODE: "1" }, config: { mode: "live", allowedOrigins: [origin] }, upstreamFetch: async () => { throw new Error("synthetic only"); } }), /PLAN_ADMISSION_CONFIG_REQUIRED/);
 });
 
 
@@ -111,4 +112,16 @@ test("admitted test owners cannot configure native Luna or reach a model provide
   assert.equal((await f.post("/api/licenses/messaging/support-brain/runs", {})).status, 503);
   assert.ok(f.calls.every(path => path.endsWith("/token") || path.endsWith("/user")));
   for (const body of [null, [], "bad"]) assert.equal((await f.post("/api/account/plan/cancel", body)).status, 400);
+});
+
+
+test("expired and upgrade-required owners cannot bypass the plan through account-settings saves", async t => {
+  const f = await fixture(t, null, true); f.expire();
+  assert.equal((await f.post("/api/account/settings", {})).status, 402);
+  const record = await f.store.read(f.session.accountId);
+  record.state.nodeEvidence = { ownerSubject: record.state.owner.subjectId, ownerWallet: record.state.owner.walletAddress, unit: "provider-owned-node", unitVerified: true, verified: true, complete: false, detailsComplete: true, source: "synthetic-HTTP-proof", observedAt: f.session.planFoundation.trialEndsAt, nodes: [1,2,3].map(id => ({ id: String(id), ownerSubject: record.state.owner.subjectId })) };
+  await f.store.compareAndSwap(f.session.accountId, record.revision, record.state);
+  assert.equal((await f.get("/api/account/plan")).body.data.state, "upgrade_required");
+  assert.equal((await f.post("/api/account/settings", {})).status, 402);
+  assert.ok(f.calls.every(path => path.endsWith("/token") || path.endsWith("/user")), "No provider settings write or read starts after denial");
 });

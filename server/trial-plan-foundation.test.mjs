@@ -8,7 +8,7 @@ import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { createD1PlanStore } from "./storage/d1-plan-store.mjs";
 import { createD1TenantDirectory } from "./storage/d1-tenant-store.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
-import { createPlanFoundation, pricePreview, verifiedNodeCount, TRIAL_MS } from "./trial-plans.mjs";
+import { createPlanFoundation, createMemoryPlanStore, pricePreview, verifiedNodeCount, TRIAL_MS } from "./trial-plans.mjs";
 
 const start = Date.parse("2026-09-01T12:00:00Z");
 const owner = { tenantId: `acct_${"a".repeat(32)}`, organizationId: `org_${"a".repeat(32)}`, subjectId: "verified-a", walletAddress: `0x${"a".repeat(40)}` };
@@ -209,4 +209,23 @@ test("fresh tenant authorization refuses suspension and cross-tenant membership 
   await db.prepare("UPDATE accounts SET status = 'suspended' WHERE id = ?").bind(account.accountId).run();
   assert.equal(b.resolveSession(session).status, "active", "legacy working set is warm");
   await assert.rejects(b.resolveFreshSession(session), /TENANT_SESSION_BINDING_MISMATCH/);
+});
+
+
+test("fixed cutoff recovers interrupted admission before and after its write without renewing the deadline", async () => {
+  for (const afterWrite of [false, true]) {
+    const store = createMemoryPlanStore(); let interrupted = true;
+    const faultStore = { ...store, async admit(state) {
+      const record = afterWrite ? await store.admit(state) : null;
+      if (interrupted) { interrupted = false; throw new Error("synthetic interrupted admission"); }
+      return record ?? store.admit(state);
+    } };
+    const make = (clock, planStore) => createPlanFoundation({ testMode: true, store: planStore, admissionAfter: start, now: () => clock, resolveTenant: async () => tenant });
+    await assert.rejects(make(start, faultStore).status(owner), /synthetic interrupted admission/);
+    assert.equal(Boolean(await store.read(owner.tenantId)), afterWrite);
+    const restored = await make(start + 86400000, store).status(owner);
+    assert.equal(restored.trialStartedAt, new Date(start).toISOString());
+    assert.equal(restored.trialEndsAt, new Date(start + TRIAL_MS).toISOString());
+    assert.equal((await make(start + TRIAL_MS, store).status(owner)).state, "evidence_required");
+  }
 });

@@ -176,9 +176,12 @@ export function createPlanFoundation({ store, resolveTenant, now = Date.now, tes
       if (!verified.current) { state.events[event.eventId] = digest; return { state: "ignored", eventId: event.eventId, reason: "superseded_invoice" }; }
       if (state.intent.canceled && verified.paid && (!state.billing.settled || Date.parse(verified.receipt.paidThrough) > Date.parse(state.billing.settled.paidThrough))) fail("PLAN_CANCELED_RENEWAL");
       const previous = state.billing.receipts[event.invoiceId];
-      if (previous && (previous.meterId !== verified.receipt.meterId || previous.amountCents !== verified.receipt.amountCents || previous.servicePeriod !== verified.receipt.servicePeriod)) fail("PLAN_RECEIPT_IMMUTABLE");
+      if (previous && (previous.meterId !== verified.receipt.meterId || previous.amountCents !== verified.receipt.amountCents || previous.currency !== verified.receipt.currency || previous.servicePeriod !== verified.receipt.servicePeriod || (previous.paidThrough && verified.paid && previous.paidThrough !== verified.receipt.paidThrough))) fail("PLAN_RECEIPT_IMMUTABLE");
       state.events[event.eventId] = digest;
-      state.billing.receipts[event.invoiceId] = verified.receipt;
+      // A paid invoice's settlement identity is immutable. Fresh unpaid truth
+      // still revokes access below, but cannot erase the recorded deadline and
+      // let a later wake-up reuse that invoice for an extension.
+      state.billing.receipts[event.invoiceId] = previous?.paidThrough ? previous : verified.receipt;
       state.billing.paymentBlocked = !verified.paid;
       state.subscription.status = verified.subscriptionStatus;
       if (verified.subscriptionStatus === "canceled") { state.subscription.terminated = true; state.intent.canceled = true; }

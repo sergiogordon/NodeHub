@@ -1199,7 +1199,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     testMode: plansTestMode,
     store: plansTestMode ? planTest.store ?? (d1DatabaseFromEnv(env) ? createD1PlanStore({ db: d1DatabaseFromEnv(env) }) : createMemoryPlanStore()) : undefined,
     now: plansTestMode ? planTest.now ?? Date.now : Date.now,
-    admissionAfter: plansTestMode ? planTest.admissionAfter ?? Date.now() : undefined,
+    admissionAfter: plansTestMode ? planTest.admissionAfter : undefined,
     // A plan read never relies on the tenant adapter's one-time hydrate cache.
     resolveTenant: resolvePlanTenant,
     readNodeEvidence: plansTestMode ? readNodeEvidence : null,

@@ -49,7 +49,7 @@ The account panel uses existing UI components and tokens. It shows the server de
 
 The default-off rollout preserves existing pilot and paid account authorization, billing and usage behavior. No existing account is automatically admitted, expired, downgraded or charged. Default production sessions do not acquire a trial panel; the existing Account & plan and live Luna Settings UI is preserved. The local test lane can show an existing-account preservation message. New-plan production activation is also blocked for newly provisioned accounts until provider contracts and rollout approval are complete.
 
-For the test lane only, an explicit server admission cutoff admits newly provisioned owners and leaves earlier accounts as `legacy_pilot`. No production cohort migration or operator admission endpoint is included.
+For the test lane only, a required fixed server admission cutoff admits newly provisioned owners and leaves earlier accounts as `legacy_pilot`. No production cohort migration or operator admission endpoint is included.
 
 Proposed production handling: review the existing account cohort and existing paid commitments, notify eligible pilots of the approved terms, record an explicit operator-approved admission/start date, and give admitted pilots a complete 30-day window from that approved start. Existing paid customers need an explicit transition preserving their current commitments. Preserve the admission ledger and recorded consent; do not derive a retroactive trial deadline from an old creation date. This policy and migration require separate approval and implementation.
 
@@ -105,6 +105,6 @@ The original source predates native live Luna Settings, remembered sessions and 
 
 The current Support Brain identifier minimization is preserved, with tenant identity passed separately to the local owner-bound mock. No global Luna enable/disable flag replaces live Settings. Trial plan status is added to sessions only in local test mode.
 
-Duplicate node identities invalidate exact and minimum evidence instead of certifying a smaller inventory. The HTTP boundary rejects null, array and primitive bodies. Interrupted committed checkout previews require a status read before another UI decision and converge on the original intent.
+Duplicate node identities invalidate exact and minimum evidence instead of certifying a smaller inventory. The HTTP boundary rejects null, array and primitive bodies. Interrupted committed checkout previews require a status read before another UI decision and converge on the original intent. The admission cutoff is fixed explicitly so a restart after tenant persistence still retries trial admission. A paid invoice keeps its original settlement deadline through payment revocation and cannot acquire a later deadline under another event ID. Account-settings saves are checked by the trial gate before their existing provider-write controls.
 
 See [source provenance](trial-source-handoff.md), [activation gaps](trial-plan-gap-analysis.md), [failure modes](trial-plan-failure-modes.md) and [validation receipts](evidence/trial-plans/verification.json). Official review and exact-head CI are recorded on the PR. This document is not evidence of staging or production activation.

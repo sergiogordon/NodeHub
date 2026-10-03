@@ -92,3 +92,20 @@ test("cancellation racing a reconciliation read prevents unconfirmed paid access
   await assert.rejects(pending, /PLAN_CANCELED_RENEWAL/);
   assert.equal((await h.plans.status(owner)).paid, false);
 });
+
+
+test("fresh wakeups cannot extend a settled invoice deadline, including after unpaid revocation", async t => {
+  const h = await harness(t); await h.plans.applyTestEvent(h.subscription); await h.plans.reconcileTestPayment(h.invoice);
+  const original = JSON.parse((await h.db.prepare("SELECT state_json FROM nodehub_plan_accounts WHERE account_id = ?").bind(owner.tenantId).first()).state_json).billing.receipts[h.invoice.invoiceId];
+  h.setTruth(h.snapshot({ invoiceStatus: "open", amountPaidCents: 0, subscriptionStatus: "past_due" }));
+  await h.plans.reconcileTestPayment({ ...h.invoice, eventId: "evt_revoked_settlement" });
+  assert.equal((await h.plans.status(owner)).paid, false);
+  const retained = JSON.parse((await h.db.prepare("SELECT state_json FROM nodehub_plan_accounts WHERE account_id = ?").bind(owner.tenantId).first()).state_json).billing.receipts[h.invoice.invoiceId];
+  assert.deepEqual(retained, original);
+  const extended = "2026-03-01T00:00:00.000Z";
+  await h.plans.applyTestEvent({ ...h.subscription, eventId: "evt_later_subscription", created: 11, paidThrough: extended });
+  h.setTruth(h.snapshot({ paidThrough: extended, snapshotId: "synthetic-later-current-state" }));
+  await assert.rejects(h.plans.reconcileTestPayment({ ...h.invoice, eventId: "evt_extended_old_invoice" }), /PLAN_RECEIPT_IMMUTABLE/);
+  h.setClock(Date.parse(h.subscription.paidThrough));
+  assert.equal((await h.plans.status(owner)).paid, false);
+});
