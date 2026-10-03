@@ -20,6 +20,9 @@ it("ordinary greetings, dated observations, step order and maintenance questions
     "When will you restart the node tomorrow?",
     "CCV has a $5 early adopter match after at least 5 UP",
     "Please tell me what changed after that step",
+    "Check the status after restarting the app.",
+    "Keep the app open until the sync completes.",
+    "Leave the app open after checking the Wi-Fi connection.",
   ]) assert.equal(deterministicRules({ draft, sendAuthorized: true }).includes("unsupported_timeline"), false, draft);
 });
 
@@ -154,6 +157,8 @@ it("rejects fronted, appended and present-tense deadlines without masking a late
     "The report received yesterday confirms your payout arrives today.",
     "Your payout arrives today because the report was processed today.",
     "Uninstall the old app before installing the APK, your payout will arrive.",
+    "Please tell me when your payout arrives before the next update.",
+    "Keep the app open until your payout arrives tomorrow.",
   ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
 
@@ -167,5 +172,43 @@ it("accepts smart-quote disclaimers and grounded past observations", () => {
     const rules = deterministicRules({ draft });
     assert.equal(rules.includes("unsupported_timeline"), false, draft);
     assert.equal(rules.includes("prohibited_guarantee"), false, draft);
+  }
+});
+
+it("generated dated outcomes stay blocked across unknown verbs, questions and historical modifiers", () => {
+  const outcomes = ["your payout arrives", "your node reconnects", "your account activates", "your claim is approved", "your access resumes", "your payment is processed"];
+  const deadlines = ["today", "tomorrow", "on Monday", "within two days", "before the next update", "after maintenance ends"];
+  for (const outcome of outcomes) for (const deadline of deadlines) {
+    const assertion = `${outcome} ${deadline}`;
+    for (const draft of [
+      `${assertion}.`, `Can you wait until ${assertion}?`,
+      `Please tell me when ${assertion}.`,
+      `The report received yesterday confirms ${assertion}.`,
+      `I cannot promise a timeline, but ${assertion}.`,
+    ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+  }
+});
+
+it("generated ordinary instructions stay eligible while dates and mixed commitments stay blocked", () => {
+  const actions = ["Check", "Keep", "Wait", "Leave", "Try", "Inspect", "Review", "Verify", "Use", "Select", "Restart", "Open", "Close", "Install"];
+  const relations = ["before checking the connection", "after restarting the app", "until the sync completes"];
+  for (const action of actions) for (const relation of relations) {
+    for (const prefix of ["", "Please "]) {
+      const instruction = `${prefix}${action} the app status ${relation}`;
+      assert.equal(deterministicRules({ draft: `${instruction}.` }).includes("unsupported_timeline"), false, instruction);
+      for (const suffix of [", your payout will arrive", " tomorrow", " within two hours"]) {
+        const draft = `${instruction}${suffix}.`;
+        assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+      }
+    }
+  }
+});
+
+it("negation cannot mask a separate dated outcome under punctuation and coordination variations", () => {
+  for (const disclaimer of ["I cannot promise a timeline", "I can't guarantee rewards", "I can\u2019t guarantee rewards"]) {
+    for (const separator of [". ", "; ", ", ", ", but ", " and "]) {
+      const draft = `${disclaimer}${separator}your payment arrives tomorrow.`;
+      assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+    }
   }
 });

@@ -28,7 +28,10 @@ const ACCOUNT_CHANGE = /\b(?:approve|accept|change|extend|renew|terminate|cancel
 const GUARANTEE = /\b(?:guarantee\w*|promise\w*|will definitely|you['\u2019]ll receive|you will earn|fixed amount|certain payout)\b/i;
 const TIME_REFERENCE = /\b(?:today|tomorrow|tonight|soon|next (?:week|month|year)|this (?:week|month|year))\b|\b(?:by|within|in|on|before|after)\s+(?:(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:minutes?|hours?|days?|weeks?|months?|years?)\b|\b(?:by|on|before)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|\d{1,2}[/-]\d{1,2})\b/i;
 const RELATIVE_ORDER = /\b(?:before|after|until)\b/i;
-const PROCEDURAL_ORDER = /^(?:(?:please|first|then)\s+)?(?:(?:uninstall|install|download|restart|reboot|close|open)\b[\s\S]*\b(?:before|after)\s+(?:uninstalling|installing|downloading|restarting|rebooting|closing|opening)\b|(?:before|after)\s+(?:uninstalling|installing|downloading|restarting|rebooting|closing|opening)\b[^;,]*,\s*(?:uninstall|install|download|restart|reboot|close|open)\b)/i;
+const INSTRUCTION_ACTION = "(?:check|keep|wait|leave|try|look|inspect|review|test|retry|follow|verify|confirm|use|save|select|choose|sign|run|stop|turn|enable|disable|allow|uninstall|install|download|restart|reboot|close|open|tap|press|connect|disconnect|switch|copy|paste)";
+const INSTRUCTION_START = new RegExp(`^(?:(?:please|first|then)\\s+)?${INSTRUCTION_ACTION}\\b`, "i");
+const FRONTED_INSTRUCTION = new RegExp(`^(?:before|after|until)\\b[^;?]*,\\s*${INSTRUCTION_ACTION}\\b`, "i");
+const DIAGNOSTIC_REQUEST = /^(?:please\s+)?(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?what (?:changed|happened)(?: (?:before|after) (?:that|this|the|your) (?:step|restart|reboot|installation|update|change|sync))?[.!?]?$/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
 const HISTORICAL_OBSERVATION = /\b(?:arrived|received|earned|went (?:offline|online)|stopped working|(?:was|were|had been) (?:offline|online|working|open|running|available|unavailable|credited|processed|approved|resolved|fixed|restored|completed))\s+(?:earlier\s+)?today[.!]?$/i;
@@ -51,12 +54,13 @@ function promisesTimeline(clause) {
   // ordering are exempt; their factual spans still require source grounding.
   const dated = TIME_REFERENCE.test(clause), relative = RELATIVE_ORDER.test(clause);
   if (!dated && !relative) return false;
-  if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause) && PROCEDURAL_ORDER.test(clause)) return false;
+  if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)
+    && (INSTRUCTION_START.test(clause) || FRONTED_INSTRUCTION.test(clause))) return false;
   if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)) {
     // A non-temporal quantity threshold or a request for diagnostic facts
     // describes a condition/order, not a promised provider deadline.
     if (/\b(?:before|after)\s+(?:at least|at most|more than|less than)\s+\d+(?:\.\d+)?\s+[A-Za-z]+\b/i.test(clause)) return false;
-    if (/^(?:please\s+)?(?:tell|let)\s+(?:me|us)\b/i.test(clause)) return false;
+    if (DIAGNOSTIC_REQUEST.test(clause)) return false;
   }
   const embedded = /\b(?:until|before|after|once|while|that|as)\b/i.test(clause);
   const timingQuestion = /^(?:when|how long|what time)\b[\s\S]*\?$/i.test(clause);
