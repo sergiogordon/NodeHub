@@ -86,3 +86,49 @@ snapshot deterministically and perform no writes.
 Until those conditions are proved, the adapter must return
 `PROVIDER_CONTRACT_UNVERIFIED`; the CCV UI can request review or evidence without
 presenting the lifetime metric or a current-split estimate as eligible earnings.
+
+## Inspection of existing evidence and PR66 compatibility
+
+On 2026-10-03 this task inspected current main's allocation validator, selected
+owner-allocation reader, redacted authenticated fixtures, earnings-perspective
+documentation, the signed-in September23 reward comparison, PR31's exact source,
+and the current public official portal bundle (85 assets, complete audit).
+This establishes the existing read surface and its limits; it is not a new
+authenticated provider capture. The cloud attachments contain the prior trial
+source handoff, with no authorized historical operator ledger sample.
+
+| Existing source | What is established | Missing for claimant earnings |
+| --- | --- | --- |
+| `rewards_get_allocations` / allocation schema | IDs, authenticated `userId`, type, integer `amountMicros`, optional license/lease IDs, created/completed/available timestamps; selected owner reader filters `license_owner`, validates subject/license and fully walks pages. | Cross-user operator authorization, gross amounts, historical claimant/lease revisions, immutable ledger revision, deletion/correction retention and finality. |
+| September23 signed portal/U-Dash comparison | Owner-incentive UI entries broadly agree with a rounded owner display and a currently shown45/55 split. | Exact raw daily micros, consistent historical lease state, earning cutoff/time semantics and settlement; the provider-review gate remains closed. |
+| Current lease and lifetime UPS | Current share direction and provider-reported performance; PR31 explicitly marks perspective/history/binding unknown. | Historical credit attribution, campaign window, effective split history and actual claimant credits. |
+
+The actual allocation validator has no gross-amount, effective historical split,
+native revision or finality field. Merely labelling this existing response with
+the normalized contract's certification flags would be false. The current
+`completedAt`-based owner-day chart is a display estimate, not a certified
+campaign earning period or payout proof. Public RPC literals do not establish
+private account-specific semantics.
+
+The exact CCV consumer proposal inspected is [PR66's contract at
+`d4bd79c`](https://github.com/sergiogordon/ccv-website/blob/d4bd79c96c49a682da1a3ca57a8df3552895e8f6/docs/early-match-historical-evidence-contract.md).
+Its optional `historicalEarnings.version=1` extension is not emitted here.
+Neither `exact_ratio` nor `floor_segment` is certified by the existing source.
+Even flooring an inverse ratio of a rounded owner amount can overstate operator
+earnings: gross5micros at UNO10%/ULO90% independently rounds to owner1 and
+operator5, while floor(owner1×90/10) is9. Certified gross or direct operator
+credits are required before mapping an evidence amount into that proposal.
+
+The version2 request has no claimant or requested period. A versioned follow-up
+must bind CCV's authoritative claimant/assignment and server-owned policy window
+to NodeHub's authorized source before reading evidence; it must not infer them
+from current ownership or accept a provider-chosen campaign window. Native
+source revisions, capture/finality and contiguous segment coverage still need
+proof. Signed corrections must be included in any nonnegative segment amount;
+a negative net segment cannot be silently clamped to fit an unsigned contract.
+
+The minimal source request is an existing authorized read-only sample for the
+claimant's operator credits, or certified gross allocations with immutable
+historical lease revisions, plus the provider's timestamp/correction/finality
+contract. Parent is researching the campaign policy. No policy window, claimant
+identity, rounding method, live endpoint, new credentials or payout is guessed.
