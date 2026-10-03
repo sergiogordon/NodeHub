@@ -435,3 +435,22 @@ test("an unconfirmed issuance keeps the same request key, and a failed one start
   assert.equal(failed.root.children[1].textContent, "That request ended before a lease code was issued. Try again.");
   assert.equal(failed.root.children[1].textContent.includes("LEASE-CODE"), false);
 });
+test("maintenance stops direct and relayed embeds without repeated requests", async () => {
+  const reply = { status: 503, body: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } };
+  for (const relay of [false, true]) {
+    const page = createEmbedPage({ respond: () => reply });
+    page.windowObject.setTimeout = () => 1;
+    new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
+    const receive = page.messageHandlers[0], origin = "https://partner.example";
+    receive({ source: page.parent, origin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID, relay } });
+    const button = page.root.children[0]; button.click();
+    if (relay) receive({ source: page.parent, origin, data: { type: "nodehub-license-pass-result", requestKey: EXPECTED_REQUEST_ID, result: reply } });
+    await flush();
+    assert.equal(button.disabled, true); assert.equal(button.textContent, "Lease code unavailable");
+    assert.match(page.root.children[1].textContent, /temporarily paused for maintenance/);
+    assert.equal(page.root.children[2].textContent, "");
+    button.click(); button.click(); await flush();
+    assert.equal(page.requests.length, relay ? 0 : 1);
+    assert.equal(page.parentMessages.filter(row => row.type === "nodehub-license-pass-request").length, relay ? 1 : 0);
+  }
+});
