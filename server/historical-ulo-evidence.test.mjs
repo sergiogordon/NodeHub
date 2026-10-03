@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { evaluateHistoricalUloEvidence } from "./historical-ulo-evidence.mjs";
+
+const nowMs = Date.parse("2026-10-03T12:00:00Z");
+function fixture(basis = "direct-ulo-credit") {
+  const expected = { tenantId: "acct_synthetic", claimantSubject: "ulo_synthetic", ownerSubject: "uno_synthetic", licenseId: "license_synthetic", leaseId: "lease_synthetic", policyId: "ccv_policy_fixture",
+    period: { startAt: "2026-09-01T00:00:00Z", endAt: "2026-10-01T00:00:00Z" }, rewardCategories: ["task"] };
+  const contract = { status: "certified", id: "fixture-only", revision: "v1", basis, unit: "UP", periodBasis: "earnedAt-utc", corrections: "signed-effective-period", retention: "complete", finality: "period-final", maxAgeMs: 900000,
+    rounding: "per-allocation-half-away-from-zero", shareParity: "same-gross-basis-no-recipient-adjustments" };
+  const snapshot = { version: 1, ...expected, contractId: contract.id, contractRevision: contract.revision, basis, unit: "UP", snapshotId: "snapshot_fixture", revision: "ledger_v7", observedAt: "2026-10-03T11:59:00Z", finalizedAt: "2026-10-02T00:00:00Z",
+    coverage: { status: "complete", retention: "complete", corrections: "complete", headRevision: "ledger_v7", tailRevision: "ledger_v7", filtersVerified: true, terminalPageConfirmed: true, expectedRowCount: 1 },
+    rows: [{ id: "allocation_1", amountMicros: "5000000", licenseId: expected.licenseId, leaseId: expected.leaseId, category: "task", revision: "ledger_v7", kind: "earning", earnedAt: "2026-09-20T00:00:00Z", type: "license_operator", beneficiarySubject: expected.claimantSubject, perspective: "ulo-net-credit" }] };
+  if (basis === "historical-owner-share") Object.assign(snapshot.rows[0], { amountMicros: "4500000", type: "license_owner", beneficiarySubject: expected.ownerSubject, perspective: "uno-net-credit", historicalLease: { revision: "lease_v2", leaseId: expected.leaseId, licenseId: expected.licenseId, ownerSubject: expected.ownerSubject, operatorSubject: expected.claimantSubject, validFrom: expected.period.startAt, validThrough: expected.period.endAt, unoShareBps: 4500, uloShareBps: 5500 } });
+  return { expected, contract, snapshot, nowMs };
+}
+test("direct actual ULO credits are exact and do not decide eligibility", () => {
+  const result = evaluateHistoricalUloEvidence(fixture());
+  assert.equal(result.outcome, "evidence_verified"); assert.equal(result.amount.valueMicros, "5000000"); assert.equal(result.thresholdComparison, "unknown");
+});
+test("historical owner amounts use the bound share ratio, never today's percentage", () => {
+  const input = fixture("historical-owner-share");
+  assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "5500000");
+  input.snapshot.rows[0].historicalLease.unoShareBps = 9000; input.snapshot.rows[0].historicalLease.uloShareBps = 1000;
+  assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "500000");
+});
+test("signed corrections, zero, huge decimals and per-row negative rounding remain exact", () => {
+  const input = fixture("historical-owner-share");
+  input.snapshot.rows[0].amountMicros = "-1"; Object.assign(input.snapshot.rows[0].historicalLease, { unoShareBps: 4000, uloShareBps: 6000 });
+  assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "-2");
+  const direct = fixture(); direct.snapshot.rows.push({ ...direct.snapshot.rows[0], id: "correction_1", kind: "adjustment", adjustsAllocationId: "allocation_1", amountMicros: "-5000000" }); direct.snapshot.coverage.expectedRowCount = 2;
+  assert.equal(evaluateHistoricalUloEvidence(direct).amount.valueMicros, "0");
+  direct.snapshot.rows[0].amountMicros = "900719925474099300000000";
+  assert.equal(evaluateHistoricalUloEvidence(direct).amount.valueMicros, "900719925474099295000000");
+});
+const mutations = {
+  "no certified provider contract": input => { input.contract.status = "unknown"; },
+  "tenant mismatch": input => { input.snapshot.tenantId = "acct_foreign"; },
+  "claimant mismatch": input => { input.snapshot.claimantSubject = "ulo_foreign"; },
+  "wrong period": input => { input.snapshot.period = { ...input.expected.period, endAt: "2026-10-02T00:00:00Z" }; },
+  "future observation": input => { input.snapshot.observedAt = "2026-10-03T12:00:01Z"; },
+  "stale source": input => { input.nowMs += 900001; },
+  "unfinalized period": input => { input.snapshot.finalizedAt = "2026-09-30T23:59:59Z"; },
+  "incomplete pages": input => { input.snapshot.coverage.terminalPageConfirmed = false; },
+  "missing row": input => { input.snapshot.coverage.expectedRowCount = 2; },
+  "changed head": input => { input.snapshot.coverage.headRevision = "ledger_v8"; },
+  "unknown corrections": input => { input.snapshot.coverage.corrections = "unknown"; },
+  "duplicate": input => { input.snapshot.rows.push(input.snapshot.rows[0]); input.snapshot.coverage.expectedRowCount = 2; },
+  "wrong beneficiary": input => { input.snapshot.rows[0].beneficiarySubject = "ulo_foreign"; },
+  "current owner total": input => { input.snapshot.rows[0].perspective = "lifetimeUPS"; },
+  "unsafe numeric amount": input => { input.snapshot.rows[0].amountMicros = 9007199254740992; },
+  "end boundary excluded": input => { input.snapshot.rows[0].earnedAt = input.expected.period.endAt; },
+  "referral outside policy": input => { input.snapshot.rows[0].category = "referral"; },
+  "wrong lease": input => { input.snapshot.rows[0].leaseId = "other_lease"; },
+  "correction without original binding": input => { input.snapshot.rows[0].kind = "adjustment"; },
+};
+for (const [name, mutate] of Object.entries(mutations)) test(`fails closed: ${name}`, () => {
+  const input = fixture(); mutate(input); const result = evaluateHistoricalUloEvidence(input);
+  assert.equal(result.outcome, "unknown"); assert.equal(result.amount, null); assert.equal(result.thresholdComparison, "unknown");
+});
+for (const [name, mutate] of Object.entries({
+  "no historical lease": input => { delete input.snapshot.rows[0].historicalLease; },
+  "different historical claimant": input => { input.snapshot.rows[0].historicalLease.operatorSubject = "other_ulo"; },
+  "today's lease starts after earning": input => { input.snapshot.rows[0].historicalLease.validFrom = "2026-10-01T00:00:00Z"; },
+  "zero owner share": input => { Object.assign(input.snapshot.rows[0].historicalLease, { unoShareBps: 0, uloShareBps: 10000 }); },
+  "unknown share parity": input => { delete input.contract.shareParity; },
+})) test(`historical ratio fails closed: ${name}`, () => {
+  const input = fixture("historical-owner-share"); mutate(input); assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
+});
+test("empty complete evidence differs from missing evidence; repeated evaluation is deterministic", () => {
+  const input = fixture(); input.snapshot.rows = []; input.snapshot.coverage.expectedRowCount = 0;
+  const result = evaluateHistoricalUloEvidence(input); assert.equal(result.amount.valueMicros, "0");
+  assert.deepEqual(evaluateHistoricalUloEvidence(input), result); assert.equal(evaluateHistoricalUloEvidence({ ...input, snapshot: null }).amount, null);
+});
