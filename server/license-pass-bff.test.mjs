@@ -113,6 +113,13 @@ describe("License Pass BFF boundary", () => {
     assert.equal(descriptorBody.data.available, false, "disabled real issuance must not advertise an actionable request");
     assert.equal(descriptorBody.data.availableCount, 1, "the prepared pass retains its eligible capacity");
     assert.equal(JSON.stringify(descriptorBody).includes("fixture-pass-license-1"), false);
+    for (const origin of [null, "https://foreign.example", "https://partner.example:8443"]) {
+      const deniedDescriptor = await call(handler, `${LICENSE_PASS_WIDGET_ROUTE_PREFIX}${widgetId}`, { origin });
+      assert.equal(deniedDescriptor.status, 200);
+      const deniedData = (await deniedDescriptor.json()).data;
+      assert.equal(deniedData.name, descriptorBody.data.name);
+      assert.deepEqual([deniedData.available, deniedData.availableCount], [false, 0]);
+    }
 
     for (const route of [LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_REQUEST_ROUTE]) {
       for (let attempt = 0; attempt < 3; attempt += 1) {

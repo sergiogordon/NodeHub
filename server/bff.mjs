@@ -2617,7 +2617,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             : await feature.claim(body, { origin: requestOrigin, requirePolicy: true, clientKey: publicLicensePassClientKey(req) });
         } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length));
+          result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length), { origin: requestOrigin });
           if (licensePassWritesFrozen) result = { ...result, data: { ...result.data, available: false, writesFrozen: true } };
         } else {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);

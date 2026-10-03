@@ -230,7 +230,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const snippet = !creating && config?.widget?.widgetId && snippetOrigin && oneTimeToken ? `<div data-nodehub-license-pass data-widget="${config.widget.widgetId}" data-token="${oneTimeToken}" data-theme="dark"></div>\n<script src="${snippetOrigin}/widget.js" async></script>` : "";
 
   const mutate = async (body: object) => {
-    if (config?.maintenance?.passWritesFrozen) return;
+    if (!config || config.maintenance?.passWritesFrozen) return;
     if (working || refreshRequired) return;
     const generation = epoch.current;
     setWorking(true);
@@ -290,7 +290,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const addToPool = () => void mutate({ action: "add-pool", licenseIds: addableIds });
   const removeFromPool = () => void mutate({ action: "remove-pool", entryIds: removableIds.map(id => poolByLicense.get(id)?.entryId).filter((id): id is string => Boolean(id)) });
   const setState = () => void mutate({ action: config?.widget?.state === "open" ? "close" : "open" });
-  const mutationBlocked = working || refreshRequired || config?.maintenance?.passWritesFrozen === true;
+  const mutationBlocked = working || refreshRequired || config === null || config.maintenance?.passWritesFrozen === true;
 
   const copySnippet = async () => {
     if (!snippet || !navigator.clipboard) return;
@@ -300,7 +300,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   };
 
   const reconcile = async (reservationId: string) => {
-    if (config?.maintenance?.passWritesFrozen) return;
+    if (!config || config.maintenance?.passWritesFrozen || working || refreshRequired) return;
     const generation = epoch.current;
     setWorking(true);
     setActivityError(null);

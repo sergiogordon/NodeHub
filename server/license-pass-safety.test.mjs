@@ -170,16 +170,16 @@ for (const kind of ["memory", "d1"]) {
     try {
       const a = await pass(h, "Empty", 55, []);
       const b = await pass(h, "Sibling", 75, ["synthetic-0"]);
-      assert.deepEqual([(await h.feature.publicWidget(a.widgetId)).data.availableCount, (await h.feature.publicWidget(a.widgetId)).data.available], [0, false]);
-      assert.deepEqual([(await h.feature.publicWidget(b.widgetId)).data.availableCount, (await h.feature.publicWidget(b.widgetId)).data.available], [1, true]);
+      assert.deepEqual([(await h.feature.publicWidget(a.widgetId, { origin: SITE })).data.availableCount, (await h.feature.publicWidget(a.widgetId, { origin: SITE })).data.available], [0, false]);
+      assert.deepEqual([(await h.feature.publicWidget(b.widgetId, { origin: SITE })).data.availableCount, (await h.feature.publicWidget(b.widgetId, { origin: SITE })).data.available], [1, true]);
       assert.equal((await h.feature.ownerList(context, a.widgetId)).data.pool.available, 0);
       assert.equal((await h.feature.ownerList(context, b.widgetId)).data.pool.available, 1);
       await change(h, a, "add-pool", { licenseIds: ["synthetic-1"] });
       await h.feature.claim({ ...b, requestKey: "synthetic-sibling-reserved" }, { origin: SITE });
-      assert.equal((await h.feature.publicWidget(a.widgetId)).data.availableCount, 1);
-      assert.equal((await h.feature.publicWidget(a.widgetId)).data.available, true);
-      assert.equal((await h.feature.publicWidget(b.widgetId)).data.availableCount, 0);
-      assert.equal((await h.feature.publicWidget(b.widgetId)).data.available, false);
+      assert.equal((await h.feature.publicWidget(a.widgetId, { origin: SITE })).data.availableCount, 1);
+      assert.equal((await h.feature.publicWidget(a.widgetId, { origin: SITE })).data.available, true);
+      assert.equal((await h.feature.publicWidget(b.widgetId, { origin: SITE })).data.availableCount, 0);
+      assert.equal((await h.feature.publicWidget(b.widgetId, { origin: SITE })).data.available, false);
       assert.equal((await h.feature.ownerList(context, a.widgetId)).data.pool.reserved, 0);
       assert.equal((await h.feature.ownerList(context, b.widgetId)).data.pool.reserved, 1);
     } finally { h.close(); }
@@ -234,8 +234,15 @@ for (const kind of ["memory", "d1"]) {
     const h = harness(kind);
     try {
       const a = await pass(h, "Descriptor capacity", 75, ["synthetic-0", "synthetic-1", "synthetic-2"], { hardLimit: 1, passExpiresAt: new Date(START + 1000).toISOString() });
-      const descriptor = () => h.second.publicWidget(a.widgetId).then(result => result.data);
+      const descriptor = () => h.second.publicWidget(a.widgetId, { origin: SITE }).then(result => result.data);
       assert.deepEqual([(await descriptor()).available, (await descriptor()).availableCount], [true, 1]);
+      for (const origin of [undefined, "https://foreign.example", "https://partner.example:8443", "http://partner.example"]) {
+        const denied = (await h.second.publicWidget(a.widgetId, { origin })).data;
+        assert.equal(denied.name, "Descriptor capacity");
+        assert.deepEqual([denied.available, denied.availableCount], [false, 0]);
+      }
+      assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 0);
+      assert.equal(h.writes.length, 0);
       await request(h, a, "descriptor-exhausted");
       assert.equal((await h.store.countPool(ACCOUNT, { widgetId: a.widgetId })).available, 2);
       assert.deepEqual([(await descriptor()).available, (await descriptor()).availableCount], [false, 0]);
@@ -254,7 +261,7 @@ for (const kind of ["memory", "d1"]) {
     const disabled = harness(kind, { disabled: true });
     try {
       const a = await pass(disabled, "Descriptor disabled", 75, ["synthetic-0"]);
-      assert.equal((await disabled.feature.publicWidget(a.widgetId)).data.available, false);
+      assert.equal((await disabled.feature.publicWidget(a.widgetId, { origin: SITE })).data.available, false);
     } finally { disabled.close(); }
   });
 

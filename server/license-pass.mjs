@@ -1270,15 +1270,15 @@ export function createLicensePass({
      * unpublished widgets are one answer, so the endpoint is not an oracle for
      * which tenants are mid-setup.
      */
-    async publicWidget(widgetId) {
+    async publicWidget(widgetId, { origin: requestOrigin } = {}) {
       const id = assertPattern(widgetId, WIDGET_ID, "LICENSE_PASS_WIDGET_NOT_FOUND", 404);
       const config = await store.readConfigByWidget(id);
       if (!config || config.tokenHash === null) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
       const counts = await store.countPool(config.tenantId, config.policyVersion === 2 ? { widgetId: config.widgetId } : {});
       const admissions = config.policyVersion === 2 ? await store.countAdmissions(config.tenantId, config.widgetId) : 0;
       const remaining = config.policyVersion === 2 ? Math.max(0, config.hardLimit - admissions) : counts.available;
-      const policyAvailable = config.policyVersion === 2 && config.allowedOrigins?.length > 0
-        && (!config.passExpiresAt || Date.parse(config.passExpiresAt) > now());
+      let policyAvailable = false;
+      try { assertPassPolicy(config, { origin: requestOrigin, now: now() }); policyAvailable = true; } catch { /* metadata stays readable when this origin cannot request a pass */ }
       let pilotAvailable = false;
       try { assertPassPilot(config, env); pilotAvailable = true; } catch { /* no public admission without the exact pilot */ }
       return {
