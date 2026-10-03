@@ -17,7 +17,7 @@ const nodes = (clock, ids = ["node-1", "node-2"]) => ({ ownerSubject: owner.subj
 const rewards = { snapshotId: "fixture-closed-month", ownerSubject: owner.subjectId, ownerWallet: owner.walletAddress, period: "2026-08", currency: "USD", asset: "UNO", beneficiary: "owner", complete: true, verified: true, valuationVerified: true, valuation: "fixture settled USD snapshot", usdCents: 22000 };
 function harness(t) {
   const db = createSqliteD1();
-  db.exec(readFileSync(new URL("../migrations/0019_trial_plans.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0020_trial_plans.sql", import.meta.url), "utf8"));
   t.after(() => db.close());
   let clock = start;
   let billingSnapshot;
@@ -176,7 +176,7 @@ test("independent SQLite connections reserve atomically, refresh revocations, an
   const path = join(tmpdir(), `nodehub-plan-test-${randomUUID()}.sqlite`);
   const dbA = createSqliteD1({ filePath: path }); const dbB = createSqliteD1({ filePath: path });
   t.after(() => { dbA.close(); dbB.close(); unlinkSync(path); });
-  dbA.exec(readFileSync(new URL("../migrations/0019_trial_plans.sql", import.meta.url), "utf8"));
+  dbA.exec(readFileSync(new URL("../migrations/0020_trial_plans.sql", import.meta.url), "utf8"));
   let clock = start; const make = db => createPlanFoundation({ testMode: true, store: createD1PlanStore({ db }), admissionAfter: start, now: () => clock, resolveTenant: async () => tenant });
   const a = make(dbA), b = make(dbB); await a.status(owner); let calls = 0;
   const results = await Promise.allSettled(Array.from({ length: 30 }, (_, i) => (i % 2 ? a : b).runAI(owner, 1, async () => { calls++; })));

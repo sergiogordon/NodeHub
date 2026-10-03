@@ -35,7 +35,7 @@ Examples: $0, $20 and $120 monthly rewards all produce a $5 preview; $220 produc
 
 ## Identity, durability and enforcement
 
-`migrations/0019_trial_plans.sql` adds a separate admission ledger without backfilling accounts or modifying the existing subscription tables. Unique owner subject and canonical signed wallet prevent reconnects or recreated identities sharing that wallet from receiving another trial. Immutable identity/trial columns and retained ledger rows preserve this decision across account removal. The start derives from server-created, verified tenant provisioning and is durable before the local test sign-in response succeeds. A changed account/subject/wallet binding fails for review instead of starting again.
+`migrations/0020_trial_plans.sql` adds a separate admission ledger without backfilling accounts or modifying the existing subscription tables. Unique owner subject and canonical signed wallet prevent reconnects or recreated identities sharing that wallet from receiving another trial. Immutable identity/trial columns and retained ledger rows preserve this decision across account removal. The start derives from server-created, verified tenant provisioning and is durable before the local test sign-in response succeeds. A changed account/subject/wallet binding fails for review instead of starting again.
 
 This cannot prove that a new wallet and new provider identity are the same human. A stable provider owner identity and the policy for legitimate wallet changes are still required; no claim of complete anti-Sybil protection is made.
 

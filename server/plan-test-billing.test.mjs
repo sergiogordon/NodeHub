@@ -9,7 +9,7 @@ const start = Date.parse("2026-01-01T00:00:00Z");
 const owner = { tenantId: `acct_${"a".repeat(32)}`, organizationId: `org_${"a".repeat(32)}`, subjectId: "synthetic-billing-owner", walletAddress: `0x${"a".repeat(40)}` };
 const reward = (period, usdCents = 22000) => ({ snapshotId: `synthetic-${period}`, ownerSubject: owner.subjectId, ownerWallet: owner.walletAddress, period, currency: "USD", asset: "UNO", beneficiary: "owner", complete: true, verified: true, valuationVerified: true, valuation: "synthetic USD only", usdCents });
 async function harness(t) {
-  const db = createSqliteD1(); db.exec(readFileSync(new URL("../migrations/0019_trial_plans.sql", import.meta.url), "utf8")); t.after(() => db.close());
+  const db = createSqliteD1(); db.exec(readFileSync(new URL("../migrations/0020_trial_plans.sql", import.meta.url), "utf8")); t.after(() => db.close());
   let clock = start, truth, readHook; let reads = 0;
   const reader = Object.assign(async () => { reads++; if (readHook) await readHook(); return structuredClone(truth); }, { testOnly: true });
   const plans = createPlanFoundation({ store: createD1PlanStore({ db }), testMode: true, admissionAfter: start, now: () => clock, readTestBillingSnapshot: reader, resolveTenant: async session => {

@@ -29,7 +29,9 @@ export async function verifyLunaModelAccess(apiKey, fetchImpl = fetch) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
-    const response = await fetchImpl("https://api.openai.com/v1/models/gpt-6-luna", { method: "GET", redirect: "error", signal: controller.signal, headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" } });
+    // workerd rejects redirect:"error" before issuing any request. Manual
+    // returns redirects to the !ok gate below without forwarding credentials.
+    const response = await fetchImpl("https://api.openai.com/v1/models/gpt-6-luna", { method: "GET", redirect: "manual", signal: controller.signal, headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" } });
     if (!response.ok) {
       await response.body?.cancel();
       throw failure(response.status === 401 || response.status === 403 ? "LUNA_KEY_ACCESS_DENIED" : response.status === 404 ? "LUNA_MODEL_UNAVAILABLE" : "LUNA_ACCESS_CHECK_FAILED", 422);

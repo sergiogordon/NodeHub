@@ -122,6 +122,8 @@ export type LicenseMessage = {
 export type LicenseMessagingData = {
   source: "upstream" | "synthetic-fixture";
   sendingEnabled?: boolean;
+  deliveryUnconfirmed?: boolean;
+  deliveryReceipt?: { messageId: string; sentAt: string; body: string };
   replyAssist?: { mode: "model" | "legacy"; provider: string; model: string };
   licenseId: string;
   conversationRef: string | null;
@@ -591,7 +593,12 @@ export function getLicenseManagement(licenseId: string, page: number, fetcher?: 
 }
 
 export function getLicenseMessaging(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal, conversationId?: string) {
-  return readEnvelope<LicenseMessagingData>(`/api/licenses/messaging?licenseId=${encodeURIComponent(licenseId)}&page=${page}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ""}`, fetcher, signal);
+  return readEnvelope<LicenseMessagingData>(`/api/licenses/messaging?licenseId=${encodeURIComponent(licenseId)}&page=${page}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ""}`, fetcher, signal).then(envelope => {
+    if (envelope.data && Object.hasOwn(envelope.data, "deliveryUnconfirmed") && typeof envelope.data.deliveryUnconfirmed !== "boolean") throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
+    const receipt = envelope.data?.deliveryReceipt;
+    if (receipt !== undefined && (!receipt || Object.keys(receipt).sort().join(",") !== "body,messageId,sentAt" || typeof receipt.messageId !== "string" || !receipt.messageId || receipt.messageId.length > 256 || typeof receipt.sentAt !== "string" || !Number.isFinite(Date.parse(receipt.sentAt)) || typeof receipt.body !== "string" || !receipt.body.trim() || receipt.body.length > 5000)) throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
+    return envelope;
+  });
 }
 
 const MESSAGE_ASSIST_STATES = new Set<MessageAssistState>(["ready", "hold", "unavailable", "no_action", "escalation"]);
@@ -1291,6 +1298,12 @@ export class LicenseMessagingError extends Error {
 
 export function licenseMessagingErrorMessage(code: string) {
   const messages: Record<string, string> = {
+    MESSAGING_INPUT_CHANGED: "This conversation changed after review. Refresh it and review your reply again before sending.",
+    MESSAGING_INPUT_ALREADY_CLAIMED: "This conversation already has a send attempt. Refresh it to verify that attempt; do not send the same reply again.",
+    MESSAGING_CONFIRMATION_CHANGED: "Another request is checking this send. Refresh the conversation to verify its result; do not resend.",
+    MESSAGING_STORAGE_UNAVAILABLE: "NodeHub cannot safely confirm delivery right now. Refresh the conversation and check the last send before replying again.",
+    MESSAGING_CONVERSATION_REQUIRED: "Open an existing conversation before reviewing a reply to send.",
+    MESSAGING_PARTICIPANT_MISMATCH: "The provider records disagree about this conversation's recipient. Refresh and verify the selected operator before replying.",
     MESSAGE_ASSIST_IN_PROGRESS: "Draft preparation is already running for your account, possibly in another tab. Wait for it to finish before trying again.",
     PLAN_USAGE_LIMIT_REACHED: "Your monthly draft allowance has been reached. Review existing drafts or check your plan and usage in Settings.",
     AI_ALLOWANCE_REACHED: "Your included AI allowance or cost cap has been reached. Saved drafts remain available. Check Account & plan in Settings.",
