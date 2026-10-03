@@ -1482,9 +1482,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         ulo: { earnings: unknownSupportFact(), kyc: unknownSupportFact(), withdrawals: unknownSupportFact(), taskInventory: unknownSupportFact("NO_VERIFIED_TASK_INVENTORY_READ") },
       };
     },
-    loadConversation: async (session, target) => target.conversationRecord
-      ?? (session.supportFixture ? fixtureMessagingTarget({ licenseId: target.licenseId, page: 1 }, session.supportFixture).conversationRecord
-        : liveData.readMessagingConversation(session, target)),
+    loadConversation: async (session, target) => session.supportFixture
+      ? fixtureMessagingTarget({ licenseId: target.licenseId, page: 1 }, session.supportFixture).conversationRecord
+      : liveData.readMessagingConversation(session, target),
   };
   const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
   const authorizeSupportDelivery = input => authorizeLunaDelivery(input, { runs: supportRuns, settings: lunaSettings, enabled: supportAssistEnabled, selfService: selfServiceLuna });
