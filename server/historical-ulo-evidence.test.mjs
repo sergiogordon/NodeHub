@@ -103,3 +103,23 @@ test("an immutable historical lease revision cannot carry conflicting shares or 
     mutate(input.snapshot.rows[1].historicalLease); assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
   }
 });
+test("distinct historical revisions with overlapping effective intervals fail closed in either row order", () => {
+  for (const reverse of [false, true]) {
+    const input = fixture("historical-owner-share");
+    input.snapshot.rows.push({ ...input.snapshot.rows[0], id: "allocation_2", amountMicros: "9000000", historicalLease: { ...input.snapshot.rows[0].historicalLease, revision: "lease_v3", unoShareBps: 9000, uloShareBps: 1000 } });
+    input.snapshot.coverage.expectedRowCount = 2;
+    if (reverse) input.snapshot.rows.reverse();
+    const result = evaluateHistoricalUloEvidence(input);
+    assert.equal(result.outcome, "unknown"); assert.equal(result.amount, null);
+    assert.deepEqual(result.reasonCodes, ["HISTORICAL_LEASE_INTERVAL_CONFLICT"]);
+  }
+});
+test("adjacent historical revisions use exactly one split at the half-open boundary", () => {
+  const input = fixture("historical-owner-share"), boundary = "2026-09-21T00:00:00Z";
+  input.snapshot.rows[0].historicalLease.validThrough = boundary;
+  input.snapshot.rows.push({ ...input.snapshot.rows[0], id: "allocation_2", earnedAt: boundary, amountMicros: "9000000", historicalLease: { ...input.snapshot.rows[0].historicalLease, revision: "lease_v3", validFrom: boundary, validThrough: input.expected.period.endAt, unoShareBps: 9000, uloShareBps: 1000 } });
+  input.snapshot.coverage.expectedRowCount = 2;
+  assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "6500000");
+  input.snapshot.rows[1].historicalLease.validFrom = "2026-09-20T23:59:59Z";
+  assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
+});

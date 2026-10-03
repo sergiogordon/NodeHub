@@ -98,8 +98,8 @@ export function evaluateHistoricalUloEvidence({ expected, snapshot, contract, no
         || contract.rounding !== "per-allocation-half-away-from-zero"
         || contract.shareParity !== "same-gross-basis-no-recipient-adjustments") return unknown("HISTORICAL_SPLIT_UNVERIFIED");
       const leaseIdentity = JSON.stringify(["leaseId", "licenseId", "ownerSubject", "operatorSubject", "validFrom", "validThrough", "unoShareBps", "uloShareBps"].map(key => lease[key]));
-      if (leaseRevisions.has(lease.revision) && leaseRevisions.get(lease.revision) !== leaseIdentity) return unknown("HISTORICAL_LEASE_REVISION_CONFLICT");
-      leaseRevisions.set(lease.revision, leaseIdentity);
+      if (leaseRevisions.has(lease.revision) && leaseRevisions.get(lease.revision).identity !== leaseIdentity) return unknown("HISTORICAL_LEASE_REVISION_CONFLICT");
+      leaseRevisions.set(lease.revision, { identity: leaseIdentity, from: instant(lease.validFrom), through: instant(lease.validThrough) });
       // Rounded owner-net micros cannot be inverted to reconstruct exact ULO
       // micros. Require the certified gross amount and verify the owner share
       // against it before independently rounding the operator share.
@@ -108,6 +108,13 @@ export function evaluateHistoricalUloEvidence({ expected, snapshot, contract, no
       if (roundedRatio(gross, lease.unoShareBps, 10000) !== amount) return unknown("HISTORICAL_OWNER_AMOUNT_MISMATCH");
       total += roundedRatio(gross, lease.uloShareBps, 10000);
     }
+  }
+  // Different revision IDs cannot describe simultaneous effective states for
+  // this one bound lease. Half-open adjacent intervals remain valid. Sorting
+  // unique revisions avoids a quadratic comparison on large allocation walks.
+  const intervals = [...leaseRevisions.values()].sort((a, b) => a.from - b.from);
+  for (let index = 1; index < intervals.length; index++) {
+    if (intervals[index - 1].through > intervals[index].from) return unknown("HISTORICAL_LEASE_INTERVAL_CONFLICT");
   }
   return {
     contractVersion: HISTORICAL_ULO_CONTRACT_VERSION, outcome: "evidence_verified",

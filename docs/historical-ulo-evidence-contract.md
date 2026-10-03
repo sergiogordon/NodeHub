@@ -39,7 +39,7 @@ Two evidence bases are defined:
 | Basis | Required proof |
 | --- | --- |
 | `direct-ulo-credit` | Actual recognized operator-net UP credits, each bound to claimant subject, license, lease, earning period and permitted reward category. |
-| `historical-owner-share` | Certified gross UP amounts with independently rounded owner/operator allocations, plus the immutable lease revision effective at each earning instant, its owner/operator identities and complementary shares. Provider certification must establish matching gross basis, absence of recipient-specific adjustments, certified gross representation and independent per-recipient half-away-from-zero rounding. Rounded owner-net micros alone are insufficient. |
+| `historical-owner-share` | Certified gross UP amounts with independently rounded owner/operator allocations, plus the immutable lease revision effective at each earning instant, its owner/operator identities and complementary shares. Distinct revisions of this bound lease must have nonoverlapping half-open effective intervals; adjacent revisions are valid. Provider certification must establish matching gross basis, absence of recipient-specific adjustments, certified gross representation and independent per-recipient half-away-from-zero rounding. Rounded owner-net micros alone are insufficient. |
 
 For the second basis, a certified gross allocation of 10,000,000 micros at
 historical UNO45%/ULO55% verifies 4,500,000 owner and 5,500,000 operator micros.
