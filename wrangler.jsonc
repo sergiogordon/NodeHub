@@ -80,6 +80,8 @@
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
         "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",
+        // Reviewed schema maintenance: pass writes resume in a separate release.
+        "NODEHUB_LICENSE_PASS_WRITES_FROZEN": "1",
         // Requires separately verified 0017/0018 schema. Every account remains
         // off until its owner submits a key and accepts data/spend terms.
         "SUPPORT_ASSIST_SELF_SERVICE": "1",
@@ -137,6 +139,8 @@
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
         "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",
+        // Reviewed schema maintenance: pass writes resume in a separate release.
+        "NODEHUB_LICENSE_PASS_WRITES_FROZEN": "1",
         // Requires separately verified 0017/0018 schema. Every account remains
         // off until its owner submits a key and accepts data/spend terms.
         "SUPPORT_ASSIST_SELF_SERVICE": "1",
