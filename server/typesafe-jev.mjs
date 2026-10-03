@@ -128,7 +128,7 @@ function promisesTimeline(clause) {
   // subordinate/alternative assertion cannot borrow its interrogative scope.
   const embedded = /\b(?:until|before|after|once|while|that|as|because|since|although|though|whereas|except|if|or)\b/i.test(clause);
   const timingQuestion = /^(?:when|how long|what time)\b[^?]+\?$/i.test(clause)
-    && !/[,;:()\[\]{}\u2013\u2014]|--|\s-\s/.test(clause);
+    && !/[,;:()[\]{}\u2013\u2014]|--|\s-\s/.test(clause);
   const helpQuestion = /^how (?:can|could|may) (?:i|we) (?:help|assist) (?:you )?today\?$/i.test(clause);
   if (!embedded && (timingQuestion || helpQuestion)) return false;
   if (/^(?:thanks|thank you)(?: for (?:the|your) (?:update|message|details|information))? today[.!]?$/i.test(clause)) return false;
