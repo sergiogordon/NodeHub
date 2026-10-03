@@ -1,5 +1,5 @@
 // Local-only browser verification. Browser dependencies stay outside the project.
-/* global document */
+/* global document, window */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -163,8 +163,72 @@ try {
     await page.locator(".license-pass-settings-section").screenshot({ path: resolve(evidence, `portal-${width}.png`) });
     views.push({ width, overflow: false, screenshot: `portal-${width}.png` });
   }
+  // Exercise the actual Licenses -> License Pass handoff against an intentionally
+  // small synthetic catalog. The selected license is one the real local BFF
+  // fixture owns. Pool commands still reach that BFF; only the read-only catalog
+  // is simulated, and the initial pass read is held to expose the async reset.
+  const beforeHandoff = await selectedConfig();
+  await owner({ action: "remove-pool", widgetId: passes[0].id, expectedRevision: beforeHandoff.widget.revision, entryIds: [beforeHandoff.poolEntries[0].entryId] });
+  const handoffContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await handoffContext.route("**/*", route => new URL(route.request().url()).origin === "http://127.0.0.1:8897" ? route.continue() : route.abort());
+  const handoffPage = await handoffContext.newPage();
+  handoffPage.on("pageerror", error => errors.push(error.message));
+  await handoffPage.route(/\/api\/licenses\/inventory(?:\?.*)?$/, route => {
+    const licenses = passes.map(({ licenseId }, index) => ({ id: licenseId, alias: `Synthetic handoff ${index + 1}`, isBound: false, isLeased: false, flagged: false, inTransit: false }));
+    const fetchedAt = new Date().toISOString();
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ version: 1, route: "/api/licenses/inventory", state: "ok", sources: [], data: {
+      source: "synthetic-fixture", delivery: "full", licenses, groups: [], groupsError: null, activationCredits: 0,
+      summary: { totalLicensesCount: 2, activeLicensesCount: 0, leasedLicensesCount: 0, boundLicensesCount: 0 },
+      providerTotal: 2, indexedAt: fetchedAt, fetchedAt, counts: { all: 2, reporting: 0, leased: 0, bound: 0, flagged: 0, transit: 0 },
+      coverage: { state: "complete", indexedCount: 2, providerTotal: 2, indexedAt: fetchedAt, detailsComplete: true, metadataComplete: true },
+    } }) });
+  });
+  let releasePassRead;
+  const heldPassRead = new Promise(resolve => { releasePassRead = resolve; });
+  let holdInitialRead = true;
+  await handoffPage.route("**/api/license-pass/passes**", async route => {
+    if (holdInitialRead && route.request().method() === "GET") {
+      holdInitialRead = false;
+      await heldPassRead;
+    }
+    return route.fallback();
+  });
+  const handoffButton = name => handoffPage.getByRole("button", { name, exact: true });
+  try {
+    await handoffPage.goto("http://127.0.0.1:8897/#/licenses");
+    if (await handoffButton("Continue with essential cookies").isVisible()) await handoffButton("Continue with essential cookies").click();
+    await handoffPage.getByRole("checkbox", { name: "Select Synthetic handoff 1", exact: true }).check();
+    await handoffButton("Add to pool").click();
+    await handoffPage.getByText("Loading durable dispenser configuration…", { exact: true }).waitFor();
+    releasePassRead();
+    await handoffPage.locator(".license-pass-settings-section").waitFor();
+    const picked = () => handoffPage.getByRole("checkbox", { name: "Deselect Synthetic handoff 1 for pool configuration", exact: true });
+    assert.equal(await picked().isChecked(), true, "the late initial read must preserve handed-off rows");
+    assert.equal(await handoffButton("Add selected to pool").isEnabled(), true);
+    await handoffButton("Refresh pass").click();
+    await handoffPage.locator(".license-pass-settings-section").waitFor();
+    assert.equal(await picked().isChecked(), true, "refresh must preserve the account-scoped handoff");
+    await handoffButton("New License Pass").click();
+    await handoffPage.locator("#license-pass-name").fill("Handoff destination");
+    await handoffButton("Create paused pass").click();
+    await handoffButton("Save configuration").waitFor();
+    assert.equal(await picked().isChecked(), true, "creating the destination must retain the selected licenses");
+    await handoffPage.locator("#license-pass-name").fill("Canceled destination edit");
+    await handoffButton("Cancel edits").click();
+    assert.equal(await picked().isChecked(), true, "canceling form edits must preserve the handoff");
+    await handoffPage.locator(".license-pass-inventory-panel").screenshot({ path: resolve(evidence, "handoff-selected.png") });
+    const addedHandoff = handoffPage.waitForResponse(response => response.url().endsWith("/api/license-pass/passes") && response.request().postDataJSON()?.action === "add-pool");
+    await handoffButton("Add selected to pool").click();
+    const handoffResponse = await addedHandoff;
+    assert.equal(handoffResponse.status(), 200);
+    const destination = (await handoffResponse.json()).data;
+    assert.deepEqual(destination.poolEntries.map(entry => entry.licenseId), [passes[0].licenseId]);
+    await handoffPage.waitForFunction(() => document.querySelector(".license-pass-selection-summary strong")?.textContent === "0 selected");
+    await handoffPage.evaluate(() => { window.location.hash = "#/licenses"; });
+    assert.equal(await handoffPage.getByRole("checkbox", { name: "Select Synthetic handoff 1", exact: true }).isChecked(), false, "successful pool addition clears the shared handoff");
+  } finally { releasePassRead(); await handoffContext.close(); }
   assert.deepEqual(errors, []);
-  const result = { mode: "local-synthetic-only", browser: "headless Chromium", passes: passes.map(({ name, share, licenseId }) => ({ name, unoSharePercentage: 100 - share, uloSharePercentage: share, licenseId })), asymmetricProviderUnoConversions: [55, 75], repeatedCancelledEdits: true, rotationPreservesPause: true, pauseResume: true, staleEditRecovery: true, lostSaveResponseRecovery: true, lostCreateResponseRecovery: true, repeatedUncertainCreateBlocked: true, errors, views };
+  const result = { mode: "local-synthetic-only", browser: "headless Chromium", passes: passes.map(({ name, share, licenseId }) => ({ name, unoSharePercentage: 100 - share, uloSharePercentage: share, licenseId })), asymmetricProviderUnoConversions: [55, 75], repeatedCancelledEdits: true, rotationPreservesPause: true, pauseResume: true, staleEditRecovery: true, lostSaveResponseRecovery: true, lostCreateResponseRecovery: true, repeatedUncertainCreateBlocked: true, asyncLicenseHandoffPreserved: true, handoffSurvivesRefreshCreateAndCancel: true, handoffPoolAdditionClearsSelection: true, errors, views };
   writeFileSync(resolve(evidence, "browser-check.json"), JSON.stringify(result, null, 2) + "\n");
   console.log(JSON.stringify(result));
 } finally { await browser.close(); }

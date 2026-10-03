@@ -3,7 +3,6 @@
   "executionEnvironment": "unetwork-uno-dashboard cloud; Node 24.19.0; Linux",
   "sourceHead": "b1aeaff00dcece235f719398224e20951cc52914",
   "main": "a106a4945c65defd327a54935f608ef02d611598",
-  "implementationHead": "709bb26b4882a006c8afdff5871c4469c87d0d46",
   "verification": {
     "command": "NODE_USE_ENV_PROXY=1 npm run verify",
     "status": "passed",
@@ -39,13 +38,21 @@
     ],
     "postReviewRerun": [
       "full verify",
-      "focused memory/D1 regressions",
-      "License Pass browser suite",
+      "final lint after browser fixture update",
+      "License Pass browser suite including controlled async handoff",
       "production Worker dry-run"
-    ]
+    ],
+    "schemaValidationSql": {
+      "mode": "local-synthetic-sqlite",
+      "preflightStatements": 12,
+      "postflightStatements": 14,
+      "seededLegacyImport": "passed",
+      "driftDetection": "passed",
+      "remoteCommandsExecuted": 0
+    }
   },
   "browser": {
-    "licensePass": "passed; 375/768/1280/1440; lost save/create response and stale edit recovery",
+    "licensePass": "passed; 375/768/1280/1440; stale edit, lost save/create responses, async Licenses handoff, refresh/create/cancel preservation, actual local pool addition and shared selection clearing",
     "settings": {
       "flows": 11,
       "layouts": 8
@@ -57,19 +64,22 @@
     "externalProviderWrites": 0
   },
   "ci": {
-    "head": "350636936cff54d0180f83800c5ae635e60236cd",
-    "runId": 37094435696,
+    "head": "3f8dc1bd10b08f1a5658de91799eaa0a4e14e146",
+    "runId": 37095662051,
     "conclusion": "success",
-    "scope": "earlier implementation head; final exact-head result is tracked on PR39"
+    "scope": "previous head; final exact-head result is tracked on PR39"
   },
   "officialCodeReview": {
     "initialReviewedHead": "350636936cff54d0180f83800c5ae635e60236cd",
     "findings": [
       "P1 legacy public claim reservation-only flow",
-      "P2 widget availability ignoring lifetime capacity/expiry"
+      "P2 widget availability ignoring lifetime capacity/expiry",
+      "P2 late editor read clears account-scoped Licenses handoff"
     ],
     "fixHead": "709bb26b4882a006c8afdff5871c4469c87d0d46",
-    "finalResult": "tracked on PR39; must cover its final remote head"
+    "finalResult": "tracked on PR39; must cover its final remote head",
+    "additionalReviewedHead": "3f8dc1bd10b08f1a5658de91799eaa0a4e14e146",
+    "additionalFix": "separate pool selection from form resets; controlled async browser regression passes"
   },
   "published": "feature branch only; PR39 is the single merge path",
   "built": true,
@@ -87,5 +97,12 @@
     "libraryFile": "libfile_ca367f1a5bfc8191b6494ccb8b2de71f",
     "expectedHead": "99034146d4f9e68616e51751cc93fa4c8b8691c9",
     "state": "blocked: prescribed materialization failed twice; no bytes or hash verified; no source imported"
+  },
+  "issuanceFixCommit": "709bb26b4882a006c8afdff5871c4469c87d0d46",
+  "verifiedWorkingTreeParent": "3f8dc1bd10b08f1a5658de91799eaa0a4e14e146",
+  "verifiedSourceFiles": {
+    "server/license-pass.mjs": "6add341ebdba4d82f13613f61ef9d2ac0ece5ced2f16ccac072c59ae3704bdce",
+    "src/components/dispenser-workspace.tsx": "5a3f92de40e58ce71161ed2a2bda1d6d20c14babbcf749eb085db7109d7bb631",
+    "scripts/license-pass-browser-check.mjs": "1bd9a0c7a669a30d82d5c0ea1fb176ed71875b44c4d2680d1051ea96242bbb39"
   }
 }

@@ -24,8 +24,11 @@ Tokens are generated locally only following the explicit integration-token
 action. They are displayed once, stored hashed, and absent from frame URLs,
 activity and account lists. Rotation invalidates the previous token and preserves
 the pass's pause state. Resume and pause are separate actions. Unsaved edits can
-be canceled; selecting a pass or changing account clears transient tokens and
-selection. Responses from an obsolete selection are discarded. Revision checks
+be canceled; selecting a pass clears transient tokens, and changing account also
+clears pool selection. License selections handed off from Licenses
+survive asynchronous reads, refresh, new-pass creation and canceling form edits;
+explicit clearing and successful pool actions clear the shared handoff.
+Responses from an obsolete selection are discarded. Revision checks
 reject stale concurrent settings updates instead of overwriting them.
 
 `/api/license-pass/passes` adds authenticated list/create/update operations.
@@ -159,6 +162,11 @@ writes evidence at 375, 768, 1280 and 1440 px. It accepts no deployed target.
 
 ## Exact prerequisites before a production mutation
 
+The detailed parent-review procedure, including the required legacy-write
+freeze, read-only preflight/postflight SQL, staged receipts and rollback limits,
+is in `license-pass-schema-release-plan.md`. No remote command in that plan has
+been executed by this task.
+
 1. Resolve every official PR39 Code Review finding and require successful Verify
    CI on the exact final remote head. Recheck main for drift. No second multi-pass
    PR or alternate merge branch is needed.
@@ -169,6 +177,9 @@ writes evidence at 375, 768, 1280 and 1440 px. It accepts no deployed target.
    staging, then production, through the separately authorized schema lane.
    Support migrations 0017/0018 already on main must remain intact; the local
    replay checks cover applying the earlier reserved migration after 0017.
+   Freeze License Pass configuration/pool writes across the legacy-to-V2 import
+   and deployment interval; issuance-off alone does not prevent legacy edits
+   from diverging from the imported definitions.
 3. Only after both databases satisfy the reviewed schema, separately authorize
    merging PR39. A main merge triggers the normal staging-first deployment and
    then production. Do not merge first and discover missing tables at runtime;

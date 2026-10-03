@@ -49,6 +49,12 @@ a lost committed save response and a lost committed create response. Uncertain
 commands block further mutations until Refresh pass reads the saved state;
 repeated clicks after an interrupted create leave exactly one new paused pass.
 Screenshots exclude integration tokens.
+The official handoff regression uses a controlled delayed initial pass read and
+a small synthetic complete catalog. It follows the actual Licenses bulk action,
+keeps selection through refresh, new destination creation and canceled form
+edits, adds the license through the real local BFF and verifies the shared
+selection clears on success. `handoff-selected.png` records the selected rows
+and enabled pool action without an integration token.
 
 Current-main regression scripts also pass:
 
@@ -81,8 +87,17 @@ and the widget's incomplete availability calculation. Both are corrected in
 browser suite and production Worker dry-run passed again after these changes.
 Final review and CI outcomes are recorded on PR39 to avoid changing the reviewed
 head solely to embed its own commit identifier or later Actions result.
+The next official review found an asynchronous editor reset discarding the
+Licenses handoff. Pool selection is now separate from form resets; account
+boundaries and explicit selection/pool actions retain their clearing behavior.
+Full verify, final lint and the expanded browser suite pass after this fix.
+The proposed schema release plan and its read-only preflight/postflight SQL
+also pass local SQLite validation with a seeded legacy import and deliberate
+drift detection. No command was executed against a remote database.
 
 See `license-pass-multipass-rollout.md` for the schema-first release prerequisite
 and `overnight-nodehub-assessment.md` for the staged acceptance failure and
 bounded trial/CCV backlog. Issuance, paid billing and reward review remain off;
 the user's nightly digest investigation hold is preserved.
+`license-pass-schema-release-plan.md` gives the exact parent-review sequence,
+write-compatibility freeze, preservation evidence and recovery limits.

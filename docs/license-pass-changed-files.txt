@@ -10,6 +10,7 @@ docs/evidence/license-pass/current-main-settings/after-light-768.png
 docs/evidence/license-pass/current-main-settings/before-1440.png
 docs/evidence/license-pass/current-main-settings/lease-preferences-review.png
 docs/evidence/license-pass/current-main-settings/report.json
+docs/evidence/license-pass/handoff-selected.png
 docs/evidence/license-pass/luna-settings-report.json
 docs/evidence/license-pass/luna-support-report.json
 docs/evidence/license-pass/message-drafting-report.json
@@ -23,6 +24,9 @@ docs/evidence/license-pass/verification-20261002.json
 docs/evidence/license-pass/verification.json
 docs/license-pass-changed-files.txt
 docs/license-pass-multipass-rollout.md
+docs/license-pass-schema-postflight.sql
+docs/license-pass-schema-preflight.sql
+docs/license-pass-schema-release-plan.md
 docs/license-pass-security-review.md
 docs/license-pass-validation.md
 docs/overnight-nodehub-assessment.md

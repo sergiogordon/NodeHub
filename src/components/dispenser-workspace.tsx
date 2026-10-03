@@ -103,6 +103,9 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const [activityNotice, setActivityNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Pool selections belong to the account-scoped Licenses handoff, not the
+  // settings draft. Only an account boundary or explicit selection/pool action
+  // clears them; a late configuration read must not discard that handoff.
   const resetEditor = (next: LicensePassConfigData | null) => {
     setName(next?.widget?.name ?? "");
     setPublicTerms(next?.widget?.terms ?? "Each successful request issues one lease code. Keep it private and redeem it in the official Unetwork app.");
@@ -117,7 +120,6 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     setActivityLoaded(false);
     setActivityLoading(false);
     setCreating(false);
-    setSelectedIds(new Set());
   };
   const load = async (widgetId?: string) => {
     const generation = ++epoch.current;
@@ -154,6 +156,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
 
   useEffect(() => {
     resetEditor(null);
+    setSelectedIds(new Set());
     setWorking(false);
     setRefreshRequired(false);
     setConfig(null);

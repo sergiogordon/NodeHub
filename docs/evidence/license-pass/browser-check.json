@@ -26,6 +26,9 @@
   "lostSaveResponseRecovery": true,
   "lostCreateResponseRecovery": true,
   "repeatedUncertainCreateBlocked": true,
+  "asyncLicenseHandoffPreserved": true,
+  "handoffSurvivesRefreshCreateAndCancel": true,
+  "handoffPoolAdditionClearsSelection": true,
   "errors": [],
   "views": [
     {
