@@ -285,9 +285,15 @@ it("historical exceptions are complete fact frames rather than suffixes of provi
         const draft = `${outcome} ${relation} ${past}.`;
         assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
       }
-  for (const prefix of ["", "You said ", "You reported that ", "According to your message "])
+  for (const prefix of ["", "You said ", "You reported that ", "According to your message ", "According to your message, "])
     for (const fact of ["the app stopped working today", "the device was offline on Monday"]) {
       const draft = `${prefix}${fact}.`;
       assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
     }
+  for (const draft of [
+    "According to your message, your payout arrives after the app stopped working today.",
+    "Your payout arrives because, according to your message, the app stopped working today.",
+    "According to your message, the app stopped working today, so your payout arrives.",
+    "According to your message, the app stopped working today and your payout arrives tomorrow.",
+  ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });

@@ -62,6 +62,24 @@ test("completed refusals retain a fixed diagnostic in either phase without leaki
   }
 });
 
+test("grounding failures in either phase and failed final tone retain fixed private diagnostics", async () => {
+  const privateDraft = "Your account has been verified. PRIVATE_CUSTOMER_CONTENT";
+  for (const phase of [1, 2]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === phase ? { ...output, customerDraft: privateDraft, usedPolicyIds: ["low-rewards"], claimSupport: [{ claim: privateDraft, sourceIds: ["low-rewards"] }] } : output)) });
+    const result = await provider.generate(request);
+    assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
+    assert.equal(result.usage.calls.at(-1).validationFailure, "CLAIM_GROUNDING_FAILED");
+    assert.equal(calls, phase); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_CUSTOMER_CONTENT/);
+  }
+  let calls = 0;
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? output : { ...output, toneCheck: { ...tone, sympathetic: false } })) });
+  const result = await provider.generate(request);
+  assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_TONE_REVIEW_FAILED");
+  assert.equal(result.usage.calls.at(-1).validationFailure, "TONE_REVIEW_FAILED");
+  assert.equal(calls, 2);
+});
+
 test("no-reply empty strings normalize to absence, but substantive hidden drafts reject", async () => {
   for (const draft of [null, "", "  ", "Send this despite no reply needed"]) {
     let calls = 0;

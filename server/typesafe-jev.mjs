@@ -80,6 +80,9 @@ function localInstructionOrder(clause) {
 }
 
 function historicalObservation(clause) {
+  // This attribution has an optional introductory comma. Normalize only that
+  // fixed prefix; any other comma still denotes an unrecognized fact frame.
+  clause = clause.replace(/^according to your message,\s+/i, "According to your message ");
   if (clause.includes(",") || PRESENT_AUXILIARY.test(clause)
     || COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause)) return false;
   const dates = [...clause.matchAll(new RegExp(TIME_REFERENCE.source, "ig"))];

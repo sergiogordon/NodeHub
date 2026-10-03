@@ -78,6 +78,10 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
     async generate(packet) {
       const usage = { version: SUPPORT_PILOT.version, calls: [] };
       const fail = code => ({ ...unavailable(code), usage });
+      const invalid = (category, code) => {
+        usage.calls.at(-1).validationFailure = category;
+        return fail(code);
+      };
       if (JSON.stringify(packet).length + CCV_SUPPORT_RUNTIME_SKILL.length > 64_000) return fail("MODEL_INPUT_TOO_LARGE");
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -164,18 +168,18 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         const firstResult = validateResponse(await readResponse(first));
         if (firstResult.errorCode) return fail(firstResult.errorCode);
         const initial = firstResult.value;
-        if (initial.customerDraft && !customerTextIsSourceSafe(initial.customerDraft)) { usage.calls.at(-1).validationFailure = "CUSTOMER_TEXT_UNSAFE"; return fail("MODEL_OUTPUT_INVALID"); }
-        if (!validateClaimGrounding(initial, packet)) return fail("MODEL_UNGROUNDED_CLAIM");
+        if (initial.customerDraft && !customerTextIsSourceSafe(initial.customerDraft)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_OUTPUT_INVALID");
+        if (!validateClaimGrounding(initial, packet)) return invalid("CLAIM_GROUNDING_FAILED", "MODEL_UNGROUNDED_CLAIM");
         const response = initial.replyNeeded === false ? null : await call("tone_review", initial);
         if (response && !response.ok) return fail(response.status === 429 ? "MODEL_RATE_LIMITED" : "MODEL_REQUEST_FAILED");
         const finalResult = response ? validateResponse(await readResponse(response)) : { value: initial };
         if (finalResult.errorCode) return fail(finalResult.errorCode);
         const parsed = finalResult.value;
-        if (!validateClaimGrounding(parsed, packet)) return fail("MODEL_UNGROUNDED_CLAIM");
+        if (!validateClaimGrounding(parsed, packet)) return invalid("CLAIM_GROUNDING_FAILED", "MODEL_UNGROUNDED_CLAIM");
         const draft = parsed.replyNeeded && typeof parsed.customerDraft === "string" && parsed.customerDraft.trim() ? parsed.customerDraft.trim() : null;
-        if (draft && (draft.length > 5000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(draft))) return fail("MODEL_OUTPUT_INVALID");
-        if (draft && (!parsed.toneCheck || ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare"].some(key => parsed.toneCheck[key] !== true) || typeof parsed.toneCheck.revised !== "boolean")) return fail("MODEL_TONE_REVIEW_FAILED");
-        if (draft && !customerTextIsSourceSafe(draft)) { usage.calls.at(-1).validationFailure = "CUSTOMER_TEXT_UNSAFE"; return fail("MODEL_UNSUPPORTED_CLAIM"); }
+        if (draft && (draft.length > 5000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(draft))) return invalid("DRAFT_INVALID", "MODEL_OUTPUT_INVALID");
+        if (draft && (!parsed.toneCheck || ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare"].some(key => parsed.toneCheck[key] !== true) || typeof parsed.toneCheck.revised !== "boolean")) return invalid("TONE_REVIEW_FAILED", "MODEL_TONE_REVIEW_FAILED");
+        if (draft && !customerTextIsSourceSafe(draft)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_UNSUPPORTED_CLAIM");
         return {
           intent: parsed.intent.slice(0, 96), summary: parsed.issueSummary.slice(0, 1200), draft,
           replyNeeded: parsed.replyNeeded,
