@@ -4,7 +4,7 @@ import { confirmLicenseMessage, createSupportRun, submitSupportRunFeedback, reco
 import { formatDate, formatTimestampUtc, formatRewards } from "../lib/reward-format";
 import { supportRunAttempts } from "../lib/support-run-attempts";
 import type { SupportDataView } from "../lib/support-data";
-import { clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
+import { acceptMessageDeliveryReceipt, clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
 import { startResourceRead, type Resource } from "../lib/resource-state";
@@ -263,6 +263,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const [preview, setPreview] = useState<LicenseMessagePreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const processedReceipt = useRef("");
   const [notice, setNotice] = useState("");
   const [messageQuery, setMessageQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -352,13 +353,29 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     if (queued) writeMessageDraft(queued.identity, queued.licenseId, queued.value);
   }, [draftKey]);
 
+  useEffect(() => {
+    const snapshot = result?.identity === readIdentity ? result.data : null;
+    if (!result?.loading && !result?.refreshing && !result?.error && !result?.refreshError && typeof snapshot?.deliveryUnconfirmed === "boolean") setUncertain(snapshot.deliveryUnconfirmed);
+    const receipt = snapshot?.deliveryReceipt;
+    if (!receipt || result?.loading || result?.refreshing || result?.error || result?.refreshError || draftHydratedKey !== draftKey) return;
+    const key = `${draftKey}:${receipt.messageId}`;
+    if (processedReceipt.current === key) return;
+    processedReceipt.current = key;
+    if (!acceptMessageDeliveryReceipt(identity, draftStorageKey, receipt.messageId)) return;
+    setPreview(null); setUncertain(false);
+    if (draft.trim() === receipt.body) { setDraft(""); clearMessageDraft(identity, draftStorageKey); setSupportRun(null); setAssistApplied(false); }
+    setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(receipt.sentAt)} UTC.`);
+    onSent?.();
+  }, [result, readIdentity, draftHydratedKey, draftKey, draft, identity, draftStorageKey, onSent]);
+
   const current = result?.identity === readIdentity ? result : null;
   if (!current || (current.loading && !current.data)) return <Card aria-busy="true"><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license messaging…</CardContent></Card>;
   if (current.error && !current.data) return <Card className="state-callout"><CardHeader><CardTitle>Messages with ULO</CardTitle></CardHeader><CardContent><p role="alert" className="text-sm">{current.error}</p>{current.errorCode && <details className="message-diagnostics"><summary>Diagnostic details</summary><code>{current.errorCode}</code>{current.requestId && <p>Request: <code>{current.requestId}</code></p>}</details>}<Button className="mt-4" variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}><RefreshCw size={14} aria-hidden="true" />Try again</Button></CardContent></Card>;
   const data = current.data;
   if (!data) return null;
   const conversation = data.conversation;
-  const eligible = data.eligibility.isEligible && !conversation?.isArchived && !uncertain;
+  const deliveryUnconfirmed = uncertain || data.deliveryUnconfirmed === true;
+  const eligible = data.eligibility.isEligible && !conversation?.isArchived && !deliveryUnconfirmed;
   const sendingEnabled = data.sendingEnabled === true && (!supportRun || supportRun.availability !== 'generated' || supportRun.deliveryPermission === "manual_send");
   const archived = conversation?.isArchived === true;
   const displayAlias = licenseAlias?.trim() || data.alias || "this license";
@@ -439,7 +456,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     try {
       const value = await confirmLicenseMessage(preview.confirmationId, licenseId, controller.signal);
       if (controller.signal.aborted) return;
-      if (value.state === "verified") { setDraft(""); clearMessageDraft(identity, draftStorageKey); setUncertain(false); setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`); setRetry(count => count + 1); onSent?.(); }
+      if (value.state === "verified") { setDraft(""); clearMessageDraft(identity, draftStorageKey); if (value.messageId) acceptMessageDeliveryReceipt(identity, draftStorageKey, value.messageId); setPreview(null); setSupportRun(null); setAssistApplied(false); setUncertain(false); setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`); setRetry(count => count + 1); onSent?.(); }
       else { setUncertain(true); setNotice("The upstream result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); }
     } catch (error) { if (!controller.signal.aborted) { setUncertain(true); setNotice("The message result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
     finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }
@@ -454,7 +471,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs"><span className="metric-label">Quick links</span><a className="section-link" href={operatorContextHref("#/licenses", { licenseId: createLicenseRouteRef(identity, licenseId) })}>License detail <ArrowUpRight size={14} aria-hidden="true" /></a><a className="section-link" href={operatorContextHref("#/nodes", { licenseId: createLicenseRouteRef(identity, licenseId) })}>Node performance <ArrowUpRight size={14} aria-hidden="true" /></a><a className="section-link" href={operatorContextHref("#/trends", { licenseId: createLicenseRouteRef(identity, licenseId) })}>Reward history <ArrowUpRight size={14} aria-hidden="true" /></a></div></details>
       {archived && <p role="status" className="state-callout p-3 text-sm">Unetwork reports this conversation as archived. The returned history stays readable here; refresh before replying to confirm the thread is still open.</p>}
       {conversation ? <MessageList conversation={conversation} query={messageQuery} unreadOnly={unreadOnly} onQueryChange={setMessageQuery} onUnreadOnlyChange={setUnreadOnly} /> : <div className="flex items-start gap-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-inset)] p-5 text-sm"><LockKeyhole size={18} className="mt-0.5 shrink-0 text-[var(--text-subtle)]" aria-hidden="true" /><p className="leading-6 text-[var(--text-muted)]">No conversation has been returned for this active lease yet. If eligibility remains positive, the provider can create the lease conversation when the first message is accepted.</p></div>}
-      {!eligible ? <div className="message-inline-error" role="note"><LockKeyhole size={17} aria-hidden="true" /><p>{uncertain ? "Check the last send result before replying again." : reasonLabel(data.eligibility.reason)}</p></div>
+      {!eligible ? <div className="message-inline-error" role="note"><LockKeyhole size={17} aria-hidden="true" /><p>{deliveryUnconfirmed ? "Check the last send result before replying again. Refresh this conversation to verify it; do not resend the same reply." : reasonLabel(data.eligibility.reason)}</p></div>
         : preview ? <MessageReview preview={preview} draft={draft} busy={busy} onConfirm={() => void sendConfirmed()} onBack={() => setPreview(null)} />
           : <div className="message-composer">
             <div className="message-composer-heading">
@@ -482,7 +499,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
             </div>
             <details className="message-optional-details message-template-disclosure"><summary>Templates</summary><fieldset disabled={busy}><TemplateTools identity={identity} draft={draft} templates={templates} onTemplatesChange={setTemplates} onInsert={template => { if (busy) return; setDraft(renderMessageTemplate(template.body, templateContext)); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} onNotice={setNotice} /></fieldset></details>
           </div>}
-      {uncertain && <Button variant="outline" size="sm" disabled={busy} onClick={() => { setUncertain(false); setNotice(""); setRetry(value => value + 1); }}><CheckCircle2 size={14} aria-hidden="true" />Refresh and check current conversation</Button>}
+      {deliveryUnconfirmed && <Button variant="outline" size="sm" disabled={busy} onClick={() => { setNotice(""); setRetry(value => value + 1); }}><CheckCircle2 size={14} aria-hidden="true" />Refresh and check current conversation</Button>}
       {notice && <p role="status" className="rounded-lg border border-[var(--border)] p-3 text-sm leading-5 text-[var(--text-muted)]">{notice}</p>}
 
     </div>
