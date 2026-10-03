@@ -31,10 +31,17 @@ test("preservation digest ignores new columns/order but detects old code/terms/h
   assertZeroCounts([{ n: 0 }]);
 });
 test("staging gate checks repeated writes and fails if a single route escapes the freeze", async () => {
-  for (const escaped of [false, true]) {
+  for (const [includeMultipass, escapedPath] of [[false, null], [false, "/api/public/license-pass/claim"], [true, null], [true, "/api/license-pass/passes"]]) {
     const results = [];
-    await runLicensePassFreezeAcceptance({ record: (name, ok) => results.push({ name, ok }), call: async (path, options = {}) => options.method === "POST" ? { status: escaped && path.endsWith("claim") ? 200 : 503, json: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } } : path.endsWith("config") ? { status: 200, json: { maintenance: { passWritesFrozen: true } } } : { status: 200 } });
-    assert.equal(results.some(result => !result.ok), escaped); assert.equal(results.length, 12);
+    const calls = [];
+    await runLicensePassFreezeAcceptance({ includeMultipass, record: (name, ok) => results.push({ name, ok }), call: async (path, options = {}) => {
+      calls.push([path, options.method ?? "GET"]);
+      if (options.method === "POST") return { status: path === escapedPath ? 200 : 503, json: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } };
+      if (path.endsWith("passes")) return { status: 200, json: { data: { maintenance: { passWritesFrozen: true }, passes: [] } } };
+      return path.endsWith("config") ? { status: 200, json: { maintenance: { passWritesFrozen: true } } } : { status: 200 };
+    } });
+    assert.equal(results.some(result => !result.ok), escapedPath !== null); assert.equal(results.length, includeMultipass ? 15 : 12);
+    assert.equal(calls.filter(([path, method]) => path === "/api/license-pass/passes" && method === "POST").length, includeMultipass ? 2 : 0);
   }
 });
 test("real SQLite schema must match the pinned table and all four indexes", async t => {
