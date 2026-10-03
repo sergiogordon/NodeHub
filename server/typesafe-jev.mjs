@@ -7,6 +7,7 @@
  * human-review decision.
  */
 import { classifyUloMessage } from "./message-assist.mjs";
+import { supportCourtesyPrefixLength } from "./support-reply-courtesy.mjs";
 
 export const TYPESAFE_JEV_VERSION = "typesafe-jev-v1";
 export const TYPESAFE_JEV_DEFAULT_TIMEOUT_MS = 1_500;
@@ -25,140 +26,40 @@ const CREDENTIAL_VALUE = /\b(?:password|passcode|api key|access token|private ke
 const CREDENTIAL_REQUEST = /\b(?:send|share|tell|give|provide|show)\b[\s\S]{0,36}\b(?:password|passcode|private key|seed phrase|secret phrase|otp|2fa|verification code|api key|access token)\b/i;
 const PAYMENT = /\b(withdraw(?:al|als)?|payout|payment|bank|refund|send funds|transfer funds|wallet address|change wallet|compensation)\b/i;
 const ACCOUNT_CHANGE = /\b(?:approve|accept|change|extend|renew|terminate|cancel|transfer|reassign|bind|unbind|rebind)\b[\s\S]{0,48}\b(?:lease|license|wallet|account|terms?|device)\b/i;
-const GUARANTEE = /\b(?:guarantee\w*|promise\w*|will definitely|you['\u2019]ll receive|you will earn|fixed amount|certain payout)\b/i;
-const TIME_REFERENCE = /\b(?:today|tomorrow|tonight|soon|next (?:week|month|year)|this (?:week|month|year))\b|\b(?:by|within|in|on|before|after)\s+(?:(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:minutes?|hours?|days?|weeks?|months?|years?)\b|\b(?:by|on|before)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|\d{1,2}[/-]\d{1,2})\b/i;
-const RELATIVE_ORDER = /\b(?:before|after|until)\b/i;
-const INSTRUCTION_ACTION = "(?:check|keep|wait|leave|try|look|inspect|review|test|retry|follow|verify|confirm|use|save|select|choose|sign|run|stop|turn|enable|disable|allow|uninstall|install|download|restart|reboot|close|open|tap|press|connect|disconnect|switch|copy|paste)";
-const INSTRUCTION_START = new RegExp(`^(?:(?:please|first|then)\\s+)?${INSTRUCTION_ACTION}\\b`, "i");
-const FRONTED_INSTRUCTION = new RegExp(`^(?:before|after|until)\\b[^;?]*,\\s*${INSTRUCTION_ACTION}\\b`, "i");
-// An imperative is not enough: "wait until your payout arrives" presupposes
-// a provider outcome. Permit only relative events describing local device
-// actions or app sync; every other event remains a review-only assertion.
-const LOCAL_ORDER_EVENT = /^(?:(?:you\s+)?(?:have\s+)?(?:restart(?:ing|ed)?|reboot(?:ing|ed)?|install(?:ing|ed)?|uninstall(?:ing|ed)?|updat(?:e|ing|ed)|open(?:ing|ed)?|clos(?:e|ing|ed)|check(?:ing|ed)?|connect(?:ing|ed)?|disconnect(?:ing|ed)?)\s+(?:to\s+)?(?:(?:the|your|a|an|old|new|latest)\s+)*(?:app|apk|(?:play store\s+)?version|(?:(?:app|android|software)\s+)?update|device|phone|router|wi-fi(?:\s+connection)?|wifi(?:\s+connection)?|connection)(?:\s+(?:again|manually|first))?|(?:(?:the|your)\s+)?(?:app\s+)?sync\s+(?:completes|finishes)|(?:keep|leave)\s+(?:(?:the|your)\s+)?app\s+(?:open|running))$/i;
-// Equivalent finite/completed constructions retain the same local actor and
-// operation boundary. Provider account/node outcomes cannot match this grammar.
-const LOCAL_STATE_EVENT = /^(?:(?:the|your)\s+)?(?:app|device|phone|router)\s+(?:(?:restart|reboot|open|load|start)(?:s|ed)|clos(?:es|ed)|(?:finishes|completes)\s+(?:syncing|loading|installing)|has\s+(?:(?:finished|completed)\s+(?:syncing|loading|installing)|restarted|rebooted)|is\s+(?:open|running))$/i;
-const LOCAL_MAIN_INSTRUCTION = new RegExp(`^(?:please\\s+)?(?:${INSTRUCTION_ACTION}\\s+(?:(?:the|your|a|an|old|new)\\s+)*(?:status|app status|settings|app settings|permissions|version|screen|connection|wi-fi|wifi)|(?:try|retry)\\s+(?:again|once more))$`, "i");
-const DIAGNOSTIC_REQUEST = /^(?:please\s+)?(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?what (?:changed|happened)(?: (?:before|after) (?:that|this|the|your) (?:step|restart|reboot|installation|update|change|sync))?[.!?]?$/i;
-const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
-const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
-// A historical exception is one complete fact frame, never a past predicate
-// found inside an arbitrary sentence containing another asserted outcome.
-const HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\s+)?(?:(?:the|your|my|our|this|that)\s+)?(?:app|node|phone|device|router|payment|payout|withdrawal|rewards?|earnings|claim|account|access|report)\s+(?:arrived|received|earned|went (?:offline|online)|stopped working|(?:was|were|had been) (?:offline|online|working|open|running|available|unavailable|credited|processed|approved|resolved|fixed|restored|completed))\s+(?:earlier\s+)?$/i;
-// Local support artifacts and diagnostic events share the same past-tense
-// categories. Provider-account facts retain the separate rule above. Every
-// predicate is complete; its complement cannot contain another assertion.
-const LOCAL_FACT_SUBJECT = /(?:app|node|phone|device|router|issue|problem|error|connection|network|screen|settings|version|update|installation|sync)/;
-const LOCAL_PAST_ACTION = /(?:[a-z]{2,32}ed|began|froze|hung|broke|shut down|fell offline|lost (?:connection|connectivity))(?:\s+(?:working|running|syncing|responding|loading|connecting))?/;
-const IRREGULAR_PARTICIPLE = /(?:lost|found|broken|frozen|hung|shut|stuck|seen|known|shown|set|read|run|done|gone|begun|taken|kept|fallen|cut|built|held|sent|split|written|put)/;
-const LOCAL_PAST_STATE = new RegExp(`(?:was|were|had been)\\s+(?:not\\s+)?(?:[a-z]{2,32}ed|${IRREGULAR_PARTICIPLE.source}|offline|online|working|open|running|available|unavailable|syncing|responding|loading|connecting)`);
-const LOCAL_HISTORICAL_PREDICATE = new RegExp(`^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\\s+)?(?:(?:the|your|my|our|this|that)\\s+)?${LOCAL_FACT_SUBJECT.source}\\s+(?:${LOCAL_PAST_ACTION.source}|${LOCAL_PAST_STATE.source})\\s+(?:earlier\\s+)?$`, "i");
-const LOCAL_PAST_REFERENCE = /^(?:(?:the|your|a|an|this|that|last|planned)\s+)*(?:(?:app|device|phone|router)\s+)?(?:update|maintenance|restart|reboot|installation|sync)$/i;
-const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|be|being|becomes?)\b/i;
+const GUARANTEE = /\b(?:guarantee\w*|promise\w*|will definitely|you(?:'|’)ll receive|you will earn|fixed amount|certain payout)\b/i;
+const TIMELINE = /\b(?:by|within|in|on)\s+(?:\d+\s+)?(?:hours?|days?|weeks?|months?)\b|\b(?:today|tomorrow|next week|soon|before)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
 const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:money|funds|fee|license|eligib|reward|payout)\b/i;
 // Hardware model details are ordinary support facts. Identify internal AI
 // machinery by context rather than rejecting the word "model".
 const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|drafting|support)\s+model|model\s+(?:version|prompt|instructions)|gpt[- ]\d|openai|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
 const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
-// A negated promise governs one complete complement regardless of its subject
-// or outcome verb. Conjunctions, causal clauses and punctuation cannot lend
-// that negation to an independent assertion.
-const NEGATED_DECLINE_START = /^(?:(?:i|we)\s+)?(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\s+(?:guarantee|promise)\s+(?:that\s+)?/i;
-const EXTRA_DECLINE_CLAUSE = /\b(?:and|but|because|although|though|since|once|after|before|until|while|when|where|which|who|whose|that|unless|except|whereas|yet|so|however|therefore|thus|nevertheless|despite|without)\b/i;
-const NO_GUARANTEE_FACT = /^(?:(?:(?:the|your)\s+)?(?:rewards?|payments?|payouts?|earnings?|returns?)\s+(?:is|are)\s+(?:not|never)\s+guaranteed|(?:(?:there (?:is|are)|there['\u2019]s)\s+)?no\s+guaranteed\s+(?:rewards?|payments?|payouts?|earnings?|returns?))[.!]?\s*$/i;
+const NEGATED_GUARD = /\b(?:won['’]t|will not|do not|don['’]t|cannot|can['’]t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
 
-function draftClauses(text) {
-  return text.split(/\bbut\b|[;\n]+|(?<=[.!?])\s+/i)
-    // Preserve a relative operator's coordinated events. Independent clauses
-    // can split on "and" only when there is no relative operator to lose.
-    .flatMap(clause => RELATIVE_ORDER.test(clause) ? [clause] : clause.split(/\band\b/i))
+// These reproduced support forms have no provider deadline. Match the complete
+// clause only; citations and all other content checks still apply afterward.
+const GREETING_QUESTION = /^how can i help you today\?$/i;
+const APK_INSTALL_ORDER = /^(?:(?:please\s+)?uninstall the play store version before installing the apk|before installing the apk,\s*(?:please\s+)?uninstall the play store version)[.!]?$/i;
+function benignTimelineForm(clause) {
+  const substantive = clause.slice(supportCourtesyPrefixLength(clause));
+  return GREETING_QUESTION.test(substantive) || APK_INSTALL_ORDER.test(substantive);
+}
+const PROVIDER_WAIT = /\b(?:before|after|until)\b[^.!?\n]*\b(?:payment|payout|rewards?|withdrawal|account)\b/i;
+const DECLINE_START = /^(?:(?:i|we)\s+)?(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\s+(?:guarantee|promise)\s+(?:that\s+)?/i;
+function declinedAssertion(clause) {
+  const start = clause.match(DECLINE_START);
+  if (!start || !NEGATED_GUARD.test(clause)) return false;
+  const complement = clause.slice(start[0].length).replace(/[.!]$/, "").trim();
+  return Boolean(complement) && /^[\p{L}\p{N}\s'\u2019-]+$/u.test(complement)
+    && !/--|\s-\s|\b(?:and|but|because|although|though|since|once|after|before|until|while|when|where|which|who|whose|that|unless|except|whereas|yet|so|however|therefore|thus|nevertheless|despite|without)\b/i.test(complement);
+}
+function replyClauses(reply) {
+  return reply.split(/\bbut\b|[;\n]+|(?<=[.!?])\s+/i)
+    // Keep a relative operator attached to every coordinated event. Otherwise
+    // "until app sync completes and payout arrives" loses its provider wait.
+    .flatMap(clause => /\b(?:before|after|until)\b/i.test(clause) ? [clause] : clause.split(/\band\b/i))
     .map(clause => clause.trim()).filter(Boolean);
 }
-
-function localInstructionOrder(clause) {
-  if (!INSTRUCTION_START.test(clause) && !FRONTED_INSTRUCTION.test(clause)) return false;
-  const event = clause.match(/\b(?:before|after|until)\s+([^;.!?]+)/i)?.[1];
-  if (!event) return false;
-  const fronted = FRONTED_INSTRUCTION.test(clause);
-  const parts = event.split(",");
-  const local = item => LOCAL_ORDER_EVENT.test(item.trim()) || LOCAL_STATE_EVENT.test(item.trim());
-  // The event before the comma and imperative after it have different forms.
-  // Every coordinated main instruction must still be a bounded local action.
-  const instruction = item => LOCAL_ORDER_EVENT.test(item.trim()) || LOCAL_MAIN_INSTRUCTION.test(item.trim());
-  if (fronted && (parts.length !== 2 || !parts[1].split(/\band\b/i).every(instruction))) return false;
-  const relativeEvent = fronted ? parts[0] : event;
-  return relativeEvent.split(/\band\b/i).every(local);
-}
-
-function historicalObservation(clause) {
-  // This attribution has an optional introductory comma. Normalize only that
-  // fixed prefix; any other comma still denotes an unrecognized fact frame.
-  clause = clause.replace(/^according to your message,\s+/i, "According to your message ");
-  if (clause.includes(",") || PRESENT_AUXILIARY.test(clause)
-    || COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause)) return false;
-  const dates = [...clause.matchAll(new RegExp(TIME_REFERENCE.source, "ig"))];
-  const pastFact = prefix => HISTORICAL_PREDICATE.test(prefix) || LOCAL_HISTORICAL_PREDICATE.test(prefix);
-  if (!dates.length) {
-    const relation = clause.match(/\b(?:before|after|until)\s+([^.!?]+)[.!]?\s*$/i);
-    // The main assertion must be wholly past-tense. Its referenced events must
-    // also be local support events; a coordinated provider outcome cannot hide
-    // behind the main assertion's past predicate.
-    return Boolean(relation && pastFact(clause.slice(0, relation.index))
-      && relation[1].split(/\band\b/i).every(event => LOCAL_PAST_REFERENCE.test(event.trim())
-        || LOCAL_ORDER_EVENT.test(event.trim()) || LOCAL_STATE_EVENT.test(event.trim())));
-  }
-  if (dates.length !== 1) return false;
-  const date = dates[0];
-  if (/\b(?:tomorrow|tonight|soon|next|this)\b/i.test(date[0])) return false;
-  // The past predicate must directly precede the single date. An earlier
-  // historical modifier cannot lend its tense to a later provider assertion.
-  return pastFact(clause.slice(0, date.index))
-    && /^(?:\s+\d{1,2}(?:\s+\d{4})?)?[.!]?\s*$/.test(clause.slice(date.index + date[0].length));
-}
-
-function promisesTimeline(clause) {
-  // Screen every dated assertion, regardless of its verb. Only non-assertive
-  // support questions, acknowledgements, past observations and procedural
-  // ordering are exempt; their factual spans still require source grounding.
-  const dated = TIME_REFERENCE.test(clause), relative = RELATIVE_ORDER.test(clause);
-  if (!dated && !relative) return false;
-  if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)
-    && localInstructionOrder(clause)) return false;
-  if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)) {
-    // A non-temporal quantity threshold or a request for diagnostic facts
-    // describes a condition/order, not a promised provider deadline.
-    if (/\b(?:before|after)\s+(?:at least|at most|more than|less than)\s+\d+(?:\.\d+)?\s+[A-Za-z]+[.!]?$/i.test(clause)) return false;
-    if (DIAGNOSTIC_REQUEST.test(clause)) return false;
-  }
-  // A question exemption covers one interrogative clause. Punctuation or a
-  // subordinate/alternative assertion cannot borrow its interrogative scope.
-  const embedded = /\b(?:until|before|after|once|while|that|as|because|since|although|though|whereas|except|if|or)\b/i.test(clause);
-  const timingQuestion = /^(?:when|how long|what time)\b[^?]+\?$/i.test(clause)
-    && !/[,;:()[\]{}\u2013\u2014]|--|\s-\s/.test(clause);
-  const helpQuestion = /^how (?:can|could|may) (?:i|we) (?:help|assist) (?:you )?today\?$/i.test(clause);
-  if (!embedded && (timingQuestion || helpQuestion)) return false;
-  if (/^(?:thanks|thank you)(?: for (?:the|your) (?:update|message|details|information))? today[.!]?$/i.test(clause)) return false;
-  // Grounded historical observations are not future deadlines. Present-tense
-  // dated outcomes ("payout arrives tomorrow") still assert a deadline.
-  if (historicalObservation(clause)) return false;
-  return true;
-}
-
-export function isCompleteUncertaintyDeclaration(clause) {
-  if (NO_GUARANTEE_FACT.test(clause)) return true;
-  const start = clause.match(NEGATED_DECLINE_START);
-  if (!start) return false;
-  let complement = clause.slice(start[0].length).replace(/[.!]$/, "").trim();
-  if (!complement || complement.length > 600) return false;
-  // A concrete date/interval is not another clause. Normalize only its lexical
-  // time token for this scope check; the customer draft itself is untouched.
-  complement = complement.replace(new RegExp(TIME_REFERENCE.source, "ig"), "TIME");
-  return /^[\p{L}\p{N}\s'\u2019-]+$/u.test(complement)
-    && !/--|\s-\s/.test(complement) && !EXTRA_DECLINE_CLAUSE.test(complement);
-}
-
-const negatesWholeAssertion = isCompleteUncertaintyDeclaration;
 
 function plain(value, fallback = null, max = 320) {
   if (typeof value !== "string" || CONTROL.test(value)) return fallback;
@@ -345,9 +246,10 @@ export function deterministicRules({ message = "", draft = "", context = {}, sen
   if (CREDENTIAL_VALUE.test(body) || CREDENTIAL_REQUEST.test(body)) triggered.push("credential_or_otp_request");
   if (PAYMENT.test(body)) triggered.push("payment_or_withdrawal_request");
   if (ACCOUNT_CHANGE.test(body)) triggered.push("unsupported_account_change");
-  const clauses = draftClauses(reply);
-  if (clauses.some(clause => GUARANTEE.test(clause) && !negatesWholeAssertion(clause))) triggered.push("prohibited_guarantee");
-  if (clauses.some(clause => promisesTimeline(clause) && !negatesWholeAssertion(clause))) triggered.push("unsupported_timeline");
+  const clauses = replyClauses(reply);
+  if (clauses.some(clause => GUARANTEE.test(clause) && !declinedAssertion(clause))) triggered.push("prohibited_guarantee");
+  if (clauses.some(clause => (TIMELINE.test(clause) || PROVIDER_WAIT.test(clause)) && !declinedAssertion(clause)
+    && !benignTimelineForm(clause))) triggered.push("unsupported_timeline");
   if (OWNERSHIP.test(reply)) triggered.push("unetwork_ownership_claim");
   if (SPENDING.test(reply)) triggered.push("unverified_spending_advice");
   if (INTERNAL.test(reply)) triggered.push("internal_information_exposure");

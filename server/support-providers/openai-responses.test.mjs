@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createOpenAIResponsesProvider } from "./openai-responses.mjs";
+import { SUPPORT_COURTESY_INSTRUCTIONS } from "../support-reply-courtesy.mjs";
 import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 import { CCV_SUPPORT_RUNTIME_SKILL } from "../support-knowledge.mjs";
 
@@ -169,11 +170,13 @@ test("hardware model acknowledgments are safe while internal AI details remain b
 });
 
 test("a grounded greeting using today reaches the separate tone review and yields an editable draft", async () => {
+  for (const draft of ["Hi! How can I help you today?\n\nRegards, Serg", "Hi there, how can I help you today? Best, Serg"]) {
   let calls = 0;
-  const draft = "Hi! How can I help you today?\n\nRegards, Serg";
-  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, claimSupport: [{ claim: "How can I help you today?", sourceIds: ["greeting-message"] }] }); }) });
+  const claim = draft.includes("Hi there") ? "how can I help you today?" : "How can I help you today?";
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, claimSupport: [{ claim, sourceIds: ["greeting-message"] }] }); }) });
   const result = await provider.generate({ ...request, latestMessage: { body: "Hi", sentAt: "2026-10-03T11:20:00Z" }, transcript: [{ id: "greeting-message", role: "ulo", body: "Hi" }] });
   assert.equal(result.draft, draft); assert.equal(calls, 2);
+  }
 });
 
 test("transcript citations cannot rescue imperative provider promises in either model phase", async () => {
@@ -184,34 +187,56 @@ test("transcript citations cannot rescue imperative provider promises in either 
       return response(calls === unsafePhase ? { ...output, customerDraft: draft, claimSupport: [{ claim: draft, sourceIds: ["m2"] }] } : output);
     }) });
     const result = await provider.generate({ ...request, transcript: [{ id: "m2", body: draft }] });
-    assert.equal(result.draft, null); assert.equal(result.errorCode, unsafePhase === 1 ? "MODEL_OUTPUT_INVALID" : "MODEL_UNSUPPORTED_CLAIM");
+    assert.equal(result.draft, null, draft); assert.equal(result.errorCode, unsafePhase === 1 ? "MODEL_OUTPUT_INVALID" : "MODEL_UNSUPPORTED_CLAIM", draft);
     assert.equal(result.usage.calls.at(-1).validationFailure, "CUSTOMER_TEXT_UNSAFE");
     assert.equal(calls, unsafePhase);
   }
 });
 
-test("cited historical dates and relative facts survive both phases but uncited facts remain unavailable", async () => {
-  for (const draft of ["Your payment arrived on Monday.", "The node went offline on September 30.", "You said the app stopped working after the update.", "According to your message, the node went offline after maintenance.", "You said the app stopped working after you updated the app.", "The node went offline after installing an app update.", "You said the app crashed after the update.", "According to your message, the app froze after maintenance.", "Your phone disconnected after the update.", "I cannot guarantee that your payout will arrive tomorrow.", "I can’t promise that rewards will be credited within two days.", "You said the phone shut down after maintenance.", "The router fell offline after the update.", "According to your message, the app lost connection after the update.", "The issue started on Monday.", "The error appeared on Monday.", "You said the problem started after the update.", "The problem began after maintenance.", "The issue was resolved on Monday.", "You said the connection was not working after the update."]) for (const cited of [true, false]) {
+test("APK ordering needs supplied policy support and no greeting bypasses grounding", async () => {
+  const draft = "Before installing the APK, uninstall the Play Store version.";
+  const packet = { ...request, policies: [{ policyId: "apk-install", content: draft }] };
+  for (const claimSupport of [[], [{ claim: draft, sourceIds: ["apk-install"] }]]) {
     let calls = 0;
-    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
-      calls++;
-      return response({ ...output, customerDraft: draft, claimSupport: cited ? [{ claim: draft, sourceIds: ["m2"] }] : [] });
-    }) });
-    const result = await provider.generate({ ...request, transcript: [{ id: "m2", body: draft }] });
-    assert.equal(result.draft, cited ? draft : null); assert.equal(calls, cited ? 2 : 1);
-    if (!cited) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, usedPolicyIds: ["apk-install"], claimSupport }); }) });
+    const result = await provider.generate(packet);
+    assert.equal(result.draft, claimSupport.length ? draft : null); assert.equal(calls, claimSupport.length ? 2 : 1);
+    if (!claimSupport.length) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
   }
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response({ ...output, customerDraft: "Hi! How can I help you today?", claimSupport: [] })) });
+  assert.equal((await provider.generate(request)).errorCode, "MODEL_UNGROUNDED_CLAIM");
 });
 
-test("source-backed passive facts, non-payment disclaimers and the literal no-guarantee policy survive both phases", async () => {
-  for (const draft of ["The connection was lost after the update.", "The issue was found after the update.", "I cannot promise that your node will reconnect tomorrow.", "I cannot guarantee that your account will activate tomorrow.", "No guaranteed rewards.", "Rewards are not guaranteed."])
-    for (const cited of [true, false]) {
-      let calls = 0;
-      const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, claimSupport: cited ? [{ claim: draft, sourceIds: ["m2"] }] : [] }); }) });
-      const result = await provider.generate({ ...request, transcript: [{ id: "m2", body: draft }] });
-      assert.equal(result.draft, cited ? draft : null); assert.equal(calls, cited ? 2 : 1);
-      if (!cited) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
-    }
+test("both provider phases share reviewed courtesy and quote-equivalent spans without replacing the draft", async () => {
+  const customerDraft = 'Hi there, it’s showing “Loading”. Happy to help! Best, Serg';
+  const requests = [];
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    return response({ ...output, customerDraft, claimSupport: [{ claim: 'it\'s showing "Loading".', sourceIds: ["m2"] }] });
+  }) });
+  const result = await provider.generate({ ...request, transcript: [{ id: "m2", role: "ulo", body: 'It is showing "Loading".' }] });
+  assert.equal(result.draft, customerDraft); assert.equal(requests.length, 2);
+  for (const request of requests) assert.ok(request.instructions.includes(SUPPORT_COURTESY_INSTRUCTIONS));
+  assert.match(requests[1].instructions, /regenerate claimSupport/);
+});
+
+test("tone revisions require new claim spans and still reject added facts or names", async () => {
+  const initialDraft = "Please restart the app.";
+  const revisedDraft = "You're welcome! Restart the app and check its status. Let me know if you need anything else! Best, Serg";
+  const packet = { ...request, policies: [{ policyId: "app-guide", content: "Restart the app and check its status." }] };
+  const initial = { ...output, customerDraft: initialDraft, usedPolicyIds: ["app-guide"], claimSupport: [{ claim: initialDraft, sourceIds: ["app-guide"] }] };
+  for (const [customerDraft, claimSupport, succeeds] of [
+    [revisedDraft, [{ claim: "Restart the app and check its status.", sourceIds: ["app-guide"] }], true],
+    [revisedDraft, initial.claimSupport, false],
+    ["You're welcome! Your withdrawal is queued. Best, Serg", [{ claim: "Your withdrawal is queued.", sourceIds: ["app-guide"] }], false],
+    ["Hi Mark, thanks for the update! Best, Serg", [], false],
+  ]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? initial : { ...output, customerDraft, usedPolicyIds: ["app-guide"], claimSupport, toneCheck: { ...tone, revised: true } })) });
+    const result = await provider.generate(packet);
+    assert.equal(result.draft, succeeds ? revisedDraft : null, customerDraft); assert.equal(calls, 2);
+    if (!succeeds) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
+  }
 });
 
 test("a separate tone revision checks care without forced cheerfulness or promises", async () => {

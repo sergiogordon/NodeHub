@@ -447,7 +447,7 @@ function deterministicDraft(request) {
     return `Thanks for checking in. NodeHub currently reports ${online}; the latest uptime value is ${uptime}. I can only confirm what the provider returned. I cannot promise a timeline.${followUp}`;
   }
   if (request.classification.intent === "rewards") {
-    return `Thanks for the update. I can review the provider-reported license and uptime context. A reward amount needs a verified record. I cannot guarantee a payout. Please share the reward period or exact record you are referring to so it can be reconciled.${followUp}`;
+    return `Thanks for the update. I can review the provider-reported license and uptime context. I cannot promise a reward amount. I cannot guarantee a payout. Please share the reward period or exact record you are referring to so it can be reconciled.${followUp}`;
   }
   if (request.classification.intent === "escalation" || request.classification.risk === "review") return null;
   return `Thanks for the note. I’m reviewing the provider-reported account and conversation context. Please share the specific status or period you want me to check; I won’t change account or lease settings from a message alone.${followUp}`;

@@ -35,6 +35,7 @@ const check = async (name, task) => { try { await task(); report.checks.push(nam
 let browser;
 try {
   await vite.listen();
+  await writeFile(`${out}/browser-target.json`, JSON.stringify({ base, scope: "local synthetic fixture only" }));
   browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge", headless: true });
   for (const width of [375, 768, 1280, 1440]) {
     // Each viewport gets a fresh local in-memory fixture pilot. Production D1
@@ -72,6 +73,7 @@ try {
       if (mode === "interrupted" || mode === "ungrounded") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: mode === "interrupted" ? "SUPPORT_RUN_INTERRUPTED" : "MODEL_UNGROUNDED_CLAIM", deliveryPermission: "prohibited" };
       if (mode === "delay") await gate;
       if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
+      if (mode === "acknowledgement") body.data = { ...body.data, availability: "no_reply", customerDraft: null, reason: "NO_REPLY_NEEDED", deliveryPermission: "prohibited" };
       if (mode === "malformed") body.data.licenseId = "foreign-license";
       if (mode === "malformed-facts") body.data.dataView.dailyLicense.scope = "ulo_account";
       // Only the browser confirmation test simulates a send-capable UI.
@@ -84,6 +86,43 @@ try {
     await page.route("**/api/licenses/messaging/send/confirm", route => { confirmRequests++; return route.abort("blockedbyclient"); });
     const open = async name => { await page.locator(".message-conversation-row").filter({ hasText: name }).click(); await page.locator("textarea.message-composer-input").waitFor(); };
     const back = async () => page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+    await check(`${width}: actual BFF acknowledgment run preserves editable owner text and flag warning`, async () => {
+      const originalMessages = record.messages;
+      try {
+        record.messages = [
+          { ...originalMessages.at(-2), id: "ack-owner", body: "Please follow the app setup guide.", sentAt: new Date(Date.parse(stamp) - 3000).toISOString() },
+          { ...originalMessages.at(-1), id: "ack-one", body: "Okay Sir, noted.", sentAt: new Date(Date.parse(stamp) - 2000).toISOString() },
+          { ...originalMessages.at(-1), id: "ack-two", body: "Got it, will do. Thanks!", sentAt: new Date(Date.parse(stamp) - 1000).toISOString() },
+        ];
+        await new Promise(resolve => bff.close(resolve)); bff = makeFixtureBff();
+        await new Promise(resolve => bff.listen(bffPort, "127.0.0.1", resolve));
+        await page.goto(base + "/#/messages");
+        const cookies = page.getByRole("region", { name: "Cookie notice", exact: true }); if (await cookies.count()) await cookies.getByRole("button").click();
+        await open("Current operator");
+        await page.locator("textarea.message-composer-input").fill("My owner reply stays editable.");
+        await page.screenshot({ path: `${out}/acknowledgment-before-${width}.png`, fullPage: true });
+        for (let repeat = 0; repeat < 2; repeat++) {
+          await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
+          await page.getByText("The latest messages do not need a reply. Your text is kept.", { exact: true }).waitFor();
+          await page.getByRole("button", { name: "Suggest reply", exact: true }).waitFor();
+          assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My owner reply stays editable.");
+          assert.equal(runResponses.at(-1).availability, "no_reply"); assert.equal(runResponses.at(-1).reason, "NO_REPLY_NEEDED");
+          assert.equal(runResponses.at(-1).customerDraft, null); assert.equal(runResponses.at(-1).provenance, null);
+          assert.equal(runResponses.at(-1).deliveryPermission, "prohibited");
+        }
+        await page.getByText("The provider flagged this license. Review its record and the conversation before replying.", { exact: true }).waitFor();
+        assert.equal(await page.getByText("Reply draft unavailable. Your text is kept.", { exact: true }).count(), 0);
+        assert.equal(confirmRequests, 0); assert.equal(feedbackRequests, 0);
+        await page.screenshot({ path: `${out}/acknowledgment-after-${width}.png`, fullPage: true });
+      } finally {
+        // Only isolated synthetic stores reset; production pilot limits never do.
+        record.messages = originalMessages;
+        await new Promise(resolve => bff.close(resolve)); bff = makeFixtureBff();
+        await new Promise(resolve => bff.listen(bffPort, "127.0.0.1", resolve));
+        await context.clearCookies(); await page.evaluate(() => { localStorage.clear(); localStorage.setItem("nodehub-theme", "dark"); });
+        calls = 0; runRequests.length = 0; runResponses.length = 0;
+      }
+    });
     await check(`${width}: dev server renders and navigation works`, async () => {
       await page.goto(base + "/#/messages"); const cookies = page.getByRole("region", { name: "Cookie notice", exact: true }); if (await cookies.count()) await cookies.getByRole("button").click();
       await open("Current operator"); assert.ok((await page.locator("body").innerText()).length > 200);
@@ -121,10 +160,14 @@ try {
       await back(); await open("Current operator");
     });
     await check(`${width}: error, invalid and empty results preserve text and retry`, async () => {
-      for (const next of ["error", "malformed", "malformed-facts", "empty"]) {
+      for (const next of ["error", "malformed", "malformed-facts", "empty", "acknowledgement"]) {
         mode = next; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
         await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).waitFor();
         assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My own reply, edited while preparing.");
+        if (next === "acknowledgement") {
+          await page.getByText("The latest messages do not need a reply. Your text is kept.", { exact: true }).waitFor();
+          assert.equal(await page.getByText("Reply draft unavailable. Your text is kept.", { exact: true }).count(), 0);
+        }
       }
       mode = "ok"; await page.locator("textarea.message-composer-input").fill(""); await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
       await page.waitForFunction(() => document.querySelector("textarea.message-composer-input").value.length > 0);
