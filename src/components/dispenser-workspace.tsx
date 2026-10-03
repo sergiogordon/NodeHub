@@ -34,6 +34,7 @@ export type DispenserWorkspaceProps = {
 const shortId = (value: string) => value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
 const errorText = (error: unknown) => {
   if (error instanceof LicensePassApiError) {
+    if (error.code === "LICENSE_PASS_WRITES_FROZEN") return "Pass changes are temporarily paused for maintenance. Refresh after maintenance finishes.";
     if (error.code === "LICENSE_PASS_EDIT_CONFLICT") return "This pass changed in another tab. Refresh it before saving again.";
     if (error.code === "LICENSE_PASS_DOMAINS_INVALID") return "Enter exact HTTPS site origins, one per line, without paths or wildcards.";
     if (error.code === "LICENSE_PASS_HARD_LIMIT_INVALID") return "The hard limit must be a whole number from 0 to 10,000.";
@@ -229,6 +230,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const snippet = !creating && config?.widget?.widgetId && snippetOrigin && oneTimeToken ? `<div data-nodehub-license-pass data-widget="${config.widget.widgetId}" data-token="${oneTimeToken}" data-theme="dark"></div>\n<script src="${snippetOrigin}/widget.js" async></script>` : "";
 
   const mutate = async (body: object) => {
+    if (config?.maintenance?.passWritesFrozen) return;
     if (working || refreshRequired) return;
     const generation = epoch.current;
     setWorking(true);
@@ -257,7 +259,9 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       }
     } catch (cause) {
       if (generation === epoch.current) {
-        const uncertain = !(cause instanceof LicensePassApiError) || cause.status >= 500 || cause.code === "LICENSE_PASS_EDIT_CONFLICT";
+        const frozen = cause instanceof LicensePassApiError && cause.code === "LICENSE_PASS_WRITES_FROZEN";
+        if (frozen) setConfig(previous => previous ? { ...previous, maintenance: { passWritesFrozen: true } } : previous);
+        const uncertain = !frozen && (!(cause instanceof LicensePassApiError) || cause.status >= 500 || cause.code === "LICENSE_PASS_EDIT_CONFLICT");
         setRefreshRequired(uncertain);
         setError(uncertain ? "This change could not be confirmed. Refresh the pass to read its saved state before making another change." : errorText(cause));
       }
@@ -286,7 +290,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const addToPool = () => void mutate({ action: "add-pool", licenseIds: addableIds });
   const removeFromPool = () => void mutate({ action: "remove-pool", entryIds: removableIds.map(id => poolByLicense.get(id)?.entryId).filter((id): id is string => Boolean(id)) });
   const setState = () => void mutate({ action: config?.widget?.state === "open" ? "close" : "open" });
-  const mutationBlocked = working || refreshRequired;
+  const mutationBlocked = working || refreshRequired || config?.maintenance?.passWritesFrozen === true;
 
   const copySnippet = async () => {
     if (!snippet || !navigator.clipboard) return;
@@ -296,6 +300,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   };
 
   const reconcile = async (reservationId: string) => {
+    if (config?.maintenance?.passWritesFrozen) return;
     const generation = epoch.current;
     setWorking(true);
     setActivityError(null);
@@ -321,6 +326,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     : null;
   return <div className="space-y-5">
     {error && <p className="state-callout" role="alert">{error}</p>}
+    {config?.maintenance?.passWritesFrozen && <p className="state-callout" role="status">Pass changes are temporarily paused for maintenance. You can view your passes and history. Refresh after maintenance finishes.</p>}
     {loading && <p className="loading-line" role="status"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading durable dispenser configuration…</p>}
     {!loading && <>
       <section aria-label="Pass configuration" className="license-pass-settings-section">
@@ -385,7 +391,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
           {activityError && <p className="state-callout mt-3" role="alert">{activityError}</p>}
           {activityNotice && <p className="license-pass-handoff-note mt-3" role="status" aria-live="polite"><Check size={14} aria-hidden="true" />{activityNotice}</p>}
           {activityLoading && !activity && <p className="loading-line mt-3" role="status"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading activity…</p>}
-          {activity && <>{ambiguous.length > 0 && <p className="license-pass-handoff-note mt-3" role="alert"><AlertTriangle size={14} aria-hidden="true" />{ambiguous.length} allocation{ambiguous.length === 1 ? " needs" : "s need"} investigation. Reconciliation performs one read-only provider check and never creates a second lease.</p>}<div className="license-pass-activity-list mt-3" role="list" aria-label="Dispenser activity">{activity.allocations.length ? activity.allocations.map(row => <div className="license-pass-activity-row" role="listitem" key={row.reservationId}><div><strong>{shortId(row.reservationId)}</strong><span>{formatTimestampUtc(row.createdAt)}</span></div><StateBadge state={row.state} /><div className="license-pass-row-fact"><span>Lease end</span><strong>{formatTimestampUtc(row.leaseEndsAt)}</strong></div><div className="license-pass-row-fact"><span>Reason</span><strong>{row.reason ?? "—"}</strong></div>{row.state === "ambiguous" && <Button size="sm" variant="outline" onClick={() => void reconcile(row.reservationId)} disabled={working}>Reconcile</Button>}</div>) : <div className="license-pass-empty" role="listitem">No public requests have been recorded yet.</div>}</div></>}
+      {activity && <>{ambiguous.length > 0 && <p className="license-pass-handoff-note mt-3" role="alert"><AlertTriangle size={14} aria-hidden="true" />{ambiguous.length} allocation{ambiguous.length === 1 ? " needs" : "s need"} investigation. Reconciliation performs one read-only provider check and never creates a second lease.</p>}<div className="license-pass-activity-list mt-3" role="list" aria-label="Dispenser activity">{activity.allocations.length ? activity.allocations.map(row => <div className="license-pass-activity-row" role="listitem" key={row.reservationId}><div><strong>{shortId(row.reservationId)}</strong><span>{formatTimestampUtc(row.createdAt)}</span></div><StateBadge state={row.state} /><div className="license-pass-row-fact"><span>Lease end</span><strong>{formatTimestampUtc(row.leaseEndsAt)}</strong></div><div className="license-pass-row-fact"><span>Reason</span><strong>{row.reason ?? "—"}</strong></div>{row.state === "ambiguous" && <Button size="sm" variant="outline" onClick={() => void reconcile(row.reservationId)} disabled={mutationBlocked}>Reconcile</Button>}</div>) : <div className="license-pass-empty" role="listitem">No public requests have been recorded yet.</div>}</div></>}
         </div>
       </details>
     </>}

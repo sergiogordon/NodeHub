@@ -2643,7 +2643,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if ([...url.searchParams.keys()].some(key => ![LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE].includes(url.pathname) || req.method !== "GET" || key !== "widgetId") || url.searchParams.getAll("widgetId").length > 1) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
         if (url.pathname === LICENSE_PASS_LIST_ROUTE && req.method === "GET") {
           const result = await feature.ownerList(sessionContext, url.searchParams.get("widgetId"));
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, maintenance: { passWritesFrozen: licensePassWritesFrozen } } }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await feature.ownerActivity(sessionContext, url.searchParams);

@@ -376,7 +376,7 @@ if (signedIn) {
   }
 
   if (process.env.ACCEPT_LICENSE_PASS_FREEZE === "1") {
-    await runLicensePassFreezeAcceptance({ record, call: (path, options = {}) => call(path, { ...options, cookie: browser.header() }) });
+    await runLicensePassFreezeAcceptance({ includeMultipass: true, record, call: (path, options = {}) => call(path, { ...options, cookie: browser.header() }) });
   }
 
   if (process.env.ACCEPT_LICENSE_PASS_CONFIG === "1") {

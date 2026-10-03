@@ -30,5 +30,5 @@ test("freeze also refuses multipass creation while the list remains readable", a
   const app = handler(true);
   const response = await call(app, "/api/license-pass/passes", "POST", { action: "create", name: "Must not commit" });
   assert.equal(response.status, 503); assert.equal((await response.json()).error.code, "LICENSE_PASS_WRITES_FROZEN");
-  const read = await call(app, "/api/license-pass/passes"); assert.equal(read.status, 200); assert.deepEqual((await read.json()).data.passes, []);
+  const read = await call(app, "/api/license-pass/passes"); assert.equal(read.status, 200); const data = (await read.json()).data; assert.deepEqual(data.passes, []); assert.equal(data.maintenance.passWritesFrozen, true);
 });
