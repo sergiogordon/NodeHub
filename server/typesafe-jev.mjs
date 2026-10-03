@@ -31,9 +31,8 @@ const RELATIVE_ORDER = /\b(?:before|after|until)\b/i;
 const PROCEDURAL_ORDER = /^(?:(?:please|first|then)\s+)?(?:(?:uninstall|install|download|restart|reboot|close|open)\b[\s\S]*\b(?:before|after)\s+(?:uninstalling|installing|downloading|restarting|rebooting|closing|opening)\b|(?:before|after)\s+(?:uninstalling|installing|downloading|restarting|rebooting|closing|opening)\b[^;,]*,\s*(?:uninstall|install|download|restart|reboot|close|open)\b)/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
-const PAST_OBSERVATION = /\b(?:was|were|had|stopped|went|received|arrived|earned)\b/i;
-const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|becomes?)\b/i;
-const FUTURE_REFERENCE = /\b(?:tomorrow|tonight|soon|next (?:week|month|year)|within|by)\b|\bin\s+(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:minutes?|hours?|days?|weeks?|months?|years?)\b/i;
+const HISTORICAL_OBSERVATION = /\b(?:arrived|received|earned|went (?:offline|online)|stopped working|(?:was|were|had been) (?:offline|online|working|open|running|available|unavailable|credited|processed|approved|resolved|fixed|restored|completed))\s+(?:earlier\s+)?today[.!]?$/i;
+const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|be|being|becomes?)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
 const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:money|funds|fee|license|eligib|reward|payout)\b/i;
 // Hardware model details are ordinary support facts. Identify internal AI
@@ -66,7 +65,8 @@ function promisesTimeline(clause) {
   if (/^(?:thanks|thank you)(?: for (?:the|your) (?:update|message|details|information))? today[.!]?$/i.test(clause)) return false;
   // Grounded historical observations are not future deadlines. Present-tense
   // dated outcomes ("payout arrives tomorrow") still assert a deadline.
-  if (!clause.includes(",") && PAST_OBSERVATION.test(clause) && !PRESENT_AUXILIARY.test(clause) && !FUTURE_REFERENCE.test(clause)
+  if (!clause.includes(",") && HISTORICAL_OBSERVATION.test(clause) && !PRESENT_AUXILIARY.test(clause)
+    && !TIME_REFERENCE.test(clause.replace(/\b(?:earlier\s+)?today\b/i, "")) && !relative
     && !COMMITMENT.test(clause) && !RECURRING_DEADLINE.test(clause)) return false;
   return true;
 }

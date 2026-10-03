@@ -150,6 +150,9 @@ it("rejects fronted, appended and present-tense deadlines without masking a late
     "Your payout will arrive before the next update.", "We will resolve this before maintenance ends.",
     "Your rewards are credited today.", "Your claim is approved today.",
     "Your payment is processed today.", "Your rewards get received today.",
+    "The report received yesterday confirms your payout arrives on Monday.",
+    "The report received yesterday confirms your payout arrives today.",
+    "Your payout arrives today because the report was processed today.",
   ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
 
