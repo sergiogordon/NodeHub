@@ -43,7 +43,10 @@ export function evaluateHistoricalUloEvidence({ expected, snapshot, contract, no
     || !EXACT.has(contract.basis) || contract.unit !== "UP" || contract.periodBasis !== "earnedAt-utc"
     || contract.corrections !== "signed-effective-period" || contract.retention !== "complete"
     || contract.finality !== "period-final" || !Number.isSafeInteger(contract.maxAgeMs)
-    || contract.maxAgeMs < 1 || contract.maxAgeMs > HISTORICAL_ULO_MAX_AGE_MS) return unknown("PROVIDER_CONTRACT_UNVERIFIED");
+    || contract.maxAgeMs < 1 || contract.maxAgeMs > HISTORICAL_ULO_MAX_AGE_MS
+    || (contract.basis === "historical-owner-share" && (contract.rounding !== "per-allocation-half-away-from-zero"
+      || contract.shareParity !== "same-gross-basis-no-recipient-adjustments"
+      || contract.amountRepresentation !== "certified-gross-with-recipient-rounding"))) return unknown("PROVIDER_CONTRACT_UNVERIFIED");
   if (!plain(snapshot) || snapshot.version !== HISTORICAL_ULO_CONTRACT_VERSION || snapshot.contractId !== contract.id
     || snapshot.contractRevision !== contract.revision || snapshot.basis !== contract.basis || snapshot.unit !== "UP"
     || !id(snapshot.snapshotId) || !id(snapshot.revision) || !samePeriod(snapshot.period, expected.period)
@@ -97,7 +100,13 @@ export function evaluateHistoricalUloEvidence({ expected, snapshot, contract, no
       const leaseIdentity = JSON.stringify(["leaseId", "licenseId", "ownerSubject", "operatorSubject", "validFrom", "validThrough", "unoShareBps", "uloShareBps"].map(key => lease[key]));
       if (leaseRevisions.has(lease.revision) && leaseRevisions.get(lease.revision) !== leaseIdentity) return unknown("HISTORICAL_LEASE_REVISION_CONFLICT");
       leaseRevisions.set(lease.revision, leaseIdentity);
-      total += roundedRatio(amount, lease.uloShareBps, lease.unoShareBps);
+      // Rounded owner-net micros cannot be inverted to reconstruct exact ULO
+      // micros. Require the certified gross amount and verify the owner share
+      // against it before independently rounding the operator share.
+      if (!micros(row.grossAmountMicros)) return unknown("HISTORICAL_GROSS_UNVERIFIED");
+      const gross = BigInt(row.grossAmountMicros);
+      if (roundedRatio(gross, lease.unoShareBps, 10000) !== amount) return unknown("HISTORICAL_OWNER_AMOUNT_MISMATCH");
+      total += roundedRatio(gross, lease.uloShareBps, 10000);
     }
   }
   return {

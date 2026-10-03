@@ -7,11 +7,11 @@ function fixture(basis = "direct-ulo-credit") {
   const expected = { tenantId: "acct_synthetic", claimantSubject: "ulo_synthetic", ownerSubject: "uno_synthetic", licenseId: "license_synthetic", leaseId: "lease_synthetic", policyId: "ccv_policy_fixture",
     period: { startAt: "2026-09-01T00:00:00Z", endAt: "2026-10-01T00:00:00Z" }, rewardCategories: ["task"] };
   const contract = { status: "certified", id: "fixture-only", revision: "v1", basis, unit: "UP", periodBasis: "earnedAt-utc", corrections: "signed-effective-period", retention: "complete", finality: "period-final", maxAgeMs: 900000,
-    rounding: "per-allocation-half-away-from-zero", shareParity: "same-gross-basis-no-recipient-adjustments" };
+    rounding: "per-allocation-half-away-from-zero", shareParity: "same-gross-basis-no-recipient-adjustments", amountRepresentation: "certified-gross-with-recipient-rounding" };
   const snapshot = { version: 1, ...expected, contractId: contract.id, contractRevision: contract.revision, basis, unit: "UP", snapshotId: "snapshot_fixture", revision: "ledger_v7", observedAt: "2026-10-03T11:59:00Z", finalizedAt: "2026-10-02T00:00:00Z",
     coverage: { status: "complete", retention: "complete", corrections: "complete", headRevision: "ledger_v7", tailRevision: "ledger_v7", filtersVerified: true, terminalPageConfirmed: true, expectedRowCount: 1 },
     rows: [{ id: "allocation_1", amountMicros: "5000000", licenseId: expected.licenseId, leaseId: expected.leaseId, category: "task", revision: "ledger_v7", kind: "earning", earnedAt: "2026-09-20T00:00:00Z", type: "license_operator", beneficiarySubject: expected.claimantSubject, perspective: "ulo-net-credit" }] };
-  if (basis === "historical-owner-share") Object.assign(snapshot.rows[0], { amountMicros: "4500000", type: "license_owner", beneficiarySubject: expected.ownerSubject, perspective: "uno-net-credit", historicalLease: { revision: "lease_v2", leaseId: expected.leaseId, licenseId: expected.licenseId, ownerSubject: expected.ownerSubject, operatorSubject: expected.claimantSubject, validFrom: expected.period.startAt, validThrough: expected.period.endAt, unoShareBps: 4500, uloShareBps: 5500 } });
+  if (basis === "historical-owner-share") Object.assign(snapshot.rows[0], { amountMicros: "4500000", grossAmountMicros: "10000000", type: "license_owner", beneficiarySubject: expected.ownerSubject, perspective: "uno-net-credit", historicalLease: { revision: "lease_v2", leaseId: expected.leaseId, licenseId: expected.licenseId, ownerSubject: expected.ownerSubject, operatorSubject: expected.claimantSubject, validFrom: expected.period.startAt, validThrough: expected.period.endAt, unoShareBps: 4500, uloShareBps: 5500 } });
   return { expected, contract, snapshot, nowMs };
 }
 test("direct actual ULO credits are exact and do not decide eligibility", () => {
@@ -22,11 +22,12 @@ test("historical owner amounts use the bound share ratio, never today's percenta
   const input = fixture("historical-owner-share");
   assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "5500000");
   input.snapshot.rows[0].historicalLease.unoShareBps = 9000; input.snapshot.rows[0].historicalLease.uloShareBps = 1000;
+  input.snapshot.rows[0].grossAmountMicros = "5000000";
   assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "500000");
 });
 test("signed corrections, zero, huge decimals and per-row negative rounding remain exact", () => {
   const input = fixture("historical-owner-share");
-  input.snapshot.rows[0].amountMicros = "-1"; Object.assign(input.snapshot.rows[0].historicalLease, { unoShareBps: 4000, uloShareBps: 6000 });
+  input.snapshot.rows[0].amountMicros = "-1"; input.snapshot.rows[0].grossAmountMicros = "-3"; Object.assign(input.snapshot.rows[0].historicalLease, { unoShareBps: 4000, uloShareBps: 6000 });
   assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "-2");
   const direct = fixture(); direct.snapshot.rows.push({ ...direct.snapshot.rows[0], id: "correction_1", kind: "adjustment", adjustsAllocationId: "allocation_1", amountMicros: "-5000000" }); direct.snapshot.coverage.expectedRowCount = 2;
   assert.equal(evaluateHistoricalUloEvidence(direct).amount.valueMicros, "0");
@@ -66,8 +67,19 @@ for (const [name, mutate] of Object.entries({
   "today's lease starts after earning": input => { input.snapshot.rows[0].historicalLease.validFrom = "2026-10-01T00:00:00Z"; },
   "zero owner share": input => { Object.assign(input.snapshot.rows[0].historicalLease, { unoShareBps: 0, uloShareBps: 10000 }); },
   "unknown share parity": input => { delete input.contract.shareParity; },
+  "missing gross amount": input => { delete input.snapshot.rows[0].grossAmountMicros; },
+  "inconsistent rounded owner amount": input => { input.snapshot.rows[0].amountMicros = "1"; },
 })) test(`historical ratio fails closed: ${name}`, () => {
   const input = fixture("historical-owner-share"); mutate(input); assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
+});
+test("independent gross share rounding handles the three-micro counterexample exactly", () => {
+  const input = fixture("historical-owner-share"); input.snapshot.rows[0].grossAmountMicros = "3"; input.snapshot.rows[0].amountMicros = "1";
+  assert.equal(evaluateHistoricalUloEvidence(input).amount.valueMicros, "2");
+});
+test("empty historical evidence still requires certified representation and rounding semantics", () => {
+  for (const key of ["rounding", "shareParity", "amountRepresentation"]) {
+    const input = fixture("historical-owner-share"); input.snapshot.rows = []; input.snapshot.coverage.expectedRowCount = 0; delete input.contract[key]; assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
+  }
 });
 test("empty complete evidence differs from missing evidence; repeated evaluation is deterministic", () => {
   const input = fixture(); input.snapshot.rows = []; input.snapshot.coverage.expectedRowCount = 0;
