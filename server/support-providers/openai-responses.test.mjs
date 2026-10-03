@@ -92,6 +92,16 @@ test("no-reply empty strings normalize to absence, but substantive hidden drafts
   }
 });
 
+test("reply-needed empty drafts stop before a tone call with a fixed diagnostic", async () => {
+  for (const customerDraft of [null, "", "  "]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft }); }) });
+    const result = await provider.generate(request);
+    assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_OUTPUT_INVALID");
+    assert.equal(result.usage.calls[0].validationFailure, "REPLY_WITHOUT_DRAFT"); assert.equal(calls, 1);
+  }
+});
+
 test("invalid output diagnostics identify fixed field categories without exposing response values", async () => {
   const secretMarker = "PRIVATE_CUSTOMER_CONTENT_NEVER_LOG";
   for (const [changes, category] of [
@@ -191,6 +201,17 @@ test("cited historical dates and relative facts survive both phases but uncited 
     assert.equal(result.draft, cited ? draft : null); assert.equal(calls, cited ? 2 : 1);
     if (!cited) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
   }
+});
+
+test("source-backed passive facts, non-payment disclaimers and the literal no-guarantee policy survive both phases", async () => {
+  for (const draft of ["The connection was lost after the update.", "The issue was found after the update.", "I cannot promise that your node will reconnect tomorrow.", "I cannot guarantee that your account will activate tomorrow.", "No guaranteed rewards.", "Rewards are not guaranteed."])
+    for (const cited of [true, false]) {
+      let calls = 0;
+      const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, claimSupport: cited ? [{ claim: draft, sourceIds: ["m2"] }] : [] }); }) });
+      const result = await provider.generate({ ...request, transcript: [{ id: "m2", body: draft }] });
+      assert.equal(result.draft, cited ? draft : null); assert.equal(calls, cited ? 2 : 1);
+      if (!cited) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
+    }
 });
 
 test("a separate tone revision checks care without forced cheerfulness or promises", async () => {

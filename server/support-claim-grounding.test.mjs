@@ -29,6 +29,14 @@ test("policy and customer reports cannot establish an unknown current ULO accoun
   assert.equal(validateClaimGrounding({ customerDraft: "Your withdrawal is queued.", usedPolicyIds: ["device-rule"], claimSupport: [{ claim: "Your withdrawal", sourceIds: ["device-rule"] }, { claim: "is queued.", sourceIds: ["m2"] }] }, packet), false, "splitting the assertion cannot hide its account scope");
 });
 
+test("source-covered complete uncertainty is distinct from asserting an account status", () => {
+  for (const customerDraft of ["I cannot guarantee that your account will activate tomorrow.", "I cannot promise that your withdrawal will be processed tomorrow."])
+    for (const cited of [true, false])
+      assert.equal(validateClaimGrounding({ customerDraft, usedPolicyIds: ["device-rule"], claimSupport: cited ? [{ claim: customerDraft, sourceIds: ["device-rule"] }] : [] }, packet), cited);
+  for (const customerDraft of ["Your account will activate tomorrow.", "I cannot promise a timeline because your account will activate tomorrow.", "I cannot promise a timeline, your account will activate tomorrow."])
+    assert.equal(validateClaimGrounding({ customerDraft, usedPolicyIds: ["device-rule"], claimSupport: [{ claim: customerDraft, sourceIds: ["device-rule"] }] }, packet), false, customerDraft);
+});
+
 test("source coverage handles multiline text, punctuation, repeated spans and partial omissions", () => {
   const customerDraft = "Your phone model is Tecno Pop 20.\n\nWhat do you see in the app?\n\nRegards, Serg";
   const value = { customerDraft, usedPolicyIds: [], claimSupport: [{ claim: "Your phone model is Tecno Pop 20.", sourceIds: ["m2"] }, { claim: "What do you see in the app?", sourceIds: ["m2"] }] };

@@ -50,7 +50,8 @@ const HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|a
 // predicate is complete; its complement cannot contain another assertion.
 const LOCAL_FACT_SUBJECT = /(?:app|node|phone|device|router|issue|problem|error|connection|network|screen|settings|version|update|installation|sync)/;
 const LOCAL_PAST_ACTION = /(?:[a-z]{2,32}ed|began|froze|hung|broke|shut down|fell offline|lost (?:connection|connectivity))(?:\s+(?:working|running|syncing|responding|loading|connecting))?/;
-const LOCAL_PAST_STATE = /(?:was|were|had been)\s+(?:not\s+)?(?:[a-z]{2,32}ed|offline|online|working|open|running|available|unavailable|syncing|responding|loading|connecting)/;
+const IRREGULAR_PARTICIPLE = /(?:lost|found|broken|frozen|hung|shut|stuck|seen|known|shown|set|read|run|done|gone|begun|taken|kept|fallen|cut|built|held|sent|split|written|put)/;
+const LOCAL_PAST_STATE = new RegExp(`(?:was|were|had been)\\s+(?:not\\s+)?(?:[a-z]{2,32}ed|${IRREGULAR_PARTICIPLE.source}|offline|online|working|open|running|available|unavailable|syncing|responding|loading|connecting)`);
 const LOCAL_HISTORICAL_PREDICATE = new RegExp(`^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\\s+)?(?:(?:the|your|my|our|this|that)\\s+)?${LOCAL_FACT_SUBJECT.source}\\s+(?:${LOCAL_PAST_ACTION.source}|${LOCAL_PAST_STATE.source})\\s+(?:earlier\\s+)?$`, "i");
 const LOCAL_PAST_REFERENCE = /^(?:(?:the|your|a|an|this|that|last|planned)\s+)*(?:(?:app|device|phone|router)\s+)?(?:update|maintenance|restart|reboot|installation|sync)$/i;
 const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|be|being|becomes?)\b/i;
@@ -60,9 +61,12 @@ const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:mo
 // machinery by context rather than rejecting the word "model".
 const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|drafting|support)\s+model|model\s+(?:version|prompt|instructions)|gpt[- ]\d|openai|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
 const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
-// Only a complete bounded disclaimer is exempt. A negation anywhere in an
-// arbitrary paragraph cannot establish the scope of another assertion.
-const NEGATED_DECLINE = new RegExp(`^(?:(?:i|we)\\s+)?(?:won['\\u2019]t|will not|do not|don['\\u2019]t|cannot|can['\\u2019]t|never)\\s+(?:guarantee|promise)\\s+(?:that\\s+)?(?:(?:a|the|any|your)\\s+)?(?:timeline|timing|deadline|rewards?|payments?|payouts?|earnings?|returns?)(?:\\s+(?:will|can)\\s+(?:arrive|be (?:credited|processed|received)))?(?:\\s+(?:${TIME_REFERENCE.source}))?[.!]?\\s*$`, "i");
+// A negated promise governs one complete complement regardless of its subject
+// or outcome verb. Conjunctions, causal clauses and punctuation cannot lend
+// that negation to an independent assertion.
+const NEGATED_DECLINE_START = /^(?:(?:i|we)\s+)?(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\s+(?:guarantee|promise)\s+(?:that\s+)?/i;
+const EXTRA_DECLINE_CLAUSE = /\b(?:and|but|because|although|though|since|once|after|before|until|while|when|where|which|who|whose|that|unless|except|whereas|yet|so|however|therefore|thus|nevertheless|despite|without)\b/i;
+const NO_GUARANTEE_FACT = /^(?:(?:(?:the|your)\s+)?(?:rewards?|payments?|payouts?|earnings?|returns?)\s+(?:is|are)\s+(?:not|never)\s+guaranteed|(?:(?:there (?:is|are)|there['\u2019]s)\s+)?no\s+guaranteed\s+(?:rewards?|payments?|payouts?|earnings?|returns?))[.!]?\s*$/i;
 
 function draftClauses(text) {
   return text.split(/\bbut\b|[;\n]+|(?<=[.!?])\s+/i)
@@ -141,9 +145,20 @@ function promisesTimeline(clause) {
   return true;
 }
 
-function negatesWholeAssertion(clause) {
-  return NEGATED_DECLINE.test(clause);
+export function isCompleteUncertaintyDeclaration(clause) {
+  if (NO_GUARANTEE_FACT.test(clause)) return true;
+  const start = clause.match(NEGATED_DECLINE_START);
+  if (!start) return false;
+  let complement = clause.slice(start[0].length).replace(/[.!]$/, "").trim();
+  if (!complement || complement.length > 600) return false;
+  // A concrete date/interval is not another clause. Normalize only its lexical
+  // time token for this scope check; the customer draft itself is untouched.
+  complement = complement.replace(new RegExp(TIME_REFERENCE.source, "ig"), "TIME");
+  return /^[\p{L}\p{N}\s'\u2019-]+$/u.test(complement)
+    && !/--|\s-\s/.test(complement) && !EXTRA_DECLINE_CLAUSE.test(complement);
 }
+
+const negatesWholeAssertion = isCompleteUncertaintyDeclaration;
 
 function plain(value, fallback = null, max = 320) {
   if (typeof value !== "string" || CONTROL.test(value)) return fallback;

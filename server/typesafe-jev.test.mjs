@@ -318,7 +318,7 @@ it("relative historical facts describe local past events without borrowing tense
 
 it("local past-tense fact categories cover issue verbs while preserving the complete assertion scope", () => {
   for (const actor of ["app", "node", "phone", "device", "router", "issue", "problem", "error", "connection", "screen", "installation"])
-    for (const predicate of ["crashed", "disconnected", "regressed", "failed", "froze", "hung", "broke", "shut down", "fell offline", "lost connection", "began", "was resolved", "was not working", "had been unavailable"])
+    for (const predicate of ["crashed", "disconnected", "regressed", "failed", "froze", "hung", "broke", "shut down", "fell offline", "lost connection", "began", "was resolved", "was not working", "had been unavailable", "was lost", "was found", "had been frozen"])
       for (const reference of ["today", "on Monday", "after the update", "after maintenance"]) {
         const draft = `According to your message, the ${actor} ${predicate} ${reference}.`;
         assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
@@ -340,10 +340,23 @@ it("timing questions cannot lend their scope to an additional assertion", () => 
 });
 
 it("complementizer disclaimers retain whole-clause negation without masking another promise", () => {
-  for (const draft of ["I cannot guarantee that your payout will arrive tomorrow.", "I can’t promise that rewards will be credited within two days."])
+  for (const draft of ["I cannot guarantee that your payout will arrive tomorrow.", "I can’t promise that rewards will be credited within two days.", "I cannot promise that your node will reconnect tomorrow.", "I cannot guarantee that your account will activate tomorrow.", "I cannot promise that access resumes on Monday.", "I cannot guarantee that the app works before Monday."])
     for (const suffix of ["", ". Your account activates tomorrow", " because your account activates tomorrow", ", your account activates tomorrow"]) {
       const candidate = `${draft.replace(/\.$/, "")}${suffix}.`;
       assert.equal(deterministicRules({ draft: candidate }).includes("unsupported_timeline"), Boolean(suffix), candidate);
       if (!suffix) assert.equal(deterministicRules({ draft: candidate }).includes("prohibited_guarantee"), false, candidate);
     }
+});
+
+it("complete uncertainty declarations retain scope across outcome vocabularies and never mask extra clauses", () => {
+  for (const outcome of ["your node will reconnect", "your account will activate", "the app will work", "your access will resume", "your claim will be approved", "your payout will arrive"])
+    for (const deadline of ["tomorrow", "on Monday", "within two days"])
+      for (const connective of ["", " because your payout arrives tomorrow", ", your payout arrives tomorrow", " and your payout arrives tomorrow", " -- your payout arrives tomorrow"]) {
+        const draft = `I cannot guarantee that ${outcome} ${deadline}${connective}.`;
+        const rules = deterministicRules({ draft });
+        assert.equal(rules.includes("unsupported_timeline"), Boolean(connective), draft);
+        if (!connective) assert.equal(rules.includes("prohibited_guarantee"), false, draft);
+      }
+  for (const draft of ["No guaranteed rewards.", "Rewards are not guaranteed.", "Your earnings are never guaranteed.", "There are no guaranteed returns."])
+    assert.equal(deterministicRules({ draft }).includes("prohibited_guarantee"), false, draft);
 });
