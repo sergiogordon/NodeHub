@@ -1055,7 +1055,8 @@ test("every account page renders its populated read projection", () => {
   assert.match(security, /verified/); assert.match(security, /4 conversations/);
   const settings = render("Account", { data, settings: true });
   assert.match(settings, /45%/); assert.match(settings, /12 months/); assert.match(settings, /60%/); assert.match(settings, /Disabled/);
-  assert.match(settings, /Preview changes · saving unavailable/);
+  assert.match(settings, /Owner share \(UNO\)|Operator \(ULO\) receives 55%/);
+  assert.match(settings, /Review changes/);
 });
 
 test("empty account pages do not fabricate activity or balances", () => {

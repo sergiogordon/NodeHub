@@ -1059,7 +1059,23 @@ export type AccountStatus = {
   wallet: WalletSettings;
   messaging: MessagingSummary | null;
   optedIn: boolean | null;
+  leasePreferencesWritable?: boolean;
 };
+
+export type AccountLeaseSettings = {
+  licenseLeaseDefaultSharePercentage: number;
+  licenseLeaseDefaultDurationMonths: number;
+  licenseLeaseDefaultMinUptimePercentage: number;
+  licenseMarketplaceOn: boolean;
+};
+export type AccountSettingsResult = { state: "verified"; wallet: AccountLeaseSettings; checkedAt: string } | { state: "unconfirmed" };
+
+export async function saveAccountSettings(expected: AccountLeaseSettings, proposed: AccountLeaseSettings, signal?: AbortSignal) {
+  const result = await automationRequest<AccountSettingsResult>("/api/account/settings", "POST", { expected, proposed }, undefined, signal);
+  if (result?.state === "unconfirmed") return result;
+  if (result?.state !== "verified" || !result.wallet || typeof result.checkedAt !== "string" || !Number.isFinite(Date.parse(result.checkedAt)) || Object.keys(proposed).some(key => result.wallet[key as keyof AccountLeaseSettings] !== proposed[key as keyof AccountLeaseSettings])) throw new BffClientError("ACCOUNT_SETTINGS_RESULT_INVALID", 502);
+  return result;
+}
 
 export type StatisticsOverview = {
   /** Provider observation time for the returned statistics snapshot. */

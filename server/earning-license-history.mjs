@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 
 const DAY_MS = 86_400_000;
 const DEFAULT_MAX_SNAPSHOTS = 366;
@@ -170,7 +170,7 @@ export function createEarningLicenseSnapshotStore({ now = Date.now, maxSnapshots
  * adapter with an encrypted transactional database implementation.
  */
 export function createEncryptedFileEarningLicenseSnapshotStore({ filePath, encryptionKey, now = Date.now, maxSnapshots = DEFAULT_MAX_SNAPSHOTS } = {}) {
-  if (typeof filePath !== "string" || filePath.length === 0 || !filePath.startsWith("/") || filePath.endsWith("/")) throw new Error("EARNING_SNAPSHOT_STORAGE_PATH_INVALID");
+  if (typeof filePath !== "string" || !isAbsolute(filePath) || /[\\/]$/.test(filePath)) throw new Error("EARNING_SNAPSHOT_STORAGE_PATH_INVALID");
   if (!Buffer.isBuffer(encryptionKey) || encryptionKey.length !== 32) throw new Error("EARNING_SNAPSHOT_STORAGE_KEY_INVALID");
   try { if (!statSync(dirname(filePath)).isDirectory()) throw new Error("EARNING_SNAPSHOT_STORAGE_PATH_INVALID"); } catch (error) {
     if (error?.message === "EARNING_SNAPSHOT_STORAGE_PATH_INVALID") throw error;

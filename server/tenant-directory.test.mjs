@@ -138,7 +138,7 @@ test("encrypted tenant directory survives restart without exposing account state
     const persisted = readFileSync(filePath, "utf8");
     assert.equal(persisted.includes("provider-a"), false);
     assert.equal(persisted.includes(tenant.accountId), false);
-    assert.equal(statSync(filePath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal(statSync(filePath).mode & 0o777, 0o600);
 
     const reopened = createEncryptedFileTenantDirectory({ filePath, encryptionKey });
     assert.equal(reopened.size(), 1);

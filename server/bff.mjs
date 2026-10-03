@@ -1,4 +1,5 @@
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
+import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
 import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
 import { createD1DashboardLayoutStore } from "./storage/d1-dashboard-layout-store.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -909,6 +910,7 @@ export function configFromEnv(env) {
     // registry, so this opt-in can only enable writes that were approved in
     // code.
     providerWritesOptedIn: env.UNETWORK_LIVE_MUTATIONS === "1",
+    accountSettingsEnabled: env.NODEHUB_ACCOUNT_SETTINGS_ENABLED === "1",
     messagingLiveAccepted: LIVE_MESSAGING_COMMAND_IMPLEMENTED
       && localEnvironment
       && env.UNETWORK_LIVE_MESSAGING === "1"
@@ -1152,6 +1154,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       && env.UNETWORK_LIVE_MUTATIONS === "1"
       && env.NODE_ENV !== "production"
       && allowedOrigins.every(isLoopbackOrigin),
+    // Separate, narrow rollout for the verified wallet-preference command.
+    // This does not enable any of the existing loopback-only mutation paths.
+    accountSettingsEnabled: config.mode === "live" && config.accountSettingsEnabled === true && env.NODEHUB_ACCOUNT_SETTINGS_ENABLED === "1",
     messagingLiveAccepted: config.messagingLiveAccepted === true,
     // Idempotent provider sends are still a loopback-only test seam. Production
     // and external origins cannot turn it on through runtime configuration.
@@ -1270,17 +1275,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // at the provider's 100-row cap; Cloudflare keeps the bounded durable path.
     licenseDirectorySubrequestBudget: runtimeConfig.mode === "live" && licenseIndexStore === null ? 100 : undefined,
   });
+  const accountSettings = createAccountSettings({ sessions: accountSessions, readWallet: liveData.readWalletSettings, request: providerRequest, enabled: runtimeConfig.accountSettingsEnabled === true && ACCOUNT_SETTINGS_COMMAND.liveAccepted === true, auditLog });
   const fixtureSession = Object.freeze({
     subjectId: "fixture-uno-user-1",
     walletAddress: DEMO_SESSION_WALLET_ADDRESS,
     chainId: DEMO_SESSION_CHAIN_ID,
     accessToken: "fixture-access-token",
   });
+  const hasCurrentLiveSession = context => {
+    try { walletSessions.currentSession(context); return true; }
+    catch (error) { if (error.status === 401) return false; throw error; }
+  };
   const isDemoSessionContext = (context) => runtimeConfig.mode === "fixture"
-    || (runtimeConfig.publicDemoEnabled === true && typeof context?.origin === "string" && hasPublicDemoCookie(context.origin, context.cookieHeader));
+    || (runtimeConfig.publicDemoEnabled === true && typeof context?.origin === "string" && hasPublicDemoCookie(context.origin, context.cookieHeader) && !hasCurrentLiveSession(context));
   const isPublicDemoContext = (context) => runtimeConfig.publicDemoEnabled === true
     && typeof context?.origin === "string"
-    && hasPublicDemoCookie(context.origin, context.cookieHeader);
+    && hasPublicDemoCookie(context.origin, context.cookieHeader) && !hasCurrentLiveSession(context);
   /**
    * The account-scoped license rows the pool and the activation readback are
    * judged against. `licenses.ids` is the read that carries the bound/leased
@@ -1644,11 +1654,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const localDemoSession = runtimeConfig.demoSessionEnabled
       && isLoopbackRequest(req)
       && (!requestOrigin || isLoopbackOrigin(requestOrigin));
-    const publicDemoSession = runtimeConfig.publicDemoEnabled
+    let publicDemoSession = runtimeConfig.publicDemoEnabled
       && hostOrigin
       && hasPublicDemoCookie(hostOrigin, req.headers.cookie);
-    const demoSessionForRequest = Boolean(localDemoSession || publicDemoSession);
-    const fixtureRequest = runtimeConfig.mode === "fixture" || demoSessionForRequest;
     const allowedOrigin = requestOrigin && runtimeConfig.allowedOrigins.includes(requestOrigin) ? requestOrigin : undefined;
 
     if (requestOrigin && !allowedOrigin && !publicLicensePassRequest) {
@@ -1675,6 +1683,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     }
 
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
+    let liveSessionPresent = false;
+    if (runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
+      try { await walletSessions.requireSession(sessionContext); liveSessionPresent = true; publicDemoSession = false; }
+      catch (error) {
+        if (error.status !== 401) { json(res, error.status ?? 503, errorBody(error.code ?? "AUTHENTICATION_UNAVAILABLE"), requestId, allowedOrigin); return; }
+      }
+    }
+    const demoSessionForRequest = Boolean((localDemoSession || publicDemoSession) && !liveSessionPresent);
+    const fixtureRequest = runtimeConfig.mode === "fixture" || demoSessionForRequest;
 
     if (url.pathname === "/api/demo/session") {
       if (req.method !== "GET" && req.method !== "DELETE") {
@@ -1684,6 +1701,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       const demoRouteEnabled = runtimeConfig.demoSessionEnabled || runtimeConfig.publicDemoEnabled;
       if (!demoRouteEnabled || !hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") {
         json(res, 404, errorBody("DEMO_MODE_DISABLED"), requestId, allowedOrigin);
+        return;
+      }
+      if (req.method === "GET" && liveSessionPresent) {
+        json(res, 409, errorBody("DEMO_SESSION_CONFLICT"), requestId, allowedOrigin);
         return;
       }
       res.setHeader("set-cookie", serializePublicDemoCookie(hostOrigin, req.method === "GET" ? PUBLIC_DEMO_MAX_AGE_SECONDS : 0));
@@ -1774,7 +1795,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             return () => {
               try {
                 walletSessions.assertCurrentSession(verifiedContext, expected);
-                res.setHeader("set-cookie", setCookies);
+                res.setHeader("set-cookie", [...setCookies, serializePublicDemoCookie(hostOrigin, 0)]);
                 json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
@@ -1782,7 +1803,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             };
           }
           return () => {
-            if (setCookies || setCookie) res.setHeader("set-cookie", setCookies ?? setCookie);
+            if (setCookies || setCookie) res.setHeader("set-cookie", url.pathname === "/api/auth/logout" ? [...(setCookies ?? [setCookie]), serializePublicDemoCookie(hostOrigin, 0)] : setCookies ?? setCookie);
             json(res, 200, { version: 1, ok: true, ...publicResult }, requestId, allowedOrigin);
           };
         }
@@ -1929,6 +1950,21 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, ok: true, ...result }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_ACTION_REQUEST_FAILED"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === ACCOUNT_SETTINGS_ROUTE) {
+      try {
+        if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("ACCOUNT_SETTINGS_REQUEST_INVALID", 400);
+        const result = await accountSettings.save(sessionContext, await readJsonBody(req, 4096));
+        json(res, 200, { version: 1, route: ACCOUNT_SETTINGS_ROUTE, state: "ok", data: result, sources: [] }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 502, errorBody(error.code ?? "ACCOUNT_SETTINGS_SAVE_FAILED"), requestId, allowedOrigin);
       }
       return;
     }
@@ -2776,6 +2812,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const result = await liveData.load(url.pathname, sessionContext, url.searchParams, {
           background: work => scheduleLicenseIndexRefresh(req, work),
         });
+        if (url.pathname === "/api/account/status" && result.data) result.data.leasePreferencesWritable = runtimeConfig.accountSettingsEnabled === true && ACCOUNT_SETTINGS_COMMAND.liveAccepted === true;
         json(res, result.state === "unavailable" ? 503 : 200, result, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "LIVE_READ_FAILED"), requestId, allowedOrigin);

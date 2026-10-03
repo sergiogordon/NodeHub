@@ -95,6 +95,31 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
   assertEarningHistoryStore(earningLicenseSnapshots);
   const fleetCounts = new Map();
   const fleetPerformance = new Map();
+  async function readAccountMessagingRows(session) {
+    // A complete count requires an empty terminal page. Even a short page may
+    // be provider-clamped; keyset ordering proves progress without large bodies.
+    const output = [];
+    let afterId = null;
+    let unreadTotal = 0;
+    for (let page = 0; page < 25; page++) {
+      const path = "/rest/v1/rpc/messaging_conversations_list?select=id,unoUserId,unreadCount,lastMessageAt&order=id.asc&limit=1000"
+        + (afterId ? `&id=gt.${afterId}` : "");
+      const rows = await request(path, { method: "POST", accessToken: session.accessToken, body: {} });
+      try { assertMessagingConversations(rows); } catch { throw new ProviderError("MESSAGING_COUNTS_INVALID", 502); }
+      if (rows.length > 1000) throw new ProviderError("MESSAGING_COUNTS_PAGINATION_UNSUPPORTED", 502);
+      if (!rows.length) return output;
+      for (const row of rows) {
+        if (typeof row.unoUserId !== "string" || row.unoUserId !== session.subjectId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
+        if (!MESSAGING_ID.test(row.id ?? "") || !Number.isSafeInteger(row.unreadCount) || row.unreadCount < 0
+          || afterId !== null && row.id <= afterId) throw new ProviderError("MESSAGING_COUNTS_INVALID", 502);
+        unreadTotal += row.unreadCount;
+        if (!Number.isSafeInteger(unreadTotal)) throw new ProviderError("MESSAGING_COUNTS_INVALID", 502);
+        output.push(row);
+        afterId = row.id;
+      }
+    }
+    throw new ProviderError("MESSAGING_COUNTS_CAPACITY", 503);
+  }
   async function readSource(id, session, pagination, history) {
     if (id === "bridge.config") {
       const data = await request("/bridge/config", { bridge: true });
@@ -439,7 +464,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     const definition = APP_READ_ROUTES[pathname];
     if (!definition) throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
     const entries = await Promise.all(definition.sources.map(async id => {
-      try { return { id, state: "ok", data: await readSource(id, session, pagination) }; }
+      try { return { id, state: "ok", data: await (pathname === "/api/account/status" && id === "messaging.conversations" ? readAccountMessagingRows(session) : readSource(id, session, pagination)) }; }
       catch (error) {
         if (process.env.NODEHUB_SCHEMA_DIAGNOSTICS === "1") console.warn(JSON.stringify({ event: "upstream-read-error", source: id, code: /^[A-Z0-9_]{1,80}$/.test(error.code ?? "") ? error.code : "PROVIDER_READ_FAILED" }));
         if (error.status === 401) throw error;
@@ -814,9 +839,13 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.opt-in", session);
   }
 
+  async function readWalletSettings(session) {
+    return normalizeWalletSettings(await readSource("wallet.settings", session));
+  }
+
   async function readMessagingEligibility(session, licenseId) {
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readOwnedLicense, readOwnedSupportData, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readWalletSettings, readOwnedLicense, readOwnedSupportData, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

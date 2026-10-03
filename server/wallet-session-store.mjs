@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 
 const PERSISTED_VERSION = 1;
 const MAX_PERSISTED_BYTES = 4 * 1024 * 1024;
@@ -147,7 +147,7 @@ function persist(filePath, encryptionKey, challenges, sessions) {
 }
 
 function validatePath(filePath) {
-  if (typeof filePath !== "string" || filePath.length === 0 || !filePath.startsWith("/") || filePath.endsWith("/")) throw new Error("WALLET_SESSION_STORAGE_PATH_INVALID");
+  if (typeof filePath !== "string" || !isAbsolute(filePath) || /[\\/]$/.test(filePath)) throw new Error("WALLET_SESSION_STORAGE_PATH_INVALID");
   try { if (!statSync(dirname(filePath)).isDirectory()) throw new Error(); } catch { throw new Error("WALLET_SESSION_STORAGE_PATH_INVALID"); }
 }
 

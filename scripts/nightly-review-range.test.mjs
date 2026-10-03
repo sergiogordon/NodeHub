@@ -26,8 +26,8 @@ const TEST_FS = { existsSync, readFileSync };
 // picture, so a test result never depends on the machine it runs on.
 const GIT_ENV = {
   ...process.env,
-  GIT_CONFIG_GLOBAL: devNull,
-  GIT_CONFIG_SYSTEM: devNull,
+  GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : devNull,
+  GIT_CONFIG_SYSTEM: process.platform === "win32" ? "NUL" : devNull,
   GIT_AUTHOR_NAME: "test",
   GIT_AUTHOR_EMAIL: "test@example.com",
   GIT_COMMITTER_NAME: "test",
@@ -268,7 +268,7 @@ test("--mark-reviewed writes state that a later run reads back", (context) => {
   const state = JSON.parse(readFileSync(statePath, "utf8"));
   assert.equal(state.reviewed_head, first);
   assert.match(state.reviewed_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-  assert.equal(statSync(statePath).mode & 0o777, 0o644);
+  if (process.platform !== "win32") assert.equal(statSync(statePath).mode & 0o777, 0o644);
   assert.deepEqual(readdirSync(dirname(statePath)), ["last-reviewed.json"], "the staging file must not linger");
 
   const parsed = JSON.parse(runCli(["--repo", repo, "--state", statePath, "--json"]));
