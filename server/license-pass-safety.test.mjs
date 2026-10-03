@@ -84,6 +84,36 @@ test("production cannot issue or admit an HTTP claim using an ephemeral store", 
   } finally { h.close(); }
 });
 
+test("Node legacy pool refresh attaches only the selected row and preserves its identity through replay and issuance", async () => {
+  const h = harness("memory");
+  try {
+    const legacy = (await h.feature.ownerUpdate(context, { action: "publish", name: "Legacy pool", leaseTerms: { sharePercentage: 75 } })).data;
+    await h.feature.ownerUpdate(context, { action: "add-pool", licenseIds: ["synthetic-0", "synthetic-1"] });
+    const original = await h.store.listPool(ACCOUNT), selected = original.find(row => row.licenseId === "synthetic-0"), untouched = original.find(row => row.licenseId === "synthetic-1");
+    assert.equal(selected.widgetId, undefined);
+    const upgraded = (await h.feature.ownerPassUpdate(context, { action: "save", widgetId: legacy.widget.widgetId, expectedRevision: 0, policy, leaseTerms: { sharePercentage: 75 } })).data;
+    assert.equal(upgraded.widget.state, "closed");
+    h.rows.get("synthetic-0").alias = "Refreshed legacy license"; h.advance(1000);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const refreshed = await change(h, upgraded.widget, "add-pool", { licenseIds: ["synthetic-0"] }, h.second);
+      assert.equal(refreshed.poolResult[0].outcome, "refreshed"); assert.equal(refreshed.pool.available, 1);
+      assert.equal(refreshed.poolEntries[0].entryId, selected.entryId);
+    }
+    const rows = await h.store.listPool(ACCOUNT), rebound = rows.find(row => row.licenseId === "synthetic-0");
+    assert.equal(rows.length, 2); assert.equal(rebound.widgetId, upgraded.widget.widgetId);
+    assert.equal(rebound.addedAt, selected.addedAt); assert.equal(rebound.alias, "Refreshed legacy license");
+    assert.deepEqual(rows.find(row => row.licenseId === "synthetic-1"), untouched);
+    const sibling = await pass(h, "Sibling isolated pool", 55, []);
+    const rejected = await change(h, sibling, "add-pool", { licenseIds: ["synthetic-0"] });
+    assert.equal(rejected.poolResult[0].outcome, "conflict"); assert.equal(rejected.pool.total, 0);
+    await change(h, upgraded.widget, "open");
+    const issued = await request(h, { widgetId: upgraded.widget.widgetId, token: legacy.token }, "legacy-refresh");
+    assert.equal(issued.data.leaseCode, "SYNTHETIC-CODE-synthetic-0");
+    assert.equal(await h.store.countAdmissions(ACCOUNT, upgraded.widget.widgetId), 1);
+    assert.equal(creates(h).length, 1); assert.deepEqual((await h.store.listPool(ACCOUNT)).find(row => row.licenseId === "synthetic-1"), untouched);
+  } finally { h.close(); }
+});
+
 test("fresh owned-license reads retain flags, transit, eligibility and owner identity", async () => {
   const session = sessionFor(ACCOUNT);
   for (const field of ["flagged", "inTransit", "isBound", "isLeased"]) {

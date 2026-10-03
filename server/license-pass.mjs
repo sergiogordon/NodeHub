@@ -426,7 +426,7 @@ export function createInMemoryLicensePassStore() {
           Object.assign(existing, { ...(entry.widgetId ? { widgetId: entry.widgetId } : {}), alias: entry.alias, leaseState: entry.leaseState, state: "available", reservationId: null, reservedUntil: null, updatedAt: entry.updatedAt });
           outcomes.push({ licenseId: entry.licenseId, entryId: existing.entryId, outcome: "revived" });
         } else if (existing.state === "available") {
-          Object.assign(existing, { alias: entry.alias, leaseState: entry.leaseState, updatedAt: entry.updatedAt });
+          Object.assign(existing, { ...(entry.widgetId ? { widgetId: entry.widgetId } : {}), alias: entry.alias, leaseState: entry.leaseState, updatedAt: entry.updatedAt });
           outcomes.push({ licenseId: entry.licenseId, entryId: existing.entryId, outcome: "refreshed" });
         } else {
           outcomes.push({ licenseId: entry.licenseId, entryId: existing.entryId, outcome: "unchanged" });
