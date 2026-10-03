@@ -37,16 +37,24 @@ function extract(response) {
   try { return JSON.parse(value.text); } catch { return null; }
 }
 
-function validOutput(value, policyIds, sourceIds) {
-  return value && typeof value.replyNeeded === "boolean" && typeof value.intent === "string" && value.intent.length > 0 && value.intent.length <= 96
-    && typeof value.issueSummary === "string" && value.issueSummary.length > 0 && value.issueSummary.length <= 1200
-    && typeof value.escalationRecommended === "boolean" && (value.escalationReason === null || typeof value.escalationReason === "string" && value.escalationReason.length <= 600)
-    && (value.customerDraft === null || typeof value.customerDraft === "string" && value.customerDraft.length <= 5000)
-    && (value.replyNeeded || value.customerDraft === null)
-    && Array.isArray(value.missingFacts) && value.missingFacts.length <= 12 && value.missingFacts.every(item => typeof item === "string" && item.length <= 160)
-    && Array.isArray(value.usedPolicyIds) && value.usedPolicyIds.length <= 24 && value.usedPolicyIds.every(id => policyIds.has(id))
-    && Array.isArray(value.claimSupport) && value.claimSupport.length <= 12 && value.claimSupport.every(item => typeof item?.claim === "string" && item.claim.trim().length > 0 && item.claim.length <= 600
-      && Array.isArray(item.sourceIds) && item.sourceIds.length > 0 && item.sourceIds.length <= 12 && item.sourceIds.every(id => sourceIds.has(id)));
+function outputFailure(value, policyIds, sourceIds) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "JSON_OBJECT_REQUIRED";
+  if (typeof value.replyNeeded !== "boolean") return "REPLY_NEEDED_INVALID";
+  if (typeof value.intent !== "string" || !value.intent.trim() || value.intent.length > 96) return "INTENT_INVALID";
+  if (typeof value.issueSummary !== "string" || !value.issueSummary.trim() || value.issueSummary.length > 1200) return "SUMMARY_INVALID";
+  if (typeof value.escalationRecommended !== "boolean" || !(value.escalationReason === null || typeof value.escalationReason === "string" && value.escalationReason.length <= 600)) return "ESCALATION_INVALID";
+  if (!(value.customerDraft === null || typeof value.customerDraft === "string" && value.customerDraft.length <= 5000)) return "DRAFT_INVALID";
+  if (!value.replyNeeded && value.customerDraft !== null) return "NO_REPLY_WITH_DRAFT";
+  if (!Array.isArray(value.missingFacts) || value.missingFacts.length > 12 || !value.missingFacts.every(item => typeof item === "string" && item.length <= 160)) return "MISSING_FACTS_INVALID";
+  if (!Array.isArray(value.usedPolicyIds) || value.usedPolicyIds.length > 24 || !value.usedPolicyIds.every(id => policyIds.has(id))) return "POLICY_IDS_INVALID";
+  if (!Array.isArray(value.claimSupport) || value.claimSupport.length > 12) return "CLAIMS_INVALID";
+  for (const item of value.claimSupport) {
+    if (typeof item?.claim !== "string" || !item.claim.trim() || item.claim.length > 600) return "CLAIM_SPAN_INVALID";
+    if (!Array.isArray(item.sourceIds) || !item.sourceIds.length || item.sourceIds.length > 12) return "CLAIM_SOURCES_INVALID";
+    if (!item.sourceIds.every(id => sourceIds.has(id))) return "SOURCE_IDS_INVALID";
+  }
+  if (!value.toneCheck || ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare", "revised"].some(field => typeof value.toneCheck[field] !== "boolean")) return "TONE_SHAPE_INVALID";
+  return null;
 }
 
 function customerTextIsSourceSafe(draft) {
@@ -87,6 +95,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
               "Use only supplied current policy and verified evidence. Never invent account facts, actions, promises, or source IDs.",
               "A missing fact is unknown, never zero. UNO owner rewards are not ULO earnings. The server already verifies the license ID. Never request or disclose a license identifier; use licenseIdKnown only.",
               "Return the exact schema. Source IDs must refer to supplied policy, verified evidence, or transcript message IDs. No customer-facing internal notes.",
+              "Keep the customer reply concise (normally under 120 words). Use at most 12 claimSupport entries, 12 missingFacts and 24 usedPolicyIds. If replyNeeded is false, customerDraft must be null and claimSupport must be empty. Every sourceId must be an exact ID from the packet arrays, not a policy title, runtime skill section or a new identifier.",
               "claimSupport must cover every substantive sentence, question and instruction with exact verbatim spans from customerDraft and nonempty supplied sourceIds. Cite transcript message IDs only for customer-reported facts/questions, policies for general guidance, and verified evidence for current state. Include every cited policy in usedPolicyIds. Only greetings, thanks, sympathy and the sign-off may be uncited. Examples cannot establish facts. Missing ULO account evidence never supports a current account/withdrawal/KYC/earnings status.",
               `Authoritative runtime skill ${CCV_SUPPORT_PACK_VERSION}:\n${CCV_SUPPORT_RUNTIME_SKILL}`,
               phase === "tone_review" ? "Separate post-draft review: check enthusiasm appropriate to this situation, sympathy/understanding, natural spoken English and personable care. Revise the initial draft where needed without changing supported facts, citations or safety. Do not force cheerful language on frustrated customers. Return the final reply and honest toneCheck booleans; revised records whether you changed the draft." : "Draft the reply, then record an initial toneCheck. A separate review phase will follow.",
@@ -125,21 +134,39 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
           const reasoning = observed.output_tokens_details?.reasoning_tokens ?? 0;
           if (!bounded(cached, observed.input_tokens) || !bounded(cacheWrite, observed.input_tokens) || !bounded(reasoning, observed.output_tokens)) throw Object.assign(new Error("MODEL_USAGE_UNAVAILABLE"), { code: "MODEL_USAGE_UNAVAILABLE" });
           usage.calls.at(-1).usage = { inputTokens: observed.input_tokens, outputTokens: observed.output_tokens, cachedTokens: cached, cacheWriteTokens: cacheWrite, reasoningTokens: reasoning };
+          // Diagnostics contain only fixed categories, never generated text,
+          // customer context, source ID values, refusal text or credentials.
+          usage.calls.at(-1).responseStatus = ["completed", "incomplete", "failed", "cancelled", "queued", "in_progress"].includes(value?.status) ? value.status : "unknown";
+          usage.calls.at(-1).incompleteReason = ["max_output_tokens", "content_filter"].includes(value?.incomplete_details?.reason) ? value.incomplete_details.reason : null;
           return value;
+        };
+        const validateResponse = raw => {
+          const receipt = usage.calls.at(-1);
+          if (raw?.status !== "completed") {
+            receipt.validationFailure = raw?.status === "incomplete" && raw?.incomplete_details?.reason === "max_output_tokens" ? "OUTPUT_TRUNCATED" : raw?.status === "incomplete" && raw?.incomplete_details?.reason === "content_filter" ? "OUTPUT_FILTERED" : "RESPONSE_NOT_COMPLETED";
+            return { errorCode: receipt.validationFailure === "OUTPUT_TRUNCATED" ? "MODEL_OUTPUT_TRUNCATED" : receipt.validationFailure === "OUTPUT_FILTERED" ? "MODEL_REFUSED" : "MODEL_OUTPUT_INVALID" };
+          }
+          const value = extract(raw);
+          if (value?.refusal) return { errorCode: "MODEL_REFUSED" };
+          // Empty output for a no-reply result is semantically absent. Only
+          // this harmless representation is canonicalized; substantive text
+          // paired with replyNeeded=false still rejects.
+          if (value?.replyNeeded === false && typeof value.customerDraft === "string" && !value.customerDraft.trim()) value.customerDraft = null;
+          receipt.validationFailure = outputFailure(value, suppliedPolicyIds, sourceIds);
+          return receipt.validationFailure ? { errorCode: "MODEL_OUTPUT_INVALID" } : { value };
         };
         const first = await call("draft");
         if (!first.ok) return fail(first.status === 429 ? "MODEL_RATE_LIMITED" : "MODEL_REQUEST_FAILED");
-        const initial = extract(await readResponse(first));
-        if (initial?.refusal) return fail("MODEL_REFUSED");
-        if (!validOutput(initial, suppliedPolicyIds, sourceIds) || initial.customerDraft && !customerTextIsSourceSafe(initial.customerDraft)) return fail("MODEL_OUTPUT_INVALID");
+        const firstResult = validateResponse(await readResponse(first));
+        if (firstResult.errorCode) return fail(firstResult.errorCode);
+        const initial = firstResult.value;
+        if (initial.customerDraft && !customerTextIsSourceSafe(initial.customerDraft)) { usage.calls.at(-1).validationFailure = "CUSTOMER_TEXT_UNSAFE"; return fail("MODEL_OUTPUT_INVALID"); }
         if (!validateClaimGrounding(initial, packet)) return fail("MODEL_UNGROUNDED_CLAIM");
         const response = initial.replyNeeded === false ? null : await call("tone_review", initial);
         if (response && !response.ok) return fail(response.status === 429 ? "MODEL_RATE_LIMITED" : "MODEL_REQUEST_FAILED");
-        const parsed = response ? extract(await readResponse(response)) : initial;
-        if (parsed?.refusal) return fail("MODEL_REFUSED");
-        if (!validOutput(parsed, suppliedPolicyIds, sourceIds)) {
-          return fail("MODEL_OUTPUT_INVALID");
-        }
+        const finalResult = response ? validateResponse(await readResponse(response)) : { value: initial };
+        if (finalResult.errorCode) return fail(finalResult.errorCode);
+        const parsed = finalResult.value;
         if (!validateClaimGrounding(parsed, packet)) return fail("MODEL_UNGROUNDED_CLAIM");
         const draft = parsed.replyNeeded && typeof parsed.customerDraft === "string" && parsed.customerDraft.trim() ? parsed.customerDraft.trim() : null;
         if (draft && (draft.length > 5000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(draft))) return fail("MODEL_OUTPUT_INVALID");

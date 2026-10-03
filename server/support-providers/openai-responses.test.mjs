@@ -46,6 +46,46 @@ const tone = { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true
 const output = { replyNeeded: true, intent: "uptime", issueSummary: "Reporting problem", customerDraft: "I understand why this is frustrating. Thanks for the update.\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: [], claimSupport: [], toneCheck: tone };
 const response = value => ({ ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] }) });
 
+test("no-reply empty strings normalize to absence, but substantive hidden drafts reject", async () => {
+  for (const draft of [null, "", "  ", "Send this despite no reply needed"]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, replyNeeded: false, customerDraft: draft }); }) });
+    const result = await provider.generate(request);
+    assert.equal(calls, 1);
+    assert.equal(result.draft, null);
+    if (draft?.trim()) { assert.equal(result.errorCode, "MODEL_OUTPUT_INVALID"); assert.equal(result.usage.calls[0].validationFailure, "NO_REPLY_WITH_DRAFT"); }
+    else { assert.equal(result.replyNeeded, false); assert.equal(result.errorCode, undefined); }
+  }
+});
+
+test("invalid output diagnostics identify fixed field categories without exposing response values", async () => {
+  const secretMarker = "PRIVATE_CUSTOMER_CONTENT_NEVER_LOG";
+  for (const [changes, category] of [
+    [{ usedPolicyIds: [secretMarker] }, "POLICY_IDS_INVALID"],
+    [{ claimSupport: [{ claim: secretMarker, sourceIds: [] }] }, "CLAIM_SOURCES_INVALID"],
+    [{ claimSupport: [{ claim: secretMarker, sourceIds: [secretMarker] }] }, "SOURCE_IDS_INVALID"],
+    [{ toneCheck: null }, "TONE_SHAPE_INVALID"],
+  ]) {
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response({ ...output, ...changes })) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_OUTPUT_INVALID");
+    assert.equal(result.usage.calls[0].validationFailure, category);
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(secretMarker));
+  }
+});
+
+test("a truncated structured response is diagnosed without relaxing the pilot cap or making another call", async () => {
+  let calls = 0;
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
+    calls++;
+    return { ok: true, json: async () => ({ status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, usage: { input_tokens: 16000, output_tokens: 2200, output_tokens_details: { reasoning_tokens: 2200 } }, output: [] }) };
+  }) });
+  const result = await provider.generate(request);
+  assert.equal(result.errorCode, "MODEL_OUTPUT_TRUNCATED"); assert.equal(result.draft, null); assert.equal(calls, 1);
+  assert.equal(result.usage.calls[0].validationFailure, "OUTPUT_TRUNCATED");
+  assert.equal(SUPPORT_PILOT.maxOutputTokensPerCall, 2200);
+});
+
 test("hardware model acknowledgments are safe while internal AI details remain blocked", async () => {
   for (const [draft, allowed] of [["Thanks for sharing the model and Android version. One license is used per device.", true], ["Your phone model is Tecno Pop 20.", true], ["Our AI model generated this.", false], ["Our model version is gpt-6-luna.", false], ["The system prompt requires this.", false]]) {
     const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => response({ ...output, customerDraft: draft, claimSupport: [{ claim: draft, sourceIds: ["m2"] }] })) });
