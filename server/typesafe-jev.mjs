@@ -48,7 +48,7 @@ const HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|a
 // Regular past tense is a grammatical category, not an expanding list of issue
 // verbs. Keep its actor local and its optional complement non-assertive; the
 // few supported irregular forms do not introduce provider commitments.
-const LOCAL_HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\s+)?(?:(?:the|your|my|our|this|that)\s+)?(?:app|node|phone|device|router)\s+(?:[a-z]{2,32}ed|froze|hung|broke)(?:\s+(?:working|running|syncing|responding|loading|connecting))?\s+(?:earlier\s+)?$/i;
+const LOCAL_HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\s+)?(?:(?:the|your|my|our|this|that)\s+)?(?:app|node|phone|device|router)\s+(?:[a-z]{2,32}ed|froze|hung|broke|shut down|fell offline|lost (?:connection|connectivity))(?:\s+(?:working|running|syncing|responding|loading|connecting))?\s+(?:earlier\s+)?$/i;
 const LOCAL_PAST_REFERENCE = /^(?:(?:the|your|a|an|this|that|last|planned)\s+)*(?:(?:app|device|phone|router)\s+)?(?:update|maintenance|restart|reboot|installation|sync)$/i;
 const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|be|being|becomes?)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
@@ -124,8 +124,11 @@ function promisesTimeline(clause) {
     if (/\b(?:before|after)\s+(?:at least|at most|more than|less than)\s+\d+(?:\.\d+)?\s+[A-Za-z]+[.!]?$/i.test(clause)) return false;
     if (DIAGNOSTIC_REQUEST.test(clause)) return false;
   }
-  const embedded = /\b(?:until|before|after|once|while|that|as)\b/i.test(clause);
-  const timingQuestion = /^(?:when|how long|what time)\b[\s\S]*\?$/i.test(clause);
+  // A question exemption covers one interrogative clause. Punctuation or a
+  // subordinate/alternative assertion cannot borrow its interrogative scope.
+  const embedded = /\b(?:until|before|after|once|while|that|as|because|since|although|though|whereas|except|if|or)\b/i.test(clause);
+  const timingQuestion = /^(?:when|how long|what time)\b[^?]+\?$/i.test(clause)
+    && !/[,;:()\[\]{}\u2013\u2014]|--|\s-\s/.test(clause);
   const helpQuestion = /^how (?:can|could|may) (?:i|we) (?:help|assist) (?:you )?today\?$/i.test(clause);
   if (!embedded && (timingQuestion || helpQuestion)) return false;
   if (/^(?:thanks|thank you)(?: for (?:the|your) (?:update|message|details|information))? today[.!]?$/i.test(clause)) return false;

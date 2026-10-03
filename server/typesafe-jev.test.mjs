@@ -318,7 +318,7 @@ it("relative historical facts describe local past events without borrowing tense
 
 it("local past-tense fact categories cover issue verbs while preserving the complete assertion scope", () => {
   for (const actor of ["app", "node", "phone", "device", "router"])
-    for (const predicate of ["crashed", "disconnected", "regressed", "failed", "froze", "hung", "broke"])
+    for (const predicate of ["crashed", "disconnected", "regressed", "failed", "froze", "hung", "broke", "shut down", "fell offline", "lost connection"])
       for (const reference of ["today", "after the update", "after maintenance"]) {
         const draft = `According to your message, the ${actor} ${predicate} ${reference}.`;
         assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
@@ -327,6 +327,16 @@ it("local past-tense fact categories cover issue verbs while preserving the comp
       }
   for (const draft of ["Your app crashes after the update.", "Your phone will disconnect after maintenance.", "Your payout arrives after the app crashed today."])
     assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+});
+
+it("timing questions cannot lend their scope to an additional assertion", () => {
+  for (const question of ["When will it arrive", "How long will it take", "What time will it start"])
+    for (const separator of [", ", ": ", " - - ", " -- ", " — ", " (", " because ", " since ", " although ", " if "])
+      for (const outcome of ["your payout arrives tomorrow", "your node reconnects tomorrow"]) {
+        const draft = `${question}${separator}${outcome}?`;
+        assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+      }
+  assert.equal(deterministicRules({ draft: "When will you restart the node tomorrow?" }).includes("unsupported_timeline"), false);
 });
 
 it("complementizer disclaimers retain whole-clause negation without masking another promise", () => {

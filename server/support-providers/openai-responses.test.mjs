@@ -167,7 +167,7 @@ test("a grounded greeting using today reaches the separate tone review and yield
 });
 
 test("transcript citations cannot rescue imperative provider promises in either model phase", async () => {
-  for (const unsafePhase of [1, 2]) for (const draft of ["Please wait until your payout arrives.", "Keep the app open until your rewards are credited.", "Wait until the app sync completes and your payout arrives.", "I cannot promise a timeline because your payout arrives tomorrow."]) {
+  for (const unsafePhase of [1, 2]) for (const draft of ["Please wait until your payout arrives.", "Keep the app open until your rewards are credited.", "Wait until the app sync completes and your payout arrives.", "I cannot promise a timeline because your payout arrives tomorrow.", "When will it arrive, your payout arrives tomorrow?", "How long will it take, your node reconnects tomorrow?"]) {
     let calls = 0;
     const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
       calls++;
@@ -181,7 +181,7 @@ test("transcript citations cannot rescue imperative provider promises in either 
 });
 
 test("cited historical dates and relative facts survive both phases but uncited facts remain unavailable", async () => {
-  for (const draft of ["Your payment arrived on Monday.", "The node went offline on September 30.", "You said the app stopped working after the update.", "According to your message, the node went offline after maintenance.", "You said the app stopped working after you updated the app.", "The node went offline after installing an app update.", "You said the app crashed after the update.", "According to your message, the app froze after maintenance.", "Your phone disconnected after the update.", "I cannot guarantee that your payout will arrive tomorrow.", "I can’t promise that rewards will be credited within two days."]) for (const cited of [true, false]) {
+  for (const draft of ["Your payment arrived on Monday.", "The node went offline on September 30.", "You said the app stopped working after the update.", "According to your message, the node went offline after maintenance.", "You said the app stopped working after you updated the app.", "The node went offline after installing an app update.", "You said the app crashed after the update.", "According to your message, the app froze after maintenance.", "Your phone disconnected after the update.", "I cannot guarantee that your payout will arrive tomorrow.", "I can’t promise that rewards will be credited within two days.", "You said the phone shut down after maintenance.", "The router fell offline after the update.", "According to your message, the app lost connection after the update."]) for (const cited of [true, false]) {
     let calls = 0;
     const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
       calls++;
