@@ -51,7 +51,7 @@ function promisesTimeline(clause) {
   // ordering are exempt; their factual spans still require source grounding.
   const dated = TIME_REFERENCE.test(clause), relative = RELATIVE_ORDER.test(clause);
   if (!dated && !relative) return false;
-  if (!dated && PROCEDURAL_ORDER.test(clause)) return false;
+  if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause) && PROCEDURAL_ORDER.test(clause)) return false;
   if (!dated && !COMMITMENT.test(clause) && !GUARANTEE.test(clause)) {
     // A non-temporal quantity threshold or a request for diagnostic facts
     // describes a condition/order, not a promised provider deadline.

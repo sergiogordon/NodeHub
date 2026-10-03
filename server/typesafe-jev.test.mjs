@@ -153,6 +153,7 @@ it("rejects fronted, appended and present-tense deadlines without masking a late
     "The report received yesterday confirms your payout arrives on Monday.",
     "The report received yesterday confirms your payout arrives today.",
     "Your payout arrives today because the report was processed today.",
+    "Uninstall the old app before installing the APK, your payout will arrive.",
   ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
 
