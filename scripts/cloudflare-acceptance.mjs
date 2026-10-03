@@ -33,6 +33,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { acceptanceBaseUrl, acceptanceStateFile } from "./acceptance-target.mjs";
 import { healthyAccountRead, waitForHealthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
 import { eligibleLeaseAcceptanceTarget, runLeaseDefaultsAcceptance, validSignInCookies } from "./settings-live-acceptance.mjs";
+import { runLicensePassFreezeAcceptance } from "./license-pass-freeze-acceptance.mjs";
 
 const BASE = acceptanceBaseUrl(process.env.ACCEPT_BASE_URL, process.argv.slice(2)[0]);
 const ORIGIN = new URL(BASE).origin;
@@ -71,6 +72,7 @@ if (process.env.ACCEPT_PRINT_TARGET === "1") {
 
 const CHECK_LEASE_DEFAULTS = process.env.ACCEPT_ACCOUNT_SETTINGS_WRITE === "1";
 const FRESH_WALLET = process.env.ACCEPT_PRIVATE_KEY === undefined && !RESUME;
+if (process.env.ACCEPT_LICENSE_PASS_FREEZE === "1" && ORIGIN !== "https://staging.unetworknodes.io") throw new Error("PASS_FREEZE_ACCEPTANCE_STAGING_REQUIRED");
 if (CHECK_LEASE_DEFAULTS && !eligibleLeaseAcceptanceTarget(BASE, FRESH_WALLET)) {
   throw new Error("Lease-default acceptance requires the exact staging origin and a freshly generated wallet; production, reused wallets and resume runs are refused.");
 }
@@ -369,6 +371,10 @@ if (signedIn) {
       baseUrl: BASE, freshWallet: FRESH_WALLET, walletAddress: account.address, record,
       call: (path, options = {}) => call(path, { ...options, cookie: browser.header() }),
     });
+  }
+
+  if (process.env.ACCEPT_LICENSE_PASS_FREEZE === "1") {
+    await runLicensePassFreezeAcceptance({ record, call: (path, options = {}) => call(path, { ...options, cookie: browser.header() }) });
   }
 
   const automation = await call("/api/automation/status", { cookie: browser.header() });

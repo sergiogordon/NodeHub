@@ -62,6 +62,7 @@ jobs:
         env:
           ACCEPT_BASE_URL: https://staging.unetworknodes.io
           ACCEPT_AUTOMATION: "1"
+          ACCEPT_LICENSE_PASS_FREEZE: "1"
         run: npm run cf:accept
 
   production:
