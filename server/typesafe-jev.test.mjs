@@ -132,3 +132,25 @@ it("keeps an OTP delivery issue available for a helpful review draft", async () 
   assert.equal(decision.deterministicRules.includes("credential_or_otp_request"), false);
   assert.notEqual(decision.route, "blocked");
 });
+
+it("rejects fronted, appended and present-tense deadlines without masking a later assertion", () => {
+  for (const draft of [
+    "Within two days, your payout will arrive.", "Tomorrow, your rewards will be credited.",
+    "Your payment will arrive, within two days.", "Your payout arrives tomorrow.",
+    "Your payment is arriving tomorrow.", "I cannot promise, your payout arrives tomorrow.",
+    "I cannot promise, tomorrow, your payout will arrive.",
+  ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
+});
+
+it("accepts smart-quote disclaimers and grounded past observations", () => {
+  for (const draft of [
+    "I won\u2019t promise your payment will arrive tomorrow.",
+    "I can\u2019t guarantee rewards within two days.",
+    "Your rewards arrived today.", "The app stopped working today.",
+    "When will your payment arrive tomorrow?",
+  ]) {
+    const rules = deterministicRules({ draft });
+    assert.equal(rules.includes("unsupported_timeline"), false, draft);
+    assert.equal(rules.includes("prohibited_guarantee"), false, draft);
+  }
+});

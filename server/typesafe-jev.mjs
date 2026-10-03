@@ -28,18 +28,20 @@ const ACCOUNT_CHANGE = /\b(?:approve|accept|change|extend|renew|terminate|cancel
 const GUARANTEE = /\b(?:guarantee\w*|promise\w*|will definitely|you(?:'|’)ll receive|you will earn|fixed amount|certain payout)\b/i;
 const TIME_REFERENCE = /\b(?:today|tomorrow|tonight|soon|next (?:week|month|year)|this (?:week|month|year))\b|\b(?:by|within|in|on|before|after)\s+(?:(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:minutes?|hours?|days?|weeks?|months?|years?)\b|\b(?:by|on|before)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|\d{1,2}[/-]\d{1,2})\b/i;
 const OUTCOME = /\b(?:receiv\w*|arriv\w*|earn\w*|reward\w*|payout\w*|payment\w*|paid|pay|credit\w*|funds|withdraw\w*|resolv\w*|fix\w*|restor\w*|recover\w*|process\w*|approv\w*|complet\w*|online|working|tasks?)\b/i;
-const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['’]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
+const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
+const PAST_OBSERVATION = /\b(?:was|were|had|stopped|went|received|arrived|earned|credited|completed|resolved|fixed|restored|recovered|processed|approved)\b/i;
+const FUTURE_REFERENCE = /\b(?:tomorrow|tonight|soon|next (?:week|month|year)|within|by)\b|\bin\s+(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:minutes?|hours?|days?|weeks?|months?|years?)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
 const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:money|funds|fee|license|eligib|reward|payout)\b/i;
 // Hardware model details are ordinary support facts. Identify internal AI
 // machinery by context rather than rejecting the word "model".
 const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|drafting|support)\s+model|model\s+(?:version|prompt|instructions)|gpt[- ]\d|openai|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
 const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
-const NEGATED_GUARD = /\b(?:won['']t|will not|do not|don['']t|cannot|can['']t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
+const NEGATED_GUARD = /\b(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
 
 function draftClauses(text) {
-  return text.split(/\bbut\b|[;,\n]+|(?<=[.!?])\s+/i).map(clause => clause.trim()).filter(Boolean);
+  return text.split(/\bbut\b|[;\n]+|(?<=[.!?])\s+/i).map(clause => clause.trim()).filter(Boolean);
 }
 
 function promisesTimeline(clause) {
@@ -47,8 +49,20 @@ function promisesTimeline(clause) {
   // observations and installation step order use the same words. Require a
   // dated outcome assertion. Grounding still checks every substantive span.
   if (/^(?:when|how|what|can|could|would|will|do|does|did|is|are)\b[\s\S]*\?$/i.test(clause)) return false;
-  return TIME_REFERENCE.test(clause) && OUTCOME.test(clause)
-    && (COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause));
+  if (!TIME_REFERENCE.test(clause) || !OUTCOME.test(clause)) return false;
+  // Grounded historical observations are not future deadlines. Present-tense
+  // dated outcomes ("payout arrives tomorrow") still assert a deadline.
+  if (PAST_OBSERVATION.test(clause) && !FUTURE_REFERENCE.test(clause)
+    && !COMMITMENT.test(clause) && !RECURRING_DEADLINE.test(clause)) return false;
+  return true;
+}
+
+function negatesWholeAssertion(clause) {
+  if (!NEGATED_GUARD.test(clause)) return false;
+  // Retain comma-attached time phrases, but never let a negated disclaimer
+  // mask a separate unguarded outcome assertion in the same sentence.
+  const remaining = clause.split(",").filter(part => !NEGATED_GUARD.test(part)).join(",");
+  return !GUARANTEE.test(remaining) && !promisesTimeline(remaining);
 }
 
 function plain(value, fallback = null, max = 320) {
@@ -237,8 +251,8 @@ export function deterministicRules({ message = "", draft = "", context = {}, sen
   if (PAYMENT.test(body)) triggered.push("payment_or_withdrawal_request");
   if (ACCOUNT_CHANGE.test(body)) triggered.push("unsupported_account_change");
   const clauses = draftClauses(reply);
-  if (clauses.some(clause => GUARANTEE.test(clause) && !NEGATED_GUARD.test(clause))) triggered.push("prohibited_guarantee");
-  if (clauses.some(clause => promisesTimeline(clause) && !NEGATED_GUARD.test(clause))) triggered.push("unsupported_timeline");
+  if (clauses.some(clause => GUARANTEE.test(clause) && !negatesWholeAssertion(clause))) triggered.push("prohibited_guarantee");
+  if (clauses.some(clause => promisesTimeline(clause) && !negatesWholeAssertion(clause))) triggered.push("unsupported_timeline");
   if (OWNERSHIP.test(reply)) triggered.push("unetwork_ownership_claim");
   if (SPENDING.test(reply)) triggered.push("unverified_spending_advice");
   if (INTERNAL.test(reply)) triggered.push("internal_information_exposure");
