@@ -12,6 +12,9 @@ export const AI_UNIT_COST_MICROS = 10000;
 const accountShape = /^acct_[A-Za-z0-9_-]{32,64}$/;
 const fail = (code, status = 409) => { throw new TenantDirectoryError(code, status); };
 const periodAt = now => new Date(now).toISOString().slice(0, 7);
+// Event IDs are opaque accepted strings, including JS prototype names. Define
+// an own data key so each accepted ID survives JSON persistence and replay.
+const rememberEvent = (state, id, digest) => Object.defineProperty(state.events, id, { value: digest, enumerable: true, writable: true, configurable: true });
 const ownerMatches = (e, owner) => e?.ownerSubject === owner.subjectId && typeof e.ownerWallet === "string" && e.ownerWallet.toLowerCase() === owner.walletAddress.toLowerCase();
 
 export function verifiedNodeOwnership(evidence, owner, now = Date.now()) {
@@ -173,11 +176,11 @@ export function createPlanFoundation({ store, resolveTenant, now = Date.now, tes
       if (state.subscription.terminated) fail("SUBSCRIPTION_CANCELED");
       const snapshot = await readTestBillingSnapshot({ accountId: state.accountId, invoiceId: event.invoiceId, customerId: state.subscription.customerId, subscriptionId: state.subscription.subscriptionId });
       const verified = verifyCurrentTestBilling(snapshot, state, event, at());
-      if (!verified.current) { state.events[event.eventId] = digest; return { state: "ignored", eventId: event.eventId, reason: "superseded_invoice" }; }
+      if (!verified.current) { rememberEvent(state, event.eventId, digest); return { state: "ignored", eventId: event.eventId, reason: "superseded_invoice" }; }
       if (state.intent.canceled && verified.paid && (!state.billing.settled || Date.parse(verified.receipt.paidThrough) > Date.parse(state.billing.settled.paidThrough))) fail("PLAN_CANCELED_RENEWAL");
       const previous = state.billing.receipts[event.invoiceId];
       if (previous && (previous.meterId !== verified.receipt.meterId || previous.amountCents !== verified.receipt.amountCents || previous.currency !== verified.receipt.currency || previous.servicePeriod !== verified.receipt.servicePeriod || (previous.paidThrough && verified.paid && previous.paidThrough !== verified.receipt.paidThrough))) fail("PLAN_RECEIPT_IMMUTABLE");
-      state.events[event.eventId] = digest;
+      rememberEvent(state, event.eventId, digest);
       // A paid invoice's settlement identity is immutable. Fresh unpaid truth
       // still revokes access below, but cannot erase the recorded deadline and
       // let a later wake-up reuse that invoice for an extension.
@@ -209,15 +212,15 @@ export function createPlanFoundation({ store, resolveTenant, now = Date.now, tes
       if (event.amountCents !== (meter?.amountCents ?? state.intent.price.amountCents) || event.currency !== "usd" || event.interval !== "month") fail("PLAN_PRICE_INVALID", 400);
       if (!event.customerId || !event.subscriptionId || (state.subscription && (state.subscription.customerId !== event.customerId || state.subscription.subscriptionId !== event.subscriptionId))) fail("SUBSCRIPTION_BINDING_MISMATCH");
       // Equal timestamps are ambiguous: require reconciliation, never choose by delivery order.
-      if (state.subscription && event.created < state.subscription.eventCreated) { state.events[event.eventId] = digest; return { state: "ignored", reason: "older_event" }; }
+      if (state.subscription && event.created < state.subscription.eventCreated) { rememberEvent(state, event.eventId, digest); return { state: "ignored", reason: "older_event" }; }
       if ((state.subscription?.terminated === true || state.subscription?.status === "canceled") && event.status !== "canceled") fail("SUBSCRIPTION_CANCELED");
       if (state.subscription && event.created === state.subscription.eventCreated) {
-        state.events[event.eventId] = digest; state.subscription.status = "paused";
+        rememberEvent(state, event.eventId, digest); state.subscription.status = "paused";
         if (event.status === "canceled") { state.intent.canceled = true; state.subscription.terminated = true; }
         return { state: "reconciliation_required", reason: "ambiguous_event_order" };
       }
       if (event.status === "active" && (!Number.isFinite(Date.parse(event.paidThrough)) || Date.parse(event.paidThrough) <= at())) fail("PAID_THROUGH_REQUIRED");
-      state.events[event.eventId] = digest;
+      rememberEvent(state, event.eventId, digest);
       if (event.status === "canceled") state.intent.canceled = true;
       const cancelRequested = state.subscription?.cancelRequested === true || state.intent.canceled === true || event.cancelRequested === true;
       const paidThrough = cancelRequested && state.subscription?.paidThrough && event.status === "active" && Date.parse(event.paidThrough) > Date.parse(state.subscription.paidThrough) ? state.subscription.paidThrough : event.paidThrough ?? null;

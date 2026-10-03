@@ -109,3 +109,16 @@ test("fresh wakeups cannot extend a settled invoice deadline, including after un
   h.setClock(Date.parse(h.subscription.paidThrough));
   assert.equal((await h.plans.status(owner)).paid, false);
 });
+
+
+test("accepted event IDs stay replay-safe even when they name an object prototype property", async t => {
+  for (const type of ["subscription", "invoice"]) {
+    const h = await harness(t);
+    const subscription = { ...h.subscription, eventId: type === "subscription" ? "__proto__" : "constructor" };
+    assert.equal((await h.plans.applyTestEvent(subscription)).state, "applied");
+    assert.equal((await h.plans.applyTestEvent(subscription)).state, "duplicate");
+    const invoice = { ...h.invoice, eventId: type === "invoice" ? "__proto__" : "constructor" };
+    assert.equal((await h.plans.reconcileTestPayment(invoice)).state, "reconciled");
+    assert.equal((await h.plans.reconcileTestPayment(invoice)).state, "duplicate");
+  }
+});
