@@ -142,6 +142,10 @@ it("rejects fronted, appended and present-tense deadlines without masking a late
     "Your node will reconnect tomorrow.", "Your account will activate tomorrow.",
     "Your account activates tomorrow.", "We received your report, and your payout arrives today.",
     "We received your report and your payout arrives today.",
+    "Your account activates today.", "Your node reconnects on Monday.",
+    "Can you wait until your payout arrives tomorrow?",
+    "Could you keep the app open until your node reconnects tomorrow?",
+    "Your payout will arrive before the next update.", "We will resolve this before maintenance ends.",
   ]) assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
 });
 

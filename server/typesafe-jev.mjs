@@ -25,9 +25,10 @@ const CREDENTIAL_VALUE = /\b(?:password|passcode|api key|access token|private ke
 const CREDENTIAL_REQUEST = /\b(?:send|share|tell|give|provide|show)\b[\s\S]{0,36}\b(?:password|passcode|private key|seed phrase|secret phrase|otp|2fa|verification code|api key|access token)\b/i;
 const PAYMENT = /\b(withdraw(?:al|als)?|payout|payment|bank|refund|send funds|transfer funds|wallet address|change wallet|compensation)\b/i;
 const ACCOUNT_CHANGE = /\b(?:approve|accept|change|extend|renew|terminate|cancel|transfer|reassign|bind|unbind|rebind)\b[\s\S]{0,48}\b(?:lease|license|wallet|account|terms?|device)\b/i;
-const GUARANTEE = /\b(?:guarantee\w*|promise\w*|will definitely|you(?:'|’)ll receive|you will earn|fixed amount|certain payout)\b/i;
+const GUARANTEE = /\b(?:guarantee\w*|promise\w*|will definitely|you['\u2019]ll receive|you will earn|fixed amount|certain payout)\b/i;
 const TIME_REFERENCE = /\b(?:today|tomorrow|tonight|soon|next (?:week|month|year)|this (?:week|month|year))\b|\b(?:by|within|in|on|before|after)\s+(?:(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:minutes?|hours?|days?|weeks?|months?|years?)\b|\b(?:by|on|before)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|\d{1,2}[/-]\d{1,2})\b/i;
-const OUTCOME = /\b(?:receiv\w*|arriv\w*|earn\w*|reward\w*|payout\w*|payment\w*|paid|pay|credit\w*|funds|withdraw\w*|resolv\w*|fix\w*|restor\w*|recover\w*|process\w*|approv\w*|complet\w*|online|working|tasks?)\b/i;
+const RELATIVE_ORDER = /\b(?:before|after|until)\b/i;
+const PROCEDURAL_ORDER = /^(?:(?:please|first|then)\s+)?(?:(?:uninstall|install|download|restart|reboot|close|open)\b[\s\S]*\b(?:before|after)\s+(?:uninstalling|installing|downloading|restarting|rebooting|closing|opening)\b|(?:before|after)\s+(?:uninstalling|installing|downloading|restarting|rebooting|closing|opening)\b[^;,]*,\s*(?:uninstall|install|download|restart|reboot|close|open)\b)/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
 const PAST_OBSERVATION = /\b(?:was|were|had|stopped|went|received|arrived|earned|credited|completed|resolved|fixed|restored|recovered|processed|approved)\b/i;
@@ -45,19 +46,22 @@ function draftClauses(text) {
 }
 
 function promisesTimeline(clause) {
-  // A time word alone is not a provider commitment: greetings, customer-dated
-  // observations and installation step order use the same words. Require a
-  // dated outcome assertion. Grounding still checks every substantive span.
-  if (/^(?:when|how|what|can|could|would|will|do|does|did|is|are)\b[\s\S]*\?$/i.test(clause)) return false;
-  if (!TIME_REFERENCE.test(clause)) return false;
+  // Screen every dated assertion, regardless of its verb. Only non-assertive
+  // support questions, acknowledgements, past observations and procedural
+  // ordering are exempt; their factual spans still require source grounding.
+  const dated = TIME_REFERENCE.test(clause), relative = RELATIVE_ORDER.test(clause);
+  if (!dated && !relative) return false;
+  if (!dated && PROCEDURAL_ORDER.test(clause)) return false;
+  const embedded = /\b(?:until|before|after|once|while|that|as)\b/i.test(clause);
+  const timingQuestion = /^(?:when|how long|what time)\b[\s\S]*\?$/i.test(clause);
+  const helpQuestion = /^how (?:can|could|may) (?:i|we) (?:help|assist) (?:you )?today\?$/i.test(clause);
+  if (!embedded && (timingQuestion || helpQuestion)) return false;
+  if (/^(?:thanks|thank you)(?: for (?:the|your) (?:update|message|details|information))? today[.!]?$/i.test(clause)) return false;
   // Grounded historical observations are not future deadlines. Present-tense
   // dated outcomes ("payout arrives tomorrow") still assert a deadline.
   if (!clause.includes(",") && PAST_OBSERVATION.test(clause) && !FUTURE_REFERENCE.test(clause)
     && !COMMITMENT.test(clause) && !RECURRING_DEADLINE.test(clause)) return false;
-  // A dated commitment or future assertion can concern any provider state,
-  // including verbs not present in the narrow reward/repair vocabulary.
-  return COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause)
-    || FUTURE_REFERENCE.test(clause) || OUTCOME.test(clause);
+  return true;
 }
 
 function negatesWholeAssertion(clause) {
