@@ -1,0 +1,18 @@
+# Trial and plan foundation: failure modes and required checks
+
+Local test and preview only. Production activation is unapproved and provider facts are incomplete.
+
+- Day 30 is an exclusive deadline: at start + 30 * 24 hours, the trial is over. Browser clocks, sign-ins, account refresh and provider token rotation cannot extend it.
+- A subject or wallet reconnect, concurrent first admission, or recreated provider subject with the same wallet cannot earn a second trial. Retain an immutable admission ledger; conflicting identities require operator review.
+- Existing pilots cannot be silently admitted, expired, billed or downgraded. Proposed admission is explicit, with notice and an operator-selected start; the default rollout preserves them.
+- Exactly two completely verified actual provider-owned nodes qualifies for free after the trial; a verified minimum of three does not. An incomplete minimum of at most two never qualifies for free, while an incomplete minimum above two establishes upgrade eligibility without an exact-count claim. Licenses, wallets and operational device IDs are insufficient evidence. Complete identity indexes without complete details, duplicate IDs, mixed owners, stale/future snapshots and partial pages cannot grant free.
+- Evidence refresh and account/history reads must remain reachable after expiry. No billing gate may prevent obtaining the evidence needed to restore free access. No stored node/reward data is deleted.
+- A paid subscription requires an explicit owner action, immutable price preview and bound test checkout intent. Expiry cannot create checkout, invoice or payment. Unknown rewards/valuation block the price preview. Integer cents, confirmed attributable UNO rewards, closed UTC months and a documented valuation are required.
+- Duplicate/out-of-order webhooks, identical event-time ambiguity, wrong customers/subscriptions/prices, live-mode events, missing paid-through or failed payment cannot revive paid features. Cancellation keeps already-confirmed paid access only until the exclusive paid-through boundary. A canceled intent cannot be reactivated by a delayed event.
+- Cross-tenant status/checkout/evidence/AI requests and job impersonation must fail against the signed subject/wallet/account binding. Browser-provided owner IDs, prices, count and dates are never authoritative.
+- Entitlement checks happen at execution, including queued triage and each AI call. An open UI must refresh server status; expiry is a plan state, not a logout or endless queue retry.
+- Cached D1 state cannot preserve revoked access. Full plan state is read fresh; revision comparisons reserve bounded AI units and USD cost atomically across isolates. Failure before confirmation may consume a conservative reservation but never silently exceed the cap. Trial AI has a lifetime cap across calendar months.
+- Concurrent/double-click upgrade and cancel requests must converge on one state. A compare-and-swap conflict must fail safely. No network/provider call may precede a durable reservation.
+- The new trial evaluation lane is owner-scoped and mock-only. Existing live Luna Settings remains unchanged outside that lane. Refusal, malformed output, prompt injection or sensitive drafts cannot bypass current reply policy, review or send confirmation. No real conversations, provider keys or API spend are used.
+
+Verification is E2E-first: signed HTTP fixtures, real SQLite through D1-shaped adapters, deterministic mock evaluations, and local browser fixtures at 375/768/1280/1440 px. Existing full validation remains required. Isolation checks are necessary for exact time and competing-isolate failure paths and follow this enumeration.

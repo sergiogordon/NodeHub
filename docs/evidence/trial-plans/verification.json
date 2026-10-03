@@ -1,0 +1,92 @@
+{
+  "date": "2026-10-03",
+  "base": "a106a4945c65defd327a54935f608ef02d611598",
+  "branch": "feat/trial-paid-foundation-current-main",
+  "delivery": {
+    "built": true,
+    "local_tested": true,
+    "published": false,
+    "staging_activated": false,
+    "production_activated": false,
+    "remote_migrations": false,
+    "billing_provider_writes": false,
+    "credentials_added": false,
+    "license_issuance": false,
+    "nightly_digest": "paused"
+  },
+  "full_verify": {
+    "exit": 0,
+    "bff_tests": 1330,
+    "ci_tests": 128,
+    "failures": 0,
+    "skips": 0,
+    "lint": true,
+    "typescript_build": true,
+    "contracts": true,
+    "secret_client_bundle_audits": true,
+    "public_canaries": [
+      "kyc.countries 200",
+      "bridge.config 200"
+    ]
+  },
+  "production_dependencies": {
+    "vulnerabilities": 0
+  },
+  "worker_dry_run": {
+    "development": true,
+    "staging": true,
+    "production": true,
+    "deployed": false
+  },
+  "browser": {
+    "trial": {
+      "report": "browser-report.json",
+      "checks": 22,
+      "failures": 0,
+      "errors": 0
+    },
+    "settings": {
+      "report": "settings/report.json",
+      "checks": 11,
+      "failures": 0,
+      "errors": 0,
+      "layouts": 8
+    },
+    "luna_settings": {
+      "report": "luna-settings/report.json",
+      "checks": 32,
+      "failures": 0,
+      "errors": 0
+    },
+    "luna_support": {
+      "report": "luna-support/report.json",
+      "checks": 52,
+      "failures": 0,
+      "errors": 0
+    },
+    "remember_device": {
+      "report": "remember-device/browser-report.json",
+      "checks": 32,
+      "errors": 0
+    },
+    "message_drafting": {
+      "report": "message-drafting/report.json",
+      "checks": 124,
+      "failures": 0,
+      "errors": 0
+    }
+  },
+  "verification_logs": [
+    "/tmp/uno-trial-final-verify.log",
+    "/tmp/uno-trial-final-browser.log",
+    "/tmp/uno-trial-audit.log",
+    "/tmp/uno-trial-worker-development.log",
+    "/tmp/uno-trial-worker-staging.log",
+    "/tmp/uno-trial-worker-production.log"
+  ],
+  "reply_browser_retry": {
+    "initial_concurrent_run": "two 8-second UI timeouts at 768 and 1280; no browser exceptions",
+    "isolated_rerun": "passed all 124 checks; no failures or browser exceptions",
+    "note": "Concurrent UI runs and writes to watched docs can reload Vite; the rerun passed without source changes."
+  }
+}

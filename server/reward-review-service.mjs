@@ -62,7 +62,11 @@ function isReconnectError(error) {
   return error?.status === 401 || error?.status === 403 || ["SIGN_IN_REQUIRED", "PROVIDER_SESSION_UNAVAILABLE", "UPSTREAM_SUBJECT_MISMATCH", "LICENSE_NOT_AVAILABLE"].includes(error?.code);
 }
 
-function isRateLimited(error) { return error?.status === 429 || error?.code === "UPSTREAM_RATE_LIMITED"; }
+function isRateLimited(error) {
+  // A commercial cap needs an owner decision or reset, never upstream backoff.
+  if (["AI_ALLOWANCE_REACHED", "PLAN_USAGE_LIMIT_REACHED"].includes(error?.code)) return false;
+  return error?.status === 429 || error?.code === "UPSTREAM_RATE_LIMITED";
+}
 
 function recoveryState(caseRecord, classification, reportingDate) {
   if (!caseRecord) return null;
@@ -168,7 +172,7 @@ export function createRewardReviewService({
 
   async function sessionFor(tenantId) {
     const session = await requireTenantSession(tenantId);
-    authorizeAccount(session, "account.read");
+    await authorizeAccount(session, "account.read");
     return session;
   }
 

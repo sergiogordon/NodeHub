@@ -7,7 +7,30 @@ export type AccountEntitlements = {
   usage: { period: string; monthlyMessageAssist: number };
   limits: { monthlyMessageAssist: number | null; maxMembers: number };
 };
-export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements; lunaSettingsAvailable?: boolean };
+export type PlanFoundationView = {
+  activation: "off" | "test_only";
+  state: "legacy_pilot" | "trial" | "free" | "paid" | "paid_canceling" | "evidence_required" | "upgrade_required";
+  serverNow: string;
+  freeNodeThreshold: number;
+  verifiedNodeCount: number | null;
+  verifiedMinimumNodeCount?: number | null;
+  nodeCountCoverage?: "complete" | "verified_minimum" | "unknown";
+  trialStartedAt?: string;
+  trialEndsAt?: string;
+  paidThrough?: string | null;
+  paid?: boolean;
+  paidFeatures: boolean;
+  cancelRequested?: boolean;
+  checkoutAvailable: boolean;
+  luna: "off";
+  lunaMockReady?: boolean;
+  paymentState?: "unpaid" | "reconciled_test_invoice" | "invoice_required";
+  subscriptionStatus?: string;
+  ai?: { period: string; usedUnits: number; limitUnits: number; usedCostMicros: number; limitCostMicros: number; reservationMicros: number };
+  price?: { state: "preview" | "unavailable"; amountCents?: number; rewardPeriod?: string; formula?: string };
+  evidenceRefresh?: string;
+};
+export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements; lunaSettingsAvailable?: boolean; planFoundation?: PlanFoundationView };
 export const signedOutSession: AccountSession = { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
 
 export const authMessage = (code: string) => ({

@@ -641,7 +641,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     };
     const generated = normalizeProviderResult(preDecision?.route === "blocked"
       ? { draft: null, errorCode: "SUPPORT_POLICY_BLOCKED" }
-      : await draftProvider.generate(groundedModelContext ? minimizeBoundIdentifiers(request, [tenantId, context.threadId, context.conversationId, context.licenseId, context.participantIdentity].filter(id => typeof id === "string" && id.length >= 8)) : request), request);
+      : await draftProvider.generate(groundedModelContext ? minimizeBoundIdentifiers(request, [tenantId, context.threadId, context.conversationId, context.licenseId, context.participantIdentity].filter(id => typeof id === "string" && id.length >= 8)) : request, { tenantId }), request);
     const postDecision = generated.draft && typeof decisionLayer?.postDraft === "function"
       ? await decisionLayer.postDraft({ draft: generated.draft, message: issueText || latestInbound?.body || "", evidence, policy: policies })
       : { safe: true, available: true, deterministicRules: [], jev: {}, reason: null };

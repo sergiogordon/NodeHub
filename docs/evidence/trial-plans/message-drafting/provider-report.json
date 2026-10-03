@@ -1,0 +1,18 @@
+{
+  "evidence": "synthetic provider contract integration",
+  "passed": [
+    "send capability requires both contracts: live=false, idempotency=false",
+    "send capability requires both contracts: live=false, idempotency=true",
+    "send capability requires both contracts: live=true, idempotency=false",
+    "send capability requires both contracts: live=true, idempotency=true",
+    "selected active thread retains verified flag, uptime, and lease",
+    "historical thread cannot draft for a replacement lease",
+    "foreign subject rejected",
+    "foreign license rejected",
+    "lease change during selected-thread lookup rejected",
+    "changed ULO rejected",
+    "blocked thread cannot draft even with inconsistent eligibility",
+    "opted-out thread cannot draft even with inconsistent eligibility"
+  ],
+  "failed": []
+}

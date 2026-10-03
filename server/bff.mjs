@@ -62,6 +62,10 @@ import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESS
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
+import { createPlanFoundation, createMemoryPlanStore } from "./trial-plans.mjs";
+import { createUnslNodeEvidenceReader } from "./unsl-node-evidence.mjs";
+import { createD1PlanStore } from "./storage/d1-plan-store.mjs";
+import { planCapabilityForRequest } from "./plan-routes.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
 // development origins available; external origins still require a configured
@@ -1118,7 +1122,7 @@ function isAuthorizationDenial(error) {
   return error instanceof TenantDirectoryError && [401, 402, 429].includes(error.status);
 }
 
-export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false, planTest = {} } = {}) {
   // Checked before any store is constructed: with a D1 binding present, any
   // filesystem store configuration is an ambiguity rather than a preference
   // order. A Worker has no persistent filesystem, so a store left on the
@@ -1184,6 +1188,23 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const auditStore = auditStoreFromEnv(env);
   const auditLog = createAuditLog({ store: auditStore });
   const tenantDirectory = withProvisioningAudit(tenantDirectoryFromEnv(env), auditLog);
+  if (env.NODEHUB_PLAN_ACTIVATION && env.NODEHUB_PLAN_ACTIVATION !== "off") throw new Error("PRODUCTION_PLAN_ACTIVATION_UNAPPROVED");
+  const plansTestMode = env.NODEHUB_PLANS_TEST_MODE === "1";
+  if (plansTestMode && (env.NODE_ENV === "production" || !runtimeConfig.allowedOrigins.every(isLoopbackOrigin) || upstreamFetch === globalThis.fetch)) throw new Error("PLAN_TEST_REQUIRES_LOCAL_MOCK_PROVIDER");
+  if (!plansTestMode && Object.keys(planTest).length) throw new Error("PLAN_TEST_OPTIONS_DISABLED");
+  const resolvePlanTenant = async session => plansTestMode && tenantDirectory.resolveFreshSession ? tenantDirectory.resolveFreshSession(session) : tenantDirectory.resolveSession(session);
+  if (planTest.nodeOwnership?.enabled && (planTest.readNodeEvidence || typeof planTest.nodeOwnership.rpcFetch !== "function" || planTest.nodeOwnership.rpcFetch === globalThis.fetch)) throw new Error("UNSL_TEST_REQUIRES_MOCK_RPC");
+  const readNodeEvidence = plansTestMode && planTest.nodeOwnership?.enabled ? createUnslNodeEvidenceReader({ enabled: true, rpcFetch: planTest.nodeOwnership.rpcFetch, resolveOwner: resolvePlanTenant, now: planTest.now ?? Date.now }) : planTest.readNodeEvidence ?? null;
+  const plans = createPlanFoundation({
+    testMode: plansTestMode,
+    store: plansTestMode ? planTest.store ?? (d1DatabaseFromEnv(env) ? createD1PlanStore({ db: d1DatabaseFromEnv(env) }) : createMemoryPlanStore()) : undefined,
+    now: plansTestMode ? planTest.now ?? Date.now : Date.now,
+    admissionAfter: plansTestMode ? planTest.admissionAfter ?? Date.now() : undefined,
+    // A plan read never relies on the tenant adapter's one-time hydrate cache.
+    resolveTenant: resolvePlanTenant,
+    readNodeEvidence: plansTestMode ? readNodeEvidence : null,
+    readTestBillingSnapshot: plansTestMode ? planTest.readTestBillingSnapshot ?? null : null,
+  });
   // The request boundary authorizes through this object, so it is asserted here
   // too rather than relying on the broker's narrower check.
   assertTenantDirectory(tenantDirectory);
@@ -1214,6 +1235,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // unverified event, so a missing secret can never widen access.
   const billingWebhook = createBillingWebhookBoundary({
     tenantDirectory,
+    planFoundation: plans,
     verifySignature: typeof env.STRIPE_WEBHOOK_SECRET === "string" && env.STRIPE_WEBHOOK_SECRET.length > 0
       ? createStripeSignatureVerifier({ secret: env.STRIPE_WEBHOOK_SECRET })
       : undefined,
@@ -1240,8 +1262,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
    * status filter is needed here; the filter exists for the metered path, where
    * the same call sits inside a larger operation.
    */
-  function authorizeAccount(session, capability, quantity) {
+  async function authorizeAccount(session, capability, quantity) {
     try {
+      const view = plansTestMode ? await plans.authorize(session, capability) : null;
+      if (view && view.state !== "legacy_pilot") return view;
       return tenantDirectory.authorize(session, capability, quantity);
     } catch (error) {
       recordDenial(session, capability, error);
@@ -1254,7 +1278,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     ...walletSessions,
     async requireSession(context) {
       const session = await walletSessions.requireSession(context);
-      authorizeAccount(session, "account.read");
+      await authorizeAccount(session, "account.read");
       return session;
     },
   });
@@ -1415,6 +1439,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const supportDecisionLayer = createSupportDecisionLayer({ jev: jevClient });
   const supportBrain = createSupportBrain({ store: supportBrainStore, decisionLayer: supportDecisionLayer });
+  const planSupportBrain = createSupportBrain({ store: supportBrainStore, decisionLayer: createSupportDecisionLayer() });
+  const admittedTestOwner = async session => plansTestMode && (await plans.status(session)).state !== "legacy_pilot";
+  async function prepareSupport(session, input) {
+    if (session === fixtureSession || !plansTestMode) return supportBrain.prepare(input);
+    return plans.runAI(session, 1, async () => (await admittedTestOwner(session) ? planSupportBrain : supportBrain).prepare(input));
+  }
   // External judges are a separate data destination. Luna's approval gates
   // authorize only its selected provider, so retain deterministic checks and
   // human review without forwarding customer context to a configured Jev.
@@ -1425,13 +1455,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     store: selfServiceLuna && env.DB ? createD1SupportAISettingsStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null,
     fetchImpl: upstreamFetch,
     assertOwner: session => {
-      authorizeAccount(session, "account.read");
+      tenantDirectory.authorize(session, "account.read");
       const tenant = tenantDirectory.resolveSession(session);
       if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError("LUNA_OWNER_REQUIRED", 403);
     },
   });
-  const supportAssistEnabled = async session => selfServiceLuna ? lunaSettings.enabled(session)
-    : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  const supportAssistEnabled = async session => {
+    if (await admittedTestOwner(session)) return false; // No model provider in the trial test lane.
+    return selfServiceLuna ? lunaSettings.enabled(session)
+      : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  };
   const supportConsent = env.SUPPORT_ASSIST_DATA_CONSENT === "approved";
   const supportBudgetApproved = env.SUPPORT_ASSIST_BUDGET_APPROVED === "1";
   // Each native run rebuilds its authoritative window and discards intermediate
@@ -1511,7 +1544,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         : automated
           ? await walletSessions.requireTenantSession(tenantId)
           : await walletSessions.requireSession(context);
-      if (automated && !isDemoSessionContext(context)) authorizeAccount(session, "account.read");
+      if (!isDemoSessionContext(context)) { await authorizeAccount(session, "account.read"); await plans.authorize(session, "features.paid"); }
       if (isDemoSessionContext(context)) {
         const publicDemo = isPublicDemoContext(context);
         const fixture = demoFixture;
@@ -1550,7 +1583,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     triage: async (candidate, { context, tenantId }) => {
       const automated = context?.automation === true;
       const session = isDemoSessionContext(context) ? fixtureSession : automated ? await walletSessions.requireTenantSession(tenantId) : await walletSessions.requireSession(context);
-      if (automated && !isDemoSessionContext(context)) authorizeAccount(session, "account.read");
+      if (!isDemoSessionContext(context)) { await authorizeAccount(session, "account.read"); await plans.authorize(session, "features.paid"); }
       let target;
       let conversation;
       if (isDemoSessionContext(context)) {
@@ -1561,7 +1594,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         target = await liveData.readOwnedMessagingTarget(session, { licenseId: candidate.licenseId, page: 1 });
         conversation = target.conversationId ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
       }
-      const result = await supportBrain.prepare(supportBrainThreadInput(session, target, conversation, { threadId: candidate.conversationId }));
+      const result = await prepareSupport(session, supportBrainThreadInput(session, target, conversation, { threadId: candidate.conversationId }));
       const decision = result.decision;
       const state = decision?.route === "no_action" || result.state === "unavailable" && !result.draft
         ? "waiting"
@@ -1593,7 +1626,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     store: rewardReviewStore,
     messageScan,
     requireTenantSession: walletSessions.requireTenantSession,
-    authorizeAccount,
+    authorizeAccount: async session => { await authorizeAccount(session, "account.read"); await plans.authorize(session, "features.paid"); },
     readLicenseIdentities: liveData.readLicenseIdentities,
     readLicenseDailyHistory: liveData.readLicenseDailyHistory,
     sendQueue: typeof env.AUTOMATION_QUEUE?.send === "function"
@@ -1693,6 +1726,42 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const demoSessionForRequest = Boolean((localDemoSession || publicDemoSession) && !liveSessionPresent);
     const fixtureRequest = runtimeConfig.mode === "fixture" || demoSessionForRequest;
 
+    if (url.pathname.startsWith("/api/account/plan")) {
+      try {
+        if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        if (url.search) throw new ProviderError("PLAN_QUERY_NOT_ALLOWED", 400);
+        let data;
+        if (url.pathname === "/api/account/plan" && req.method === "GET") data = await plans.status(session);
+        else {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          const body = await readJsonBody(req, 4096);
+          if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("PLAN_REQUEST_INVALID", 400);
+          const keys = Object.keys(body);
+          if (url.pathname === "/api/account/plan/checkout-preview") {
+            if (keys.some(key => key !== "consent")) throw new ProviderError("PLAN_REQUEST_INVALID", 400);
+            data = await plans.checkoutPreview(session, body);
+          } else if (url.pathname === "/api/account/plan/cancel" || url.pathname === "/api/account/plan/refresh-evidence" || url.pathname === "/api/account/plan/renewal-preview") {
+            if (keys.length) throw new ProviderError("PLAN_REQUEST_INVALID", 400);
+            data = url.pathname.endsWith("/cancel") ? await plans.cancel(session) : url.pathname.endsWith("/renewal-preview") ? await plans.recurringMeterPreview(session) : await plans.refreshEvidence(session);
+          } else throw new ProviderError("APP_ROUTE_NOT_FOUND", 404);
+        }
+        json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 503, errorBody(error.code ?? "PLAN_STATUS_UNAVAILABLE"), requestId, allowedOrigin); }
+      return;
+    }
+    // One server gate covers HTTP bypasses before paid adapters start work.
+    const planCapability = planCapabilityForRequest(url.pathname, req.method);
+    if (plansTestMode && !fixtureRequest && planCapability) {
+      try {
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        await plans.authorize(await walletSessions.requireSession(sessionContext), planCapability);
+      } catch (error) { json(res, error.status ?? 503, errorBody(error.code ?? "PLAN_ACCESS_UNAVAILABLE"), requestId, allowedOrigin); return; }
+    }
+
     if (url.pathname === "/api/demo/session") {
       if (req.method !== "GET" && req.method !== "DELETE") {
         json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
@@ -1731,6 +1800,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (url.pathname === "/api/session") {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const session = demoSessionForRequest ? demoSessionView() : await walletSessions.session(sessionContext);
+          if (plansTestMode && session.authenticated && !demoSessionForRequest) session.planFoundation = await plans.status(await walletSessions.requireSession(sessionContext));
           if (session.authenticated && !demoSessionForRequest) {
             const expected = walletSessions.currentSession(sessionContext);
             return () => {
@@ -1754,6 +1824,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId, rememberDevice: body.rememberDevice });
           else if (url.pathname === "/api/auth/verify") {
             result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
+            if (plansTestMode && result.accountId) {
+              await flushStorage();
+              await plans.status(await walletSessions.requireTenantSession(result.accountId));
+            }
             if (result.accountId) {
               try {
                 // Automation preferences and work reference the tenant row.
@@ -1994,7 +2068,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (fixtureRequest && !demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
         if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
         const session = fixtureRequest ? fixtureSession : await walletSessions.requireSession(sessionContext);
-        if (!fixtureRequest) authorizeAccount(session, "account.read");
+        if (!fixtureRequest) await authorizeAccount(session, "account.read");
         const query = parseInboxQuery(url.searchParams);
         const data = fixtureRequest
           ? fixtureInboxPage(isPublicDemoContext(sessionContext) ? demoFixture.messaging : authenticatedFixture.messaging.map(row => ({
@@ -2018,12 +2092,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (url.search) throw new ProviderError("LUNA_SETTINGS_INVALID", 400);
         if (!["GET", "POST"].includes(req.method)) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
         const session = await walletSessions.requireSession(sessionContext);
-        authorizeAccount(session, "account.read");
+        await authorizeAccount(session, "account.read");
         let data;
         if (req.method === "POST") {
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           const body = await readJsonBody(req, 4096);
           await flushStorage();
+          if (await admittedTestOwner(session)) throw new ProviderError("PLAN_TEST_PROVIDER_DISABLED", 503);
           data = await lunaSettings.command(session, body, { assertSession: () => walletSessions.assertCurrentSession(sessionContext, session) });
         } else data = await lunaSettings.status(session);
         walletSessions.assertCurrentSession(sessionContext, session);
@@ -2045,7 +2120,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
         const session = await walletSessions.requireSession(sessionContext);
-        authorizeAccount(session, "account.read");
+        await authorizeAccount(session, "account.read");
         if (!session.tenantId) throw new ProviderError("ACCOUNT_NOT_FOUND", 403);
         let data;
         if (req.method === "POST") {
@@ -2078,7 +2153,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site" || (req.method !== "GET" && requestOrigin !== hostOrigin)) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
         const session = await walletSessions.requireSession(sessionContext);
-        authorizeAccount(session, "account.read");
+        await authorizeAccount(session, "account.read");
         const tenantId = session.tenantId ?? session.subjectId;
         const readBody = async () => {
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
@@ -2196,7 +2271,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
           if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
           const session = await walletSessions.requireSession(sessionContext);
-          authorizeAccount(session, "account.read");
+          await authorizeAccount(session, "account.read");
           const tenantId = session.tenantId ?? session.subjectId;
           if (isStatus) {
             if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -2238,7 +2313,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           ? { ...fixtureSession, supportFixture: demoFixture }
           : await walletSessions.requireSession(sessionContext);
         if (!fixtureRequest) {
-          authorizeAccount(session, "account.read");
+          await authorizeAccount(session, "account.read");
           if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
         }
         const service = fixtureRequest ? fixtureSupportRuns : supportRuns;
@@ -2325,7 +2400,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
           if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
           const session = await walletSessions.requireSession(sessionContext);
-          authorizeAccount(session, "account.read");
+          await authorizeAccount(session, "account.read");
           if (isFeedback) {
             if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
             if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
@@ -2344,7 +2419,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             const selection = parseSupportBrainDraftQuery(url.searchParams);
             const target = await liveData.readOwnedMessagingTarget(session, { licenseId: selection.licenseId, page: selection.page });
             const conversation = target.conversationId ? await liveData.readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
-            const result = await supportBrain.prepare(supportBrainThreadInput(session, target, conversation, { threadId: selection.threadId }));
+            const result = await prepareSupport(session, supportBrainThreadInput(session, target, conversation, { threadId: selection.threadId }));
             json(res, 200, { version: 1, route: SUPPORT_BRAIN_DRAFT_ROUTE, state: "ok", data: result, sources: [{ id: "support.policy", state: "ok" }, { id: "support.context", state: "ok" }, { id: "support.live-evidence", state: "ok" }] }, requestId, allowedOrigin);
           }
         }
@@ -2383,13 +2458,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           let consumed = 0;
           let result;
           try {
-            result = await tenantDirectory.runMetered(session, quantity, async () => {
+            result = await plans.runAI(session, quantity, () => tenantDirectory.runMetered(session, quantity, async () => {
               const value = isDraft
                 ? await liveMessageAssist.one(sessionContext, url.searchParams)
                 : await liveMessageAssist.batch(sessionContext, url.searchParams);
               consumed = isDraft ? 1 : value.data?.returnedCount ?? 0;
               return { value, consumed };
-            });
+            }));
           } catch (error) {
             // The meter denies through the same authorization decision an
             // explicit `authorize` call makes, so a denial is recorded here too.
@@ -2808,7 +2883,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         if (!hostOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_INVALID", 403);
         const session = await walletSessions.requireSession(sessionContext);
-        authorizeAccount(session, "account.read");
+        await authorizeAccount(session, "account.read");
         const result = await liveData.load(url.pathname, sessionContext, url.searchParams, {
           background: work => scheduleLicenseIndexRefresh(req, work),
         });

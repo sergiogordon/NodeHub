@@ -1,0 +1,45 @@
+{
+  "mode": "built app with local synthetic browser responses; signed HTTP covered separately",
+  "checks": [
+    "375px: deadline, unknown count, bounded allowance, disabled checkout and no overflow",
+    "768px: deadline, unknown count, bounded allowance, disabled checkout and no overflow",
+    "1280px: deadline, unknown count, bounded allowance, disabled checkout and no overflow",
+    "1440px: deadline, unknown count, bounded allowance, disabled checkout and no overflow",
+    "trial expiry while UI stays open refreshes server state without logout",
+    "explicit consent and double-click produce one test checkout preview",
+    "refreshed two-node evidence restores free status",
+    "unknown counts retain useful reads and independent evidence refresh",
+    "double-click cancellation preserves confirmed paid-through status",
+    "status outage is actionable and does not sign the owner out",
+    "default-off existing accounts retain their plan without trial admission or checkout",
+    "375px: persistent synthetic preview serves the real Settings UI",
+    "768px: persistent synthetic preview serves the real Settings UI",
+    "1280px: persistent synthetic preview serves the real Settings UI",
+    "verified minimum above two restricts expired features without an exact-count claim",
+    "incomplete minimum of two cannot qualify for free",
+    "lost committed checkout response disables decisions until readback; explicit retry retains one intent",
+    "manual server expiry, explicit consent and reconciled mock invoice produce paid UI",
+    "manual Luna readiness/evaluation remains off live, held for review and metered",
+    "manual month rollover blocks missing evidence and only prepares an immutable meter preview",
+    "manual failed payment revokes paid status and cancellation retains confirmed deadline",
+    "1440px: persistent synthetic preview serves the real Settings UI"
+  ],
+  "screenshots": [
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/trial-375.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/trial-768.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/trial-1280.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/trial-1440.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/expired-upgrade-preview-1280.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/manual-trial-375.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/manual-trial-768.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/manual-trial-1280.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/manual-paid-luna-ready-1280.png",
+    "/workspace/unetwork-uno-dashboard-trial/docs/evidence/trial-plans/manual-trial-1440.png"
+  ],
+  "errors": [],
+  "expectedOutageErrors": [
+    "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+    "Failed to load resource: net::ERR_FAILED"
+  ],
+  "blockedExternal": []
+}

@@ -1293,6 +1293,9 @@ export function licenseMessagingErrorMessage(code: string) {
   const messages: Record<string, string> = {
     MESSAGE_ASSIST_IN_PROGRESS: "Draft preparation is already running for your account, possibly in another tab. Wait for it to finish before trying again.",
     PLAN_USAGE_LIMIT_REACHED: "Your monthly draft allowance has been reached. Review existing drafts or check your plan and usage in Settings.",
+    AI_ALLOWANCE_REACHED: "Your included AI allowance or cost cap has been reached. Saved drafts remain available. Check Account & plan in Settings.",
+    NODE_EVIDENCE_REQUIRED: "Your trial ended and actual owned node counts need verification. Account reads remain available; refresh node evidence in Settings.",
+    PAID_PLAN_REQUIRED: "Your trial ended with more than 2 owned nodes. Choose a paid plan explicitly in Settings to retain paid features. No automatic charge was created.",
     SUBSCRIPTION_INACTIVE: "Your subscription is not active. Check Account & plan in Settings; signing in again will not fix a billing issue.",
     PLAN_NOT_CONFIGURED: "Your account plan is unavailable. Contact the NodeHub administrator before preparing more drafts.",
     TENANT_DIRECTORY_STORAGE_UNAVAILABLE: "Account storage is temporarily unavailable. No successful update was confirmed. Try again after service is restored.",

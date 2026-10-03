@@ -90,6 +90,11 @@ export const VERIFIED_PUBLIC_ROUTE_CONTRACTS = Object.freeze({
  * whatever the request handler happens to branch on.
  */
 export const NODEHUB_LOCAL_ROUTES = Object.freeze({
+  "/api/account/plan": Object.freeze({ method: "GET", readOnly: true, scope: "tenant" }),
+  "/api/account/plan/refresh-evidence": Object.freeze({ method: "POST", readOnly: true, scope: "tenant" }),
+  "/api/account/plan/checkout-preview": Object.freeze({ method: "POST", readOnly: false, scope: "tenant", humanApprovalRequired: true, testOnly: true }),
+  "/api/account/plan/cancel": Object.freeze({ method: "POST", readOnly: false, scope: "tenant", humanApprovalRequired: true, testOnly: true }),
+  "/api/account/plan/renewal-preview": Object.freeze({ method: "POST", readOnly: false, scope: "tenant", testOnly: true }),
   ...LICENSE_PASS_ROUTE_INVENTORY,
   "/api/licenses/messaging/support-brain/draft": Object.freeze({ method: "GET", readOnly: true, scope: "tenant" }),
   "/api/licenses/messaging/support-brain/context": Object.freeze({ method: "GET", readOnly: true, scope: "tenant" }),

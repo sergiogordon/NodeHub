@@ -1314,13 +1314,14 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
    *
    * Returns the tenant record, or `null` when D1 holds no such account or its row
    * group cannot be read. A tenant already in the working set is returned
-   * untouched: it is newer than the stored rows by definition, and overwriting it
-   * would discard state this isolate is already mutating.
+   * untouched: overwriting it would discard state this isolate is mutating.
+   * `fresh` is a read-only entitlement lookup after flush: it returns stored
+   * rows without publishing them over the working set or its write baseline.
    */
-  async function loadTenant(targetAccountId) {
+  async function loadTenant(targetAccountId, { fresh = false } = {}) {
     if (typeof targetAccountId !== "string" || !ACCOUNT_ID.test(targetAccountId)) return null;
     const current = tenants.get(targetAccountId);
-    if (current) return current;
+    if (current && !fresh) return current;
     const [accountResult, organizationResult, memberResult, subscriptionResult, usageResult, billingEventResult] = await Promise.all([
       db.prepare(LOADED_ACCOUNT_SELECT).bind(targetAccountId).all(),
       db.prepare(LOADED_ORGANIZATION_SELECT).bind(targetAccountId).all(),
@@ -1373,6 +1374,7 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     // provisioned or loaded the same account while these reads were in flight, and
     // that record is the one the isolate is already working with.
     const settled = tenants.get(targetAccountId);
+    if (fresh) return loaded.tenants.get(targetAccountId) ?? null;
     if (settled) return settled;
     publishLoadedRows(loaded);
     acceptLoadedRows(loaded);
@@ -1388,6 +1390,13 @@ export function createD1TenantDirectory({ db, storageKey, now = Date.now, keyVer
     hydrate,
     flush,
     loadTenant,
+    async resolveFreshSession(session) {
+      await flush();
+      const tenant = await loadTenant(session?.tenantId, { fresh: true });
+      const wallet = normalizeTenantWallet(session?.walletAddress);
+      if (!tenant || tenant.status !== "active" || tenant.organizationId !== session.organizationId || !tenant.members.some(member => member.subjectId === session.subjectId && member.walletAddress === wallet)) throw new TenantDirectoryError("TENANT_SESSION_BINDING_MISMATCH", 401);
+      return clone(tenant);
+    },
     provisionForIdentity: identity => transaction(() => provisionForIdentity(identity)),
     // A session that already carries a tenant is a pure read; only the
     // provisioning path mutates, so only that path pays for a snapshot.
