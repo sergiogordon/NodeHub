@@ -35,6 +35,9 @@ const FRONTED_INSTRUCTION = new RegExp(`^(?:before|after|until)\\b[^;?]*,\\s*${I
 // a provider outcome. Permit only relative events describing local device
 // actions or app sync; every other event remains a review-only assertion.
 const LOCAL_ORDER_EVENT = /^(?:(?:you\s+)?(?:have\s+)?(?:restart(?:ing|ed)?|reboot(?:ing|ed)?|install(?:ing|ed)?|uninstall(?:ing|ed)?|open(?:ing|ed)?|clos(?:e|ing|ed)|check(?:ing|ed)?|connect(?:ing|ed)?|disconnect(?:ing|ed)?)\s+(?:to\s+)?(?:(?:the|your|a|an|old|new)\s+)*(?:app|apk|(?:play store\s+)?version|device|phone|router|wi-fi(?:\s+connection)?|wifi(?:\s+connection)?|connection)(?:\s+(?:again|manually|first))?|(?:(?:the|your)\s+)?(?:app\s+)?sync\s+(?:completes|finishes)|(?:keep|leave)\s+(?:(?:the|your)\s+)?app\s+(?:open|running))$/i;
+// Equivalent finite/completed constructions retain the same local actor and
+// operation boundary. Provider account/node outcomes cannot match this grammar.
+const LOCAL_STATE_EVENT = /^(?:(?:the|your)\s+)?(?:app|device|phone|router)\s+(?:restarts|reboots|opens|closes|loads|starts|(?:finishes|completes)\s+(?:syncing|loading|installing)|has\s+(?:(?:finished|completed)\s+(?:syncing|loading|installing)|restarted|rebooted)|is\s+(?:open|running))$/i;
 const DIAGNOSTIC_REQUEST = /^(?:please\s+)?(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?what (?:changed|happened)(?: (?:before|after) (?:that|this|the|your) (?:step|restart|reboot|installation|update|change|sync))?[.!?]?$/i;
 const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['\u2019]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
 const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
@@ -64,9 +67,10 @@ function localInstructionOrder(clause) {
   if (!event) return false;
   const fronted = FRONTED_INSTRUCTION.test(clause);
   const parts = event.split(",");
-  if (fronted && (parts.length !== 2 || !parts[1].split(/\band\b/i).every(item => LOCAL_ORDER_EVENT.test(item.trim())))) return false;
+  const local = item => LOCAL_ORDER_EVENT.test(item.trim()) || LOCAL_STATE_EVENT.test(item.trim());
+  if (fronted && (parts.length !== 2 || !parts[1].split(/\band\b/i).every(local))) return false;
   const relativeEvent = fronted ? parts[0] : event;
-  return relativeEvent.split(/\band\b/i).every(item => LOCAL_ORDER_EVENT.test(item.trim()));
+  return relativeEvent.split(/\band\b/i).every(local);
 }
 
 function historicalObservation(clause) {

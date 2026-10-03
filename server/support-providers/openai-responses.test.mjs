@@ -46,6 +46,22 @@ const tone = { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true
 const output = { replyNeeded: true, intent: "uptime", issueSummary: "Reporting problem", customerDraft: "I understand why this is frustrating. Thanks for the update.\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: [], claimSupport: [], toneCheck: tone };
 const response = value => ({ ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] }) });
 
+test("completed refusals retain a fixed diagnostic in either phase without leaking refusal content or retrying", async () => {
+  for (const phase of [1, 2]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
+      if (++calls !== phase) return response(output);
+      const value = await response(output).json();
+      value.output = [{ type: "message", content: [{ type: "refusal", refusal: "PRIVATE_REFUSAL_CONTENT" }] }];
+      return { ok: true, json: async () => value };
+    }) });
+    const result = await provider.generate(request);
+    assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_REFUSED");
+    assert.equal(result.usage.calls.at(-1).validationFailure, "OUTPUT_REFUSED");
+    assert.equal(calls, phase); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_REFUSAL_CONTENT/);
+  }
+});
+
 test("no-reply empty strings normalize to absence, but substantive hidden drafts reject", async () => {
   for (const draft of [null, "", "  ", "Send this despite no reply needed"]) {
     let calls = 0;

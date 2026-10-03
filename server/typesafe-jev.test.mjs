@@ -256,3 +256,14 @@ it("relative operators cover every coordinated event and negation never masks ca
     assert.ok(deterministicRules({ draft }).includes("unsupported_timeline"), draft);
   }
 });
+
+it("finite and completed local device events remain usable without authorizing coordinated provider outcomes", () => {
+  for (const actor of ["the app", "the device", "your phone", "your router"])
+    for (const operation of ["restarts", "reboots", "loads", "has finished syncing", "has completed loading", "has restarted"])
+      for (const relation of ["before", "after", "until"]) for (const instruction of ["Check the status", "Try again", "Wait"]) {
+        const draft = `${instruction} ${relation} ${actor} ${operation}.`;
+        assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
+        const mixed = draft.replace(/\.$/, " and your payout arrives.");
+        assert.ok(deterministicRules({ draft: mixed }).includes("unsupported_timeline"), mixed);
+      }
+});

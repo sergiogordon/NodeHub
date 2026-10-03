@@ -151,7 +151,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
             return { errorCode: receipt.validationFailure === "OUTPUT_TRUNCATED" ? "MODEL_OUTPUT_TRUNCATED" : receipt.validationFailure === "OUTPUT_FILTERED" ? "MODEL_REFUSED" : "MODEL_OUTPUT_INVALID" };
           }
           const value = extract(raw);
-          if (value?.refusal) return { errorCode: "MODEL_REFUSED" };
+          if (value?.refusal) { receipt.validationFailure = "OUTPUT_REFUSED"; return { errorCode: "MODEL_REFUSED" }; }
           // Empty output for a no-reply result is semantically absent. Only
           // this harmless representation is canonicalized; substantive text
           // paired with replyNeeded=false still rejects.
