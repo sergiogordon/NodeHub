@@ -317,9 +317,9 @@ it("relative historical facts describe local past events without borrowing tense
 });
 
 it("local past-tense fact categories cover issue verbs while preserving the complete assertion scope", () => {
-  for (const actor of ["app", "node", "phone", "device", "router"])
+  for (const actor of ["app", "node", "phone", "device", "router", "issue", "problem", "error"])
     for (const predicate of ["crashed", "disconnected", "regressed", "failed", "froze", "hung", "broke", "shut down", "fell offline", "lost connection"])
-      for (const reference of ["today", "after the update", "after maintenance"]) {
+      for (const reference of ["today", "on Monday", "after the update", "after maintenance"]) {
         const draft = `According to your message, the ${actor} ${predicate} ${reference}.`;
         assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
         const mixed = draft.replace(/\.$/, " because your payout arrives tomorrow.");
