@@ -74,6 +74,27 @@ test("invalid output diagnostics identify fixed field categories without exposin
   }
 });
 
+test("no-reply results cannot persist ungrounded claim text after empty-draft normalization", async () => {
+  for (const draft of [null, "", "  "]) {
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response({ ...output, replyNeeded: false, customerDraft: draft, claimSupport: [{ claim: "UNSUPPORTED_PRIVATE_ASSERTION", sourceIds: ["low-rewards"] }] })) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_OUTPUT_INVALID"); assert.equal(result.usage.calls[0].validationFailure, "NO_REPLY_WITH_CLAIMS");
+    assert.equal(result.draft, null); assert.deepEqual(result.claimSupport, []);
+    assert.doesNotMatch(JSON.stringify(result), /UNSUPPORTED_PRIVATE_ASSERTION/);
+  }
+});
+
+test("missing usage retains fixed envelope diagnostics and prevents another model phase", async () => {
+  for (const status of ["failed", "incomplete", "completed"]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return { ok: true, json: async () => ({ status, incomplete_details: { reason: "max_output_tokens" }, output: [] }) }; }) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_USAGE_UNAVAILABLE"); assert.equal(calls, 1); assert.equal(result.draft, null);
+    assert.equal(result.usage.calls[0].responseStatus, status); assert.equal(result.usage.calls[0].incompleteReason, "max_output_tokens");
+    assert.equal(result.usage.calls[0].validationFailure, "USAGE_UNAVAILABLE");
+  }
+});
+
 test("a truncated structured response is diagnosed without relaxing the pilot cap or making another call", async () => {
   let calls = 0;
   const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {

@@ -48,6 +48,7 @@ function outputFailure(value, policyIds, sourceIds) {
   if (!Array.isArray(value.missingFacts) || value.missingFacts.length > 12 || !value.missingFacts.every(item => typeof item === "string" && item.length <= 160)) return "MISSING_FACTS_INVALID";
   if (!Array.isArray(value.usedPolicyIds) || value.usedPolicyIds.length > 24 || !value.usedPolicyIds.every(id => policyIds.has(id))) return "POLICY_IDS_INVALID";
   if (!Array.isArray(value.claimSupport) || value.claimSupport.length > 12) return "CLAIMS_INVALID";
+  if (!value.replyNeeded && value.claimSupport.length) return "NO_REPLY_WITH_CLAIMS";
   for (const item of value.claimSupport) {
     if (typeof item?.claim !== "string" || !item.claim.trim() || item.claim.length > 600) return "CLAIM_SPAN_INVALID";
     if (!Array.isArray(item.sourceIds) || !item.sourceIds.length || item.sourceIds.length > 12) return "CLAIM_SOURCES_INVALID";
@@ -126,9 +127,14 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         };
         const readResponse = async response => {
           const value = await response.json();
+          // Capture fixed envelope categories even when an incomplete/failed
+          // response has no usage. Unknown spend still stops all later calls.
+          const receipt = usage.calls.at(-1);
+          receipt.responseStatus = ["completed", "incomplete", "failed", "cancelled", "queued", "in_progress"].includes(value?.status) ? value.status : "unknown";
+          receipt.incompleteReason = ["max_output_tokens", "content_filter"].includes(value?.incomplete_details?.reason) ? value.incomplete_details.reason : null;
           const observed = value?.usage;
           const bounded = (number, max) => Number.isSafeInteger(number) && number >= 0 && number <= max;
-          if (!observed || !bounded(observed.input_tokens, SUPPORT_PILOT.maxInputTokensPerCall) || !bounded(observed.output_tokens, SUPPORT_PILOT.maxOutputTokensPerCall)) throw Object.assign(new Error("MODEL_USAGE_UNAVAILABLE"), { code: "MODEL_USAGE_UNAVAILABLE" });
+          if (!observed || !bounded(observed.input_tokens, SUPPORT_PILOT.maxInputTokensPerCall) || !bounded(observed.output_tokens, SUPPORT_PILOT.maxOutputTokensPerCall)) { receipt.validationFailure = "USAGE_UNAVAILABLE"; throw Object.assign(new Error("MODEL_USAGE_UNAVAILABLE"), { code: "MODEL_USAGE_UNAVAILABLE" }); }
           const cached = observed.input_tokens_details?.cached_tokens ?? 0;
           const cacheWrite = observed.input_tokens_details?.cache_write_tokens ?? 0;
           const reasoning = observed.output_tokens_details?.reasoning_tokens ?? 0;
@@ -136,8 +142,6 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
           usage.calls.at(-1).usage = { inputTokens: observed.input_tokens, outputTokens: observed.output_tokens, cachedTokens: cached, cacheWriteTokens: cacheWrite, reasoningTokens: reasoning };
           // Diagnostics contain only fixed categories, never generated text,
           // customer context, source ID values, refusal text or credentials.
-          usage.calls.at(-1).responseStatus = ["completed", "incomplete", "failed", "cancelled", "queued", "in_progress"].includes(value?.status) ? value.status : "unknown";
-          usage.calls.at(-1).incompleteReason = ["max_output_tokens", "content_filter"].includes(value?.incomplete_details?.reason) ? value.incomplete_details.reason : null;
           return value;
         };
         const validateResponse = raw => {
