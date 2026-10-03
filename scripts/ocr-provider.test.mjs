@@ -47,7 +47,7 @@ test("the router file is referenced by command, and the environment is the fallb
   assert.throws(() => resolveCredential({ env: { OPENCODE_GO_API_KEY: "   " }, home: tempHome(context) }), /No OpenCode Go API key found/);
 });
 
-test("the key command survives a home path a shell would otherwise split", (context) => {
+test("the key command survives a home path a shell would otherwise split", { skip: process.platform === "win32" ? "POSIX paths and shell; exercised by Linux CI" : false }, (context) => {
   // A home directory is an operator input, not a constant: spaces, quotes, a
   // dollar sign and a newline are all legal in a path and all have to arrive at
   // `cat` as one argument. The command is run by the shell the CLI uses, so the

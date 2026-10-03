@@ -1,0 +1,23 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { requestLunaSettings, lunaSettingsError } from "../src/lib/luna-settings.ts";
+import { LUNA_TERMS } from "./support-ai-settings.mjs";
+const status = { revision: null, keyConfigured: false, enabled: false, pricingCurrent: true, accessVerifiedAt: null, consentAcceptedAt: null, usedRuns: 0, remainingRuns: 10, terms: LUNA_TERMS };
+const reply = data => async () => Response.json({ version: 1, ok: true, data });
+
+test("client submits credentials only in a same-origin no-store POST body and drops undeclared response properties", async () => {
+  const secret = "sk-" + "synthetic-client-test-key";
+  let captured;
+  const command = { action: "save_key", revision: null, apiKey: secret };
+  const value = await requestLunaSettings(command, undefined, async (url, options) => { captured = { url, options }; return reply({ ...status, apiKey: secret, terms: { ...LUNA_TERMS, injectedKey: secret } })(); });
+  assert.equal(captured.url, "/api/settings/luna"); assert.equal(captured.options.method, "POST"); assert.equal(captured.options.credentials, "same-origin"); assert.equal(captured.options.cache, "no-store");
+  assert.equal(captured.options.headers.authorization, undefined); assert.equal(JSON.parse(captured.options.body).apiKey, secret);
+  assert.doesNotMatch(JSON.stringify(value), /synthetic-client|apiKey|injectedKey/);
+});
+
+test("malformed Settings results and session expiry cannot become saved status", async () => {
+  for (const change of [{ enabled: "yes" }, { usedRuns: -1 }, { remainingRuns: 11 }, { revision: "forged" }, { keyConfigured: 1 }, { terms: { ...LUNA_TERMS, maxRuns: 100 } }, { consentAcceptedAt: "invalid" }]) await assert.rejects(requestLunaSettings(undefined, undefined, reply({ ...status, ...change })), { code: "LUNA_SETTINGS_RESULT_INVALID" });
+  await assert.rejects(requestLunaSettings(undefined, undefined, async () => Response.json({ error: { code: "SIGN_IN_REQUIRED" } }, { status: 401 })), error => error.status === 401 && lunaSettingsError(error).includes("Reconnect"));
+  const cancelled = new AbortController(); cancelled.abort();
+  await assert.rejects(requestLunaSettings(undefined, cancelled.signal, () => assert.fail("Cancelled requests must not submit keys")));
+});

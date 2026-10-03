@@ -76,6 +76,13 @@ class FakeD1 {
   }
 
   execute(sql, params) {
+    if (sql.startsWith("UPDATE sessions")) {
+      const [accountId, organizationId, subject, walletAddress, chainId, origin, keyVersion, access, refresh, accessExpires, updatedAt, id, expires, cutoff, expectedRefresh] = params;
+      const previous = this.tables.sessions.get(id);
+      if (!previous || previous.expires_at !== expires || previous.expires_at <= cutoff || previous.encrypted_refresh_token !== expectedRefresh) return { success: true, results: [] };
+      this.tables.sessions.set(id, { ...previous, account_id: accountId, organization_id: organizationId, unetwork_subject: subject, wallet_address: walletAddress, chain_id: chainId, origin, key_version: keyVersion, encrypted_access_token: access, encrypted_refresh_token: refresh, access_expires_at: accessExpires, updated_at: updatedAt });
+      return { success: true, results: [{ id }] };
+    }
     if (sql.startsWith("INSERT INTO auth_challenges")) {
       const [id, origin, walletAddress, chainId, message, expiresAt, createdAt] = params;
       const previous = this.tables.auth_challenges.get(id);
@@ -128,8 +135,9 @@ class FakeD1 {
       throw new Error("D1_ERROR");
     }
     this.batchCalls += 1;
+    const results = [];
     for (const [index, statement] of statements.entries()) {
-      await statement.run();
+      results.push(await statement.run());
       if (this.failAfter !== null && index + 1 >= this.failAfter) {
         this.failAfter = null;
         // A chunked batch can apply a prefix and then fail, which is the case a
@@ -137,6 +145,7 @@ class FakeD1 {
         throw new Error("D1_PARTIAL_FAILURE");
       }
     }
+    return results;
   }
 }
 

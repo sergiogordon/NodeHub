@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 const bundle = await build({ entryPoints: [fileURLToPath(new URL("../src/lib/public-entry.ts", import.meta.url))], bundle: true, write: false, platform: "node", format: "esm" });
 const { isWorkspaceHash, isDemoSession, publicRouteForPathname } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);

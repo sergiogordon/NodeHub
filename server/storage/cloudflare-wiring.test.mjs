@@ -101,8 +101,10 @@ test("a request hydrates the D1 store before the handler runs", async () => {
   assert.equal(first.status, 200);
   // One hydrate covers every durable adapter: 6 tenant SELECTs, 2 session
   // SELECTs, 1 earning-history SELECT, the fleet-scan store's 1 retained-set
-  // SELECT, 4 support-brain SELECTs, and the 2 message-scan SELECTs.
+  // SELECT, 4 legacy support-brain SELECTs, and the 2 message-scan SELECTs.
+  // Default-off deployments must not require the separately applied run schema.
   assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 16);
+  assert.equal(db.statements.some(sql => sql.includes("FROM support_runs ")), false);
   // The license-index adapter is registered too, and its hydrate is the one
   // hydration phase that writes: the retention sweep that drops index rows whose
   // window has closed.
@@ -118,6 +120,13 @@ test("a request hydrates the D1 store before the handler runs", async () => {
   await handle(handler);
   assert.equal(db.statements.filter(sql => sql.startsWith("SELECT")).length, 16);
   assert.equal(licenseSweeps(), 2);
+});
+
+test("enabled native assistance hydrates durable runs rather than silently using memory", async () => {
+  const db = fakeDb();
+  const handler = createBffRequestHandler({ env: { NODE_ENV: "development", BFF_MODE: "live", DB: db, NODEHUB_STORAGE_KEY: STORAGE_KEY, SUPPORT_ASSIST_ENABLED: "1" } });
+  assert.equal((await handle(handler)).status, 200);
+  assert.equal(db.statements.some(sql => sql.includes("FROM support_runs ")), true);
 });
 
 test("a hydration failure answers 500 and the next request retries instead of failing forever", async () => {

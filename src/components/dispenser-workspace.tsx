@@ -96,6 +96,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityLoaded, setActivityLoaded] = useState(false);
   const [working, setWorking] = useState(false);
+  const [refreshRequired, setRefreshRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activityError, setActivityError] = useState<string | null>(null);
   const [poolNotice, setPoolNotice] = useState<string | null>(null);
@@ -114,6 +115,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
     setPoolNotice(null);
     setActivity(null);
     setActivityLoaded(false);
+    setActivityLoading(false);
     setCreating(false);
     setSelectedIds(new Set());
   };
@@ -126,6 +128,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       if (generation !== epoch.current) return;
       setConfig(nextConfig);
       resetEditor(nextConfig);
+      setRefreshRequired(false);
     } catch (cause) {
       if (generation === epoch.current) setError(errorText(cause));
     } finally {
@@ -152,6 +155,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   useEffect(() => {
     resetEditor(null);
     setWorking(false);
+    setRefreshRequired(false);
     setConfig(null);
     setActivity(null);
     setActivityError(null);
@@ -222,11 +226,13 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const snippet = !creating && config?.widget?.widgetId && snippetOrigin && oneTimeToken ? `<div data-nodehub-license-pass data-widget="${config.widget.widgetId}" data-token="${oneTimeToken}" data-theme="dark"></div>\n<script src="${snippetOrigin}/widget.js" async></script>` : "";
 
   const mutate = async (body: object) => {
+    if (working || refreshRequired) return;
     const generation = epoch.current;
     setWorking(true);
     setError(null);
     setPoolNotice(null);
     setActivityNotice(null);
+    if ("action" in body && body.action === "publish") setOneTimeToken(null);
     try {
       const next = await updateScopedLicensePass({ ...body, ...(creating || !config?.widget ? {} : { widgetId: config.widget.widgetId, expectedRevision: config.widget.revision }) });
       if (generation !== epoch.current) return;
@@ -247,7 +253,11 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
         setPoolNotice("Selected pool membership was updated.");
       }
     } catch (cause) {
-      if (generation === epoch.current) setError(errorText(cause));
+      if (generation === epoch.current) {
+        const uncertain = !(cause instanceof LicensePassApiError) || cause.status >= 500 || cause.code === "LICENSE_PASS_EDIT_CONFLICT";
+        setRefreshRequired(uncertain);
+        setError(uncertain ? "This change could not be confirmed. Refresh the pass to read its saved state before making another change." : errorText(cause));
+      }
     } finally {
       if (generation === epoch.current) setWorking(false);
     }
@@ -273,6 +283,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
   const addToPool = () => void mutate({ action: "add-pool", licenseIds: addableIds });
   const removeFromPool = () => void mutate({ action: "remove-pool", entryIds: removableIds.map(id => poolByLicense.get(id)?.entryId).filter((id): id is string => Boolean(id)) });
   const setState = () => void mutate({ action: config?.widget?.state === "open" ? "close" : "open" });
+  const mutationBlocked = working || refreshRequired;
 
   const copySnippet = async () => {
     if (!snippet || !navigator.clipboard) return;
@@ -316,7 +327,8 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
           {creating && <option value="new">New pass draft</option>}
           {config?.passes?.map(pass => <option value={pass.widgetId} key={pass.widgetId}>{pass.name} · UNO {pass.unoSharePercentage}% / ULO {pass.uloSharePercentage}% · {pass.state === "open" ? "Open" : "Paused"}</option>)}
         </select></label>
-        <Button variant="outline" size="sm" disabled={working || creating || (config?.passes?.length ?? 0) >= 20} onClick={() => { resetEditor(null); setCreating(true); }}>New License Pass</Button>
+        <Button variant="outline" size="sm" disabled={mutationBlocked || creating || (config?.passes?.length ?? 0) >= 20} onClick={() => { resetEditor(null); setCreating(true); }}>New License Pass</Button>
+        <Button variant="ghost" size="sm" disabled={working} onClick={() => void load(creating ? undefined : config?.widget?.widgetId)}><RefreshCw size={14} aria-hidden="true" />Refresh pass</Button>
       </div>
       <Card className="license-pass-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>{creating ? "New License Pass" : "Pass settings"}</CardTitle><p className="panel-note mt-1">Each pass has its own terms, token and exclusive license pool. Save a paused draft, then review its integration settings.</p></div><Badge variant={config?.widget?.state === "open" ? "success" : "muted"}>{creating ? "Draft" : config?.widget?.state === "open" ? "Open" : config?.widget ? "Paused" : "Not configured"}</Badge></CardHeader><CardContent>
         <div className="license-pass-config-grid">
@@ -332,14 +344,14 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
           <label className="license-pass-field" htmlFor="license-pass-limit"><span className="ui-label">Lifetime hard issuance limit</span><Input id="license-pass-limit" type="number" min={0} max={10000} step={1} value={hardLimit} onChange={event => setHardLimit(Number(event.target.value))} /><span className="panel-note">{config?.admissions ?? 0} claims admitted. Every admitted claim counts, including expired or uncertain attempts. Zero blocks new claims.</span></label>
           <label className="license-pass-field" htmlFor="license-pass-expiry"><span className="ui-label">Stop new requests at (UTC)</span><Input id="license-pass-expiry" type="datetime-local" value={passExpiry} onChange={event => setPassExpiry(event.target.value)} /><span className="panel-note">Optional local pass expiry. Pausing or expiring this pass does not expire or revoke issued provider codes.</span></label>
         </div>
-        <div className="license-pass-config-actions"><Button size="sm" onClick={saveConfig} disabled={working || !name.trim() || !publicTerms.trim()}>{working ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}{creating || !config?.widget ? "Create paused pass" : "Save configuration"}</Button><Button size="sm" variant="outline" onClick={issueToken} disabled={working || creating || !config?.widget || !name.trim()}>{config?.widget?.hasToken ? "Rotate integration token" : "Create integration token"}</Button>{!creating && config?.widget && <Button size="sm" variant="ghost" onClick={setState} disabled={working}>{config.widget.state === "open" ? "Pause pass" : "Resume pass"}</Button>}<Button size="sm" variant="ghost" disabled={working} onClick={() => resetEditor(config)}>Cancel edits</Button></div>
+        <div className="license-pass-config-actions"><Button size="sm" onClick={saveConfig} disabled={mutationBlocked || !name.trim() || !publicTerms.trim()}>{working ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}{creating || !config?.widget ? "Create paused pass" : "Save configuration"}</Button><Button size="sm" variant="outline" onClick={issueToken} disabled={mutationBlocked || creating || !config?.widget || !name.trim()}>{config?.widget?.hasToken ? "Rotate integration token" : "Create integration token"}</Button>{!creating && config?.widget && <Button size="sm" variant="ghost" onClick={setState} disabled={mutationBlocked}>{config.widget.state === "open" ? "Pause pass" : "Resume pass"}</Button>}<Button size="sm" variant="ghost" disabled={working} onClick={() => resetEditor(config)}>Cancel edits</Button></div>
         {config?.writeGate && !config.writeGate.enabled && <p className="state-callout license-pass-gate-note" role="status">Pool membership and settings save durably. Issuing remains disabled until the provider write gate, deployment switches and one-owner pilot are reviewed. A valid owner session is still required; unattended refresh is an activation blocker.</p>}
         {oneTimeToken && <div className="coverage-callout license-pass-token-callout" role="status"><ShieldCheck size={16} aria-hidden="true" /><div><strong>Copy this integration token now</strong><p className="panel-note">It is shown once. This browser integration token is visible to visitors. Keep it out of analytics. It authorizes only this pass; domain checks are an additional restriction.</p><code>{oneTimeToken}</code></div></div>}
         {snippet ? <div className="license-pass-snippet"><div><strong>Website embed</strong><p className="panel-note">Paste this where the dispenser should appear. A visitor requests a lease code and the code is shown in the frame.</p></div><Button size="sm" variant="outline" onClick={copySnippet}><Clipboard size={14} aria-hidden="true" />{copied ? "Copied" : "Copy snippet"}</Button><pre>{snippet}</pre></div> : config?.widget?.hasToken && <p className="panel-note license-pass-snippet-note" role="status">The integration snippet is hidden after the token was issued. Rotate the integration token to generate a replacement snippet.</p>}
       </CardContent></Card>
       </section>
 
-      <Card className="license-pass-inventory-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Pool inventory</CardTitle><p className="panel-note mt-1">Pools are exclusive. A license already in another pass is rejected. Removing an available license releases its pool membership. Reserved, issued and uncertain licenses remain locked. Eligibility is rechecked immediately before issuance.</p></div><div className="license-pass-pool-actions"><Button size="sm" onClick={addToPool} disabled={working || creating || !config?.widget || handoffNeedsSnapshot || addableIds.length === 0}>Add selected to pool</Button><Button size="sm" variant="outline" onClick={removeFromPool} disabled={working || removableIds.length === 0}>Remove selected</Button></div></CardHeader><CardContent>
+      <Card className="license-pass-inventory-panel"><CardHeader className="license-pass-panel-header"><div><CardTitle>Pool inventory</CardTitle><p className="panel-note mt-1">Pools are exclusive. A license already in another pass is rejected. Removing an available license releases its pool membership. Reserved, issued and uncertain licenses remain locked. Eligibility is rechecked immediately before issuance.</p></div><div className="license-pass-pool-actions"><Button size="sm" onClick={addToPool} disabled={mutationBlocked || creating || !config?.widget || handoffNeedsSnapshot || addableIds.length === 0}>Add selected to pool</Button><Button size="sm" variant="outline" onClick={removeFromPool} disabled={mutationBlocked || removableIds.length === 0}>Remove selected</Button></div></CardHeader><CardContent>
         {Boolean(handoff?.licenseIds.length) && !resolution.accountScoped && <p role="alert" className="state-callout p-3 text-sm">These selected licenses came from a different account and were dropped. Select licenses from this account instead.</p>}
         {handoffNeedsSnapshot && <p role="status" className="state-callout p-3 text-sm">The complete account inventory is still being built, so these selections have not been rechecked. Search the provider directory below; no pool change is made until the snapshot is complete.</p>}
         {Boolean(handoff?.licenseIds.length) && resolution.accountScoped && !handoffNeedsSnapshot && <p role="status" className="license-pass-handoff-note"><Check size={14} aria-hidden="true" />{resolution.readyCount} of {resolution.selections.length} selected from Licenses are eligible. Their rows are selected below.</p>}

@@ -84,6 +84,7 @@ describe("audit boundary", () => {
     // The deployment's complete event list, in its stable order.
     assert.deepEqual(AUDIT_EVENT_TYPES, [
       "account_created",
+      "account_settings_saved",
       "login_success",
       "login_failed",
       "session_refreshed",

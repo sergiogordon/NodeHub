@@ -1,6 +1,7 @@
 import { createDailyAllocationScan, parseDailyAllocationBatch, parseDailyAllocations, type DailyAllocations } from "./daily-allocations.ts";
 import type { EarningLicenseSnapshot } from "./earning-license-series";
 import { readOwnerHistory, type OwnerRewardsPage } from "./license-owner-history.ts";
+import { validSupportData, validSupportWindow } from "./support-data.ts";
 
 export type ReadState = "ok" | "unavailable" | "partial" | "error";
 export type SourceState = "unverified" | "unavailable" | "ok" | "error";
@@ -120,7 +121,11 @@ export type LicenseMessage = {
 
 export type LicenseMessagingData = {
   source: "upstream" | "synthetic-fixture";
+  sendingEnabled?: boolean;
+  replyAssist?: { mode: "model" | "legacy"; provider: string; model: string };
   licenseId: string;
+  conversationRef: string | null;
+  draftScope: string | null;
   alias: string | null;
   lease: { startAt: string | null; endAt: string | null };
   eligibility: {
@@ -142,8 +147,22 @@ export type LicenseMessagingData = {
   fetchedAt: string;
 };
 
+export type SupportRun = {
+  runId: string; scopeId: string; conversationRef: string; licenseId: string;
+  parentRunId: string | null; latestMessageId: string | null; unansweredMessageIds: string[];
+  historyPartial: boolean;
+  historyWindow?: import("./support-data").SupportWindow;
+  dataView?: import("./support-data").SupportDataView | null;
+  availability: "generated" | "unavailable" | "no_reply";
+  reviewReasons: string[]; deliveryPermission: "manual_send" | "copy_only" | "prohibited";
+  customerDraft: string | null; summary: string; reason: string | null;
+    provenance: { provider?: string; modelVersion?: string; knowledgeVersion?: string; toneCheck?: { enthusiastic: boolean; sympathetic: boolean; naturalSpokenEnglish: boolean; personableCare: boolean; revised: boolean } | null; policyVersionIds?: string[]; evidenceIds?: string[] } | null;
+  approvedAt: string | null; copiedAt: string | null; verifiedSentAt: string | null;
+  decision: string | null; finalReply: string | null; createdAt: string; updatedAt: string;
+};
+
 export type MessageAssistState = "ready" | "hold" | "unavailable" | "no_action" | "escalation";
-export type MessageAssistIntent = "uptime_status" | "maintenance" | "rewards" | "lease" | "general" | "sensitive_request" | "escalation";
+export type MessageAssistIntent = "uptime_status" | "troubleshooting" | "device_setup" | "maintenance" | "rewards" | "lease" | "general" | "sensitive_request" | "escalation";
 export type MessageAssistEvidence = { label: string; value: string; source: string };
 /** Facts only the ULO can supply; NodeHub never invents a value for these. */
 export type MessageAssistEscalationFact =
@@ -224,6 +243,7 @@ export type MessageScanRun = {
 export type MessageScanItem = {
   tenantId: string;
   runId: string;
+  supportRunId: string | null;
   dedupeKey: string;
   providerMessageId: string | null;
   conversationId: string | null;
@@ -575,7 +595,7 @@ export function getLicenseMessaging(licenseId: string, page: number, fetcher?: t
 }
 
 const MESSAGE_ASSIST_STATES = new Set<MessageAssistState>(["ready", "hold", "unavailable", "no_action", "escalation"]);
-const MESSAGE_ASSIST_INTENTS = new Set<MessageAssistIntent>(["uptime_status", "maintenance", "rewards", "lease", "general", "sensitive_request", "escalation"]);
+const MESSAGE_ASSIST_INTENTS = new Set<MessageAssistIntent>(["uptime_status", "troubleshooting", "device_setup", "maintenance", "rewards", "lease", "general", "sensitive_request", "escalation"]);
 const MESSAGE_ASSIST_CONFIDENCE = new Set<MessageAssistItem["confidence"]>(["high", "medium", "none"]);
 const MESSAGE_ASSIST_SOURCES = new Set<MessageAssistItem["source"]>(["upstream", "synthetic-fixture"]);
 const MESSAGE_ASSIST_ESCALATION_DESTINATION = "support@unetwork.io";
@@ -625,6 +645,14 @@ function validateMessageAssistItem(value: unknown): MessageAssistItem {
   } else if (value.state !== "escalation" || value.intent !== "escalation" || value.draft !== null || !validMessageAssistEscalation(value.escalation)) {
     throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
   }
+  const flaggedDraft = value.state === "hold" && value.risk === "review" && value.reasonCode === "LICENSE_FLAGGED"
+    && value.intent !== "sensitive_request" && value.intent !== "escalation" && value.confidence !== "none";
+  if ((value.state === "ready" && (value.draft === null || value.risk !== "assist" || value.confidence === "none" || value.intent === "sensitive_request" || value.reasonCode === "LICENSE_FLAGGED"))
+    || (value.draft !== null && value.state !== "ready" && !flaggedDraft)
+    || (value.draft !== null && (context.latestFrom !== "ulo" || consideredMessageCount === 0))
+    || consideredMessageCount > returnedMessageCount || consideredMessageCount > 8 || returnedMessageCount > 100) {
+    throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
+  }
   return value as MessageAssistItem;
 }
 
@@ -649,9 +677,13 @@ function validateMessageAssistBatch(value: unknown): MessageAssistBatch {
   return value as MessageAssistBatch;
 }
 
-export function getLicenseMessageAssist(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal) {
-  const path = `/api/licenses/messaging/assist/draft?licenseId=${encodeURIComponent(licenseId)}&page=${page}`;
-  return readEnvelope<MessageAssistItem>(path, fetcher, signal).then(envelope => validateMessageAssistEnvelope(envelope, validateMessageAssistItem));
+export function getLicenseMessageAssist(licenseId: string, page: number, fetcher?: typeof fetch, signal?: AbortSignal, conversationId?: string) {
+  const path = `/api/licenses/messaging/assist/draft?licenseId=${encodeURIComponent(licenseId)}&page=${page}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ""}`;
+  return readEnvelope<MessageAssistItem>(path, fetcher, signal).then(envelope => {
+    const validated = validateMessageAssistEnvelope(envelope, validateMessageAssistItem);
+    if (validated.data && validated.data.licenseId !== licenseId) throw new BffClientError("MESSAGE_ASSIST_RESULT_INVALID", 502);
+    return validated;
+  });
 }
 
 export function getMessageAssistBatch(page = 1, limit = 12, fetcher?: typeof fetch, signal?: AbortSignal) {
@@ -1027,7 +1059,23 @@ export type AccountStatus = {
   wallet: WalletSettings;
   messaging: MessagingSummary | null;
   optedIn: boolean | null;
+  leasePreferencesWritable?: boolean;
 };
+
+export type AccountLeaseSettings = {
+  licenseLeaseDefaultSharePercentage: number;
+  licenseLeaseDefaultDurationMonths: number;
+  licenseLeaseDefaultMinUptimePercentage: number;
+  licenseMarketplaceOn: boolean;
+};
+export type AccountSettingsResult = { state: "verified"; wallet: AccountLeaseSettings; checkedAt: string } | { state: "unconfirmed" };
+
+export async function saveAccountSettings(expected: AccountLeaseSettings, proposed: AccountLeaseSettings, signal?: AbortSignal) {
+  const result = await automationRequest<AccountSettingsResult>("/api/account/settings", "POST", { expected, proposed }, undefined, signal);
+  if (result?.state === "unconfirmed") return result;
+  if (result?.state !== "verified" || !result.wallet || typeof result.checkedAt !== "string" || !Number.isFinite(Date.parse(result.checkedAt)) || Object.keys(proposed).some(key => result.wallet[key as keyof AccountLeaseSettings] !== proposed[key as keyof AccountLeaseSettings])) throw new BffClientError("ACCOUNT_SETTINGS_RESULT_INVALID", 502);
+  return result;
+}
 
 export type StatisticsOverview = {
   /** Provider observation time for the returned statistics snapshot. */
@@ -1274,6 +1322,12 @@ export function licenseMessagingErrorMessage(code: string) {
     UPSTREAM_SUBJECT_MISMATCH: "Unetwork returned messaging eligibility for a different account. NodeHub stopped this request; nothing was sent.",
     DEMO_SESSION_REQUIRED: "This demo session cannot read a broadcast audience. Sign in to the demo account again.",
     SIGN_IN_REQUIRED: "Your session ended. Sign in again to continue.",
+    SUPPORT_RUN_STALE_INPUT: "The conversation changed. Refresh it and review a new reply before copying or sending.",
+    SUPPORT_RUN_BINDING_INVALID: "NodeHub could not verify this reply's conversation. Refresh and review the conversation again.",
+    SUPPORT_RUN_NOT_FOUND: "This reply review is unavailable. Refresh the conversation and prepare a new review.",
+    SUPPORT_RUN_FEEDBACK_INVALID: "NodeHub could not approve this reply. Review the text and try again.",
+      SUPPORT_RUN_COPY_INVALID: "This reply has no current approval for copying. Refresh and review it again.",
+      SUPPORT_RUN_CONVERSATION_RESTRICTED: "This conversation no longer permits a reply. Refresh its permissions and review it manually before continuing.",
   };
   return messages[code] ?? "NodeHub could not complete this message request. Refresh the license and try again.";
 }
@@ -1337,12 +1391,13 @@ export async function readEnvelope<T>(path: string, fetcher: typeof fetch = fetc
   }
 }
 
-async function messagingCommand<T>(path: string, body: object, validate: (result: any) => T, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<T> {
+async function messagingCommand<T>(path: string, body: object, validate: (result: any) => T, signal?: AbortSignal, fetcher: typeof fetch = fetch, timeoutMs = 45000, timeoutCode?: string): Promise<T> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   if (signal?.aborted) cancel();
   else signal?.addEventListener("abort", cancel, { once: true });
-  const timer = setTimeout(cancel, 45000);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; cancel(); }, timeoutMs);
   try {
     controller.signal.throwIfAborted();
     const response = await fetcher(path, {
@@ -1359,6 +1414,7 @@ async function messagingCommand<T>(path: string, body: object, validate: (result
     return validate(result);
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (timedOut && timeoutCode) throw new LicenseMessagingError(timeoutCode, 504);
     if (error instanceof LicenseMessagingError) throw error;
     throw new LicenseMessagingError("MESSAGING_REQUEST_FAILED", 503);
   } finally {
@@ -1370,8 +1426,8 @@ async function messagingCommand<T>(path: string, body: object, validate: (result
 const safeMessagingId = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const safeMessagingTime = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
 
-export function previewLicenseMessage(licenseId: string, page: number, body: string, signal?: AbortSignal, fetcher?: typeof fetch) {
-  return messagingCommand<LicenseMessagePreview>("/api/licenses/messaging/send/preview", { licenseId, page, body }, result => {
+export function previewLicenseMessage(licenseId: string, page: number, body: string, signal?: AbortSignal, fetcher?: typeof fetch, supportRunId?: string) {
+  return messagingCommand<LicenseMessagePreview>("/api/licenses/messaging/send/preview", { licenseId, page, body, ...(supportRunId ? { supportRunId } : {}) }, result => {
     if (result.state !== "preview" || !safeMessagingId(result.licenseId) || result.licenseId !== licenseId || typeof result.alias !== "string" && result.alias !== null || !Number.isSafeInteger(result.messageLength) || result.messageLength < 1 || result.messageLength > 5000 || typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || !safeMessagingTime(result.expiresAt) || result.confirmationRequired !== true || result.readbackRequired !== true || typeof result.liveAccepted !== "boolean") throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
     return result as LicenseMessagePreview;
   }, signal, fetcher);
@@ -1384,6 +1440,57 @@ export function confirmLicenseMessage(confirmationId: string, licenseId: string,
     if (result.state === "unconfirmed" && result.checkedAt !== undefined) throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
     return result as LicenseMessageResult;
   }, signal, fetcher);
+}
+
+const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
+// Support creation includes serial ownership/provider reads before and after
+// the 30-second model pipeline. Keep send/feedback timers separate. Uncertain
+// support requests retain their key so even a lost response cannot buy a rerun.
+export const SUPPORT_RUN_TIMEOUT_MS = 240000;
+function validateSupportRun(value: unknown): SupportRun {
+  if (!isRecord(value) || !safeMessagingId(value.runId) || !safeMessagingId(value.conversationRef)
+    || !safeMessagingId(value.licenseId) || typeof value.scopeId !== "string"
+    || !["generated", "unavailable", "no_reply"].includes(String(value.availability))
+    || !["manual_send", "copy_only", "prohibited"].includes(String(value.deliveryPermission))
+    || !Array.isArray(value.reviewReasons) || value.reviewReasons.some(reason => typeof reason !== "string")
+    || !(value.customerDraft === null || validMessageAssistString(value.customerDraft))
+    || value.availability === "generated" && !validMessageAssistString(value.customerDraft)
+    || value.availability !== "generated" && value.customerDraft !== null
+    || !validMessageAssistString(value.summary, 12000) || !Array.isArray(value.unansweredMessageIds)
+      || value.unansweredMessageIds.length > 100 || value.unansweredMessageIds.some(id => !safeMessagingId(id))
+      || value.historyWindow !== undefined && !validSupportWindow(value.historyWindow)
+      || value.dataView !== undefined && value.dataView !== null && !validSupportData(value.dataView)
+      || isRecord(value.dataView) && (!validSupportWindow(value.historyWindow) || !validSupportWindow(value.dataView.conversationWindow)
+        || value.dataView.conversationWindow.startAt !== value.historyWindow.startAt || value.dataView.conversationWindow.endAt !== value.historyWindow.endAt)
+    || !(value.latestMessageId === null || safeMessagingId(value.latestMessageId))
+    || typeof value.historyPartial !== "boolean" || !safeMessagingTime(value.createdAt) || !safeMessagingTime(value.updatedAt)
+    || !(value.reason === null || typeof value.reason === "string" && value.reason.length <= 600)
+    || value.reviewReasons.length > 16 || value.reviewReasons.some(reason => typeof reason !== "string" || reason.length > 96)
+    || ![value.approvedAt, value.copiedAt, value.verifiedSentAt].every(stamp => stamp === null || safeMessagingTime(stamp))) {
+    throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
+  }
+  return value as SupportRun;
+}
+
+export function createSupportRun(input: { licenseId: string; conversationId: string; idempotencyKey: string; expectedLatestMessageId?: string; guidance?: string; parentRunId?: string }, signal?: AbortSignal, fetcher?: typeof fetch) {
+  return messagingCommand<SupportRun>(SUPPORT_RUNS_ROUTE, input, result => {
+    const run = validateSupportRun(result.data);
+    if (run.licenseId !== input.licenseId || input.conversationId.startsWith("threadref-") && run.conversationRef !== input.conversationId || input.expectedLatestMessageId && run.latestMessageId !== input.expectedLatestMessageId) throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
+    return run;
+  }, signal, fetcher, SUPPORT_RUN_TIMEOUT_MS, "SUPPORT_RUN_TIMEOUT");
+}
+
+export function getSupportRun(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  if (!safeMessagingId(runId)) return Promise.reject(new LicenseMessagingError("SUPPORT_RUN_ID_INVALID", 400));
+  return readEnvelope<SupportRun>(`${SUPPORT_RUNS_ROUTE}/${encodeURIComponent(runId)}`, fetcher, signal).then(result => validateSupportRun(result.data));
+}
+
+export function submitSupportRunFeedback(runId: string, decision: "approved_unchanged" | "approved_edited" | "rejected", finalReply: string | null, signal?: AbortSignal, fetcher?: typeof fetch) {
+  return messagingCommand<SupportRun>(`${SUPPORT_RUNS_ROUTE}/${encodeURIComponent(runId)}/feedback`, { decision, finalReply }, result => validateSupportRun(result.data), signal, fetcher);
+}
+
+export function recordSupportRunCopy(runId: string, signal?: AbortSignal, fetcher?: typeof fetch) {
+  return messagingCommand<SupportRun>(`${SUPPORT_RUNS_ROUTE}/${encodeURIComponent(runId)}/copied`, {}, result => validateSupportRun(result.data), signal, fetcher);
 }
 
 // One audience read asks the provider about every bound lease, so it is given a

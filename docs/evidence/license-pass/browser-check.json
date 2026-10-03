@@ -22,6 +22,10 @@
   "repeatedCancelledEdits": true,
   "rotationPreservesPause": true,
   "pauseResume": true,
+  "staleEditRecovery": true,
+  "lostSaveResponseRecovery": true,
+  "lostCreateResponseRecovery": true,
+  "repeatedUncertainCreateBlocked": true,
   "errors": [],
   "views": [
     {

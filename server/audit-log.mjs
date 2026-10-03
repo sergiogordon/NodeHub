@@ -48,6 +48,7 @@
  */
 export const AUDIT_METADATA_FIELDS = Object.freeze({
   account_created: Object.freeze(["planId"]),
+  account_settings_saved: Object.freeze(["state"]),
   login_success: Object.freeze(["chainId", "origin", "planId"]),
   login_failed: Object.freeze(["reason"]),
   // The refresh path re-validates the relying origin against the session's own

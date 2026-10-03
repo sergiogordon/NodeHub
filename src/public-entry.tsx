@@ -14,21 +14,26 @@ class WorkspaceBoundary extends Component<{ children: ReactNode }, { failed: boo
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
-    if (this.state.failed) return <main className="p-6"><h1>NodeHub could not open</h1><p>Check your connection and reload to try again.</p><a href="/">Return to NodeHub home</a></main>;
+    if (this.state.failed) return <main className="p-6"><h1>NodeHub could not open</h1><p>Check your connection and reload to try again. A newer version may be available.</p><button className="ui-button mt-4" onClick={() => window.location.reload()}>Reload NodeHub</button><p className="mt-4"><a href="/">Return to NodeHub home</a></p></main>;
     return this.props.children;
   }
 }
 
 function PublicHome() {
   const [authenticated, setAuthenticated] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const [demoState, setDemoState] = useState<DemoState>("idle");
   const demoController = useRef<AbortController | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    // A failed session read never prevents browsing the public product page.
+    // Unknown authentication must not reveal example account captures.
     void getAccountSession(controller.signal).then(session => {
-      if (!controller.signal.aborted) setAuthenticated(session.authenticated);
-    }).catch(() => {});
+      if (!controller.signal.aborted) {
+        setAuthenticated(session.authenticated && !isDemoSession(session));
+        if (session.authenticated && !isDemoSession(session)) window.location.hash = "/overview";
+      }
+    }).catch(() => { if (!controller.signal.aborted) setSessionUnavailable(true); }).finally(() => { if (!controller.signal.aborted) setCheckingSession(false); });
     return () => { controller.abort(); demoController.current?.abort(); };
   }, []);
 
@@ -53,7 +58,9 @@ function PublicHome() {
     }
   };
 
-  return <LandingPage authenticated={authenticated} demoState={demoState} onDemo={enterDemo} />;
+  if (checkingSession || authenticated) return <main className="p-6" aria-busy="true"><p role="status">Opening NodeHub…</p></main>;
+  if (sessionUnavailable) return <main className="p-6"><h1>Account status is unavailable</h1><p>Reload to reconnect and open your account.</p><button className="ui-button mt-4" onClick={() => window.location.reload()}>Reload NodeHub</button></main>;
+  return <LandingPage authenticated={false} demoState={demoState} onDemo={enterDemo} />;
 }
 
 export function PublicEntry() {

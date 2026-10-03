@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { classifyUloMessage } from "./message-assist.mjs";
+import { orderMessages } from "./message-context.mjs";
+import { SUPPORT_PILOT } from "./support-pilot-budget.mjs";
+import { selectSupportWindow, supportContextWindow, SUPPORT_CONTEXT_MAX_MESSAGES } from "./support-context-window.mjs";
+import { supportDataPacket } from "./support-data.mjs";
 
 /**
  * Server-side context and drafting boundary for Unetwork support.
@@ -80,23 +84,46 @@ function clone(value) {
 
 function redactSensitive(text) {
   return text
-    .replace(/\b(?:seed|secret)\s+phrase\b[^.!?\n]{0,160}/gi, "[REDACTED CREDENTIAL]")
-    .replace(/\b(?:private\s+key|access\s+token|api\s+key|one[- ]time password|otp|2fa|verification code|password)\b[^.!?\n]{0,120}/gi, "[REDACTED CREDENTIAL]")
-    .replace(/\b0x[0-9a-f]{40,64}\b/gi, "[REDACTED WALLET]");
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, email => email.toLowerCase() === "support@unetwork.io" ? email : "[REDACTED EMAIL]")
+    .replace(/\b(?:please\s+)?(?:send|share|provide|give)\b[^.!?\n]{0,80}\b(?:private key|password|otp|seed phrase|secret phrase)\b[^.!?\n]{0,80}/gi, "[REDACTED CREDENTIAL REQUEST]")
+    .replace(/\b(?:seed|secret)\s+phrase\s*(?::|=|is)\s*[^.!?\n]{4,160}/gi, "[REDACTED CREDENTIAL]")
+    .replace(/\b(?:private\s+key|access\s+token|api\s+key|password|passcode)\s*(?::|=|is)\s*[^\s,.!?]{4,120}/gi, "[REDACTED CREDENTIAL]")
+    .replace(/\b(?:one[- ]time password|otp|2fa|verification code)\s*(?::|=|is)\s*\d{4,10}\b/gi, "[REDACTED CREDENTIAL]")
+    .replace(/\b0x[0-9a-f]{40,64}\b/gi, "[REDACTED WALLET]")
+    .replace(/\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}\b/g, "[REDACTED API KEY]")
+    .replace(/\bBearer\s+[A-Za-z0-9_.-]{16,}\b/gi, "[REDACTED ACCESS TOKEN]")
+    .replace(/\b(?:my\s+)?(?:phone\s*(?:number)?|mobile\s*number|whatsapp|contact\s*number)\s*(?::|=|is)\s*\+?\d[\d ()-]{6,}\d/gi, "[REDACTED PHONE]")
+    .replace(/\+\d[\d ()-]{6,}\d/g, "[REDACTED PHONE]")
+    .replace(/\bmy\s+(?:full\s+)?name\s*(?::|=|is)\s*[^,;.!?\n]{1,80}/gi, "[REDACTED NAME]")
+    .replace(/\b(?:my\s+)?(?:home|postal|street)\s+address\s*(?::|=|is)\s*[^;.!?\n]{1,160}/gi, "[REDACTED ADDRESS]")
+    .replace(/\blicense\s*(?:id|number)\s*(?::|=|is)\s*[A-Za-z0-9_-]+/gi, "[REDACTED LICENSE ID]")
+    // Customer URLs can carry private identifiers in paths, queries or fragments.
+    // Preserve only authored support destinations; do not send arbitrary links.
+    .replace(/https?:\/\/[^\s<>]+/gi, url => {
+      const destination = url.replace(/[.,;!?]+$/, "");
+      return ["https://manage.unetwork.io", "https://releases.unetwork.io/android/", "https://unetwork.crowncapitalventures.us/guide/withdrawal-unetwork-rewards", "https://unetwork.crowncapitalventures.us/claim"].includes(destination) ? destination : "[REDACTED LINK]";
+    });
 }
 
-function safeMessageBody(value) {
-  const body = boundedText(value, "", MAX_MESSAGE_LENGTH);
+function safeMessageBody(value, maxBodyLength = MAX_MESSAGE_LENGTH) {
+  const body = boundedText(value, "", maxBodyLength);
   return redactSensitive(body);
 }
 
-function normalizeMessage(message, index) {
+function minimizeBoundIdentifiers(value, identifiers) {
+  if (typeof value === "string") return identifiers.reduce((text, id) => text.split(id).join("[REDACTED PROVIDER ID]"), redactSensitive(value));
+  if (Array.isArray(value)) return value.map(item => minimizeBoundIdentifiers(item, identifiers));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, minimizeBoundIdentifiers(item, identifiers)]));
+  return value;
+}
+
+function normalizeMessage(message, index, maxBodyLength = MAX_MESSAGE_LENGTH) {
   if (!message || typeof message !== "object") return null;
-  const body = safeMessageBody(message.body);
+  const body = safeMessageBody(message.body, maxBodyLength);
   if (!body) return null;
-  const id = typeof message.id === "string" && SAFE_ID.test(message.id) ? message.id : `message-${index}`;
+  const id = typeof message.id === "string" && SAFE_ID.test(message.id) ? message.id : `local-message-${index}`;
   const sentAt = typeof message.sentAt === "string" && Number.isFinite(Date.parse(message.sentAt))
-    ? new Date(message.sentAt).toISOString()
+    ? message.sentAt
     : null;
   if (!sentAt) return null;
   return Object.freeze({
@@ -104,6 +131,7 @@ function normalizeMessage(message, index) {
     body,
     sentAt,
     isMine: message.isMine === true,
+    providerMessageId: typeof message.id === "string" && SAFE_ID.test(message.id) ? message.id : null,
   });
 }
 
@@ -136,7 +164,7 @@ export const SUPPORT_EVIDENCE_BY_INTENT = Object.freeze({
   missing_incorrect_rewards: Object.freeze(["uptime", "rewardWindows", "pendingRewards", "leaseState"]),
   failed_withdrawals: Object.freeze(["withdrawalStatus", "withdrawalReference", "accountState"]),
   scout_runner_scoutquest: Object.freeze(["taskState", "rewardWindows"]),
-  ccv_vs_unetwork: Object.freeze(["leaseState", "boundState", "accountState"]),
+  ccv_vs_unetwork: Object.freeze(["leaseState", "boundState", "accountState", "onlineState", "providerFlag", "leaseWindow"]),
   five_dollar_match: Object.freeze(["offerEligibility", "accountState"]),
   inactivity_license_rules: Object.freeze(["leaseState", "lastCheckIn"]),
   escalation_routing: Object.freeze(["accountState", "leaseState", "boundState"]),
@@ -150,6 +178,7 @@ function categoryFor(classification, body = "") {
   if (classification?.reasonCode === "ESCALATE_LOGIN_ACCESS") return "login_access";
   if (classification?.intent === "rewards") return /\b(?:missing|incorrect|wrong|short|not receive|did not receive)\b/i.test(lower) ? "missing_incorrect_rewards" : "low_rewards";
   if (classification?.intent === "uptime_status") return "uptime";
+  if (classification?.intent === "troubleshooting") return "uptime";
   if (classification?.intent === "maintenance" && /\b(?:task|call|scout|runner|scoutquest)\b/i.test(lower)) return "no_tasks_calls";
   if (classification?.intent === "lease") return "inactivity_license_rules";
   if (classification?.intent === "sensitive_request" && /\b(?:withdraw|payout|payment|funds|transfer)\b/i.test(lower)) return "withdrawals";
@@ -162,14 +191,15 @@ function categoryFor(classification, body = "") {
 function categoriesFor(classification, body) {
   const primary = categoryFor(classification, body);
   const categories = [primary];
+  if (primary === "low_rewards") categories.push("five_dollar_match");
   if (classification?.intent === "escalation" && primary !== "escalation_routing") categories.push("escalation_routing");
   if (classification?.risk === "review" && primary !== "escalation_routing") categories.push("escalation_routing");
   return categories;
 }
 
-export function normalizeSupportMessages(messages) {
+export function normalizeSupportMessages(messages, { limit = MAX_RECENT_MESSAGES, maxBodyLength = MAX_MESSAGE_LENGTH } = {}) {
   if (!Array.isArray(messages)) return [];
-  return messages.map(normalizeMessage).filter(Boolean).slice(-MAX_RECENT_MESSAGES);
+  return orderMessages(messages.map((message, index) => normalizeMessage(message, index, maxBodyLength)).filter(Boolean)).slice(-limit);
 }
 
 function compactDistinct(values, max = 6) {
@@ -190,6 +220,7 @@ function fitDurableSummary(summary) {
     issueHistory: [...summary.issueHistory],
     troubleshooting: [...summary.troubleshooting],
     commitments: [...summary.commitments],
+    sourceRefs: [...(summary.sourceRefs ?? [])],
     escalationStatus: summary.escalationStatus,
     unresolvedIssue: summary.unresolvedIssue,
     text: summary.text,
@@ -210,15 +241,19 @@ function fitDurableSummary(summary) {
       output.unresolvedIssue = null;
       continue;
     }
+    if (output.sourceRefs.length) {
+      output.sourceRefs.pop();
+      continue;
+    }
     break;
   }
   return Object.freeze(output);
 }
 
 /** Build a rebuildable summary from authoritative message history. */
-export function buildThreadSummary(messages) {
-  const normalized = normalizeSupportMessages(messages);
-  const ordered = [...normalized].sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt) || a.id.localeCompare(b.id));
+export function buildThreadSummary(messages, messageOptions) {
+  const normalized = normalizeSupportMessages(messages, messageOptions);
+  const ordered = normalized;
   const classifications = ordered.map(message => ({ message, classification: classifyUloMessage(message.body) }));
   const issueHistory = compactDistinct(classifications.map(({ classification, message }) => `${categoryFor(classification, message.body)} (${classification.intent})`));
   const troubleshooting = compactDistinct(classifications
@@ -230,6 +265,12 @@ export function buildThreadSummary(messages) {
   const latestInbound = [...ordered].reverse().find(message => !message.isMine) ?? null;
   const escalation = classifications.some(({ classification }) => classification.intent === "escalation" || classification.risk === "review");
   const unresolvedIssue = latestInbound?.body ?? null;
+  const sourceRefs = classifications.slice(-16).map(({ message, classification }) => ({
+    messageId: message.providerMessageId ?? message.id,
+    role: message.isMine ? "operator" : "ulo",
+    category: categoryFor(classification, message.body),
+    sentAt: message.sentAt,
+  }));
   const text = [
     issueHistory.length ? `Issue history: ${issueHistory.join(", ")}.` : null,
     troubleshooting.length ? `Tried: ${troubleshooting.join("; ")}.` : null,
@@ -241,17 +282,18 @@ export function buildThreadSummary(messages) {
     issueHistory,
     troubleshooting,
     commitments: guidance,
+    sourceRefs,
     escalationStatus: escalation ? "review_required" : "not_detected",
     unresolvedIssue,
     text,
   });
 }
 
-export function buildSupportThreadContext({ tenantId, threadId, conversationId = null, licenseId = null, participantIdentity = null, messages = [], supportTicketNumber = null, now = Date.now } = {}) {
+export function buildSupportThreadContext({ tenantId, threadId, conversationId = null, licenseId = null, participantIdentity = null, messages = [], supportTicketNumber = null, now = Date.now, messageOptions } = {}) {
   const account = requiredText(tenantId, "SUPPORT_BRAIN_TENANT_INVALID");
   const thread = safeId(threadId, "SUPPORT_BRAIN_THREAD_INVALID");
-  const recentMessages = normalizeSupportMessages(messages);
-  const summary = buildThreadSummary(recentMessages);
+  const recentMessages = normalizeSupportMessages(messages, messageOptions);
+  const summary = buildThreadSummary(recentMessages, messageOptions);
   const latestInbound = [...recentMessages].reverse().find(message => !message.isMine) ?? null;
   const lastOperator = [...recentMessages].reverse().find(message => message.isMine) ?? null;
   return {
@@ -303,7 +345,10 @@ export function selectRelevantEvidence(intent, evidence = {}, { tenantId = "tena
       id: `evidence:${key}`,
       key,
       value,
-      source: "live-account",
+      source: "owned-license-provider-read",
+      observedAt: evidence.observedAt ?? null,
+      readAt: evidence.readAt ?? null,
+      measurementWindow: key === "uptime" ? evidence.uptimeWindow ?? null : null,
     });
     if (output.length >= MAX_EVIDENCE) break;
   }
@@ -326,14 +371,15 @@ function policyRecord(policy, tenantId) {
   };
 }
 
-function policySelection(pack, tenantId, categories) {
+function policySelection(pack, tenantId, categories, now = Date.now, limit = MAX_POLICIES) {
   const wanted = new Set(categories);
   const superseded = new Set(pack.map(policy => policy.supersedes).filter(Boolean));
+  const stamp = isoStamp(undefined, now);
   return pack
     .map(policy => policyRecord(policy, tenantId))
-    .filter(policy => wanted.has(policy.category) && !superseded.has(policy.policyId) && !superseded.has(`${policy.policyId}:${policy.version}`))
+    .filter(policy => wanted.has(policy.category) && policy.customerSafe && policy.effectiveAt <= stamp && !superseded.has(policy.policyId) && !superseded.has(`${policy.policyId}:${policy.version}`))
     .sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt) || a.policyId.localeCompare(b.policyId))
-    .slice(0, MAX_POLICIES);
+    .slice(0, limit);
 }
 
 function normalizeExample(example, tenantId) {
@@ -375,12 +421,18 @@ function normalizeProviderResult(result, request) {
     intent: boundedText(value.intent, request.classification.intent, 96),
     summary: boundedText(value.summary, `Prepared a ${request.classification.intent.replaceAll("_", " ")} support draft from bounded context.`, 12000),
     draft,
+    replyNeeded: value.replyNeeded !== false,
     confidence,
     escalationRecommendation,
     missingFacts: Array.isArray(value.missingFacts) ? value.missingFacts.map(item => boundedText(item, null, 160)).filter(Boolean).slice(0, 12) : [],
-    citedPolicyIds: request.policies.map(policy => policy.policyId),
-    citedEvidenceIds: request.evidence.map(item => item.id),
-    retrievedExampleIds: request.examples.map(example => example.exampleId),
+    citedPolicyIds: Array.isArray(value.citedPolicyIds) ? value.citedPolicyIds.filter(id => request.policies.some(policy => policy.policyId === id)) : [],
+    citedEvidenceIds: Array.isArray(value.citedEvidenceIds) ? value.citedEvidenceIds.filter(id => request.evidence.some(item => item.id === id)) : [],
+    retrievedExampleIds: Array.isArray(value.retrievedExampleIds) ? value.retrievedExampleIds.filter(id => request.examples.some(example => example.exampleId === id)) : [],
+    claimSupport: Array.isArray(value.claimSupport) ? value.claimSupport.slice(0, 12) : [],
+    toneCheck: value.toneCheck ?? null,
+    knowledgeVersion: value.knowledgeVersion ?? null,
+    usage: clone(value.usage ?? null),
+    errorCode: boundedText(value.errorCode, null, 96),
   };
 }
 
@@ -438,12 +490,14 @@ export function createInMemorySupportBrainStore() {
   const contexts = new Map();
   const examples = new Map();
   const drafts = new Map();
+  const runs = new Map();
   const key = (tenantId, id) => `${tenantId}\u0000${id}`;
   return {
     policies,
     contexts,
     examples,
     drafts,
+    runs,
     async hydrate() {},
     async flush() {},
     upsertPolicy(policy) { policies.set(key(policy.tenantId, `${policy.policyId}:${policy.version}`), clone(policy)); return clone(policy); },
@@ -463,6 +517,27 @@ export function createInMemorySupportBrainStore() {
     getDraft(tenantId, draftId) { return clone(drafts.get(key(tenantId, draftId)) ?? null); },
     updateDraft(draft) { drafts.set(key(draft.tenantId, draft.draftId), clone(draft)); return clone(draft); },
     listDrafts(tenantId) { return [...drafts.values()].filter(draft => draft.tenantId === tenantId).map(clone); },
+    saveRun(run) { runs.set(key(run.tenantId, run.runId), clone(run)); return clone(run); },
+    completeRun(run) {
+      const current = runs.get(key(run.tenantId, run.runId));
+      if (!current) throw new Error("SUPPORT_RUN_NOT_FOUND");
+      if (current.reason !== "RUN_IN_PROGRESS") return clone(current);
+      if (["scopeId", "idempotencyKey", "conversationId", "licenseId", "createdAt"].some(field => run[field] !== current[field])) throw new Error("SUPPORT_RUN_BINDING_INVALID");
+      runs.set(key(run.tenantId, run.runId), clone(run));
+      return clone(run);
+    },
+    getRun(tenantId, runId) { return clone(runs.get(key(tenantId, runId)) ?? null); },
+    findRunByIdempotency(tenantId, scopeId, idempotencyKey) {
+      return clone([...runs.values()].find(run => run.tenantId === tenantId && run.scopeId === scopeId && run.idempotencyKey === idempotencyKey) ?? null);
+    },
+    claimRun(run, { maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
+      const existing = [...runs.values()].find(value => value.tenantId === run.tenantId && value.scopeId === run.scopeId && value.idempotencyKey === run.idempotencyKey);
+      if (existing) return clone(existing);
+      if ([...runs.values()].filter(value => value.tenantId === run.tenantId).length >= SUPPORT_PILOT.maxRuns) throw Object.assign(new Error("SUPPORT_RUN_PILOT_LIMIT"), { code: "SUPPORT_RUN_PILOT_LIMIT", status: 429 });
+      if ([...runs.values()].filter(value => value.tenantId === run.tenantId && value.createdAt.slice(0, 10) === run.createdAt.slice(0, 10)).length >= maxDailyRuns) throw Object.assign(new Error("SUPPORT_RUN_DAILY_LIMIT"), { code: "SUPPORT_RUN_DAILY_LIMIT", status: 429 });
+      runs.set(key(run.tenantId, run.runId), clone(run));
+      return clone(run);
+    },
   };
 }
 
@@ -473,34 +548,64 @@ function providerMeta(provider) {
   };
 }
 
-export function createSupportBrain({ store = createInMemorySupportBrainStore(), policyPack = SUPPORT_POLICY_PACK, draftProvider = createDeterministicDraftProvider(), readEvidence, now = Date.now, decisionLayer = null } = {}) {
+export function createSupportBrain({ store = createInMemorySupportBrainStore(), policyPack = SUPPORT_POLICY_PACK, policyPackForTenant = null, draftProvider = createDeterministicDraftProvider(), readEvidence, now = Date.now, decisionLayer = null, exampleRetrievalEnabled = true, groundedModelContext = false } = {}) {
   assertStore(store);
   if (!draftProvider || typeof draftProvider.generate !== "function") throw new Error("SUPPORT_BRAIN_DRAFT_PROVIDER_INVALID");
 
   async function policiesFor(tenantId, categories) {
     const saved = typeof store.listPolicies === "function" ? await store.listPolicies(tenantId) : [];
-    const current = saved.length > 0 ? saved : policyPack.map(policy => policyRecord(policy, tenantId));
-    return policySelection(current, tenantId, categories);
+    const tenantPack = typeof policyPackForTenant === "function" ? policyPackForTenant(tenantId) : null;
+    const selectedPack = tenantPack ?? policyPack;
+    const current = tenantPack ? selectedPack.map(policy => policyRecord(policy, tenantId)) : saved.length > 0 ? saved : selectedPack.map(policy => policyRecord(policy, tenantId));
+    // Model drafting must see current policy for mixed intents and follow-ups;
+    // a heuristic classification is only a routing hint, never its knowledge gate.
+    return policySelection(current, tenantId, groundedModelContext ? [...new Set(current.map(policy => policy.category))] : categories, now, groundedModelContext ? 24 : MAX_POLICIES);
   }
 
   async function prepare(input = {}) {
     const tenantId = requiredText(input.tenantId, "SUPPORT_BRAIN_TENANT_INVALID");
-    const messages = normalizeSupportMessages(input.messages ?? input.context?.recentMessages ?? []);
+    const previous = input.threadId ? await store.getContext(tenantId, input.threadId) : null;
+    const messageOptions = groundedModelContext ? { limit: SUPPORT_CONTEXT_MAX_MESSAGES, maxBodyLength: 5000 } : undefined;
+    const window = groundedModelContext ? input.historyWindow ?? supportContextWindow(now) : null;
+    const supplied = input.messages ?? input.context?.recentMessages ?? [];
+    const selected = groundedModelContext ? selectSupportWindow(supplied, { window, hasMore: input.historyPartial === true }).messages : supplied;
+    if (groundedModelContext && selected.some(message => typeof message.body !== "string" || message.body.length > 5000)) throw Object.assign(new Error("SUPPORT_CONTEXT_TOO_LARGE"), { code: "SUPPORT_CONTEXT_TOO_LARGE" });
+    const incoming = normalizeSupportMessages(selected, messageOptions);
+    if (groundedModelContext && incoming.length !== selected.length) throw Object.assign(new Error("SUPPORT_CONTEXT_INVALID"), { code: "SUPPORT_CONTEXT_INVALID" });
+    if (groundedModelContext && JSON.stringify(incoming).length > 60000) throw Object.assign(new Error("SUPPORT_CONTEXT_TOO_LARGE"), { code: "SUPPORT_CONTEXT_TOO_LARGE" });
+    const sameThread = previous && previous.conversationId === input.conversationId && previous.licenseId === input.licenseId && previous.participantIdentity === input.participantIdentity;
+    // The verified provider snapshot owns the current transcript. Never revive
+    // a removed/answered message from a previous model run.
+    const byId = new Map((sameThread && !groundedModelContext ? previous.recentMessages : []).map(message => [message.id, message]));
+    for (const message of incoming) byId.set(message.id, message);
+    const messages = normalizeSupportMessages([...byId.values()], messageOptions);
     const threadId = input.threadId ?? input.context?.threadId ?? input.conversationId ?? input.licenseId ?? messages.at(-1)?.id;
     if (!threadId) throw new Error("SUPPORT_BRAIN_THREAD_INVALID");
-    const context = buildSupportThreadContext({ ...input, tenantId, threadId, messages, now });
+    const context = buildSupportThreadContext({ ...input, tenantId, threadId, messages, now, messageOptions });
     await store.upsertContext(context);
     const latestInbound = [...context.recentMessages].reverse().find(message => !message.isMine) ?? null;
-    const classification = latestInbound ? classifyUloMessage(latestInbound.body) : { intent: "general", risk: "review", confidence: "none", reasonCode: "NO_INBOUND_MESSAGE" };
-    const categories = categoriesFor(classification, latestInbound?.body ?? "");
+    const unansweredSet = new Set(Array.isArray(input.unansweredMessageIds) ? input.unansweredMessageIds : []);
+    const issueText = (unansweredSet.size ? messages.filter(message => unansweredSet.has(message.id) && !message.isMine) : latestInbound ? [latestInbound] : [])
+      .map(message => message.body).join("\n").slice(0, 2400);
+    const classification = latestInbound ? classifyUloMessage(issueText || latestInbound.body) : { intent: "general", risk: "review", confidence: "none", reasonCode: "NO_INBOUND_MESSAGE" };
+    const categories = categoriesFor(classification, issueText || latestInbound?.body || "");
     const policies = await policiesFor(tenantId, categories);
     const rawEvidence = typeof readEvidence === "function"
       ? await readEvidence({ tenantId, threadId: context.threadId, licenseId: context.licenseId, intent: categories[0], context: clone(context) })
       : input.evidence ?? {};
-    const evidence = selectRelevantEvidence(categories[0], rawEvidence && typeof rawEvidence === "object" ? rawEvidence : {}, { tenantId });
+    const evidenceInput = rawEvidence && typeof rawEvidence === "object" ? rawEvidence : {};
+    const evidence = groundedModelContext
+      ? [...new Map(Object.keys(SUPPORT_EVIDENCE_BY_INTENT).flatMap(category => selectRelevantEvidence(category, evidenceInput, { tenantId })).map(item => [item.id, item])).values()].slice(0, MAX_EVIDENCE)
+      : selectRelevantEvidence(categories[0], evidenceInput, { tenantId });
+    const supportData = groundedModelContext ? supportDataPacket(input.supportData) : null;
+    if (supportData?.dailyLicense?.state === "available") {
+      const daily = supportData.dailyLicense;
+      evidence.unshift({ id: "evidence:dailyLicenseHistory", key: "dailyLicenseHistory", value: clone(daily.value), source: daily.source, scope: daily.scope, readAt: daily.readAt, observedAt: null, measurementWindow: clone(daily.measurementWindow) });
+      evidence.splice(MAX_EVIDENCE);
+    }
     const issueShape = categories[0];
     const escalationState = context.durableSummary.escalationStatus;
-    const retrievedExamples = (typeof store.retrieveExamples === "function" ? await store.retrieveExamples(tenantId, { intent: classification.intent, issueShape, escalationState, limit: MAX_EXAMPLES }) : []).map(example => normalizeExample(example, tenantId));
+    const retrievedExamples = (exampleRetrievalEnabled && typeof store.retrieveExamples === "function" ? await store.retrieveExamples(tenantId, { intent: classification.intent, issueShape, escalationState, limit: MAX_EXAMPLES }) : []).map(example => normalizeExample(example, tenantId));
     // Historical approved replies are untrusted retrieval context. Jev may
     // quarantine instruction-like, stale, contradictory, or irrelevant text;
     // current policy remains authoritative regardless of that result.
@@ -510,13 +615,23 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     const acceptedExampleIds = new Set((screened.accepted ?? []).map(example => example.exampleId));
     const examples = retrievedExamples.filter(example => acceptedExampleIds.has(example.exampleId));
     const preDecision = typeof decisionLayer?.preDraft === "function"
-      ? await decisionLayer.preDraft({ message: latestInbound?.body ?? "", context: context.durableSummary, evidence, classification })
+      ? await decisionLayer.preDraft({ message: issueText || latestInbound?.body || "", context: context.durableSummary, evidence, classification })
       : null;
+    const localMessageIds = new Map(messages.flatMap((message, index) => [[message.id, `m${index + 1}`], [message.providerMessageId, `m${index + 1}`]]));
+    const modelContext = clone(context.durableSummary);
+    if (groundedModelContext) modelContext.sourceRefs = modelContext.sourceRefs.map(ref => ({ ...ref, messageId: localMessageIds.get(ref.messageId) ?? null }));
     const request = {
       version: SUPPORT_BRAIN_VERSION,
       roleBoundaries: ["NodeHub owns truth and context; the provider only drafts language.", "Never invent account facts, guarantees, credentials, or provider timelines.", "CCV and Unetwork ownership must remain explicit."],
       latestMessage: latestInbound ? { body: latestInbound.body, sentAt: latestInbound.sentAt, isMine: latestInbound.isMine } : null,
-      context: clone(context.durableSummary),
+      licenseIdKnown: Boolean(context.licenseId),
+      unknownFacts: ["ULO account email", "ULO earnings", "ULO share of rewards", "ULO withdrawal state", "uptime measurement window", "task inventory", "second-license/device eligibility"],
+      historyPartial: input.historyPartial === true,
+      ...(groundedModelContext ? { historyWindow: window, supportData } : {}),
+      transcript: messages.map(message => ({ id: groundedModelContext ? localMessageIds.get(message.id) : message.providerMessageId ?? null, role: message.isMine ? "operator" : "ulo", body: message.body, sentAt: message.sentAt })),
+      unansweredMessageIds: Array.isArray(input.unansweredMessageIds) ? input.unansweredMessageIds.map(id => groundedModelContext ? localMessageIds.get(id) : id).filter(Boolean) : [],
+      guidance: redactSensitive(boundedText(input.guidance, "", 500)) || null,
+      context: modelContext,
       policies: policies.map(({ tenantId: _tenantId, ...policy }) => policy),
       evidence: clone(evidence),
       // An approved reply is useful training context, but its original
@@ -524,9 +639,11 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
       examples: examples.map(({ sourceConversationId: _sourceConversationId, ...example }) => example),
       classification: clone(classification),
     };
-    const generated = normalizeProviderResult(await draftProvider.generate(request), request);
+    const generated = normalizeProviderResult(preDecision?.route === "blocked"
+      ? { draft: null, errorCode: "SUPPORT_POLICY_BLOCKED" }
+      : await draftProvider.generate(groundedModelContext ? minimizeBoundIdentifiers(request, [tenantId, context.threadId, context.conversationId, context.licenseId, context.participantIdentity].filter(id => typeof id === "string" && id.length >= 8)) : request), request);
     const postDecision = generated.draft && typeof decisionLayer?.postDraft === "function"
-      ? await decisionLayer.postDraft({ draft: generated.draft, message: latestInbound?.body ?? "", evidence, policy: policies })
+      ? await decisionLayer.postDraft({ draft: generated.draft, message: issueText || latestInbound?.body || "", evidence, policy: policies })
       : { safe: true, available: true, deterministicRules: [], jev: {}, reason: null };
     const meta = providerMeta(draftProvider);
     const generatedAt = isoStamp(undefined, now);
@@ -534,6 +651,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     const route = preDecision?.route ?? (classification.intent === "escalation" || classification.risk === "review" ? "review" : generated.draft ? "ready" : "no_action");
     const finalRoute = postDecision.safe !== true && generated.draft ? "review" : route;
     const state = generated.draft && finalRoute === "ready" ? "ready" : generated.draft && finalRoute !== "no_action" ? "hold" : finalRoute === "no_action" ? "unavailable" : classification.intent === "escalation" || classification.risk === "review" ? "hold" : "unavailable";
+    const visibleDraft = generated.draft && postDecision.safe === true && route !== "blocked" ? generated.draft : null;
     const normalizedDecision = preDecision
       ? { ...preDecision, route: finalRoute, deterministicRules: [...new Set([...(preDecision.deterministicRules ?? []), ...(postDecision.deterministicRules ?? [])])], jev: { routing: preDecision.jev, draft: postDecision.jev }, reason: postDecision.reason ?? preDecision.reason }
       : null;
@@ -544,8 +662,8 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
       inputMessageId: latestInbound?.id ?? null,
       intent: generated.intent,
       summary: generated.summary,
-      draft: state === "ready" ? generated.draft : null,
-      confidence: state === "ready" ? generated.confidence : "none",
+      draft: visibleDraft,
+      confidence: visibleDraft ? generated.confidence : "none",
       escalationRecommendation: clone(generated.escalationRecommendation),
       missingFacts: clone(generated.missingFacts),
       citedPolicyIds: clone(generated.citedPolicyIds),
@@ -560,6 +678,8 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
       finalReply: null,
       decision: null,
       safetyDecision: normalizedDecision,
+      claimSupport: clone(generated.claimSupport),
+      errorCode: generated.errorCode,
       updatedAt: generatedAt,
     };
     await store.saveDraft(record);
@@ -571,13 +691,19 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
       intent: record.intent,
       summary: record.summary,
       draft: record.draft,
+      replyNeeded: generated.replyNeeded,
       confidence: record.confidence,
       escalationRecommendation: record.escalationRecommendation,
       missingFacts: record.missingFacts,
       provenance: {
         provider: record.provider,
         modelVersion: record.modelVersion,
-        policyVersionIds: record.citedPolicyIds.map(id => `${id}:${SUPPORT_BRAIN_POLICY_VERSION}`),
+        knowledgeVersion: generated.knowledgeVersion,
+        toneCheck: generated.toneCheck,
+        usage: generated.usage,
+        policyVersionIds: policies.filter(policy => record.citedPolicyIds.includes(policy.policyId)).map(policy => `${policy.policyId}:${policy.version}`),
+        providedSourceIds: [...policies.map(policy => policy.policyId), ...evidence.map(item => item.id), ...examples.map(item => item.exampleId), ...(groundedModelContext ? request.transcript.map(item => item.id) : [])],
+        claimSupport: record.claimSupport,
         evidenceIds: record.citedEvidenceIds,
         retrievedExampleIds: record.retrievedExampleIds,
         inputMessageId: record.inputMessageId,
@@ -586,6 +712,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
         draftId: record.draftId,
       },
       decision: normalizedDecision,
+      errorCode: record.errorCode,
       decisionDetails: {
         policy: policies,
         evidence,
@@ -604,24 +731,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     const final = decision === "rejected" ? null : requiredText(finalReply, "SUPPORT_BRAIN_REPLY_INVALID", 5000);
     const updated = { ...existing, state: decision === "rejected" ? "rejected" : "approved", decision, finalReply: final, updatedAt: isoStamp(undefined, now) };
     await store.updateDraft(updated);
-    let example = null;
-    if (decision !== "rejected") {
-      example = normalizeExample({
-        exampleId: `example-${id}`,
-        intent: existing.intent,
-        issueShape: existing.intent,
-        escalationState: existing.escalationRecommendation?.recommended ? "review_required" : "not_detected",
-        sourceConversationId: existing.threadId,
-        approvedReply: final,
-        aiEdited: decision === "approved_edited",
-        editDistance: editDistance(existing.originalDraft, final),
-        policyVersion: SUPPORT_BRAIN_POLICY_VERSION,
-        sentAt: updated.updatedAt,
-        createdAt: updated.updatedAt,
-      }, account);
-      await store.upsertExample(example);
-    }
-    return { version: 1, state: updated.state, decision, draftId: id, exampleId: example?.exampleId ?? null, eligibleForRetrieval: Boolean(example) };
+    return { version: 1, state: updated.state, decision, draftId: id, exampleId: null, eligibleForRetrieval: false };
   }
 
   async function context({ tenantId, threadId } = {}) {

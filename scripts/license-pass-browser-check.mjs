@@ -99,6 +99,60 @@ try {
   await button("Resume pass").waitFor();
   await button("Cancel edits").click();
   assert.equal(await page.locator(".license-pass-snippet").count(), 0, "screenshots contain no tokens");
+  // A second owner tab changes the actual fixture store, then the first tab
+  // submits its stale revision. Recovery must read the winner before any retry.
+  const beforeConflict = await selectedConfig();
+  await owner({ action: "save", widgetId: passes[0].id, expectedRevision: beforeConflict.widget.revision, name: "Other tab saved" });
+  await page.locator("#license-pass-name").fill("Stale overwrite");
+  await button("Save configuration").click();
+  await page.getByRole("alert").filter({ hasText: "Refresh the pass" }).waitFor();
+  assert.equal(await button("Save configuration").isDisabled(), true);
+  assert.equal((await selectedConfig()).widget.name, "Other tab saved");
+  await button("Refresh pass").click();
+  await waitIdle();
+  assert.equal(await page.locator("#license-pass-name").inputValue(), "Other tab saved");
+
+  // Lose the browser response only after the real BFF has saved the command.
+  // This is an uncertain outcome, so repeated clicks must stay blocked until a
+  // fresh owner read. In particular, a lost create cannot spawn another pass.
+  let loseAction = "save", interruptedCommands = 0;
+  await page.route("**/api/license-pass/passes", async route => {
+    const body = route.request().method() === "POST" ? route.request().postDataJSON() : null;
+    if (body?.action === loseAction) {
+      loseAction = null;
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      interruptedCommands++;
+      return route.abort("connectionfailed");
+    }
+    return route.fallback();
+  });
+  await page.locator("#license-pass-name").fill("Saved despite interrupted response");
+  await button("Save configuration").click();
+  await page.getByRole("alert").filter({ hasText: "Refresh the pass" }).waitFor();
+  assert.equal(await button("Save configuration").isDisabled(), true);
+  assert.equal((await selectedConfig()).widget.name, "Saved despite interrupted response");
+  await button("Refresh pass").click();
+  await waitIdle();
+  assert.equal(await page.locator("#license-pass-name").inputValue(), "Saved despite interrupted response");
+  await page.locator("#license-pass-name").fill(passes[0].name);
+  await button("Save configuration").click();
+  await page.waitForFunction(() => document.querySelector("#license-pass-select option:checked")?.textContent.startsWith("Partner A"));
+  loseAction = "create";
+  await button("New License Pass").click();
+  await page.locator("#license-pass-name").fill("Interrupted creation");
+  await button("Create paused pass").click();
+  await page.getByRole("alert").filter({ hasText: "Refresh the pass" }).waitFor();
+  assert.equal(await button("Create paused pass").isDisabled(), true);
+  await button("Create paused pass").evaluate(element => { element.click(); element.click(); });
+  assert.equal(interruptedCommands, 2);
+  await button("Refresh pass").click();
+  await waitIdle();
+  const recovered = await selectedConfig();
+  assert.equal(recovered.passes.length, 3);
+  assert.equal(recovered.passes.filter(pass => pass.name === "Interrupted creation").length, 1);
+  assert.equal(recovered.passes.find(pass => pass.name === "Interrupted creation").state, "closed");
+  await selectPass(passes[0].id);
   const views = [];
   for (const width of [375, 768, 1280, 1440]) {
     await page.setViewportSize({ width, height: 1100 });
@@ -110,7 +164,7 @@ try {
     views.push({ width, overflow: false, screenshot: `portal-${width}.png` });
   }
   assert.deepEqual(errors, []);
-  const result = { mode: "local-synthetic-only", browser: "headless Chromium", passes: passes.map(({ name, share, licenseId }) => ({ name, unoSharePercentage: 100 - share, uloSharePercentage: share, licenseId })), asymmetricProviderUnoConversions: [55, 75], repeatedCancelledEdits: true, rotationPreservesPause: true, pauseResume: true, errors, views };
+  const result = { mode: "local-synthetic-only", browser: "headless Chromium", passes: passes.map(({ name, share, licenseId }) => ({ name, unoSharePercentage: 100 - share, uloSharePercentage: share, licenseId })), asymmetricProviderUnoConversions: [55, 75], repeatedCancelledEdits: true, rotationPreservesPause: true, pauseResume: true, staleEditRecovery: true, lostSaveResponseRecovery: true, lostCreateResponseRecovery: true, repeatedUncertainCreateBlocked: true, errors, views };
   writeFileSync(resolve(evidence, "browser-check.json"), JSON.stringify(result, null, 2) + "\n");
   console.log(JSON.stringify(result));
 } finally { await browser.close(); }

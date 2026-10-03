@@ -19,6 +19,7 @@
  *   ACCEPT_PRIVATE_KEY=0x... node scripts/...                  # reuse a wallet
  *   ACCEPT_STATE_FILE=/tmp/state.json node scripts/...         # resume location
  *   ACCEPT_PRINT_TARGET=1 node scripts/...                     # print target, exit
+ *   ACCEPT_ACCOUNT_SETTINGS_WRITE=1 ACCEPT_BASE_URL=https://staging.unetworknodes.io node scripts/... # fresh empty-wallet save/restore
  *
  * The wallet address is printed for diagnostics. To repeat a run with the
  * same account, provide ACCEPT_PRIVATE_KEY explicitly; generated keys are
@@ -31,6 +32,7 @@ import { closeSync, fchmodSync, openSync, readFileSync, writeSync } from "node:f
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { acceptanceBaseUrl, acceptanceStateFile } from "./acceptance-target.mjs";
 import { healthyAccountRead, waitForHealthyAccountRead } from "./cloudflare-acceptance-contracts.mjs";
+import { eligibleLeaseAcceptanceTarget, runLeaseDefaultsAcceptance, validSignInCookies } from "./settings-live-acceptance.mjs";
 
 const BASE = acceptanceBaseUrl(process.env.ACCEPT_BASE_URL, process.argv.slice(2)[0]);
 const ORIGIN = new URL(BASE).origin;
@@ -65,6 +67,12 @@ function targetHeader() {
 if (process.env.ACCEPT_PRINT_TARGET === "1") {
   writeSync(1, targetHeader());
   process.exit(0);
+}
+
+const CHECK_LEASE_DEFAULTS = process.env.ACCEPT_ACCOUNT_SETTINGS_WRITE === "1";
+const FRESH_WALLET = process.env.ACCEPT_PRIVATE_KEY === undefined && !RESUME;
+if (CHECK_LEASE_DEFAULTS && !eligibleLeaseAcceptanceTarget(BASE, FRESH_WALLET)) {
+  throw new Error("Lease-default acceptance requires the exact staging origin and a freshly generated wallet; production, reused wallets and resume runs are refused.");
 }
 
 const results = [];
@@ -323,18 +331,15 @@ record(
 );
 
 // A browser is the only client that has to be able to store these, and the
-// harness's own `absorb()` splits on ";" — so a response that joined both
+// harness's own `absorb()` splits on ";" — so a response that joined the
 // Set-Cookie values into one line still yielded the first name/value pair and
 // passed every check below while no real browser could sign in. Assert the
 // shape a browser needs, not just the pair this parser happens to recover.
 {
-  const sessionName = SECURE_ORIGIN ? "__Host-nodehub_session" : "nodehub_session";
   const names = exchangeCookies.map((value) => value.split("=", 1)[0].trim());
   record(
     "POST /api/auth/verify returns each cookie as its own Set-Cookie header",
-    exchangeCookies.length === 2
-      && exchangeCookies.every((value) => !value.includes(","))
-      && names.includes(sessionName),
+    validSignInCookies(exchangeCookies, SECURE_ORIGIN),
     `${exchangeCookies.length} header(s): ${names.join(", ") || "none"}`,
   );
 }
@@ -357,6 +362,13 @@ if (signedIn) {
       healthyAccountRead(path, read),
       `status=${read.status} state=${read.json?.state ?? read.json?.error?.code ?? "unknown"}${path === "/api/licenses/index" ? ` attempts=${attempts}` : ""}`,
     );
+  }
+
+  if (CHECK_LEASE_DEFAULTS) {
+    await runLeaseDefaultsAcceptance({
+      baseUrl: BASE, freshWallet: FRESH_WALLET, walletAddress: account.address, record,
+      call: (path, options = {}) => call(path, { ...options, cookie: browser.header() }),
+    });
   }
 
   const automation = await call("/api/automation/status", { cookie: browser.header() });
@@ -398,7 +410,7 @@ if (signedIn) {
     }
   }
 
-  // A layout save is the only write this lane performs, and it is the only way
+  // A layout save is the default write this lane performs, and it is the way
   // to see that the deployed D1 store really round-trips account state. The
   // stale-revision call afterwards is what keeps the CAS honest: a save that
   // silently overwrote a newer revision would pass every other check here.

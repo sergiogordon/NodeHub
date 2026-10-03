@@ -27,8 +27,8 @@ function canonicalUrl(path: string) {
 /** The landing page's own copy, shared so the URL and the metadata cannot drift. */
 export const HOME_METADATA = {
   title: "NodeHub | Operations for Unetwork Node Operators",
-  description: "Review fleet health, search your license inventory, track reward trends, and manage ULO conversations in one NodeHub operations workspace.",
-  twitterDescription: "Fleet health, license inventory, reward trends, and ULO conversations in one operations workspace.",
+  description: "See rewards by node, search your license inventory, follow earnings trends, answer license operator messages, and run a License Pass dispenser from one NodeHub operator console.",
+  twitterDescription: "Rewards by node, license inventory, earnings trends, operator messages, and License Pass in one operator console.",
 } as const;
 
 /** Keep the public document metadata aligned when a non-hash public route loads. */

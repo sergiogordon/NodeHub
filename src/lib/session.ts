@@ -7,7 +7,7 @@ export type AccountEntitlements = {
   usage: { period: string; monthlyMessageAssist: number };
   limits: { monthlyMessageAssist: number | null; maxMembers: number };
 };
-export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements };
+export type AccountSession = { authenticated: boolean; source: "unetwork" | "synthetic-fixture"; demo?: boolean; walletAddress: string | null; chainId: number | null; expiresAt: string | null; accountId?: string | null; organizationId?: string | null; planId?: string | null; subscriptionStatus?: string | null; entitlements?: AccountEntitlements; lunaSettingsAvailable?: boolean };
 export const signedOutSession: AccountSession = { authenticated: false, source: "unetwork", walletAddress: null, chainId: null, expiresAt: null };
 
 export const authMessage = (code: string) => ({
@@ -100,6 +100,7 @@ export async function getAccountSession(signal?: AbortSignal): Promise<AccountSe
   if (response.status === 401) return signedOutSession;
   if (!response.ok || !result?.data || !["unetwork", "synthetic-fixture"].includes(result.data.source)) throw new SignInError("AUTH_INVALID_RESPONSE");
   const session = result.data;
+  if (session.lunaSettingsAvailable !== undefined && typeof session.lunaSettingsAvailable !== "boolean") throw new SignInError("AUTH_INVALID_RESPONSE");
   if (session.demo && session.source !== "synthetic-fixture") throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   if (session.authenticated && (typeof session.walletAddress !== "string" || !/^0x[0-9a-f]{40}$/i.test(session.walletAddress) || !Number.isSafeInteger(session.chainId))) throw new SignInError("SESSION_COOKIE_NOT_ESTABLISHED");
   return session;
@@ -123,15 +124,15 @@ export async function endDemoSession(signal?: AbortSignal) {
   return result;
 }
 
-export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal): Promise<AccountSession> {
+export async function signIn(wallet: WalletConnectionState, signal?: AbortSignal, rememberDevice = false): Promise<AccountSession> {
   throwIfCancelled(signal);
   const provider = getInjectedWalletProvider();
   if (!provider || !wallet.address || !wallet.chainId) throw new SignInError("SIGN_IN_REQUIRED");
-  const challenge = await authRequest("/api/auth/challenge", { address: wallet.address, chainId: wallet.chainId }, signal);
+  const challenge = await authRequest("/api/auth/challenge", { address: wallet.address, chainId: wallet.chainId, rememberDevice }, signal);
   const message = challenge.message;
   if (typeof message !== "string" || !message.startsWith("unitynodes.io wants you to sign in with your Ethereum account:\n")
     || !message.includes("\nURI: https://unitynodes.io\n")
-    || !message.includes(`\nSign in to NodeHub at ${window.location.origin} to view my Unetwork account.\n`)
+    || !message.includes(`\nSign in to NodeHub at ${window.location.origin} to view my Unetwork account.${rememberDevice ? " Remember this device for up to 30 days." : ""}\n`)
     || !message.endsWith(`\nResources:\n- ${window.location.origin}/`)
     || !/\nNonce: [a-f0-9]{32}\n/.test(message)
     || !message.toLowerCase().includes(`\n${wallet.address.toLowerCase()}\n`)

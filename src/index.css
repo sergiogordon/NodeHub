@@ -1118,7 +1118,7 @@ path.chart-bar[data-partial="true"],
   box-shadow: 0 10px 24px rgb(0 0 0 / 18%);
 }
 
-.auth-card { max-width: 760px; overflow: hidden; animation: fade-up 420ms ease both; }
+.auth-card { max-width: 760px; margin-inline: auto; overflow: hidden; animation: fade-up 420ms ease both; }
 .auth-card-mark {
   display: inline-flex;
   height: 44px;

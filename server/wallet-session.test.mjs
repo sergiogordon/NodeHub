@@ -28,6 +28,29 @@ async function signedChallenge(broker) {
   return { origin, cookieHeader: cookieHeader(c), message: c.message, signature: await account.signMessage({ message: c.message }) };
 }
 
+test("publication guard is synchronous, rejects expired/revoked/replaced sessions and queues no writes", async () => {
+  let clock = Date.parse("2026-10-02T06:00:00Z"), writes = 0;
+  const store = { challenges: new Map(), sessions: new Map(), persist: () => { writes++; } };
+  const broker = createWalletSessions({ origins: [origin], now: () => clock, store, request: async path => path.startsWith("/auth/v1/token") ? tokens() : identity() });
+  const login = await broker.verify(await signedChallenge(broker));
+  const context = { origin, cookieHeader: cookieHeader(login) };
+  const current = await broker.requireSession(context);
+  const handle = context.cookieHeader.split(";")[0].split("=")[1];
+  const baseline = writes;
+  assert.equal(broker.assertCurrentSession(context, current), current);
+  clock += 3600000;
+  assert.throws(() => broker.assertCurrentSession(context, current), { code: "SIGN_IN_REQUIRED" });
+  clock -= 3600000;
+  current.expires = clock;
+  assert.throws(() => broker.assertCurrentSession(context, current), { code: "SIGN_IN_REQUIRED" });
+  current.expires = clock + 3600000;
+  store.sessions.set(handle, { ...current });
+  assert.throws(() => broker.assertCurrentSession(context, current), { code: "SIGN_IN_REQUIRED" });
+  store.sessions.delete(handle);
+  assert.throws(() => broker.assertCurrentSession(context, current), { code: "SIGN_IN_REQUIRED" });
+  assert.equal(writes, baseline);
+});
+
 test("provider-audience SIWE retains the explicit NodeHub origin, nonce and bounded lifetime", () => {
   const broker = createWalletSessions({ origins: [origin], request: async () => { throw Error("not called"); } });
   const first = broker.challenge({ origin, address: account.address, chainId: 1 });

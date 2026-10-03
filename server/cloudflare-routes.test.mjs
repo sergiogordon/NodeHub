@@ -309,7 +309,7 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     assert.match(body.accountId, /^acct_/);
 
     const names = signedIn.response.headers.getSetCookie().map((value) => value.split("=", 1)[0]);
-    assert.deepEqual(names, ["__Host-nodehub_session", "__Host-nodehub_challenge"]);
+    assert.deepEqual(names, ["__Host-nodehub_session", "__Host-nodehub_challenge", "__Host-nodehub_demo"]);
     for (const value of signedIn.response.headers.getSetCookie()) {
       assert.doesNotMatch(value, /,/, `a Set-Cookie value must not contain a comma: ${value}`);
     }
@@ -502,7 +502,7 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     const body = await signedOut.json();
     assert.equal(body.ok, true);
     const cookies = signedOut.headers.getSetCookie();
-    assert.deepEqual(cookies.map((value) => value.split("=", 1)[0]), ["__Host-nodehub_session", "__Host-nodehub_challenge"]);
+    assert.deepEqual(cookies.map((value) => value.split("=", 1)[0]), ["__Host-nodehub_session", "__Host-nodehub_challenge", "__Host-nodehub_demo"]);
     for (const value of cookies) assert.match(value, /Max-Age=0/);
 
     const afterSignOut = await call(env, "/api/session", { headers: { origin: WORKER_ORIGIN, cookie: signedIn.sessionCookie } });
