@@ -441,14 +441,33 @@ for (const kind of ["memory", "d1"]) {
   });
 
   test(`${kind}: fresh flags/transit/ownership and uncertain outcomes never recycle`, async () => {
-    for (const field of ["flagged", "inTransit", "isBound", "ownerWalletAddress", "unknownFlags"]) {
-      const h = harness(kind);
+    for (const field of ["flagged", "inTransit", "isBound", "isLeased", "ownerWalletAddress", "unknownFlags", "missingTarget", "readError"]) {
+      let unavailableRead = false;
+      const h = harness(kind, { afterOwnedRead: () => { if (unavailableRead) throw new Error("SYNTHETIC_TARGET_READ_UNAVAILABLE"); } });
       try {
-        const a = await pass(h, "Fresh", 50, ["synthetic-0"]);
+        const a = await pass(h, "Fresh", 50, ["synthetic-0"], { hardLimit: 2 });
+        h.advance(1); await change(h, a, "add-pool", { licenseIds: ["synthetic-1"] });
         if (field === "unknownFlags") delete h.rows.get("synthetic-0").flagged;
+        else if (field === "missingTarget") h.rows.delete("synthetic-0");
+        else if (field === "readError") unavailableRead = true;
         else h.rows.get("synthetic-0")[field] = field === "ownerWalletAddress" ? "0xbbbb" : true;
         await assert.rejects(() => request(h, a, field));
+        unavailableRead = false;
         assert.equal(h.writes.length, 0);
+        const failedRows = await h.store.listPool(ACCOUNT, { widgetId: a.widgetId });
+        assert.equal(failedRows.find(row => row.licenseId === "synthetic-0").state, "disabled");
+        assert.equal(failedRows.find(row => row.licenseId === "synthetic-1").state, "available");
+        assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 1);
+        await assert.rejects(() => request(h, a, field, h.second));
+        assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 1, "failed request replay cannot admit again");
+        const healthy = await request(h, a, `${field}-healthy`, h.second);
+        assert.equal(healthy.data.leaseCode, "SYNTHETIC-CODE-synthetic-1");
+        assert.equal(creates(h).length, 1); assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 2);
+        assert.equal((await h.store.listPool(ACCOUNT)).find(row => row.licenseId === "synthetic-0").state, "disabled");
+        h.rows.set("synthetic-0", { id: "synthetic-0", ownerWalletAddress: "0xaaaa", isLeased: false, isBound: false, flagged: false, inTransit: false });
+        assert.ok(["revived", "refreshed"].includes((await change(h, a, "add-pool", { licenseIds: ["synthetic-0"] })).poolResult[0].outcome));
+        assert.equal((await h.store.listPool(ACCOUNT)).find(row => row.licenseId === "synthetic-0").state, "available", "only an explicit fresh owner action restores the target");
+        assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 2, "restoring eligibility cannot reset the lifetime cap");
       } finally { h.close(); }
     }
     const h = harness(kind, { uncertain: true });

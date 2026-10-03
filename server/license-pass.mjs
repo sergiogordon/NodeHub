@@ -896,10 +896,14 @@ export function createLicensePass({
     }
     const target = Array.isArray(targetRows) ? targetRows.find((row) => row?.id === reservation.licenseId) ?? null : null;
     if (!target) {
-      await store.releasePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
+      // Missing or unreadable ownership cannot certify this target as usable.
+      // Retire it atomically until a fresh owner re-add, rather than repeatedly
+      // admitting the same unverified row ahead of healthy siblings.
+      const reason = "TARGET_READ_UNAVAILABLE";
+      await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
       await store.updateReservation({ reservationId, state: "released", leaseCode: null, updatedAt: activationStartedAt });
-      await updateAllocation({ tenantId, reservationId, state: "failed_safe", reason: "TARGET_READ_UNAVAILABLE", updatedAt: activationStartedAt });
-      if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason: "TARGET_READ_UNAVAILABLE", updatedAt: activationStartedAt });
+      await updateAllocation({ tenantId, reservationId, state: "failed_safe", reason, updatedAt: activationStartedAt });
+      if (job) await store.updateJob({ tenantId, jobId: job.jobId, status: "refused", reason, updatedAt: activationStartedAt });
       throw invalid("LICENSE_PASS_TARGET_READ_UNAVAILABLE", 503);
     }
 
@@ -960,10 +964,11 @@ export function createLicensePass({
       }
     } catch (error) {
       const ambiguous = ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LEASE_CODE_GENERATION_UNCONFIRMED", "LEASE_CODE_READBACK_FAILED", "LEASE_CODE_READBACK_INVALID", "LEASE_CODE_READBACK_MISMATCH"].includes(error?.code);
-      const reason = ambiguous
+      const targetIneligible = error?.code === "LICENSE_PASS_TARGET_NOT_ELIGIBLE";
+      const reason = targetIneligible ? "TARGET_NOT_ELIGIBLE" : ambiguous
         ? (!publicResponse && error?.code === "LICENSE_PASS_GENERATION_UNCONFIRMED" ? "READBACK_NOT_CONFIRMED" : "PROVIDER_OUTCOME_AMBIGUOUS")
         : (error?.code === "LEASE_CODE_SETTINGS_WRITE_FAILED" ? "SETTINGS_WRITE_FAILED" : "PROVIDER_CREATE_REFUSED");
-      if (ambiguous) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
+      if (ambiguous || targetIneligible) await store.retirePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
       else await store.releasePoolEntry({ tenantId, entryId: reservation.entryId, reservationId, updatedAt: activationStartedAt });
       await store.updateReservation({ reservationId, state: "released", leaseCode: null, updatedAt: activationStartedAt });
       await updateAllocation({ tenantId, reservationId, state: ambiguous ? "ambiguous" : "failed_safe", reason, updatedAt: activationStartedAt });
