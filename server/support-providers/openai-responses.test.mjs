@@ -95,6 +95,16 @@ test("missing usage retains fixed envelope diagnostics and prevents another mode
   }
 });
 
+test("invalid nested usage details retain the same fixed diagnostics without another call", async () => {
+  for (const details of [{ input_tokens_details: { cached_tokens: 16001 } }, { input_tokens_details: { cache_write_tokens: -1 } }, { output_tokens_details: { reasoning_tokens: 101 } }]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return { ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, ...details }, output: [] }) }; }) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_USAGE_UNAVAILABLE"); assert.equal(calls, 1); assert.equal(result.draft, null);
+    assert.equal(result.usage.calls[0].responseStatus, "completed"); assert.equal(result.usage.calls[0].validationFailure, "USAGE_UNAVAILABLE");
+  }
+});
+
 test("a truncated structured response is diagnosed without relaxing the pilot cap or making another call", async () => {
   let calls = 0;
   const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {

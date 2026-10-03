@@ -138,7 +138,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
           const cached = observed.input_tokens_details?.cached_tokens ?? 0;
           const cacheWrite = observed.input_tokens_details?.cache_write_tokens ?? 0;
           const reasoning = observed.output_tokens_details?.reasoning_tokens ?? 0;
-          if (!bounded(cached, observed.input_tokens) || !bounded(cacheWrite, observed.input_tokens) || !bounded(reasoning, observed.output_tokens)) throw Object.assign(new Error("MODEL_USAGE_UNAVAILABLE"), { code: "MODEL_USAGE_UNAVAILABLE" });
+          if (!bounded(cached, observed.input_tokens) || !bounded(cacheWrite, observed.input_tokens) || !bounded(reasoning, observed.output_tokens)) { receipt.validationFailure = "USAGE_UNAVAILABLE"; throw Object.assign(new Error("MODEL_USAGE_UNAVAILABLE"), { code: "MODEL_USAGE_UNAVAILABLE" }); }
           usage.calls.at(-1).usage = { inputTokens: observed.input_tokens, outputTokens: observed.output_tokens, cachedTokens: cached, cacheWriteTokens: cacheWrite, reasoningTokens: reasoning };
           // Diagnostics contain only fixed categories, never generated text,
           // customer context, source ID values, refusal text or credentials.
