@@ -17,7 +17,7 @@ const pw = process.env.PW_MODULE ?? "playwright";
 const { chromium } = await import(isAbsolute(pw) ? pathToFileURL(pw).href : pw);
 const account = privateKeyToAccount(generatePrivateKey()), subject = "browser-settings-subject";
 const initial = { licenseLeaseDefaultSharePercentage: 50, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 55, licenseMarketplaceOn: true };
-let wallet = { ...initial }, behavior = "save", writes = 0;
+let wallet = { ...initial }, behavior = "save", writes = 0, providerRevoked = false;
 const probe = portProbe();
 await new Promise(resolve => probe.listen(0, "127.0.0.1", resolve));
 const port = probe.address().port;
@@ -30,8 +30,8 @@ const bff = createBffServer({
     const parsed = new URL(url), rpc = parsed.pathname.split("/").at(-1);
     if (parsed.searchParams.has("grant_type")) return Response.json({ access_token: "browser-settings-access", refresh_token: "browser-settings-refresh", expires_in: 3600, token_type: "bearer", user: { id: subject } });
     if (rpc === "user") return Response.json({ id: subject, identities: [{ id: `web3:ethereum:${account.address.toLowerCase()}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${account.address.toLowerCase()}` } }] });
-    if (rpc === "wallet_settings_get") return Response.json([{ walletAddress: account.address, ...wallet }]);
-    if (rpc === "wallet_settings_save") { writes++; if (behavior === "save") wallet = JSON.parse(init.body); return Response.json(null); }
+    if (rpc === "wallet_settings_get") return providerRevoked ? Response.json({}, { status: 401 }) : Response.json([{ walletAddress: account.address, ...wallet }]);
+    if (rpc === "wallet_settings_save") { if (behavior === "unauthorized") { providerRevoked = true; return Response.json({}, { status: 401 }); } writes++; if (behavior === "save") wallet = JSON.parse(init.body); return Response.json(null); }
     if (rpc === "messaging_opt_in_get") return Response.json(false);
     if (["rewards_get_balance", "licenses_get_activation_credits_balance"].includes(rpc)) return Response.json(0);
     if (rpc === "config") return Response.json({ chains: [], assets: [], swapPairs: [] });
@@ -66,6 +66,16 @@ try {
   assert.equal(await share.isEnabled(), true);
   assert.equal(await page.getByRole("button", { name: "Review changes", exact: true }).isEnabled(), false);
   await page.screenshot({ path: `${out}/before-1440.png`, fullPage: true });
+  wallet = { ...initial, licenseLeaseDefaultSharePercentage: 49 };
+  await page.getByRole("button", { name: "Refresh account", exact: true }).click();
+  await page.locator(".settings-current-panel").getByText("49%", { exact: true }).waitFor();
+  assert.equal(await share.inputValue(), "49", "Untouched draft follows fresh account values");
+  assert.equal(await page.getByRole("button", { name: "Review changes", exact: true }).isEnabled(), false);
+  wallet = { ...initial };
+  await page.getByRole("button", { name: "Refresh account", exact: true }).click();
+  await page.locator(".settings-current-panel").getByText("50%", { exact: true }).waitFor();
+  assert.equal(await share.inputValue(), "50");
+  report.checks.push("Untouched draft follows account refresh without invented unsaved changes");
   await share.press("ArrowLeft");
   await page.getByRole("button", { name: "Discard changes", exact: true }).click();
   assert.equal(await share.inputValue(), "50");
@@ -158,6 +168,30 @@ try {
   await page.getByRole("button", { name: "Reload NodeHub", exact: true }).click();
   await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
   report.checks.push("Session transport failure shows recovery without synthetic account captures");
+  await page.goto(origin + "/#/settings");
+  await share.waitFor();
+  behavior = "unauthorized";
+  await share.press("ArrowRight");
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await page.getByRole("button", { name: "Save lease preferences", exact: true }).click();
+  await page.getByText("Your account session has ended. Sign in to Unetwork again to reload your data.", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await page.locator(".settings-workspace").count(), 0, "Expired-session save clears account controls");
+  report.checks.push("Unauthorized preference save returns to sign-in and clears account controls");
+  providerRevoked = false; behavior = "ignore";
+  const renewedChallengeResponse = await context.request.post(origin + "/api/auth/challenge", { headers: { origin }, data: { address: account.address, chainId: 1 } });
+  const renewedChallenge = await renewedChallengeResponse.json();
+  assert.equal((await context.request.post(origin + "/api/auth/verify", { headers: { origin }, data: { message: renewedChallenge.message, signature: await account.signMessage({ message: renewedChallenge.message }) } })).status(), 200);
+  await page.reload();
+  await share.waitFor();
+  await share.press("ArrowRight");
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  await page.getByRole("button", { name: "Save lease preferences", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "did not confirm" }).waitFor();
+  providerRevoked = true;
+  await page.getByRole("button", { name: "Refresh preferences", exact: true }).click();
+  await page.getByText("Your account session has ended. Sign in to Unetwork again to reload your data.", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await page.locator(".settings-workspace").count(), 0, "Expired-session refresh clears account controls");
+  report.checks.push("Unauthorized preference refresh returns to sign-in and clears account controls");
   assert.deepEqual(report.browserErrors, []);
   console.log(`PASS: ${report.checks.length} Settings flows and ${report.layouts.length} responsive layouts`);
 } finally {

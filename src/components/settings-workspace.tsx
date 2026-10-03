@@ -30,7 +30,7 @@ function errorMessage(cause: unknown) {
   return "The save could not be confirmed. Refresh preferences before trying again.";
 }
 
-export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAccentColorChange = () => {}, onAccentColorReset = () => {}, onSaved = () => {} }: { data: AccountStatus; missing: string[]; accent?: string; onAccentColorChange?: (value: string) => void; onAccentColorReset?: () => void; onSaved?: () => void }) {
+export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAccentColorChange = () => {}, onAccentColorReset = () => {}, onSaved = () => {}, onUnauthorized = () => {} }: { data: AccountStatus; missing: string[]; accent?: string; onAccentColorChange?: (value: string) => void; onAccentColorReset?: () => void; onSaved?: () => void; onUnauthorized?: () => void }) {
   const wallet = data.wallet;
   const [observedWallet, setObservedWallet] = useState(wallet);
   const current = useMemo(() => draftFromSettings(observedWallet), [observedWallet?.licenseLeaseDefaultSharePercentage, observedWallet?.licenseLeaseDefaultDurationMonths, observedWallet?.licenseLeaseDefaultMinUptimePercentage, observedWallet?.licenseMarketplaceOn]);
@@ -39,13 +39,15 @@ export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAc
   const [notice, setNotice] = useState<string | null>(null), [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false), request = useRef<AbortController | null>(null);
   const dirty = Boolean(current && draft && !same(current, draft));
-  const dirtyRef = useRef(dirty); dirtyRef.current = dirty;
+  // Track operator edits against the values they saw, before a fresh read
+  // changes the baseline. A new baseline alone must not create a dirty draft.
+  const dirtyRef = useRef(false);
   const writable = data.source === "upstream" && data.leasePreferencesWritable === true;
 
   useEffect(() => { setObservedWallet(wallet); }, [wallet?.licenseLeaseDefaultSharePercentage, wallet?.licenseLeaseDefaultDurationMonths, wallet?.licenseLeaseDefaultMinUptimePercentage, wallet?.licenseMarketplaceOn]);
-  useEffect(() => { setDraft(previous => dirtyRef.current && current ? previous : current); setReviewOpen(false); }, [current]);
+  useEffect(() => { setDraft(previous => { if (dirtyRef.current && current && !same(current, previous)) return previous; dirtyRef.current = false; return current; }); setReviewOpen(false); }, [current]);
   useEffect(() => () => { request.current?.abort(); }, []);
-  function edit(update: Partial<SettingsDraft>) { setDraft(previous => previous ? { ...previous, ...update } : previous); setReviewOpen(false); setNotice(null); setError(null); }
+  function edit(update: Partial<SettingsDraft>) { setDraft(previous => { const next = previous ? { ...previous, ...update } : previous; dirtyRef.current = !same(current, next); return next; }); setReviewOpen(false); setNotice(null); setError(null); }
   async function refreshPreferences() {
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true); setError(null);
@@ -56,7 +58,7 @@ export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAc
       if (controller.signal.aborted) return;
       setObservedWallet(result.data.wallet); setRequiresRefresh(false); setReviewOpen(false);
       setNotice("Current account preferences refreshed. Review any draft changes before saving."); onSaved();
-    } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)); }
+    } catch (cause) { if (!controller.signal.aborted) { if (cause instanceof BffClientError && cause.status === 401) onUnauthorized(); else setError(errorMessage(cause)); } }
     finally { busyRef.current = false; if (!controller.signal.aborted) setBusy(false); }
   }
   async function save() {
@@ -73,7 +75,7 @@ export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAc
       } else {
         setRequiresRefresh(true); setError("Unetwork did not confirm the requested values. The save may have reached your account. Refresh preferences before making another change.");
       }
-    } catch (cause) { if (!controller.signal.aborted) { setError(errorMessage(cause)); setRequiresRefresh(true); setReviewOpen(false); } }
+    } catch (cause) { if (!controller.signal.aborted) { if (cause instanceof BffClientError && cause.status === 401) onUnauthorized(); else { setError(errorMessage(cause)); setRequiresRefresh(true); setReviewOpen(false); } } }
     finally { busyRef.current = false; if (!controller.signal.aborted) setBusy(false); }
   }
   return <div className="space-y-5">

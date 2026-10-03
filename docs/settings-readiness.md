@@ -15,6 +15,8 @@
 - Settings must remain usable at 375, 768, 1280, and 1440px, with keyboard labels, visible save/error states, and no horizontal overflow.
 - Deployment acceptance must require separate session, expired challenge, and expired demo cookie headers; joined or missing headers must fail.
 - An explicit live lease-default acceptance run must refuse production, reused wallets, mismatched sessions, incomplete/nonempty inventory, and unavailable original values before writing. It changes one uptime point on a freshly generated empty staging wallet, checks persistence and stale-review rejection, then restores the original defaults. An uncertain response is never retried; an unexpected concurrent value is never overwritten during restoration.
+- A clean draft must follow newly returned account values without becoming an operator edit. A draft the operator has actually edited must survive a refresh for another review.
+- An unauthorized save or preference refresh must clear the signed-in UI and return to the existing sign-in flow, without leaving stale account controls on screen.
 
 ## Provider contract evidence
 
@@ -43,11 +45,12 @@ missing/foreign inbox fields, a 2,205-conversation paginated count, demo/live co
 coexistence, and scan retention through an actual SQLite-backed D1 restart.
 
 The browser script exercises the same live-mode BFF with synthetic upstream
-records and a real encrypted SQLite Luna settings store. Eight flows passed:
+records and a real encrypted SQLite Luna settings store. Eleven flows passed:
 discard, four preference boundaries and reload persistence, stale review recovery,
 unconfirmed saves, accent/custom/reset persistence, automation threshold and triage
 opt-in persistence and manual triage, authenticated home entry, and failed session
-recovery. Dark and light layouts passed at 375, 768, 1280, and 1440px without
+recovery, clean-draft account refresh, unauthorized save recovery, and unauthorized
+preference refresh recovery. Dark and light layouts passed at 375, 768, 1280, and 1440px without
 horizontal overflow. The existing Luna browser/service checks also passed 32/32
 after incorporating the latest main branch.
 
@@ -63,6 +66,15 @@ recorded in `verify-continuation.log`. Existing Windows checks now use native ab
 close SQLite handles before cleanup, normalize workflow line endings, and reserve
 POSIX permission/executable checks for Linux. Seven POSIX OCR fixtures explicitly
 skip on Windows and still run in Linux CI. No OCR model review was invoked.
+
+The requested Code Review found two Settings recovery defects before merge: a
+new account observation incorrectly made a clean draft look edited, and a 401
+from save/refresh did not clear the authenticated UI. Both were corrected and
+covered by rendered browser reproductions through the actual BFF. The failed
+clean-draft reproduction is retained in `review-before/`; all eleven flows and
+eight layouts passed in `review-after/`. Full follow-up verification is recorded
+in `verify-review.log`. Code Review's CI diagnostics reported only existing
+GitHub runner upgrade notices for the original reviewed head.
 
 ## Signed-in production audit, October 2, 2026
 
