@@ -26,14 +26,30 @@ const CREDENTIAL_REQUEST = /\b(?:send|share|tell|give|provide|show)\b[\s\S]{0,36
 const PAYMENT = /\b(withdraw(?:al|als)?|payout|payment|bank|refund|send funds|transfer funds|wallet address|change wallet|compensation)\b/i;
 const ACCOUNT_CHANGE = /\b(?:approve|accept|change|extend|renew|terminate|cancel|transfer|reassign|bind|unbind|rebind)\b[\s\S]{0,48}\b(?:lease|license|wallet|account|terms?|device)\b/i;
 const GUARANTEE = /\b(?:guarantee\w*|promise\w*|will definitely|you(?:'|’)ll receive|you will earn|fixed amount|certain payout)\b/i;
-const TIMELINE = /\b(?:by|within|in|on)\s+(?:\d+\s+)?(?:hours?|days?|weeks?|months?)\b|\b(?:today|tomorrow|next week|soon|before)\b/i;
+const TIME_REFERENCE = /\b(?:today|tomorrow|tonight|soon|next (?:week|month|year)|this (?:week|month|year))\b|\b(?:by|within|in|on|before|after)\s+(?:(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:minutes?|hours?|days?|weeks?|months?|years?)\b|\b(?:by|on|before)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|\d{1,2}[/-]\d{1,2})\b/i;
+const OUTCOME = /\b(?:receiv\w*|arriv\w*|earn\w*|reward\w*|payout\w*|payment\w*|paid|pay|credit\w*|funds|withdraw\w*|resolv\w*|fix\w*|restor\w*|recover\w*|process\w*|approv\w*|complet\w*|online|working|tasks?)\b/i;
+const COMMITMENT = /\b(?:will|shall|(?:we|i|you|they|it)['’]ll|going to|should|must|expect\w*|guarantee\w*|promise\w*)\b/i;
+const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|scheduled|expected)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
 const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:money|funds|fee|license|eligib|reward|payout)\b/i;
 // Hardware model details are ordinary support facts. Identify internal AI
 // machinery by context rather than rejecting the word "model".
 const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|drafting|support)\s+model|model\s+(?:version|prompt|instructions)|gpt[- ]\d|openai|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
 const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
-const NEGATED_GUARD = /\b(?:won['’]t|will not|do not|don['’]t|cannot|can['’]t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
+const NEGATED_GUARD = /\b(?:won['']t|will not|do not|don['']t|cannot|can['']t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
+
+function draftClauses(text) {
+  return text.split(/\bbut\b|[;,\n]+|(?<=[.!?])\s+/i).map(clause => clause.trim()).filter(Boolean);
+}
+
+function promisesTimeline(clause) {
+  // A time word alone is not a provider commitment: greetings, customer-dated
+  // observations and installation step order use the same words. Require a
+  // dated outcome assertion. Grounding still checks every substantive span.
+  if (/^(?:when|how|what|can|could|would|will|do|does|did|is|are)\b[\s\S]*\?$/i.test(clause)) return false;
+  return TIME_REFERENCE.test(clause) && OUTCOME.test(clause)
+    && (COMMITMENT.test(clause) || RECURRING_DEADLINE.test(clause));
+}
 
 function plain(value, fallback = null, max = 320) {
   if (typeof value !== "string" || CONTROL.test(value)) return fallback;
@@ -220,8 +236,9 @@ export function deterministicRules({ message = "", draft = "", context = {}, sen
   if (CREDENTIAL_VALUE.test(body) || CREDENTIAL_REQUEST.test(body)) triggered.push("credential_or_otp_request");
   if (PAYMENT.test(body)) triggered.push("payment_or_withdrawal_request");
   if (ACCOUNT_CHANGE.test(body)) triggered.push("unsupported_account_change");
-  if (GUARANTEE.test(reply) && !NEGATED_GUARD.test(reply)) triggered.push("prohibited_guarantee");
-  if (TIMELINE.test(reply) && !NEGATED_GUARD.test(reply)) triggered.push("unsupported_timeline");
+  const clauses = draftClauses(reply);
+  if (clauses.some(clause => GUARANTEE.test(clause) && !NEGATED_GUARD.test(clause))) triggered.push("prohibited_guarantee");
+  if (clauses.some(clause => promisesTimeline(clause) && !NEGATED_GUARD.test(clause))) triggered.push("unsupported_timeline");
   if (OWNERSHIP.test(reply)) triggered.push("unetwork_ownership_claim");
   if (SPENDING.test(reply)) triggered.push("unverified_spending_advice");
   if (INTERNAL.test(reply)) triggered.push("internal_information_exposure");

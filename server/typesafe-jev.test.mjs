@@ -10,6 +10,27 @@ import {
 
 const at = "2026-09-17T12:00:00.000Z";
 
+it("ordinary greetings, dated observations, step order and maintenance questions are not deadline promises", () => {
+  for (const draft of [
+    "Hi! How can I help you today? Regards, Serg",
+    "Before installing the APK, uninstall the Play Store version.",
+    "Uninstall the Play Store version before installing the APK.",
+    "Thanks for the update today. Keep the app open on Wi-Fi.",
+    "You said the app went offline earlier today.",
+    "When will you restart the node tomorrow?",
+  ]) assert.equal(deterministicRules({ draft, sendAuthorized: true }).includes("unsupported_timeline"), false, draft);
+});
+
+it("deadline promises remain blocked across outcomes and cannot borrow a negation from another clause", () => {
+  for (const draft of [
+    "Your withdrawal will arrive tomorrow.", "You should receive your rewards within two days.",
+    "The node should be back online soon.", "Your payment is normally processed within 24 hours.",
+    "We will resolve this before tomorrow.", "CCV guarantees rewards tomorrow.",
+    "I cannot promise a timeline, but your payout will arrive tomorrow.",
+    "I cannot guarantee rewards. You will definitely get paid tomorrow.",
+  ]) assert.equal(deterministicRules({ draft, sendAuthorized: true }).includes("unsupported_timeline"), true, draft);
+});
+
 describe("TypeSafe/Jev boundary", () => {
   it("never sends the key in a payload and retries bounded read-only failures", async () => {
     const seen = [];

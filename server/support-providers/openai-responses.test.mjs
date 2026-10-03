@@ -124,6 +124,14 @@ test("hardware model acknowledgments are safe while internal AI details remain b
   }
 });
 
+test("a grounded greeting using today reaches the separate tone review and yields an editable draft", async () => {
+  let calls = 0;
+  const draft = "Hi! How can I help you today?\n\nRegards, Serg";
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, claimSupport: [{ claim: "How can I help you today?", sourceIds: ["greeting-message"] }] }); }) });
+  const result = await provider.generate({ ...request, latestMessage: { body: "Hi", sentAt: "2026-10-03T11:20:00Z" }, transcript: [{ id: "greeting-message", role: "ulo", body: "Hi" }] });
+  assert.equal(result.draft, draft); assert.equal(calls, 2);
+});
+
 test("a separate tone revision checks care without forced cheerfulness or promises", async () => {
   const calls = [];
   const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async (_url, options) => {
