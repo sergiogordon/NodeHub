@@ -7,6 +7,10 @@ import { supportContextWindow, selectSupportWindow, SUPPORT_CONTEXT_MAX_MESSAGES
 export const SUPPORT_RUNS_ROUTE = "/api/licenses/messaging/support-brain/runs";
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
 const KEY = /^[A-Za-z0-9:_-]{1,160}$/;
+// A closed acknowledgment vocabulary cannot consume a question, new problem,
+// supplied diagnostic facts or an ambiguous typo. Require preceding owner
+// guidance and every unanswered message to match before skipping the model.
+const ACKNOWLEDGEMENT = /^(?:ok(?:ay)?|noted|understood|thanks|thank you|got it|will do|perfect|great)(?:[\s,.!]+(?:ok(?:ay)?|noted|understood|thanks|thank you|got it|will do|perfect|great|sir|serg))*(?:[\s.!]|(?:\u{1F44D}|\u{1F64F}|\u{1F44C}|\u2705)\uFE0F?)*$/iu;
 export const SUPPORT_RUN_LEASE_MS = 5 * 60_000;
 
 function conversationRestricted(target, record, { allowHistorical = false } = {}) {
@@ -140,12 +144,14 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       const classification = classifyUloMessage(unanswered.map(message => message.body).join(" ").replace(/\s+/g, " "));
       const restricted = conversationRestricted(target, record, { allowHistorical: true });
       let reason = restricted ? "CONVERSATION_RESTRICTED" : classification.intent === "sensitive_request" ? classification.reasonCode : null;
+      const acknowledgementOnly = lastOperator >= 0 && unanswered.length > 0
+        && unanswered.every(message => ACKNOWLEDGEMENT.test(message.body.trim()));
       let dataView = null;
       if (!restricted && typeof loadSupportData === "function") {
         dataView = await loadSupportData(session, target, historyWindow);
         assertSession();
       }
-      if (unanswered.length && !reason) {
+      if (unanswered.length && !reason && !acknowledgementOnly) {
         try {
           assertSession();
           result = await brain.prepare({
@@ -161,11 +167,14 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       // A long model call can outlive a reply, lease change or permission change.
       const current = await authorized(session, runBase);
       assertSession();
-      if (current.bound.ordered.at(-1)?.id !== newest?.id || conversationRestricted(current.target, current.record, { allowHistorical: true })) {
+      if (current.bound.ordered.at(-1)?.id !== newest?.id) {
         result = null; reason = "SUPPORT_RUN_STALE_INPUT";
+      } else if (conversationRestricted(current.target, current.record, { allowHistorical: true })) {
+        result = null; reason ??= "SUPPORT_RUN_STALE_INPUT";
       }
       const customerDraft = !reason && typeof result?.draft === "string" && result.draft.trim() ? result.draft : null;
-      const availability = !unanswered.length || result?.replyNeeded === false ? "no_reply" : customerDraft ? "generated" : "unavailable";
+      const noReplyNeeded = !reason && !result?.errorCode && (acknowledgementOnly || result?.replyNeeded === false);
+      const availability = reason ? "unavailable" : !unanswered.length || noReplyNeeded ? "no_reply" : customerDraft ? "generated" : "unavailable";
       const reviewReasons = customerDraft ? ["operator_review"] : [];
       if (current.target.status?.flagged === true) reviewReasons.push("provider_flag");
       if (current.target.eligibility?.reason === "HISTORICAL_CONVERSATION") reviewReasons.push("historical_conversation");
@@ -177,8 +186,8 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       const run = {
         ...runBase,
         availability, reviewReasons, deliveryPermission, customerDraft, dataView: reason === "SUPPORT_RUN_STALE_INPUT" ? null : dataView,
-        summary: result?.summary ?? (unanswered.length ? "Draft unavailable" : "No unanswered ULO message in the last 48 hours"),
-        provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : availability === "no_reply" ? "NO_UNANSWERED_MESSAGE_IN_WINDOW" : null),
+        summary: result?.summary ?? (acknowledgementOnly && !reason ? "The latest messages acknowledge operator guidance; no reply is needed." : unanswered.length ? "Draft unavailable" : "No unanswered ULO message in the last 48 hours"),
+        provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : availability === "no_reply" ? unanswered.length ? "NO_REPLY_NEEDED" : "NO_UNANSWERED_MESSAGE_IN_WINDOW" : null),
         settingsRevision: result?.settingsRevision ?? null,
       };
       if (clock() >= Date.parse(runBase.leaseExpiresAt)) return publicRun(await store.completeRun(interrupted(runBase)));

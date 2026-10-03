@@ -1,8 +1,7 @@
 // Every substantive span is covered by an exact reply excerpt and supplied
 // citations. The server computes coverage; a model cannot opt out of it by
 // classifying its own assertions as nonfactual or returning an empty list.
-const normalize = value => value.replace(/\s+/g, " ").trim();
-const COURTESY = /^(?:hi|hello|thanks(?: for (?:the update|sharing the model and android version))?|thank you(?: for the update)?|i hear you|i understand why this is frustrating|regards,?\s*serg)[.!]*$/i;
+import { normalizeClaimText as normalize, isSupportCourtesy, supportCourtesyPrefixLength } from "./support-reply-courtesy.mjs";
 
 export function validateClaimGrounding(value, packet) {
   if (!value.customerDraft) return true;
@@ -30,12 +29,17 @@ export function validateClaimGrounding(value, packet) {
   // punctuation-based escape for assertions phrased as leading questions.
   const parts = draft.matchAll(/[^.!?]+(?:[.!?]+|$)/g);
   for (const part of parts) {
-    if (COURTESY.test(part[0].trim())) continue;
+    if (isSupportCourtesy(part[0])) continue;
+    const prefixLength = supportCourtesyPrefixLength(part[0]);
+    covered.fill(1, part.index, part.index + prefixLength);
+    const substantive = part[0].slice(prefixLength);
+    if (prefixLength && isSupportCourtesy(substantive)) continue;
+    const substantiveStart = part.index + prefixLength + (substantive.match(/^\s*/)?.[0].length ?? 0);
     // Compute account-status scope over the whole sentence, so splitting an
     // assertion between several claimed excerpts cannot evade the boundary.
-    if (/\b(?:your|the)\s+(?:account|withdrawal|kyc|verification|earnings|reward balance|task status)\b[^.!?\n]*\b(?:is|are|was|were|has|have|will|received|approved|completed|queued|pending|verified|processed)\b/i.test(part[0])
-      && !/^(?:you (?:said|reported|mentioned)|according to your message)\b/i.test(part[0].trim())
-      && !citedSpans.some(span => span.start <= part.index && span.end >= part.index + part[0].trimEnd().length && span.sourceIds.some(id => evidence.get(id)?.scope?.subject === "ulo_account"))) return false;
+    if (/\b(?:your|the)\s+(?:account|withdrawal|kyc|verification|earnings|reward balance|task status)\b[^.!?\n]*\b(?:is|are|was|were|has|have|will|received|approved|completed|queued|pending|verified|processed)\b/i.test(substantive)
+      && !/^(?:you (?:said|reported|mentioned)|according to your message)\b/i.test(substantive.trim())
+      && !citedSpans.some(span => span.start <= substantiveStart && span.end >= part.index + part[0].trimEnd().length && span.sourceIds.some(id => evidence.get(id)?.scope?.subject === "ulo_account"))) return false;
     let index = part.index;
     for (const character of part[0]) {
       if (/[\p{L}\p{N}]/u.test(character) && !covered[index]) return false;

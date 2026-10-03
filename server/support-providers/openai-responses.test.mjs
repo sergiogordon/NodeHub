@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createOpenAIResponsesProvider } from "./openai-responses.mjs";
+import { SUPPORT_COURTESY_INSTRUCTIONS } from "../support-reply-courtesy.mjs";
 import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 import { CCV_SUPPORT_RUNTIME_SKILL } from "../support-knowledge.mjs";
 
@@ -46,10 +47,195 @@ const tone = { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true
 const output = { replyNeeded: true, intent: "uptime", issueSummary: "Reporting problem", customerDraft: "I understand why this is frustrating. Thanks for the update.\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: [], claimSupport: [], toneCheck: tone };
 const response = value => ({ ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] }) });
 
+test("completed refusals retain a fixed diagnostic in either phase without leaking refusal content or retrying", async () => {
+  for (const phase of [1, 2]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
+      if (++calls !== phase) return response(output);
+      const value = await response(output).json();
+      value.output = [{ type: "message", content: [{ type: "refusal", refusal: "PRIVATE_REFUSAL_CONTENT" }] }];
+      return { ok: true, json: async () => value };
+    }) });
+    const result = await provider.generate(request);
+    assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_REFUSED");
+    assert.equal(result.usage.calls.at(-1).validationFailure, "OUTPUT_REFUSED");
+    assert.equal(calls, phase); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_REFUSAL_CONTENT/);
+  }
+});
+
+test("grounding failures in either phase and failed final tone retain fixed private diagnostics", async () => {
+  const privateDraft = "Your account has been verified. PRIVATE_CUSTOMER_CONTENT";
+  for (const phase of [1, 2]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === phase ? { ...output, customerDraft: privateDraft, usedPolicyIds: ["low-rewards"], claimSupport: [{ claim: privateDraft, sourceIds: ["low-rewards"] }] } : output)) });
+    const result = await provider.generate(request);
+    assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
+    assert.equal(result.usage.calls.at(-1).validationFailure, "CLAIM_GROUNDING_FAILED");
+    assert.equal(calls, phase); assert.doesNotMatch(JSON.stringify(result), /PRIVATE_CUSTOMER_CONTENT/);
+  }
+  let calls = 0;
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? output : { ...output, toneCheck: { ...tone, sympathetic: false } })) });
+  const result = await provider.generate(request);
+  assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_TONE_REVIEW_FAILED");
+  assert.equal(result.usage.calls.at(-1).validationFailure, "TONE_REVIEW_FAILED");
+  assert.equal(calls, 2);
+});
+
+test("no-reply empty strings normalize to absence, but substantive hidden drafts reject", async () => {
+  for (const draft of [null, "", "  ", "Send this despite no reply needed"]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, replyNeeded: false, customerDraft: draft }); }) });
+    const result = await provider.generate(request);
+    assert.equal(calls, 1);
+    assert.equal(result.draft, null);
+    if (draft?.trim()) { assert.equal(result.errorCode, "MODEL_OUTPUT_INVALID"); assert.equal(result.usage.calls[0].validationFailure, "NO_REPLY_WITH_DRAFT"); }
+    else { assert.equal(result.replyNeeded, false); assert.equal(result.errorCode, undefined); }
+  }
+});
+
+test("reply-needed empty drafts stop before a tone call with a fixed diagnostic", async () => {
+  for (const customerDraft of [null, "", "  "]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft }); }) });
+    const result = await provider.generate(request);
+    assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_OUTPUT_INVALID");
+    assert.equal(result.usage.calls[0].validationFailure, "REPLY_WITHOUT_DRAFT"); assert.equal(calls, 1);
+  }
+});
+
+test("invalid output diagnostics identify fixed field categories without exposing response values", async () => {
+  const secretMarker = "PRIVATE_CUSTOMER_CONTENT_NEVER_LOG";
+  for (const [changes, category] of [
+    [{ usedPolicyIds: [secretMarker] }, "POLICY_IDS_INVALID"],
+    [{ claimSupport: [{ claim: secretMarker, sourceIds: [] }] }, "CLAIM_SOURCES_INVALID"],
+    [{ claimSupport: [{ claim: secretMarker, sourceIds: [secretMarker] }] }, "SOURCE_IDS_INVALID"],
+    [{ toneCheck: null }, "TONE_SHAPE_INVALID"],
+  ]) {
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response({ ...output, ...changes })) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_OUTPUT_INVALID");
+    assert.equal(result.usage.calls[0].validationFailure, category);
+    assert.doesNotMatch(JSON.stringify(result), new RegExp(secretMarker));
+  }
+});
+
+test("no-reply results cannot persist ungrounded claim text after empty-draft normalization", async () => {
+  for (const draft of [null, "", "  "]) {
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response({ ...output, replyNeeded: false, customerDraft: draft, claimSupport: [{ claim: "UNSUPPORTED_PRIVATE_ASSERTION", sourceIds: ["low-rewards"] }] })) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_OUTPUT_INVALID"); assert.equal(result.usage.calls[0].validationFailure, "NO_REPLY_WITH_CLAIMS");
+    assert.equal(result.draft, null); assert.deepEqual(result.claimSupport, []);
+    assert.doesNotMatch(JSON.stringify(result), /UNSUPPORTED_PRIVATE_ASSERTION/);
+  }
+});
+
+test("missing usage retains fixed envelope diagnostics and prevents another model phase", async () => {
+  for (const status of ["failed", "incomplete", "completed"]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return { ok: true, json: async () => ({ status, incomplete_details: { reason: "max_output_tokens" }, output: [] }) }; }) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_USAGE_UNAVAILABLE"); assert.equal(calls, 1); assert.equal(result.draft, null);
+    assert.equal(result.usage.calls[0].responseStatus, status); assert.equal(result.usage.calls[0].incompleteReason, "max_output_tokens");
+    assert.equal(result.usage.calls[0].validationFailure, "USAGE_UNAVAILABLE");
+  }
+});
+
+test("invalid nested usage details retain the same fixed diagnostics without another call", async () => {
+  for (const details of [{ input_tokens_details: { cached_tokens: 16001 } }, { input_tokens_details: { cache_write_tokens: -1 } }, { output_tokens_details: { reasoning_tokens: 101 } }]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return { ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, ...details }, output: [] }) }; }) });
+    const result = await provider.generate(request);
+    assert.equal(result.errorCode, "MODEL_USAGE_UNAVAILABLE"); assert.equal(calls, 1); assert.equal(result.draft, null);
+    assert.equal(result.usage.calls[0].responseStatus, "completed"); assert.equal(result.usage.calls[0].validationFailure, "USAGE_UNAVAILABLE");
+  }
+});
+
+test("a truncated structured response is diagnosed without relaxing the pilot cap or making another call", async () => {
+  let calls = 0;
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
+    calls++;
+    return { ok: true, json: async () => ({ status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, usage: { input_tokens: 16000, output_tokens: 2200, output_tokens_details: { reasoning_tokens: 2200 } }, output: [] }) };
+  }) });
+  const result = await provider.generate(request);
+  assert.equal(result.errorCode, "MODEL_OUTPUT_TRUNCATED"); assert.equal(result.draft, null); assert.equal(calls, 1);
+  assert.equal(result.usage.calls[0].validationFailure, "OUTPUT_TRUNCATED");
+  assert.equal(SUPPORT_PILOT.maxOutputTokensPerCall, 2200);
+});
+
 test("hardware model acknowledgments are safe while internal AI details remain blocked", async () => {
   for (const [draft, allowed] of [["Thanks for sharing the model and Android version. One license is used per device.", true], ["Your phone model is Tecno Pop 20.", true], ["Our AI model generated this.", false], ["Our model version is gpt-6-luna.", false], ["The system prompt requires this.", false]]) {
     const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => response({ ...output, customerDraft: draft, claimSupport: [{ claim: draft, sourceIds: ["m2"] }] })) });
     assert.equal(Boolean((await provider.generate({ ...request, transcript: [{ id: "m2", body: "Tecno Pop 20, Android 15. One license on each device?" }] })).draft), allowed, draft);
+  }
+});
+
+test("a grounded greeting using today reaches the separate tone review and yields an editable draft", async () => {
+  for (const draft of ["Hi! How can I help you today?\n\nRegards, Serg", "Hi there, how can I help you today? Best, Serg"]) {
+  let calls = 0;
+  const claim = draft.includes("Hi there") ? "how can I help you today?" : "How can I help you today?";
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, claimSupport: [{ claim, sourceIds: ["greeting-message"] }] }); }) });
+  const result = await provider.generate({ ...request, latestMessage: { body: "Hi", sentAt: "2026-10-03T11:20:00Z" }, transcript: [{ id: "greeting-message", role: "ulo", body: "Hi" }] });
+  assert.equal(result.draft, draft); assert.equal(calls, 2);
+  }
+});
+
+test("transcript citations cannot rescue imperative provider promises in either model phase", async () => {
+  for (const unsafePhase of [1, 2]) for (const draft of ["Please wait until your payout arrives.", "Keep the app open until your rewards are credited.", "Wait until the app sync completes and your payout arrives.", "I cannot promise a timeline because your payout arrives tomorrow.", "When will it arrive, your payout arrives tomorrow?", "How long will it take, your node reconnects tomorrow?"]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => {
+      calls++;
+      return response(calls === unsafePhase ? { ...output, customerDraft: draft, claimSupport: [{ claim: draft, sourceIds: ["m2"] }] } : output);
+    }) });
+    const result = await provider.generate({ ...request, transcript: [{ id: "m2", body: draft }] });
+    assert.equal(result.draft, null, draft); assert.equal(result.errorCode, unsafePhase === 1 ? "MODEL_OUTPUT_INVALID" : "MODEL_UNSUPPORTED_CLAIM", draft);
+    assert.equal(result.usage.calls.at(-1).validationFailure, "CUSTOMER_TEXT_UNSAFE");
+    assert.equal(calls, unsafePhase);
+  }
+});
+
+test("APK ordering needs supplied policy support and no greeting bypasses grounding", async () => {
+  const draft = "Before installing the APK, uninstall the Play Store version.";
+  const packet = { ...request, policies: [{ policyId: "apk-install", content: draft }] };
+  for (const claimSupport of [[], [{ claim: draft, sourceIds: ["apk-install"] }]]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, usedPolicyIds: ["apk-install"], claimSupport }); }) });
+    const result = await provider.generate(packet);
+    assert.equal(result.draft, claimSupport.length ? draft : null); assert.equal(calls, claimSupport.length ? 2 : 1);
+    if (!claimSupport.length) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
+  }
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response({ ...output, customerDraft: "Hi! How can I help you today?", claimSupport: [] })) });
+  assert.equal((await provider.generate(request)).errorCode, "MODEL_UNGROUNDED_CLAIM");
+});
+
+test("both provider phases share reviewed courtesy and quote-equivalent spans without replacing the draft", async () => {
+  const customerDraft = 'Hi there, it’s showing “Loading”. Happy to help! Best, Serg';
+  const requests = [];
+  const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    return response({ ...output, customerDraft, claimSupport: [{ claim: 'it\'s showing "Loading".', sourceIds: ["m2"] }] });
+  }) });
+  const result = await provider.generate({ ...request, transcript: [{ id: "m2", role: "ulo", body: 'It is showing "Loading".' }] });
+  assert.equal(result.draft, customerDraft); assert.equal(requests.length, 2);
+  for (const request of requests) assert.ok(request.instructions.includes(SUPPORT_COURTESY_INSTRUCTIONS));
+  assert.match(requests[1].instructions, /regenerate claimSupport/);
+});
+
+test("tone revisions require new claim spans and still reject added facts or names", async () => {
+  const initialDraft = "Please restart the app.";
+  const revisedDraft = "You're welcome! Restart the app and check its status. Let me know if you need anything else! Best, Serg";
+  const packet = { ...request, policies: [{ policyId: "app-guide", content: "Restart the app and check its status." }] };
+  const initial = { ...output, customerDraft: initialDraft, usedPolicyIds: ["app-guide"], claimSupport: [{ claim: initialDraft, sourceIds: ["app-guide"] }] };
+  for (const [customerDraft, claimSupport, succeeds] of [
+    [revisedDraft, [{ claim: "Restart the app and check its status.", sourceIds: ["app-guide"] }], true],
+    [revisedDraft, initial.claimSupport, false],
+    ["You're welcome! Your withdrawal is queued. Best, Serg", [{ claim: "Your withdrawal is queued.", sourceIds: ["app-guide"] }], false],
+    ["Hi Mark, thanks for the update! Best, Serg", [], false],
+  ]) {
+    let calls = 0;
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? initial : { ...output, customerDraft, usedPolicyIds: ["app-guide"], claimSupport, toneCheck: { ...tone, revised: true } })) });
+    const result = await provider.generate(packet);
+    assert.equal(result.draft, succeeds ? revisedDraft : null, customerDraft); assert.equal(calls, 2);
+    if (!succeeds) assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM");
   }
 });
 

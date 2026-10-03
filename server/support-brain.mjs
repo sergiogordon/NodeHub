@@ -444,10 +444,10 @@ function deterministicDraft(request) {
   if (request.classification.intent === "uptime_status") {
     const uptime = typeof evidence.get("uptime") === "number" ? `${(evidence.get("uptime") * 100).toFixed(2)}%` : "not returned";
     const online = evidence.get("leaseState") ?? "current lease state not returned";
-    return `Thanks for checking in. NodeHub currently reports ${online}; the latest uptime value is ${uptime}. I can only confirm what the provider returned, so I won't infer a cause or promise a timeline.${followUp}`;
+    return `Thanks for checking in. NodeHub currently reports ${online}; the latest uptime value is ${uptime}. I can only confirm what the provider returned. I cannot promise a timeline.${followUp}`;
   }
   if (request.classification.intent === "rewards") {
-    return `Thanks for the update. I can review the provider-reported license and uptime context, but I won't guess a reward amount or guarantee a payout. Please share the reward period or exact record you are referring to so it can be reconciled.${followUp}`;
+    return `Thanks for the update. I can review the provider-reported license and uptime context. I cannot promise a reward amount. I cannot guarantee a payout. Please share the reward period or exact record you are referring to so it can be reconciled.${followUp}`;
   }
   if (request.classification.intent === "escalation" || request.classification.risk === "review") return null;
   return `Thanks for the note. I’m reviewing the provider-reported account and conversation context. Please share the specific status or period you want me to check; I won’t change account or lease settings from a message alone.${followUp}`;

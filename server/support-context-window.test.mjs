@@ -7,6 +7,60 @@ import { createSupportRuns } from "./support-runs.mjs";
 const now = Date.parse("2026-10-02T12:00:00Z");
 const row = (id, time, body = "My app is on Wi-Fi.", isMine = false) => ({ id, body, sentAt: new Date(time).toISOString(), isMine });
 
+test("flagged acknowledgment-only replies to owner guidance need no model or customer draft", async () => {
+  let calls = 0, reads = 0;
+  const session = { tenantId: "tenant-one", subjectId: "uno-one" };
+  const target = { licenseId: "license-one", conversationId: "conversation-one", leaseId: "lease-one", status: { flagged: true }, eligibility: { isEligible: true, uloUserId: "ulo-one" } };
+  const messages = [{ ...row("guide", now - 180000, "Follow the current app setup guide.", true), senderUserId: "uno-one" }, { ...row("ack-one", now - 120000, "Okay Sir, noted"), senderUserId: "ulo-one" }, { ...row("ack-two", now - 60000, "Okay Noted Sir"), senderUserId: "ulo-one" }];
+  const service = createSupportRuns({ store: createInMemorySupportBrainStore(), now: () => now, brain: { prepare: async () => { calls++; } }, loadTarget: async () => target, loadConversation: async () => { reads++; return { conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one" }, messages, hasMore: false }; } });
+  const input = { session, licenseId: "license-one", conversationId: "conversation-one", idempotencyKey: "ack-only" };
+  const run = await service.create(input);
+  assert.equal(run.availability, "no_reply"); assert.equal(run.reason, "NO_REPLY_NEEDED"); assert.equal(run.customerDraft, null); assert.equal(run.deliveryPermission, "prohibited");
+  assert.deepEqual(run.reviewReasons, ["provider_flag"]); assert.equal(calls, 0); assert.ok(reads >= 2);
+  assert.equal((await service.create(input)).runId, run.runId); assert.equal(calls, 0);
+});
+
+test("acknowledgments cannot consume a new question, diagnostic facts, typo or restricted thread", async () => {
+  const session = { tenantId: "tenant-one", subjectId: "uno-one" };
+  for (const [body, owner, restricted] of [["Okay, why is my node offline?", true, false], ["Okay. Tecno Pop 20, Android 15", true, false], ["Okay Sir, notdf", true, false], ["Okay noted sir", false, false], ["Okay noted sir", true, true]]) {
+    let calls = 0;
+    const target = { licenseId: "license-one", conversationId: "conversation-one", leaseId: "lease-one", eligibility: { isEligible: true, uloUserId: "ulo-one" } };
+    const messages = [...owner ? [{ ...row("guide", now - 180000, "Follow the app setup guide.", true), senderUserId: "uno-one" }] : [], { ...row("latest", now - 60000, body), senderUserId: "ulo-one" }];
+    const service = createSupportRuns({ store: createInMemorySupportBrainStore(), now: () => now, brain: { prepare: async () => { calls++; return { draft: null, errorCode: "MODEL_UNGROUNDED_CLAIM" }; } }, loadTarget: async () => target, loadConversation: async () => ({ conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one" }, messages, hasMore: false, theirOptIn: !restricted }) });
+    const run = await service.create({ session, licenseId: "license-one", conversationId: "conversation-one", idempotencyKey: "ack-mixed" });
+    assert.equal(run.availability, "unavailable", body); assert.equal(run.deliveryPermission, "prohibited");
+    assert.equal(run.reason, restricted ? "CONVERSATION_RESTRICTED" : "MODEL_UNGROUNDED_CLAIM"); assert.equal(calls, restricted ? 0 : 1);
+  }
+});
+
+test("acknowledgment short-circuit retains current-message, restriction, ownership and session rechecks", async () => {
+  const session = { tenantId: "tenant-one", subjectId: "uno-one" };
+  for (const change of ["new-message", "restricted", "foreign-owner", "expired-session", "mixed-cluster"]) {
+    let calls = 0, reads = 0;
+    const target = { licenseId: "license-one", conversationId: "conversation-one", leaseId: "lease-one", eligibility: { isEligible: true, uloUserId: "ulo-one" } };
+    const record = { conversation: { id: "conversation-one", licenseId: "license-one", leaseId: "lease-one", unoUserId: "uno-one", uloUserId: "ulo-one" }, messages: [{ ...row("guide", now - 180000, "Follow the app guide.", true), senderUserId: "uno-one" }, ...change === "mixed-cluster" ? [{ ...row("question", now - 120000, "Why is the app offline?"), senderUserId: "ulo-one" }] : [], { ...row("ack", now - 60000, "Got it, will do. Thanks! 👍"), senderUserId: "ulo-one" }], hasMore: false };
+    const service = createSupportRuns({ store: createInMemorySupportBrainStore(), now: () => now, brain: { prepare: async () => { calls++; return { draft: "Please describe the app status.", replyNeeded: true }; } }, loadTarget: async () => target, loadConversation: async () => {
+      reads++;
+      if (reads === 2) {
+        if (change === "new-message") record.messages.push({ ...row("new", now, "It is still offline."), senderUserId: "ulo-one" });
+        if (change === "restricted") record.theirOptIn = false;
+        if (change === "foreign-owner") record.conversation.unoUserId = "foreign-uno";
+      }
+      return record;
+    } });
+    const runInput = { session, licenseId: "license-one", conversationId: "conversation-one", idempotencyKey: `ack-${change}` };
+    const creating = service.create(runInput, { assertSession: () => { if (change === "expired-session" && reads >= 2) throw Object.assign(new Error("SESSION_EXPIRED"), { code: "SESSION_EXPIRED", status: 401 }); } });
+    if (["foreign-owner", "expired-session"].includes(change)) {
+      await assert.rejects(creating, { code: change === "foreign-owner" ? "SUPPORT_RUN_BINDING_INVALID" : "SESSION_EXPIRED" });
+    } else {
+      const run = await creating;
+      if (change === "mixed-cluster") assert.equal(run.availability, "generated");
+      else { assert.equal(run.availability, "unavailable"); assert.equal(run.reason, "SUPPORT_RUN_STALE_INPUT"); assert.equal(run.customerDraft, null); assert.equal(run.deliveryPermission, "prohibited"); }
+    }
+    assert.equal(calls, change === "mixed-cluster" ? 1 : 0, change);
+  }
+});
+
 test("48h window includes the cutoff and all messages after it, excludes older and future context", () => {
   const window = supportContextWindow(now);
   const start = Date.parse(window.startAt);

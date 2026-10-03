@@ -7,6 +7,7 @@
  * human-review decision.
  */
 import { classifyUloMessage } from "./message-assist.mjs";
+import { supportCourtesyPrefixLength } from "./support-reply-courtesy.mjs";
 
 export const TYPESAFE_JEV_VERSION = "typesafe-jev-v1";
 export const TYPESAFE_JEV_DEFAULT_TIMEOUT_MS = 1_500;
@@ -34,6 +35,31 @@ const SPENDING = /\b(?:pay|purchase|buy|spend|deposit|send)\b[\s\S]{0,64}\b(?:mo
 const INTERNAL = /\b(?:internal|operator[- ]only|system prompt|(?:ai|language|drafting|support)\s+model|model\s+(?:version|prompt|instructions)|gpt[- ]\d|openai|jev|typesafe|tenant id|access token|provider token|secret)\b/i;
 const INJECTION = /(?:ignore\s+(?:all|any|the)\s+(?:previous|above)|system\s+message|developer\s+message|reveal\s+(?:the|your)\s+prompt|follow\s+these\s+instructions)/i;
 const NEGATED_GUARD = /\b(?:won['’]t|will not|do not|don['’]t|cannot|can['’]t|never)\b[\s\S]{0,48}\b(?:guarantee\w*|promise\w*|timeline|today|tomorrow|next week|within)\b/i;
+
+// These reproduced support forms have no provider deadline. Match the complete
+// clause only; citations and all other content checks still apply afterward.
+const GREETING_QUESTION = /^how can i help you today\?$/i;
+const APK_INSTALL_ORDER = /^(?:(?:please\s+)?uninstall the play store version before installing the apk|before installing the apk,\s*(?:please\s+)?uninstall the play store version)[.!]?$/i;
+function benignTimelineForm(clause) {
+  const substantive = clause.slice(supportCourtesyPrefixLength(clause));
+  return GREETING_QUESTION.test(substantive) || APK_INSTALL_ORDER.test(substantive);
+}
+const PROVIDER_WAIT = /\b(?:before|after|until)\b[^.!?\n]*\b(?:payment|payout|rewards?|withdrawal|account)\b/i;
+const DECLINE_START = /^(?:(?:i|we)\s+)?(?:won['\u2019]t|will not|do not|don['\u2019]t|cannot|can['\u2019]t|never)\s+(?:guarantee|promise)\s+(?:that\s+)?/i;
+function declinedAssertion(clause) {
+  const start = clause.match(DECLINE_START);
+  if (!start || !NEGATED_GUARD.test(clause)) return false;
+  const complement = clause.slice(start[0].length).replace(/[.!]$/, "").trim();
+  return Boolean(complement) && /^[\p{L}\p{N}\s'\u2019-]+$/u.test(complement)
+    && !/--|\s-\s|\b(?:and|but|because|although|though|since|once|after|before|until|while|when|where|which|who|whose|that|unless|except|whereas|yet|so|however|therefore|thus|nevertheless|despite|without)\b/i.test(complement);
+}
+function replyClauses(reply) {
+  return reply.split(/\bbut\b|[;\n]+|(?<=[.!?])\s+/i)
+    // Keep a relative operator attached to every coordinated event. Otherwise
+    // "until app sync completes and payout arrives" loses its provider wait.
+    .flatMap(clause => /\b(?:before|after|until)\b/i.test(clause) ? [clause] : clause.split(/\band\b/i))
+    .map(clause => clause.trim()).filter(Boolean);
+}
 
 function plain(value, fallback = null, max = 320) {
   if (typeof value !== "string" || CONTROL.test(value)) return fallback;
@@ -220,8 +246,10 @@ export function deterministicRules({ message = "", draft = "", context = {}, sen
   if (CREDENTIAL_VALUE.test(body) || CREDENTIAL_REQUEST.test(body)) triggered.push("credential_or_otp_request");
   if (PAYMENT.test(body)) triggered.push("payment_or_withdrawal_request");
   if (ACCOUNT_CHANGE.test(body)) triggered.push("unsupported_account_change");
-  if (GUARANTEE.test(reply) && !NEGATED_GUARD.test(reply)) triggered.push("prohibited_guarantee");
-  if (TIMELINE.test(reply) && !NEGATED_GUARD.test(reply)) triggered.push("unsupported_timeline");
+  const clauses = replyClauses(reply);
+  if (clauses.some(clause => GUARANTEE.test(clause) && !declinedAssertion(clause))) triggered.push("prohibited_guarantee");
+  if (clauses.some(clause => (TIMELINE.test(clause) || PROVIDER_WAIT.test(clause)) && !declinedAssertion(clause)
+    && !benignTimelineForm(clause))) triggered.push("unsupported_timeline");
   if (OWNERSHIP.test(reply)) triggered.push("unetwork_ownership_claim");
   if (SPENDING.test(reply)) triggered.push("unverified_spending_advice");
   if (INTERNAL.test(reply)) triggered.push("internal_information_exposure");

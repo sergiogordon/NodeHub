@@ -35,6 +35,7 @@ const check = async (name, task) => { try { await task(); report.checks.push(nam
 let browser;
 try {
   await vite.listen();
+  await writeFile(`${out}/browser-target.json`, JSON.stringify({ base, scope: "local synthetic fixture only" }));
   browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge", headless: true });
   for (const width of [375, 768, 1280, 1440]) {
     // Each viewport gets a fresh local in-memory fixture pilot. Production D1
@@ -84,6 +85,57 @@ try {
     await page.route("**/api/licenses/messaging/send/confirm", route => { confirmRequests++; return route.abort("blockedbyclient"); });
     const open = async name => { await page.locator(".message-conversation-row").filter({ hasText: name }).click(); await page.locator("textarea.message-composer-input").waitFor(); };
     const back = async () => page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+    await check(`${width}: actual BFF acknowledgment run preserves editable owner text and flag warning`, async () => {
+      const originalMessages = record.messages;
+      const ackContext = await browser.newContext({ viewport: { width, height: 1000 } });
+      const ackPage = await ackContext.newPage(); ackPage.setDefaultTimeout(10000);
+      ackPage.on("pageerror", error => report.browserErrors.push(String(error)));
+      let ackWrites = 0;
+      ackPage.on("request", request => { if (request.method() === "POST" && /\/send\/|\/feedback$|\/copied$/.test(request.url())) ackWrites++; });
+      await ackPage.route("**/*", route => new URL(route.request().url()).origin === base ? route.fallback() : route.abort("blockedbyclient"));
+      await ackPage.route("**/api/licenses/messaging/inbox?**", async route => {
+        const response = await route.fetch(), body = await response.json();
+        const item = body.data.items.find(row => row.licenseId === licenseId) ?? body.data.items[0];
+        body.data.items = [{ ...item, licenseId, conversationId: record.conversation.id, alias: "Current operator", latestFrom: "ulo", latestActivityAt: stamp }];
+        await route.fulfill({ response, json: body });
+      });
+      await ackPage.addInitScript(() => localStorage.setItem("nodehub-theme", "dark"));
+      try {
+        record.messages = [
+          { ...originalMessages.at(-2), id: "ack-owner", body: "Please follow the app setup guide.", sentAt: new Date(Date.parse(stamp) - 3000).toISOString() },
+          { ...originalMessages.at(-1), id: "ack-one", body: "Okay Sir, noted.", sentAt: new Date(Date.parse(stamp) - 2000).toISOString() },
+          { ...originalMessages.at(-1), id: "ack-two", body: "Got it, will do. Thanks!", sentAt: new Date(Date.parse(stamp) - 1000).toISOString() },
+        ];
+        await new Promise(resolve => bff.close(resolve)); bff = makeFixtureBff();
+        await new Promise(resolve => bff.listen(bffPort, "127.0.0.1", resolve));
+        await ackPage.goto(base + "/#/messages");
+        const cookies = ackPage.getByRole("region", { name: "Cookie notice", exact: true }); if (await cookies.count()) await cookies.getByRole("button").click();
+        await ackPage.locator(".message-conversation-row").filter({ hasText: "Current operator" }).click();
+        await ackPage.locator("textarea.message-composer-input").fill("My owner reply stays editable.");
+        await ackPage.screenshot({ path: `${out}/acknowledgment-before-${width}.png`, fullPage: true });
+        for (let repeat = 0; repeat < 2; repeat++) {
+          const responseReady = ackPage.waitForResponse(response => response.url().endsWith("/support-brain/runs") && response.request().method() === "POST");
+          await ackPage.getByRole("button", { name: "Suggest reply", exact: true }).click();
+          const response = await responseReady, run = (await response.json()).data;
+          assert.equal(response.status(), 200);
+          await ackPage.getByText("The latest messages do not need a reply. Your text is kept.", { exact: true }).waitFor();
+          await ackPage.getByRole("button", { name: "Suggest reply", exact: true }).waitFor();
+          assert.equal(await ackPage.locator("textarea.message-composer-input").inputValue(), "My owner reply stays editable.");
+          assert.equal(run.availability, "no_reply"); assert.equal(run.reason, "NO_REPLY_NEEDED");
+          assert.equal(run.customerDraft, null); assert.equal(run.provenance, null);
+          assert.equal(run.deliveryPermission, "prohibited");
+        }
+        await ackPage.getByText("The provider flagged this license. Review its record and the conversation before replying.", { exact: true }).waitFor();
+        assert.equal(await ackPage.getByText("Reply draft unavailable. Your text is kept.", { exact: true }).count(), 0);
+        assert.equal(ackWrites, 0);
+        await ackPage.screenshot({ path: `${out}/acknowledgment-after-${width}.png`, fullPage: true });
+      } finally {
+        // Only isolated synthetic stores reset; production pilot limits never do.
+        await ackContext.close(); record.messages = originalMessages;
+        await new Promise(resolve => bff.close(resolve)); bff = makeFixtureBff();
+        await new Promise(resolve => bff.listen(bffPort, "127.0.0.1", resolve));
+      }
+    });
     await check(`${width}: dev server renders and navigation works`, async () => {
       await page.goto(base + "/#/messages"); const cookies = page.getByRole("region", { name: "Cookie notice", exact: true }); if (await cookies.count()) await cookies.getByRole("button").click();
       await open("Current operator"); assert.ok((await page.locator("body").innerText()).length > 200);
