@@ -302,7 +302,7 @@ it("relative historical facts describe local past events without borrowing tense
   for (const prefix of ["", "You said ", "According to your message, "])
     for (const fact of ["the app stopped working", "the node went offline"])
       for (const relation of ["before", "after", "until"])
-        for (const event of ["the update", "maintenance", "restarting your router", "the app restarted"]) {
+        for (const event of ["the update", "maintenance", "restarting your router", "the app restarted", "you updated the app", "updating the app", "you installed the update", "installing an app update"]) {
           const draft = `${prefix}${fact} ${relation} ${event}.`;
           assert.equal(deterministicRules({ draft }).includes("unsupported_timeline"), false, draft);
           const mixed = draft.replace(/\.$/, " and your payout arrives.");
