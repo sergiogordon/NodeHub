@@ -45,10 +45,13 @@ const RECURRING_DEADLINE = /\b(?:normally|usually|typically|always|takes?|schedu
 // A historical exception is one complete fact frame, never a past predicate
 // found inside an arbitrary sentence containing another asserted outcome.
 const HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\s+)?(?:(?:the|your|my|our|this|that)\s+)?(?:app|node|phone|device|router|payment|payout|withdrawal|rewards?|earnings|claim|account|access|report)\s+(?:arrived|received|earned|went (?:offline|online)|stopped working|(?:was|were|had been) (?:offline|online|working|open|running|available|unavailable|credited|processed|approved|resolved|fixed|restored|completed))\s+(?:earlier\s+)?$/i;
-// Regular past tense is a grammatical category, not an expanding list of issue
-// verbs. Keep its actor local and its optional complement non-assertive; the
-// few supported irregular forms do not introduce provider commitments.
-const LOCAL_HISTORICAL_PREDICATE = /^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\s+)?(?:(?:the|your|my|our|this|that)\s+)?(?:app|node|phone|device|router|issue|problem|error)\s+(?:[a-z]{2,32}ed|froze|hung|broke|shut down|fell offline|lost (?:connection|connectivity))(?:\s+(?:working|running|syncing|responding|loading|connecting))?\s+(?:earlier\s+)?$/i;
+// Local support artifacts and diagnostic events share the same past-tense
+// categories. Provider-account facts retain the separate rule above. Every
+// predicate is complete; its complement cannot contain another assertion.
+const LOCAL_FACT_SUBJECT = /(?:app|node|phone|device|router|issue|problem|error|connection|network|screen|settings|version|update|installation|sync)/;
+const LOCAL_PAST_ACTION = /(?:[a-z]{2,32}ed|began|froze|hung|broke|shut down|fell offline|lost (?:connection|connectivity))(?:\s+(?:working|running|syncing|responding|loading|connecting))?/;
+const LOCAL_PAST_STATE = /(?:was|were|had been)\s+(?:not\s+)?(?:[a-z]{2,32}ed|offline|online|working|open|running|available|unavailable|syncing|responding|loading|connecting)/;
+const LOCAL_HISTORICAL_PREDICATE = new RegExp(`^(?:(?:you (?:said|reported|mentioned)(?: that)?|according to your message)\\s+)?(?:(?:the|your|my|our|this|that)\\s+)?${LOCAL_FACT_SUBJECT.source}\\s+(?:${LOCAL_PAST_ACTION.source}|${LOCAL_PAST_STATE.source})\\s+(?:earlier\\s+)?$`, "i");
 const LOCAL_PAST_REFERENCE = /^(?:(?:the|your|a|an|this|that|last|planned)\s+)*(?:(?:app|device|phone|router)\s+)?(?:update|maintenance|restart|reboot|installation|sync)$/i;
 const PRESENT_AUXILIARY = /\b(?:is|are|am|gets?|be|being|becomes?)\b/i;
 const OWNERSHIP = /\b(?:we|ccv|nodehub)\s+(?:control|approve|change|fix|process|issue|guarantee)\b[\s\S]{0,80}\b(?:reward|task|withdraw|payout|account|app|attestation)\b/i;
