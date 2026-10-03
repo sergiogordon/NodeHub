@@ -510,3 +510,15 @@ test("maintenance stops token-only and widget-bound embeds without repeated requ
     assert.equal(JSON.parse(page.requests[0].options.body).widgetId, widgetId);
   }
 });
+test("maintenance stops partner-relay embeds without repeated requests", async () => {
+  const page = createEmbedPage({ respond: () => { throw new Error("The relay frame must not call fetch"); } });
+  page.windowObject.setTimeout = () => 1;
+  new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
+  const receive = page.messageHandlers[0], origin = "https://partner.example";
+  receive({ source: page.parent, origin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID, relay: true } });
+  const button = page.root.children[0]; button.click();
+  receive({ source: page.parent, origin, data: { type: "nodehub-license-pass-result", requestKey: EXPECTED_REQUEST_ID, result: { status: 503, body: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } } } });
+  await flush(); assert.equal(button.disabled, true); assert.match(page.root.children[1].textContent, /temporarily paused for maintenance/);
+  button.click(); button.click(); await flush();
+  assert.equal(page.requests.length, 0); assert.equal(page.parentMessages.filter(row => row.type === "nodehub-license-pass-request").length, 1);
+});
