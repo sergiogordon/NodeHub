@@ -29,7 +29,7 @@ test("key stays encrypted, API status never returns key material; saved key stay
   assert.equal(active.enabled, true); assert.equal(active.usedRuns, 0); assert.equal((await h.service.runtime(SESSION)).apiKey, KEY);
   assert.doesNotMatch(JSON.stringify(active), /synthetic-key|apiKey/);
   assert.equal(h.calls.length, 2); for (const { url, init } of h.calls) {
-    assert.equal(url, "https://api.openai.com/v1/models/gpt-6-luna"); assert.equal(init.method, "GET"); assert.equal(init.body, undefined); assert.equal(init.redirect, "error");
+    assert.equal(url, "https://api.openai.com/v1/models/gpt-6-luna"); assert.equal(init.method, "GET"); assert.equal(init.body, undefined); assert.equal(init.redirect, "manual");
   }
 });
 
@@ -103,7 +103,7 @@ test("expired pricing pauses previously enabled settings and refuses enable with
 
 test("model checks cannot echo provider secrets, follow redirects, accept wrong models or unbounded responses", async () => {
   for (const [response, code] of [[new Response(KEY, { status: 401 }), "LUNA_KEY_ACCESS_DENIED"], [new Response(KEY, { status: 403 }), "LUNA_KEY_ACCESS_DENIED"], [new Response(KEY, { status: 404 }), "LUNA_MODEL_UNAVAILABLE"], [new Response(KEY, { status: 429 }), "LUNA_ACCESS_CHECK_FAILED"], [Response.json({ object: "model", id: "wrong" }), "LUNA_MODEL_UNAVAILABLE"], [new Response("x".repeat(20_000)), "LUNA_ACCESS_CHECK_FAILED"], [new Response(KEY), "LUNA_ACCESS_CHECK_FAILED"]]) {
-    await assert.rejects(verifyLunaModelAccess(KEY, async (_url, options) => { assert.equal(options.redirect, "error"); return response; }), error => error.code === code && !error.message.includes(KEY));
+    await assert.rejects(verifyLunaModelAccess(KEY, async (_url, options) => { assert.equal(options.redirect, "manual"); return response; }), error => error.code === code && !error.message.includes(KEY));
   }
   await assert.rejects(verifyLunaModelAccess(KEY, () => { throw new Error(KEY); }), error => error.code === "LUNA_ACCESS_CHECK_FAILED" && !error.message.includes(KEY));
 });

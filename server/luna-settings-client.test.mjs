@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { requestLunaSettings, lunaSettingsError } from "../src/lib/luna-settings.ts";
 import { LUNA_TERMS } from "./support-ai-settings.mjs";
+import { LicenseMessagingError } from "../src/lib/bff-client.ts";
 const status = { revision: null, keyConfigured: false, enabled: false, pricingCurrent: true, accessVerifiedAt: null, consentAcceptedAt: null, usedRuns: 0, remainingRuns: 10, terms: LUNA_TERMS };
 const reply = data => async () => Response.json({ version: 1, ok: true, data });
 
@@ -20,4 +21,14 @@ test("malformed Settings results and session expiry cannot become saved status",
   await assert.rejects(requestLunaSettings(undefined, undefined, async () => Response.json({ error: { code: "SIGN_IN_REQUIRED" } }, { status: 401 })), error => error.status === 401 && lunaSettingsError(error).includes("Reconnect"));
   const cancelled = new AbortController(); cancelled.abort();
   await assert.rejects(requestLunaSettings(undefined, cancelled.signal, () => assert.fail("Cancelled requests must not submit keys")));
+});
+
+test("an unknown model-check failure does not diagnose a bad key or echo provider details", async () => {
+  await assert.rejects(requestLunaSettings({ action: "save_key", revision: null, apiKey: "sk-synthetic-only-client-key" }, undefined,
+    async () => Response.json({ error: { code: "LUNA_ACCESS_CHECK_FAILED", message: "untrusted provider details" } }, { status: 502 })), error => {
+      assert.ok(error instanceof LicenseMessagingError);
+      assert.equal(lunaSettingsError(error), "NodeHub could not complete the OpenAI model check. Try again; if this continues, contact NodeHub support.");
+      assert.doesNotMatch(lunaSettingsError(error), /Check your key|synthetic|untrusted/);
+      return true;
+    });
 });
