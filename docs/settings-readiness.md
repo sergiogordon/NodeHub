@@ -136,3 +136,17 @@ if the original values are unavailable. A restoration failure requires operator
 attention; it never retries or overwrites an unexpected value. This opt-in check
 has not been run against a remote provider, and normal deployment does not opt in
 automatically.
+
+
+## October 3 staging acceptance reconciliation
+
+The newer 03:19:22 UTC staging receipt reports 43/44 checks passing, with
+`ACCOUNT_SETTINGS_REQUEST_INVALID` before the first preference save. This
+supersedes the earlier statement above that the explicit live check had not run.
+The helper requires complete original values; fresh wallets with absent or
+partial provider preferences reproduce this pre-write refusal locally. It now
+reports `LEASE_PREFERENCES_UNAVAILABLE` and regression checks assert no save or
+restore occurs. Original preferences are not guessed. Exact live provider
+content and any later deployment/acceptance receipt remain unverified here.
+See [the bounded assessment](overnight-nodehub-assessment.md) for the source
+receipt, proof limits and release prerequisites. Reward review remains gated.

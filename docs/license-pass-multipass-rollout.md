@@ -1,11 +1,10 @@
 # License Pass preparation and rollout review
 
-This implementation is local and issuance remains disabled. It was developed
-from main `c0df463939f44f65a522bc63c24cdfd9d15cbd62` on the isolated branch
-`feat/license-pass-safety-multipass`. No unpublished reply/trial work was imported.
-There is no deployment, push, PR, real token, customer pool, provider write,
-wallet signature, persistent grant, redemption, payment, email or model call in
-this work. The local browser and issuance tests use synthetic licenses only.
+PR39 is published for code review only, reconciled with main `a106a49` in
+`3506369`. It is built and tested locally, and has not been merged or deployed.
+Real issuance remains source-disabled. No remote migration, provider write,
+customer send, payment, new credential or digest activation occurred in this run.
+Settings PR47, live Luna, session persistence and reply fixes are retained.
 
 Migration 0015 was reported applied and verified by the separate migration task
 in staging at 22:51:25 UTC and production at 22:52:04 UTC. This implementation
@@ -139,8 +138,7 @@ Live issuing remains off. A later activation review must separately approve
 0016 and deployment, choose the one pilot account and exact customer licenses,
 approve each pass's terms/origins/budget, and verify the provider contract and
 readback. Existing owner-session refresh/lifetime limits still block unattended
-operation; no persistent grants or new secrets were introduced. The full BFF/CI verification is green after the authorized Windows compatibility
-port; existing development dependency advisories remain in the validation report.
+operation; no persistent grants or new secrets were introduced. The full cloud verification is green; current results are recorded in the validation report.
 
 For a local review on Node 24: build, then run
 `node scripts/license-pass-local-preview.mjs`. It binds only loopback port 8897,
@@ -149,3 +147,38 @@ Restart it for a fresh fixture. Set `PLAYWRIGHT_MODULE_PATH` to the installed pl
 `BROWSER_EXECUTABLE_PATH` to a Chromium executable, then run `node scripts/license-pass-browser-check.mjs`.
 The headless check blocks all non-loopback browser traffic, creates two fake passes/pools, exercises cancel/rotation/pause and
 writes evidence at 375, 768, 1280 and 1440 px. It accepts no deployed target.
+
+
+## Exact prerequisites before a production mutation
+
+1. Resolve every official PR39 Code Review finding and require successful Verify
+   CI on the exact final remote head. Recheck main for drift. No second multi-pass
+   PR or alternate merge branch is needed.
+2. Separately approve schema 0016, take a restorable backup, and inspect existing
+   configs, term validity, token uniqueness, pool/config matches, unfinished
+   reservations, row counts and encrypted allocation history. Keep issuance off.
+   The deployment workflow never runs migrations. Apply and verify 0016 in
+   staging, then production, through the separately authorized schema lane.
+   Support migrations 0017/0018 already on main must remain intact; the local
+   replay checks cover applying the earlier reserved migration after 0017.
+3. Only after both databases satisfy the reviewed schema, separately authorize
+   merging PR39. A main merge triggers the normal staging-first deployment and
+   then production. Do not merge first and discover missing tables at runtime;
+   do not deploy by hand. Deployment and database receipts must identify their
+   exact revision, environment and schema result.
+4. Run separately authorized authenticated staging acceptance with an owner
+   session and verify independent pass creation/edit/pause, existing history,
+   pool isolation and persisted controls. The current fresh-wallet Settings
+   acceptance needs complete provider preferences before its explicit save/restore
+   check; missing original values remain a no-write prerequisite failure.
+5. Keep `LICENSE_PASS_WRITE_APPROVED = false` and leave the License Pass
+   `NODEHUB_LICENSE_PASS_ISSUING` opt-in absent. Do not undo the already approved alias/default
+   settings switches on main. Real issuing is a separate later decision needing
+   verified provider boundaries, an exact single pilot tenant, customer pools,
+   each pass's terms/origins/budget and owner-session lifetime/refresh evidence.
+   Missing unattended-session support remains an activation blocker.
+
+Rollback retains the additive schema and encrypted history and keeps issuance
+closed. No destructive down migration, code-history reset or old-issuer
+activation is authorized. Paid billing, nightly digest and the reward review
+provider-semantic gate remain unchanged.

@@ -1,0 +1,67 @@
+{
+  "evidence": "Local provider simulation through real wallet authentication, BFF, provider transport and rendered UI",
+  "checks": [
+    "Untouched draft follows account refresh without invented unsaved changes",
+    "Discard keeps provider values unchanged",
+    "Four boundary values saved, read back and persisted after reload",
+    "Stale review refuses write; refresh retains draft for a new review",
+    "Unconfirmed result never shows saved success and requires fresh values",
+    "Accent preset and custom color persist across reload; reset restores account default",
+    "Automation thresholds and triage opt-in validate and persist; manual triage completes",
+    "Signed-in root opens real account Overview without demo captures",
+    "Session transport failure shows recovery without synthetic account captures",
+    "Unauthorized preference save returns to sign-in and clears account controls",
+    "Unauthorized preference refresh returns to sign-in and clears account controls"
+  ],
+  "layouts": [
+    {
+      "theme": "dark",
+      "width": 375,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "dark",
+      "width": 768,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "light",
+      "width": 375,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "light",
+      "width": 768,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "light",
+      "width": 1280,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "light",
+      "width": 1440,
+      "overflow": false,
+      "missingLabels": 0
+    }
+  ],
+  "browserErrors": []
+}

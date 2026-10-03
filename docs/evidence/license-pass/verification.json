@@ -1,688 +1,76 @@
 {
-  "starting_main": "c0df463939f44f65a522bc63c24cdfd9d15cbd62",
-  "current_main": "57e6bff1882301376b604d43d30a252b1914dc07",
-  "runtime": "Node 24.21.0 on Windows",
-  "starting_baseline_bff": {
-    "counts": {
-      "tests": 1119,
-      "pass": 1108,
-      "fail": 11
-    },
-    "failure_locations": [
-      "server\\account-plan-render.test.mjs:1:1",
-      "server\\audit-log.test.mjs:322:3",
-      "server\\auth-persistence.test.mjs:11:1",
-      "server\\auth-persistence.test.mjs:31:1",
-      "server\\earning-license-history.test.mjs:57:1",
-      "server\\production-http.test.mjs:67:1",
-      "server\\public-entry.test.mjs:1:1",
-      "server\\session-client.test.mjs:1:1",
-      "server\\session-ocr.test.mjs:1:1",
-      "server\\storage\\d1-license-pass-store.test.mjs:127:1",
-      "server\\tenant-directory.test.mjs:129:1",
-      "server\\wallet-session.test.mjs:192:1"
-    ]
-  },
-  "feature_bff": {
-    "counts": {
-      "tests": 1164,
-      "pass": 1164,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
-    },
-    "failure_locations": []
-  },
-  "baseline_ci": {
-    "counts": {
-      "tests": 119,
-      "pass": 93,
-      "fail": 26
-    },
-    "failure_locations": [
-      "scripts\\deploy-workflow.test.mjs:1:1",
-      "scripts\\nightly-review-range.test.mjs:94:1",
-      "scripts\\nightly-review-range.test.mjs:113:1",
-      "scripts\\nightly-review-range.test.mjs:140:1",
-      "scripts\\nightly-review-range.test.mjs:155:1",
-      "scripts\\nightly-review-range.test.mjs:189:1",
-      "scripts\\nightly-review-range.test.mjs:204:1",
-      "scripts\\nightly-review-range.test.mjs:222:1",
-      "scripts\\nightly-review-range.test.mjs:258:1",
-      "scripts\\nightly-review-range.test.mjs:295:1",
-      "scripts\\ocr-ci.test.mjs:735:1",
-      "scripts\\ocr-ci.test.mjs:844:1",
-      "scripts\\ocr-ci.test.mjs:943:1",
-      "scripts\\ocr-ci.test.mjs:986:1",
-      "scripts\\ocr-ci.test.mjs:1038:1",
-      "scripts\\ocr-ci.test.mjs:1062:1",
-      "scripts\\ocr-ci.test.mjs:1085:1",
-      "scripts\\ocr-ci.test.mjs:1504:1",
-      "scripts\\ocr-ci.test.mjs:1547:1",
-      "scripts\\ocr-ci.test.mjs:1606:1",
-      "scripts\\ocr-ci.test.mjs:1708:1",
-      "scripts\\ocr-ci.test.mjs:1746:1",
-      "scripts\\ocr-ci.test.mjs:1774:1",
-      "scripts\\ocr-ci.test.mjs:1807:1",
-      "scripts\\ocr-provider.test.mjs:48:1",
-      "scripts\\ocr-provider.test.mjs:63:1"
-    ]
-  },
-  "feature_ci": {
-    "counts": {
-      "tests": 127,
-      "pass": 127,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
-    },
-    "failure_locations": []
-  },
-  "focused": {
-    "counts": {
-      "tests": 157,
-      "pass": 157,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
-    },
-    "failure_locations": []
-  },
-  "new_bff_failures": [],
-  "new_ci_failures": [],
-  "audits": [
-    {
-      "check": "security:scan",
-      "exit_code": 0
-    },
-    {
-      "check": "audit:contracts",
-      "exit_code": 0
-    },
-    {
-      "check": "audit:client",
-      "exit_code": 0
-    },
-    {
-      "check": "audit:bundle",
-      "exit_code": 0
-    }
-  ],
-  "worker_dry_runs": {
-    "development": 0,
-    "staging": 0,
-    "production": 0
-  },
-  "library_upload": {
-    "saved": false,
-    "reason": "Library prepare_uploads is not available in the Windows helper runtime"
-  },
-  "current_main_baseline_bff": {
-    "counts": {
-      "tests": 1119,
-      "pass": 1108,
-      "fail": 11
-    },
-    "failure_locations": [
-      "server\\account-plan-render.test.mjs:1:1",
-      "server\\audit-log.test.mjs:322:3",
-      "server\\auth-persistence.test.mjs:11:1",
-      "server\\auth-persistence.test.mjs:31:1",
-      "server\\earning-license-history.test.mjs:57:1",
-      "server\\production-http.test.mjs:67:1",
-      "server\\public-entry.test.mjs:1:1",
-      "server\\session-client.test.mjs:1:1",
-      "server\\session-ocr.test.mjs:1:1",
-      "server\\storage\\d1-license-pass-store.test.mjs:127:1",
-      "server\\tenant-directory.test.mjs:129:1",
-      "server\\wallet-session.test.mjs:192:1"
-    ]
-  },
-  "current_main_feature_bff": {
-    "counts": {
-      "tests": 1164,
-      "pass": 1164,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
-    },
-    "failure_locations": []
-  },
-  "current_main_baseline_ci": {
-    "counts": {
-      "tests": 119,
-      "pass": 93,
-      "fail": 26
-    },
-    "failure_locations": [
-      "scripts\\deploy-workflow.test.mjs:1:1",
-      "scripts\\nightly-review-range.test.mjs:94:1",
-      "scripts\\nightly-review-range.test.mjs:113:1",
-      "scripts\\nightly-review-range.test.mjs:140:1",
-      "scripts\\nightly-review-range.test.mjs:155:1",
-      "scripts\\nightly-review-range.test.mjs:189:1",
-      "scripts\\nightly-review-range.test.mjs:204:1",
-      "scripts\\nightly-review-range.test.mjs:222:1",
-      "scripts\\nightly-review-range.test.mjs:258:1",
-      "scripts\\nightly-review-range.test.mjs:295:1",
-      "scripts\\ocr-ci.test.mjs:735:1",
-      "scripts\\ocr-ci.test.mjs:844:1",
-      "scripts\\ocr-ci.test.mjs:943:1",
-      "scripts\\ocr-ci.test.mjs:986:1",
-      "scripts\\ocr-ci.test.mjs:1038:1",
-      "scripts\\ocr-ci.test.mjs:1062:1",
-      "scripts\\ocr-ci.test.mjs:1085:1",
-      "scripts\\ocr-ci.test.mjs:1504:1",
-      "scripts\\ocr-ci.test.mjs:1547:1",
-      "scripts\\ocr-ci.test.mjs:1606:1",
-      "scripts\\ocr-ci.test.mjs:1708:1",
-      "scripts\\ocr-ci.test.mjs:1746:1",
-      "scripts\\ocr-ci.test.mjs:1774:1",
-      "scripts\\ocr-ci.test.mjs:1807:1",
-      "scripts\\ocr-provider.test.mjs:48:1",
-      "scripts\\ocr-provider.test.mjs:63:1"
-    ]
-  },
-  "current_main_feature_ci": {
-    "counts": {
-      "tests": 127,
-      "pass": 127,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
-    },
-    "failure_locations": []
-  },
-  "current_main_integration": {
-    "patch_applies_cleanly": true,
-    "pr38_assets_unchanged": true,
-    "verify_exit": 0,
-    "checks": {
-      "ci_exit": 0,
-      "audits": [
-        {
-          "check": "security:scan",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:contracts",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:client",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:bundle",
-          "exit_code": 0
-        }
-      ],
-      "worker_exit": 0
-    },
-    "assets": {
-      "base": "57e6bff1882301376b604d43d30a252b1914dc07",
-      "protectedPaths": [
-        "index.html",
-        "public/assets/landing",
-        "scripts/product-browser-check.py",
-        "src/components/landing",
-        "src/lib/public-metadata.ts"
-      ],
-      "changedProtectedPaths": [],
-      "assetCount": 16,
-      "assetsByteMatch": true
-    },
-    "browser": {
-      "mode": "local-synthetic-only",
-      "browser": "headless Chromium",
-      "passes": [
-        {
-          "name": "Partner A",
-          "unoSharePercentage": 75,
-          "uloSharePercentage": 25,
-          "licenseId": "fixture-pass-license-1"
-        },
-        {
-          "name": "Partner B",
-          "unoSharePercentage": 30,
-          "uloSharePercentage": 70,
-          "licenseId": "fixture-pass-license-2"
-        }
-      ],
-      "asymmetricProviderUnoConversions": [
-        55,
-        75
-      ],
-      "repeatedCancelledEdits": true,
-      "rotationPreservesPause": true,
-      "pauseResume": true,
-      "errors": [],
-      "views": [
-        {
-          "width": 375,
-          "overflow": false,
-          "screenshot": "portal-375.png"
-        },
-        {
-          "width": 768,
-          "overflow": false,
-          "screenshot": "portal-768.png"
-        },
-        {
-          "width": 1280,
-          "overflow": false,
-          "screenshot": "portal-1280.png"
-        },
-        {
-          "width": 1440,
-          "overflow": false,
-          "screenshot": "portal-1440.png"
-        }
-      ]
-    }
-  },
-  "pre_port_feature_bff": {
-    "counts": {
-      "tests": 1141,
-      "pass": 1130,
-      "fail": 11
-    },
-    "failure_locations": [
-      "server\\account-plan-render.test.mjs:1:1",
-      "server\\audit-log.test.mjs:322:3",
-      "server\\auth-persistence.test.mjs:11:1",
-      "server\\auth-persistence.test.mjs:31:1",
-      "server\\earning-license-history.test.mjs:57:1",
-      "server\\production-http.test.mjs:67:1",
-      "server\\public-entry.test.mjs:1:1",
-      "server\\session-client.test.mjs:1:1",
-      "server\\session-ocr.test.mjs:1:1",
-      "server\\storage\\d1-license-pass-store.test.mjs:127:1",
-      "server\\tenant-directory.test.mjs:129:1",
-      "server\\wallet-session.test.mjs:192:1"
-    ]
-  },
-  "pre_port_feature_ci": {
-    "counts": {
-      "tests": 119,
-      "pass": 93,
-      "fail": 26
-    },
-    "failure_locations": [
-      "scripts\\deploy-workflow.test.mjs:1:1",
-      "scripts\\nightly-review-range.test.mjs:94:1",
-      "scripts\\nightly-review-range.test.mjs:113:1",
-      "scripts\\nightly-review-range.test.mjs:140:1",
-      "scripts\\nightly-review-range.test.mjs:155:1",
-      "scripts\\nightly-review-range.test.mjs:189:1",
-      "scripts\\nightly-review-range.test.mjs:204:1",
-      "scripts\\nightly-review-range.test.mjs:222:1",
-      "scripts\\nightly-review-range.test.mjs:258:1",
-      "scripts\\nightly-review-range.test.mjs:295:1",
-      "scripts\\ocr-ci.test.mjs:735:1",
-      "scripts\\ocr-ci.test.mjs:844:1",
-      "scripts\\ocr-ci.test.mjs:943:1",
-      "scripts\\ocr-ci.test.mjs:986:1",
-      "scripts\\ocr-ci.test.mjs:1038:1",
-      "scripts\\ocr-ci.test.mjs:1062:1",
-      "scripts\\ocr-ci.test.mjs:1085:1",
-      "scripts\\ocr-ci.test.mjs:1504:1",
-      "scripts\\ocr-ci.test.mjs:1547:1",
-      "scripts\\ocr-ci.test.mjs:1606:1",
-      "scripts\\ocr-ci.test.mjs:1708:1",
-      "scripts\\ocr-ci.test.mjs:1746:1",
-      "scripts\\ocr-ci.test.mjs:1774:1",
-      "scripts\\ocr-ci.test.mjs:1807:1",
-      "scripts\\ocr-provider.test.mjs:48:1",
-      "scripts\\ocr-provider.test.mjs:63:1"
-    ]
-  },
-  "pre_port_current_main_feature_bff": {
-    "counts": {
-      "tests": 1141,
-      "pass": 1130,
-      "fail": 11
-    },
-    "failure_locations": [
-      "server\\account-plan-render.test.mjs:1:1",
-      "server\\audit-log.test.mjs:322:3",
-      "server\\auth-persistence.test.mjs:11:1",
-      "server\\auth-persistence.test.mjs:31:1",
-      "server\\earning-license-history.test.mjs:57:1",
-      "server\\production-http.test.mjs:67:1",
-      "server\\public-entry.test.mjs:1:1",
-      "server\\session-client.test.mjs:1:1",
-      "server\\session-ocr.test.mjs:1:1",
-      "server\\storage\\d1-license-pass-store.test.mjs:127:1",
-      "server\\tenant-directory.test.mjs:129:1",
-      "server\\wallet-session.test.mjs:192:1"
-    ]
-  },
-  "pre_port_current_main_feature_ci": {
-    "counts": {
-      "tests": 119,
-      "pass": 93,
-      "fail": 26
-    },
-    "failure_locations": [
-      "scripts\\deploy-workflow.test.mjs:1:1",
-      "scripts\\nightly-review-range.test.mjs:94:1",
-      "scripts\\nightly-review-range.test.mjs:113:1",
-      "scripts\\nightly-review-range.test.mjs:140:1",
-      "scripts\\nightly-review-range.test.mjs:155:1",
-      "scripts\\nightly-review-range.test.mjs:189:1",
-      "scripts\\nightly-review-range.test.mjs:204:1",
-      "scripts\\nightly-review-range.test.mjs:222:1",
-      "scripts\\nightly-review-range.test.mjs:258:1",
-      "scripts\\nightly-review-range.test.mjs:295:1",
-      "scripts\\ocr-ci.test.mjs:735:1",
-      "scripts\\ocr-ci.test.mjs:844:1",
-      "scripts\\ocr-ci.test.mjs:943:1",
-      "scripts\\ocr-ci.test.mjs:986:1",
-      "scripts\\ocr-ci.test.mjs:1038:1",
-      "scripts\\ocr-ci.test.mjs:1062:1",
-      "scripts\\ocr-ci.test.mjs:1085:1",
-      "scripts\\ocr-ci.test.mjs:1504:1",
-      "scripts\\ocr-ci.test.mjs:1547:1",
-      "scripts\\ocr-ci.test.mjs:1606:1",
-      "scripts\\ocr-ci.test.mjs:1708:1",
-      "scripts\\ocr-ci.test.mjs:1746:1",
-      "scripts\\ocr-ci.test.mjs:1774:1",
-      "scripts\\ocr-ci.test.mjs:1807:1",
-      "scripts\\ocr-provider.test.mjs:48:1",
-      "scripts\\ocr-provider.test.mjs:63:1"
-    ]
-  },
-  "pre_port_current_main_integration": {
-    "patch_applies_cleanly": true,
-    "pr38_assets_unchanged": true,
-    "lint_build": 0,
-    "checks": {
-      "ci_exit": 1,
-      "audits": [
-        {
-          "check": "security:scan",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:contracts",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:client",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:bundle",
-          "exit_code": 0
-        }
-      ],
-      "worker_exit": 0
-    }
-  },
-  "authorized_windows_port": {
-    "source_commit": "4e9f61e202fb98e59e646012dd851863a7c78a21",
-    "files": [
-      "package.json",
-      "scripts/deploy-workflow.test.mjs",
-      "scripts/nightly-review-range.mjs",
-      "scripts/nightly-review-range.test.mjs",
-      "scripts/ocr-ci-config.mjs",
-      "scripts/ocr-ci-review.mjs",
-      "scripts/ocr-ci.test.mjs",
-      "scripts/ocr-provider.mjs",
-      "scripts/ocr-provider.test.mjs",
-      "server/account-plan-render.test.mjs",
-      "server/audit-log.test.mjs",
-      "server/earning-license-history.mjs",
-      "server/earning-license-history.test.mjs",
-      "server/performance-benchmark.mjs",
-      "server/private-file.mjs",
-      "server/private-file.test.mjs",
-      "server/production-config.mjs",
-      "server/production-config.test.mjs",
-      "server/public-entry.test.mjs",
-      "server/session-client.test.mjs",
-      "server/session-ocr.test.mjs",
-      "server/storage/audit-store.mjs",
-      "server/storage/d1-license-pass-store.test.mjs",
-      "server/storage/file-path.mjs",
-      "server/tenant-directory.mjs",
-      "server/tenant-directory.test.mjs",
-      "server/wallet-session-store.mjs",
-      "server/wallet-session.test.mjs"
-    ],
-    "excluded": [
-      "docs/full-suite-portability.md",
-      "docs/suggested-replies-investigation.md"
-    ],
-    "parent_feature_imported": false,
-    "assertions_weakened": false,
-    "tests_skipped": 0,
-    "task_2_altered": false
-  },
-  "final_verification": {
-    "verify_exit": 0,
-    "typecheck_exit": 0,
+  "date": "2026-10-03",
+  "executionEnvironment": "unetwork-uno-dashboard cloud; Node 24.19.0; Linux",
+  "sourceHead": "b1aeaff00dcece235f719398224e20951cc52914",
+  "main": "a106a4945c65defd327a54935f608ef02d611598",
+  "implementationHead": "350636936cff54d0180f83800c5ae635e60236cd",
+  "verification": {
+    "command": "NODE_USE_ENV_PROXY=1 npm run verify",
+    "status": "passed",
     "bff": {
-      "tests": 1164,
-      "pass": 1164,
-      "fail": 0,
+      "tests": 1323,
+      "passed": 1323,
+      "failed": 0,
       "skipped": 0,
       "cancelled": 0
     },
     "ci": {
-      "tests": 127,
-      "pass": 127,
-      "fail": 0,
+      "tests": 128,
+      "passed": 128,
+      "failed": 0,
       "skipped": 0,
       "cancelled": 0
     },
-    "focused": {
-      "tests": 157,
-      "pass": 157,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
+    "focusedLicensePassTests": 126,
+    "productionDependencyAudit": "0 vulnerabilities",
+    "bundleAudit": {
+      "assetsScanned": 85,
+      "complete": true,
+      "assetFetchFailures": 0
     },
-    "worker_dry_runs": {
-      "production": 0,
-      "staging": 0,
-      "development": 0,
-      "typecheck": 0
+    "publicCanary": {
+      "kyc.countries": 200,
+      "bridge.config": 200
     },
-    "browser_exit": 0,
-    "production_dependency_vulnerabilities": 0,
-    "development_dependency_findings": {
-      "info": 0,
-      "low": 0,
-      "moderate": 2,
-      "high": 2,
-      "critical": 0,
-      "total": 4
-    },
-    "migration_0016": {
-      "remote_applied": false,
-      "working_file_sha256": "51873b7d8c98d2631f063d82ec73e7fa18f6a4a3499e0c9c1fd3dc59bb3fdb08",
-      "git_blob_sha256": "fbbed7ac8e824d022ce013e2a22b37dc9b117e1d36e9c50e4a8795a08fbc4e5e"
-    },
-    "public_issuance_enabled": false
+    "workerDryRuns": [
+      "development",
+      "staging",
+      "production"
+    ]
   },
-  "pre_review_feature_bff": {
-    "counts": {
-      "tests": 1149,
-      "pass": 1149,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
+  "browser": {
+    "licensePass": "passed; 375/768/1280/1440; lost save/create response and stale edit recovery",
+    "settings": {
+      "flows": 11,
+      "layouts": 8
     },
-    "failure_locations": []
+    "lunaSettings": 32,
+    "lunaSupport": 52,
+    "messageDrafting": 124,
+    "rememberDevice": 32,
+    "externalProviderWrites": 0
   },
-  "pre_review_feature_ci": {
-    "counts": {
-      "tests": 127,
-      "pass": 127,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
-    },
-    "failure_locations": []
+  "ci": {
+    "head": "350636936cff54d0180f83800c5ae635e60236cd",
+    "runId": 37094435696,
+    "conclusion": "success"
   },
-  "pre_review_current_main_feature_bff": {
-    "counts": {
-      "tests": 1149,
-      "pass": 1149,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
-    },
-    "failure_locations": []
-  },
-  "pre_review_current_main_feature_ci": {
-    "counts": {
-      "tests": 127,
-      "pass": 127,
-      "fail": 0,
-      "skipped": 0,
-      "cancelled": 0
-    },
-    "failure_locations": []
-  },
-  "pre_review_current_main_integration": {
-    "patch_applies_cleanly": true,
-    "pr38_assets_unchanged": true,
-    "verify_exit": 0,
-    "checks": {
-      "ci_exit": 0,
-      "audits": [
-        {
-          "check": "security:scan",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:contracts",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:client",
-          "exit_code": 0
-        },
-        {
-          "check": "audit:bundle",
-          "exit_code": 0
-        }
-      ],
-      "worker_exit": 0
-    },
-    "assets": {
-      "base": "57e6bff1882301376b604d43d30a252b1914dc07",
-      "protectedPaths": [
-        "index.html",
-        "public/assets/landing",
-        "scripts/product-browser-check.py",
-        "src/components/landing",
-        "src/lib/public-metadata.ts"
-      ],
-      "changedProtectedPaths": [],
-      "assetCount": 16,
-      "assetsByteMatch": true
-    },
-    "browser": {
-      "mode": "local-synthetic-only",
-      "browser": "headless Chromium",
-      "passes": [
-        {
-          "name": "Partner A",
-          "unoSharePercentage": 75,
-          "uloSharePercentage": 25,
-          "licenseId": "fixture-pass-license-1"
-        },
-        {
-          "name": "Partner B",
-          "unoSharePercentage": 30,
-          "uloSharePercentage": 70,
-          "licenseId": "fixture-pass-license-2"
-        }
-      ],
-      "repeatedCancelledEdits": true,
-      "rotationPreservesPause": true,
-      "pauseResume": true,
-      "errors": [],
-      "views": [
-        {
-          "width": 375,
-          "overflow": false,
-          "screenshot": "portal-375.png"
-        },
-        {
-          "width": 768,
-          "overflow": false,
-          "screenshot": "portal-768.png"
-        },
-        {
-          "width": 1280,
-          "overflow": false,
-          "screenshot": "portal-1280.png"
-        },
-        {
-          "width": 1440,
-          "overflow": false,
-          "screenshot": "portal-1440.png"
-        }
-      ]
-    }
-  },
-  "pre_review_focused": {
-    "counts": {
-      "tests": 89,
-      "pass": 89,
-      "fail": 0
-    },
-    "failure_locations": []
-  },
-  "review_findings_corrected": {
-    "split_inversion": {
-      "provider_share_is": "UNO",
-      "storage_values_preserved": true,
-      "independent_fixture": "server/fixtures/license-pass-provider-splits.json",
-      "provider_uno_cases": [
-        55,
-        75
-      ],
-      "browser_ulo_inputs": [
-        45,
-        25
-      ]
-    },
-    "duplicate_session_failure": {
-      "atomic_unstarted_cleanup": true,
-      "coverage": [
-        "late failure during blocked create",
-        "late failure after settlement",
-        "cleanup versus activation CAS in both orders",
-        "D1 transaction rollback"
-      ]
-    },
-    "early_rotation": {
-      "presented_hash_retained": true,
-      "checked_before_activation_and_each_provider_command": true,
-      "session_lookup_window_covered": true
-    },
-    "legacy_public_claim": {
-      "kill_switch": true,
-      "rate_limiter": true,
-      "disabled_admissions": 0,
-      "internal_reservation_seam_preserved": true
-    },
-    "sibling_pool_count": {
-      "selected_pass_scope": true,
-      "public_and_owner_views_covered": true
-    },
-    "new_regression_tests": 15,
-    "independent_re_review": "requested by parent; pending"
-  },
-  "local_commits": {
-    "feature": "e3196a156d6ae4c0d43233a7f4b3d16692337f49",
-    "authorized_windows_port": "d222d8d5b2fc235dd9b88d11692e11403cc6e91f"
+  "officialCodeReview": "requested; completion is tracked on PR39 and must match the final remote head",
+  "published": "feature branch only; PR39 is the single merge path",
+  "built": true,
+  "tested": true,
+  "deployed": false,
+  "live": false,
+  "remoteMigrationApplied": false,
+  "holds": [
+    "real license issuance off",
+    "paid billing off",
+    "nightly digest investigation paused",
+    "reward review gate closed"
+  ],
+  "trialSource": {
+    "libraryFile": "libfile_ca367f1a5bfc8191b6494ccb8b2de71f",
+    "expectedHead": "99034146d4f9e68616e51751cc93fa4c8b8691c9",
+    "state": "blocked: prescribed materialization failed twice; no bytes or hash verified; no source imported"
   }
 }
