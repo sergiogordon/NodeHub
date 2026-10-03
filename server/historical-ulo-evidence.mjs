@@ -47,6 +47,9 @@ export function evaluateHistoricalUloEvidence({ expected, snapshot, contract, no
   if (!plain(snapshot) || snapshot.version !== HISTORICAL_ULO_CONTRACT_VERSION || snapshot.contractId !== contract.id
     || snapshot.contractRevision !== contract.revision || snapshot.basis !== contract.basis || snapshot.unit !== "UP"
     || !id(snapshot.snapshotId) || !id(snapshot.revision) || !samePeriod(snapshot.period, expected.period)
+    || !Array.isArray(snapshot.rewardCategories) || snapshot.rewardCategories.length !== expected.rewardCategories.length
+    || new Set(snapshot.rewardCategories).size !== expected.rewardCategories.length
+    || snapshot.rewardCategories.some(category => !expected.rewardCategories.includes(category))
     || !["tenantId", "claimantSubject", "ownerSubject", "licenseId", "leaseId", "policyId"].every(key => snapshot[key] === expected[key])) return unknown("SOURCE_BINDING_MISMATCH");
   const observed = instant(snapshot.observedAt), finalized = instant(snapshot.finalizedAt);
   if (!Number.isSafeInteger(nowMs) || observed === null || finalized === null || observed > nowMs
@@ -57,6 +60,8 @@ export function evaluateHistoricalUloEvidence({ expected, snapshot, contract, no
     || snapshot.coverage.terminalPageConfirmed !== true || !Array.isArray(snapshot.rows) || snapshot.rows.length > 200000
     || snapshot.coverage.expectedRowCount !== snapshot.rows.length) return unknown("EARNINGS_COVERAGE_UNKNOWN");
   const seen = new Set();
+  const byId = new Map(snapshot.rows.filter(plain).map(row => [row.id, row]));
+  const leaseRevisions = new Map();
   let total = 0n;
   for (const row of snapshot.rows) {
     if (!plain(row) || !id(row.id) || seen.has(row.id) || !micros(row.amountMicros)
@@ -68,6 +73,11 @@ export function evaluateHistoricalUloEvidence({ expected, snapshot, contract, no
     const earned = instant(row.earnedAt);
     if (earned === null || earned < instant(expected.period.startAt) || earned >= instant(expected.period.endAt)) return unknown("ALLOCATION_PERIOD_MISMATCH");
     const amount = BigInt(row.amountMicros);
+    if (row.kind === "adjustment") {
+      const original = byId.get(row.adjustsAllocationId);
+      if (!original || original.kind !== "earning" || !["licenseId", "leaseId", "category", "beneficiarySubject", "perspective", "type", "earnedAt"].every(key => original[key] === row[key])
+        || (contract.basis === "historical-owner-share" && original.historicalLease?.revision !== row.historicalLease?.revision)) return unknown("CORRECTION_BINDING_UNVERIFIED");
+    }
     if (contract.basis === "direct-ulo-credit") {
       if (row.type !== "license_operator" || row.beneficiarySubject !== expected.claimantSubject
         || row.perspective !== "ulo-net-credit") return unknown("CLAIMANT_ATTRIBUTION_UNVERIFIED");
@@ -84,6 +94,9 @@ export function evaluateHistoricalUloEvidence({ expected, snapshot, contract, no
         || lease.unoShareBps + lease.uloShareBps !== 10000
         || contract.rounding !== "per-allocation-half-away-from-zero"
         || contract.shareParity !== "same-gross-basis-no-recipient-adjustments") return unknown("HISTORICAL_SPLIT_UNVERIFIED");
+      const leaseIdentity = JSON.stringify(["leaseId", "licenseId", "ownerSubject", "operatorSubject", "validFrom", "validThrough", "unoShareBps", "uloShareBps"].map(key => lease[key]));
+      if (leaseRevisions.has(lease.revision) && leaseRevisions.get(lease.revision) !== leaseIdentity) return unknown("HISTORICAL_LEASE_REVISION_CONFLICT");
+      leaseRevisions.set(lease.revision, leaseIdentity);
       total += roundedRatio(amount, lease.uloShareBps, lease.unoShareBps);
     }
   }

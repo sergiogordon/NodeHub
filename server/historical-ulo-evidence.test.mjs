@@ -52,6 +52,8 @@ const mutations = {
   "end boundary excluded": input => { input.snapshot.rows[0].earnedAt = input.expected.period.endAt; },
   "referral outside policy": input => { input.snapshot.rows[0].category = "referral"; },
   "wrong lease": input => { input.snapshot.rows[0].leaseId = "other_lease"; },
+  "missing category filter": input => { delete input.snapshot.rewardCategories; },
+  "different empty category filter": input => { input.snapshot.rows = []; input.snapshot.coverage.expectedRowCount = 0; input.snapshot.rewardCategories = ["referral"]; },
   "correction without original binding": input => { input.snapshot.rows[0].kind = "adjustment"; },
 };
 for (const [name, mutate] of Object.entries(mutations)) test(`fails closed: ${name}`, () => {
@@ -71,4 +73,21 @@ test("empty complete evidence differs from missing evidence; repeated evaluation
   const input = fixture(); input.snapshot.rows = []; input.snapshot.coverage.expectedRowCount = 0;
   const result = evaluateHistoricalUloEvidence(input); assert.equal(result.amount.valueMicros, "0");
   assert.deepEqual(evaluateHistoricalUloEvidence(input), result); assert.equal(evaluateHistoricalUloEvidence({ ...input, snapshot: null }).amount, null);
+});
+test("correction targets require covered originals with the same attribution and effective earning instant", () => {
+  for (const mutate of [
+    input => { input.snapshot.rows[1].adjustsAllocationId = "absent"; },
+    input => { input.snapshot.rows[1].adjustsAllocationId = "correction_1"; },
+    input => { input.expected.rewardCategories = input.snapshot.rewardCategories = ["task", "other_task"]; input.snapshot.rows[1].category = "other_task"; },
+    input => { input.snapshot.rows[1].earnedAt = "2026-09-21T00:00:00Z"; },
+  ]) {
+    const input = fixture(); input.snapshot.rows.push({ ...input.snapshot.rows[0], id: "correction_1", kind: "adjustment", adjustsAllocationId: "allocation_1", amountMicros: "-1" }); input.snapshot.coverage.expectedRowCount = 2;
+    mutate(input); assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
+  }
+});
+test("an immutable historical lease revision cannot carry conflicting shares or validity bounds", () => {
+  for (const mutate of [lease => { lease.unoShareBps = 5000; lease.uloShareBps = 5000; }, lease => { lease.validFrom = "2026-09-02T00:00:00Z"; }]) {
+    const input = fixture("historical-owner-share"); input.snapshot.rows.push({ ...input.snapshot.rows[0], id: "allocation_2", historicalLease: { ...input.snapshot.rows[0].historicalLease } }); input.snapshot.coverage.expectedRowCount = 2;
+    mutate(input.snapshot.rows[1].historicalLease); assert.equal(evaluateHistoricalUloEvidence(input).amount, null);
+  }
 });
