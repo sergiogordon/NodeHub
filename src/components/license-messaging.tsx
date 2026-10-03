@@ -4,7 +4,7 @@ import { confirmLicenseMessage, createSupportRun, submitSupportRunFeedback, reco
 import { formatDate, formatTimestampUtc, formatRewards } from "../lib/reward-format";
 import { supportRunAttempts } from "../lib/support-run-attempts";
 import type { SupportDataView } from "../lib/support-data";
-import { clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
+import { acceptMessageDeliveryReceipt, clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
 import { startResourceRead, type Resource } from "../lib/resource-state";
@@ -263,6 +263,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const [preview, setPreview] = useState<LicenseMessagePreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const processedReceipt = useRef("");
   const [notice, setNotice] = useState("");
   const [messageQuery, setMessageQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -354,8 +355,18 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
 
   useEffect(() => {
     const snapshot = result?.identity === readIdentity ? result.data : null;
-    if (typeof snapshot?.deliveryUnconfirmed === "boolean") setUncertain(snapshot.deliveryUnconfirmed);
-  }, [result, readIdentity]);
+    if (!result?.loading && !result?.refreshing && !result?.error && !result?.refreshError && typeof snapshot?.deliveryUnconfirmed === "boolean") setUncertain(snapshot.deliveryUnconfirmed);
+    const receipt = snapshot?.deliveryReceipt;
+    if (!receipt || result?.loading || result?.refreshing || result?.error || result?.refreshError || draftHydratedKey !== draftKey) return;
+    const key = `${draftKey}:${receipt.messageId}`;
+    if (processedReceipt.current === key) return;
+    processedReceipt.current = key;
+    if (!acceptMessageDeliveryReceipt(identity, draftStorageKey, receipt.messageId)) return;
+    setPreview(null); setUncertain(false);
+    if (draft.trim() === receipt.body) { setDraft(""); clearMessageDraft(identity, draftStorageKey); setSupportRun(null); setAssistApplied(false); }
+    setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(receipt.sentAt)} UTC.`);
+    onSent?.();
+  }, [result, readIdentity, draftHydratedKey, draftKey, draft, identity, draftStorageKey, onSent]);
 
   const current = result?.identity === readIdentity ? result : null;
   if (!current || (current.loading && !current.data)) return <Card aria-busy="true"><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license messaging…</CardContent></Card>;
@@ -445,7 +456,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     try {
       const value = await confirmLicenseMessage(preview.confirmationId, licenseId, controller.signal);
       if (controller.signal.aborted) return;
-      if (value.state === "verified") { setDraft(""); clearMessageDraft(identity, draftStorageKey); setUncertain(false); setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`); setRetry(count => count + 1); onSent?.(); }
+      if (value.state === "verified") { setDraft(""); clearMessageDraft(identity, draftStorageKey); if (value.messageId) acceptMessageDeliveryReceipt(identity, draftStorageKey, value.messageId); setPreview(null); setSupportRun(null); setAssistApplied(false); setUncertain(false); setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`); setRetry(count => count + 1); onSent?.(); }
       else { setUncertain(true); setNotice("The upstream result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); }
     } catch (error) { if (!controller.signal.aborted) { setUncertain(true); setNotice("The message result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
     finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }

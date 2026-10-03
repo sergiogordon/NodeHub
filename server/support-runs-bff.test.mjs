@@ -36,7 +36,7 @@ async function harness(t, gates = {}) {
     { id: "owner-question", conversationId: "conversation-one", senderUserId: "uno-one", body: "What is the model and Android version?", sentAt: "2026-10-02T09:00:00Z", readAt: null },
     { id: "latest-message", conversationId: "conversation-one", senderUserId: "ulo-one", body: state.inbound ?? "Tecno Pop 20, Android15. I wanted to run a second license.", sentAt: "2026-10-02T10:00:00Z", readAt: null },
     ...(state.hasNewReply ? [{ id: "new-owner-reply", conversationId: "conversation-one", senderUserId: "uno-one", body: "Answered", sentAt: "2026-10-02T11:00:00Z", readAt: null }] : []),
-    ...(state.sentMessage ? [state.sentMessage] : []),
+    ...(state.sentMessage && !state.hideSentMessage ? [state.sentMessage] : []),
   ] });
   const upstreamFetch = async (url, options = {}) => {
     const parsed = new URL(url);
@@ -74,6 +74,7 @@ async function harness(t, gates = {}) {
       assert.deepEqual(Object.keys(body).sort(), ["body", "leaseId"]);
       assert.equal(body.leaseId, "lease-one");
       state.sentMessage = { id: "sent-message", conversationId: "conversation-one", senderUserId: "uno-one", body: body.body, sentAt: new Date().toISOString(), readAt: null };
+      if (gates.ambiguousSend) state.hideSentMessage = true;
       return Response.json({ message: state.sentMessage });
     }
     throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
@@ -137,6 +138,27 @@ test("hosted messaging requires both durable duplicate-protection indexes and re
   const preview = await h.call("/api/licenses/messaging/send/preview", { licenseId: "license-one", page: 1, body: "Reviewed fixture reply" });
   assert.equal(preview.status, 503); assert.equal(preview.body.error.code, "MESSAGING_STORAGE_UNAVAILABLE");
   assert.equal(h.state.sends ?? 0, 0);
+});
+
+test("read-only delayed-send reconciliation persists the model delivery ledger and a replayable public receipt", async t => {
+  const h = await configuredLuna(t, { ambiguousSend: true, env: { NODEHUB_DEPLOYMENT: "cloudflare-workers", NODEHUB_REVIEWED_MESSAGING: "1" } });
+  const read = await h.call("/api/licenses/messaging?licenseId=license-one&page=1");
+  const run = (await h.call(route, { ...h.input, conversationId: read.body.data.conversationRef })).body.data;
+  assert.equal((await h.call(`${route}/${run.runId}/feedback`, { decision: "approved_unchanged", finalReply: run.customerDraft })).status, 200);
+  const preview = await h.call("/api/licenses/messaging/send/preview", { licenseId: "license-one", page: 1, body: run.customerDraft, supportRunId: run.runId });
+  const confirmed = await h.call("/api/licenses/messaging/send/confirm", { confirmationId: preview.body.confirmationId });
+  assert.equal(confirmed.body.state, "unconfirmed"); assert.equal(h.state.sends, 1);
+  assert.equal((await h.call(`${route}/${run.runId}`)).body.data.verifiedSentAt, null);
+  h.state.hideSentMessage = false; h.restart();
+  const recovered = await h.call("/api/licenses/messaging?licenseId=license-one&page=1");
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+  assert.equal(recovered.body.data.deliveryUnconfirmed, false);
+  assert.deepEqual(recovered.body.data.deliveryReceipt, { messageId: "sent-message", sentAt: h.state.sentMessage.sentAt, body: run.customerDraft });
+  assert.equal(recovered.body.deliveryReceipt, undefined, "internal model run binding is removed");
+  assert.ok((await h.call(`${route}/${run.runId}`)).body.data.verifiedSentAt);
+  h.restart();
+  assert.deepEqual((await h.call("/api/licenses/messaging?licenseId=license-one&page=1")).body.data.deliveryReceipt, recovered.body.data.deliveryReceipt);
+  assert.equal(h.state.sends, 1, "GET reconciliation and receipt replay never dispatch");
 });
 
 test("the live provider's omitted conversation license ID remains bound through verified ownership and lease before drafting", async t => {

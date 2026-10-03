@@ -2461,7 +2461,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await licenseMessaging.read(sessionContext, url.searchParams);
           const session = await walletSessions.requireSession(sessionContext);
+          const receipt = result.deliveryReceipt;
+          delete result.deliveryReceipt;
+          if (receipt) {
+            if (receipt.supportRunId) await supportRuns.verifiedSent({ session, runId: receipt.supportRunId, body: receipt.supportRunBody, sentAt: receipt.sentAt });
+            result.data.deliveryReceipt = { messageId: receipt.messageId, sentAt: receipt.sentAt, body: receipt.body };
+          }
           result.data.replyAssist = { mode: await supportAssistEnabled(session) ? "model" : "legacy", provider: "openai-responses", model: "gpt-6-luna" };
+          walletSessions.assertCurrentSession(sessionContext, session);
           json(res, 200, result, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);

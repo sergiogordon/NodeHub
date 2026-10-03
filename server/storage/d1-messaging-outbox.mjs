@@ -74,5 +74,14 @@ export function createD1MessagingOutbox({ db, storageKey, now = Date.now } = {})
     if (result?.success === false || result?.meta?.changes !== 1) throw new ProviderError("MESSAGING_CONFIRMATION_CHANGED", 409);
     return { row, value };
   }
-  return Object.freeze({ ready, put, load, unresolved, transition });
+  async function latestVerified(session, scopeHash) {
+    await ready();
+    const row = await db.prepare("SELECT * FROM messaging_outbox WHERE tenant_id = ? AND subject_id = ? AND scope_hash = ? AND state = 'verified' ORDER BY updated_at DESC, confirmation_hash DESC LIMIT 1")
+      .bind(session.tenantId, session.subjectId, scopeHash).first();
+    if (!row) return null;
+    const value = JSON.parse(await openString(await key, row.payload, aad(row)));
+    if (value.scopeHash !== scopeHash || value.inputHash !== row.input_hash || value.expiresAt !== row.expires_at || value.result?.state !== "verified") throw failed("MESSAGING_STORAGE_INVALID");
+    return { row, value };
+  }
+  return Object.freeze({ ready, put, load, unresolved, latestVerified, transition });
 }

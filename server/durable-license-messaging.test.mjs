@@ -12,7 +12,7 @@ const selection = { licenseId: "synthetic-license", page: 1 };
 function harness(t) {
   const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
   const state = { now: Date.parse("2026-10-03T16:00:00Z"), session: { tenantId: "synthetic-tenant", subjectId: "uno", accessToken: "synthetic-access" }, sessionHash: hash("browser-session"),
-    leaseId: "lease-one", conversationId: "conversation-one", eligible: true, optedIn: true, archived: false, sends: 0, mode: "ok", readFails: false,
+    leaseId: "lease-one", conversationId: "conversation-one", eligible: true, optedIn: true, archived: false, sends: 0, mode: "ok", readFails: false, participant: "ulo", expectedParticipant: "ulo",
     messages: [{ id: "message-one", conversationId: "conversation-one", senderUserId: "ulo", body: "The app is open on Wi-Fi", sentAt: "2026-10-03T15:00:00Z", readAt: null }] };
   const dependencies = {
     now: () => state.now,
@@ -21,12 +21,12 @@ function harness(t) {
       confirmationSessionKey: () => state.sessionHash },
     readOwnedMessagingTarget: async () => {
       if (state.ownershipFailure) throw new ProviderError("LICENSE_OWNER_UNVERIFIED", 403);
-      return { ...selection, alias: "Synthetic device", leaseId: state.leaseId, conversationId: state.conversationId, eligibility: { isEligible: state.eligible, reason: "MESSAGING_NOT_ELIGIBLE", unoOptedIn: true, uloOptedIn: state.optedIn, uloUserId: "ulo" } };
+      return { ...selection, alias: "Synthetic device", leaseId: state.leaseId, conversationId: state.conversationId, ...(state.summaryParticipant ? { conversation: { uloUserId: state.summaryParticipant } } : {}), eligibility: { isEligible: state.eligible, reason: "MESSAGING_NOT_ELIGIBLE", unoOptedIn: true, uloOptedIn: state.optedIn, uloUserId: state.expectedParticipant } };
     },
     readMessagingConversation: async () => {
       if (state.readFails) throw new ProviderError("PROVIDER_NETWORK_ERROR", 502);
-      return { conversation: { id: state.conversationId, licenseId: selection.licenseId, leaseId: state.leaseId, unoUserId: "uno", uloUserId: "ulo", createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-03T15:00:00Z" },
-        userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: structuredClone(state.messages) };
+      return { conversation: { id: state.conversationId, licenseId: selection.licenseId, leaseId: state.leaseId, unoUserId: "uno", uloUserId: state.participant, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-03T15:00:00Z" },
+        userRole: "uno", myOptIn: true, theirOptIn: state.optedIn, isArchived: state.archived, hasMore: false, messages: structuredClone(state.messages).map(message => message.senderUserId === "ulo" ? { ...message, senderUserId: state.participant } : message) };
     },
     request: async (path, options) => {
       assert.equal(path, "/functions/v1/messaging_send_message"); assert.equal(options.method, "POST");
@@ -157,6 +157,9 @@ test("reload exposes unresolved delivery and fresh exact history reconciles it w
   h.state.messages.push({ id: "delayed-committed-message", conversationId: h.state.conversationId, senderUserId: "uno", body: "Reviewed synthetic reply", sentAt: new Date(h.state.now).toISOString(), readAt: null });
   const recovered = await h.service().read({}, query);
   assert.equal(recovered.data.deliveryUnconfirmed, false); assert.equal(h.state.sends, 1);
+  assert.equal(recovered.deliveryReceipt.body, "Reviewed synthetic reply");
+  assert.equal(recovered.deliveryReceipt.messageId, "delayed-committed-message");
+  assert.deepEqual((await h.service().read({}, query)).deliveryReceipt, recovered.deliveryReceipt, "lost read response still has a durable receipt");
   assert.equal((await h.service().confirm({}, { confirmationId: p.confirmationId })).state, "verified");
   assert.equal(h.state.sends, 1);
 });
@@ -177,4 +180,24 @@ test("hosted single-thread sending requires an existing verified conversation", 
   await assert.rejects(h.preview(h.service()), { code: "MESSAGING_CONVERSATION_REQUIRED" });
   assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM messaging_outbox").first()).count, 0);
   assert.equal(h.state.sends, 0);
+});
+
+test("mismatched or missing participant bindings fail before preview and dispatch", async t => {
+  for (const kind of ["eligibility", "summary", "missing", "changed"]) {
+    const h = harness(t);
+    const preview = kind === "changed" ? await h.preview(h.service()) : null;
+    if (kind === "summary") h.state.summaryParticipant = "foreign-ulo";
+    else if (kind === "missing") h.state.expectedParticipant = null;
+    else h.state.participant = "foreign-ulo";
+    const action = preview ? h.service().confirm({}, { confirmationId: preview.confirmationId }) : h.preview(h.service());
+    await assert.rejects(action, { code: "MESSAGING_PARTICIPANT_MISMATCH" }, kind);
+    assert.equal(h.state.sends, 0);
+  }
+});
+
+test("readback proves a committed message even when the recipient opts out after dispatch", async t => {
+  const h = harness(t); h.state.beforeSend = async () => { h.state.optedIn = false; };
+  const preview = await h.preview(h.service());
+  assert.equal((await h.service().confirm({}, { confirmationId: preview.confirmationId })).state, "verified");
+  await assert.rejects(h.preview(h.service())); assert.equal(h.state.sends, 1);
 });

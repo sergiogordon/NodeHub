@@ -29,13 +29,16 @@ export function createDurableLicenseMessaging(dependencies) {
     if (await sessions.requireSession(context) !== session) throw failed("SIGN_IN_REQUIRED", 401);
     return { session, target };
   }
-  async function conversation(session, target) {
+  async function conversation(session, target, { sendable = true } = {}) {
     const record = target.conversationId ? await readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
     if (record) {
       normalizeMessagingConversation(record, { licenseId: target.licenseId, leaseId: target.leaseId, subjectId: session.subjectId });
-      if (record.isArchived || record.conversation?.unoBlockedAt || record.conversation?.uloBlockedAt) throw failed("MESSAGING_BLOCKED");
-      if (record.myOptIn === false) throw failed("MY_OPT_IN_REQUIRED");
-      if (record.theirOptIn === false) throw failed("THEIR_OPT_IN_REQUIRED");
+      const participant = record.conversation.uloUserId;
+      const expected = [target.eligibility?.uloUserId, target.conversation?.uloUserId].filter(value => value != null);
+      if (!expected.length || expected.some(value => value !== participant)) throw failed("MESSAGING_PARTICIPANT_MISMATCH", 502);
+      if (sendable && (record.isArchived || record.conversation?.unoBlockedAt || record.conversation?.uloBlockedAt)) throw failed("MESSAGING_BLOCKED");
+      if (sendable && record.myOptIn === false) throw failed("MY_OPT_IN_REQUIRED");
+      if (sendable && record.theirOptIn === false) throw failed("THEIR_OPT_IN_REQUIRED");
     }
     return record;
   }
@@ -65,7 +68,7 @@ export function createDurableLicenseMessaging(dependencies) {
     try {
       const current = await owned(context, value.selection);
       if (current.session !== session || current.target.leaseId !== value.leaseId || (current.target.conversationId ?? null) !== value.conversationId) throw failed("MESSAGING_TARGET_CHANGED");
-      const after = current.target.conversationId ? await readMessagingConversation(session, { ...current.target, subjectId: session.subjectId }) : null;
+      const after = await conversation(session, current.target, { sendable: false });
       if (scope(session, current.target, after) !== value.scopeHash) throw failed("MESSAGING_TARGET_CHANGED");
       if (after) normalizeMessagingConversation(after, { licenseId: value.licenseId, leaseId: value.leaseId, subjectId: session.subjectId });
       const sent = sentMessageFromConversation(after, { body: value.body, beforeIds: new Set(value.beforeIds), responseMessage, subjectId: session.subjectId });
@@ -138,6 +141,10 @@ export function createDurableLicenseMessaging(dependencies) {
       if (pending && (pending.row.state === "unconfirmed" || pending.row.updated_at <= now() - 300000)) {
         unresolved = (await readback(context, session, pending)).state !== "verified";
       }
+      // Persisted receipts also survive a lost reconciliation response. BFF
+      // records model delivery before exposing this owner-scoped receipt.
+      const verified = result.data.draftScope ? await outbox.latestVerified(session, result.data.draftScope) : null;
+      if (verified) result.deliveryReceipt = { ...verified.value.result, body: verified.value.body };
       sessions.assertCurrentSession(context, session);
       result.data.sendingEnabled = !!result.data.conversationRef;
       result.data.deliveryUnconfirmed = unresolved;
