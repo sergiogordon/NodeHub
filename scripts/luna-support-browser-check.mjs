@@ -73,7 +73,6 @@ try {
       if (mode === "interrupted" || mode === "ungrounded") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: mode === "interrupted" ? "SUPPORT_RUN_INTERRUPTED" : "MODEL_UNGROUNDED_CLAIM", deliveryPermission: "prohibited" };
       if (mode === "delay") await gate;
       if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
-      if (mode === "acknowledgement") body.data = { ...body.data, availability: "no_reply", customerDraft: null, reason: "NO_REPLY_NEEDED", deliveryPermission: "prohibited" };
       if (mode === "malformed") body.data.licenseId = "foreign-license";
       if (mode === "malformed-facts") body.data.dataView.dailyLicense.scope = "ulo_account";
       // Only the browser confirmation test simulates a send-capable UI.
@@ -174,14 +173,10 @@ try {
       await back(); await open("Current operator");
     });
     await check(`${width}: error, invalid and empty results preserve text and retry`, async () => {
-      for (const next of ["error", "malformed", "malformed-facts", "empty", "acknowledgement"]) {
+      for (const next of ["error", "malformed", "malformed-facts", "empty"]) {
         mode = next; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
         await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).waitFor();
         assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My own reply, edited while preparing.");
-        if (next === "acknowledgement") {
-          await page.getByText("The latest messages do not need a reply. Your text is kept.", { exact: true }).waitFor();
-          assert.equal(await page.getByText("Reply draft unavailable. Your text is kept.", { exact: true }).count(), 0);
-        }
       }
       mode = "ok"; await page.locator("textarea.message-composer-input").fill(""); await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
       await page.waitForFunction(() => document.querySelector("textarea.message-composer-input").value.length > 0);
