@@ -7,11 +7,12 @@ main `a106a4945c65defd327a54935f608ef02d611598` in
 remembered sessions and reply fixes are retained. Their production code has no
 feature-branch diff against this main. Work is isolated at
 `/workspace/unetwork-uno-dashboard-multipass`; the original checkout is retained.
+Official-review corrections are implemented in `709bb26b4882a006c8afdff5871c4469c87d0d46`.
 
 ## Verification
 
 On Node 24.19.0/Linux, `NODE_USE_ENV_PROXY=1 npm run verify` passes:
-lint, typecheck/build, **1,323 BFF tests and 128 CI tests**, no failures,
+lint, typecheck/build, **1,327 BFF tests and 128 CI tests**, no failures,
 skips or cancellations, provider-drafting checks, the Settings request-boundary
 check, contract audit, secret scan, client audit, upstream bundle audit and
 anonymous public canary. The bundle audit covers 85 assets with no missing
@@ -19,13 +20,16 @@ registered calls. Both public canary routes return 200 with valid schemas.
 The production dependency audit reports zero vulnerabilities. Earlier bundle
 fetch failures were environmental and the unchanged audit passed on retry.
 
-The focused License Pass and migration replay command passes **126 tests**:
+The focused License Pass and migration replay command passes **130 tests**:
 `node --test server/license-pass*.test.mjs server/storage/d1-license-pass-store.test.mjs server/storage/support-pilot-migrations.test.mjs`.
 This includes real local SQLite, independent D1 adapters, ownership/token
 isolation, split evidence, lifetime-cap and pool races, duplicate admission,
 session failure, interrupted activation, uncertainty and reconciliation.
 Migration replay applies actual 0016 before and after support migration 0017,
 preserving support-run records and the prior License Pass projection.
+The official-review regressions verify complete issuance through the legacy
+public claim route, cross-route idempotency and truthful widget availability
+after cap exhaustion, zero cap, expiry, missing origins or disabled pilot/gates.
 
 Development, staging and production Worker **dry-runs** pass. They package code
 and list bindings; they do not deploy or apply migrations. The saved environment
@@ -69,6 +73,12 @@ Official Code Review was requested on PR39 and is tracked there. Review and CI
 must cover the **final remote head** before any merge; a pending or previous-head
 review is not clearance. The feature branch is published for review. No merge,
 Worker deployment, remote migration, real issuance or customer send has occurred.
+The first official review identified the reservation-only legacy public route
+and the widget's incomplete availability calculation. Both are corrected in
+`709bb26`, with four new memory/D1 regressions. Full verification, the pass
+browser suite and production Worker dry-run passed again after these changes.
+Final review and CI outcomes are recorded on PR39 to avoid changing the reviewed
+head solely to embed its own commit identifier or later Actions result.
 
 See `license-pass-multipass-rollout.md` for the schema-first release prerequisite
 and `overnight-nodehub-assessment.md` for the staged acceptance failure and

@@ -1,7 +1,14 @@
 docs/evidence/license-pass/browser-check.json
+docs/evidence/license-pass/current-main-settings/after-dark-1280.png
 docs/evidence/license-pass/current-main-settings/after-dark-1440.png
 docs/evidence/license-pass/current-main-settings/after-dark-375.png
+docs/evidence/license-pass/current-main-settings/after-dark-768.png
+docs/evidence/license-pass/current-main-settings/after-light-1280.png
+docs/evidence/license-pass/current-main-settings/after-light-1440.png
+docs/evidence/license-pass/current-main-settings/after-light-375.png
+docs/evidence/license-pass/current-main-settings/after-light-768.png
 docs/evidence/license-pass/current-main-settings/before-1440.png
+docs/evidence/license-pass/current-main-settings/lease-preferences-review.png
 docs/evidence/license-pass/current-main-settings/report.json
 docs/evidence/license-pass/luna-settings-report.json
 docs/evidence/license-pass/luna-support-report.json

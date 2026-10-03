@@ -3,13 +3,13 @@
   "executionEnvironment": "unetwork-uno-dashboard cloud; Node 24.19.0; Linux",
   "sourceHead": "b1aeaff00dcece235f719398224e20951cc52914",
   "main": "a106a4945c65defd327a54935f608ef02d611598",
-  "implementationHead": "350636936cff54d0180f83800c5ae635e60236cd",
+  "implementationHead": "709bb26b4882a006c8afdff5871c4469c87d0d46",
   "verification": {
     "command": "NODE_USE_ENV_PROXY=1 npm run verify",
     "status": "passed",
     "bff": {
-      "tests": 1323,
-      "passed": 1323,
+      "tests": 1327,
+      "passed": 1327,
       "failed": 0,
       "skipped": 0,
       "cancelled": 0
@@ -21,7 +21,7 @@
       "skipped": 0,
       "cancelled": 0
     },
-    "focusedLicensePassTests": 126,
+    "focusedLicensePassTests": 130,
     "productionDependencyAudit": "0 vulnerabilities",
     "bundleAudit": {
       "assetsScanned": 85,
@@ -36,6 +36,12 @@
       "development",
       "staging",
       "production"
+    ],
+    "postReviewRerun": [
+      "full verify",
+      "focused memory/D1 regressions",
+      "License Pass browser suite",
+      "production Worker dry-run"
     ]
   },
   "browser": {
@@ -53,9 +59,18 @@
   "ci": {
     "head": "350636936cff54d0180f83800c5ae635e60236cd",
     "runId": 37094435696,
-    "conclusion": "success"
+    "conclusion": "success",
+    "scope": "earlier implementation head; final exact-head result is tracked on PR39"
   },
-  "officialCodeReview": "requested; completion is tracked on PR39 and must match the final remote head",
+  "officialCodeReview": {
+    "initialReviewedHead": "350636936cff54d0180f83800c5ae635e60236cd",
+    "findings": [
+      "P1 legacy public claim reservation-only flow",
+      "P2 widget availability ignoring lifetime capacity/expiry"
+    ],
+    "fixHead": "709bb26b4882a006c8afdff5871c4469c87d0d46",
+    "finalResult": "tracked on PR39; must cover its final remote head"
+  },
   "published": "feature branch only; PR39 is the single merge path",
   "built": true,
   "tested": true,
