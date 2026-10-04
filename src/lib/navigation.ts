@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { isValidOperatorContextQuery, parseOperatorContext, type OperatorContext } from "./operator-context.ts";
 
-export type DashboardPage = "Overview" | "Nodes" | "Licenses" | "Insights" | "Trends" | "Rewards" | "Messages" | "License Pass" | "Tasks" | "Bridge" | "Security" | "Settings";
+export type DashboardPage = "Overview" | "Nodes" | "Licenses" | "Insights" | "Trends" | "Rewards" | "Withdrawals" | "Messages" | "License Pass" | "Tasks" | "Bridge" | "Security" | "Settings";
 export type DashboardPageDefinition = { name: DashboardPage; href: string; description: string };
 export type DashboardNavigationGroup = { label: "Operate" | "Analyze" | "Support & distribution" | "System"; pages: readonly DashboardPageDefinition[] };
 
@@ -14,6 +14,7 @@ const ANALYZE_PAGES = [
   { name: "Insights", href: "#/insights", description: "Turn returned rewards and fleet data into useful signals." },
   { name: "Trends", href: "#/trends", description: "Compare rewards, uptime, and earning-license activity." },
   { name: "Rewards", href: "#/rewards", description: "Your earnings, allocations, and payout history." },
+  { name: "Withdrawals", href: "#/withdrawals", description: "Prepare a withdrawal and manage reusable crypto destinations." },
 ] as const satisfies readonly DashboardPageDefinition[];
 const SUPPORT_PAGES = [
   { name: "Messages", href: "#/messages", description: "Review account messaging status and unread activity." },

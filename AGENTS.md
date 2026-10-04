@@ -2,7 +2,7 @@
 
 For customer-facing frontend work:
 
-- Use the installed `frontend-app-builder` skill for visually led pages and UI.
+- Use the installed `frontend-app-builder` skill for visually led pages and UI when available. If it is unavailable, use NodeHub's existing components, design tokens, accessibility and interaction conventions, with available browser/E2E verification. Report any unavailable verification; preserve all required checks below.
 - Preserve the existing design system, component conventions, tokens, and accessibility patterns before introducing new patterns.
 - Build production-ready responsive interfaces for mobile, tablet, and desktop.
 - Do not default to generic SaaS cards, purple gradients, excessive pills, stat strips, logo clouds, or rounded containers.
@@ -15,6 +15,14 @@ For customer-facing frontend work:
 - Before finishing frontend work, verify 375px, 768px, 1280px, and 1440px widths.
 - Run lint, typecheck, build, and visual/browser checks before declaring frontend work done.
 - Do not stop at a plan: implement, test, inspect, and refine when frontend changes are requested.
+
+## Test discipline
+
+- Prefer existing local end-to-end and integration flows. Before implementation, record the applicable instruction paths and the existing flow chosen to verify the user-visible behavior.
+- Add no new tests by default. Add focused coverage only for a concrete user-visible regression, security boundary, or financial correctness risk; explain why existing boundary coverage is insufficient.
+- Avoid low-impact implementation-mirror tests and speculative parser, grammar, or permutation expansion. Preserve existing tests and mandatory security, contract, and `npm run verify` guards.
+- Stop after the focused checks and required gates pass. Rerun only for a new change, failure, or unresolved concern. Prefer local checks and limit GitHub Actions usage.
+- In the completion report, distinguish tests added from suites executed, and explain any new tests or reruns. Do not describe all coverage as E2E when a financial or security boundary requires a justified integration check.
 
 ## Vercel agent skills
 

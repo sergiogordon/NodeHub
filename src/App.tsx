@@ -74,6 +74,7 @@ const LazyLunaSettings = adaptiveLazy("LunaSettings", () => import("./components
 const LazyAutomationWorkspace = adaptiveLazy("AutomationWorkspace", () => import("./components/automation-workspace").then(module => ({ default: module.AutomationWorkspace })));
 const LazyRewardReviewWorkspace = adaptiveLazy("RewardReviewWorkspace", () => import("./components/reward-review-workspace").then(module => ({ default: module.RewardReviewWorkspace })));
 const LazyAccountPlanSummary = adaptiveLazy("AccountPlanSummary", () => import("./components/account-plan-summary").then(module => ({ default: module.AccountPlanSummary })));
+const LazyWithdrawalsWorkspace = adaptiveLazy("WithdrawalsWorkspace", () => import("./components/withdrawals-workspace").then(module => ({ default: module.WithdrawalsWorkspace })));
 
 type DeferredEarningLicensesProps = ComponentProps<typeof LazyEarningLicenses> & { sourceReady: boolean };
 export function shouldRenderDeferredEarningLicenses(authenticated: boolean, active: string, insightsView: string) {
@@ -528,7 +529,7 @@ export function App() {
       return next;
     });
   }, []);
-  const summary = useResource(authenticated && ["Overview", "Rewards", "Trends", "Insights", "Tasks"].includes(active) && !(active === "Insights" && ["network", "reward-review"].includes(insightsState.view)), loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
+  const summary = useResource(authenticated && ["Overview", "Rewards", "Withdrawals", "Trends", "Insights", "Tasks"].includes(active) && !(active === "Insights" && ["network", "reward-review"].includes(insightsState.view)), loadSummary, identity, revision, expireSession, { cacheKey: `summary:${identity}`, scopeKey: sessionKey });
   const pendingLicenseRewards = useResource(pendingRewardsReady, pendingLicenseRewardsLoader, identity + ":license-pending-rewards", revision, expireSession, { cacheKey: `pending-rewards:${identity}`, scopeKey: sessionKey });
   // One account-scoped scan is shared by Licenses, Nodes, Insights, and Trends.
   // Licenses requests it after the complete catalog is ready; other routes can
@@ -646,6 +647,7 @@ export function App() {
       : active === "Insights" ? <Surface value={summary} onRetry={refresh}>{(summaryData, summaryMissing) => <LazyInsightsWorkspace summary={summaryData} summaryMissing={summaryMissing} statistics={nodes.data ?? undefined} statisticsMissing={nodes.missing} statisticsLoading={nodes.loading} earningCounts={earningCounts} earningHistory={earningCounts?.history} scan={fleet} identity={identity} revision={revision} onUnauthorized={expireSession} view="overview" />}</Surface>
       : active === "Tasks" ? <LazyTasksWorkspace identity={identity} scopeKey={sessionKey} revision={revision} onUnauthorized={expireSession} onLoadingChange={setTaskLoading} accountPendingMicros={summary.data?.pendingMicros ?? null} accountPendingFetchedAt={summary.data?.fetchedAt ?? summary.receivedAt ?? null} accountPendingLoading={summary.loading} accountPendingError={summary.error ?? summary.refreshError ?? (summary.missing.includes("rewards.allocations-summary") ? "Account pending reward summary unavailable" : null)} accountPendingPartial={summary.partial} />
       : active === "License Pass" ? <LazyDispenserWorkspace snapshot={inventory.resource} snapshotStatus={licenseInventoryStatus(inventoryActive, inventory.resource)} handoff={handoff} onRemoveLicenseId={removeHandoffLicense} terms={account.data?.wallet ?? null} missing={inventory.resource?.missing ?? []} historyContext={{ identity, revision, onUnauthorized: expireSession }} onSelectionChange={updateHandoffSelection} />
+      : active === "Withdrawals" ? <LazyWithdrawalsWorkspace key={sessionKey} revision={revision} summary={summary.data} balanceUnavailable={summary.error != null || summary.missing.includes("rewards.balance")} onUnauthorized={expireSession} />
       : active === "Messages" ? <LazyMessagesWorkspace missing={[]} scopeKey={sessionKey} historyContext={{ identity, revision, onUnauthorized: expireSession }} />
       : active === "Bridge" ? <Surface value={bridge} onRetry={refresh}>{data => <Bridge data={data} />}</Surface> : <Surface value={account} onRetry={refresh}>{(data, missing) => <Account data={data} missing={missing} onUnauthorized={expireSession} lunaSettingsAvailable={session.lunaSettingsAvailable === true} settings={active === "Settings"} identity={identity} demo={session.demo === true} accent={theme.accent} onAccentColorChange={theme.setAccentColor} onAccentColorReset={theme.resetAccent} onSaved={refresh} />}</Surface>}
     </Suspense></DailyAllocationsProvider>}

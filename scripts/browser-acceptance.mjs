@@ -18,7 +18,7 @@ mkdirSync(SHOTS, { recursive: true });
 
 // Canonical pages after PR #7 rationalization. Network incentives is an
 // Insights detail view; the legacy aliases are checked separately below.
-const ROUTES = ["#/overview", "#/nodes", "#/rewards", "#/trends", "#/insights", "#/insights?view=network", "#/tasks", "#/license-pass", "#/messages", "#/bridge", "#/licenses", "#/security", "#/settings"];
+const ROUTES = ["#/overview", "#/nodes", "#/rewards", "#/withdrawals", "#/trends", "#/insights", "#/insights?view=network", "#/tasks", "#/license-pass", "#/messages", "#/bridge", "#/licenses", "#/security", "#/settings"];
 const ALIASES = [
   { route: "#/network-incentives", expected: /#\/insights\?view=network/ },
   { route: "#/dispenser", expected: /#\/license-pass/ },
@@ -31,6 +31,7 @@ const ROUTE_API_PATHS = Object.freeze({
   "#/overview": ["/api/dashboard/summary"],
   "#/nodes": ["/api/statistics"],
   "#/rewards": ["/api/dashboard/summary", "/api/rewards/allocations", "/api/rewards/withdrawals"],
+  "#/withdrawals": ["/api/withdrawals/capabilities", "/api/rewards/withdrawals"],
   "#/trends": ["/api/dashboard/summary", "/api/statistics", "/api/rewards/daily-allocations"],
   "#/insights": ["/api/dashboard/summary"],
   "#/insights?view=network": ["/api/statistics"],
@@ -43,7 +44,7 @@ const ROUTE_API_PATHS = Object.freeze({
   "#/settings": ["/api/account/status"],
 });
 const ROUTE_HEADINGS = Object.freeze({
-  "#/overview": "Overview", "#/nodes": "Nodes", "#/rewards": "Rewards", "#/trends": "Trends",
+  "#/overview": "Overview", "#/nodes": "Nodes", "#/rewards": "Rewards", "#/withdrawals": "Withdrawals", "#/trends": "Trends",
   "#/insights": "Insights", "#/insights?view=network": "Insights", "#/tasks": "Tasks",
   "#/license-pass": "License Pass", "#/messages": "Messages", "#/bridge": "Bridge",
   "#/licenses": "Licenses", "#/security": "Security", "#/settings": "Settings",

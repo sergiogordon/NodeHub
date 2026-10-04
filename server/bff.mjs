@@ -2,6 +2,7 @@ import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage }
 import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
 import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
 import { createD1DashboardLayoutStore } from "./storage/d1-dashboard-layout-store.mjs";
+import { WITHDRAWAL_CAPABILITIES_ROUTE, WITHDRAWAL_DESTINATIONS_ROUTE, WITHDRAWAL_DESTINATION_MAX_BYTES, createWithdrawalDestinations } from "./withdrawal-destinations.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { APP_READ_ROUTES, VERIFIED_PUBLIC_ROUTE_CONTRACTS } from "./route-registry.mjs";
@@ -1120,7 +1121,7 @@ function isAuthorizationDenial(error) {
   return error instanceof TenantDirectoryError && [401, 402, 429].includes(error.status);
 }
 
-export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false, withdrawalFixture = null } = {}) {
   // Checked before any store is constructed: with a D1 binding present, any
   // filesystem store configuration is an ambiguity rather than a preference
   // order. A Worker has no persistent filesystem, so a store left on the
@@ -1210,13 +1211,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const messageScanStore = messageScanStoreFromEnv(env);
   const rewardReviewStore = rewardReviewStoreFromEnv(env);
   const dashboardLayoutStore = d1DatabaseFromEnv(env) ? createD1DashboardLayoutStore({ db: d1DatabaseFromEnv(env) }) : createDashboardLayoutStore();
+  // Synthetic address-book testing only. Neither an env flag nor a fixture
+  // supplied to a live/public/production host can save real destinations.
+  const withdrawalFixtureAllowed = runtimeConfig.mode === "fixture" && runtimeConfig.demoSessionEnabled
+    && env.NODE_ENV !== "production" && runtimeConfig.allowedOrigins.every(isLoopbackOrigin);
+  const withdrawalDestinationStore = withdrawalFixtureAllowed ? withdrawalFixture?.store ?? null : null;
   // Order matters: the tenant directory is flushed first so an account row
   // exists before any session references it. Every durable adapter is
   // registered here, and the registry only drives adapters that expose the
   // lifecycle, so the Node profile is unaffected.
   // The audit store is last and is the one adapter whose `flush()` cannot fail a
   // request; see `server/storage/d1-audit-store.mjs`.
-  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, dashboardLayoutStore]);
+  const storage = createStorageRegistry([tenantDirectory, sessionStore, earningHistoryStore, auditStore, fleetScanStore, licenseIndexStore, supportBrainStore, messageScanStore, rewardReviewStore, dashboardLayoutStore, withdrawalDestinationStore]);
   // Billing stays disabled unless the deployment supplies the Stripe endpoint
   // secret. Without it the boundary answers 503 rather than accepting an
   // unverified event, so a missing secret can never widen access.
@@ -2041,6 +2047,41 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         // Provider error bodies and credential-bearing request bodies are never
         // reflected or logged. Only the stable public code crosses this boundary.
         json(res, error.status ?? 503, errorBody(error.code ?? "LUNA_STORAGE_UNAVAILABLE"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname.startsWith("/api/withdrawals/")) {
+      try {
+        if (![WITHDRAWAL_CAPABILITIES_ROUTE, WITHDRAWAL_DESTINATIONS_ROUTE].includes(url.pathname)) throw new ProviderError("PAYOUT_MUTATIONS_DISABLED", 503);
+        if (req.method !== "GET" && !(url.pathname === WITHDRAWAL_DESTINATIONS_ROUTE && req.method === "POST")) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (url.search) throw new ProviderError("READ_QUERY_NOT_ALLOWED", 400);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        const sessions = { async requireSession(context) {
+          if (fixtureRequest) {
+            if (!localDemoSession && !demoSessionForRequest) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+            return withdrawalOwner;
+          }
+          if (runtimeConfig.mode !== "live") throw new ProviderError("SIGN_IN_REQUIRED", 401);
+          return accountSessions.requireSession(context);
+        } };
+        const withdrawalOwner = Object.freeze({ ...fixtureSession, tenantId: "fixture-withdrawal-tenant" });
+        const service = createWithdrawalDestinations({ sessions, store: withdrawalDestinationStore,
+          provider: withdrawalFixtureAllowed ? withdrawalFixture?.provider : undefined });
+        let data;
+        if (url.pathname === WITHDRAWAL_CAPABILITIES_ROUTE) data = await service.capabilities(sessionContext);
+        else {
+          let body;
+          if (req.method === "POST") {
+            if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+            if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+            body = await readJsonBody(req, WITHDRAWAL_DESTINATION_MAX_BYTES);
+          }
+          data = await service.run(sessionContext, body);
+        }
+        json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 503, errorBody(error.code ?? "WITHDRAWAL_UNAVAILABLE"), requestId, allowedOrigin);
       }
       return;
     }

@@ -17,7 +17,7 @@ if urlparse(BASE).hostname not in ("127.0.0.1", "localhost"):
     raise RuntimeError("This fixture test refuses non-loopback origins")
 OUT = Path(os.getenv("NODEHUB_TEST_OUT", "artifacts/product-browser"))
 OUT.mkdir(parents=True, exist_ok=True)
-ROUTES = ["overview", "nodes", "rewards", "trends", "insights", "tasks", "license-pass", "messages", "bridge", "licenses", "security", "settings"]
+ROUTES = ["overview", "nodes", "rewards", "withdrawals", "trends", "insights", "tasks", "license-pass", "messages", "bridge", "licenses", "security", "settings"]
 DETAIL_ROUTES = [("insights?view=network", "insights")]
 ALIASES = [("network-incentives", "insights?view=network"), ("dispenser", "license-pass")]
 HARNESS = os.getenv("NODEHUB_OFFLINE_HARNESS")

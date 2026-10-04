@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { DASHBOARD_NAVIGATION, DASHBOARD_PAGES, buildInsightsHash, canonicalizeLegacyHash, pageFromHash, parseInsightsState } from "../src/lib/navigation.ts";
 
 test("all dashboard pages have stable unique navigation URLs", () => {
-  assert.equal(DASHBOARD_PAGES.length, 12);
+  assert.equal(DASHBOARD_PAGES.length, 13);
   assert.deepEqual(DASHBOARD_NAVIGATION.map(group => group.label), ["Operate", "Analyze", "Support & distribution", "System"]);
-  assert.equal(new Set(DASHBOARD_PAGES.map(p => p.href)).size, 12);
+  assert.equal(new Set(DASHBOARD_PAGES.map(p => p.href)).size, 13);
   for (const page of DASHBOARD_PAGES) {
     assert.equal(pageFromHash(page.href), page.name);
     assert.match(page.href, /^#\/[a-z-]+$/);

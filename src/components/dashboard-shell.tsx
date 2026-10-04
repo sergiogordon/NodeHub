@@ -10,7 +10,7 @@ import { operatorContextHref, useOperatorContext, type OperatorContext } from ".
 import { OperatorContextBar } from "./operator-context-bar";
 import type { Theme } from "../lib/theme";
 
-const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, "License Pass": PackageOpen, Messages: MessageSquare, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
+const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Withdrawals: WalletCards, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, "License Pass": PackageOpen, Messages: MessageSquare, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
 function NavigationLinks({ active, onNavigate, collapsed = false, context }: { active: DashboardPage; onNavigate?: () => void; collapsed?: boolean; context: OperatorContext }) {
   return <nav aria-label="Primary navigation" className="space-y-1">
