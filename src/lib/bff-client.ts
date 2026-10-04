@@ -1185,6 +1185,9 @@ export type LicenseMessagePreview = {
   confirmationId: string;
   licenseId: string;
   alias: string | null;
+  /** Opaque owner/recipient/lease/thread binding for the visible composer. */
+  draftScope?: string | null;
+  latestMessageId?: string | null;
   messageLength: number;
   expiresAt: string;
   confirmationRequired: true;
@@ -1442,6 +1445,7 @@ const safeMessagingTime = (value: unknown) => typeof value === "string" && Numbe
 export function previewLicenseMessage(licenseId: string, page: number, body: string, signal?: AbortSignal, fetcher?: typeof fetch, supportRunId?: string) {
   return messagingCommand<LicenseMessagePreview>("/api/licenses/messaging/send/preview", { licenseId, page, body, ...(supportRunId ? { supportRunId } : {}) }, result => {
     if (result.state !== "preview" || !safeMessagingId(result.licenseId) || result.licenseId !== licenseId || typeof result.alias !== "string" && result.alias !== null || !Number.isSafeInteger(result.messageLength) || result.messageLength < 1 || result.messageLength > 5000 || typeof result.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.confirmationId) || !safeMessagingTime(result.expiresAt) || result.confirmationRequired !== true || result.readbackRequired !== true || typeof result.liveAccepted !== "boolean") throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
+    if (result.draftScope !== undefined && result.draftScope !== null && (typeof result.draftScope !== "string" || !/^threadref-[0-9a-f]{40}$/.test(result.draftScope)) || result.latestMessageId !== undefined && result.latestMessageId !== null && !safeMessagingId(result.latestMessageId)) throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
     return result as LicenseMessagePreview;
   }, signal, fetcher);
 }
@@ -1504,6 +1508,32 @@ export function submitSupportRunFeedback(runId: string, decision: "approved_unch
 
 export function recordSupportRunCopy(runId: string, signal?: AbortSignal, fetcher?: typeof fetch) {
   return messagingCommand<SupportRun>(`${SUPPORT_RUNS_ROUTE}/${encodeURIComponent(runId)}/copied`, {}, result => validateSupportRun(result.data), signal, fetcher);
+}
+
+/** Called only by the composer's explicit Send action. Generation never reviews
+ * or sends. Capture the edited text once, retain server preview/confirmation
+ * binding, and never retry a potentially dispatched confirmation. */
+export async function sendReviewedLicenseMessage(input: { licenseId: string; page: number; body: string; expectedDraftScope: string | null; expectedLatestMessageId: string | null; supportRun?: SupportRun | null }, options: { signal?: AbortSignal; fetcher?: typeof fetch; onDispatch?: () => void } = {}) {
+  const { licenseId, page, supportRun, expectedDraftScope, expectedLatestMessageId } = input;
+  const body = input.body.trim();
+  const { signal, fetcher, onDispatch } = options;
+  signal?.throwIfAborted();
+  if (!expectedDraftScope) throw new LicenseMessagingError("MESSAGING_TARGET_CHANGED", 409);
+  if (supportRun?.availability === "generated") {
+    if (supportRun.licenseId !== licenseId || supportRun.deliveryPermission !== "manual_send") throw new LicenseMessagingError("SUPPORT_RUN_DELIVERY_INVALID", 409);
+    await submitSupportRunFeedback(supportRun.runId, body === supportRun.customerDraft?.trim() ? "approved_unchanged" : "approved_edited", body, signal, fetcher);
+    signal?.throwIfAborted();
+  }
+  const preview = await previewLicenseMessage(licenseId, page, body, signal, fetcher, supportRun?.availability === "generated" ? supportRun.runId : undefined);
+  signal?.throwIfAborted();
+  if (!preview.liveAccepted) return preview;
+  if (preview.messageLength !== body.length) throw new LicenseMessagingError("MESSAGING_RESULT_INVALID", 502);
+  // The former review screen displayed the freshly resolved recipient. With
+  // one Send click, any change from the visible composer must stop instead.
+  if (preview.draftScope !== expectedDraftScope) throw new LicenseMessagingError("MESSAGING_TARGET_CHANGED", 409);
+  if (preview.latestMessageId !== expectedLatestMessageId) throw new LicenseMessagingError("MESSAGING_INPUT_CHANGED", 409);
+  onDispatch?.();
+  return confirmLicenseMessage(preview.confirmationId, licenseId, signal, fetcher);
 }
 
 // One audience read asks the provider about every bound lease, so it is given a

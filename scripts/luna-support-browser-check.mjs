@@ -49,9 +49,9 @@ try {
     page.on("pageerror", error => report.browserErrors.push(String(error)));
     await page.route("**/*", route => new URL(route.request().url()).origin === base ? route.fallback() : route.abort("blockedbyclient"));
     await page.addInitScript(() => { localStorage.setItem("nodehub-theme", "dark"); globalThis.__clipboardCalls = 0; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { globalThis.__clipboardCalls++; if (globalThis.__clipboardFailure) throw new Error("synthetic clipboard denial"); globalThis.__copied = text; } } }); });
-    let feedbackFailure = null, copyFailure = null, feedbackRequests = 0, copyRequests = 0;
-    await page.route("**/api/licenses/messaging/support-brain/runs/*/feedback", route => { feedbackRequests++; return feedbackFailure ? route.fulfill({ status: feedbackFailure.status, json: { error: { code: feedbackFailure.code } } }) : route.fallback(); });
-    await page.route("**/api/licenses/messaging/support-brain/runs/*/copied", route => { copyRequests++; return copyFailure ? route.fulfill({ status: copyFailure.status, json: { error: { code: copyFailure.code } } }) : route.fallback(); });
+    let feedbackFailure = null, copyFailure = null, feedbackRequests = 0, copyRequests = 0, feedbackWait = null, copyWait = null;
+    await page.route("**/api/licenses/messaging/support-brain/runs/*/feedback", async route => { feedbackRequests++; if (feedbackWait) await feedbackWait; return feedbackFailure ? route.fulfill({ status: feedbackFailure.status, json: { error: { code: feedbackFailure.code } } }) : route.fallback(); });
+    await page.route("**/api/licenses/messaging/support-brain/runs/*/copied", async route => { copyRequests++; if (copyWait) await copyWait; return copyFailure ? route.fulfill({ status: copyFailure.status, json: { error: { code: copyFailure.code } } }) : route.fallback(); });
     let calls = 0, mode = "ok", release, gate;
     const runRequests = [], runResponses = [];
     await page.route("**/api/licenses/messaging/inbox?**", async route => {
@@ -79,10 +79,10 @@ try {
       if (mode === "review") body.data.deliveryPermission = "manual_send";
       await route.fulfill({ response, json: body });
     });
-    let allowReview = false, deliveryUnconfirmed = false, deliveryReceipt = null, previewRequests = 0, confirmRequests = 0;
-    await page.route("**/api/licenses/messaging?**", async route => { const response = await route.fetch(), body = await response.json(); body.data.sendingEnabled = allowReview; body.data.deliveryUnconfirmed = deliveryUnconfirmed; if (deliveryReceipt) body.data.deliveryReceipt = deliveryReceipt; await route.fulfill({ response, json: body }); });
-    await page.route("**/api/licenses/messaging/send/preview", async route => { previewRequests++; await route.fulfill({ status: 200, json: { version: 1, ok: true, state: "preview", licenseId, alias: "Current operator", messageLength: JSON.parse(route.request().postData()).body.length, confirmationId: "a".repeat(43), expiresAt: new Date(Date.now() + 60000).toISOString(), confirmationRequired: true, readbackRequired: true, liveAccepted: true } }); });
-    await page.route("**/api/licenses/messaging/send/confirm", route => { confirmRequests++; return route.abort("blockedbyclient"); });
+    let allowReview = false, deliveryUnconfirmed = false, deliveryReceipt = null, previewRequests = 0, confirmRequests = 0, previewFailure = null, previewWait = null, finalSendText = "", confirmOutcome = "verified", visibleDraftScope = null, visibleLatestId = null;
+    await page.route("**/api/licenses/messaging?**", async route => { const response = await route.fetch(), body = await response.json(); visibleDraftScope = body.data.draftScope; visibleLatestId = body.data.conversation?.messages.at(-1)?.id ?? null; body.data.sendingEnabled = allowReview; body.data.deliveryUnconfirmed = deliveryUnconfirmed; if (deliveryReceipt) body.data.deliveryReceipt = deliveryReceipt; await route.fulfill({ response, json: body }); });
+    await page.route("**/api/licenses/messaging/send/preview", async route => { previewRequests++; finalSendText = JSON.parse(route.request().postData()).body; if (previewWait) await previewWait; if (previewFailure) return route.fulfill({ status: previewFailure.status, json: { error: { code: previewFailure.code } } }); await route.fulfill({ status: 200, json: { version: 1, ok: true, state: "preview", licenseId, alias: "Current operator", draftScope: visibleDraftScope, latestMessageId: visibleLatestId, messageLength: finalSendText.length, confirmationId: "a".repeat(43), expiresAt: new Date(Date.now() + 60000).toISOString(), confirmationRequired: true, readbackRequired: true, liveAccepted: true } }); });
+    await page.route("**/api/licenses/messaging/send/confirm", route => { confirmRequests++; return confirmOutcome === "lost" ? route.abort("blockedbyclient") : route.fulfill({ status: 200, json: { version: 1, ok: true, state: "verified", licenseId, messageId: "synthetic-first-send", sentAt: new Date().toISOString(), checkedAt: new Date().toISOString() } }); });
     const open = async name => { await page.locator(".message-conversation-row").filter({ hasText: name }).click(); await page.locator("textarea.message-composer-input").waitFor(); };
     const back = async () => page.getByRole("button", { name: "Back to inbox", exact: true }).click();
     await check(`${width}: actual BFF acknowledgment run preserves editable owner text and flag warning`, async () => {
@@ -234,20 +234,76 @@ try {
       copyFailure = null; await page.getByRole("button", { name: "Copy reply", exact: true }).click(); await page.getByText("Copied. Paste your reply into Unetwork to send it. Your draft stays here.", { exact: true }).waitFor();
       assert.equal(confirmRequests, 0);
     });
-    await check(`${width}: human review retains separate send confirmation`, async () => {
+    await check(`${width}: Copy timing separates server review, clipboard write and copy receipt`, async () => {
+      let releaseFeedback, releaseCopy;
+      feedbackWait = new Promise(resolve => { releaseFeedback = resolve; }); copyWait = new Promise(resolve => { releaseCopy = resolve; });
+      const clipboardCalls = await page.evaluate(() => globalThis.__clipboardCalls);
+      const started = Date.now();
+      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await page.getByText("Checking the current conversation before copying…", { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls);
+      await new Promise(resolve => setTimeout(resolve, 350)); feedbackWait = null; releaseFeedback();
+      await page.getByText("Copied to clipboard. Verifying the current review…", { exact: true }).waitFor();
+      const clipboardAt = Date.now() - started;
+      assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls + 1);
+      await page.screenshot({ path: `${out}/copy-stage-${width}.png`, fullPage: true });
+      await new Promise(resolve => setTimeout(resolve, 350)); copyWait = null; releaseCopy();
+      await page.getByText("Copied. Paste your reply into Unetwork to send it. Your draft stays here.", { exact: true }).waitFor();
+      (report.copyTiming ??= []).push({ width, injectedFeedbackDelayMs: 350, injectedReceiptDelayMs: 350, clipboardAtMs: clipboardAt, finishedAtMs: Date.now() - started, scope: "local controlled delay; not production latency" });
+      assert.equal(confirmRequests, 0);
+    });
+    await check(`${width}: Send preflight failures preserve edited reply and never confirm`, async () => {
       await back(); allowReview = true; mode = "review"; await open("Current operator");
-      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByRole("button", { name: "Review reply", exact: true }).waitFor();
-      await page.getByRole("button", { name: "Review reply", exact: true }).click(); await page.getByRole("button", { name: "Send reply", exact: true }).waitFor();
-      assert.equal(previewRequests, 1); assert.equal(confirmRequests, 0); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await page.screenshot({ path: `${out}/send-review-${width}.png`, fullPage: true });
+      await page.locator("textarea.message-composer-input").fill("");
+      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByRole("button", { name: "Send", exact: true }).waitFor();
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), runResponses.at(-1).customerDraft, "Generate fills the editable composer automatically");
+      assert.equal(previewRequests, 0); assert.equal(confirmRequests, 0);
+      await page.screenshot({ path: `${out}/generate-to-composer-${width}.png`, fullPage: true });
+      const composer = page.locator("textarea.message-composer-input"); await composer.fill("Edited exact synthetic reply.");
+      feedbackFailure = { status: 409, code: "SUPPORT_RUN_STALE_INPUT" };
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await page.getByRole("button", { name: "Send", exact: true }).waitFor();
+      assert.equal(previewRequests, 0); assert.equal(confirmRequests, 0); assert.equal(await composer.inputValue(), "Edited exact synthetic reply.");
+      feedbackFailure = null; previewFailure = { status: 403, code: "LICENSE_OWNER_UNVERIFIED" };
+      await page.getByRole("button", { name: "Send", exact: true }).click(); await page.getByRole("button", { name: "Send", exact: true }).waitFor();
+      assert.equal(previewRequests, 1); assert.equal(confirmRequests, 0); assert.equal(await composer.inputValue(), "Edited exact synthetic reply.");
+      previewFailure = null;
+    });
+    await check(`${width}: one Send click binds edited text, blocks repeated clicks and retains composer until verification`, async () => {
+      const clipboardCalls = await page.evaluate(() => globalThis.__clipboardCalls);
+      let releasePreview; previewWait = new Promise(resolve => { releasePreview = resolve; });
+      assert.equal(confirmRequests, 0); assert.equal(await page.getByRole("button", { name: "Review reply", exact: true }).count(), 0);
+      await page.screenshot({ path: `${out}/send-composer-${width}.png`, fullPage: true });
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await page.getByRole("button", { name: "Sending and verifying…", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Sending and verifying…", exact: true }).evaluate(button => { button.click(); button.click(); });
+      await page.locator("textarea.message-composer-input").press("Control+Enter");
+      assert.equal(await page.locator("textarea.message-composer-input").isDisabled(), true);
+      assert.equal(await page.getByRole("region", { name: "Review message before sending" }).count(), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: `${out}/send-pending-${width}.png`, fullPage: true });
+      previewWait = null; releasePreview();
+      await page.getByText("Message sent and verified with Unetwork at", { exact: false }).waitFor();
+      assert.equal(previewRequests, 2); assert.equal(confirmRequests, 1); assert.equal(finalSendText, "Edited exact synthetic reply.");
+      assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "");
+      assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls, "Send does not depend on Copy or an external portal");
+      await page.screenshot({ path: `${out}/sent-verified-${width}.png`, fullPage: true });
+    });
+    await check(`${width}: a lost Send response blocks retry and keeps the saved exact draft`, async () => {
+      confirmOutcome = "lost";
+      await page.locator("textarea.message-composer-input").fill("Another exact synthetic reply.");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await page.getByText("The message result could not be confirmed.", { exact: false }).waitFor();
+      assert.equal(previewRequests, 3); assert.equal(confirmRequests, 2);
+      assert.equal(await page.getByRole("button", { name: "Send", exact: true }).count(), 0);
     });
     await check(`${width}: unknown delivery survives reload and blocks resend until a fresh verified read`, async () => {
-      await page.getByRole("button", { name: "Keep editing", exact: true }).click();
-      const sentText = await page.locator("textarea.message-composer-input").inputValue();
-      await back(); deliveryUnconfirmed = true; await page.reload();
+      const sentText = finalSendText;
+      await back(); deliveryUnconfirmed = true; deliveryReceipt = { messageId: "synthetic-old-receipt", sentAt: new Date().toISOString(), body: "Older successful reply." }; await page.reload();
       await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).click();
       await page.getByText("Check the last send result before replying again.", { exact: false }).waitFor();
       assert.equal(await page.locator("textarea.message-composer-input").count(), 0);
+      assert.equal(await page.getByText("Message sent and verified with Unetwork at", { exact: false }).count(), 0, "an older receipt cannot claim success for this unresolved Send");
       assert.equal(await page.getByRole("button", { name: "Review reply", exact: true }).count(), 0);
       await page.screenshot({ path: `${out}/unknown-delivery-${width}.png`, fullPage: true });
       deliveryUnconfirmed = false;
@@ -263,19 +319,15 @@ try {
       await page.locator(".message-conversation-content").getByRole("button", { name: "Refresh conversation", exact: true }).click();
       await page.getByText("Refreshing this conversation.", { exact: false }).waitFor({ state: "hidden" });
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), sentText, "a consumed receipt preserves later edits even with identical text");
-      assert.equal(confirmRequests, 0);
-      // Keep the following pilot-limit check in its existing review state.
-      await page.getByRole("button", { name: "Review reply", exact: true }).click();
-      await page.getByRole("button", { name: "Send reply", exact: true }).waitFor();
+      assert.equal(confirmRequests, 2);
     });
     await check(`${width}: cumulative pilot limit offers truthful manual assistance`, async () => {
-      await page.getByRole("button", { name: "Keep editing", exact: true }).click();
       mode = "pilot-limit";
       const originalText = await page.locator("textarea.message-composer-input").inputValue();
       await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
       await page.getByText("The approved Luna pilot has reached its total run limit.", { exact: false }).waitFor();
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), originalText);
-      assert.equal(confirmRequests, 0);
+      assert.equal(confirmRequests, 2);
       await page.screenshot({ path: `${out}/pilot-limit-${width}.png`, fullPage: true });
     });
     await check(`${width}: incomplete 48h history offers complete-conversation manual review`, async () => {
@@ -284,7 +336,7 @@ try {
       await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
       await page.getByText("The provider's latest 100 messages do not cover the full last 48 hours.", { exact: false }).waitFor();
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), originalText);
-      assert.equal(confirmRequests, 0);
+      assert.equal(confirmRequests, 2);
       await page.screenshot({ path: `${out}/history-hold-${width}.png`, fullPage: true });
     });
     await check(`${width}: expired review cannot copy or offer manual copy`, async () => {
@@ -294,7 +346,7 @@ try {
       await page.getByRole("button", { name: "Copy reply", exact: true }).click();
       await page.getByText("Your account session has ended. Sign in to Unetwork again to reload your data.", { exact: true }).waitFor();
       assert.equal(await page.locator("textarea.message-composer-input").count(), 0, "expiry removes private conversation content");
-      assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls); assert.equal(copyRequests, receipts); assert.equal(confirmRequests, 0);
+      assert.equal(await page.evaluate(() => globalThis.__clipboardCalls), clipboardCalls); assert.equal(copyRequests, receipts); assert.equal(confirmRequests, 2);
       assert.doesNotMatch(await page.locator("body").innerText(), /Clipboard access is unavailable/);
     });
     await context.close();

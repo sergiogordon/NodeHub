@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
-import { confirmLicenseMessage, createSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, previewLicenseMessage, type SupportRun, type LicenseMessage, type LicenseMessagePreview, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
+import { sendReviewedLicenseMessage, createSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, type SupportRun, type LicenseMessage, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
 import { formatDate, formatTimestampUtc, formatRewards } from "../lib/reward-format";
 import { supportRunAttempts } from "../lib/support-run-attempts";
 import type { SupportDataView } from "../lib/support-data";
@@ -202,17 +202,6 @@ function MessageList({ conversation, query, unreadOnly, onQueryChange, onUnreadO
   </section>;
 }
 
-function MessageReview({ preview, draft, busy, onConfirm, onBack }: { preview: LicenseMessagePreview; draft: string; busy: boolean; onConfirm: () => void; onBack: () => void }) {
-  return <section className="message-review" aria-label="Review message before sending">
-    <div className="message-review-heading"><ShieldCheck size={18} aria-hidden="true" /><div><h3>Send this reply?</h3><p>To {preview.alias || "the selected operator"}</p></div></div>
-    <blockquote>{draft.trim()}</blockquote>
-    {preview.liveAccepted ? <div className="message-review-actions">
-      <Button disabled={busy} onClick={onConfirm}>{busy ? "Sending and verifying…" : "Send reply"}</Button>
-      <Button variant="ghost" disabled={busy} onClick={onBack}>Keep editing</Button>
-    </div> : <><p role="alert">Sending is unavailable. Return to your draft to copy it.</p><Button onClick={onBack}>Keep editing</Button></>}
-  </section>;
-}
-
 function TemplateTools({ identity, draft, templates, onTemplatesChange, onInsert, onNotice }: { identity: string; draft: string; templates: MessageTemplate[]; onTemplatesChange: (templates: MessageTemplate[]) => void; onInsert: (template: MessageTemplate) => void; onNotice: (value: string) => void }) {
   const [selectedId, setSelectedId] = useState("");
   const [replacement, setReplacement] = useState<MessageTemplate | null>(null);
@@ -249,7 +238,9 @@ function TemplateTools({ identity, draft, templates, onTemplatesChange, onInsert
 
 export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias, identity, revision, onUnauthorized, autoAssist = false, preparedAssist, onSent, onBusyChange }: HistoryContext & { licenseId: string; conversationId?: string; page: number; licenseAlias?: string | null; autoAssist?: boolean; preparedAssist?: MessageAssistItem; onSent?: () => void; onBusyChange?: (busy: boolean) => void }) {
   const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<Resource<LicenseMessagingData> | null>(null);
+  const [result, setResult] = useState<(Resource<LicenseMessagingData> & { readEpoch: number }) | null>(null);
+  const deliveryReadEpoch = useRef(0);
+  const uncertainAfterRead = useRef<number | null>(null);
   const [draft, setDraft] = useState("");
   const [supportRun, setSupportRun] = useState<SupportRun | null>(null);
   const [modelBusy, setModelBusy] = useState(false);
@@ -260,7 +251,6 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const [draftHydratedKey, setDraftHydratedKey] = useState("");
   const [draftStatus, setDraftStatus] = useState<"idle" | "saved">("idle");
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
-  const [preview, setPreview] = useState<LicenseMessagePreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const processedReceipt = useRef("");
@@ -304,21 +294,25 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     }
   }, [assistResult, draft, readIdentity, licenseAlias, licenseId, result?.data?.alias]);
 
-  useEffect(() => startResourceRead(readIdentity, signal => getLicenseMessaging(licenseId, page, undefined, signal, conversationId), setResult, onUnauthorized, { previous: resultRef.current }), [readIdentity, retry, licenseId, conversationId, page, onUnauthorized]);
+  useEffect(() => {
+    const readEpoch = ++deliveryReadEpoch.current;
+    return startResourceRead(readIdentity, signal => getLicenseMessaging(licenseId, page, undefined, signal, conversationId), value => setResult({ ...value, readEpoch }), onUnauthorized, { previous: resultRef.current });
+  }, [readIdentity, retry, licenseId, conversationId, page, onUnauthorized]);
   useEffect(() => {
     if (!assistRequested) return;
     return startResourceRead(readIdentity, signal => getLicenseMessageAssist(licenseId, page, undefined, signal, conversationId), setAssistResult, onUnauthorized, { previous: assistRef.current });
   }, [readIdentity, assistRetry, assistRequested, licenseId, conversationId, page, onUnauthorized]);
   useEffect(() => {
     modelPending.current?.abort(); modelPending.current = null;
+    uncertainAfterRead.current = null;
     setSupportRun(null); setModelBusy(false); setModelError("");
     setDraftHydratedKey("");
     requestedDraft.current = null;
     setDraft(readMessageDraft(identity, draftStorageKey));
     setDraftHydratedKey(draftKey);
     setTemplates(listMessageTemplates(identity));
-    setPreview(null); setUncertain(false); setNotice(""); setMessageQuery(""); setUnreadOnly(false); setDraftStatus("idle"); setAssistRequested(false); setAssistRetry(0); setAssistResult(null); setAssistApplied(false);
-    return () => pending.current?.abort();
+    setBusy(false); setUncertain(false); setNotice(""); setMessageQuery(""); setUnreadOnly(false); setDraftStatus("idle"); setAssistRequested(false); setAssistRetry(0); setAssistResult(null); setAssistApplied(false);
+    return () => { pending.current?.abort(); pending.current = null; };
   }, [identity, draftStorageKey, draftKey]);
   useEffect(() => {
     if (!autoAssist || draftHydratedKey !== draftKey || result?.identity !== readIdentity || !result.data || result.data.replyAssist?.mode === "model" || result.loading || result.refreshing || result.error || result.refreshError || autoPrepared.current === draftKey) return;
@@ -335,10 +329,10 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   useEffect(() => { onBusyChange?.(busy); return () => onBusyChange?.(false); }, [busy, onBusyChange]);
   useEffect(() => () => { pending.current?.abort(); modelPending.current?.abort(); }, []);
   useEffect(() => {
-    if (draftHydratedKey !== draftKey || preview || uncertain) return;
+    if (draftHydratedKey !== draftKey || busy || uncertain) return;
     const timer = window.setTimeout(() => { if (writeMessageDraft(identity, draftStorageKey, draft)) setDraftStatus(draft ? "saved" : "idle"); }, 250);
     return () => window.clearTimeout(timer);
-  }, [draft, draftHydratedKey, draftKey, identity, draftStorageKey, preview, uncertain]);
+  }, [draft, draftHydratedKey, draftKey, identity, draftStorageKey, busy, uncertain]);
   // Track the newest hydrated draft per key so leaving a conversation cannot
   // drop text the 250ms debounce has not written yet. Only a hydrated value is
   // ever queued: the previous render's value would otherwise be written back
@@ -355,14 +349,20 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
 
   useEffect(() => {
     const snapshot = result?.identity === readIdentity ? result.data : null;
-    if (!result?.loading && !result?.refreshing && !result?.error && !result?.refreshError && typeof snapshot?.deliveryUnconfirmed === "boolean") setUncertain(snapshot.deliveryUnconfirmed);
+    // A pre-dispatch snapshot (or an old successful receipt) cannot reconcile
+    // a later unknown send. Only a read started after that outcome may do so.
+    if (uncertainAfterRead.current !== null && (!result || result.readEpoch <= uncertainAfterRead.current)) return;
+    if (!result?.loading && !result?.refreshing && !result?.error && !result?.refreshError && typeof snapshot?.deliveryUnconfirmed === "boolean") {
+      setUncertain(snapshot.deliveryUnconfirmed);
+      if (!snapshot.deliveryUnconfirmed) uncertainAfterRead.current = null;
+    }
     const receipt = snapshot?.deliveryReceipt;
-    if (!receipt || result?.loading || result?.refreshing || result?.error || result?.refreshError || draftHydratedKey !== draftKey) return;
+    if (!receipt || snapshot?.deliveryUnconfirmed === true || result?.loading || result?.refreshing || result?.error || result?.refreshError || draftHydratedKey !== draftKey) return;
     const key = `${draftKey}:${receipt.messageId}`;
     if (processedReceipt.current === key) return;
     processedReceipt.current = key;
     if (!acceptMessageDeliveryReceipt(identity, draftStorageKey, receipt.messageId)) return;
-    setPreview(null); setUncertain(false);
+    setUncertain(false);
     if (draft.trim() === receipt.body) { setDraft(""); clearMessageDraft(identity, draftStorageKey); setSupportRun(null); setAssistApplied(false); }
     setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(receipt.sentAt)} UTC.`);
     onSent?.();
@@ -377,6 +377,8 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const deliveryUnconfirmed = uncertain || data.deliveryUnconfirmed === true;
   const eligible = data.eligibility.isEligible && !conversation?.isArchived && !deliveryUnconfirmed;
   const sendingEnabled = data.sendingEnabled === true && (!supportRun || supportRun.availability !== 'generated' || supportRun.deliveryPermission === "manual_send");
+  const preparingReply = modelBusy || !!modelPending.current || !!assistResult?.loading || !!assistResult?.refreshing;
+  const actionDisabled = busy || preparingReply || !draft.trim() || !eligible || !!current.refreshing || !!current.refreshError;
   const archived = conversation?.isArchived === true;
   const displayAlias = licenseAlias?.trim() || data.alias || "this license";
   const refreshConversation = () => { if (busy) return; setRetry(value => value + 1); };
@@ -409,8 +411,8 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const requestAssist = () => { if (busy || modelBusy) return; if (data.replyAssist?.mode === "model") { void requestModelDraft(); return; } requestedDraft.current = draft; replaceGenerated.current = assistApplied; setAssistRequested(true); setAssistRetry(value => value + 1); };
   const useAssistDraft = (value: string) => { if (busy) return; setDraft(value); setAssistApplied(true); setDraftStatus("idle"); setNotice(""); composerRef.current?.focus(); };
   const copyReply = async () => {
-    if (busy || !draft.trim()) return;
-    const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("");
+    if (actionDisabled || pending.current || requestedDraft.current !== null) return;
+    const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("Checking the current conversation before copying…");
     let copied = false;
     try {
       if (supportRun?.availability === 'generated') await submitSupportRunFeedback(supportRun.runId, draft === supportRun.customerDraft ? "approved_unchanged" : "approved_edited", draft, controller.signal);
@@ -427,6 +429,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
       }
       copied = true;
       if (controller.signal.aborted) return;
+      setNotice("Copied to clipboard. Verifying the current review…");
       if (supportRun?.availability === 'generated') await recordSupportRunCopy(supportRun.runId, controller.signal);
       if (!controller.signal.aborted) setNotice("Copied. Paste your reply into Unetwork to send it. Your draft stays here.");
     } catch (error) {
@@ -439,27 +442,50 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
       if (!controller.signal.aborted) setBusy(false);
     }
   };
-  const sendPreview = async () => {
-    if (busy || !draft.trim() || !sendingEnabled) return;
-    // A late regeneration must not change the text shown for an already-bound
-    // server preview. The operator confirms exactly the text they reviewed.
+  const sendReply = async () => {
+    if (actionDisabled || pending.current || requestedDraft.current !== null || !sendingEnabled) return;
+    // This Send click is the human confirmation of the visible recipient and
+    // edited text. Keep the server's bound preview and durable confirmation;
+    // never dispatch from generation, a refresh, or a later model response.
+    const text = draft;
     requestedDraft.current = null;
-    modelPending.current?.abort(); modelPending.current = null; setModelBusy(false);
-    const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice(""); setPreview(null);
-    try { if (supportRun?.availability === 'generated') await submitSupportRunFeedback(supportRun.runId, draft === supportRun.customerDraft ? 'approved_unchanged' : 'approved_edited', draft, controller.signal); const value = await previewLicenseMessage(licenseId, page, draft, controller.signal, undefined, supportRun?.availability === 'generated' ? supportRun.runId : undefined); if (!controller.signal.aborted) { if (value.liveAccepted) setPreview(value); else { setResult(previous => previous?.data ? { ...previous, data: { ...previous.data, sendingEnabled: false } } : previous); setNotice("Sending is unavailable. You can copy your reply instead."); } } }
-    catch (error) { if (!controller.signal.aborted) { setNotice(errorText(error)); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
-    finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }
-  };
-  const sendConfirmed = async () => {
-    if (!preview || busy) return;
-    const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice(""); setPreview(null);
+    const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("");
+    let dispatchRequested = false;
     try {
-      const value = await confirmLicenseMessage(preview.confirmationId, licenseId, controller.signal);
+      const value = await sendReviewedLicenseMessage({ licenseId, page, body: text, supportRun, expectedDraftScope: data.draftScope, expectedLatestMessageId: conversation?.messages.at(-1)?.id ?? null }, { signal: controller.signal, onDispatch: () => { dispatchRequested = true; } });
       if (controller.signal.aborted) return;
-      if (value.state === "verified") { setDraft(""); clearMessageDraft(identity, draftStorageKey); if (value.messageId) acceptMessageDeliveryReceipt(identity, draftStorageKey, value.messageId); setPreview(null); setSupportRun(null); setAssistApplied(false); setUncertain(false); setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`); setRetry(count => count + 1); onSent?.(); }
-      else { setUncertain(true); setNotice("The upstream result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); }
-    } catch (error) { if (!controller.signal.aborted) { setUncertain(true); setNotice("The message result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears."); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); } }
-    finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }
+      if (value.state === "preview") {
+        setResult(previous => previous?.data ? { ...previous, data: { ...previous.data, sendingEnabled: false } } : previous);
+        setNotice("Sending is unavailable. Your reply stays saved here.");
+      } else if (value.state === "verified") {
+        uncertainAfterRead.current = null;
+        if (latestDraft.current === text) {
+          draftFlush.current = null;
+          setDraft(""); clearMessageDraft(identity, draftStorageKey);
+          setSupportRun(null); setAssistApplied(false);
+        }
+        if (value.messageId) acceptMessageDeliveryReceipt(identity, draftStorageKey, value.messageId);
+        setUncertain(false);
+        setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(value.sentAt)} UTC.`);
+        setRetry(count => count + 1); onSent?.();
+      } else {
+        uncertainAfterRead.current = deliveryReadEpoch.current;
+        setUncertain(true);
+        setNotice("The upstream result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears.");
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        if (dispatchRequested) {
+          uncertainAfterRead.current = deliveryReadEpoch.current;
+          setUncertain(true);
+          setNotice("The message result could not be confirmed. Do not retry automatically; refresh the conversation and verify whether this exact message appears.");
+        } else setNotice(errorText(error));
+        if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized();
+      }
+    } finally {
+      if (pending.current === controller) pending.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
   };
 
   return <section className="message-conversation-content" aria-label={`Messages for ${licenseAlias || "selected license"}`}>
@@ -472,13 +498,13 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
       {archived && <p role="status" className="state-callout p-3 text-sm">Unetwork reports this conversation as archived. The returned history stays readable here; refresh before replying to confirm the thread is still open.</p>}
       {conversation ? <MessageList conversation={conversation} query={messageQuery} unreadOnly={unreadOnly} onQueryChange={setMessageQuery} onUnreadOnlyChange={setUnreadOnly} /> : <div className="flex items-start gap-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-inset)] p-5 text-sm"><LockKeyhole size={18} className="mt-0.5 shrink-0 text-[var(--text-subtle)]" aria-hidden="true" /><p className="leading-6 text-[var(--text-muted)]">No conversation has been returned for this active lease yet. If eligibility remains positive, the provider can create the lease conversation when the first message is accepted.</p></div>}
       {!eligible ? <div className="message-inline-error" role="note"><LockKeyhole size={17} aria-hidden="true" /><p>{deliveryUnconfirmed ? "Check the last send result before replying again. Refresh this conversation to verify it; do not resend the same reply." : reasonLabel(data.eligibility.reason)}</p></div>
-        : preview ? <MessageReview preview={preview} draft={draft} busy={busy} onConfirm={() => void sendConfirmed()} onBack={() => setPreview(null)} />
-          : <div className="message-composer">
+        : <div className="message-composer">
             <div className="message-composer-heading">
               <label className="text-sm font-medium text-[var(--text-strong)]" htmlFor={`license-message-${licenseId}`}>Reply to {displayAlias}</label>
               <Button type="button" variant="ghost" size="sm" disabled={busy || modelBusy || assistResult?.loading || assistResult?.refreshing} onClick={requestAssist}><Sparkles size={14} aria-hidden="true" />{modelBusy || assistResult?.loading || assistResult?.refreshing ? "Preparing reply…" : assistApplied ? "Regenerate" : "Suggest reply"}</Button>
             </div>
             {!sendingEnabled && <p className="message-delivery-note">Sending from NodeHub is unavailable. Copy your reply to send it in Unetwork.</p>}
+            {sendingEnabled && <p className="panel-note">Check the recipient and edit your reply here. Send delivers this exact text to {displayAlias}.</p>}
             <p className="panel-note">{data.replyAssist?.mode === "model" ? data.replyAssist.provider === "synthetic-support" ? "Synthetic support fixture · no model call" : "Luna support drafts · human review required" : "NodeHub policy drafts · Luna is not enabled"}</p>
             {modelError && <p role="alert">{supportFailureText(modelError)}</p>}
             {supportRun && <div className="message-assist-panel" role="status">
@@ -492,10 +518,10 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
             </div>}
             {supportRun?.dataView && <SupportFacts data={supportRun.dataView} />}
             {displayedAssist && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} draft={draft} onRefresh={requestAssist} onUseDraft={useAssistDraft} />}
-            <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendPreview(); else void copyReply(); } }} value={draft} onChange={event => { setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
+            <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendReply(); else void copyReply(); } }} value={draft} onChange={event => { setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
             <div className="message-composer-footer">
               <p id={`license-message-help-${licenseId}`} className="panel-note">{draftStatus === "saved" ? "Saved · " : ""}{draft.length.toLocaleString()}/5,000</p>
-              <Button size="sm" disabled={busy || !draft.trim() || uncertain} onClick={() => { if (sendingEnabled) void sendPreview(); else void copyReply(); }}>{busy ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : sendingEnabled ? <Send size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{busy ? sendingEnabled ? "Preparing review…" : "Copying…" : sendingEnabled ? "Review reply" : "Copy reply"}</Button>
+              <Button size="sm" disabled={actionDisabled} onClick={() => { if (sendingEnabled) void sendReply(); else void copyReply(); }}>{busy ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : sendingEnabled ? <Send size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{busy ? sendingEnabled ? "Sending and verifying…" : "Copying…" : sendingEnabled ? "Send" : "Copy reply"}</Button>
             </div>
             <details className="message-optional-details message-template-disclosure"><summary>Templates</summary><fieldset disabled={busy}><TemplateTools identity={identity} draft={draft} templates={templates} onTemplatesChange={setTemplates} onInsert={template => { if (busy) return; setDraft(renderMessageTemplate(template.body, templateContext)); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} onNotice={setNotice} /></fieldset></details>
           </div>}
