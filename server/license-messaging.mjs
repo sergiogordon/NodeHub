@@ -112,6 +112,13 @@ function normalizePublicConversation(target, conversation) {
   }
 }
 
+export function messagingTargetScope(session, target, conversation) {
+  const participantId = conversation?.conversation?.uloUserId ?? target.eligibility?.uloUserId;
+  return typeof participantId === "string" && participantId
+    ? supportConversationScope([session.tenantId ?? session.subjectId, session.subjectId, participantId, target.licenseId, target.leaseId, target.conversationId ?? "new"])
+    : null;
+}
+
 function publicData(target, conversation, now, sendingEnabled = false, scope = null) {
   const eligibility = eligibilityFor(target);
   return envelope({
@@ -185,10 +192,7 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
     const selection = parseMessagingQuery(params);
     const { session, target } = await owned(context, selection);
     const conversation = target.conversationId ? await readMessagingConversation(session, { ...target, subjectId: session.subjectId }) : null;
-    const participantId = conversation?.conversation?.uloUserId ?? target.eligibility?.uloUserId;
-    const scope = typeof participantId === "string" && participantId
-      ? supportConversationScope([session.tenantId ?? session.subjectId, session.subjectId, participantId, target.licenseId, target.leaseId, target.conversationId ?? "new"])
-      : null;
+    const scope = messagingTargetScope(session, target, conversation);
     return publicData({ ...target, subjectId: session.subjectId }, conversation, now, liveAccepted === true && idempotencyAccepted === true, scope);
   }
 
@@ -220,6 +224,8 @@ export function createLicenseMessaging({ sessions, readOwnedMessagingTarget, rea
       confirmationId,
       licenseId: target.licenseId,
       alias: target.alias ?? null,
+      draftScope: messagingTargetScope(session, target, conversation),
+      latestMessageId: conversation ? normalizeMessagingConversation(conversation, { licenseId: target.licenseId, leaseId: target.leaseId, subjectId: session.subjectId }).messages.at(-1)?.id ?? null : null,
       messageLength: messageBody.length,
       expiresAt: new Date(expiresAt).toISOString(),
       confirmationRequired: true,

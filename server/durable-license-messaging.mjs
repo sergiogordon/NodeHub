@@ -1,8 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
 import { assertMessagingSendResponse, normalizeMessagingConversation } from "./schemas.mjs";
-import { supportConversationScope } from "./support-runs.mjs";
-import { createLicenseMessaging, MESSAGING_COMMAND_CONTRACT, assertMessagingEligible, normalizeMessageBody, parseMessagingQuery, messageIds, sentMessageFromConversation } from "./license-messaging.mjs";
+import { createLicenseMessaging, MESSAGING_COMMAND_CONTRACT, assertMessagingEligible, normalizeMessageBody, parseMessagingQuery, messageIds, sentMessageFromConversation, messagingTargetScope } from "./license-messaging.mjs";
 
 export const HOSTED_MESSAGING_CONTRACT = Object.freeze({
   id: "messaging.reviewed-single-thread.v1", implemented: true,
@@ -42,7 +41,7 @@ export function createDurableLicenseMessaging(dependencies) {
     }
     return record;
   }
-  const scope = (session, target, record) => supportConversationScope([session.tenantId, session.subjectId, record?.conversation?.uloUserId ?? target.eligibility?.uloUserId, target.licenseId, target.leaseId, target.conversationId ?? "new"]);
+  const scope = messagingTargetScope;
   async function preview(context, body, { supportRunId = null } = {}) {
     if (!body || Object.keys(body).sort().join(",") !== "body,licenseId,page") throw failed("MESSAGING_REQUEST_INVALID", 400);
     // The existing read parser supplies the same exact, bounded target grammar.
@@ -61,6 +60,7 @@ export function createDurableLicenseMessaging(dependencies) {
     await outbox.put(confirmationId, session, sessionKey(context, session), value);
     sessions.assertCurrentSession(context, session);
     return { state: "preview", confirmationId, licenseId: target.licenseId, alias: target.alias ?? null,
+      draftScope: value.scopeHash, latestMessageId: normalizeMessagingConversation(record, { licenseId: target.licenseId, leaseId: target.leaseId, subjectId: session.subjectId }).messages.at(-1)?.id ?? null,
       messageLength: messageBody.length, expiresAt: new Date(expiresAt).toISOString(), confirmationRequired: true, readbackRequired: true, liveAccepted: true };
   }
   async function readback(context, session, record, responseMessage = null) {

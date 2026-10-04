@@ -6,6 +6,7 @@ import { createD1MessagingOutbox } from "./storage/d1-messaging-outbox.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { ProviderError } from "./provider-http.mjs";
+import { sendReviewedLicenseMessage } from "../src/lib/bff-client.ts";
 
 const hash = text => createHash("sha256").update(text).digest("hex");
 const selection = { licenseId: "synthetic-license", page: 1 };
@@ -55,6 +56,24 @@ test("durable preview never sends, survives isolate/session hydration, and repla
   assert.equal(result.state, "verified"); assert.equal(h.state.sends, 1);
   assert.deepEqual(await h.service().confirm({}, { confirmationId: preview.confirmationId }), result);
   assert.equal(h.state.sends, 1);
+});
+
+test("one-click Send compares the fresh preview with the recipient and latest message visible when clicked", async t => {
+  for (const change of ["lease", "recipient", "latest_message"]) {
+    const h = harness(t), service = h.service();
+    const before = (await service.read({}, new URLSearchParams({ licenseId: selection.licenseId, page: "1" }))).data;
+    if (change === "lease") h.state.leaseId = "replacement-lease";
+    if (change === "recipient") h.state.participant = h.state.expectedParticipant = "replacement-ulo";
+    if (change === "latest_message") h.state.messages.push({ ...h.state.messages[0], id: "new-question", sentAt: new Date(h.state.now).toISOString(), body: "New question after the composer read" });
+    let confirmations = 0;
+    await assert.rejects(sendReviewedLicenseMessage({ ...selection, body: "Reviewed synthetic reply", expectedDraftScope: before.draftScope, expectedLatestMessageId: before.conversation.messages.at(-1).id }, { fetcher: async (url, options) => {
+      const body = JSON.parse(options.body);
+      if (url.endsWith("/confirm")) { confirmations++; return Response.json({ version: 1, ok: true, ...await service.confirm({}, body) }); }
+      return Response.json({ version: 1, ok: true, ...await service.preview({}, body) });
+    } }), { code: change === "latest_message" ? "MESSAGING_INPUT_CHANGED" : "MESSAGING_TARGET_CHANGED" });
+    assert.equal(confirmations, 0); assert.equal(h.state.sends, 0);
+    assert.equal((await h.db.prepare("SELECT COUNT(*) AS count FROM messaging_outbox WHERE state != 'preview'").first()).count, 0);
+  }
 });
 
 test("concurrent confirmations across independent adapters permit one provider dispatch", async t => {
