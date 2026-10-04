@@ -2,6 +2,8 @@
 
 Updated 2026-10-04. Goal: let NodeHub users prepare and eventually withdraw rewards using officially supported methods, with an optional named crypto destination book. Complete read-only upstream investigation, safe local implementation, focused validation and code review. Financial confirmation must stay owner-controlled. This draft is **not ready to merge**.
 
+Local continuation on 2026-10-04 completed direct Comet form inspection, independent foundation review, a reviewed timestamp-crash fix and fresh local verification. See [the sanitized continuation receipt](withdrawals-local-continuation.md) for evidence, executed checks and unresolved contract gates. Older review-outstanding statements below describe the original checkpoint; live-integration review still remains outstanding.
+
 ## 1. Start from the saved work, with one writer
 
 | Item | Value |

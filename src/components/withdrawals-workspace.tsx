@@ -5,7 +5,7 @@ import { Input } from "./ui/input";
 import { DashboardDialog } from "./dashboard-dialog";
 import { DataTable } from "./data-table";
 import { getRewardsWithdrawals, type DashboardSummary, type RewardsHistory } from "../lib/bff-client";
-import { formatRewards, parseMicros } from "../lib/reward-format";
+import { formatRewards, formatTimestampUtc, parseMicros } from "../lib/reward-format";
 import { draftAmountMicros, exactRewardAmount, readDestinationBook, readWithdrawalCapabilities, saveDestination, WithdrawalError, type DestinationBook, type SavedDestination, type WithdrawalCapabilities } from "../lib/withdrawals";
 import { withdrawalObservations } from "../lib/withdrawal-observations";
 import "./withdrawals-workspace.css";
@@ -118,7 +118,7 @@ export function WithdrawalsWorkspace({ summary, balanceUnavailable, revision, on
       <p className="panel-note">Network identifiers, address and memo rules, and current account eligibility still require confirmation. <a href={withdrawalObservations.sourceUrl} target="_blank" rel="noopener noreferrer">Unetwork withdrawal screen</a></p>
     </section>
     <section className="withdrawal-section" aria-labelledby="withdrawal-history-title"><div className="withdrawal-section-heading"><h3 id="withdrawal-history-title">Withdrawal history</h3><a href="#/rewards" className="inline-flex items-center gap-2 text-sm text-[var(--accent-strong)]">Rewards and allocations<ArrowUpRight size={15} /></a></div><p className="panel-note">Provider records in UTC. Status follows the returned history; no new withdrawal has been submitted here.</p>
-      {loading ? <p role="status">Loading withdrawal history…</p> : <DataTable label="Withdrawal history" unavailable={historyUnavailable} headers={["Created (UTC)", "Rewards", "Status"]} rows={historyRows.map(row => [row.date ? new Date(row.date).toISOString().replace("T", " ").replace(".000Z", "") : "—", formatRewards(row.amountMicros), row.status])} empty="No withdrawals returned on this page." />}
+      {loading ? <p role="status">Loading withdrawal history…</p> : <DataTable label="Withdrawal history" unavailable={historyUnavailable} headers={["Created (UTC)", "Rewards", "Status"]} rows={historyRows.map(row => [formatTimestampUtc(row.date), formatRewards(row.amountMicros), row.status])} empty="No withdrawals returned on this page." />}
       <div className="withdrawal-history-actions"><Button variant="outline" disabled={loading || page <= 1} onClick={() => setPage(value => value - 1)}>Previous page</Button><span>Page {page}</span><Button variant="outline" disabled={loading || history?.pagination?.nextPage == null} onClick={() => setPage(history!.pagination!.nextPage!)}>Next page</Button></div>
     </section>
     {dialog && <DashboardDialog title={dialog === "review" ? "Review withdrawal draft" : dialog === "add" ? "Add saved destination" : "Rename saved destination"} onClose={() => { if (!busy) setDialog(null); }}>

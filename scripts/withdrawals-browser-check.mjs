@@ -54,6 +54,20 @@ if (process.argv.includes("--serve")) {
     await observations.getByText(/supplied inspection/).waitFor();
     await observations.getByText(/1 UPS = 1 USD/).waitFor();
     checks.push("supplied option snapshot stays separate from unsupported runtime methods/fees and disabled actions");
+    // Provider timestamps are nullable strings; malformed records must not
+    // crash the entire withdrawal workspace.
+    await page.route("**/api/rewards/withdrawals?*", async route => {
+      const response = await route.fetch();
+      const envelope = await response.json();
+      envelope.data.withdrawals = [{ date: "invalid-provider-timestamp", amountMicros: "1000000", status: "pending" }];
+      await route.fulfill({ json: envelope });
+    });
+    await page.reload();
+    const invalidHistory = page.getByRole("table", { name: "Withdrawal history", exact: true });
+    await invalidHistory.getByRole("cell", { name: "pending", exact: true }).waitFor();
+    await invalidHistory.getByRole("cell", { name: "—", exact: true }).waitFor();
+    await page.unroute("**/api/rewards/withdrawals?*");
+    checks.push("malformed provider history timestamp remains unavailable without crashing the workspace");
     await page.unroute("**/api/withdrawals/capabilities"); await page.reload();
     let releaseSave;
     const delayedSave = new Promise(resolve => { releaseSave = resolve; });
