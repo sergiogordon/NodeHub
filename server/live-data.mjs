@@ -628,6 +628,11 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     // the authoritative check.
     if (identity.isLeased !== true && row.isLeased !== true) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
 
+    // Ownership is verified; fresh eligibility and lease resolution can overlap.
+    // Settle early errors so a failed lease leaves no unhandled promise, then
+    // propagate them at the join before constructing a fully bound target.
+    const eligibilityRead = readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" })
+      .then(value => ({ ok: true, value }), error => ({ ok: false, error }));
     const lease = await readSource("lease.id-by-license", session, undefined, { licenseId });
     if (!lease) throw new ProviderError("MESSAGING_NO_ACTIVE_LEASE", 409);
     // Bind the ownership-checked license row to the lease payload when the
@@ -640,10 +645,12 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     // statement of which lease this license is currently under.
     if (typeof row.leaseId === "string" && row.leaseId && row.leaseId !== lease.leaseCode) throw new ProviderError("MESSAGING_LEASE_MISMATCH", 502);
 
-    const [conversation, eligibilityRows] = await Promise.all([
+    const [conversation, eligibilityResult] = await Promise.all([
       readSource("messaging.conversation-for-lease", session, undefined, { leaseId: lease.leaseCode }),
-      readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" }),
+      eligibilityRead,
     ]);
+    if (!eligibilityResult.ok) throw eligibilityResult.error;
+    const eligibilityRows = eligibilityResult.value;
     const eligibility = eligibilityRows.find((candidate) => candidate.activeLeaseId === lease.leaseCode);
     if (!eligibility) {
       // An explicit conflicting lease is a cross-tenant mismatch; an absent or
