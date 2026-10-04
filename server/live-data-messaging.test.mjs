@@ -31,6 +31,81 @@ function adapter({ license = licenseRow, eligibility = [eligibilityRow], convers
 
 const readTarget = options => adapter(options).readOwnedMessagingTarget(session, { licenseId, page: 1 });
 
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("messaging overlaps fresh eligibility with lease resolution only after membership and owner verification", async () => {
+  const ids = deferred(), owner = deferred(), lease = deferred(), eligible = deferred(), summary = deferred(), calls = [];
+  const live = createLiveData({ sessions: { requireSession: async () => session }, request: async path => {
+    const name = path.split("/").at(-1); calls.push(name);
+    if (name === "licenses_get_all_ids") return ids.promise;
+    if (name === "licenses_get_licenses") return owner.promise;
+    if (name === "get_lease_id_by_license") return lease.promise;
+    if (name === "messaging_contact_eligibility_get") return eligible.promise;
+    if (name === "messaging_conversation_get_for_lease") return summary.promise;
+    throw new Error(`unexpected read ${name}`);
+  } });
+  let completed = false;
+  const pending = live.readOwnedMessagingTarget(session, { licenseId }).then(value => { completed = true; return value; });
+  await tick(); assert.deepEqual(calls, ["licenses_get_all_ids"]);
+  ids.resolve([membership]); await tick(); assert.deepEqual(calls, ["licenses_get_all_ids", "licenses_get_licenses"]);
+  owner.resolve([licenseRow]); await tick();
+  assert.ok(calls.includes("get_lease_id_by_license")); assert.ok(calls.includes("messaging_contact_eligibility_get"));
+  assert.ok(!calls.includes("messaging_conversation_get_for_lease"));
+  lease.resolve(leaseDetails); await tick();
+  assert.ok(calls.includes("messaging_conversation_get_for_lease"));
+  summary.resolve(conversation); await tick(); assert.equal(completed, false);
+  eligible.resolve([eligibilityRow]);
+  const target = await pending; assert.equal(target.leaseId, leaseCode); assert.equal(target.conversationId, conversation.id);
+});
+
+test("missing membership or mismatched wallet never starts speculative messaging reads", async () => {
+  for (const missing of [true, false]) {
+    const calls = [];
+    const live = createLiveData({ sessions: { requireSession: async () => session }, request: async path => {
+      calls.push(path);
+      if (path.endsWith("licenses_get_all_ids")) return missing ? [] : [membership];
+      if (path.endsWith("licenses_get_licenses")) return [{ ...licenseRow, ownerWalletAddress: "0x" + "b".repeat(40) }];
+      throw new Error("Messaging read started without verified ownership");
+    } });
+    await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId }), { code: missing ? "LICENSE_NOT_AVAILABLE" : "UPSTREAM_SUBJECT_MISMATCH" });
+    assert.equal(calls.length, missing ? 1 : 2);
+  }
+});
+
+test("an early eligibility error is handled during lease resolution and cannot create an eligible target", async () => {
+  for (const validLease of [true, false]) {
+    const lease = deferred(); let summaryReads = 0;
+    const error = Object.assign(new Error("Synthetic eligibility read failure"), { code: "SYNTHETIC_ELIGIBILITY_FAILED" });
+    const live = createLiveData({ sessions: { requireSession: async () => session }, request: async path => {
+      if (path.endsWith("licenses_get_all_ids")) return [membership];
+      if (path.endsWith("licenses_get_licenses")) return [licenseRow];
+      if (path.endsWith("get_lease_id_by_license")) return lease.promise;
+      if (path.endsWith("messaging_contact_eligibility_get")) throw error;
+      if (path.endsWith("messaging_conversation_get_for_lease")) { summaryReads++; return conversation; }
+      throw new Error(`unexpected read ${path}`);
+    } });
+    const rejected = assert.rejects(live.readOwnedMessagingTarget(session, { licenseId }), { code: validLease ? "SYNTHETIC_ELIGIBILITY_FAILED" : "MESSAGING_NO_ACTIVE_LEASE" });
+    await tick(); lease.resolve(validLease ? leaseDetails : null); await rejected;
+    assert.equal(summaryReads, validLease ? 1 : 0);
+  }
+});
+
+test("overlapping reads are repeated and a newly conflicting lease fails closed", async () => {
+  let eligibilityReads = 0;
+  const live = createLiveData({ sessions: { requireSession: async () => session }, request: async path => {
+    if (path.endsWith("licenses_get_all_ids")) return [membership];
+    if (path.endsWith("licenses_get_licenses")) return [licenseRow];
+    if (path.endsWith("get_lease_id_by_license")) return leaseDetails;
+    if (path.endsWith("messaging_conversation_get_for_lease")) return conversation;
+    if (path.endsWith("messaging_contact_eligibility_get")) return [{ ...eligibilityRow, activeLeaseId: ++eligibilityReads === 1 ? leaseCode : "replacement-lease" }];
+    throw new Error(`unexpected read ${path}`);
+  } });
+  await live.readOwnedMessagingTarget(session, { licenseId });
+  await assert.rejects(live.readOwnedMessagingTarget(session, { licenseId }), { code: "MESSAGING_LEASE_MISMATCH" });
+  assert.equal(eligibilityReads, 2);
+});
+
 test("messaging target binds a real license row to its lease through eligibility", async () => {
   const target = await readTarget();
   assert.equal(target.leaseId, leaseCode);
