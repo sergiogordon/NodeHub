@@ -9,6 +9,10 @@ import {
   knowledgeHarness,
   syntheticPNG,
 } from "../server/fixtures/knowledge-harness.mjs";
+import {
+  syntheticJPEG,
+  syntheticPDF,
+} from "../server/fixtures/knowledge-files.mjs";
 const { chromium } = await import(
   pathToFileURL(
     process.env.PW_MODULE ??
@@ -129,16 +133,16 @@ try {
   await page.getByText(/Your unsaved text is preserved/).waitFor();
   assert.equal(await editor.inputValue(), original + " Unsaved edit.");
   await editor.fill(original);
-  await page.getByLabel("Private screenshot", { exact: true }).setInputFiles({
-    name: "synthetic.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(syntheticPNG, "base64"),
-  });
-  await page.getByLabel(/I authorize this screenshot/).check();
   await page
-    .getByRole("button", { name: "Extract private screenshot" })
-    .click();
-  await page.getByText("Screenshot: review", { exact: true }).waitFor();
+    .getByLabel("Private screenshot or PDF", { exact: true })
+    .setInputFiles({
+      name: "synthetic.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(syntheticPNG, "base64"),
+    });
+  await page.getByLabel(/I authorize this file/).check();
+  await page.getByRole("button", { name: "Extract private source" }).click();
+  await page.getByText("Import: review", { exact: true }).waitFor();
   assert.ok((await editor.inputValue()).includes(original));
   assert.equal(
     await page
@@ -147,12 +151,12 @@ try {
     false,
   );
   await page.getByText(/^Source evidence \(\d+\)$/).waitFor();
-  await page.getByRole("button", { name: "View original screenshot" }).click();
+  await page.getByRole("button", { name: "View original source" }).click();
   await page
-    .getByAltText("Private screenshot source", { exact: true })
+    .getByAltText("Private screenshot or PDF source", { exact: true })
     .waitFor();
   await page
-    .getByLabel(/I compared the extraction with the screenshot/)
+    .getByLabel(/I compared the extraction with the original file/)
     .check();
   await page
     .getByRole("button", { name: "Publish reviewed knowledge" })
@@ -177,6 +181,57 @@ try {
     .waitFor();
   assert.equal(await editor.inputValue(), original);
   report.checks.push("Audited restore retains original published text");
+  for (const [name, mime, base64] of [
+    ["synthetic.jpg", "image/jpeg", syntheticJPEG],
+    ["synthetic.pdf", "application/pdf", syntheticPDF()],
+  ]) {
+    const previousLength = (await editor.inputValue()).length;
+    await page
+      .getByLabel("Private screenshot or PDF", { exact: true })
+      .setInputFiles({
+        name,
+        mimeType: mime,
+        buffer: Buffer.from(base64, "base64"),
+      });
+    await page.getByLabel(/I authorize this file/).check();
+    await page.getByRole("button", { name: "Extract private source" }).click();
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const data = await (
+        await page.request.get(origin + "/api/settings/luna/knowledge")
+      ).json();
+      if (data.data.jobs[0].state === "review") break;
+      await page.waitForTimeout(100);
+    }
+    await page.waitForFunction(
+      (length) =>
+        document.querySelector("#luna-knowledge-text").value.length > length,
+      previousLength,
+    );
+    await page.getByLabel(/I compared the extraction/).check();
+    if (mime === "application/pdf") {
+      await page.getByText(/all 2 PDF pages included/).waitFor();
+      await page
+        .getByRole("button", { name: "View original source" })
+        .first()
+        .click();
+      await page
+        .getByRole("link", {
+          name: "Download private original PDF for page comparison",
+        })
+        .waitFor();
+    }
+    await page
+      .getByRole("button", { name: "Publish reviewed knowledge" })
+      .click();
+    await page
+      .getByText(
+        "Publication updated. New replies will use the current snapshot.",
+      )
+      .waitFor();
+    report.checks.push(
+      `${mime}: private import, source review and explicit publication`,
+    );
+  }
   for (const width of [375, 768, 1280, 1440]) {
     await page.setViewportSize({ width, height: 1100 });
     assert.equal(

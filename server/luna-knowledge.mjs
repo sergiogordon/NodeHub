@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import jpeg from "jpeg-js";
+import { validateKnowledgePDF } from "./knowledge-pdf.mjs";
 
 export const KNOWLEDGE_ROUTE = "/api/settings/luna/knowledge";
 export const SHARED_REVISION = "unetwork-reviewed-2026-10-05-v1";
@@ -138,8 +140,71 @@ export function knowledgeIssues(value, imported = false) {
   if (imported) issues.push("image_transcription");
   return issues;
 }
+// Validate JPEG framing before allocating pixel buffers. Entropy data is decoded
+// separately, with strict error handling and explicit resolution/memory limits.
+function jpegDimensions(bytes) {
+  if (bytes[0] !== 255 || bytes[1] !== 216)
+    throw fail("KNOWLEDGE_IMAGE_INVALID");
+  const view = new DataView(bytes.buffer);
+  let offset = 2,
+    frame = null,
+    scans = 0;
+  while (offset < bytes.length) {
+    if (bytes[offset++] !== 255) throw fail("KNOWLEDGE_IMAGE_INVALID");
+    while (bytes[offset] === 255) offset++;
+    const marker = bytes[offset++];
+    if (marker === 217) {
+      if (!frame || !scans || offset !== bytes.length)
+        throw fail("KNOWLEDGE_IMAGE_INVALID");
+      return frame;
+    }
+    if (
+      offset + 2 > bytes.length ||
+      marker === 0 ||
+      marker === 216 ||
+      (marker >= 208 && marker <= 215)
+    )
+      throw fail("KNOWLEDGE_IMAGE_INVALID");
+    const length = view.getUint16(offset);
+    if (length < 2 || offset + length > bytes.length)
+      throw fail("KNOWLEDGE_IMAGE_INVALID");
+    if ([192, 194].includes(marker)) {
+      if (frame || length < 8 || bytes[offset + 2] !== 8)
+        throw fail("KNOWLEDGE_IMAGE_INVALID");
+      const components = bytes[offset + 7];
+      if (![1, 3].includes(components) || length !== 8 + 3 * components)
+        throw fail("KNOWLEDGE_IMAGE_INVALID");
+      frame = {
+        height: view.getUint16(offset + 3),
+        width: view.getUint16(offset + 5),
+      };
+    } else if (
+      marker >= 193 &&
+      marker <= 207 &&
+      ![196, 200, 204].includes(marker)
+    ) {
+      throw fail("KNOWLEDGE_IMAGE_INVALID");
+    }
+    offset += length;
+    if (marker === 218) {
+      if (!frame || ++scans > 32) throw fail("KNOWLEDGE_IMAGE_INVALID");
+      while (offset < bytes.length) {
+        if (bytes[offset++] !== 255) continue;
+        const start = offset - 1;
+        while (bytes[offset] === 255) offset++;
+        const next = bytes[offset];
+        if (next === 0 || (next >= 208 && next <= 215)) {
+          offset++;
+          continue;
+        }
+        offset = start;
+        break;
+      }
+    }
+  }
+  throw fail("KNOWLEDGE_IMAGE_INVALID");
+}
 // Verify signatures and pixel bounds, not the client filename or MIME alone.
-// Decoder validation is also required by the extraction adapter before inference.
 export function verifyKnowledgeImage(base64, mime) {
   if (
     typeof base64 !== "string" ||
@@ -159,6 +224,13 @@ export function verifyKnowledgeImage(base64, mime) {
   ) {
     width = v.getUint32(16);
     height = v.getUint32(20);
+  } else if (
+    mime === "application/pdf" &&
+    String.fromCharCode(...bytes.slice(0, 5)) === "%PDF-"
+  ) {
+    return { image: base64, mime };
+  } else if (mime === "image/jpeg") {
+    ({ width, height } = jpegDimensions(bytes));
   } else throw fail("KNOWLEDGE_IMAGE_INVALID");
   if (
     !width ||
@@ -169,6 +241,28 @@ export function verifyKnowledgeImage(base64, mime) {
   )
     throw fail("KNOWLEDGE_IMAGE_DIMENSIONS");
   return { image: base64, mime, width, height };
+}
+function validateJPEG(image) {
+  try {
+    const decoded = jpeg.decode(
+      Uint8Array.from(atob(image.image), (c) => c.charCodeAt(0)),
+      {
+        useTArray: true,
+        formatAsRGBA: false,
+        tolerantDecoding: false,
+        maxResolutionInMP: 8,
+        maxMemoryUsageInMB: 64,
+      },
+    );
+    if (
+      decoded.width !== image.width ||
+      decoded.height !== image.height ||
+      decoded.data.length !== image.width * image.height * 3
+    )
+      throw fail("KNOWLEDGE_IMAGE_INVALID");
+  } catch {
+    throw fail("KNOWLEDGE_IMAGE_INVALID");
+  }
 }
 async function validatePNG(image) {
   const bytes = Uint8Array.from(atob(image.image), (c) => c.charCodeAt(0)),
@@ -370,7 +464,7 @@ export function createKnowledgeService({
       !body ||
       typeof body !== "object" ||
       Array.isArray(body) ||
-      !["save", "publish", "archive", "rollback", "import"].includes(
+      !["save", "publish", "archive", "rollback", "import", "cancel"].includes(
         body.action,
       )
     )
@@ -381,6 +475,7 @@ export function createKnowledgeService({
       archive: [],
       rollback: ["targetId"],
       import: ["image", "mime", "consent"],
+      cancel: ["jobId"],
     }[body.action];
     const allowed = new Set([
       "action",
@@ -392,7 +487,11 @@ export function createKnowledgeService({
       throw fail("KNOWLEDGE_COMMAND_INVALID");
     const value = await load(s),
       old = value.revision;
-    if (["publish", "archive", "rollback", "import"].includes(body.action)) {
+    if (
+      ["publish", "archive", "rollback", "import", "cancel"].includes(
+        body.action,
+      )
+    ) {
       key(body.idempotencyKey);
       const fingerprint = Array.from(
         new Uint8Array(
@@ -433,11 +532,20 @@ export function createKnowledgeService({
         ],
         issues: knowledgeIssues(
           content,
-          previousSources.some((source) => source.type === "image_extraction"),
+          previousSources.some((source) => ["image_extraction","pdf_extraction"].includes(source.type)),
         ),
         reviewedIssues: [],
         updatedAt: stamp(),
       };
+    } else if (body.action === "cancel") {
+      const job = value.jobs.find((j) => j.id === body.jobId);
+      if (!job) throw fail("KNOWLEDGE_JOB_NOT_FOUND", 404);
+      if (["queued", "running"].includes(job.state)) {
+        job.state = "cancelled";
+        delete job.image;
+        job.cancelledBy = s.subjectId;
+        job.cancelledAt = stamp();
+      }
     } else if (body.action === "import") {
       if (!imageEnabled || !extract)
         throw fail("KNOWLEDGE_IMAGE_UNAVAILABLE", 503);
@@ -450,7 +558,21 @@ export function createKnowledgeService({
       )
         throw fail("KNOWLEDGE_JOB_LIMIT", 429);
       const image = verifyKnowledgeImage(body.image, body.mime);
-      await validatePNG(image);
+      if (image.mime === "application/pdf")
+        Object.assign(
+          image,
+          await validateKnowledgePDF(
+            Uint8Array.from(atob(image.image), (c) => c.charCodeAt(0)),
+            (bytes) => {
+              const base64 = btoa(
+                Array.from(bytes, (b) => String.fromCharCode(b)).join(""),
+              );
+              validateJPEG(verifyKnowledgeImage(base64, "image/jpeg"));
+            },
+          ),
+        );
+      else if (image.mime === "image/jpeg") validateJPEG(image);
+      else await validatePNG(image);
       await authorizeImport(s);
       if (!value.draft && value.active) {
         const sources = copy(value.active.sources);
@@ -462,7 +584,7 @@ export function createKnowledgeService({
           sourceIds: sources.map((source) => source.id),
           issues: knowledgeIssues(
             value.active.text,
-            sources.some((source) => source.type === "image_extraction"),
+            sources.some((source) => ["image_extraction","pdf_extraction"].includes(source.type)),
           ),
           reviewedIssues: [],
           updatedAt: stamp(),
@@ -650,9 +772,15 @@ export function createKnowledgeService({
       result = await Promise.race([
         extract({
           session: s,
-          assertSession,
+          assertSession: async () => {
+            await assertSession();
+            const latest = (await load(s)).jobs.find((j) => j.id === id);
+            if (latest?.state !== "running" || latest.lease !== lease)
+              throw fail("KNOWLEDGE_JOB_CANCELLED", 409);
+          },
           image: job.image,
           mime: job.mime,
+          pageCount: job.pageCount,
           signal: controller.signal,
           maxOutputChars: 12000,
           reservationUsd: 0.1,
@@ -688,6 +816,14 @@ export function createKnowledgeService({
       current.text = result?.text?.slice(0, 12000) ?? null;
       current.error = error ?? null;
       current.usage = result?.usage ?? null;
+      current.pages =
+        result?.pages?.map((p) => ({
+          ...p,
+          id: `${current.id}:page:${p.page}`,
+          nativeText: current.pages?.find((n) => n.page === p.page)?.text ?? "",
+        })) ??
+        current.pages ??
+        null;
       if (error) current.state = "failed";
       else if (
         current.draftId !== (value.draft?.id ?? null) ||
@@ -703,16 +839,25 @@ export function createKnowledgeService({
         );
         const source = {
           id: current.id,
-          type: "image_extraction",
+          type:
+            current.mime === "application/pdf"
+              ? "pdf_extraction"
+              : "image_extraction",
           text: result.text,
           createdAt: stamp(),
           uncertain: result.uncertain !== false,
+          mime: current.mime,
+          pageCount: current.pageCount ?? null,
+          pages: current.pages,
         };
         value.draft = {
           id: randomUUID(),
           text: content,
           baseSnapshotId: compiled(value).snapshotId,
-          sourceIds: [...(value.draft?.sourceIds ?? []), current.id].slice(-8),
+          sourceIds: [
+            ...(value.draft?.sourceIds ?? []),
+            ...(current.pages?.map((p) => p.id) ?? [current.id]),
+          ],
           sources: [...(value.draft?.sources ?? []), source].slice(-8),
           issues: knowledgeIssues(content, true),
           reviewedIssues: [],

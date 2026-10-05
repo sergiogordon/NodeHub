@@ -2,7 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
-type Source = { id: string; type: string; text: string; uncertain?: boolean };
+type Source = {
+  id: string;
+  type: string;
+  text: string;
+  uncertain?: boolean;
+  pageCount?: number;
+  pages?: {
+    page: number;
+    text: string;
+    nativeText?: string;
+    uncertain: boolean;
+  }[];
+};
 type Knowledge = {
   revision: string | null;
   draft: {
@@ -19,6 +31,7 @@ type Knowledge = {
     error?: string;
     text?: string;
     imageAvailable: boolean;
+    pageCount?: number;
   }[];
   imageEnabled: boolean;
   remainingImports: number;
@@ -31,7 +44,7 @@ const issueLabel: Record<string, string> = {
   date_or_cadence:
     "I verified the date, geography and payout cadence; missing information remains unknown.",
   image_transcription:
-    "I compared the extraction with the screenshot and corrected transcription errors.",
+    "I compared the extraction with the original file and corrected transcription errors.",
   protected_split:
     "Remove numeric split claims. The actual account configuration is authoritative.",
   potential_conflict:
@@ -81,9 +94,21 @@ const errorText = (cause: unknown) => {
         KNOWLEDGE_HISTORY_LIMIT:
           "The 50-version history allowance is full. Contact the platform administrator before publishing another version.",
         KNOWLEDGE_IMAGE_INVALID:
-          "Choose a verified PNG screenshot no larger than 500 KB.",
+          "Choose a verified PNG, JPEG or PDF no larger than 500 KB.",
         KNOWLEDGE_IMAGE_DIMENSIONS:
           "The image must be at most 4096 pixels per side and 8 megapixels.",
+        KNOWLEDGE_PDF_INVALID:
+          "This PDF is malformed. Re-export it from its source application and try again.",
+        KNOWLEDGE_PDF_ENCRYPTED:
+          "Password-protected PDFs are unsupported. Export an unlocked copy you are authorized to use.",
+        KNOWLEDGE_PDF_PAGE_LIMIT:
+          "This PDF exceeds 5 pages. Split it into labeled sections of at most 5 pages, then review and consolidate the relevant guidance.",
+        KNOWLEDGE_PDF_TEXT_LIMIT:
+          "This PDF exceeds 12,000 extracted characters. Import shorter labeled sections; no pages were silently omitted.",
+        KNOWLEDGE_PDF_RESOURCE_LIMIT:
+          "This PDF exceeds the decoded resource allowance. Re-export a simpler, lower-resolution copy or smaller section.",
+        KNOWLEDGE_PDF_ENCODING_UNSUPPORTED:
+          "This PDF uses unsupported stream encoding or indirect stream metadata. Re-export a flattened PDF with direct stream lengths and standard Flate/JPEG compression.",
         KNOWLEDGE_REVIEW_REQUIRED:
           "Review every source issue and remove unsafe source instructions before publishing.",
       } as Record<string, string>
@@ -106,9 +131,11 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     [notice, setNotice] = useState(""),
     [reviewed, setReviewed] = useState<string[]>([]),
     [consent, setConsent] = useState(false);
-  const [original, setOriginal] = useState<{ id: string; url: string } | null>(
-    null,
-  );
+  const [original, setOriginal] = useState<{
+    id: string;
+    url: string;
+    mime: string;
+  } | null>(null);
   const pending = useRef<Record<string, unknown> | null>(null);
   const active = useRef<AbortController | null>(null),
     file = useRef<HTMLInputElement>(null);
@@ -192,7 +219,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
           action === "save"
             ? "Draft saved. Review sources and preview before publishing."
             : action === "import"
-              ? "Private screenshot queued. Extraction never publishes automatically."
+              ? "Private screenshot or PDF queued. Extraction never publishes automatically."
               : "Publication updated. New replies will use the current snapshot.",
         );
       }
@@ -205,8 +232,11 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
   async function upload() {
     const image = file.current?.files?.[0];
     if (!image || !consent) return;
-    if (image.size > 512000 || image.type !== "image/png") {
-      setError("Choose a PNG screenshot no larger than 500 KB.");
+    if (
+      image.size > 512000 ||
+      !["image/png", "image/jpeg", "application/pdf"].includes(image.type)
+    ) {
+      setError("Choose a PNG, JPEG or PDF no larger than 500 KB.");
       return;
     }
     const bytes = new Uint8Array(await image.arrayBuffer());
@@ -342,19 +372,22 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                 className="border-t pt-4 space-y-3"
               >
                 <legend className="text-sm font-medium">
-                  Import a screenshot
+                  Import a screenshot or PDF
                 </legend>
                 <p className="panel-note">
-                  PNG only, 500 KB, up to 4096 pixels per side and 8 megapixels.
-                  Private originals expire after {state.retentionDays} days.
-                  Source text and published history remain for audit.
+                  PNG/JPEG/PDF, 500 KB. Images: 4096 pixels per side and 8
+                  megapixels. PDFs: all pages, up to 5 pages and 12,000
+                  extracted characters. Split longer guides into clearly labeled
+                  sections; nothing is silently truncated. Private originals
+                  expire after {state.retentionDays} days. Source text and
+                  published history remain for audit.
                 </p>
                 <Input
                   ref={file}
                   id="luna-knowledge-image"
-                  aria-label="Private screenshot"
+                  aria-label="Private screenshot or PDF"
                   type="file"
-                  accept="image/png"
+                  accept="image/png,image/jpeg,application/pdf"
                 />
                 <label className="flex items-start gap-2 text-sm">
                   <input
@@ -363,8 +396,8 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                     onChange={(event) => setConsent(event.target.checked)}
                   />
                   <span>
-                    I authorize this screenshot to be sent to my configured
-                    OpenAI project for extraction with store=false. I accept its
+                    I authorize this file to be sent to my configured OpenAI
+                    project for extraction with store=false. I accept its
                     retention terms and a separate US$0.10 reservation per
                     import, up to ten imports (US$1 total). Errors consume
                     reservations. This is separate from reply consent. The
@@ -376,7 +409,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                   disabled={!consent || busy || !state.imageEnabled || dirty}
                   onClick={() => void upload()}
                 >
-                  Extract private screenshot
+                  Extract private source
                 </Button>
                 <p className="panel-note">
                   {state.imageEnabled
@@ -388,11 +421,30 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
               {state.jobs.map((job) => (
                 <div key={job.id} className="state-callout p-3 text-sm">
                   <p>
-                    Screenshot: {job.state}
+                    Import: {job.state}
+                    {job.pageCount
+                      ? ` - all ${job.pageCount} PDF pages included; compare every page before publication`
+                      : ""}
                     {job.error
                       ? " — extraction unavailable; reservation retained."
                       : ""}
                   </p>
+                  {["queued", "running"].includes(job.state) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void perform("cancel", { jobId: job.id })}
+                    >
+                      Cancel import
+                    </Button>
+                  )}
+                  {["queued", "running"].includes(job.state) && (
+                    <p className="panel-note">
+                      Cancellation prevents draft updates. An already started
+                      provider call may finish; its reservation remains charged.
+                    </p>
+                  )}
                   {job.imageAvailable && (
                     <Button
                       variant="outline"
@@ -406,10 +458,18 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                         setBusy(true);
                         void request("/images/" + job.id)
                           .then((value) => {
-                            if (value.image && value.mime === "image/png")
+                            if (
+                              value.image &&
+                              [
+                                "image/png",
+                                "image/jpeg",
+                                "application/pdf",
+                              ].includes(value.mime)
+                            )
                               setOriginal({
                                 id: job.id,
-                                url: `data:image/png;base64,${value.image}`,
+                                mime: value.mime,
+                                url: `data:${value.mime};base64,${value.image}`,
                               });
                             else
                               setNotice(
@@ -420,16 +480,27 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                           .finally(() => setBusy(false));
                       }}
                     >
-                      View original screenshot
+                      View original source
                     </Button>
                   )}
-                  {original?.id === job.id && (
-                    <img
-                      src={original.url}
-                      alt="Private screenshot source"
-                      className="mt-3 max-h-96 max-w-full object-contain"
-                    />
-                  )}
+                  {original?.id === job.id &&
+                    original.mime === "application/pdf" && (
+                      <a
+                        href={original.url}
+                        download="private-support-guide.pdf"
+                        className="underline"
+                      >
+                        Download private original PDF for page comparison
+                      </a>
+                    )}
+                  {original?.id === job.id &&
+                    original.mime !== "application/pdf" && (
+                      <img
+                        src={original.url}
+                        alt="Private screenshot or PDF source"
+                        className="mt-3 max-h-96 max-w-full object-contain"
+                      />
+                    )}
                   {job.state === "conflict" && (
                     <>
                       <p>
@@ -457,6 +528,10 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                         </p>
                         <pre className="whitespace-pre-wrap break-words panel-note">
                           {source.text}
+                          {source.pages?.map(
+                            (p) =>
+                              `\nPage ${p.page}: ${p.uncertain ? "uncertain" : "review required"}\nNative evidence: ${p.nativeText || "Scanned/visual page"}`,
+                          )}
                         </pre>
                       </div>
                     ))}

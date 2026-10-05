@@ -70,13 +70,23 @@ export async function knowledgeHarness({
         return Response.json({ object: "model", id: "gpt-6-luna" });
       const body = JSON.parse(options.body);
       state.calls.push({ path: parsed.pathname, body });
-      if (rpc === "input_tokens") return Response.json({ input_tokens: 16000 });
+      if (rpc === "input_tokens")
+        return Response.json({ input_tokens: state.inputTokens ?? 16000 });
       assert.equal(rpc, "responses");
       assert.equal(body.store, false);
       assert.equal(body.tools, undefined);
       const image = Array.isArray(body.input);
       let output;
-      if (image) output = { text: state.extraction, uncertain: true };
+      if (image)
+        output =
+          body.input[0].content[0].type === "input_file"
+            ? {
+                pages: state.pdfPages ?? [
+                  { page: 1, text: "Restart the app.", uncertain: false },
+                  { page: 2, text: state.extraction, uncertain: true },
+                ],
+              }
+            : { text: state.extraction, uncertain: true };
       else {
         const packet = JSON.parse(body.input);
         if (state.onGeneration) await state.onGeneration(packet);
