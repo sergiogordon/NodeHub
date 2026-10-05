@@ -85,11 +85,16 @@ export function WithdrawalsWorkspace({ summary, balanceUnavailable, revision, on
   const historyRows = history?.withdrawals ?? [];
   return <div className="withdrawals-workspace">
     <section className="withdrawal-intro" aria-labelledby="withdrawal-intro-title">
-      <div><p className="metric-label">Rewards to withdraw</p><h2 id="withdrawal-intro-title">Prepare your next withdrawal</h2><p>Review the amount and destination before requesting a current payout quote.</p></div>
+      <div><p className="metric-label">Rewards to withdraw</p><h2 id="withdrawal-intro-title">Prepare your next withdrawal</h2><p>{synthetic ? "Review the amount and destination in this local preview." : "Check your history here and continue your withdrawal in Unetwork."}</p></div>
       <div className="withdrawal-balance"><span>Reward balance</span><strong>{balance === null ? "Unavailable" : formatRewards(balance)}</strong><small>Provider-reported rewards. Payout eligibility is not yet confirmed.</small></div>
     </section>
-    <p className="state-callout p-4" role="status">{synthetic ? "Synthetic preview only. Saved destinations are test data and no funds move." : "Withdrawals are not enabled yet. Account availability, fees and limits must be confirmed before a withdrawal can be submitted."}</p>
-    <div className="withdrawal-columns">
+    {loading ? <p role="status">Checking withdrawal availability…</p> : synthetic ? <p className="state-callout p-4" role="status">Synthetic preview only. Saved destinations are test data and no funds move.</p> : <section className="withdrawal-section" aria-labelledby="withdrawal-portal-title">
+      <h3 id="withdrawal-portal-title">Continue in Unetwork</h3>
+      <p>Unetwork handles destination details, current fees and limits, verification, and final confirmation. Embedded withdrawals and saved destinations are not available in NodeHub yet.</p>
+      <div><Button asChild><a href={withdrawalObservations.sourceUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">Open Unetwork withdrawals<ArrowUpRight size={16} aria-hidden="true" /></a></Button></div>
+      <p className="panel-note">Opens the official portal in a new tab. No amount, destination or account details are included in the link. You may need to sign in to Unetwork.</p>
+    </section>}
+    {synthetic && <div className="withdrawal-columns">
       <section aria-labelledby="withdrawal-form-title" className="withdrawal-section">
         <h3 id="withdrawal-form-title">Withdrawal draft</h3>
         <label htmlFor="withdrawal-amount">Amount in reward units</label><div className="withdrawal-amount-row"><Input id="withdrawal-amount" inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} aria-describedby="withdrawal-amount-note" /><Button variant="outline" disabled={balance === null || balance <= 0n} onClick={() => setAmount(exactRewardAmount(balance!))}>Use balance</Button></div>
@@ -105,7 +110,7 @@ export function WithdrawalsWorkspace({ summary, balanceUnavailable, revision, on
         {loading ? <p role="status">Checking saved destinations…</p> : !book ? <p className="panel-note">Saved destinations are not enabled for this account yet.</p> : !book.optedIn ? <div><p>Saving is optional. Enable it only if you want NodeHub to store these destination preferences.</p><Button variant="outline" disabled={!canSave} onClick={() => void save({ action: "opt-in", consent: true })}>Enable saved destinations</Button></div> : book.entries.length === 0 ? <p className="panel-note">No destinations saved yet.</p> : <ul className="withdrawal-destination-list">{book.entries.map(entry => <li key={entry.id}><div><strong>{entry.label}</strong><span>{entry.destination.asset} · {entry.destination.network}</span><code>{entry.destination.address.slice(0, 12)}…{entry.destination.address.slice(-6)}</code></div><div className="withdrawal-destination-actions"><Button size="sm" variant="outline" disabled={!canSave} onClick={() => { setSelected(entry); setMessage("Destination selected for this draft."); }}>Use {entry.label}</Button><Button size="sm" variant="ghost" disabled={!canSave} onClick={() => { setLabel(entry.label); setDialog(entry); }}>Rename {entry.label}</Button></div></li>)}</ul>}
         {message && <p role={blocked ? "alert" : "status"}>{message}</p>}<Button variant="link" disabled={busy || loading} onClick={() => { setMessage(""); setRefresh(value => value + 1); }}>Refresh destinations</Button>
       </section>
-    </div>
+    </div>}
     <section className="withdrawal-section" aria-labelledby="withdrawal-observations-title">
       <h3 id="withdrawal-observations-title">Observed payout options</h3>
       <p>Snapshot from a supplied inspection of a signed-in Unetwork withdrawal screen. Availability for your account remains unconfirmed.</p>

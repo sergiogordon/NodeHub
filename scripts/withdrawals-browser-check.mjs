@@ -44,16 +44,31 @@ if (process.argv.includes("--serve")) {
     await page.goto(base + "/#/withdrawals");
     await page.getByRole("heading", { name: "Prepare your next withdrawal" }).waitFor();
     await page.getByRole("button", { name: "Continue with essential cookies", exact: true }).click();
-    assert.equal(await page.getByRole("button", { name: "Add destination", exact: true }).isDisabled(), true);
-    assert.equal(await page.locator("#withdrawal-method").isDisabled(), true);
-    assert.equal(await page.locator("#withdrawal-method option").count(), 1);
-    assert.equal(await page.getByText("Not quoted", { exact: true }).count(), 2);
+    await page.getByRole("heading", { name: "Continue in Unetwork", exact: true }).waitFor();
+    const portal = page.getByRole("link", { name: "Open Unetwork withdrawals", exact: true });
+    assert.equal(await portal.getAttribute("href"), "https://manage.unetwork.io/withdrawals/allocation");
+    assert.equal(await portal.getAttribute("target"), "_blank");
+    assert.equal(await portal.getAttribute("rel"), "noopener noreferrer");
+    assert.equal(await page.getByRole("button", { name: "Add destination", exact: true }).count(), 0);
+    assert.equal(await page.locator("#withdrawal-amount").count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Review draft", exact: true }).count(), 0);
+    await portal.focus();
+    assert.equal(await portal.evaluate(element => element === globalThis.document.activeElement), true);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(value => { globalThis.document.documentElement.dataset.theme = value; }, theme);
+      for (const width of [375, 768, 1280, 1440]) {
+        await page.setViewportSize({ width, height: 1000 });
+        assert.equal(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth + 1), true);
+        await page.screenshot({ path: `${out}/withdrawals-portal-${theme}-${width}.png`, fullPage: true });
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 1000 });
     const observations = page.getByRole("region", { name: "Observed payout options", exact: true });
     for (const text of ["Ethereum", "ETH · USDT · USDC · SHIB", "Binance Chain", "BNB · USDT", "Solana", "SOL", "Ripple XRP", "XRP", "Cardano", "ADA", "Bank transfer", "PayPal", "Temporarily unavailable in the inspected screen"]) await observations.getByText(text, { exact: true }).waitFor();
     await observations.getByText(/^USD · EUR · GBP/).waitFor();
     await observations.getByText(/supplied inspection/).waitFor();
     await observations.getByText(/1 UPS = 1 USD/).waitFor();
-    checks.push("supplied option snapshot stays separate from unsupported runtime methods/fees and disabled actions");
+    checks.push("unsupported embedded payouts offer a keyboard-accessible official portal link without destination or draft data; both themes fit required widths");
     // Provider timestamps are nullable strings; malformed records must not
     // crash the entire withdrawal workspace.
     await page.route("**/api/rewards/withdrawals?*", async route => {

@@ -58,4 +58,6 @@ No optional paid OCR/full scan, manual Actions dispatch, migration activation or
 
 ## Remaining gates
 
+The subsequent [public-source evidence and portal handoff](withdrawal-provider-source-evidence.md) records additional client observations and the supported immediate path, with fresh light/dark responsive verification. Backend contract prerequisites below remain unresolved.
+
 Establish authoritative provider contracts before live implementation; obtain review of those implementations and schema/key lifecycle; verify fresh responsive/dark/keyboard/accessibility behavior for material UI changes; pass exact-candidate CI; obtain explicit release authorization and rollout/rollback plan. Financial confirmation remains owner-controlled. The PR is not ready to merge.
