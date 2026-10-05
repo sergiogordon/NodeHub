@@ -18,9 +18,10 @@ export function syntheticPDF(
       contentId = id + 1,
       imageId = id + 2;
     pageIds.push(id);
+    const textContent = `BT /F1 ${page.fontSize ?? 12} Tf 50 700 Td (${(page.text ?? "").replace(/[()\\]/g, "\\$&")}) Tj ET`;
     const content = page.image
-      ? "q 100 0 0 100 50 500 cm /Im1 Do Q"
-      : `BT /F1 ${page.fontSize??12} Tf 50 700 Td (${(page.text ?? "").replace(/[()\\]/g, "\\$&")}) Tj ET`;
+      ? `${page.text ? textContent : ""} q 100 0 0 100 50 500 cm /Im1 Do Q`
+      : textContent;
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> ${page.image ? `/XObject << /Im1 ${imageId} 0 R >>` : ""} >> /Contents ${contentId} 0 R >>`,
     );

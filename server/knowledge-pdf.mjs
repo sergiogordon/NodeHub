@@ -7,8 +7,11 @@ export async function validateKnowledgePDF(
   bytes,
   validateJPEG,
   signal = AbortSignal.timeout(10000),
+  options = {},
 ) {
-  const raw = Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+  // PDF.js can detach its input; preserve caller-owned file evidence.
+  bytes = Uint8Array.from(bytes);
+  const raw = Buffer.from(bytes).toString("latin1");
   if (!raw.startsWith("%PDF-") || !/%%EOF\s*$/.test(raw))
     throw fail("KNOWLEDGE_PDF_INVALID");
   let decoded = 0,
@@ -17,7 +20,7 @@ export async function validateKnowledgePDF(
   const rejectInlineImages = (data) => {
     if (
       /(?:^|[\s/[\]<>])BI(?:$|[\s/[\]<>])/.test(
-        Array.from(data, (b) => String.fromCharCode(b)).join(""),
+        Buffer.from(data).toString("latin1"),
       )
     )
       throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
@@ -41,8 +44,9 @@ export async function validateKnowledgePDF(
         h < 1 ||
         w > 4096 ||
         h > 4096 ||
-        w * h > 8000000 ||
-        (pixels += w * h) > 8000000
+        w * h > (options.guide ? 4000000 : 8000000) ||
+        (pixels += w * h) >
+          (options.maxImagePixels ?? (options.guide ? 160000000 : 8000000))
       )
         throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
     }
@@ -52,7 +56,7 @@ export async function validateKnowledgePDF(
   // filters. Unsupported indirect filters/lengths get an explicit re-export error.
   async function inspect(input, depth = 0) {
     if (depth > 2) throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
-    const chars = Array.from(input, (b) => String.fromCharCode(b)).join("");
+    const chars = Buffer.from(input).toString("latin1");
     let i = 0,
       lastDictionary = null;
     const stack = [];
@@ -109,8 +113,6 @@ export async function validateKnowledgePDF(
         : t;
     }
     for (let t; (t = token()) !== null;) {
-      if (t === "/DecodeParms" || t === "/DP")
-        throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
       if (signal.aborted) throw fail("KNOWLEDGE_PDF_CANCELLED");
       if (t === "/Encrypt") throw fail("KNOWLEDGE_PDF_ENCRYPTED");
       if (t === "<<") {
@@ -123,7 +125,7 @@ export async function validateKnowledgePDF(
         if (!dictionary) throw fail("KNOWLEDGE_PDF_INVALID");
         dimensions(dictionary);
         lastDictionary = dictionary;
-        if (stack.length) stack.at(-1).push("(dictionary)");
+        if (stack.length) stack.at(-1).push({ dictionary });
         continue;
       }
       if (stack.length) {
@@ -131,7 +133,7 @@ export async function validateKnowledgePDF(
         continue;
       }
       if (t !== "stream") continue;
-      if (!lastDictionary || ++streams > 100)
+      if (!lastDictionary || ++streams > (options.guide ? 1000 : 100))
         throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
       const d = lastDictionary;
       lastDictionary = null;
@@ -146,6 +148,58 @@ export async function validateKnowledgePDF(
         d[lengthIndex + 3] === "R"
       )
         throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
+      const dp =
+        d.indexOf("/DecodeParms") >= 0
+          ? d.indexOf("/DecodeParms")
+          : d.indexOf("/DP");
+      if (d.filter((t) => t === "/DecodeParms" || t === "/DP").length > 1)
+        throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
+      if (dp >= 0) {
+        const params = d[dp + 1]?.dictionary;
+        if (!params) throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
+        if (
+          params.some(
+            (t) =>
+              typeof t === "string" &&
+              t.startsWith("/") &&
+              ![
+                "/Predictor",
+                "/Columns",
+                "/Colors",
+                "/BitsPerComponent",
+              ].includes(t),
+          )
+        )
+          throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
+        const number = (name, fallback) => {
+          const p = params.indexOf(name);
+          if (p < 0) return fallback;
+          if (
+            params.filter((t) => t === name).length !== 1 ||
+            params[p + 2] === "R" ||
+            params[p + 3] === "R"
+          )
+            throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
+          const value = Number(params[p + 1]);
+          if (!Number.isSafeInteger(value))
+            throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
+          return value;
+        };
+        const predictor = number("/Predictor", 1),
+          columns = number("/Columns", 1),
+          colors = number("/Colors", 1),
+          bits = number("/BitsPerComponent", 8);
+        if (
+          ![1, 10, 11, 12, 13, 14, 15].includes(predictor) ||
+          columns < 1 ||
+          columns > 4096 ||
+          colors < 1 ||
+          colors > 4 ||
+          ![1, 2, 4, 8, 16].includes(bits) ||
+          Math.ceil((columns * colors * bits) / 8) > 32768
+        )
+          throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
+      }
       let filters = [];
       const f = at("/Filter");
       if (f >= 0) {
@@ -172,7 +226,14 @@ export async function validateKnowledgePDF(
       if (token() !== "endstream") throw fail("KNOWLEDGE_PDF_INVALID");
       if (filters[0] === "/DCTDecode") {
         if (!validateJPEG) throw fail("KNOWLEDGE_PDF_ENCODING_UNSUPPORTED");
-        validateJPEG(data);
+        const actual = validateJPEG(data);
+        if (
+          options.guide &&
+          (!actual ||
+            actual.width !== Number(d[d.indexOf("/Width") + 1]) ||
+            actual.height !== Number(d[d.indexOf("/Height") + 1]))
+        )
+          throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
       } else if (filters[0] === "/FlateDecode") {
         const reader = new Blob([data])
             .stream()
@@ -187,7 +248,10 @@ export async function validateKnowledgePDF(
             if (part.done) break;
             size += part.value.length;
             decoded += part.value.length;
-            if (size > 1000000 || decoded > 4000000)
+            if (
+              size > 1000000 ||
+              decoded > (options.guide ? 16000000 : 4000000)
+            )
               throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
             chunks.push(part.value);
           }
@@ -210,7 +274,8 @@ export async function validateKnowledgePDF(
       } else {
         rejectInlineImages(data);
         decoded += length;
-        if (decoded > 4000000) throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
+        if (decoded > (options.guide ? 16000000 : 4000000))
+          throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
       }
     }
     if (stack.length) throw fail("KNOWLEDGE_PDF_INVALID");
@@ -238,13 +303,18 @@ export async function validateKnowledgePDF(
     });
     signal.addEventListener("abort", abort, { once: true });
     pdf = await loading.promise;
-    if (!pdf.numPages || pdf.numPages > 5)
+    if (!pdf.numPages || pdf.numPages > (options.guide ? 80 : 5))
       throw fail("KNOWLEDGE_PDF_PAGE_LIMIT");
+    if (options.metadataOnly) return { pageCount: pdf.numPages, pages: [] };
     const pages = [];
     let totalText = 0,
       operators = 0,
       pageArea = 0;
-    for (let number = 1; number <= pdf.numPages; number++) {
+    const first = options.startPage ?? 1,
+      last = options.guide
+        ? Math.min(pdf.numPages, first + (options.batchSize ?? 2) - 1)
+        : pdf.numPages;
+    for (let number = first; number <= last; number++) {
       signal.throwIfAborted();
       const page = await pdf.getPage(number),
         viewport = page.getViewport({ scale: 1 });
@@ -257,13 +327,27 @@ export async function validateKnowledgePDF(
           .join(" ")
           .trim();
       totalText += text.length;
-      if (totalText > 12000) throw fail("KNOWLEDGE_PDF_TEXT_LIMIT");
+      if (
+        text.length > (options.guide ? 20000 : 12000) ||
+        totalText > (options.guide ? 40000 : 12000)
+      )
+        throw fail("KNOWLEDGE_PDF_TEXT_LIMIT");
       const ops = await page.getOperatorList();
       operators += ops.fnArray.length;
       if (operators > 20000) throw fail("KNOWLEDGE_PDF_RESOURCE_LIMIT");
+      const { OPS } = await getResolvedPDFJS();
+      const visual = ops.fnArray.some((op) =>
+        [
+          OPS.paintImageXObject,
+          OPS.paintInlineImageXObject,
+          OPS.paintImageMaskXObject,
+          OPS.paintSolidColorImageMask,
+        ].includes(op),
+      );
       pages.push({
         page: number,
         text,
+        visual,
         method: text
           ? "native text plus visual review"
           : "visual transcription required",

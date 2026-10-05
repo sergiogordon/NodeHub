@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { LunaGuides } from "./luna-guides";
 
 type Source = {
   id: string;
@@ -277,6 +278,14 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
             split. Every import stays a draft until you publish. Security and
             action protections remain controlled by NodeHub.
           </p>
+          <LunaGuides
+            disabled={busy || dirty}
+            onPublished={() => {
+              void request()
+                .then(accept)
+                .catch((cause) => setError(errorText(cause)));
+            }}
+          />
           {error && (
             <div className="space-y-2">
               <p role="alert" className="state-callout p-3 text-sm">

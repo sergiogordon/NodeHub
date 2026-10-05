@@ -59,6 +59,8 @@ import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from
 import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportConversationScope } from "./support-runs.mjs";
 import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
+import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
+import { createGuideService } from './luna-guides.mjs';
 import { createOpenAIResponsesProvider, createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
 import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
 import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
@@ -1442,7 +1444,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     },
   });
   const knowledgeStore = env.DB ? createD1KnowledgeStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
+  const guideStore = env.DB ? createD1GuideStore({db:env.DB,storageKey:requireStorageKey(env)}) : null;
+  let lunaGuides;
   const lunaKnowledge = createKnowledgeService({
+    guideManifest: (session,body)=>lunaGuides.manifest(session,body),
+    readGuidePolicies: (session,refs)=>lunaGuides.policies(session,refs),
     authorizeImport: session => lunaSettings.runtime(session),
     imageEnabled: selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1',
     extract: selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}) : null,
@@ -1453,6 +1459,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       const tenant = tenantDirectory.resolveSession(session);
       if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('LUNA_OWNER_REQUIRED', 403);
     },
+  });
+  lunaGuides=createGuideService({store:guideStore,knowledgeSnapshot:session=>lunaKnowledge.snapshot(session),
+    retentionDays:boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS,{fallback:7,min:1,max:30,errorCode:'KNOWLEDGE_RETENTION_INVALID'}),
+    assertOwner:session=>{authorizeAccount(session,'account.read');const tenant=tenantDirectory.resolveSession(session);if(tenant.owner.subjectId!==session.subjectId||tenant.owner.walletAddress!==session.walletAddress.toLowerCase())throw new ProviderError('LUNA_OWNER_REQUIRED',403);},
+    authorizeVisual:async session=>{if(!selfServiceLuna||env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED!=='1'||env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED!=='1')throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return lunaSettings.runtime(session);},
+    extract:selfServiceLuna&&env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED==='1'&&env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED==='1'?createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}):null,
   });
   const supportAssistEnabled = async session => selfServiceLuna ? lunaSettings.enabled(session)
     : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
@@ -1473,15 +1485,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       assertSession();
     };
     const guardedFetch = async (...args) => { await current(); return upstreamFetch(...args); };
+    const relevantPolicies=retrieveKnowledge(knowledgeSnapshot,input.messages);
     const brain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
       draftProvider: settings ? createOpenAIResponsesProvider({ apiKey: settings.apiKey, fetchImpl: guardedFetch })
         : supportConsent && supportBudgetApproved && env.OPENAI_API_KEY
           ? createOpenAIResponsesProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: guardedFetch })
           : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
-      policyPack: retrieveKnowledge(knowledgeSnapshot, input.messages) });
+      policyPack: relevantPolicies });
     const result = await brain.prepare(input);
     await current();
-    return { ...result, settingsRevision: settings?.revision ?? null, provenance: { ...result.provenance, knowledgeSnapshot: { snapshotId: knowledgeSnapshot.snapshotId, sharedRevisionId: knowledgeSnapshot.sharedRevisionId, tenantRevisionId: knowledgeSnapshot.tenantRevisionId } } };
+    return { ...result, settingsRevision: settings?.revision ?? null, provenance: { ...result.provenance, policySources:(result.provenance?.policySources??[]).map(source=>{const p=relevantPolicies.find(p=>p.policyId===source.policyId);return p?.fileId?{...source,fileId:p.fileId,page:p.page,pageRevision:p.pageRevision,evidenceSourceIds:p.evidenceSourceIds}:source;}), knowledgeSnapshot: { snapshotId: knowledgeSnapshot.snapshotId, sharedRevisionId: knowledgeSnapshot.sharedRevisionId, tenantRevisionId: knowledgeSnapshot.tenantRevisionId } } };
   } };
   const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
     draftProvider: createSyntheticSupportProvider(), policyPack: SHARED_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
@@ -2042,7 +2055,25 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         const assertSession = () => walletSessions.assertCurrentSession(sessionContext, session);
         let data;
         const suffix = url.pathname.slice(KNOWLEDGE_ROUTE.length);
-        if (req.method === 'GET' && !suffix) data = await lunaKnowledge.status(session);
+        if(suffix==='/guides'||suffix.startsWith('/guides/')) {
+          const match=/^\/guides(?:\/([-a-f0-9]{36})(?:\/(step|action|publish|preview|original|pages\/([1-9][0-9]?)))?)?$/.exec(suffix);
+          if(!match)throw new ProviderError('GUIDE_COMMAND_INVALID',400);
+          const [,jobId,command,pageNumber]=match;
+          if(req.method==='GET'&&!jobId)data=await lunaGuides.status(session);
+          else if(req.method==='GET'&&command==='original')data=await lunaGuides.original(session,jobId);
+          else if(req.method==='GET'&&pageNumber)data=await lunaGuides.page(session,jobId,Number(pageNumber));
+          else if(req.method==='POST') {
+            if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED',415);
+            const body=await readJsonBody(req,!jobId?11200000:100000);await flushStorage();assertSession();
+            if(!jobId)data=await lunaGuides.upload(session,body,{assertSession});
+            else if(command==='step')data=await lunaGuides.step(session,jobId,{assertSession});
+            else if(command==='action')data=await lunaGuides.action(session,{...body,jobId},{assertSession});
+            else if(command==='publish')data=await lunaKnowledge.publishGuide(session,{...body,jobId},{assertSession});
+            else if(command==='preview')data=await lunaGuides.preview(session,{...body,jobId});
+            else throw new ProviderError('GUIDE_COMMAND_INVALID',400);
+          }else throw new ProviderError('GUIDE_COMMAND_INVALID',400);
+        }
+        else if (req.method === 'GET' && !suffix) data = await lunaKnowledge.status(session);
         else if (req.method === 'GET' && /^\/images\/[-a-f0-9]{36}$/.test(suffix)) data = await lunaKnowledge.image(session, suffix.split('/')[2]);
         else if (req.method === 'POST' && ['', '/preview', '/process'].includes(suffix)) {
           if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
@@ -2926,6 +2957,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   durableBffRequestHandler.automation = Object.freeze({
     async scheduled(controller = {}) {
       await knowledgeStore?.purgeExpired();
+      await guideStore?.purgeExpired();
       await storage.hydrate();
       try { return await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() }); }
       finally { await flushStorage(); }

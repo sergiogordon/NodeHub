@@ -13,6 +13,7 @@ export async function knowledgeHarness({
   subject = "knowledge-owner",
   origin = "http://localhost:5173",
   imageGate = true,
+  guideGate = false,
 } = {}) {
   if (!db) {
     db = createSqliteD1();
@@ -33,6 +34,7 @@ export async function knowledgeHarness({
     DB: db,
     SUPPORT_ASSIST_SELF_SERVICE: "1",
     SUPPORT_KNOWLEDGE_IMAGE_APPROVED: imageGate ? "1" : "0",
+    SUPPORT_KNOWLEDGE_GUIDE_APPROVED: guideGate ? "1" : "0",
   };
   const record = () => ({
     conversation: {

@@ -242,6 +242,26 @@ export function verifyKnowledgeImage(base64, mime) {
     throw fail("KNOWLEDGE_IMAGE_DIMENSIONS");
   return { image: base64, mime, width, height };
 }
+export function verifyGuideJPEG(bytes, decode = false) {
+  bytes = Uint8Array.from(bytes);
+  if (bytes.length > 2097152) throw fail("KNOWLEDGE_IMAGE_INVALID");
+  const { width, height } = jpegDimensions(bytes);
+  if (
+    !width ||
+    !height ||
+    width > 4096 ||
+    height > 4096 ||
+    width * height > 4000000
+  )
+    throw fail("KNOWLEDGE_IMAGE_DIMENSIONS");
+  if (decode)
+    validateJPEG({
+      image: Buffer.from(bytes).toString("base64"),
+      width,
+      height,
+    });
+  return { width, height };
+}
 function validateJPEG(image) {
   try {
     const decoded = jpeg.decode(
@@ -360,6 +380,7 @@ export function retrieveKnowledge(snapshot, messages = []) {
       p,
       score: terms.filter((t) => p.content.toLowerCase().includes(t)).length,
     }))
+    .filter((row) => !row.p.fileId || row.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 8)
     .map((row) => row.p);
@@ -379,6 +400,8 @@ export function createKnowledgeService({
   extract = null,
   imageEnabled = false,
   retentionDays = 7,
+  guideManifest = null,
+  readGuidePolicies = null,
 } = {}) {
   if (
     !Number.isInteger(retentionDays) ||
@@ -409,10 +432,10 @@ export function createKnowledgeService({
       }
     return value;
   }
-  async function persist(s, old, value) {
+  async function persist(s, old, value, options) {
     tenant(s);
     value.revision = randomUUID();
-    await store.save(s.tenantId, old, prune(value));
+    await store.save(s.tenantId, old, prune(value), options);
     return publicState(value);
   }
   function publicState(value) {
@@ -449,7 +472,20 @@ export function createKnowledgeService({
     };
   }
   async function snapshot(s) {
-    return copy(compiled(await load(s)));
+    const value = await load(s),
+      result = copy(compiled(value));
+    const refs = value.active?.guideRefs ?? [];
+    if (refs.length) {
+      if (!readGuidePolicies) throw fail("KNOWLEDGE_STORAGE_UNAVAILABLE", 503);
+      result.policies.push(
+        ...(await readGuidePolicies(s, refs)).map((p) => ({
+          ...p,
+          version: result.tenantRevisionId,
+        })),
+      );
+    }
+    result.guideRefs = copy(refs);
+    return result;
   }
   async function assertSnapshot(s, expected) {
     const current = await snapshot(s);
@@ -532,7 +568,9 @@ export function createKnowledgeService({
         ],
         issues: knowledgeIssues(
           content,
-          previousSources.some((source) => ["image_extraction","pdf_extraction"].includes(source.type)),
+          previousSources.some((source) =>
+            ["image_extraction", "pdf_extraction"].includes(source.type),
+          ),
         ),
         reviewedIssues: [],
         updatedAt: stamp(),
@@ -584,7 +622,9 @@ export function createKnowledgeService({
           sourceIds: sources.map((source) => source.id),
           issues: knowledgeIssues(
             value.active.text,
-            sources.some((source) => ["image_extraction","pdf_extraction"].includes(source.type)),
+            sources.some((source) =>
+              ["image_extraction", "pdf_extraction"].includes(source.type),
+            ),
           ),
           reviewedIssues: [],
           updatedAt: stamp(),
@@ -614,6 +654,8 @@ export function createKnowledgeService({
         throw fail("KNOWLEDGE_HISTORY_LIMIT", 429);
       let policies = [],
         sources = [];
+      let guideRefs =
+        body.action === "publish" ? copy(value.active?.guideRefs ?? []) : [];
       let sharedRevisionId = SHARED_REVISION,
         sharedPolicies = SHARED_POLICIES;
       if (body.action === "publish") {
@@ -666,6 +708,7 @@ export function createKnowledgeService({
         sources = copy(target.sources);
         sharedRevisionId = target.sharedRevisionId;
         sharedPolicies = target.sharedPolicies;
+        guideRefs = copy(target.guideRefs ?? []);
       }
       const id = randomUUID();
       policies = policies.map((p) => ({ ...p, version: id }));
@@ -682,6 +725,7 @@ export function createKnowledgeService({
         idempotencyKey: body.idempotencyKey,
         policies,
         sources,
+        guideRefs,
       };
       value.history.unshift(revision);
       value.active = body.action === "archive" ? null : revision;
@@ -696,6 +740,59 @@ export function createKnowledgeService({
     }
     await assertSession();
     return persist(s, old, value);
+  }
+  async function publishGuide(s, body, { assertSession = () => {} } = {}) {
+    const value = await load(s),
+      old = value.revision;
+    key(body.idempotencyKey);
+    const fingerprint = Buffer.from(
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(JSON.stringify(body)),
+      ),
+    ).toString("hex");
+    const prior = value.operations.find((o) => o.key === body.idempotencyKey);
+    if (prior) {
+      if (prior.command !== fingerprint)
+        throw fail("KNOWLEDGE_KEY_REUSED", 409);
+      return publicState(value);
+    }
+    if (body.revision !== old) throw fail("KNOWLEDGE_CHANGED", 409);
+    if (!guideManifest) throw fail("GUIDE_STORAGE_UNAVAILABLE", 503);
+    const manifest = await guideManifest(s, body);
+    if (manifest.baseSnapshotId !== compiled(value).snapshotId)
+      throw fail("KNOWLEDGE_DRAFT_STALE", 409);
+    if (value.history.length >= 50) throw fail("KNOWLEDGE_HISTORY_LIMIT", 429);
+    const id = randomUUID(),
+      refs = (value.active?.guideRefs ?? []).filter(
+        (r) => r.fileId !== manifest.fileId,
+      );
+    if (refs.length >= 10) throw fail("GUIDE_STORAGE_QUOTA", 429);
+    const revision = {
+      id,
+      text: value.active?.text ?? "",
+      sharedRevisionId: value.active?.sharedRevisionId ?? SHARED_REVISION,
+      sharedPolicies: copy(value.active?.sharedPolicies ?? SHARED_POLICIES),
+      action: "publish_guide",
+      actor: s.subjectId,
+      createdAt: stamp(),
+      previousId: value.active?.id ?? null,
+      idempotencyKey: body.idempotencyKey,
+      policies: copy(value.active?.policies ?? []).map((p) => ({
+        ...p,
+        version: id,
+      })),
+      sources: copy(value.active?.sources ?? []),
+      guideRefs: [...copy(refs), manifest],
+    };
+    value.active = revision;
+    value.history.unshift(revision);
+    value.operations.push({ key: body.idempotencyKey, command: fingerprint });
+    value.operations = value.operations.slice(-80);
+    await assertSession();
+    return persist(s, old, value, {
+      guideGuard: { id: manifest.jobId, revision: manifest.jobRevision },
+    });
   }
   async function preview(s, body) {
     const value = await load(s);
@@ -877,6 +974,7 @@ export function createKnowledgeService({
     status,
     command,
     snapshot,
+    publishGuide,
     assertSnapshot,
     preview,
     image,

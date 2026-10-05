@@ -26,7 +26,7 @@ await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
 const port = probe.address().port;
 await new Promise((resolve) => probe.close(resolve));
 const origin = `http://127.0.0.1:${port}`;
-const h = await knowledgeHarness({ origin });
+const h = await knowledgeHarness({ origin, guideGate: true });
 await h.setup();
 const bff = createServer((req, res) => h.handler()(req, res));
 await new Promise((resolve) => bff.listen(0, "127.0.0.1", resolve));
@@ -230,6 +230,72 @@ try {
       .waitFor();
     report.checks.push(
       `${mime}: private import, source review and explicit publication`,
+    );
+  }
+  for (const mixed of [false, true]) {
+    await page
+      .getByLabel("Support guide file", { exact: true })
+      .setInputFiles({
+        name: mixed ? "mixed20.pdf" : "native20.pdf",
+        mimeType: "application/pdf",
+        buffer: Buffer.from(
+          syntheticPDF(
+            Array.from({ length: 20 }, (_, i) => ({
+              text: `Check connection. Essential native clause ${i + 1}.`,
+              ...(mixed && i % 2 ? { image: true } : {}),
+            })),
+          ),
+          "base64",
+        ),
+      });
+    if (mixed)
+      await page.getByLabel(/I authorize visual page extraction/).check();
+    await page
+      .getByRole("button", { name: "Import guide as draft", exact: true })
+      .click();
+    await page
+      .getByRole("status")
+      .filter({ hasText: /Completed 20 of 20 pages/ })
+      .waitFor({ timeout: 45000 });
+    for (let i = 1; i <= 20; i++) {
+      await page
+        .getByLabel("Guide source page", { exact: true })
+        .selectOption(String(i));
+      await page
+        .getByRole("button", { name: `Mark page ${i} reviewed`, exact: true })
+        .waitFor();
+      await page.waitForFunction(
+        (n) =>
+          document
+            .querySelector('[aria-label="Guide page guidance"]')
+            ?.value.includes(`Essential native clause ${n}.`),
+        i,
+      );
+      await page
+        .getByRole("button", { name: `Mark page ${i} reviewed`, exact: true })
+        .click();
+      await page
+        .getByLabel("Guide source page", { exact: true })
+        .locator(`option[value="${i}"]`)
+        .filter({ hasText: "reviewed" })
+        .waitFor({ state: "attached" });
+    }
+    await page
+      .getByRole("button", { name: "Preview guide reply — free", exact: true })
+      .click();
+    await page.getByLabel(/I reviewed every page and resolved source/).check();
+    const before = (await h.call("/api/settings/luna/knowledge")).body.data
+      .active.id;
+    await page
+      .getByRole("button", { name: "Publish reviewed guide", exact: true })
+      .click();
+    await page.waitForFunction(async (previous) => {
+      const r = await fetch("/api/settings/luna/knowledge");
+      const v = await r.json();
+      return v.data.active.id !== previous;
+    }, before);
+    report.checks.push(
+      `${mixed ? "Mixed" : "Native"} 20-page guide: durable batches, complete native evidence, every page review, free preview and explicit publication`,
     );
   }
   for (const width of [375, 768, 1280, 1440]) {

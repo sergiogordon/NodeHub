@@ -40,7 +40,7 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
         throw fail("KNOWLEDGE_STORAGE_INVALID");
       return value;
     },
-    async save(tenant, previous, value) {
+    async save(tenant, previous, value, { guideGuard } = {}) {
       const content = JSON.stringify(value);
       if (new TextEncoder().encode(content).length > 1400000)
         throw fail("KNOWLEDGE_STORAGE_LIMIT", 429);
@@ -72,7 +72,11 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
         previous === null
           ? await db
               .prepare(
-                "INSERT INTO luna_knowledge (tenant_id,revision,payload,updated_at,purge_due_at) VALUES (?,?,?,?,?) ON CONFLICT(tenant_id) DO NOTHING",
+                "INSERT INTO luna_knowledge (tenant_id,revision,payload,updated_at,purge_due_at) SELECT ?,?,?,?,? WHERE " +
+                  (guideGuard
+                    ? "EXISTS(SELECT 1 FROM luna_guide_jobs WHERE tenant_id=? AND id=? AND revision=?)"
+                    : "1") +
+                  " ON CONFLICT(tenant_id) DO NOTHING",
               )
               .bind(
                 tenant,
@@ -80,11 +84,17 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
                 payload,
                 new Date().toISOString(),
                 due,
+                ...(guideGuard
+                  ? [tenant, guideGuard.id, guideGuard.revision]
+                  : []),
               )
               .run()
           : await db
               .prepare(
-                "UPDATE luna_knowledge SET revision = ?,payload = ?,updated_at = ?,purge_due_at = ? WHERE tenant_id = ? AND revision = ?",
+                "UPDATE luna_knowledge SET revision = ?,payload = ?,updated_at = ?,purge_due_at = ? WHERE tenant_id = ? AND revision = ?" +
+                  (guideGuard
+                    ? " AND EXISTS(SELECT 1 FROM luna_guide_jobs WHERE tenant_id=? AND id=? AND revision=?)"
+                    : ""),
               )
               .bind(
                 value.revision,
@@ -93,6 +103,9 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
                 due,
                 tenant,
                 previous,
+                ...(guideGuard
+                  ? [tenant, guideGuard.id, guideGuard.revision]
+                  : []),
               )
               .run();
       if (result?.success === false || result?.meta?.changes !== 1)
