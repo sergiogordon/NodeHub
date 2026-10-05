@@ -14,21 +14,21 @@ export function createSyntheticSupportProvider() {
       if (/^(?:hi|hello|hey)[!?.\s]*$/i.test(issue.trim())) {
         draft = "Hi!";
       } else if (/\b(?:withdraw(?:al|als|ing)?|payout|cash out|payment failed)\b/i.test(issue)) {
-        draft = `I'm sorry you're having trouble with the withdrawal. Unetwork needs to check the account transaction. Please email support@unetwork.io from your registered Unetwork address and refer to verified license ID ${license}. You can include any relevant transaction details that support has not already received. Regards, Serg`;
+        draft = `I'm sorry you're having trouble with the withdrawal. Unetwork needs to check the account transaction. Please email support@unetwork.io from your registered Unetwork address and refer to verified license ID ${license}. You can include any relevant transaction details that support has not already received. Regards`;
       } else if (/\b(?:rewards?|earnings|low pay|low up)\b/i.test(issue)) {
-        draft = `I understand why the low rewards are frustrating. Unetwork rewards vary with available tasks, uptime, location, carrier, and review, so I cannot promise an amount or treat the node owner's earnings as your share. Please keep the app active and check for available tasks. CCV also has a $5 early adopter match after at least 5 UP and approved proof, but I cannot confirm your eligibility or payment from this record. Regards, Serg`;
+        draft = `I understand why the low rewards are frustrating. Unetwork rewards vary with available tasks, uptime, location, carrier, and review, so I cannot promise an amount or treat the node owner's earnings as your share. Please keep the app active and check for available tasks. Regards`;
       } else if (packet.classification?.intent === "troubleshooting") {
-        draft = `I understand the node went offline${lower.includes("router") ? " after the router restart" : ""}. Please check that the Unetwork app is connected, the license remains bound, and background operation is allowed. If it still shows offline, email support@unetwork.io from your registered account address and include verified license ID ${license} with a screenshot of the current status. Regards, Serg`;
+        draft = `I understand the node went offline${lower.includes("router") ? " after the router restart" : ""}. Please check that the Unetwork app is connected, the license remains bound, and background operation is allowed. If it still shows offline, email support@unetwork.io from your registered account address and include verified license ID ${license} with a screenshot of the current status. Regards`;
       } else if (packet.classification?.intent === "uptime_status") {
-        draft = "Thanks for the update. I’m glad you shared the current app status. The provider’s current license record is a separate observation; an uptime period has not been supplied, so I cannot confirm a historical percentage. Regards, Serg";
+        draft = "Thanks for the update. I’m glad you shared the current app status. The provider’s current license record is a separate observation; an uptime period has not been supplied, so I cannot confirm a historical percentage. Regards";
       } else if (packet.classification?.intent === "device_setup" || packet.transcript.some(message => /second license/i.test(message.body))) {
-        draft = "Thanks for sharing those details. One license is used per device. On a separate device, sign in with the same email. If another license is available on your account, it should appear in Work for binding. I cannot confirm a second license or device compatibility from these records. Regards, Serg";
+        draft = "Thanks for sharing those details. One license is used per device. On a separate device, sign in with the same email. If another license is available on your account, it should appear in Work for binding. I cannot confirm a second license or device compatibility from these records. Regards";
       } else if (/\b(?:tasks?|calls?|scout|runner)\b/i.test(issue)) {
-        draft = "Thanks for checking. Task and call availability depends on current demand, country, carrier, and plan eligibility. Please check the app each day and keep notifications on; I cannot promise a task or reward by a particular date. Regards, Serg";
+        draft = "Thanks for checking. Task and call availability depends on current demand, country, carrier, and plan eligibility. Please check the app each day and keep notifications on; I cannot promise a task or reward by a particular date. Regards";
       } else if (packet.context?.commitments?.length) {
-        draft = "Thanks for following up. I can see we already shared troubleshooting guidance in this conversation. Please tell me what changed after that step so I can help with the next check. Regards, Serg";
+        draft = "Thanks for following up. I can see we already shared troubleshooting guidance in this conversation. Please tell me what changed after that step so I can help with the next check. Regards";
       } else {
-        draft = "Thanks for your message. I can review the verified license context here. Please tell me which specific status or period you want checked. Regards, Serg";
+        draft = "Thanks for your message. I can review the verified license context here. Please tell me which specific status or period you want checked. Regards";
       }
       const citedPolicyIds = [...policyIds];
       return {

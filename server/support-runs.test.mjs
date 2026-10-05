@@ -17,7 +17,7 @@ function harness({ rows = messages, conversationId = "conversation-1", leaseId =
   const brain = { async prepare(input) {
     calls.push(input);
     await onPrepare({ target, conversation });
-    return { state: "hold", draft: "I can help with that.\n\nRegards, Serg", summary: "Low rewards", decision: { route: "review", reason: "Jev unavailable" }, provenance: { draftId: "draft-1", provider: "openai-responses", modelVersion: "gpt-6-luna", policyVersionIds: ["low-rewards:ccv-2026-09-29"], evidenceIds: [] } };
+    return { state: "hold", draft: "I can help with that.\n\nRegards", summary: "Low rewards", decision: { route: "review", reason: "Jev unavailable" }, provenance: { draftId: "draft-1", provider: "openai-responses", modelVersion: "gpt-6-luna", policyVersionIds: ["low-rewards:ccv-2026-09-29"], evidenceIds: [] } };
   } };
   const service = createSupportRuns({ store, brain, loadTarget: async () => { onTarget({ target, conversation }); return target; }, loadConversation: async () => conversation, manualSendEnabled, now: clock });
   return { service, calls, store, target, conversation };
@@ -46,7 +46,7 @@ test("binds the exact conversation and combines the latest unanswered ULO cluste
   assert.deepEqual(calls[0].messages.map(item => [item.id, item.isMine]), [["m1", false], ["m2", false]]);
   assert.deepEqual(calls[0].unansweredMessageIds, ["m1", "m2"]);
   assert.equal(run.availability, "generated");
-  assert.equal(run.customerDraft, "I can help with that.\n\nRegards, Serg");
+  assert.equal(run.customerDraft, "I can help with that.\n\nRegards");
   assert.equal(run.deliveryPermission, "copy_only");
   assert.equal(run.latestMessageId, "m2");
 });

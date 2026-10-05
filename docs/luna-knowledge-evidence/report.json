@@ -1,0 +1,16 @@
+{
+  "scope": "local real Luna components, authenticated BFF, SQLite, synthetic OpenAI transport; no paid inference",
+  "checks": [
+    "Text save, source evidence, free preview, explicit publish, published content remains editable",
+    "Private PNG → async extraction → source review → required transcription acknowledgment → explicit publish",
+    "Audited restore retains original published text",
+    "Archive returns to shared guidance only"
+  ],
+  "layouts": [
+    375,
+    768,
+    1280,
+    1440
+  ],
+  "browserErrors": []
+}

@@ -11,7 +11,7 @@ import {
 const at = "2026-09-17T12:00:00.000Z";
 
 it("only the reproduced greeting and APK ordering forms bypass the existing timeline check", () => {
-  for (const draft of ["Hi! How can I help you today? Regards, Serg", "Hi there, how can I help you today?", "Before installing the APK, uninstall the Play Store version.", "Uninstall the Play Store version before installing the APK."]) {
+  for (const draft of ["Hi! How can I help you today? Regards", "Hi there, how can I help you today?", "Before installing the APK, uninstall the Play Store version.", "Uninstall the Play Store version before installing the APK."]) {
     assert.equal(deterministicRules({ draft, sendAuthorized: true }).includes("unsupported_timeline"), false, draft);
   }
   for (const draft of ["How can I help you today? Your payout arrives tomorrow.", "Hi there, how can I help you today, your payout arrives tomorrow?", "Before installing the APK, your payment arrives tomorrow.", "Uninstall the Play Store version before your rewards are credited.", "How can I help you today, your account activates tomorrow?", "I cannot promise a timeline, but your payout arrives tomorrow.", "I cannot promise a timeline because your payout arrives tomorrow.", "I cannot guarantee rewards. You will definitely get paid tomorrow."]) {

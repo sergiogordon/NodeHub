@@ -30,7 +30,7 @@ test("Luna verification and both model phases work in the deployed Workers runti
   let scenario = "success", generation = 0, count = 0;
   const requests = [];
   const output = { replyNeeded: true, intent: "uptime", issueSummary: "Synthetic acknowledgement",
-    customerDraft: "Thanks for the update.\n\nRegards, Serg", escalationRecommended: false, escalationReason: null,
+    customerDraft: "Thanks for the update.\n\nRegards", escalationRecommended: false, escalationReason: null,
     missingFacts: [], usedPolicyIds: [], claimSupport: [],
     toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } };
   const mf = new Miniflare(convertV4MiniflareOptions({ name: "luna-runtime-regression", script: bundled.outputFiles[0].text, modules: true, compatibilityDate, compatibilityFlags,

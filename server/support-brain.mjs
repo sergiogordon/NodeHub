@@ -1,3 +1,4 @@
+import { SHARED_POLICIES } from './luna-knowledge.mjs';
 import { randomUUID } from "node:crypto";
 import { classifyUloMessage } from "./message-assist.mjs";
 import { orderMessages } from "./message-context.mjs";
@@ -14,7 +15,7 @@ import { supportDataPacket } from "./support-data.mjs";
  * account evidence, retrieval scope, provenance, and approval state.
  */
 export const SUPPORT_BRAIN_VERSION = "support-brain-v1";
-export const SUPPORT_BRAIN_POLICY_VERSION = "ccv-unetwork-policy-v1";
+export const SUPPORT_BRAIN_POLICY_VERSION = "unetwork-reviewed-2026-10-05-v1";
 export const SUPPORT_BRAIN_DRAFT_ROUTE = "/api/licenses/messaging/support-brain/draft";
 export const SUPPORT_BRAIN_CONTEXT_ROUTE = "/api/licenses/messaging/support-brain/context";
 export const SUPPORT_BRAIN_FEEDBACK_ROUTE = "/api/licenses/messaging/support-brain/feedback";
@@ -101,7 +102,7 @@ function redactSensitive(text) {
     // Preserve only authored support destinations; do not send arbitrary links.
     .replace(/https?:\/\/[^\s<>]+/gi, url => {
       const destination = url.replace(/[.,;!?]+$/, "");
-      return ["https://manage.unetwork.io", "https://releases.unetwork.io/android/", "https://unetwork.crowncapitalventures.us/guide/withdrawal-unetwork-rewards", "https://unetwork.crowncapitalventures.us/claim"].includes(destination) ? destination : "[REDACTED LINK]";
+      return ["https://manage.unetwork.io", "https://releases.unetwork.io/android/"].includes(destination) ? destination : "[REDACTED LINK]";
     });
 }
 
@@ -136,22 +137,7 @@ function normalizeMessage(message, index, maxBodyLength = MAX_MESSAGE_LENGTH) {
 }
 
 /** A source-controlled, reviewable policy pack. Content is deliberately conservative. */
-export const SUPPORT_POLICY_PACK = Object.freeze([
-  { policyId: "withdrawals", category: "withdrawals", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV/Unetwork operating boundary", customerSafe: true, content: "CCV cannot approve, change, or promise a withdrawal. Verify only provider-reported status and route failed or pending account-specific withdrawals to official Unetwork support." },
-  { policyId: "low-rewards", category: "low_rewards", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV/Unetwork operating boundary", customerSafe: true, content: "Never promise a reward amount. Explain that rewards can vary with uptime, task availability, location, carrier, device eligibility, completion, review, and network adjustments." },
-  { policyId: "uptime", category: "uptime", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV/Unetwork operating boundary", customerSafe: true, content: "Use only the current provider-reported uptime, online state, and check-in evidence. Missing fields stay unknown; do not infer a timeline or cause." },
-  { policyId: "no-tasks-calls", category: "no_tasks_calls", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV/Unetwork operating boundary", customerSafe: true, content: "Task or call availability is demand-dependent. Do not guarantee task volume; ask for the relevant period and escalate account-specific app or access failures to Unetwork." },
-  { policyId: "bind-unbind-rebind", category: "bind_unbind_rebind", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV/Unetwork operating boundary", customerSafe: true, content: "A message is not authorization to bind, unbind, rebind, transfer, or change a license. Review the exact provider state and require the guarded human action path." },
-  { policyId: "attestation", category: "attestation", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "Unetwork account support boundary", customerSafe: true, content: "Attestation and device binding are Unetwork account operations. Report verified state only and route failures or loops to official support with the facts the operator can confirm." },
-  { policyId: "login-access", category: "login_access", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "Unetwork account support boundary", customerSafe: true, content: "Never request or repeat passwords, OTPs, seed phrases, private keys, or access tokens. Login and access failures require human review and official support routing." },
-  { policyId: "missing-incorrect-rewards", category: "missing_incorrect_rewards", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "Unetwork account support boundary", customerSafe: true, content: "Missing or incorrect account rewards are not a CCV promise or correction. Do not invent an amount; collect the period and verified license facts, then escalate to official Unetwork support." },
-  { policyId: "failed-withdrawals", category: "failed_withdrawals", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "Unetwork account support boundary", customerSafe: true, content: "A failed, pending, or delayed withdrawal is an account-specific Unetwork issue. Do not claim it was filed, refunded, or fixed; provide only observed status and route for review." },
-  { policyId: "scout-runner-scoutquest", category: "scout_runner_scoutquest", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV/Unetwork operating boundary", customerSafe: true, content: "Scout, Runner, and ScoutQuest references must be tied to the exact product context returned by the provider. Do not assume task ownership, availability, or reward treatment from a name alone." },
-  { policyId: "ccv-vs-unetwork", category: "ccv_vs_unetwork", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV/Unetwork operating boundary", customerSafe: true, content: "CCV can review its lease and license records; Unetwork owns account, app, attestation, task, reward, and withdrawal systems. Say which side owns the next action." },
-  { policyId: "five-dollar-match", category: "five_dollar_match", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV commercial policy", customerSafe: true, content: "The $5 match is subject to the current approved offer terms. Do not promise eligibility, timing, or payment without a verified record and an approved operator decision." },
-  { policyId: "inactivity-license-rules", category: "inactivity_license_rules", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV commercial policy", customerSafe: true, content: "Inactivity or license-term consequences must be read from current lease and provider records. Do not infer expiry, termination, renewal, or reassignment from a message." },
-  { policyId: "escalation-routing", category: "escalation_routing", effectiveAt: "2026-09-01T00:00:00.000Z", supersedes: null, authority: "CCV/Unetwork operating boundary", customerSafe: true, content: "When the issue is account-specific, sensitive, ambiguous, or outside CCV control, hold for human review and route to official Unetwork support with only the requested minimum facts." },
-]);
+export const SUPPORT_POLICY_PACK = SHARED_POLICIES;
 
 export const SUPPORT_EVIDENCE_BY_INTENT = Object.freeze({
   withdrawals: Object.freeze(["withdrawalStatus", "withdrawalReference"]),
@@ -164,7 +150,7 @@ export const SUPPORT_EVIDENCE_BY_INTENT = Object.freeze({
   missing_incorrect_rewards: Object.freeze(["uptime", "rewardWindows", "pendingRewards", "leaseState"]),
   failed_withdrawals: Object.freeze(["withdrawalStatus", "withdrawalReference", "accountState"]),
   scout_runner_scoutquest: Object.freeze(["taskState", "rewardWindows"]),
-  ccv_vs_unetwork: Object.freeze(["leaseState", "boundState", "accountState", "onlineState", "providerFlag", "leaseWindow"]),
+  uno_vs_unetwork: Object.freeze(["leaseState", "boundState", "accountState", "onlineState", "providerFlag", "leaseWindow"]),
   five_dollar_match: Object.freeze(["offerEligibility", "accountState"]),
   inactivity_license_rules: Object.freeze(["leaseState", "lastCheckIn"]),
   escalation_routing: Object.freeze(["accountState", "leaseState", "boundState"]),
@@ -185,7 +171,7 @@ function categoryFor(classification, body = "") {
   if (/\b(?:bind|unbind|rebind|attest|attestation)\b/i.test(lower)) return "bind_unbind_rebind";
   if (/\b(?:scout|runner|scoutquest)\b/i.test(lower)) return "scout_runner_scoutquest";
   if (/\$\s*5\b|five[- ]dollar\s+match/i.test(lower)) return "five_dollar_match";
-  return "ccv_vs_unetwork";
+  return "uno_vs_unetwork";
 }
 
 function categoriesFor(classification, body) {
@@ -333,7 +319,7 @@ function evidenceValue(value) {
 
 /** Select only evidence mapped to the classified intent; missing stays missing. */
 export function selectRelevantEvidence(intent, evidence = {}, { tenantId = "tenant" } = {}) {
-  const keys = SUPPORT_EVIDENCE_BY_INTENT[intent] ?? SUPPORT_EVIDENCE_BY_INTENT.ccv_vs_unetwork;
+  const keys = SUPPORT_EVIDENCE_BY_INTENT[intent] ?? SUPPORT_EVIDENCE_BY_INTENT.uno_vs_unetwork;
   const output = [];
   for (const key of keys) {
     if (!Object.prototype.hasOwnProperty.call(evidence, key)) continue;
@@ -365,6 +351,7 @@ function policyRecord(policy, tenantId) {
     supersedes: boundedText(policy.supersedes, null, 96),
     authority: requiredText(policy.authority, "SUPPORT_POLICY_INVALID", 160),
     customerSafe: policy.customerSafe !== false,
+    sourceId: policy.sourceId ?? null,
     content: requiredText(policy.content, "SUPPORT_POLICY_INVALID", 8000),
     createdAt: isoStamp(policy.createdAt ?? policy.effectiveAt),
     updatedAt: isoStamp(policy.updatedAt ?? policy.effectiveAt),
@@ -553,10 +540,10 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
   if (!draftProvider || typeof draftProvider.generate !== "function") throw new Error("SUPPORT_BRAIN_DRAFT_PROVIDER_INVALID");
 
   async function policiesFor(tenantId, categories) {
-    const saved = typeof store.listPolicies === "function" ? await store.listPolicies(tenantId) : [];
+    // Legacy policy rows are not published knowledge and cannot override a reviewed snapshot.
     const tenantPack = typeof policyPackForTenant === "function" ? policyPackForTenant(tenantId) : null;
     const selectedPack = tenantPack ?? policyPack;
-    const current = tenantPack ? selectedPack.map(policy => policyRecord(policy, tenantId)) : saved.length > 0 ? saved : selectedPack.map(policy => policyRecord(policy, tenantId));
+    const current = selectedPack.map(policy => policyRecord(policy, tenantId));
     // Model drafting must see current policy for mixed intents and follow-ups;
     // a heuristic classification is only a routing hint, never its knowledge gate.
     return policySelection(current, tenantId, groundedModelContext ? [...new Set(current.map(policy => policy.category))] : categories, now, groundedModelContext ? 24 : MAX_POLICIES);
@@ -622,7 +609,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
     if (groundedModelContext) modelContext.sourceRefs = modelContext.sourceRefs.map(ref => ({ ...ref, messageId: localMessageIds.get(ref.messageId) ?? null }));
     const request = {
       version: SUPPORT_BRAIN_VERSION,
-      roleBoundaries: ["NodeHub owns truth and context; the provider only drafts language.", "Never invent account facts, guarantees, credentials, or provider timelines.", "CCV and Unetwork ownership must remain explicit."],
+      roleBoundaries: ["NodeHub owns truth and context; the provider only drafts language.", "Never invent account facts, guarantees, credentials, or provider timelines.", "UNO and Unetwork ownership must remain explicit."],
       latestMessage: latestInbound ? { body: latestInbound.body, sentAt: latestInbound.sentAt, isMine: latestInbound.isMine } : null,
       licenseIdKnown: Boolean(context.licenseId),
       unknownFacts: ["ULO account email", "ULO earnings", "ULO share of rewards", "ULO withdrawal state", "uptime measurement window", "task inventory", "second-license/device eligibility"],
@@ -701,6 +688,7 @@ export function createSupportBrain({ store = createInMemorySupportBrainStore(), 
         knowledgeVersion: generated.knowledgeVersion,
         toneCheck: generated.toneCheck,
         usage: generated.usage,
+        policySources: policies.map(policy => ({ policyId: policy.policyId, sourceId: policy.sourceId, revisionId: policy.version })),
         policyVersionIds: policies.filter(policy => record.citedPolicyIds.includes(policy.policyId)).map(policy => `${policy.policyId}:${policy.version}`),
         providedSourceIds: [...policies.map(policy => policy.policyId), ...evidence.map(item => item.id), ...examples.map(item => item.exampleId), ...(groundedModelContext ? request.transcript.map(item => item.id) : [])],
         claimSupport: record.claimSupport,

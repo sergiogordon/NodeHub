@@ -1,0 +1,212 @@
+// Controlled local UI/BFF/SQLite acceptance. External inference and sends mocked.
+/* global document, innerWidth */
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdir, writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+import { createServer as createViteServer } from "vite";
+import {
+  knowledgeHarness,
+  syntheticPNG,
+} from "../server/fixtures/knowledge-harness.mjs";
+const { chromium } = await import(
+  pathToFileURL(
+    process.env.PW_MODULE ??
+      `${process.cwd()}/.browser-tools/node_modules/playwright/index.mjs`,
+  ).href
+);
+const out = "artifacts/luna-knowledge";
+await mkdir(out, { recursive: true });
+const probe = createServer();
+await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+const port = probe.address().port;
+await new Promise((resolve) => probe.close(resolve));
+const origin = `http://127.0.0.1:${port}`;
+const h = await knowledgeHarness({ origin });
+await h.setup();
+const bff = createServer((req, res) => h.handler()(req, res));
+await new Promise((resolve) => bff.listen(0, "127.0.0.1", resolve));
+let vite;
+const testPage = async (_req, res) => {
+  res.setHeader(
+    "set-cookie",
+    h.state.cookie
+      .split("; ")
+      .filter((c) => c.startsWith("nodehub"))
+      .map((c) => `${c}; Path=/; HttpOnly; SameSite=Lax`),
+  );
+  res.setHeader("content-type", "text/html");
+  res.end(
+    await vite.transformIndexHtml(
+      "/knowledge-test",
+      `<html><head><title>Local Luna knowledge acceptance</title></head><body><div id="root"></div><script type="module">import React from 'react';import{createRoot}from'react-dom/client';import{LunaSettings}from'/src/components/luna-settings.tsx';import'/src/index.css';createRoot(document.getElementById('root')).render(React.createElement('main',{className:'mx-auto max-w-4xl p-4'},React.createElement(LunaSettings)));</script></body></html>`,
+    ),
+  );
+};
+vite = await createViteServer({
+  plugins: [
+    {
+      name: "knowledge-local-test",
+      configureServer(server) {
+        server.middlewares.use("/knowledge-test", testPage);
+      },
+    },
+  ],
+  cacheDir: `${out}/vite-cache`,
+  server: {
+    host: "127.0.0.1",
+    port,
+    strictPort: true,
+    proxy: {
+      "/api": {
+        target: `http://127.0.0.1:${bff.address().port}`,
+        changeOrigin: false,
+      },
+    },
+  },
+});
+// Mount the real Settings → Luna components with the production stylesheet.
+// Synthetic auth cookies are issued only by this loopback test server.
+const report = {
+  scope:
+    "local real Luna components, authenticated BFF, SQLite, synthetic OpenAI transport; no paid inference",
+  checks: [],
+  layouts: [],
+  browserErrors: [],
+};
+let browser;
+try {
+  await vite.listen();
+  browser = await chromium.launch({
+    channel: process.env.PW_CHANNEL ?? "chrome",
+    headless: true,
+  });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+    reducedMotion: "reduce",
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  page.on("pageerror", (e) => report.browserErrors.push(e.message));
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === origin
+      ? route.fallback()
+      : route.abort("blockedbyclient"),
+  );
+  await context.addCookies(
+    h.state.cookie.split("; ").map((c) => ({
+      name: c.split("=")[0],
+      value: c.slice(c.indexOf("=") + 1),
+      url: origin,
+    })),
+  );
+  await page.goto(origin + "/knowledge-test");
+  await page.getByLabel("Editable draft", { exact: true }).waitFor();
+  const editor = page.getByLabel("Editable draft", { exact: true });
+  const original = "Restart the app and check your connection.";
+  await editor.fill(original);
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await page
+    .getByText("Draft saved. Review sources and preview before publishing.")
+    .waitFor();
+  await page.getByLabel("Sample support question").fill("connection");
+  await page.getByRole("button", { name: "Preview sample reply" }).click();
+  await page.getByText(/local policy preview/).waitFor();
+  await page
+    .getByRole("button", { name: "Publish reviewed knowledge" })
+    .click();
+  await page
+    .getByText(
+      "Publication updated. New replies will use the current snapshot.",
+    )
+    .waitFor();
+  assert.equal(await editor.inputValue(), original);
+  report.checks.push(
+    "Text save, source evidence, free preview, explicit publish, published content remains editable",
+  );
+  await editor.fill(original + " Unsaved edit.");
+  await page.getByRole("button", { name: "Refresh knowledge" }).click();
+  await page.getByText(/Your unsaved text is preserved/).waitFor();
+  assert.equal(await editor.inputValue(), original + " Unsaved edit.");
+  await editor.fill(original);
+  await page.getByLabel("Private screenshot", { exact: true }).setInputFiles({
+    name: "synthetic.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(syntheticPNG, "base64"),
+  });
+  await page.getByLabel(/I authorize this screenshot/).check();
+  await page
+    .getByRole("button", { name: "Extract private screenshot" })
+    .click();
+  await page.getByText("Screenshot: review", { exact: true }).waitFor();
+  assert.ok((await editor.inputValue()).includes(original));
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Publish reviewed knowledge" })
+      .isEnabled(),
+    false,
+  );
+  await page.getByText(/^Source evidence \(\d+\)$/).waitFor();
+  await page.getByRole("button", { name: "View original screenshot" }).click();
+  await page
+    .getByAltText("Private screenshot source", { exact: true })
+    .waitFor();
+  await page
+    .getByLabel(/I compared the extraction with the screenshot/)
+    .check();
+  await page
+    .getByRole("button", { name: "Publish reviewed knowledge" })
+    .click();
+  await page
+    .getByText(
+      "Publication updated. New replies will use the current snapshot.",
+    )
+    .waitFor();
+  report.checks.push(
+    "Private PNG → async extraction → source review → required transcription acknowledgment → explicit publish",
+  );
+  await page.getByText("Version history (2)", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "Restore this version" })
+    .nth(1)
+    .click();
+  await page
+    .getByText(
+      "Publication updated. New replies will use the current snapshot.",
+    )
+    .waitFor();
+  assert.equal(await editor.inputValue(), original);
+  report.checks.push("Audited restore retains original published text");
+  for (const width of [375, 768, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 1100 });
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > innerWidth,
+      ),
+      false,
+      `overflow at ${width}`,
+    );
+    await page.screenshot({
+      path: `${out}/knowledge-${width}.png`,
+      fullPage: true,
+    });
+    report.layouts.push(width);
+  }
+  await page.getByRole("button", { name: "Archive tenant knowledge" }).click();
+  await page.getByText(/Shared guidance only/).waitFor();
+  report.checks.push("Archive returns to shared guidance only");
+  assert.deepEqual(report.browserErrors, []);
+  await writeFile(
+    `${out}/browser-target.json`,
+    JSON.stringify({ origin, scope: report.scope }),
+  );
+  console.log(
+    `PASS ${report.checks.length} browser workflows and ${report.layouts.length} responsive widths`,
+  );
+} finally {
+  await writeFile(`${out}/report.json`, JSON.stringify(report, null, 2));
+  await browser?.close();
+  await vite.close();
+  await new Promise((resolve) => bff.close(resolve));
+  h.db.close();
+}

@@ -1,0 +1,31 @@
+# Luna support knowledge
+
+Account owners can edit private support guidance in Settings → Luna → Support knowledge, import a private PNG screenshot into an editable draft, inspect source evidence and the original image, preview a sample reply, explicitly publish, archive, and restore a historical version. Imports never publish themselves. Monetary, eligibility, date and geographic claims require explicit review; suspected instructions and split overrides cannot be published.
+
+## Storage and authority
+
+`0020_luna_knowledge.sql` adds one encrypted, account-keyed aggregate. D1 compare-and-set writes atomically cover drafts, extraction reservations/jobs, immutable publications, history, and command idempotency. Encryption binds ciphertext to tenant, aggregate revision and chunk index. Reads bypass caches and fail closed if durable storage cannot load.
+
+Publications pin both the reviewed shared revision and the private tenant revision, including their policies and source records. Replies record snapshot IDs and policy/source provenance. Requests verify the current snapshot before model calls and again before returning a generated reply. Concurrent publication, stale extraction completion and stale drafts cannot silently replace newer work. Rollback creates a new audited publication; it does not rewrite history.
+
+Shared guidance is the source-controlled reviewed `SHARED_POLICIES` pack in `server/luna-knowledge.mjs`. Changing shared guidance requires the platform's privileged code-review/publication process; tenant APIs cannot publish shared material. Account membership and exact owner identity are checked server-side for every knowledge endpoint, extraction job and private image request. Protected security/action rules are separate from editable facts. Actual wallet configuration remains authoritative for revenue splits and all transactions.
+
+The old static Crown Capital Ventures runtime skill and policy injection are removed. New tenants receive conservative Unetwork guidance without CCV offers, branding, eligibility, contacts, footers or split assumptions. Historical CCV source documents remain archival files, not runtime defaults. No tenant was identified and verified as CCV in this change, so nothing is automatically seeded into a tenant. A verified CCV owner can review and publish their own offer using this same workflow. Chat memory does not sync into these records.
+
+## Screenshot provider and limits
+
+Production screenshot extraction remains off unless `SUPPORT_ASSIST_SELF_SERVICE=1` and separately approved `SUPPORT_KNOWLEDGE_IMAGE_APPROVED=1` are configured. Each import also needs the owner's separate screenshot consent. The existing verified tenant OpenAI key, current enabled settings, consent, pricing terms and account session are rechecked; no new provider, credential or persistent grant is created. Missing account setup is rejected before a reservation is made.
+
+Only fully validated, non-interlaced 8-bit PNG is supported initially: 512 KB, 4096 pixels per side and eight million pixels maximum. Chunk checksums, bounded decompression and scanline structure are validated before extraction. Extraction is asynchronous, tool-free, stateless, limited to 30 seconds, 128,000 input tokens and 2,200 output tokens. Source text is untrusted evidence. Raw images and provider errors are excluded from status/provenance/general logs; an owner-only endpoint can retrieve an unexpired original.
+
+Each tenant has a cumulative initial allowance of 10 imports, two queued/running jobs, and US$0.10 reserved per import (US$1 total maximum). Failed/uncertain calls keep their reservation; idempotent retries do not reserve again. Usage token counters are recorded. This allowance is intentionally not replenished automatically; increasing it needs a separately reviewed budget change. Provider price terms must remain current. Preview is a free local policy illustration, not a paid model call or a promise of live model wording.
+
+Raw images expire after seven days by default; `SUPPORT_KNOWLEDGE_RETENTION_DAYS` accepts 1–30. Image access stops at expiry. Reads prune expired image bytes; the existing scheduled worker also physically prunes up to 25 due tenants per run, so cleanup lag depends on backlog and cron operation. Extracted evidence and audited publications remain. History is capped at 50 entries and aggregate storage at 1.4 MB, with explicit errors rather than silent truncation. Published text is limited to 16 paragraphs, 1,200 characters each, 12,000 characters total. Relevant tenant retrieval is bounded; no vector database was introduced.
+
+## Validation and release
+
+Review-safe synthetic screenshots: [mobile](luna-knowledge-evidence/mobile.png), [desktop](luna-knowledge-evidence/desktop.png), and [responsive report](luna-knowledge-evidence/report.json). Independent review identified and verified fixes for silent truncation, asynchronous edit loss, durable storage failure, PNG validation, source provenance, retention, and refresh races; no remaining blocker was reported in the reviewed paths.
+
+Controlled local tests cover real wallet authentication/BFF/D1, both authoring flows, preview, explicit publish, reply provenance, restart durability, archive/rollback, tenant and image isolation, stale generation, concurrent CAS/idempotency, malformed PNG, malicious/OCR source claims, failed imports, quota exhaustion and physical expiry. `scripts/luna-knowledge-browser-check.mjs` uses simulated inference and checks 375/768/1280/1440 widths. It requires a local Playwright module (`PW_MODULE`) and Chrome; generated evidence stays under ignored `artifacts/`. Existing Settings and Luna messaging browser suites provide broader rendered-route coverage.
+
+Before release, apply migration 0020 through the normal approved migration process and retain the existing storage encryption key. Validate migration backup/recovery and scheduled cleanup in staging. Text publication requires no external image activation. Image activation requires a separate explicit provider/consent/budget/privacy review and approved configuration; no flags were enabled, no production migrations were applied, and no paid live inference was used for this PR. Real screenshot transcription quality, provider price changes, and production cleanup capacity remain staging/release checks.
