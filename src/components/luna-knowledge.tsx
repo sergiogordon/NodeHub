@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { LunaGuides } from "./luna-guides";
+import {
+  GoogleOCRConsent,
+  ocrConsentFields,
+  type OCRProfile,
+} from "./luna-ocr-consent";
 
 type Source = {
   id: string;
@@ -17,6 +22,7 @@ type Source = {
   }[];
 };
 type Knowledge = {
+  ocr?: OCRProfile | null;
   revision: string | null;
   draft: {
     id: string;
@@ -131,7 +137,8 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [reviewed, setReviewed] = useState<string[]>([]),
-    [consent, setConsent] = useState(false);
+    [consent, setConsent] = useState(false),
+    [fileType, setFileType] = useState("");
   const [original, setOriginal] = useState<{
     id: string;
     url: string;
@@ -147,6 +154,13 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     setPreview(null);
     setOriginal(null);
   };
+  useEffect(() => {
+    setConsent(false);
+  }, [
+    state?.ocr?.provider,
+    state?.ocr?.termsVersion,
+    state?.ocr?.configurationId,
+  ]);
   useEffect(() => {
     if (demo) return;
     const controller = new AbortController();
@@ -232,7 +246,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
   }
   async function upload() {
     const image = file.current?.files?.[0];
-    if (!image || !consent) return;
+    if (!image || (!consent && image.type !== "application/pdf")) return;
     if (
       image.size > 512000 ||
       !["image/png", "image/jpeg", "application/pdf"].includes(image.type)
@@ -247,9 +261,11 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     await perform("import", {
       image: btoa(binary),
       mime: image.type,
-      consent: true,
+      consent,
+      ...ocrConsentFields(state?.ocr),
     });
     setConsent(false);
+    setFileType("");
   }
   const dirty = content !== (state?.draft?.text ?? state?.active?.text ?? "");
   return (
@@ -377,7 +393,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                 Save draft
               </Button>
               <fieldset
-                disabled={busy || !state.imageEnabled || dirty}
+                disabled={busy || dirty}
                 className="border-t pt-4 space-y-3"
               >
                 <legend className="text-sm font-medium">
@@ -396,34 +412,54 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                   id="luna-knowledge-image"
                   aria-label="Private screenshot or PDF"
                   type="file"
-                  accept="image/png,image/jpeg,application/pdf"
+                  accept={
+                    state.imageEnabled
+                      ? "image/png,image/jpeg,application/pdf"
+                      : "application/pdf"
+                  }
+                  onChange={(event) => {
+                    setFileType(event.target.files?.[0]?.type ?? "");
+                    setConsent(false);
+                  }}
                 />
                 <label className="flex items-start gap-2 text-sm">
                   <input
                     type="checkbox"
                     checked={consent}
+                    disabled={!state.imageEnabled}
                     onChange={(event) => setConsent(event.target.checked)}
                   />
-                  <span>
-                    I authorize this file to be sent to my configured OpenAI
-                    project for extraction with store=false. I accept its
-                    retention terms and a separate US$0.10 reservation per
-                    import, up to ten imports (US$1 total). Errors consume
-                    reservations. This is separate from reply consent. The
-                    preview below uses local rules and costs nothing.
-                  </span>
+                  {state.ocr ? (
+                    <GoogleOCRConsent profile={state.ocr} />
+                  ) : (
+                    <span>
+                      I authorize this file to be sent to my configured OpenAI
+                      project for extraction with store=false. I accept its
+                      retention terms and a separate US$0.10 reservation per
+                      import, up to ten imports (US$1 total). Errors consume
+                      reservations. This is separate from reply consent. The
+                      preview below uses local rules and costs nothing.
+                    </span>
+                  )}
                 </label>
                 <Button
                   variant="outline"
-                  disabled={!consent || busy || !state.imageEnabled || dirty}
+                  disabled={
+                    busy ||
+                    dirty ||
+                    (!consent && fileType !== "application/pdf") ||
+                    (!state.imageEnabled && fileType !== "application/pdf")
+                  }
                   onClick={() => void upload()}
                 >
                   Extract private source
                 </Button>
                 <p className="panel-note">
                   {state.imageEnabled
-                    ? `${state.remainingImports} import reservations remaining.`
-                    : "Image inference is disabled pending reviewed provider and spending approval."}
+                    ? state.ocr
+                      ? `${state.ocr.usedUnits} / ${state.ocr.maxUnits} Google OCR pages reserved; $${(state.ocr.reservedMicros / 1000000).toFixed(4)} / $${(state.ocr.maxMicros / 1000000).toFixed(2)} cumulative.`
+                      : `${state.remainingImports} import reservations remaining.`
+                    : "Visual OCR is disabled pending separate provider and spending approval. Native-only PDFs can be extracted locally without consent or inference charges."}
                   {dirty ? " Save your text edits before importing." : ""}
                 </p>
               </fieldset>

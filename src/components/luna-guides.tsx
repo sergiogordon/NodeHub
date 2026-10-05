@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import {
+  GoogleOCRConsent,
+  ocrConsentFields,
+  type OCRProfile,
+} from "./luna-ocr-consent";
 type PageRef = {
   page: number;
   revision: string;
@@ -21,7 +26,12 @@ type Job = {
   purged?: boolean;
   pending?: { phase: string };
 };
-type GuideState = { jobs: Job[]; reservedCents: number; budgetCents: number };
+type GuideState = {
+  jobs: Job[];
+  reservedCents: number;
+  budgetCents: number;
+  ocr?: OCRProfile | null;
+};
 type Page = {
   page: number;
   revision: string;
@@ -51,6 +61,14 @@ async function api(path: string, body?: unknown, signal?: AbortSignal) {
   return value.data;
 }
 const messages: Record<string, string> = {
+  OCR_BUDGET_EXHAUSTED:
+    "The approved Google page or spending limit is exhausted. Further OCR calls are blocked.",
+  GOOGLE_OCR_CONSENT_REQUIRED:
+    "Google processing needs current, separate consent for this project. Review the Google terms before resuming.",
+  KNOWLEDGE_PROVIDER_CHANGED:
+    "This guide was created for a different provider. Upload it again and give fresh provider consent.",
+  OCR_ATTEMPT_UNCERTAIN:
+    "The saved OCR attempt may already have been sent. Inspect the checkpoint and explicitly retry if needed.",
   GUIDE_CHANGED:
     "This guide changed. Refresh and compare your edits before continuing.",
   KNOWLEDGE_CHANGED:
@@ -104,6 +122,13 @@ export function LunaGuides({
     const value = await api("/guides", undefined, signal);
     if (!signal?.aborted && mounted.current) setState(value);
   };
+  useEffect(() => {
+    setConsent(false);
+  }, [
+    state?.ocr?.provider,
+    state?.ocr?.termsVersion,
+    state?.ocr?.configurationId,
+  ]);
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
@@ -232,6 +257,7 @@ export function LunaGuides({
         mime,
         file: encoded,
         consent,
+        ...ocrConsentFields(state?.ocr),
         idempotencyKey: crypto.randomUUID(),
       }).then((value) => {
         if (value && mounted.current) {
@@ -277,10 +303,17 @@ export function LunaGuides({
         checkpoint.
       </p>
       <p className="panel-note">
-        Visual batches reserve $0.10 each, up to $4 for guides plus $1 for
-        screenshot imports per account. Reserved guide budget: $
-        {((state?.reservedCents ?? 0) / 100).toFixed(2)} / $4. Originals expire
-        under your configured retention; reviewed page evidence remains private.
+        {state?.ocr ? (
+          `${state.ocr.usedUnits} / ${state.ocr.maxUnits} Google OCR pages reserved; $${(state.ocr.reservedMicros / 1000000).toFixed(4)} / $${(state.ocr.maxMicros / 1000000).toFixed(2)} cumulative. No OpenAI allowance is transferred. Originals expire under configured retention; reviewed evidence remains private.`
+        ) : (
+          <>
+            Visual batches reserve $0.10 each, up to $4 for guides plus $1 for
+            screenshot imports per account. Reserved guide budget: $
+            {((state?.reservedCents ?? 0) / 100).toFixed(2)} / $4. Originals
+            expire under your configured retention; reviewed page evidence
+            remains private.
+          </>
+        )}
       </p>
       {error && (
         <p role="alert" className="state-callout p-3 text-sm">
@@ -313,11 +346,15 @@ export function LunaGuides({
           onChange={(e) => setConsent(e.target.checked)}
           disabled={busy || disabled}
         />
-        <span>
-          I authorize visual page extraction with this UNO’s verified OpenAI
-          project, without stored provider responses, within the $4 guide limit.
-          Existing reply consent does not authorize this import.
-        </span>
+        {state?.ocr ? (
+          <GoogleOCRConsent profile={state.ocr} />
+        ) : (
+          <span>
+            I authorize visual page extraction with this UNO’s verified OpenAI
+            project, without stored provider responses, within the $4 guide
+            limit. Existing reply consent does not authorize this import.
+          </span>
+        )}
       </label>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -403,7 +440,12 @@ export function LunaGuides({
                 <Button
                   variant="outline"
                   disabled={busy || disabled || dirty}
-                  onClick={() => void action("resume", { consent })}
+                  onClick={() =>
+                    void action("resume", {
+                      consent,
+                      ...ocrConsentFields(state?.ocr),
+                    })
+                  }
                 >
                   Resume guide extraction
                 </Button>
@@ -415,10 +457,16 @@ export function LunaGuides({
                 variant="outline"
                 disabled={busy || disabled || dirty || !consent}
                 onClick={() =>
-                  void action("resume", { retryUncertain: true, consent })
+                  void action("resume", {
+                    retryUncertain: true,
+                    consent,
+                    ...ocrConsentFields(state?.ocr),
+                  })
                 }
               >
-                Retry uncertain batch ($0.10)
+                {state?.ocr
+                  ? "Retry uncertain batch (new OCR reservation)"
+                  : "Retry uncertain batch ($0.10)"}
               </Button>
             )}
             <Button

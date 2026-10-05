@@ -53,6 +53,7 @@ export function createGuideService({
   knowledgeSnapshot,
   retentionDays = 7,
   now = Date.now,
+  ocrProfile = null,
 } = {}) {
   const owner = (s) => {
     assertOwner(s);
@@ -85,6 +86,7 @@ export function createGuideService({
       maxPages: 80,
       batchPages: 2,
       maxGuideChars: 240000,
+      ocr: ocrProfile ? await ocrProfile(s) : null,
     };
   }
   async function upload(s, body, { assertSession = () => {} } = {}) {
@@ -154,8 +156,11 @@ export function createGuideService({
       batches: [],
       totalChars: 0,
       consent: body.consent === true,
+      ocrProvider: body.ocrProvider ?? "openai",
+      ocrTermsVersion: body.ocrTermsVersion ?? null,
+      ocrConfigurationId: body.ocrConfigurationId ?? null,
       consentActor: s.subjectId,
-      consentAt: stamp(now),
+      consentAt: body.consent === true ? stamp(now) : null,
       operations: [],
     };
     if (!existing) {
@@ -214,7 +219,14 @@ export function createGuideService({
         };
       }
       if (body.consent === true) {
+        if (body.ocrProvider && body.ocrProvider !== job.ocrProvider)
+          throw fail("KNOWLEDGE_PROVIDER_CHANGED", 409);
+        if (ocrProfile) await authorizeVisual(s, body);
         job.consent = true;
+        job.ocrProvider = body.ocrProvider ?? job.ocrProvider;
+        job.ocrTermsVersion = body.ocrTermsVersion ?? job.ocrTermsVersion;
+        job.ocrConfigurationId =
+          body.ocrConfigurationId ?? job.ocrConfigurationId;
         job.consentActor = s.subjectId;
         job.consentAt = stamp(now);
       }
@@ -282,6 +294,13 @@ export function createGuideService({
       fileId: job.id,
       page: page.page,
       pageRevision: page.revision,
+      extractionProvider:
+        page.ocrUsage?.provider ??
+        (page.visualText === null ? "local" : "openai"),
+      extractionTermsVersion:
+        page.ocrUsage?.provider === "google-cloud-vision"
+          ? job.ocrTermsVersion
+          : null,
       authority: "Account owner reviewed private guide",
       customerSafe: true,
       effectiveAt: job.createdAt,
@@ -402,6 +421,15 @@ export function createGuideService({
       await current();
       const visual = result.pages.some((p) => p.visual || !p.text.trim());
       let extracted;
+      const visualIndexes = result.pages
+        .map((p, i) => ({ p, i }))
+        .filter(
+          ({ p }) =>
+            job.ocrProvider !== "google-cloud-vision" ||
+            p.visual ||
+            !p.text.trim(),
+        )
+        .map(({ i }) => i);
       if (visual) {
         if (!job.consent || !extract || !authorizeVisual) {
           job = await current();
@@ -410,7 +438,12 @@ export function createGuideService({
           return save(s, job.revision, job);
         }
         try {
-          await authorizeVisual(s);
+          await authorizeVisual(s, {
+            consent: job.consent,
+            ocrProvider: job.ocrProvider,
+            ocrTermsVersion: job.ocrTermsVersion,
+            ocrConfigurationId: job.ocrConfigurationId,
+          });
         } catch {
           job = await current();
           job.state = "approval_required";
@@ -424,27 +457,50 @@ export function createGuideService({
             end: result.pages.at(-1).page,
             phase: "reserved",
             attempt: job.batches.length + 1,
-            reservationCents: 10,
+            attemptId: randomUUID(),
+            reservationCents:
+              job.ocrProvider === "google-cloud-vision" ? 0 : 10,
           };
-          job = await save(s, job.revision, job, { reservation: 10 });
+          job = await save(s, job.revision, job, {
+            reservation: job.pending.reservationCents,
+          });
         }
         const onDispatch = async () => {
           job = await current();
           job.pending.phase = "dispatched";
           job = await save(s, job.revision, job);
         };
+        if (
+          job.ocrProvider === "google-cloud-vision" &&
+          visualIndexes.length !== result.pages.length
+        ) {
+          const source = await PDFDocument.load(batchBytes),
+            selected = await PDFDocument.create();
+          (await selected.copyPages(source, visualIndexes)).forEach((p) =>
+            selected.addPage(p),
+          );
+          batchBytes = await selected.save({ useObjectStreams: false });
+          if (batchBytes.length > 2097152) throw fail("GUIDE_BATCH_FILE_LIMIT");
+        }
         extracted = await extract({
           session: s,
           assertSession: current,
           image: Buffer.from(batchBytes).toString("base64"),
           mime: "application/pdf",
-          pageCount: result.pages.length,
+          pageCount: visualIndexes.length,
           guide: true,
           signal: controller.signal,
           onDispatch,
+          attemptId: `${id}:${job.pending.attemptId ?? job.pending.attempt}`,
+          consent: {
+            consent: job.consent,
+            ocrProvider: job.ocrProvider,
+            ocrTermsVersion: job.ocrTermsVersion,
+            ocrConfigurationId: job.ocrConfigurationId,
+          },
         });
         if (
-          extracted.pages?.length !== result.pages.length ||
+          extracted.pages?.length !== visualIndexes.length ||
           extracted.pages.some(
             (p, i) =>
               p.page !== i + 1 ||
@@ -456,7 +512,7 @@ export function createGuideService({
       }
       job = await current();
       const pages = result.pages.map((native, i) => {
-        const visualPage = extracted?.pages[i],
+        const visualPage = extracted?.pages[visualIndexes.indexOf(i)],
           guidance =
             visualPage && native.text.trim()
               ? `Native source text:\n${native.text}\nVisual transcription (compare for omissions and conflicts):\n${visualPage.text}`
@@ -475,6 +531,7 @@ export function createGuideService({
           sourceStart: native.sourceStart ?? null,
           sourceEnd: native.sourceEnd ?? null,
           visualText: visualPage?.text ?? null,
+          ocrUsage: visualPage ? (extracted?.usage ?? null) : null,
           uncertain: Boolean(visualPage?.uncertain || !guidance.trim()),
           guidance,
           sections: [],
@@ -508,7 +565,8 @@ export function createGuideService({
         end: pages.at(-1).page,
         method: visual ? "provider" : "local",
         usage: extracted?.usage ?? null,
-        reservationCents: visual ? 10 : 0,
+        reservationCents:
+          visual && job.ocrProvider !== "google-cloud-vision" ? 10 : 0,
         completedAt: stamp(now),
         lease,
       });
@@ -522,11 +580,17 @@ export function createGuideService({
       latest.state =
         latest.pending?.phase === "dispatched"
           ? "uncertain"
-          : error.code === "GUIDE_BUDGET_EXHAUSTED"
+          : ["GUIDE_BUDGET_EXHAUSTED", "OCR_BUDGET_EXHAUSTED"].includes(
+                error.code,
+              )
             ? "budget_exhausted"
             : "paused";
       latest.error = [
         "GUIDE_BUDGET_EXHAUSTED",
+        "OCR_BUDGET_EXHAUSTED",
+        "OCR_ATTEMPT_UNCERTAIN",
+        "GOOGLE_OCR_CONSENT_REQUIRED",
+        "GOOGLE_OCR_CREDENTIAL_REQUIRED",
         "GUIDE_TEXT_LIMIT",
         "GUIDE_PAGE_TEXT_LIMIT",
         "KNOWLEDGE_PDF_PAGE_LIMIT",

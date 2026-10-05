@@ -2,9 +2,11 @@
 
 Draft PR: https://github.com/sergiogordon/unetwork-uno-dashboard/pull/60. No production migration, deployment, feature activation, credential grant or paid inference has been performed.
 
+The subsequent dedicated Google OCR implementation has separate provider consent and caps; see [Google OCR setup and approval package](google-vision-ocr-setup.md). It does not transfer the CCV OpenAI allowance. The release migration list now includes 0022 in addition to 0020/0021. Earlier OpenAI cost examples below describe that original provider path, not Google pricing.
+
 ## Local recovery evidence
 
-`server/luna-release-recovery.test.mjs` uses a file-backed SQLite database with the committed migrations. It snapshots the pre-0020 schema, applies 0020/0021, writes encrypted synthetic tenant knowledge, snapshots again, corrupts the live record, restores the second snapshot and verifies decryption. A wrong key fails closed. Restoring the first snapshot retains the existing account and removes both new schemas. This verifies local backup mechanics; it does not prove Cloudflare remote restore privileges, bookmarks or recovery time. Retain the existing encryption key with any recoverable database backup.
+`server/luna-release-recovery.test.mjs` uses a file-backed SQLite database with the committed migrations. It snapshots the pre-0020 schema, applies all new migrations (0020/0021/0022), writes encrypted synthetic tenant knowledge, snapshots again, corrupts the live record, restores the second snapshot and verifies decryption. A wrong key fails closed. Restoring the first snapshot retains the existing account and removes the new schemas. This verifies local backup mechanics; it does not prove Cloudflare remote restore privileges, bookmarks or recovery time. Retain the existing encryption key with any recoverable database backup.
 
 Existing guide suites cover restart durability, expired leases, cancellation, charged uncertain retries, retained publication evidence and physical expiry. Local workerd tests verify D1 integration, but do not establish production CPU capacity.
 
@@ -16,7 +18,7 @@ The existing deploy workflow promotes main through staging acceptance to product
 
 The configuration records an earlier Free-plan subrequest limit. Current plan remains unverified. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) list 10 ms CPU for Free invocations and 128 MiB memory. A local 80-page synthetic native PDF (183,237 bytes) metadata preflight measured approximately 95 ms process CPU, 50 ms wall time and 89 MiB RSS. This Node measurement is a proxy, not production workerd capacity evidence; it makes a Free-plan compatibility assumption unsafe. Bounded PDF parsing is synchronous in parts; an asynchronous timeout cannot preempt that work. Eighty-page and near-limit mixed guides require actual staging CPU/memory measurements and rejection/timeout verification before activation. No paid upgrade is authorized.
 
-Before any migration: verify target account/database and deployed version, capture a protected export and current recovery bookmark, establish a write-freeze/recovery window, and test restore against an isolated authorized staging database. Apply only migrations 0020 and 0021 after reviewing the outstanding migration list. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) is plan-dependent (seven days Free, thirty days Paid); restoring a whole database can discard unrelated transactions. Never restore production implicitly. [Worker rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) does not restore D1. A rollback to older static-CCV code is not a safe tenant-isolation fallback; disable Luna and review compatibility first.
+Before any migration: verify target account/database and deployed version, capture a protected export and current recovery bookmark, establish a write-freeze/recovery window, and test restore against an isolated authorized staging database. Apply only migrations 0020, 0021 and 0022 after reviewing the outstanding migration list. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) is plan-dependent (seven days Free, thirty days Paid); restoring a whole database can discard unrelated transactions. Never restore production implicitly. [Worker rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) does not restore D1. A rollback to older static-CCV code is not a safe tenant-isolation fallback; disable Luna and review compatibility first.
 
 ## Tenant and provider approval gates
 
@@ -30,11 +32,11 @@ The owner approved that $5 cumulative, non-refilling allowance for CCV only on O
 
 The implemented Responses request uses `gpt-6-luna`, default service tier, low reasoning, no tools, at most 128,000 input tokens, and at most 2,200 output tokens for quick imports or 8,000 for a two-page guide batch. Using the higher $0.125/M cache-write input rate and $0.50/M output rate gives $0.0171 per quick import and $0.020 per guide batch. These are conservative token-ceiling estimates at current rates, not measured bills or guaranteed future prices. Reasoning output is included in the output-token ceiling. Failures/retries can add attempts.
 
-| Monthly uploads, all requiring visual extraction | Conservative provider estimate, 3 / 4 files | Application reservations, 3 / 4 files |
-| --- | --- | --- |
-| Screenshots (one call each) | $0.0513 / $0.0684 | $0.30 / $0.40 |
-| Five-page scanned PDFs via guides (three batches each) | $0.18 / $0.24 | $0.90 / $1.20 |
-| Twenty-page scanned PDFs via guides (ten batches each) | $0.60 / $0.80 | $3.00 / $4.00 |
+| Monthly uploads, all requiring visual extraction       | Conservative provider estimate, 3 / 4 files | Application reservations, 3 / 4 files |
+| ------------------------------------------------------ | ------------------------------------------- | ------------------------------------- |
+| Screenshots (one call each)                            | $0.0513 / $0.0684                           | $0.30 / $0.40                         |
+| Five-page scanned PDFs via guides (three batches each) | $0.18 / $0.24                               | $0.90 / $1.20                         |
+| Twenty-page scanned PDFs via guides (ten batches each) | $0.60 / $0.80                               | $3.00 / $4.00                         |
 
 Use the guide flow for these scanned PDFs; the quick PDF flow has separate size/output constraints. Text and PDFs fully extracted locally have $0 inference cost. Actual provider bills depend on consumed tokens and should usually be lower than these ceiling estimates, but no live inference was run. Reservations are deliberately larger than estimated bills and are not refunded/replenished automatically: four fully scanned twenty-page guides exhaust the $4 guide allocation, even if the provider bill is about $0.80. The separate $1 quick-import allocation remains. This is a total allowance, not a monthly subscription or recurring $5 budget. Reply costs and hosting are excluded.
 

@@ -13,13 +13,17 @@ import {
   syntheticJPEG,
   syntheticPDF,
 } from "../server/fixtures/knowledge-files.mjs";
+import { configureSyntheticGoogle } from "../server/fixtures/google-ocr.mjs";
 const { chromium } = await import(
   pathToFileURL(
     process.env.PW_MODULE ??
       `${process.cwd()}/.browser-tools/node_modules/playwright/index.mjs`,
   ).href
 );
-const out = "artifacts/luna-knowledge";
+const googleOCR = process.env.GOOGLE_OCR_TEST === "1";
+const out = googleOCR
+  ? "artifacts/google-ocr-browser"
+  : "artifacts/luna-knowledge";
 await mkdir(out, { recursive: true });
 const probe = createServer();
 await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
@@ -27,6 +31,7 @@ const port = probe.address().port;
 await new Promise((resolve) => probe.close(resolve));
 const origin = `http://127.0.0.1:${port}`;
 const h = await knowledgeHarness({ origin, guideGate: true });
+if (googleOCR) await configureSyntheticGoogle(h);
 await h.setup();
 const bff = createServer((req, res) => h.handler()(req, res));
 await new Promise((resolve) => bff.listen(0, "127.0.0.1", resolve));
@@ -56,7 +61,7 @@ vite = await createViteServer({
       },
     },
   ],
-  cacheDir: `${out}/vite-cache`,
+  cacheDir: `${process.cwd()}/.browser-tools/node_modules/.vite-luna-${googleOCR ? "google" : "openai"}`,
   server: {
     host: "127.0.0.1",
     port,
@@ -72,8 +77,7 @@ vite = await createViteServer({
 // Mount the real Settings → Luna components with the production stylesheet.
 // Synthetic auth cookies are issued only by this loopback test server.
 const report = {
-  scope:
-    "local real Luna components, authenticated BFF, SQLite, synthetic OpenAI transport; no paid inference",
+  scope: `local real Luna components, authenticated BFF, SQLite, synthetic ${googleOCR ? "Google OAuth/Vision and OpenAI reply" : "OpenAI"} transport; no paid inference`,
   checks: [],
   layouts: [],
   browserErrors: [],
@@ -81,6 +85,11 @@ const report = {
 let browser;
 try {
   await vite.listen();
+  const ready = await fetch(origin + "/knowledge-test", {
+    signal: AbortSignal.timeout(45000),
+  });
+  assert.equal(ready.status, 200);
+  await ready.text();
   browser = await chromium.launch({
     channel: process.env.PW_CHANNEL ?? "chrome",
     headless: true,
@@ -104,8 +113,13 @@ try {
       url: origin,
     })),
   );
-  await page.goto(origin + "/knowledge-test");
-  await page.getByLabel("Editable draft", { exact: true }).waitFor();
+  await page.goto(origin + "/knowledge-test", {
+    waitUntil: "commit",
+    timeout: 45000,
+  });
+  await page
+    .getByLabel("Editable draft", { exact: true })
+    .waitFor({ timeout: 90000 });
   const editor = page.getByLabel("Editable draft", { exact: true });
   const original = "Restart the app and check your connection.";
   await editor.fill(original);
@@ -140,7 +154,12 @@ try {
       mimeType: "image/png",
       buffer: Buffer.from(syntheticPNG, "base64"),
     });
-  await page.getByLabel(/I authorize this file/).check();
+  await page
+    .getByRole("group", { name: "Import a screenshot or PDF", exact: true })
+    .getByLabel(
+      googleOCR ? /I authorize this private image/ : /I authorize this file/,
+    )
+    .check();
   await page.getByRole("button", { name: "Extract private source" }).click();
   await page.getByText("Import: review", { exact: true }).waitFor();
   assert.ok((await editor.inputValue()).includes(original));
@@ -193,7 +212,12 @@ try {
         mimeType: mime,
         buffer: Buffer.from(base64, "base64"),
       });
-    await page.getByLabel(/I authorize this file/).check();
+    await page
+      .getByRole("group", { name: "Import a screenshot or PDF", exact: true })
+      .getByLabel(
+        googleOCR ? /I authorize this private image/ : /I authorize this file/,
+      )
+      .check();
     await page.getByRole("button", { name: "Extract private source" }).click();
     for (let attempt = 0; attempt < 100; attempt++) {
       const data = await (
@@ -233,23 +257,28 @@ try {
     );
   }
   for (const mixed of [false, true]) {
-    await page
-      .getByLabel("Support guide file", { exact: true })
-      .setInputFiles({
-        name: mixed ? "mixed20.pdf" : "native20.pdf",
-        mimeType: "application/pdf",
-        buffer: Buffer.from(
-          syntheticPDF(
-            Array.from({ length: 20 }, (_, i) => ({
-              text: `Check connection. Essential native clause ${i + 1}.`,
-              ...(mixed && i % 2 ? { image: true } : {}),
-            })),
-          ),
-          "base64",
+    await page.getByLabel("Support guide file", { exact: true }).setInputFiles({
+      name: mixed ? "mixed20.pdf" : "native20.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from(
+        syntheticPDF(
+          Array.from({ length: 20 }, (_, i) => ({
+            text: `Check connection. Essential native clause ${i + 1}.`,
+            ...(mixed && i % 2 ? { image: true } : {}),
+          })),
         ),
-      });
+        "base64",
+      ),
+    });
     if (mixed)
-      await page.getByLabel(/I authorize visual page extraction/).check();
+      await page
+        .getByRole("region", { name: "Support guides", exact: true })
+        .getByLabel(
+          googleOCR
+            ? /I authorize this private image/
+            : /I authorize visual page extraction/,
+        )
+        .check();
     await page
       .getByRole("button", { name: "Import guide as draft", exact: true })
       .click();

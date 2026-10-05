@@ -402,6 +402,7 @@ export function createKnowledgeService({
   retentionDays = 7,
   guideManifest = null,
   readGuidePolicies = null,
+  ocrProfile = null,
 } = {}) {
   if (
     !Number.isInteger(retentionDays) ||
@@ -436,9 +437,10 @@ export function createKnowledgeService({
     tenant(s);
     value.revision = randomUUID();
     await store.save(s.tenantId, old, prune(value), options);
-    return publicState(value);
+    return publicState(value, s);
   }
-  function publicState(value) {
+  async function publicState(value, s) {
+    const ocr = ocrProfile ? await ocrProfile(s) : null;
     return {
       ...copy(value),
       jobs: value.jobs.map(({ image, ...job }) => ({
@@ -446,7 +448,8 @@ export function createKnowledgeService({
         imageAvailable: Boolean(image) && now() < Date.parse(job.expiresAt),
       })),
       sharedRevisionId: value.active?.sharedRevisionId ?? SHARED_REVISION,
-      imageEnabled: Boolean(imageEnabled && extract),
+      imageEnabled: Boolean(imageEnabled && extract && (!ocr || ocr.approved)),
+      ocr,
       remainingImports: Math.max(0, 10 - value.usedImports),
       importReservationUsd: 0.1,
       retentionDays,
@@ -458,7 +461,7 @@ export function createKnowledgeService({
       value.jobs.some((job) => job.image && now() >= Date.parse(job.expiresAt))
     )
       return persist(s, value.revision, prune(value));
-    return publicState(value);
+    return publicState(value, s);
   }
   function compiled(value) {
     return {
@@ -510,7 +513,14 @@ export function createKnowledgeService({
       publish: ["draftId", "reviewed", "reviewedIssues"],
       archive: [],
       rollback: ["targetId"],
-      import: ["image", "mime", "consent"],
+      import: [
+        "image",
+        "mime",
+        "consent",
+        "ocrProvider",
+        "ocrTermsVersion",
+        "ocrConfigurationId",
+      ],
       cancel: ["jobId"],
     }[body.action];
     const allowed = new Set([
@@ -543,7 +553,7 @@ export function createKnowledgeService({
       if (prior) {
         if (prior.command !== body._fingerprint)
           throw fail("KNOWLEDGE_KEY_REUSED", 409);
-        return publicState(prune(value));
+        return publicState(prune(value), s);
       }
     }
     if (body.revision !== old) throw fail("KNOWLEDGE_CHANGED", 409);
@@ -585,9 +595,9 @@ export function createKnowledgeService({
         job.cancelledAt = stamp();
       }
     } else if (body.action === "import") {
-      if (!imageEnabled || !extract)
+      if ((!imageEnabled || !extract) && body.mime !== "application/pdf")
         throw fail("KNOWLEDGE_IMAGE_UNAVAILABLE", 503);
-      if (body.consent !== true)
+      if (body.consent !== true && body.mime !== "application/pdf")
         throw fail("KNOWLEDGE_IMAGE_CONSENT_REQUIRED", 403);
       if (value.usedImports >= 10) throw fail("KNOWLEDGE_IMPORT_LIMIT", 429);
       if (
@@ -611,7 +621,17 @@ export function createKnowledgeService({
         );
       else if (image.mime === "image/jpeg") validateJPEG(image);
       else await validatePNG(image);
-      await authorizeImport(s);
+      const localOnly =
+        image.mime === "application/pdf" &&
+        image.pages.every((p) => !p.visual && p.text.trim());
+      let importApproval;
+      if (!localOnly) {
+        if (!imageEnabled || !extract)
+          throw fail("KNOWLEDGE_IMAGE_UNAVAILABLE", 503);
+        if (body.consent !== true)
+          throw fail("KNOWLEDGE_IMAGE_CONSENT_REQUIRED", 403);
+        importApproval = await authorizeImport(s, body);
+      }
       if (!value.draft && value.active) {
         const sources = copy(value.active.sources);
         value.draft = {
@@ -639,13 +659,34 @@ export function createKnowledgeService({
         baseSnapshotId: compiled(value).snapshotId,
         createdAt: stamp(),
         expiresAt: new Date(now() + retentionDays * 86400000).toISOString(),
-        reservationUsd: 0.1,
+        localOnly,
+        reservationUsd:
+          localOnly || body.ocrProvider === "google-cloud-vision" ? 0 : 0.1,
+        ocrProvider: body.ocrProvider ?? "openai",
+        ocrTermsVersion: body.ocrTermsVersion ?? null,
+        ocrConfigurationId: body.ocrConfigurationId ?? null,
         consentAudit: {
           actor: s.subjectId,
-          acceptedAt: stamp(),
-          purpose: "private screenshot extraction",
+          consentAccepted: !localOnly && body.consent === true,
+          ...(!localOnly ? { acceptedAt: stamp() } : {}),
+          provider: localOnly ? "local" : (body.ocrProvider ?? "openai"),
+          termsVersion: localOnly
+            ? null
+            : (body.ocrTermsVersion ?? "luna-knowledge-image-2026-10-05-v1"),
+          configurationId: localOnly ? null : (body.ocrConfigurationId ?? null),
+          purpose: localOnly
+            ? "native PDF extraction"
+            : "private file extraction",
           maximumImports: 10,
-          maximumBudgetUsd: 1,
+          maximumBudgetUsd: localOnly
+            ? 0
+            : body.ocrProvider === "google-cloud-vision"
+              ? importApproval.maxMicros / 1000000
+              : 1,
+          maximumPages:
+            body.ocrProvider === "google-cloud-vision" && !localOnly
+              ? importApproval.maxUnits
+              : null,
         },
       });
       value.jobs = value.jobs.slice(0, 10);
@@ -695,6 +736,13 @@ export function createKnowledgeService({
           content,
           sourceId: reviewedSource.id,
           evidenceSourceIds: value.draft.sourceIds,
+          extractionProviders: [
+            ...new Set(
+              value.draft.sources
+                .map((source) => source.usage?.provider ?? null)
+                .filter(Boolean),
+            ),
+          ],
           version: "pending",
           authority: "Account owner reviewed tenant knowledge",
           customerSafe: true,
@@ -755,7 +803,7 @@ export function createKnowledgeService({
     if (prior) {
       if (prior.command !== fingerprint)
         throw fail("KNOWLEDGE_KEY_REUSED", 409);
-      return publicState(value);
+      return publicState(value, s);
     }
     if (body.revision !== old) throw fail("KNOWLEDGE_CHANGED", 409);
     if (!guideManifest) throw fail("GUIDE_STORAGE_UNAVAILABLE", 503);
@@ -838,11 +886,11 @@ export function createKnowledgeService({
     };
   }
   async function process(s, id, { assertSession = () => {} } = {}) {
-    if (!imageEnabled || !extract)
-      throw fail("KNOWLEDGE_IMAGE_UNAVAILABLE", 503);
     let value = await load(s);
     const job = value.jobs.find((j) => j.id === id);
     if (!job) throw fail("KNOWLEDGE_JOB_NOT_FOUND", 404);
+    if ((!imageEnabled || !extract) && !job.localOnly)
+      throw fail("KNOWLEDGE_IMAGE_UNAVAILABLE", 503);
     if (job.state === "running" && now() > Date.parse(job.leaseExpiresAt)) {
       job.state = "failed";
       job.error = "KNOWLEDGE_JOB_INTERRUPTED";
@@ -866,30 +914,53 @@ export function createKnowledgeService({
     const controller = new AbortController();
     let timer;
     try {
+      const ocr = ocrProfile ? await ocrProfile(s) : null;
+      if (ocr && !job.localOnly && job.ocrProvider !== ocr.provider)
+        throw fail("GOOGLE_OCR_CONSENT_REQUIRED", 403);
       result = await Promise.race([
-        extract({
-          session: s,
-          assertSession: async () => {
-            await assertSession();
-            const latest = (await load(s)).jobs.find((j) => j.id === id);
-            if (latest?.state !== "running" || latest.lease !== lease)
-              throw fail("KNOWLEDGE_JOB_CANCELLED", 409);
-          },
-          image: job.image,
-          mime: job.mime,
-          pageCount: job.pageCount,
-          signal: controller.signal,
-          maxOutputChars: 12000,
-          reservationUsd: 0.1,
-          consent: {
-            provider: "OpenAI",
-            actor: s.subjectId,
-            acceptedAt: stamp(),
-            termsVersion: "luna-knowledge-image-2026-10-05-v1",
-            budgetUsd: 1,
-            maxImports: 10,
-          },
-        }),
+        job.mime === "application/pdf" &&
+        job.pages?.every((p) => !p.visual && p.text.trim())
+          ? Promise.resolve({
+              text: job.pages
+                .map((p) => `Page ${p.page}: ${p.text}`)
+                .join("\n"),
+              pages: job.pages.map((p) => ({ ...p, uncertain: false })),
+              uncertain: false,
+              usage: { provider: "local", model: "native-pdf", units: 0 },
+            })
+          : extract({
+              session: s,
+              assertSession: async () => {
+                await assertSession();
+                const aggregate = await load(s);
+                const latest = aggregate.jobs.find((j) => j.id === id);
+                if (latest?.state !== "running" || latest.lease !== lease)
+                  throw fail("KNOWLEDGE_JOB_CANCELLED", 409);
+                return { revision: aggregate.revision };
+              },
+              image: job.image,
+              mime: job.mime,
+              pageCount: job.pageCount,
+              signal: controller.signal,
+              maxOutputChars: 12000,
+              reservationUsd: 0.1,
+              attemptId: `${id}:${lease}`,
+              consent: {
+                consent: true,
+                ocrProvider: job.ocrProvider,
+                ocrTermsVersion: job.ocrTermsVersion,
+                ocrConfigurationId: job.ocrConfigurationId,
+                provider:
+                  job.ocrProvider === "google-cloud-vision"
+                    ? "Google Cloud Vision"
+                    : "OpenAI",
+                actor: s.subjectId,
+                acceptedAt: stamp(),
+                termsVersion: "luna-knowledge-image-2026-10-05-v1",
+                budgetUsd: 1,
+                maxImports: 10,
+              },
+            }),
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             controller.abort();
@@ -946,6 +1017,7 @@ export function createKnowledgeService({
           mime: current.mime,
           pageCount: current.pageCount ?? null,
           pages: current.pages,
+          usage: result.usage ?? null,
         };
         value.draft = {
           id: randomUUID(),

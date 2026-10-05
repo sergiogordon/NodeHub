@@ -1,4 +1,5 @@
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
+import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
 import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
 import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
@@ -1446,12 +1447,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const knowledgeStore = env.DB ? createD1KnowledgeStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const guideStore = env.DB ? createD1GuideStore({db:env.DB,storageKey:requireStorageKey(env)}) : null;
   let lunaGuides;
+  const googleOCR = env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch}) : null;
+  const googleEnabled = Boolean(googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
   const lunaKnowledge = createKnowledgeService({
     guideManifest: (session,body)=>lunaGuides.manifest(session,body),
     readGuidePolicies: (session,refs)=>lunaGuides.policies(session,refs),
-    authorizeImport: session => lunaSettings.runtime(session),
-    imageEnabled: selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1',
-    extract: selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}) : null,
+    ocrProfile:googleOCR?.profile,
+    authorizeImport: googleOCR ? (session,body)=>googleOCR.authorize(session,body) : (session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);return lunaSettings.runtime(session);},
+    imageEnabled: googleOCR ? googleEnabled : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1',
+    extract: googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}) : null,
     retentionDays: boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS, { fallback: 7, min: 1, max: 30, errorCode: 'KNOWLEDGE_RETENTION_INVALID' }),
     store: knowledgeStore,
     assertOwner: session => {
@@ -1461,10 +1465,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     },
   });
   lunaGuides=createGuideService({store:guideStore,knowledgeSnapshot:session=>lunaKnowledge.snapshot(session),
+    ocrProfile:googleOCR?.profile,
     retentionDays:boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS,{fallback:7,min:1,max:30,errorCode:'KNOWLEDGE_RETENTION_INVALID'}),
     assertOwner:session=>{authorizeAccount(session,'account.read');const tenant=tenantDirectory.resolveSession(session);if(tenant.owner.subjectId!==session.subjectId||tenant.owner.walletAddress!==session.walletAddress.toLowerCase())throw new ProviderError('LUNA_OWNER_REQUIRED',403);},
-    authorizeVisual:async session=>{if(!selfServiceLuna||env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED!=='1'||env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED!=='1')throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return lunaSettings.runtime(session);},
-    extract:selfServiceLuna&&env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED==='1'&&env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED==='1'?createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}):null,
+    authorizeVisual:googleOCR ? async(session,body)=>{if(!googleEnabled)throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return googleOCR.authorize(session,body);} : async(session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);if(!selfServiceLuna||env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED!=='1'||env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED!=='1')throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return lunaSettings.runtime(session);},
+    extract:googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna&&env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED==='1'&&env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED==='1'?createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}):null,
   });
   const supportAssistEnabled = async session => selfServiceLuna ? lunaSettings.enabled(session)
     : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
@@ -1494,7 +1499,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       policyPack: relevantPolicies });
     const result = await brain.prepare(input);
     await current();
-    return { ...result, settingsRevision: settings?.revision ?? null, provenance: { ...result.provenance, policySources:(result.provenance?.policySources??[]).map(source=>{const p=relevantPolicies.find(p=>p.policyId===source.policyId);return p?.fileId?{...source,fileId:p.fileId,page:p.page,pageRevision:p.pageRevision,evidenceSourceIds:p.evidenceSourceIds}:source;}), knowledgeSnapshot: { snapshotId: knowledgeSnapshot.snapshotId, sharedRevisionId: knowledgeSnapshot.sharedRevisionId, tenantRevisionId: knowledgeSnapshot.tenantRevisionId } } };
+    return { ...result, settingsRevision: settings?.revision ?? null, provenance: { ...result.provenance, policySources:(result.provenance?.policySources??[]).map(source=>{const p=relevantPolicies.find(p=>p.policyId===source.policyId);return p?.fileId?{...source,fileId:p.fileId,page:p.page,pageRevision:p.pageRevision,evidenceSourceIds:p.evidenceSourceIds,extractionProvider:p.extractionProvider,extractionTermsVersion:p.extractionTermsVersion}:p?.extractionProviders?{...source,extractionProviders:p.extractionProviders}:source;}), knowledgeSnapshot: { snapshotId: knowledgeSnapshot.snapshotId, sharedRevisionId: knowledgeSnapshot.sharedRevisionId, tenantRevisionId: knowledgeSnapshot.tenantRevisionId } } };
   } };
   const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
     draftProvider: createSyntheticSupportProvider(), policyPack: SHARED_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
