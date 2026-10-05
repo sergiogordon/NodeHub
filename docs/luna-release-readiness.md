@@ -20,9 +20,23 @@ Before any migration: verify target account/database and deployed version, captu
 
 ## Tenant and provider approval gates
 
-Follow [CCV private migration](ccv-private-knowledge-migration.md). A masked signed-in wallet and CCV-branded historical messages are insufficient to establish the persisted tenant ID and owner membership. No tenant mapping or seed has been invented. Reconcile the complete preserved archive with the owner before private publication. In particular, the archived one-time $5 bonus and the user's stated $5 match must not be silently treated as identical terms. Actual account splits remain authoritative. Undated screenshot payout/geography claims remain unverified evidence.
+Follow [CCV private migration](ccv-private-knowledge-migration.md). A masked signed-in wallet and CCV-branded historical messages are insufficient to establish the persisted tenant ID and owner membership. No tenant mapping or seed has been invented. Reconcile the complete preserved archive with the owner before private publication. The owner resolved the $5 wording on October 5: a one-time Early Operator Bonus after at least 5 UP earned from that specific CCV-issued license, with screenshot review; other UNOs' licenses do not contribute. Actual account splits remain authoritative. Undated screenshot payout/geography claims remain unverified evidence.
 
 Native text/PDF imports and local previews incur no inference charges. Visual extraction remains separately gated by image and guide approval flags and tenant consent. Combined cumulative import reservations are $5 per tenant ($4 guides plus $1 quick imports), separate from the existing reply budget; uncertain dispatched attempts consume reservations.
+
+The owner approved that $5 cumulative, non-refilling allowance for CCV only on October 5 after provider/data disclosure. No allowance for another UNO, production deployment or feature activation follows from this approval. Verified CCV mapping and the private consent/audit record remain required before activation.
+
+### Conservative monthly cost examples
+
+The implemented Responses request uses `gpt-6-luna`, default service tier, low reasoning, no tools, at most 128,000 input tokens, and at most 2,200 output tokens for quick imports or 8,000 for a two-page guide batch. Using the higher $0.125/M cache-write input rate and $0.50/M output rate gives $0.0171 per quick import and $0.020 per guide batch. These are conservative token-ceiling estimates at current rates, not measured bills or guaranteed future prices. Reasoning output is included in the output-token ceiling. Failures/retries can add attempts.
+
+| Monthly uploads, all requiring visual extraction | Conservative provider estimate, 3 / 4 files | Application reservations, 3 / 4 files |
+| --- | --- | --- |
+| Screenshots (one call each) | $0.0513 / $0.0684 | $0.30 / $0.40 |
+| Five-page scanned PDFs via guides (three batches each) | $0.18 / $0.24 | $0.90 / $1.20 |
+| Twenty-page scanned PDFs via guides (ten batches each) | $0.60 / $0.80 | $3.00 / $4.00 |
+
+Use the guide flow for these scanned PDFs; the quick PDF flow has separate size/output constraints. Text and PDFs fully extracted locally have $0 inference cost. Actual provider bills depend on consumed tokens and should usually be lower than these ceiling estimates, but no live inference was run. Reservations are deliberately larger than estimated bills and are not refunded/replenished automatically: four fully scanned twenty-page guides exhaust the $4 guide allocation, even if the provider bill is about $0.80. The separate $1 quick-import allocation remains. This is a total allowance, not a monthly subscription or recurring $5 budget. Reply costs and hosting are excluded.
 
 [Official model pricing](https://developers.openai.com/api/docs/models/gpt-6-luna) checked October 5 lists $0.10/M input, $0.125/M cache-write and $0.50/M output tokens. At the 128,000-input / 8,000-output batch ceiling, the conservative cache-write calculation is $0.020, below the $0.10 reservation. Regional or alternate-tier premiums and future changes require renewed verification; this is not permission to spend.
 
