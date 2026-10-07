@@ -17,7 +17,7 @@ export const messagingInputHash = record => digest((record?.messages ?? []).map(
  * Unknown outcomes stay blocked until exact owner-scoped readback proves them.
  */
 export function createDurableLicenseMessaging(dependencies) {
-  const { sessions, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, outbox, now = Date.now } = dependencies;
+  const { sessions, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, onContactClaim, outbox, now = Date.now } = dependencies;
   if (!outbox || typeof sessions?.confirmationSessionKey !== "function") throw failed("MESSAGING_STORAGE_UNAVAILABLE", 503);
   const reader = createLicenseMessaging({ ...dependencies, liveAccepted: false, idempotencyAccepted: false });
   const sessionKey = (context, session) => sessions.confirmationSessionKey(context, session);
@@ -115,6 +115,11 @@ export function createDurableLicenseMessaging(dependencies) {
         if (typeof authorizeDraftDelivery !== "function") throw failed("SUPPORT_RUN_DELIVERY_INVALID");
         await authorizeDraftDelivery({ session, runId: value.supportRunId, licenseId: value.licenseId, body: value.body });
       }
+      sessions.assertCurrentSession(context, session);
+      // When community review is explicitly released, operator and support
+      // sends share its recipient cooldown. Persist before any provider write;
+      // an uncertain send therefore also suppresses proactive follow-ups.
+      if (onContactClaim) await onContactClaim(session, current.target);
       sessions.assertCurrentSession(context, session);
     } catch (error) {
       await outbox.transition(record, "rejected");

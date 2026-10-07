@@ -24,6 +24,7 @@
     "test:messages:provider": "node scripts/message-drafting-provider-check.mjs",
     "test:messages:browser": "node scripts/message-drafting-browser-check.mjs",
     "test:messages:luna-browser": "node scripts/luna-support-browser-check.mjs",
+    "test:messages:community-browser": "node scripts/broadcast-community-browser-check.mjs",
     "security:scan": "node server/secret-scan.mjs",
     "audit:contracts": "node server/contract-audit.mjs",
     "audit:bundle": "node server/bundle-audit.mjs",

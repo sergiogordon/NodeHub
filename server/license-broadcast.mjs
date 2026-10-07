@@ -194,8 +194,8 @@ export function createMessagingBroadcast({
    * Every checked license lands in exactly one bucket, so
    * `eligible + excluded + unresolved === checked` always holds.
    */
-  async function resolveAudience(context, audienceId) {
-    const session = await currentSession(context);
+  async function resolveAudience(context, audienceId, communityPage = null) {
+    const session = communityPage?.session ?? await currentSession(context);
     limit(session);
     const optedIn = await readMessagingOptIn(session);
     if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
@@ -212,9 +212,10 @@ export function createMessagingBroadcast({
     }
     // Deterministic order, so two identical accounts select the same
     // representative licenses and the same sample.
-    candidates.sort((left, right) => (left.alias ?? "").localeCompare(right.alias ?? "") || left.licenseId.localeCompare(right.licenseId));
+    candidates.sort(communityPage ? (a, b) => a.licenseId.localeCompare(b.licenseId) : (left, right) => (left.alias ?? "").localeCompare(right.alias ?? "") || left.licenseId.localeCompare(right.licenseId));
 
-    const checked = candidates.slice(0, maxRecipients);
+    const remaining = communityPage ? candidates.filter(c => communityPage.afterLicenseId === null || c.licenseId.localeCompare(communityPage.afterLicenseId) > 0) : candidates;
+    const checked = remaining.slice(0, communityPage ? 4 : maxRecipients);
     const classified = await mapPool(checked, concurrency, async (candidate) => {
       let rows;
       try {
@@ -289,6 +290,7 @@ export function createMessagingBroadcast({
     };
     return {
       session,
+      ...(communityPage ? { nextCursor: remaining.length > checked.length ? checked.at(-1).licenseId : null } : {}),
       audience,
       recipients,
       excluded,
@@ -405,5 +407,20 @@ export function createMessagingBroadcast({
     throw new ProviderError("LIVE_BROADCAST_NOT_ACCEPTED", 503);
   }
 
-  return Object.freeze({ audience, preview, confirm });
+  // Community planning uses the same owned bound/leased audience and provider
+  // restrictions. Four candidates per request leave room for fresh per-thread
+  // reads. Cross-page duplicates are stopped by the durable recipient barrier.
+  async function communityAudience(context, afterLicenseId = null) {
+    if (afterLicenseId !== null && (typeof afterLicenseId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(afterLicenseId))) throw new ProviderError('COMMUNITY_CURSOR_INVALID', 400);
+    const resolved = await resolveAudience(context, MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, { afterLicenseId });
+    return { recipients: resolved.recipients, excluded: resolved.excluded, unresolved: resolved.audience.unresolvedLicenses, nextCursor: resolved.nextCursor,
+      checked: resolved.audience.checkedLicenses, total: resolved.audience.boundLeasedLicenses };
+  }
+  async function communityAudienceForSession(session, afterLicenseId = null) {
+    if (afterLicenseId !== null && (typeof afterLicenseId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(afterLicenseId))) throw new ProviderError('COMMUNITY_CURSOR_INVALID', 400);
+    const resolved = await resolveAudience(null, MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, { afterLicenseId, session });
+    return { recipients: resolved.recipients, excluded: resolved.excluded, unresolved: resolved.audience.unresolvedLicenses, nextCursor: resolved.nextCursor,
+      checked: resolved.audience.checkedLicenses, total: resolved.audience.boundLeasedLicenses };
+  }
+  return Object.freeze({ audience, preview, confirm, communityAudience, communityAudienceForSession });
 }

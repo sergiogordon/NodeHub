@@ -1,0 +1,40 @@
+{
+  "scope": "Local synthetic Broadcasts UI and SQLite community service. No live sessions, customer data, model calls or dispatch.",
+  "checks": [
+    "375: designated owner default and delivery boundary visible",
+    "375: labeled owner controls, unsaved protection and keyboard save",
+    "375: actual SQLite previews distinguish useful welcome and unanswered cooldown",
+    "375: approval records QA and no delivery capability",
+    "375: mute immediately suppresses a fresh preview",
+    "375: responsive page and accessible visible field names",
+    "768: designated owner default and delivery boundary visible",
+    "768: labeled owner controls, unsaved protection and keyboard save",
+    "768: actual SQLite previews distinguish useful welcome and unanswered cooldown",
+    "768: approval records QA and no delivery capability",
+    "768: mute immediately suppresses a fresh preview",
+    "768: responsive page and accessible visible field names",
+    "1280: designated owner default and delivery boundary visible",
+    "1280: labeled owner controls, unsaved protection and keyboard save",
+    "1280: actual SQLite previews distinguish useful welcome and unanswered cooldown",
+    "1280: approval records QA and no delivery capability",
+    "1280: mute immediately suppresses a fresh preview",
+    "1280: responsive page and accessible visible field names",
+    "1440: designated owner default and delivery boundary visible",
+    "1440: labeled owner controls, unsaved protection and keyboard save",
+    "1440: actual SQLite previews distinguish useful welcome and unanswered cooldown",
+    "1440: approval records QA and no delivery capability",
+    "1440: mute immediately suppresses a fresh preview",
+    "1440: responsive page and accessible visible field names",
+    "non-owner session hides all community review controls"
+  ],
+  "screenshots": [
+    "community-375.png",
+    "community-768.png",
+    "community-1280.png",
+    "community-1440.png"
+  ],
+  "errors": [],
+  "requestCounts": {
+    "/api/licenses/messaging/broadcast/community": 24
+  }
+}

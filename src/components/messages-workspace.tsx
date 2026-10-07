@@ -1,3 +1,5 @@
+import { LicenseMessagingError } from "../lib/bff-client";
+import { requestCommunitySummary } from "../lib/broadcast-community";
 import { useMessageInbox, type InboxItem } from '../lib/message-inbox';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, LoaderCircle, Megaphone, MessageSquare, RefreshCw, Search, X } from "lucide-react";
@@ -130,8 +132,16 @@ function ScanNotice({ scan, onRetry, onRetryFailed }: { scan: ScanState; onRetry
   return <div className="message-coverage-note" role="status"><span>Scan {run.state} · {run.processedCount.toLocaleString()} of {run.candidateCount.toLocaleString()} processed · {coverage}{run.coverage.reason ? ` (${run.coverage.reason})` : ""}</span>{run.failureCount > 0 && onRetryFailed && <Button size="sm" variant="outline" onClick={onRetryFailed}><RefreshCw size={14} aria-hidden="true" />Retry failed ({run.failureCount})</Button>}</div>;
 }
 
-export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading: _licensesLoading = false, targetPagination, historyContext }: { data?: AccountStatus | null; missing: string[]; scopeKey?: string; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
+export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading: _licensesLoading = false, targetPagination, historyContext, communityAvailable = false }: { communityAvailable?: boolean; data?: AccountStatus | null; missing: string[]; scopeKey?: string; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
   const [mode, setMode] = useState<MessagesMode>("inbox");
+  const [communityReviews, setCommunityReviews] = useState<number | null>(null);
+  useEffect(() => {
+    if (!communityAvailable || !historyContext?.identity) { setCommunityReviews(null);return; }
+    const controller = new AbortController();
+    void requestCommunitySummary(controller.signal).then(value => { if (!controller.signal.aborted) setCommunityReviews(value.unreadReviews); })
+      .catch(error => { if (!controller.signal.aborted && error instanceof LicenseMessagingError && error.status === 401) historyContext.onUnauthorized(); });
+    return () => controller.abort();
+  },[communityAvailable,historyContext?.identity,historyContext?.revision,historyContext?.onUnauthorized]);
   const [filter, setFilter] = useState<InboxFilter>("needs_reply");
   const [selected, setSelected] = useState<License | null>(null);
   const [conversationBusy, setConversationBusy] = useState(false);
@@ -315,6 +325,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
       <div><h2>Messages</h2></div>
       <div className="message-inbox-header-actions">
         <Button size="sm" variant="outline" disabled={!historyContext || inbox.loading || conversationBusy} onClick={() => void inbox.refresh()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
+        {communityAvailable && communityReviews !== null && communityReviews > 0 && <Button size="sm" variant="outline" disabled={conversationBusy} onClick={() => setMode("broadcast")}>Community reviews ({communityReviews})</Button>}
         <details className="message-tools"><summary>More actions</summary><div>
           <Button size="sm" variant="ghost" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}><MessageSquare size={15} aria-hidden="true" />{scan.status === "loading" ? "Scanning…" : "Prepare all drafts"}</Button>
           {historyContext && <Button size="sm" variant="ghost" disabled={conversationBusy} onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />{mode === "broadcast" ? "Back to messages" : "New broadcast"}</Button>}
@@ -324,7 +335,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     <p className="message-coverage-note" role="status">{inbox.loading ? `Loading ${inbox.loadingOlder ? "older history" : "the last 7 days"}… ${inbox.items.length} conversations available.` : inbox.complete ? `Last 7 days loaded · ${inbox.items.length} ${inbox.items.length === 1 ? "conversation" : "conversations"}${inbox.olderLoaded ? " including older history" : ""}` : "Recent conversations load automatically when connected."}</p>
     {inbox.error && <div className="message-inline-error" role="alert"><span>{inbox.error}</span><Button size="sm" variant="outline" onClick={() => void (inbox.complete ? inbox.loadOlder() : inbox.refresh())}>Retry history</Button></div>}
     {accountError && <div className="message-inline-error" role="status"><span>Account summary is unavailable; the conversation workspace can still be used.</span>{onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry summary</Button>}</div>}
-    {mode === "broadcast" && historyContext ? <section className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
+    {mode === "broadcast" && historyContext ? <section className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} communityAvailable={communityAvailable} onCommunityReviewCount={setCommunityReviews} /></section> : <>
       <div className="message-inbox-toolbar"><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} /><ScanNotice scan={scan} onRetry={() => { if (savedRunId.current && (!scan.data || scan.data.run.state === "running")) { scanController.current?.abort(); const controller = new AbortController(); scanController.current = controller; void pollScanStatus(savedRunId.current, controller, historyContext?.identity); } else void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></div>
       <div className="message-inbox-split">
         <aside className="message-inbox-list" aria-label="Conversation list">

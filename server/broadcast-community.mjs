@@ -1,0 +1,165 @@
+import { createHash } from 'node:crypto';
+import { COMMUNITY_DEFAULTS, COMMUNITY_TEMPLATES, COMMUNITY_KNOWLEDGE_VERSION, communityEligibility, communityFailure, communityId, communityLocalTime, communityStopRequested, validateCommunityPolicy } from './broadcast-community-policy.mjs';
+
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const exact = (body, keys) => {
+  if (!body || Array.isArray(body) || Object.keys(body).sort().join(',') !== [...keys].sort().join(',')) throw communityFailure('COMMUNITY_REQUEST_INVALID');
+};
+const publicJob = record => ({ jobId: record.row.job_id, revision: record.row.revision, state: record.row.state, reason: record.row.reason,
+  licenseId: record.value?.licenseId ?? null, alias: record.value?.alias ?? null, contactId: record.row.recipient_hash,
+  category: record.value?.category ?? null, body: record.value?.body ?? null, nextEligibleAt: record.value?.nextEligibleAt ?? null,
+  createdAt: new Date(record.row.created_at).toISOString(), observedAt: record.value?.observedAt ?? null,
+  knowledgeVersion: record.value?.knowledgeVersion ?? null, liveDispatchEnabled: false });
+
+/** Extension of Broadcasts. Structurally no request/send/model dependency:
+ * owner review cannot become standing permission or bypass the mass-send gate. */
+export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadConversation, loadSupportState, audience, defaultEnabledTenantId = null, killSwitch = false, now = Date.now }) {
+  function owner(session) {
+    assertOwner(session);
+    if (!store) throw communityFailure('COMMUNITY_STORAGE_UNAVAILABLE', 503);
+    return session.tenantId;
+  }
+  async function policyFor(session) {
+    const tenant = owner(session);
+    const record = await store.loadRecord(tenant, 'policy', 'owner');
+    return { ...record, value: record.value ?? { ...COMMUNITY_DEFAULTS, enabled: tenant === defaultEnabledTenantId } };
+  }
+  async function status(session) {
+    const policy = await policyFor(session);
+    let jobs = await store.list(session.tenantId);
+    for (let i = 0; i < jobs.length; i++) if (['review','approved'].includes(jobs[i].row.state) && jobs[i].row.created_at < now() - 24 * 3600000) {
+      jobs[i].value = { ...jobs[i].value, reason: 'REVIEW_EXPIRED', body: null };
+      try { jobs[i] = await store.transition(jobs[i], 'suppressed'); } catch (error) { if (error.code !== 'COMMUNITY_STATE_CHANGED') throw error; }
+    }
+    jobs = await store.list(session.tenantId);
+    const metrics = await store.metrics(session.tenantId);
+    return { revision: policy.revision, policy: policy.value, jobs: jobs.map(publicJob), metrics, unreadReviews: metrics.review ?? 0,
+      liveDispatchEnabled: false, mode: 'human_review', killSwitch, templates: COMMUNITY_TEMPLATES };
+  }
+  async function settings(session, body) {
+    exact(body, ['action', 'revision', 'policy']);
+    const policy = await policyFor(session);
+    if (body.revision !== policy.revision) throw communityFailure('COMMUNITY_STATE_CHANGED', 409);
+    const value = validateCommunityPolicy(body.policy);
+    await store.saveRecord(session.tenantId, 'policy', 'owner', policy.revision, value);
+    return status(session);
+  }
+  async function snapshot(session, licenseId, { ignorePending = false } = {}) {
+    if (!communityId(licenseId)) throw communityFailure('COMMUNITY_TARGET_INVALID');
+    const target = await loadTarget(session, { licenseId });
+    const record = await loadConversation(session, target);
+    const c = record?.conversation;
+    const participant = target.eligibility?.uloUserId;
+    if (target.licenseId !== licenseId || !communityId(participant) || !communityId(target.leaseId)
+      || !c || c.id !== target.conversationId || c.licenseId !== licenseId || c.leaseId !== target.leaseId || c.unoUserId !== session.subjectId || c.uloUserId !== participant) throw communityFailure('COMMUNITY_BINDING_UNAVAILABLE', 409);
+    if (!Array.isArray(record.messages) || record.messages.length > 100) throw communityFailure('COMMUNITY_HISTORY_INVALID', 502);
+    const seen = new Set();
+    const messages = record.messages.map(m => {
+      const at = Date.parse(m.sentAt);
+      if (!communityId(m.id) || seen.has(m.id) || ![session.subjectId, participant].includes(m.senderUserId) || typeof m.body !== 'string' || m.body.length > 5000 || !Number.isFinite(at) || at > now()) throw communityFailure('COMMUNITY_HISTORY_INVALID', 502);
+      seen.add(m.id);
+      return { id: m.id, at, body: m.body, isMine: m.senderUserId === session.subjectId };
+    }).sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+    if (messages.some((m, i) => i && m.at === messages[i - 1].at && m.isMine !== messages[i - 1].isMine)) throw communityFailure('COMMUNITY_ORDER_AMBIGUOUS', 409);
+    const recipientHash = hash([session.tenantId, participant]);
+    let contact = await store.loadRecord(session.tenantId, 'contact', recipientHash);
+    const lastOutgoing = messages.findLast(m => m.isMine), lastIncoming = messages.findLast(m => !m.isMine);
+    const observed = { ...(contact.value ?? {}), lastContactAt: Math.max(contact.value?.lastContactAt ?? 0, lastOutgoing?.at ?? 0),
+      lastIncomingAt: Math.max(contact.value?.lastIncomingAt ?? 0, lastIncoming?.at ?? 0), stopRequested: contact.value?.stopRequested === true || communityStopRequested(messages),
+      muted: contact.value?.muted === true || contact.value?.stopRequested === true || communityStopRequested(messages) };
+    if (JSON.stringify(observed) !== JSON.stringify(contact.value)) contact = await store.saveRecord(session.tenantId, 'contact', recipientHash, contact.revision, observed);
+    const [supportOpen, originalPending] = await Promise.all([loadSupportState(session, target, participant), store.recipientStatus(session.tenantId, recipientHash)]);
+    let pending = originalPending;
+    if (['review','approved'].includes(pending.pendingState) && pending.pendingCreatedAt < now() - 24 * 3600000) {
+      const expired = await store.loadJob(session.tenantId, pending.pendingJobId);
+      if (expired && ['review','approved'].includes(expired.row.state) && expired.row.created_at < now() - 24 * 3600000) {
+        expired.value = { ...expired.value, reason: 'REVIEW_EXPIRED', body: null };
+        await store.transition(expired, 'suppressed');
+      }
+      pending = await store.recipientStatus(session.tenantId, recipientHash);
+    }
+    return { target, recipientHash, contact, messages, observedAt: now(), supportOpen: observed.supportHold === true || supportOpen,
+      providerAllowed: target.eligibility?.isEligible === true && target.eligibility?.unoOptedIn === true && target.eligibility?.uloOptedIn === true
+        && record.myOptIn === true && record.theirOptIn === true && record.isArchived === false && !c.unoBlockedAt && !c.uloBlockedAt && target.status?.flagged === false,
+      pending: ignorePending ? { ...pending, pending: false } : pending, historyComplete: record.messages.length < 100 && record.hasMore === false };
+  }
+  const decisionFor = (snapshot, policy) => killSwitch ? { state: 'suppressed', reason: 'KILL_SWITCH', category: null, nextEligibleAt: null }
+    : communityEligibility({ ...snapshot, contact: { ...snapshot.contact.value, ...snapshot.pending }, policy, now: now(), enrolledAt: Date.parse(snapshot.target.leaseStartAt) });
+  async function preview(session, body, { assertSession = () => {} } = {}) {
+    exact(body, ['action', 'licenseId']);
+    const policy = await policyFor(session);
+    const snap = await snapshot(session, body.licenseId);
+    const decision = decisionFor(snap, policy.value);
+    // Ignore this job's own pending barrier when calculating replay identity;
+    // changes in eligibility/time windows still produce a fresh review check.
+    const baseDecision = decisionFor({ ...snap, pending: { ...snap.pending, pending: false } }, policy.value);
+    const dayKey = communityLocalTime(now(), policy.value.timezone).dayKey;
+    const inputHash = hash([session.tenantId, snap.recipientHash, snap.target.licenseId, snap.target.leaseId, snap.target.conversationId, policy.revision,
+      snap.messages.map(m => [m.id, m.at, m.isMine, hash(m.body)]), snap.contact.revision, baseDecision.state, baseDecision.reason, baseDecision.category, baseDecision.nextEligibleAt, dayKey]);
+    const job = { jobId: inputHash, inputHash, recipientHash: snap.recipientHash, policyRevision: policy.revision, contactRevision: snap.contact.revision,
+      licenseId: snap.target.licenseId, leaseId: snap.target.leaseId, conversationId: snap.target.conversationId, alias: snap.target.alias?.slice(0, 120) ?? null,
+      ...decision, nextEligibleAt: decision.nextEligibleAt ? new Date(decision.nextEligibleAt).toISOString() : null,
+      body: decision.category ? COMMUNITY_TEMPLATES[decision.category] : null, knowledgeVersion: COMMUNITY_KNOWLEDGE_VERSION,
+      observedAt: new Date(snap.observedAt).toISOString(), messagesHash: hash(snap.messages), dayKey };
+    assertSession();
+    return publicJob(await store.putJob(session.tenantId, job, policy.value));
+  }
+  async function review(session, body, { assertSession = () => {} } = {}) {
+    exact(body, ['action', 'jobId', 'revision', 'decision']);
+    owner(session);
+    if (!/^[a-f0-9]{64}$/.test(body.jobId ?? '') || !['approve', 'reject'].includes(body.decision)) throw communityFailure('COMMUNITY_REVIEW_INVALID');
+    let job = await store.loadJob(session.tenantId, body.jobId);
+    if (!job || !job.value) throw communityFailure('COMMUNITY_JOB_NOT_FOUND', 404);
+    if (job.row.revision !== body.revision || job.row.state !== 'review') throw communityFailure('COMMUNITY_STATE_CHANGED', 409);
+    if (body.decision === 'reject') { assertSession(); return publicJob(await store.transition(job, 'rejected')); }
+    if (job.row.created_at < now() - 24 * 3600000) {
+      job.value = { ...job.value, reason: 'REVIEW_EXPIRED', body: null };
+      await store.transition(job, 'suppressed');
+      throw communityFailure('COMMUNITY_REVIEW_EXPIRED', 409);
+    }
+    job = await store.claimReview(job);
+    try {
+      const policy = await policyFor(session);
+      const snap = await snapshot(session, job.value.licenseId, { ignorePending: true });
+      const decision = decisionFor(snap, policy.value);
+      if (policy.revision !== job.value.policyRevision || snap.contact.revision !== job.value.contactRevision || snap.recipientHash !== job.value.recipientHash
+        || snap.target.leaseId !== job.value.leaseId || snap.target.conversationId !== job.value.conversationId || hash(snap.messages) !== job.value.messagesHash || decision.state !== 'review' || decision.category !== job.value.category) throw communityFailure('COMMUNITY_RECHECK_REQUIRED', 409);
+      assertSession();
+      return publicJob(await store.transition(job, 'approved', { bindCurrent: true }));
+    } catch (error) {
+      // Failed/stale review releases the recipient barrier; approval never
+      // follows a timeout, mute, changed policy or new conversation activity.
+      job.value = { ...job.value, reason: error.code ?? 'COMMUNITY_RECHECK_REQUIRED', body: null };
+      await store.transition(job, 'suppressed');
+      throw error;
+    }
+  }
+  async function contactCommand(session, body) {
+    exact(body, ['action', 'contactId', 'muted', 'supportHold']);
+    owner(session);
+    if (!/^[a-f0-9]{64}$/.test(body.contactId ?? '') || typeof body.muted !== 'boolean' || typeof body.supportHold !== 'boolean') throw communityFailure('COMMUNITY_CONTACT_INVALID');
+    const record = await store.loadRecord(session.tenantId, 'contact', body.contactId);
+    if (!record.value) throw communityFailure('COMMUNITY_CONTACT_NOT_FOUND', 404);
+    if (!body.muted && record.value.stopRequested) throw communityFailure('COMMUNITY_UNSUBSCRIBE_ACTIVE', 409);
+    await store.saveRecord(session.tenantId, 'contact', body.contactId, record.revision, { ...record.value, muted: body.muted, supportHold: body.supportHold });
+    return status(session);
+  }
+  async function command(session, body, options) {
+    if (body?.action === 'settings') return settings(session, body);
+    if (body?.action === 'preview') return preview(session, body, options);
+    if (body?.action === 'review') return review(session, body, options);
+    if (body?.action === 'contact') return contactCommand(session, body);
+    throw communityFailure('COMMUNITY_REQUEST_INVALID');
+  }
+  async function readAudience(session, context, cursor) { owner(session); return audience(context, cursor); }
+  async function recordContact(session, target, { supportHold = false, at = now() } = {}) {
+    if (!store || !communityId(target?.eligibility?.uloUserId)) throw communityFailure('COMMUNITY_CONTACT_UNAVAILABLE', 503);
+    const recipient = hash([session.tenantId, target.eligibility.uloUserId]);
+    const record = await store.loadRecord(session.tenantId, 'contact', recipient);
+    await store.saveRecord(session.tenantId, 'contact', recipient, record.revision, { ...(record.value ?? {}),
+      muted: record.value?.muted === true, lastContactAt: Math.max(record.value?.lastContactAt ?? 0, at), supportHold: record.value?.supportHold === true || supportHold });
+  }
+  async function controls(session) { const policy = await policyFor(session); return { revision: policy.revision, policy: policy.value, killSwitch }; }
+  async function summary(session) { owner(session); const metrics = await store.metrics(session.tenantId); return { unreadReviews: metrics.review ?? 0, liveDispatchEnabled: false }; }
+  return Object.freeze({ status, controls, summary, command, readAudience, recordContact });
+}

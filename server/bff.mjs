@@ -63,6 +63,10 @@ import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-
 import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
+import { COMMUNITY_ROUTE } from './broadcast-community-policy.mjs';
+import { createBroadcastCommunity } from './broadcast-community.mjs';
+import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
+import { COMMUNITY_BACKGROUND_ACCEPTED, createBroadcastCommunityPlanner } from './broadcast-community-planner.mjs';
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
@@ -1388,6 +1392,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const licenseMessaging = (runtimeConfig.hostedMessagingEnabled ? createDurableLicenseMessaging : createLicenseMessaging)({
     ...(runtimeConfig.hostedMessagingEnabled ? { outbox: createD1MessagingOutbox({ db: d1DatabaseFromEnv(env), storageKey: requireStorageKey(env) }) } : {}),
     authorizeDraftDelivery: input => authorizeSupportDelivery(input),
+    ...(env.NODEHUB_COMMUNITY_REVIEW === '1' ? { onContactClaim: (session, target) => broadcastCommunity.recordContact(session, target) } : {}),
     sessions: accountSessions,
     request: providerRequest,
     liveAccepted: runtimeConfig.messagingLiveAccepted,
@@ -1404,6 +1409,26 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readMessagingOptIn: liveData.readMessagingOptIn,
     readLicenseIdentities: liveData.readLicenseIdentities,
     readMessagingEligibility: liveData.readMessagingEligibility,
+  });
+  const communityReviewEnabled = env.NODEHUB_COMMUNITY_REVIEW === '1' && Boolean(env.DB);
+  const communityStore = communityReviewEnabled ? createD1BroadcastCommunityStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
+  const broadcastCommunity = createBroadcastCommunity({
+    store: communityStore,
+    defaultEnabledTenantId: env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID ?? null,
+    killSwitch: env.NODEHUB_COMMUNITY_KILL_SWITCH === '1',
+    assertOwner: session => {
+      authorizeAccount(session, 'account.read');
+      const tenant = tenantDirectory.resolveSession(session);
+      if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('COMMUNITY_OWNER_REQUIRED', 403);
+    },
+    audience: (context, cursor) => messagingBroadcast.communityAudience(context, cursor),
+    loadTarget: liveData.readOwnedMessagingTarget,
+    loadConversation: liveData.readMessagingConversation,
+    loadSupportState: async (session, target, participant) => {
+      const contexts = await supportBrainStore.listContexts(session.tenantId);
+      return contexts.some(c => (c.participantIdentity === participant || c.conversationId === target.conversationId)
+        && (c.unresolvedIssue || c.durableSummary?.unresolvedIssue || c.supportTicketNumber || !['none', 'not_detected', 'resolved', undefined, null].includes(c.durableSummary?.escalationStatus)));
+    },
   });
   const createFixtureMessagingBroadcast = (fixture) => createMessagingBroadcast({
     sessions: { requireSession: async () => fixtureSession },
@@ -1610,6 +1635,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       : null,
     persistMessageScan: flushStorage,
   });
+  const communityPlanner = createBroadcastCommunityPlanner({
+    store: communityStore, community: broadcastCommunity,
+    accepted: COMMUNITY_BACKGROUND_ACCEPTED && communityReviewEnabled && env.NODEHUB_COMMUNITY_BACKGROUND === '1',
+    defaultTenant: env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID ?? null,
+    requireTenantSession: walletSessions.requireTenantSession,
+    audienceForSession: messagingBroadcast.communityAudienceForSession,
+    sendQueue: typeof env.AUTOMATION_QUEUE?.send === 'function' ? message => env.AUTOMATION_QUEUE.send(message) : null,
+  });
 
   /**
    * Run work that outlives the response that started it.
@@ -1747,7 +1780,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
                 walletSessions.assertCurrentSession(sessionContext, expected);
                 const tenant = tenantDirectory.resolveSession(expected);
                 const lunaSettingsAvailable = selfServiceLuna && Boolean(env.DB) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
-                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
+                const communityAvailable = communityReviewEnabled && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
+                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
               }
@@ -2019,6 +2053,39 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === COMMUNITY_ROUTE || url.pathname === COMMUNITY_ROUTE + '/audience' || url.pathname === COMMUNITY_ROUTE + '/summary') {
+      try {
+        if (runtimeConfig.mode !== 'live' || fixtureRequest) throw new ProviderError('LIVE_MODE_REQUIRED', 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers['sec-fetch-site'] === 'cross-site'
+          || (req.method !== 'GET' && requestOrigin !== hostOrigin)) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        let data;
+        if (url.pathname.endsWith('/summary')) {
+          if (req.method !== 'GET') throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+          if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID', 400);
+          data = await broadcastCommunity.summary(session);
+        } else if (url.pathname.endsWith('/audience')) {
+          if (req.method !== 'GET') throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+          if ([...url.searchParams.keys()].some(k => k !== 'cursor') || url.searchParams.getAll('cursor').length > 1) throw new ProviderError('COMMUNITY_CURSOR_INVALID', 400);
+          data = await broadcastCommunity.readAudience(session, sessionContext, url.searchParams.get('cursor'));
+        } else {
+          if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID', 400);
+          if (req.method === 'GET') data = await broadcastCommunity.status(session);
+          else if (req.method === 'POST') {
+            if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
+            const body = await readJsonBody(req, 8192);
+            await flushStorage();
+            data = await broadcastCommunity.command(session, body, { assertSession: () => walletSessions.assertCurrentSession(sessionContext, session) });
+          } else throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+        }
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, ok: true, data }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 503, errorBody(error.code ?? 'COMMUNITY_STORAGE_UNAVAILABLE'), requestId, allowedOrigin);
+      }
+      return;
+    }
+
     if (url.pathname === LUNA_SETTINGS_ROUTE) {
       try {
         if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
@@ -2267,6 +2334,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if (resolved !== body.conversationId) throw new ProviderError("SUPPORT_RUN_BINDING_INVALID", 409);
             body.conversationId = target.conversationId;
           }
+            if (!fixtureRequest && communityReviewEnabled) {
+              const target = await liveData.readOwnedMessagingTarget(session, { licenseId: body.licenseId });
+              await broadcastCommunity.recordContact(session, target, { supportHold: true });
+              walletSessions.assertCurrentSession(sessionContext, session);
+            }
             data = await service.create({ ...body, session }, { assertSession: fixtureRequest ? () => {} : () => walletSessions.assertCurrentSession(sessionContext, session) });
         } else if (supportRunMatch[2] === null || supportRunMatch[2] === undefined) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
@@ -2882,12 +2954,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   durableBffRequestHandler.automation = Object.freeze({
     async scheduled(controller = {}) {
       await storage.hydrate();
-      try { return await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() }); }
+      try {
+        const result = await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() });
+        await communityPlanner.scheduled();
+        return result;
+      }
       finally { await flushStorage(); }
     },
     async process(workId) {
       await storage.hydrate();
       try {
+        if (workId.startsWith('work-community-')) return await communityPlanner.process(workId);
         const work = await rewardReviewStore.getWork({ workId });
         if (work?.kind === "message_triage") {
           await messageScanStore.recoverStaleScheduledRun?.({ tenantId: work.tenantId });
