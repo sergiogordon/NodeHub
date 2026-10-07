@@ -80,6 +80,44 @@ test('durable retry after restart is idempotent, duplicate licenses share one re
   const raw=await h.db.prepare('SELECT * FROM community_jobs').all();
   assert.doesNotMatch(JSON.stringify(raw),/Synthetic node|license-one|lease-one|thread-one|Welcome!/);
 });
+test('status decrypts the bounded snapshot once and refreshes after an expiry CAS race', async t => {
+  let reads = 0, race = false;
+  const h = harness(t, { decorateStore: store => ({ ...store,
+    list: async tenant => { reads++; return store.list(tenant); },
+    transition: async (record, state, options) => {
+      if (race) {
+        race = false;
+        const fresh = await store.loadJob(record.row.tenant_id, record.row.job_id);
+        fresh.value = { ...fresh.value, reason: 'CONCURRENT_REJECTION', body: null };
+        await store.transition(fresh, 'rejected');
+      }
+      return store.transition(record, state, options);
+    },
+  }) });
+  const job = await h.preview();
+  reads = 0;
+  assert.equal((await h.service().status(h.session)).jobs[0].jobId, job.jobId);
+  assert.equal(reads, 1);
+  h.state.now += DAY + 1;
+  race = true; reads = 0;
+  const current = await h.service().status(h.session);
+  assert.equal(reads, 2);
+  assert.equal(current.jobs[0].state, 'rejected');
+  assert.equal(current.jobs[0].reason, 'CONCURRENT_REJECTION');
+  assert.equal(current.jobs[0].body, null);
+  assert.equal(current.unreadReviews, 0);
+});
+test('concurrent status expiry keeps the body suppressed after one isolate loses the CAS', async t => {
+  const h = harness(t);
+  await h.preview();
+  h.state.now += DAY + 1;
+  const results = await Promise.all([h.service().status(h.session), h.service().status(h.session)]);
+  for (const result of results) {
+    assert.equal(result.jobs[0].state, 'suppressed');
+    assert.equal(result.jobs[0].body, null);
+    assert.equal(result.unreadReviews, 0);
+  }
+});
 test('fresh inbound, mute, support, lease and policy changes invalidate queued approval across Worker instances', async t => {
   for (const change of ['inbound','mute','support','lease','policy']) {
     const h=harness(t),j=await h.preview();

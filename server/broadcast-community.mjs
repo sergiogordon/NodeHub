@@ -30,11 +30,16 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
   async function status(session) {
     const policy = await policyFor(session);
     let jobs = await store.list(session.tenantId);
+    let expired = false;
     for (let i = 0; i < jobs.length; i++) if (['review','approved'].includes(jobs[i].row.state) && jobs[i].row.created_at < now() - 24 * 3600000) {
+      expired = true;
       jobs[i].value = { ...jobs[i].value, reason: 'REVIEW_EXPIRED', body: null };
       try { jobs[i] = await store.transition(jobs[i], 'suppressed'); } catch (error) { if (error.code !== 'COMMUNITY_STATE_CHANGED') throw error; }
     }
-    jobs = await store.list(session.tenantId);
+    // A normal read already has a bounded snapshot. Re-read only after an
+    // expiry CAS was attempted, including a lost race with another isolate.
+    // Approval and dispatch still perform their own fresh authorization/CAS.
+    if (expired) jobs = await store.list(session.tenantId);
     const metrics = await store.metrics(session.tenantId);
     return { revision: policy.revision, policy: policy.value, jobs: jobs.map(publicJob), metrics, unreadReviews: metrics.review ?? 0,
       liveDispatchEnabled: false, mode: 'human_review', killSwitch, templates: COMMUNITY_TEMPLATES };

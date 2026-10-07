@@ -1,0 +1,1159 @@
+{
+  "variant": "current",
+  "baseline": "d630a1c85c28203ba3e830bb751bc00d97df46da",
+  "head": "d630a1c85c28203ba3e830bb751bc00d97df46da",
+  "modified": "M server/broadcast-community.mjs\n M server/broadcast-community.test.mjs\n?? scripts/community-capacity-profile.mjs\n?? scripts/fixtures/",
+  "scope": "Actual local workerd, encrypted D1, production BFF configuration and authenticated synthetic wallet. CDP CPU sampling is an estimate, not Cloudflare billed invocation CPU. Native off-isolate work and cold module startup are not established. Node wall times are reported separately and are not used as CPU evidence.",
+  "cases": [
+    {
+      "label": "service-50",
+      "path": "/__service/community",
+      "status": 200,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 3.825,
+        "median": 7.082,
+        "p95": 9.663,
+        "max": 9.663
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 5.781,
+        "median": 8.548,
+        "p95": 11.513,
+        "max": 11.513
+      },
+      "wallMsPerBatch": {
+        "min": 8.964478000000327,
+        "median": 11.103740000000016,
+        "p95": 13.056429000000207,
+        "max": 13.056429000000207
+      },
+      "totalSampledActiveJsGcMsPerRequest": 6.992999999999999,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 0.7113333333333334
+        },
+        {
+          "name": "openString script-0.mjs:73616",
+          "ms": 0.5373333333333333
+        },
+        {
+          "name": "publicJob script-0.mjs:89912",
+          "ms": 0.4585
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.44208333333333333
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 0.36733333333333335
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.33158333333333334
+        },
+        {
+          "name": "get :0",
+          "ms": 0.31033333333333335
+        },
+        {
+          "name": "decode2 script-0.mjs:90191",
+          "ms": 0.28683333333333333
+        }
+      ]
+    },
+    {
+      "label": "bff-50",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 5.104,
+        "median": 9.594,
+        "p95": 14.063,
+        "max": 14.063
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 8.813,
+        "median": 10.655000000000001,
+        "p95": 14.409,
+        "max": 14.409
+      },
+      "wallMsPerBatch": {
+        "min": 11.24951499999952,
+        "median": 13.650282000000516,
+        "p95": 17.88905800000066,
+        "max": 17.88905800000066
+      },
+      "totalSampledActiveJsGcMsPerRequest": 9.7265,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 1.3855833333333334
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 1.0318333333333334
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.6500833333333333
+        },
+        {
+          "name": "_wrappedFetch cloudflare-internal:d1-api:162",
+          "ms": 0.40275
+        },
+        {
+          "name": "status script-0.mjs:89945",
+          "ms": 0.38825
+        },
+        {
+          "name": "decrypt :0",
+          "ms": 0.3739166666666667
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:606",
+          "ms": 0.373
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.36941666666666667
+        }
+      ]
+    },
+    {
+      "label": "disabled-50",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 503,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 2.408,
+        "median": 4.283,
+        "p95": 5.798,
+        "max": 5.798
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 2.408,
+        "median": 4.801,
+        "p95": 5.798,
+        "max": 5.798
+      },
+      "wallMsPerBatch": {
+        "min": 5.199507000000267,
+        "median": 6.266755000000558,
+        "p95": 10.640398999999888,
+        "max": 10.640398999999888
+      },
+      "totalSampledActiveJsGcMsPerRequest": 4.195166666666666,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.7173333333333334
+        },
+        {
+          "name": "communityFailure script-0.mjs:89792",
+          "ms": 0.4085
+        },
+        {
+          "name": "Request :0",
+          "ms": 0.3318333333333333
+        },
+        {
+          "name": "text :0",
+          "ms": 0.22841666666666666
+        },
+        {
+          "name": "createNodeResponse script-0.mjs:93236",
+          "ms": 0.21133333333333335
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:606",
+          "ms": 0.21091666666666667
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.19858333333333333
+        },
+        {
+          "name": "createNodeRequest script-0.mjs:93208",
+          "ms": 0.19658333333333333
+        }
+      ]
+    },
+    {
+      "label": "disabled-cold-50",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 503,
+      "runs": 6,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 11.024,
+        "median": 15.381,
+        "p95": 16.738,
+        "max": 16.738
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 11.078,
+        "median": 16.038,
+        "p95": 18.656,
+        "max": 18.656
+      },
+      "wallMsPerBatch": {
+        "min": 16.821920999999747,
+        "median": 20.99881600000026,
+        "p95": 21.410060999999587,
+        "max": 21.410060999999587
+      },
+      "totalSampledActiveJsGcMsPerRequest": 13.808166666666665,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "fetch :0",
+          "ms": 2.499
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 1.5538333333333334
+        },
+        {
+          "name": "text :0",
+          "ms": 0.9956666666666667
+        },
+        {
+          "name": "_send cloudflare-internal:d1-api:196",
+          "ms": 0.812
+        },
+        {
+          "name": "Headers :0",
+          "ms": 0.7735
+        },
+        {
+          "name": "addD1MetaToSpan cloudflare-internal:d1-api:640",
+          "ms": 0.5313333333333333
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:175",
+          "ms": 0.5195
+        },
+        {
+          "name": "setAttributes :0",
+          "ms": 0.48083333333333333
+        }
+      ]
+    },
+    {
+      "label": "bff-max-history",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 4.135,
+        "median": 9.83,
+        "p95": 15.661,
+        "max": 15.661
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 4.135,
+        "median": 12.16,
+        "p95": 21.649,
+        "max": 21.649
+      },
+      "wallMsPerBatch": {
+        "min": 13.05703100000028,
+        "median": 13.847476000000825,
+        "p95": 24.750035999999454,
+        "max": 24.750035999999454
+      },
+      "totalSampledActiveJsGcMsPerRequest": 9.804416666666667,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 1.3759166666666667
+        },
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 1.0234166666666666
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.6845
+        },
+        {
+          "name": "(garbage collector) :0",
+          "ms": 0.5695
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.51475
+        },
+        {
+          "name": "clone3 script-0.mjs:74257",
+          "ms": 0.42483333333333334
+        },
+        {
+          "name": "createNodeRequest script-0.mjs:93208",
+          "ms": 0.396
+        },
+        {
+          "name": "Headers :0",
+          "ms": 0.3790833333333333
+        }
+      ]
+    },
+    {
+      "label": "bff-max-concurrency4",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": 6,
+      "concurrency": 4,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 28.307,
+        "median": 35.56,
+        "p95": 47.9,
+        "max": 47.9
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 31.903,
+        "median": 39.529,
+        "p95": 55.176,
+        "max": 55.176
+      },
+      "wallMsPerBatch": {
+        "min": 39.286630000000514,
+        "median": 44.648677000001044,
+        "p95": 61.856213000000935,
+        "max": 61.856213000000935
+      },
+      "totalSampledActiveJsGcMsPerRequest": 9.161125,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 1.6579166666666667
+        },
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 1.13225
+        },
+        {
+          "name": "get :0",
+          "ms": 0.8435
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.58525
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:606",
+          "ms": 0.427875
+        },
+        {
+          "name": "decode2 script-0.mjs:90191",
+          "ms": 0.353875
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.35183333333333333
+        },
+        {
+          "name": "setAttributes :0",
+          "ms": 0.2931666666666667
+        }
+      ]
+    },
+    {
+      "label": "summary-max-history",
+      "path": "/api/licenses/messaging/broadcast/community/summary",
+      "status": 200,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 3.931,
+        "median": 5.927,
+        "p95": 7.055,
+        "max": 7.055
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 3.931,
+        "median": 5.935,
+        "p95": 7.055,
+        "max": 7.055
+      },
+      "wallMsPerBatch": {
+        "min": 6.339423000001261,
+        "median": 7.0524399999994785,
+        "p95": 7.830692999999883,
+        "max": 7.830692999999883
+      },
+      "totalSampledActiveJsGcMsPerRequest": 5.709083333333333,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.5335
+        },
+        {
+          "name": "URL :0",
+          "ms": 0.507
+        },
+        {
+          "name": "runNodeHandler script-0.mjs:93318",
+          "ms": 0.39816666666666667
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 0.35691666666666666
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:487",
+          "ms": 0.3526666666666667
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:606",
+          "ms": 0.2649166666666667
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.2605
+        },
+        {
+          "name": "Headers :0",
+          "ms": 0.25083333333333335
+        }
+      ]
+    },
+    {
+      "label": "disabled-max-history",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 503,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 1.341,
+        "median": 4.518,
+        "p95": 5.253,
+        "max": 5.253
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 2.623,
+        "median": 4.776,
+        "p95": 5.4430000000000005,
+        "max": 5.4430000000000005
+      },
+      "wallMsPerBatch": {
+        "min": 5.129705000003014,
+        "median": 6.050567999998748,
+        "p95": 15.919534000000567,
+        "max": 15.919534000000567
+      },
+      "totalSampledActiveJsGcMsPerRequest": 3.7724999999999995,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.5414166666666667
+        },
+        {
+          "name": "runNodeHandler script-0.mjs:93318",
+          "ms": 0.5258333333333334
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 0.35083333333333333
+        },
+        {
+          "name": "enterSpan :0",
+          "ms": 0.25383333333333336
+        },
+        {
+          "name": "createNodeRequest script-0.mjs:93208",
+          "ms": 0.17591666666666667
+        },
+        {
+          "name": "communityFailure script-0.mjs:89792",
+          "ms": 0.16675
+        },
+        {
+          "name": "URL :0",
+          "ms": 0.13733333333333334
+        },
+        {
+          "name": "setAttributes :0",
+          "ms": 0.13183333333333333
+        }
+      ]
+    },
+    {
+      "label": "session-disabled-max-history",
+      "path": "/api/session",
+      "status": 200,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 2.775,
+        "median": 4.878,
+        "p95": 5.963,
+        "max": 5.963
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 3.427,
+        "median": 5.0329999999999995,
+        "p95": 6.056,
+        "max": 6.056
+      },
+      "wallMsPerBatch": {
+        "min": 5.661356000000524,
+        "median": 6.213528000000224,
+        "p95": 6.772498999998788,
+        "max": 6.772498999998788
+      },
+      "totalSampledActiveJsGcMsPerRequest": 4.678,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "Request :0",
+          "ms": 0.6353333333333333
+        },
+        {
+          "name": "createNodeRequest script-0.mjs:93208",
+          "ms": 0.5246666666666666
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 0.4066666666666667
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.2931666666666667
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.29141666666666666
+        },
+        {
+          "name": "(anonymous) :0",
+          "ms": 0.22825
+        },
+        {
+          "name": "assertCurrentSession script-0.mjs:73384",
+          "ms": 0.21616666666666667
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:175",
+          "ms": 0.2085
+        }
+      ]
+    },
+    {
+      "label": "expired-50-0",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": 1,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 44.112,
+        "median": 44.112,
+        "p95": 44.112,
+        "max": 44.112
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 49.544000000000004,
+        "median": 49.544000000000004,
+        "p95": 49.544000000000004,
+        "max": 49.544000000000004
+      },
+      "wallMsPerBatch": {
+        "min": 129.85555000000022,
+        "median": 129.85555000000022,
+        "p95": 129.85555000000022,
+        "max": 129.85555000000022
+      },
+      "totalSampledActiveJsGcMsPerRequest": 44.112,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "(garbage collector) :0",
+          "ms": 12.764
+        },
+        {
+          "name": "fetch :0",
+          "ms": 6.139
+        },
+        {
+          "name": "sealString script-0.mjs:73608",
+          "ms": 3.007
+        },
+        {
+          "name": "setAttributes :0",
+          "ms": 2.544
+        },
+        {
+          "name": "Request :0",
+          "ms": 2.067
+        },
+        {
+          "name": "addD1MetaToSpan cloudflare-internal:d1-api:640",
+          "ms": 1.971
+        },
+        {
+          "name": "_wrappedFetch cloudflare-internal:d1-api:162",
+          "ms": 1.691
+        },
+        {
+          "name": "URL :0",
+          "ms": 1.654
+        }
+      ]
+    },
+    {
+      "label": "expired-50-1",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": 1,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 30.648,
+        "median": 30.648,
+        "p95": 30.648,
+        "max": 30.648
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 34.493,
+        "median": 34.493,
+        "p95": 34.493,
+        "max": 34.493
+      },
+      "wallMsPerBatch": {
+        "min": 37.309205000001384,
+        "median": 37.309205000001384,
+        "p95": 37.309205000001384,
+        "max": 37.309205000001384
+      },
+      "totalSampledActiveJsGcMsPerRequest": 30.648,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 6.173
+        },
+        {
+          "name": "sealString script-0.mjs:73608",
+          "ms": 4.568
+        },
+        {
+          "name": "fetch :0",
+          "ms": 3.46
+        },
+        {
+          "name": "_send cloudflare-internal:d1-api:196",
+          "ms": 2.639
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 1.85
+        },
+        {
+          "name": "knowledgeFence script-0.mjs:90249",
+          "ms": 1.656
+        },
+        {
+          "name": "transition script-0.mjs:90254",
+          "ms": 1.274
+        },
+        {
+          "name": "_wrappedFetch cloudflare-internal:d1-api:162",
+          "ms": 1.201
+        }
+      ]
+    },
+    {
+      "label": "expired-50-2",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": 1,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 34.111,
+        "median": 34.111,
+        "p95": 34.111,
+        "max": 34.111
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 35.089999999999996,
+        "median": 35.089999999999996,
+        "p95": 35.089999999999996,
+        "max": 35.089999999999996
+      },
+      "wallMsPerBatch": {
+        "min": 38.2432770000014,
+        "median": 38.2432770000014,
+        "p95": 38.2432770000014,
+        "max": 38.2432770000014
+      },
+      "totalSampledActiveJsGcMsPerRequest": 34.111,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "sealString script-0.mjs:73608",
+          "ms": 5.98
+        },
+        {
+          "name": "fetch :0",
+          "ms": 3.959
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 2.822
+        },
+        {
+          "name": "Headers :0",
+          "ms": 2.289
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:487",
+          "ms": 1.917
+        },
+        {
+          "name": "next :0",
+          "ms": 1.874
+        },
+        {
+          "name": "run cloudflare-internal:d1-api:467",
+          "ms": 1.664
+        },
+        {
+          "name": "bytesToBase64url script-0.mjs:73569",
+          "ms": 1.625
+        }
+      ]
+    },
+    {
+      "label": "knowledge-one",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 3.108,
+        "median": 6.286,
+        "p95": 9.232,
+        "max": 9.232
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 3.873,
+        "median": 6.548,
+        "p95": 9.232,
+        "max": 9.232
+      },
+      "wallMsPerBatch": {
+        "min": 8.091765999997733,
+        "median": 8.95871999999872,
+        "p95": 11.16312200000175,
+        "max": 11.16312200000175
+      },
+      "totalSampledActiveJsGcMsPerRequest": 5.855083333333334,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 0.9948333333333333
+        },
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 0.5766666666666667
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.5194166666666666
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.5189166666666667
+        },
+        {
+          "name": "createNodeRequest script-0.mjs:93208",
+          "ms": 0.3719166666666667
+        },
+        {
+          "name": "Request :0",
+          "ms": 0.296
+        },
+        {
+          "name": "load script-0.mjs:87917",
+          "ms": 0.28775
+        },
+        {
+          "name": "clone3 script-0.mjs:74257",
+          "ms": 0.27941666666666665
+        }
+      ]
+    },
+    {
+      "label": "knowledge-max-history",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": 6,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 16.351,
+        "median": 20.824,
+        "p95": 33.678,
+        "max": 33.678
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 21.168,
+        "median": 24.933,
+        "p95": 39.215999999999994,
+        "max": 39.215999999999994
+      },
+      "wallMsPerBatch": {
+        "min": 31.84476799999902,
+        "median": 34.79906200000187,
+        "p95": 59.773668999998335,
+        "max": 59.773668999998335
+      },
+      "totalSampledActiveJsGcMsPerRequest": 21.645833333333332,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 7.7781666666666665
+        },
+        {
+          "name": "load script-0.mjs:87917",
+          "ms": 1.7608333333333333
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 1.6606666666666667
+        },
+        {
+          "name": "json4 script-0.mjs:91309",
+          "ms": 1.3515
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 1.3055
+        },
+        {
+          "name": "atob :0",
+          "ms": 0.9543333333333334
+        },
+        {
+          "name": "publicState script-0.mjs:84159",
+          "ms": 0.9155
+        },
+        {
+          "name": "openString script-0.mjs:73616",
+          "ms": 0.8646666666666667
+        }
+      ]
+    },
+    {
+      "label": "knowledge-max-concurrency4",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": 3,
+      "concurrency": 4,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 70.32,
+        "median": 79.034,
+        "p95": 98.93,
+        "max": 98.93
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 84.616,
+        "median": 98.127,
+        "p95": 104.611,
+        "max": 104.611
+      },
+      "wallMsPerBatch": {
+        "min": 127.78973500000211,
+        "median": 139.0969490000025,
+        "p95": 146.38333300000158,
+        "max": 146.38333300000158
+      },
+      "totalSampledActiveJsGcMsPerRequest": 20.69033333333333,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 7.152583333333333
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 3.6123333333333334
+        },
+        {
+          "name": "load script-0.mjs:87917",
+          "ms": 1.8785
+        },
+        {
+          "name": "(garbage collector) :0",
+          "ms": 1.0089166666666667
+        },
+        {
+          "name": "atob :0",
+          "ms": 1.005
+        },
+        {
+          "name": "json4 script-0.mjs:91309",
+          "ms": 0.7721666666666667
+        },
+        {
+          "name": "publicState script-0.mjs:84159",
+          "ms": 0.72925
+        },
+        {
+          "name": "openString script-0.mjs:73616",
+          "ms": 0.6541666666666667
+        }
+      ]
+    },
+    {
+      "label": "preview-max-complete-history",
+      "path": "/__service/preview",
+      "status": 200,
+      "runs": 6,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 6.897,
+        "median": 8.733,
+        "p95": 10.373,
+        "max": 10.373
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 7.392,
+        "median": 9.881,
+        "p95": 10.373,
+        "max": 10.373
+      },
+      "wallMsPerBatch": {
+        "min": 9.268434000001434,
+        "median": 11.34582600000067,
+        "p95": 11.750420000000304,
+        "max": 11.750420000000304
+      },
+      "totalSampledActiveJsGcMsPerRequest": 8.739166666666668,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 0.8128333333333333
+        },
+        {
+          "name": "update :0",
+          "ms": 0.7525
+        },
+        {
+          "name": "hash3 script-0.mjs:89908",
+          "ms": 0.668
+        },
+        {
+          "name": "communityLocalTime script-0.mjs:89805",
+          "ms": 0.581
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.5151666666666667
+        },
+        {
+          "name": "first cloudflare-internal:d1-api:429",
+          "ms": 0.3865
+        },
+        {
+          "name": "preview script-0.mjs:90030",
+          "ms": 0.3745
+        },
+        {
+          "name": "(anonymous) cloudflare-internal:d1-api:430",
+          "ms": 0.357
+        }
+      ]
+    },
+    {
+      "label": "preview-incomplete-history",
+      "path": "/__service/preview",
+      "status": 200,
+      "runs": 6,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 6.831,
+        "median": 8.799,
+        "p95": 10.421,
+        "max": 10.421
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 8.705,
+        "median": 9.563,
+        "p95": 10.779,
+        "max": 10.779
+      },
+      "wallMsPerBatch": {
+        "min": 10.005538000001252,
+        "median": 11.623614000000089,
+        "p95": 13.956250999999611,
+        "max": 13.956250999999611
+      },
+      "totalSampledActiveJsGcMsPerRequest": 8.804333333333334,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "hash3 script-0.mjs:89908",
+          "ms": 0.9296666666666666
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.7001666666666667
+        },
+        {
+          "name": "update :0",
+          "ms": 0.5896666666666667
+        },
+        {
+          "name": "communityLocalTime script-0.mjs:89805",
+          "ms": 0.566
+        },
+        {
+          "name": "URL :0",
+          "ms": 0.5206666666666667
+        },
+        {
+          "name": "first cloudflare-internal:d1-api:429",
+          "ms": 0.4445
+        },
+        {
+          "name": "D1PreparedStatement cloudflare-internal:d1-api:388",
+          "ms": 0.41333333333333333
+        },
+        {
+          "name": "_wrappedFetch cloudflare-internal:d1-api:162",
+          "ms": 0.38566666666666666
+        }
+      ]
+    },
+    {
+      "label": "guide-step-240k",
+      "path": "/api/settings/luna/knowledge/guides/925552fb-3242-4580-ae3d-e867c7250ee7/step",
+      "status": 200,
+      "runs": 20,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 13.335,
+        "median": 17.075,
+        "p95": 22.942,
+        "max": 25.11
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 15.385,
+        "median": 18.609,
+        "p95": 24.509,
+        "max": 25.849999999999998
+      },
+      "wallMsPerBatch": {
+        "min": 17.860796000000846,
+        "median": 22.175540000000183,
+        "p95": 26.674643000002106,
+        "max": 27.981082999998762
+      },
+      "totalSampledActiveJsGcMsPerRequest": 17.95765,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 3.398
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 1.76045
+        },
+        {
+          "name": "bytesToBase64url script-0.mjs:73569",
+          "ms": 1.1259
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.77865
+        },
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.63665
+        },
+        {
+          "name": "json4 script-0.mjs:91309",
+          "ms": 0.6105
+        },
+        {
+          "name": "sealString script-0.mjs:73608",
+          "ms": 0.5935
+        },
+        {
+          "name": "createNodeRequest script-0.mjs:93208",
+          "ms": 0.52475
+        }
+      ]
+    },
+    {
+      "label": "guide-list-240k",
+      "path": "/api/settings/luna/knowledge/guides",
+      "status": 200,
+      "runs": 12,
+      "concurrency": 1,
+      "sampledActiveJsGcMsPerBatch": {
+        "min": 2.809,
+        "median": 4.388,
+        "p95": 7.741,
+        "max": 7.741
+      },
+      "sampledNonIdleIncludingProgramMsPerBatch": {
+        "min": 2.809,
+        "median": 5.364,
+        "p95": 8.647,
+        "max": 8.647
+      },
+      "wallMsPerBatch": {
+        "min": 6.24880900000062,
+        "median": 6.992331000001286,
+        "p95": 11.288232000002608,
+        "max": 11.288232000002608
+      },
+      "totalSampledActiveJsGcMsPerRequest": 4.917916666666666,
+      "topFunctionsMsPerRequest": [
+        {
+          "name": "fetch script-0.mjs:93661",
+          "ms": 0.6459166666666667
+        },
+        {
+          "name": "setAttributes :0",
+          "ms": 0.5116666666666667
+        },
+        {
+          "name": "base64urlToBytes script-0.mjs:73574",
+          "ms": 0.4735
+        },
+        {
+          "name": "fetch :0",
+          "ms": 0.45666666666666667
+        },
+        {
+          "name": "toJson cloudflare-internal:d1-api:624",
+          "ms": 0.4021666666666667
+        },
+        {
+          "name": "(anonymous) :0",
+          "ms": 0.24883333333333332
+        },
+        {
+          "name": "_send cloudflare-internal:d1-api:196",
+          "ms": 0.24075
+        },
+        {
+          "name": "refreshDemoFixture script-0.mjs:90708",
+          "ms": 0.19275
+        }
+      ]
+    }
+  ],
+  "nativeBase64": {
+    "decode": "function",
+    "encode": "function"
+  },
+  "knowledgeBoundary": {
+    "requestedHistory": 50,
+    "history": 10,
+    "boundary": "KNOWLEDGE_STORAGE_LIMIT",
+    "encryptedBytes": 1845158
+  }
+}
