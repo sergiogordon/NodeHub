@@ -53,13 +53,20 @@ export function createD1BroadcastCommunityStore({ db, storageKey, now = Date.now
     if (!result) throw communityFailure('COMMUNITY_LIMIT_OR_STATE_CHANGED', 409);
     return result;
   }
-  async function transition(record, state, { leaseUntil = null, bindCurrent = false } = {}) {
+  function knowledgeFence(tenant, guard) {
+    if (guard === null || guard === undefined) return {sql:'',bindings:[]};
+    if (guard.tenantId !== tenant || (guard.revision !== null && (typeof guard.revision !== 'string' || !guard.revision.length || guard.revision.length > 160))) throw communityFailure('COMMUNITY_KNOWLEDGE_UNAVAILABLE',503);
+    return {sql:' AND (SELECT revision FROM luna_knowledge WHERE tenant_id = ?) IS ?',bindings:[tenant,guard.revision]};
+  }
+  async function transition(record, state, { leaseUntil = null, bindCurrent = false, knowledgeGuard = null } = {}) {
     const r = { ...record.row, state, reason: record.value?.reason ?? record.row.reason, revision: randomUUID(), updated_at: now(), lease_until: leaseUntil };
     const payload = await sealString(await key, JSON.stringify(record.value), jobAad(r));
+    const knowledge = knowledgeFence(r.tenant_id,knowledgeGuard);
     const query = `UPDATE community_jobs SET state = ?, revision = ?, updated_at = ?, lease_until = ?, reason = ?, payload = ? WHERE tenant_id = ? AND job_id = ? AND revision = ?
-      ${bindCurrent ? "AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'owner') IS ? AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'contact' AND record_key = ?) IS ?" : ''}`;
+      ${bindCurrent ? "AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'owner') IS ? AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'contact' AND record_key = ?) IS ?" : ''}${knowledge.sql}`;
     const bindings = [state, r.revision, r.updated_at, leaseUntil, r.reason, payload, r.tenant_id, r.job_id, record.row.revision];
     if (bindCurrent) bindings.push(r.tenant_id, r.policy_revision, r.tenant_id, r.recipient_hash, r.contact_revision);
+    bindings.push(...knowledge.bindings);
     changed(await db.prepare(query).bind(...bindings).run());
     return { row: r, value: record.value };
   }
@@ -142,21 +149,22 @@ export function createD1BroadcastCommunityStore({ db, storageKey, now = Date.now
         tenant,job.row.job_id,job.row.revision,tenant,job.row.job_id,activation.value.activationId).run());
     return {revision:r.revision,value};
   }
-  async function fenceDelivery(job,contactRevision,activationRevision,sessionProof,subjectId) {
+  async function fenceDelivery(job,contactRevision,activationRevision,sessionProof,subjectId,knowledgeGuard=null) {
     if (!sessionProof || !/^[A-Za-z0-9_-]{43}$/.test(sessionProof.id??'')) throw communityFailure('COMMUNITY_SESSION_FENCE_REQUIRED',503);
     const r={...job.row,revision:randomUUID(),updated_at:now()};
     const payload=await sealString(await key,JSON.stringify(job.value),jobAad(r));
+    const knowledge = knowledgeFence(r.tenant_id,knowledgeGuard);
     // Dispatch linearizes here. A mute, support contact, pause, activation
-    // change or durable logout that lands before this statement prevents POST.
+    // change, knowledge publication or durable logout that lands before this statement prevents POST.
     // No asynchronous authorization work follows this successfully landed CAS.
     changed(await db.prepare(`UPDATE community_jobs SET revision = ?, updated_at = ?, payload = ? WHERE tenant_id = ? AND job_id = ? AND revision = ? AND state = 'dispatching' AND lease_until > ?
       AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'owner') IS ?
       AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'contact' AND record_key = ?) IS ?
       AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'activation') IS ?
       AND EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ? AND s.account_id = ? AND s.unetwork_subject = ?
-        AND s.expires_at > ? AND s.access_expires_at > ? AND a.status = 'active' AND a.unetwork_subject = ? AND a.wallet_address = lower(s.wallet_address))`)
+        AND s.expires_at > ? AND s.access_expires_at > ? AND a.status = 'active' AND a.unetwork_subject = ? AND a.wallet_address = lower(s.wallet_address))${knowledge.sql}`)
       .bind(r.revision,r.updated_at,payload,r.tenant_id,r.job_id,job.row.revision,now(),r.tenant_id,r.policy_revision,
-        r.tenant_id,r.recipient_hash,contactRevision,r.tenant_id,activationRevision,sessionProof.id,r.tenant_id,subjectId,now(),now()+30000,subjectId).run());
+        r.tenant_id,r.recipient_hash,contactRevision,r.tenant_id,activationRevision,sessionProof.id,r.tenant_id,subjectId,now(),now()+30000,subjectId,...knowledge.bindings).run());
     return {row:r,value:job.value};
   }
   return Object.freeze({ loadRecord, saveRecord, loadJob, putJob, recipientStatus, transition, claimReview, list, metrics, reserveModel, planTenants, findPlan,

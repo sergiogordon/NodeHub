@@ -95,3 +95,20 @@ test('owner review and environment flags cannot activate community delivery or i
   assert.equal((await h.call(route,{action:'dispatch',jobId:preview.body.data.jobId})).status,400);
   assert.equal(h.state.sends,0);assert.equal(h.state.modelRequests,0);
 });
+
+test('real BFF pins tenant publications with support disabled and rejects archived community evidence',async t=>{
+  const h=await harness(t),knowledge='/api/settings/luna/knowledge';
+  const saved=await h.call(knowledge,{action:'save',revision:null,text:'Approved private troubleshooting instructions.'});
+  assert.equal(saved.status,200,JSON.stringify(saved.body));
+  const published=await h.call(knowledge,{action:'publish',revision:saved.body.data.revision,draftId:saved.body.data.draft.id,reviewed:true,reviewedIssues:[],idempotencyKey:'community-bff-publish'});
+  assert.equal(published.status,200,JSON.stringify(published.body));
+  const preview=await h.call(route,{action:'preview',licenseId:'license-one'});
+  assert.equal(preview.status,200,JSON.stringify(preview.body));
+  assert.equal(preview.body.data.provenance.tenantRevisionId,published.body.data.active.id);
+  assert.equal(JSON.stringify(preview.body).includes('Approved private troubleshooting instructions.'),false);
+  await h.call(knowledge,{action:'archive',revision:published.body.data.revision,idempotencyKey:'community-bff-archive'});
+  h.restart();
+  const reviewed=await h.call(route,{action:'review',jobId:preview.body.data.jobId,revision:preview.body.data.revision,decision:'approve'});
+  assert.ok(reviewed.status===409 || reviewed.body.data?.state==='suppressed',JSON.stringify(reviewed.body));
+  assert.equal(h.state.sends,0);assert.equal(h.state.modelRequests,0);
+});

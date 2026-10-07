@@ -5,6 +5,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { Badge } from "./ui/badge";
+import { LunaKnowledge } from './luna-knowledge';
 
 const noop = () => {};
 export function LunaSettings({ demo = false, onUnauthorized = noop }: { demo?: boolean; onUnauthorized?: () => void }) {
@@ -84,5 +85,6 @@ export function LunaSettings({ demo = false, onUnauthorized = noop }: { demo?: b
         </div> : <Button variant="ghost" disabled={busy} onClick={() => setConfirmDeletion(true)}>Delete stored key and disable Luna</Button>)}
       </>}
     </>}
+    <LunaKnowledge demo={demo} />
   </CardContent></Card>;
 }

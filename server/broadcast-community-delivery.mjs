@@ -98,7 +98,7 @@ export function createCommunityDelivery({store,community,outbox,requireTenantSes
         const fresh=await community.deliveryCheck(session,job,{claimedContactRevision:claimedContact?.revision});
         const active=await activation(session,job,job.value.delivery.activationRevision);
         if (await requireTenantSession(session.tenantId)!==session) throw communityFailure('PROVIDER_SESSION_UNAVAILABLE',503);
-        job=await store.fenceDelivery(job,claimedContact?.revision,job.value.delivery.activationRevision,sessionProof(session),session.subjectId);
+        job=await store.fenceDelivery(job,claimedContact?.revision,job.value.delivery.activationRevision,sessionProof(session),session.subjectId,fresh.knowledgeGuard);
         community.assertDeliveryClock(fresh,job);
         if (active.value.startsAt>now() || active.value.expiresAt<=now()) throw communityFailure('COMMUNITY_ACTIVATION_REQUIRED',409);
         owner(session);

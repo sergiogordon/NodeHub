@@ -70,6 +70,9 @@ test('community delivery and final session/contact fence use real workerd D1 and
   const source=`
     import {createBroadcastCommunity} from './server/broadcast-community.mjs';
     import {createCommunityDelivery} from './server/broadcast-community-delivery.mjs';
+    import {createCommunityKnowledge} from './server/broadcast-community-knowledge.mjs';
+    import {createKnowledgeService,retrieveKnowledge} from './server/luna-knowledge.mjs';
+    import {createD1KnowledgeStore} from './server/storage/d1-luna-knowledge.mjs';
     import {createD1BroadcastCommunityStore} from './server/storage/d1-broadcast-community-store.mjs';
     import {createD1MessagingOutbox} from './server/storage/d1-messaging-outbox.mjs';
     const session={tenantId:'${tenant}',subjectId:'synthetic-uno',accessToken:'synthetic-access'};
@@ -79,15 +82,20 @@ test('community delivery and final session/contact fence use real workerd D1 and
     const conversation=async(s,t)=>(await fetch('https://community-provider.invalid/conversation?licenseId='+t.licenseId)).json();
     export default {async fetch(request,env){
       const url=new URL(request.url),body=request.method==='POST'?await request.json():null;
+      const knowledgeService=createKnowledgeService({store:createD1KnowledgeStore({db:env.DB,storageKey:'ab'.repeat(32)}),assertOwner:()=>{},now});
       const base=createD1BroadcastCommunityStore({db:env.DB,storageKey:'ab'.repeat(32),now});
       const store={...base,fenceDelivery:async(...args)=>{
         if(url.searchParams.get('race')==='mute'){
           const job=args[0],contact=await base.loadRecord(session.tenantId,'contact',job.row.recipient_hash);
           await base.saveRecord(session.tenantId,'contact',job.row.recipient_hash,contact.revision,{...contact.value,muted:true});
         }
+        if(url.searchParams.get('race')==='knowledge'){
+          const latest=await knowledgeService.status(session);
+          await knowledgeService.command(session,{action:'archive',revision:latest.revision,idempotencyKey:'workerd-late-archive'});
+        }
         return base.fenceDelivery(...args);
       }};
-      const community=createBroadcastCommunity({store,now,assertOwner:()=>{},loadTarget:target,loadConversation:conversation,
+      const community=createBroadcastCommunity({store,now,knowledge:createCommunityKnowledge({service:knowledgeService,retrieve:retrieveKnowledge}),assertOwner:()=>{},loadTarget:target,loadConversation:conversation,
         loadSupportState:async()=>false,defaultEnabledTenantId:session.tenantId});
       const delivery=createCommunityDelivery({store,community,now,accepted:url.pathname!=='/disabled',
         outbox:createD1MessagingOutbox({db:env.DB,storageKey:'ab'.repeat(32),now}),requireTenantSession:async()=>session,
@@ -97,6 +105,11 @@ test('community delivery and final session/contact fence use real workerd D1 and
           if(!res.ok)throw new Error('Synthetic response loss');return res.json();
         }});
       if(url.pathname==='/prepare'){
+        const latest=await knowledgeService.status(session);
+        if(!latest.active){
+          const draft=await knowledgeService.command(session,{action:'save',revision:latest.revision,text:'Reviewed runtime connection advice.'});
+          await knowledgeService.command(session,{action:'publish',revision:draft.revision,draftId:draft.draft.id,reviewed:true,reviewedIssues:[],idempotencyKey:'workerd-publish-'+body.licenseId});
+        }
         const preview=await community.command(session,{action:'preview',licenseId:body.licenseId});
         const job=await community.command(session,{action:'review',jobId:preview.jobId,revision:preview.revision,decision:'approve'});
         const prior=await store.loadRecord(session.tenantId,'policy','activation');
@@ -136,6 +149,8 @@ test('community delivery and final session/contact fence use real workerd D1 and
   const b=await call('/prepare',{licenseId:'license-runtime-b'});
   assert.equal((await call('/dispatch?race=mute',{jobId:b.jobId})).delivery,'suppressed');assert.equal(sends,1);
   assert.equal((await call('/disabled',{jobId:b.jobId})).state,'disabled');
+  const c=await call('/prepare',{licenseId:'license-runtime-c'});
+  assert.equal((await call('/dispatch?race=knowledge',{jobId:c.jobId})).delivery,'suppressed');assert.equal(sends,1);
   const status=await call('/');assert.equal(status.liveDispatchEnabled,false);assert.equal(status.metrics.verified,1);
   const rows=await db.prepare('SELECT payload FROM community_jobs UNION ALL SELECT payload FROM messaging_outbox').all();
   assert.doesNotMatch(JSON.stringify(rows.results),/synthetic-access|Welcome|confirmationId/);

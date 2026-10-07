@@ -29,8 +29,13 @@ export function createCommunityKnowledge({ service, retrieve } = {}) {
   }
   async function assertCurrent(session, expected) {
     if (!expected || expected.tenantId !== session.tenantId) throw communityFailure('COMMUNITY_KNOWLEDGE_CHANGED',409);
-    if (service) await service.assertSnapshot(session,expected);
+    if (service) {
+      const guard = await service.assertSnapshot(session,expected);
+      if (!guard || guard.tenantId !== session.tenantId || (guard.revision !== null && !text(guard.revision))) throw communityFailure('COMMUNITY_KNOWLEDGE_UNAVAILABLE',503);
+      return {tenantId:guard.tenantId,revision:guard.revision};
+    }
     else if (expected.sharedRevisionId !== COMMUNITY_KNOWLEDGE_VERSION || expected.snapshotId !== hash([session.tenantId,COMMUNITY_KNOWLEDGE_VERSION])) throw communityFailure('COMMUNITY_KNOWLEDGE_CHANGED',409);
+    return null;
   }
   return Object.freeze({resolve,assertCurrent});
 }

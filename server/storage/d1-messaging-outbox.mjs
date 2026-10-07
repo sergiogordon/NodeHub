@@ -83,5 +83,13 @@ export function createD1MessagingOutbox({ db, storageKey, now = Date.now } = {})
     if (value.scopeHash !== scopeHash || value.inputHash !== row.input_hash || value.expiresAt !== row.expires_at || value.result?.state !== "verified") throw failed("MESSAGING_STORAGE_INVALID");
     return { row, value };
   }
-  return Object.freeze({ ready, put, load, unresolved, latestVerified, transition });
+  async function fenceKnowledge(record, guard) {
+    if (!guard || guard.tenantId !== record.row.tenant_id || !(guard.revision === null || typeof guard.revision === "string" && guard.revision.length > 0 && guard.revision.length <= 160)) throw failed("KNOWLEDGE_UNAVAILABLE");
+    // No payload rewrite or additional awaited operation after this final CAS.
+    // IS NULL also fences the absent aggregate before a tenant's first publish.
+    const result = await db.prepare("UPDATE messaging_outbox SET updated_at = updated_at WHERE confirmation_hash = ? AND tenant_id = ? AND subject_id = ? AND session_hash = ? AND state = 'dispatching' AND updated_at = ? AND (SELECT revision FROM luna_knowledge WHERE tenant_id = ?) IS ?")
+      .bind(record.row.confirmation_hash, record.row.tenant_id, record.row.subject_id, record.row.session_hash, record.row.updated_at, guard.tenantId, guard.revision).run();
+    if (result?.success === false || result?.meta?.changes !== 1) throw new ProviderError("KNOWLEDGE_CHANGED", 409);
+  }
+  return Object.freeze({ ready, put, load, unresolved, latestVerified, transition, fenceKnowledge });
 }

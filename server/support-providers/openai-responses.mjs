@@ -1,4 +1,4 @@
-import { CCV_SUPPORT_RUNTIME_SKILL, CCV_SUPPORT_PACK_VERSION } from "../support-knowledge.mjs";
+import { PROTECTED_KNOWLEDGE_RULES, SHARED_REVISION } from "../luna-knowledge.mjs";
 import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
 import { deterministicRules } from "../typesafe-jev.mjs";
 import { validateClaimGrounding } from "../support-claim-grounding.mjs";
@@ -60,13 +60,15 @@ function outputFailure(value, policyIds, sourceIds) {
   return null;
 }
 
-function customerTextIsSourceSafe(draft) {
+function customerTextIsSourceSafe(draft, packet) {
   if (deterministicRules({ draft }).some(rule => !["send_requires_operator_authorization"].includes(rule))) return false;
   const urls = draft.match(/https?:\/\/[^\s)<>]+/gi) ?? [];
-  const allowedUrls = new Set(["https://manage.unetwork.io", "https://releases.unetwork.io/android/", "https://unetwork.crowncapitalventures.us/guide/withdrawal-unetwork-rewards", "https://unetwork.crowncapitalventures.us/claim"]);
+  const policyText = (packet.policies ?? []).map(p => p.content).join('\n');
+  const allowedUrls = new Set(["https://manage.unetwork.io", "https://releases.unetwork.io/android/", ...(policyText.match(/https:\/\/[^\s)<>]+/gi) ?? []).map(url=>url.replace(/[.,;!?]+$/, ''))]);
   if (urls.some(url => !allowedUrls.has(url.replace(/[.,;!?]+$/, "")))) return false;
   const emails = draft.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
-  if (emails.some(email => email.toLowerCase() !== "support@unetwork.io")) return false;
+  const allowedEmails = new Set((policyText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []).map(email=>email.toLowerCase()));
+  if (emails.some(email => !allowedEmails.has(email.toLowerCase()))) return false;
   if (/(?:please|can you|could you|kindly)\b[^.!?\n]{0,90}\b(?:send|share|provide|include|tell me)\b[^.!?\n]{0,70}\b(?:license\s*(?:id|number)|account\s*email|email\s*address)/i.test(draft)) return false;
   if (/\blicense\s*(?:id|number)\b/i.test(draft)) return false;
   return true;
@@ -84,7 +86,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         usage.calls.at(-1).validationFailure = category;
         return fail(code);
       };
-      if (JSON.stringify(packet).length + CCV_SUPPORT_RUNTIME_SKILL.length > 64_000) return fail("MODEL_INPUT_TOO_LARGE");
+      if (JSON.stringify(packet).length + PROTECTED_KNOWLEDGE_RULES.length > 64_000) return fail("MODEL_INPUT_TOO_LARGE");
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       const suppliedPolicyIds = new Set((packet.policies ?? []).map(item => item.policyId));
@@ -94,7 +96,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
       try {
         const call = async (phase, initial = null) => {
           const input = JSON.stringify({ ...packet, phase, initialDraft: initial });
-          if (input.length + CCV_SUPPORT_RUNTIME_SKILL.length > 64_000) throw Object.assign(new Error("MODEL_INPUT_TOO_LARGE"), { code: "MODEL_INPUT_TOO_LARGE" });
+          if (input.length + PROTECTED_KNOWLEDGE_RULES.length > 64_000) throw Object.assign(new Error("MODEL_INPUT_TOO_LARGE"), { code: "MODEL_INPUT_TOO_LARGE" });
           const request = {
             model, store: false, service_tier: "default", max_output_tokens: SUPPORT_PILOT.maxOutputTokensPerCall, reasoning: { effort: "low" },
             instructions: [
@@ -106,7 +108,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
               "Keep the customer reply concise (normally under 120 words). Use at most 12 claimSupport entries, 12 missingFacts and 24 usedPolicyIds. If replyNeeded is false, customerDraft must be null and claimSupport must be empty; if true, customerDraft must contain a reply. Every sourceId must be an exact ID from the packet arrays, not a policy title, runtime skill section or a new identifier.",
               "claimSupport must cover every substantive sentence, question, instruction and uncertainty statement with exact verbatim spans from customerDraft and nonempty supplied sourceIds. Cite transcript message IDs only for customer-reported facts/questions, policies for general guidance, and verified evidence for current state. Include every cited policy in usedPolicyIds. Questions such as How can I help you today? need a claimSupport span citing the relevant customer message. Examples cannot establish facts. Missing ULO account evidence never supports a current account/withdrawal/KYC/earnings status.",
               SUPPORT_COURTESY_INSTRUCTIONS,
-              `Authoritative runtime skill ${CCV_SUPPORT_PACK_VERSION}:\n${CCV_SUPPORT_RUNTIME_SKILL}`,
+              PROTECTED_KNOWLEDGE_RULES,
               phase === "tone_review" ? "Separate post-draft review: check enthusiasm appropriate to this situation, sympathy/understanding, natural spoken English and personable care. Revise the initial draft where needed without changing supported facts or safety. Whenever customerDraft changes, regenerate claimSupport with exact spans from the final customerDraft and the correct supplied source IDs; never copy stale claim spans from the initial draft. Courtesy additions must follow the shared courtesy definition above. Do not force cheerful language on frustrated customers. Return the final reply and honest toneCheck booleans; revised records whether you changed the draft." : "Draft the reply, then record an initial toneCheck. A separate review phase will follow.",
             ].join("\n"),
             input,
@@ -172,7 +174,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         const firstResult = validateResponse(await readResponse(first));
         if (firstResult.errorCode) return fail(firstResult.errorCode);
         const initial = firstResult.value;
-        if (initial.customerDraft && !customerTextIsSourceSafe(initial.customerDraft)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_OUTPUT_INVALID");
+        if (initial.customerDraft && !customerTextIsSourceSafe(initial.customerDraft, packet)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_OUTPUT_INVALID");
         if (!validateClaimGrounding(initial, packet)) return invalid("CLAIM_GROUNDING_FAILED", "MODEL_UNGROUNDED_CLAIM");
         const response = initial.replyNeeded === false ? null : await call("tone_review", initial);
         if (response && !response.ok) return fail(response.status === 429 ? "MODEL_RATE_LIMITED" : "MODEL_REQUEST_FAILED");
@@ -183,7 +185,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         const draft = parsed.replyNeeded && typeof parsed.customerDraft === "string" && parsed.customerDraft.trim() ? parsed.customerDraft.trim() : null;
         if (draft && (draft.length > 5000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(draft))) return invalid("DRAFT_INVALID", "MODEL_OUTPUT_INVALID");
         if (draft && (!parsed.toneCheck || ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare"].some(key => parsed.toneCheck[key] !== true) || typeof parsed.toneCheck.revised !== "boolean")) return invalid("TONE_REVIEW_FAILED", "MODEL_TONE_REVIEW_FAILED");
-        if (draft && !customerTextIsSourceSafe(draft)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_UNSUPPORTED_CLAIM");
+        if (draft && !customerTextIsSourceSafe(draft, packet)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_UNSUPPORTED_CLAIM");
         return {
           intent: parsed.intent.slice(0, 96), summary: parsed.issueSummary.slice(0, 1200), draft,
           replyNeeded: parsed.replyNeeded,
@@ -193,7 +195,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
           citedEvidenceIds: [...new Set(parsed.claimSupport.flatMap(item => item.sourceIds).filter(id => suppliedEvidenceIds.has(id)))],
           retrievedExampleIds: [...new Set(parsed.claimSupport.flatMap(item => item.sourceIds).filter(id => suppliedExampleIds.has(id)))],
           claimSupport: parsed.claimSupport.slice(0, 12),
-          toneCheck: parsed.toneCheck, knowledgeVersion: CCV_SUPPORT_PACK_VERSION, usage,
+          toneCheck: parsed.toneCheck, knowledgeVersion: SHARED_REVISION, usage,
         };
       } catch (error) {
         return fail(error?.name === "AbortError" ? "MODEL_TIMEOUT" : typeof error?.code === "string" && error.code.startsWith("MODEL_") ? error.code : "MODEL_UNAVAILABLE");

@@ -1,5 +1,12 @@
 # NodeHub Community Manager
 
+On the isolated combined integration branch, PR60's real tenant knowledge service
+is now bound into the BFF. Approval and delivery fence current knowledge in D1;
+support confirmations also reject archived or replaced publication evidence.
+See [combined security review](luna-community-security-review.md) for current
+integration evidence and release limits. Historical standalone validation below
+describes PR61; it does not validate the combined candidate's exact SHA.
+
 This branch adds a standalone **Community Manager** feature to NodeHub at
 `#/community-manager`, with its own owner navigation, settings and QA review.
 It reuses the existing messaging, audience discovery and durable outbox internally. It welcomes recent enrollments and prepares useful help

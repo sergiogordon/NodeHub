@@ -52,7 +52,7 @@ async function harness(t, gates = {}) {
       state.calls.push(body);
       assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, `Bearer ${state.settingsKey ?? "synthetic-test-key"}`);
       if (gates.onModel) await gates.onModel(state);
-      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. One license is used per device. Is the second license for a separate device?\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["ccv-runtime-skill"], claimSupport: [{ claim: "One license is used per device. Is the second license for a separate device?", sourceIds: ["ccv-runtime-skill"] }], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
+      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. Use verified account and license facts only.\n\nRegards", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["shared-0"], claimSupport: [{ claim: "Use verified account and license facts only.", sourceIds: ["shared-0"] }], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
     }
     assert.notEqual(parsed.hostname, "judge.example.test", "Luna must not transmit to a separately configured judge");
     if (parsed.pathname === "/auth/v1/token") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "bearer", user: { id: "uno-one" } });
@@ -96,6 +96,62 @@ async function harness(t, gates = {}) {
 }
 
 const lunaKey = "sk-" + "synthetic-personal-settings-key";
+
+test('knowledge archived during shared contact reservation prevents a support POST and retry',async t=>{
+  const h=await configuredLuna(t,{env:{NODEHUB_DEPLOYMENT:'cloudflare-workers',NODEHUB_REVIEWED_MESSAGING:'1',NODEHUB_COMMUNITY_REVIEW:'1'}}),knowledge='/api/settings/luna/knowledge';
+  const saved=await h.call(knowledge,{action:'save',revision:null,text:'Reviewed setup advice.'});
+  const pub=await h.call(knowledge,{action:'publish',revision:saved.body.data.revision,draftId:saved.body.data.draft.id,reviewed:true,reviewedIssues:[],idempotencyKey:'late-support-publish'});
+  assert.equal(pub.status,200,JSON.stringify(pub.body));
+  const read=await h.call('/api/licenses/messaging?licenseId=license-one&page=1');
+  const generated=await h.call(route,{...h.input,conversationId:read.body.data.conversationRef});
+  const run=generated.body.data;assert.equal(run.availability,'generated');
+  assert.equal((await h.call(`${route}/${run.runId}/feedback`,{decision:'approved_unchanged',finalReply:run.customerDraft})).status,200);
+  const preview=await h.call('/api/licenses/messaging/send/preview',{licenseId:'license-one',page:1,body:run.customerDraft,supportRunId:run.runId});
+  assert.equal(preview.status,200,JSON.stringify(preview.body));
+  const prepare=h.db.prepare.bind(h.db);let armed=true,archives=0;
+  h.db.prepare=sql=>{
+    const wrap=statement=>({...statement,bind:(...args)=>wrap(statement.bind(...args)),run:async()=>{
+      const result=await statement.run();
+      if(armed && /^(?:INSERT INTO|UPDATE) community_records/.test(sql) && statement.__params.includes('contact')){
+        armed=false;
+        assert.equal((await h.call(knowledge,{action:'archive',revision:pub.body.data.revision,idempotencyKey:'late-support-archive'})).status,200);archives++;
+      }
+      return result;
+    }});
+    return wrap(prepare(sql));
+  };
+  const confirmed=await h.call('/api/licenses/messaging/send/confirm',{confirmationId:preview.body.confirmationId});
+  assert.equal(archives,1);assert.equal(confirmed.status,409,JSON.stringify(confirmed.body));assert.equal(confirmed.body.error.code,'KNOWLEDGE_CHANGED');
+  assert.equal(h.state.sends??0,0);
+  assert.equal((await h.db.prepare("SELECT state FROM messaging_outbox").first()).state,'rejected');
+  assert.equal((await h.call('/api/licenses/messaging/send/confirm',{confirmationId:preview.body.confirmationId})).status,409);
+  assert.equal(h.state.sends??0,0);
+});
+
+for (const operation of ['archive','publish','rollback','legacy']) test(`support confirmation rejects knowledge ${operation} after approval without a mocked send`, async t => {
+  const h=await configuredLuna(t,{env:{NODEHUB_DEPLOYMENT:'cloudflare-workers',NODEHUB_REVIEWED_MESSAGING:'1'}}),knowledge='/api/settings/luna/knowledge';
+  const saved=await h.call(knowledge,{action:'save',revision:null,text:'Reviewed device setup advice.'});
+  const pub=await h.call(knowledge,{action:'publish',revision:saved.body.data.revision,draftId:saved.body.data.draft.id,reviewed:true,reviewedIssues:[],idempotencyKey:'support-initial-publish'});
+  assert.equal(pub.status,200,JSON.stringify(pub.body));
+  const read=await h.call('/api/licenses/messaging?licenseId=license-one&page=1');
+  const generated=await h.call(route,{...h.input,conversationId:read.body.data.conversationRef});
+  assert.equal(generated.status,200,JSON.stringify(generated.body));
+  const run=generated.body.data;assert.equal(run.availability,'generated');
+  assert.equal((await h.call(`${route}/${run.runId}/feedback`,{decision:'approved_unchanged',finalReply:run.customerDraft})).status,200);
+  const preview=await h.call('/api/licenses/messaging/send/preview',{licenseId:'license-one',page:1,body:run.customerDraft,supportRunId:run.runId});
+  assert.equal(preview.status,200,JSON.stringify(preview.body));
+  let revision=pub.body.data.revision;
+  if(operation==='legacy'){
+    const store=createD1SupportBrainStore({db:h.db,storageKey:'ab'.repeat(32)}),older=await store.getRun(h.tenantId,run.runId);
+    delete older.provenance.knowledgeSnapshot;await store.saveRun(older);await store.flush();h.restart();
+  }else if(operation==='publish'){
+    const draft=await h.call(knowledge,{action:'save',revision,text:'New reviewed device setup advice.'});
+    revision=draft.body.data.revision;
+    assert.equal((await h.call(knowledge,{action:'publish',revision,draftId:draft.body.data.draft.id,reviewed:true,reviewedIssues:[],idempotencyKey:'support-republish'})).status,200);
+  }else assert.equal((await h.call(knowledge,{action:operation,revision,...(operation==='rollback'?{targetId:pub.body.data.active.id}:{}),idempotencyKey:'support-'+operation})).status,200);
+  const confirmed=await h.call('/api/licenses/messaging/send/confirm',{confirmationId:preview.body.confirmationId});
+  assert.equal(confirmed.status,409,JSON.stringify(confirmed.body));assert.equal(confirmed.body.error.code,'KNOWLEDGE_CHANGED');assert.equal(h.state.sends??0,0);
+});
 async function configuredLuna(t, gates = {}) {
   const h = await harness(t, { ...gates, env: { ...gates.env, SUPPORT_ASSIST_SELF_SERVICE: "1" } });
   h.state.settingsKey = lunaKey;

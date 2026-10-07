@@ -1,3 +1,5 @@
+import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
+import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
 import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
 import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
@@ -56,7 +58,10 @@ import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate 
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
 import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from "./support-data.mjs";
 import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportConversationScope } from "./support-runs.mjs";
-import { CCV_SUPPORT_POLICIES } from "./support-knowledge.mjs";
+import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeService } from './luna-knowledge.mjs';
+import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
+import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
+import { createGuideService } from './luna-guides.mjs';
 import { createOpenAIResponsesProvider, createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
 import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
 import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
@@ -68,6 +73,7 @@ import { createBroadcastCommunity } from './broadcast-community.mjs';
 import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
 import { COMMUNITY_BACKGROUND_ACCEPTED, createBroadcastCommunityPlanner } from './broadcast-community-planner.mjs';
 import { COMMUNITY_DELIVERY_ACCEPTED, createCommunityDelivery } from './broadcast-community-delivery.mjs';
+import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
@@ -1418,29 +1424,6 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     const tenant = tenantDirectory.resolveSession(session);
     if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('COMMUNITY_OWNER_REQUIRED', 403);
   };
-  const broadcastCommunity = createBroadcastCommunity({
-    store: communityStore,
-    defaultEnabledTenantId: env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID ?? null,
-    killSwitch: env.NODEHUB_COMMUNITY_KILL_SWITCH === '1',
-    assertOwner: assertCommunityOwner,
-    audience: (context, cursor) => messagingBroadcast.communityAudience(context, cursor),
-    loadTarget: liveData.readOwnedMessagingTarget,
-    loadConversation: liveData.readMessagingConversation,
-    loadSupportState: async (session, target, participant) => {
-      const contexts = await supportBrainStore.listContexts(session.tenantId);
-      return contexts.some(c => (c.participantIdentity === participant || c.conversationId === target.conversationId)
-        && (c.unresolvedIssue || c.durableSummary?.unresolvedIssue || c.supportTicketNumber || !['none', 'not_detected', 'resolved', undefined, null].includes(c.durableSummary?.escalationStatus)));
-    },
-  });
-  const communityDelivery = createCommunityDelivery({
-    store:communityStore,community:broadcastCommunity,
-    outbox:communityReviewEnabled?createD1MessagingOutbox({db:env.DB,storageKey:requireStorageKey(env)}):null,
-    accepted:COMMUNITY_DELIVERY_ACCEPTED && communityReviewEnabled,
-    assertOwner:assertCommunityOwner,requireTenantSession:walletSessions.requireTenantSession,assertTenantSession:walletSessions.assertCurrentTenantSession,
-    sessionProof:session=>walletSessions.tenantSessionProof(session.tenantId,session),
-    readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
-    sendQueue:typeof env.AUTOMATION_QUEUE?.send==='function'?message=>env.AUTOMATION_QUEUE.send(message):null,
-  });
   const createFixtureMessagingBroadcast = (fixture) => createMessagingBroadcast({
     sessions: { requireSession: async () => fixtureSession },
     readMessagingOptIn: async () => fixture.messagingOptIn,
@@ -1475,6 +1458,62 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError("LUNA_OWNER_REQUIRED", 403);
     },
   });
+  const knowledgeStore = env.DB ? createD1KnowledgeStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
+  const guideStore = env.DB ? createD1GuideStore({db:env.DB,storageKey:requireStorageKey(env)}) : null;
+  // Cloudflare stays text-only even if the rollout variable is omitted.
+  // Restoring binary imports requires an explicit, reviewed opt-out.
+  const knowledgeTextOnly = env.SUPPORT_KNOWLEDGE_TEXT_ONLY === "1" ||
+    (env.NODEHUB_DEPLOYMENT === "cloudflare-workers" && env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== "0");
+  let lunaGuides;
+  const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch}) : null;
+  const googleEnabled = Boolean(googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
+  const lunaKnowledge = createKnowledgeService({
+    textOnly: knowledgeTextOnly,
+    guideManifest: (session,body)=>lunaGuides.manifest(session,body),
+    readGuidePolicies: (session,refs)=>lunaGuides.policies(session,refs),
+    ocrProfile:googleOCR?.profile,
+    authorizeImport: googleOCR ? (session,body)=>googleOCR.authorize(session,body) : (session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);return lunaSettings.runtime(session);},
+    imageEnabled: !knowledgeTextOnly && (googleOCR ? googleEnabled : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1'),
+    extract: googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}) : null,
+    retentionDays: boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS, { fallback: 7, min: 1, max: 30, errorCode: 'KNOWLEDGE_RETENTION_INVALID' }),
+    store: knowledgeStore,
+    assertOwner: session => {
+      authorizeAccount(session, 'account.read');
+      const tenant = tenantDirectory.resolveSession(session);
+      if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('LUNA_OWNER_REQUIRED', 403);
+    },
+  });
+  lunaGuides=createGuideService({textOnly:knowledgeTextOnly,store:guideStore,knowledgeSnapshot:session=>lunaKnowledge.snapshot(session),
+    ocrProfile:googleOCR?.profile,
+    retentionDays:boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS,{fallback:7,min:1,max:30,errorCode:'KNOWLEDGE_RETENTION_INVALID'}),
+    assertOwner:session=>{authorizeAccount(session,'account.read');const tenant=tenantDirectory.resolveSession(session);if(tenant.owner.subjectId!==session.subjectId||tenant.owner.walletAddress!==session.walletAddress.toLowerCase())throw new ProviderError('LUNA_OWNER_REQUIRED',403);},
+    authorizeVisual:googleOCR ? async(session,body)=>{if(!googleEnabled)throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return googleOCR.authorize(session,body);} : async(session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);if(!selfServiceLuna||env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED!=='1'||env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED!=='1')throw new ProviderError('GUIDE_VISUAL_APPROVAL_REQUIRED',403);return lunaSettings.runtime(session);},
+    extract:googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna&&env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED==='1'&&env.SUPPORT_KNOWLEDGE_GUIDE_APPROVED==='1'?createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}):null,
+  });
+  const broadcastCommunity = createBroadcastCommunity({
+    store: communityStore,
+    knowledge: createCommunityKnowledge({ service: lunaKnowledge, retrieve: retrieveKnowledge }),
+    defaultEnabledTenantId: env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID ?? null,
+    killSwitch: env.NODEHUB_COMMUNITY_KILL_SWITCH === '1',
+    assertOwner: assertCommunityOwner,
+    audience: (context, cursor) => messagingBroadcast.communityAudience(context, cursor),
+    loadTarget: liveData.readOwnedMessagingTarget,
+    loadConversation: liveData.readMessagingConversation,
+    loadSupportState: async (session, target, participant) => {
+      const contexts = await supportBrainStore.listContexts(session.tenantId);
+      return contexts.some(c => (c.participantIdentity === participant || c.conversationId === target.conversationId)
+        && (c.unresolvedIssue || c.durableSummary?.unresolvedIssue || c.supportTicketNumber || !['none', 'not_detected', 'resolved', undefined, null].includes(c.durableSummary?.escalationStatus)));
+    },
+  });
+  const communityDelivery = createCommunityDelivery({
+    store:communityStore,community:broadcastCommunity,
+    outbox:communityReviewEnabled?createD1MessagingOutbox({db:env.DB,storageKey:requireStorageKey(env)}):null,
+    accepted:COMMUNITY_DELIVERY_ACCEPTED && communityReviewEnabled,
+    assertOwner:assertCommunityOwner,requireTenantSession:walletSessions.requireTenantSession,assertTenantSession:walletSessions.assertCurrentTenantSession,
+    sessionProof:session=>walletSessions.tenantSessionProof(session.tenantId,session),
+    readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
+    sendQueue:typeof env.AUTOMATION_QUEUE?.send==='function'?message=>env.AUTOMATION_QUEUE.send(message):null,
+  });
   const supportAssistEnabled = async session => selfServiceLuna ? lunaSettings.enabled(session)
     : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
   const supportConsent = env.SUPPORT_ASSIST_DATA_CONSENT === "approved";
@@ -1483,31 +1522,30 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   // context/drafts afterwards. Only encrypted support_runs carry durable native
   // review state, never plaintext copies in the legacy brain tables.
   const ephemeralRunBrain = options => ({ prepare: input => createSupportBrain(options).prepare(input) });
-  const environmentRunBrain = ephemeralRunBrain({
-    decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
-    draftProvider: supportConsent && supportBudgetApproved && env.OPENAI_API_KEY
-      ? createOpenAIResponsesProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: upstreamFetch })
-      : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
-    policyPackForTenant: tenantId => tenantId === supportAssistTenant ? CCV_SUPPORT_POLICIES : null,
-  });
   const supportRunBrain = { async prepare(input, { session, assertSession = () => {} } = {}) {
-    if (!selfServiceLuna) return environmentRunBrain.prepare(input);
-    const settings = await lunaSettings.runtime(session);
+    const settings = selfServiceLuna ? await lunaSettings.runtime(session) : null;
+    const knowledgeSnapshot = await lunaKnowledge.snapshot(session);
     const current = async () => {
       assertSession();
       // A saved replacement, disable or deletion invalidates an in-flight run.
-      await lunaSettings.runtime(session, settings.revision);
+      if (settings) await lunaSettings.runtime(session, settings.revision);
+      await lunaKnowledge.assertSnapshot(session, knowledgeSnapshot);
       assertSession();
     };
     const guardedFetch = async (...args) => { await current(); return upstreamFetch(...args); };
+    const relevantPolicies=retrieveKnowledge(knowledgeSnapshot,input.messages);
     const brain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer, exampleRetrievalEnabled: false, groundedModelContext: true,
-      draftProvider: createOpenAIResponsesProvider({ apiKey: settings.apiKey, fetchImpl: guardedFetch }), policyPack: CCV_SUPPORT_POLICIES });
+      draftProvider: settings ? createOpenAIResponsesProvider({ apiKey: settings.apiKey, fetchImpl: guardedFetch })
+        : supportConsent && supportBudgetApproved && env.OPENAI_API_KEY
+          ? createOpenAIResponsesProvider({ apiKey: env.OPENAI_API_KEY, fetchImpl: guardedFetch })
+          : createUnavailableSupportProvider(!supportConsent ? "MODEL_DATA_CONSENT_REQUIRED" : !supportBudgetApproved ? "MODEL_BUDGET_APPROVAL_REQUIRED" : "MODEL_CREDENTIALS_MISSING"),
+      policyPack: relevantPolicies });
     const result = await brain.prepare(input);
     await current();
-    return { ...result, settingsRevision: settings.revision };
+    return { ...result, settingsRevision: settings?.revision ?? null, provenance: { ...result.provenance, policySources:(result.provenance?.policySources??[]).map(source=>{const p=relevantPolicies.find(p=>p.policyId===source.policyId);return p?.fileId?{...source,fileId:p.fileId,page:p.page,pageRevision:p.pageRevision,evidenceSourceIds:p.evidenceSourceIds,extractionProvider:p.extractionProvider,extractionTermsVersion:p.extractionTermsVersion}:p?.extractionProviders?{...source,extractionProviders:p.extractionProviders}:source;}), knowledgeSnapshot: { snapshotId: knowledgeSnapshot.snapshotId, sharedRevisionId: knowledgeSnapshot.sharedRevisionId, tenantRevisionId: knowledgeSnapshot.tenantRevisionId } } };
   } };
   const fixtureRunBrain = ephemeralRunBrain({ decisionLayer: supportRunDecisionLayer,
-    draftProvider: createSyntheticSupportProvider(), policyPack: CCV_SUPPORT_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
+    draftProvider: createSyntheticSupportProvider(), policyPack: SHARED_POLICIES, exampleRetrievalEnabled: false, groundedModelContext: true });
   const runDependencies = {
     store: supportBrainStore, manualSendEnabled: runtimeConfig.hostedMessagingEnabled || runtimeConfig.messagingLiveAccepted,
     maxDailyRuns: boundedInteger(env.SUPPORT_ASSIST_MAX_DAILY_RUNS, { fallback: 10, min: 1, max: 10, errorCode: "SUPPORT_DAILY_LIMIT_INVALID" }),
@@ -1532,7 +1570,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       : liveData.readMessagingConversation(session, target),
   };
   const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
-  const authorizeSupportDelivery = input => authorizeLunaDelivery(input, { runs: supportRuns, settings: lunaSettings, enabled: supportAssistEnabled, selfService: selfServiceLuna });
+  const authorizeSupportDelivery = async input => {
+    const run = await authorizeLunaDelivery(input, { runs: supportRuns, settings: lunaSettings, enabled: supportAssistEnabled, selfService: selfServiceLuna });
+    const knowledgeGuard = await lunaKnowledge.assertSnapshot(input.session, run.provenance?.knowledgeSnapshot);
+    return { ...run, knowledgeGuard };
+  };
   const fixtureSupportRuns = createSupportRuns({ ...runDependencies, brain: fixtureRunBrain, manualSendEnabled: false });
   const liveMessageAssist = createMessageAssist({
     sessions: walletSessions,
@@ -2098,6 +2140,58 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === KNOWLEDGE_ROUTE || url.pathname.startsWith(KNOWLEDGE_ROUTE + '/')) {
+      try {
+        if (runtimeConfig.mode !== 'live' || fixtureRequest) throw new ProviderError('LIVE_MODE_REQUIRED', 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers['sec-fetch-site'] === 'cross-site' || (req.method !== 'GET' && requestOrigin !== hostOrigin)) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        if (url.search || !['GET','POST'].includes(req.method)) throw new ProviderError('KNOWLEDGE_COMMAND_INVALID', 400);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        const assertSession = () => walletSessions.assertCurrentSession(sessionContext, session);
+        let data;
+        const suffix = url.pathname.slice(KNOWLEDGE_ROUTE.length);
+        // The dedicated quick extraction route is unavailable in this release.
+        // Reject before consuming JSON, decoding files or touching a provider.
+        if (knowledgeTextOnly && suffix === '/process') throw new ProviderError('KNOWLEDGE_TEXT_ONLY',503);
+        if(suffix==='/guides'||suffix.startsWith('/guides/')) {
+          const match=/^\/guides(?:\/([-a-f0-9]{36})(?:\/(step|action|publish|preview|original|pages\/([1-9][0-9]?)))?)?$/.exec(suffix);
+          if(!match)throw new ProviderError('GUIDE_COMMAND_INVALID',400);
+          const [,jobId,command,pageNumber]=match;
+          if(req.method==='GET'&&!jobId)data=await lunaGuides.status(session);
+          else if(req.method==='GET'&&command==='original')data=await lunaGuides.original(session,jobId);
+          else if(req.method==='GET'&&pageNumber)data=await lunaGuides.page(session,jobId,Number(pageNumber));
+          else if(req.method==='POST') {
+            if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']??''))throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED',415);
+            const body=await readJsonBody(req,!jobId?11200000:100000);await flushStorage();assertSession();
+            if(!jobId)data=await lunaGuides.upload(session,body,{assertSession});
+            else if(command==='step')data=await lunaGuides.step(session,jobId,{assertSession});
+            else if(command==='action')data=await lunaGuides.action(session,{...body,jobId},{assertSession});
+            else if(command==='publish')data=await lunaKnowledge.publishGuide(session,{...body,jobId},{assertSession});
+            else if(command==='preview')data=await lunaGuides.preview(session,{...body,jobId});
+            else throw new ProviderError('GUIDE_COMMAND_INVALID',400);
+          }else throw new ProviderError('GUIDE_COMMAND_INVALID',400);
+        }
+        else if (req.method === 'GET' && !suffix) data = await lunaKnowledge.status(session);
+        else if (req.method === 'GET' && /^\/images\/[-a-f0-9]{36}$/.test(suffix)) data = await lunaKnowledge.image(session, suffix.split('/')[2]);
+        else if (req.method === 'POST' && ['', '/preview', '/process'].includes(suffix)) {
+          if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
+          const body = await readJsonBody(req, 710000);
+          await flushStorage(); assertSession();
+          if (suffix === '/preview') data = await lunaKnowledge.preview(session, body);
+          else if (suffix === '/process') { await lunaKnowledge.process(session, body.jobId, { assertSession }); data = await lunaKnowledge.status(session); }
+          else {
+            data = await lunaKnowledge.command(session, body, { assertSession });
+            if (body.action === 'import') {
+              const jobId = data.jobs[0]?.id;
+              const work = lunaKnowledge.process(session, jobId, { assertSession }).catch(() => {});
+              if (typeof req.waitUntil === 'function') req.waitUntil(work); else void work;
+            }
+          }
+        } else throw new ProviderError('KNOWLEDGE_COMMAND_INVALID',400);
+        assertSession(); json(res,200,{version:1,ok:true,route:KNOWLEDGE_ROUTE,data},requestId,allowedOrigin);
+      } catch (error) { json(res,error.status ?? 503,errorBody(error.code ?? 'KNOWLEDGE_STORAGE_UNAVAILABLE'),requestId,allowedOrigin); }
+      return;
+    }
     if (url.pathname === LUNA_SETTINGS_ROUTE) {
       try {
         if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
@@ -2965,6 +3059,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   };
   durableBffRequestHandler.automation = Object.freeze({
     async scheduled(controller = {}) {
+      await knowledgeStore?.purgeExpired();
+      await guideStore?.purgeExpired();
       await storage.hydrate();
       try {
         const result = await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() });

@@ -126,11 +126,11 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
       const policy = await policyFor(session);
       const snap = await snapshot(session, job.value.licenseId, { ignorePending: true });
       const decision = decisionFor(snap, policy.value);
-      await knowledge.assertCurrent(session,job.value.knowledgeEvidence);
+      const knowledgeGuard = await knowledge.assertCurrent(session,job.value.knowledgeEvidence);
       if (policy.revision !== job.value.policyRevision || snap.contact.revision !== job.value.contactRevision || snap.recipientHash !== job.value.recipientHash
         || snap.target.leaseId !== job.value.leaseId || snap.target.conversationId !== job.value.conversationId || hash(snap.messages) !== job.value.messagesHash || decision.state !== 'review' || decision.category !== job.value.category) throw communityFailure('COMMUNITY_RECHECK_REQUIRED', 409);
       assertSession();
-      return publicJob(await store.transition(job, 'approved', { bindCurrent: true }));
+      return publicJob(await store.transition(job, 'approved', { bindCurrent: true, knowledgeGuard }));
     } catch (error) {
       // Failed/stale review releases the recipient barrier; approval never
       // follows a timeout, mute, changed policy or new conversation activity.
@@ -179,8 +179,8 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
     } else if (snap.contact.revision !== job.value.contactRevision) throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
     const decision = decisionFor(snap,policy.value);
     if (policy.revision !== job.value.policyRevision || snap.recipientHash !== job.value.recipientHash || snap.target.leaseId !== job.value.leaseId || snap.target.conversationId !== job.value.conversationId || hash(snap.messages) !== job.value.messagesHash || decision.state !== 'review' || decision.category !== job.value.category || job.value.body !== COMMUNITY_TEMPLATES[decision.category]) throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
-    await knowledge.assertCurrent(session,job.value.knowledgeEvidence);
-    return {...snap,policyValue:policy.value};
+    const knowledgeGuard = await knowledge.assertCurrent(session,job.value.knowledgeEvidence);
+    return {...snap,policyValue:policy.value,knowledgeGuard};
   }
   function assertDeliveryClock(snap,job) {
     if (job.row.lease_until<=now() || job.row.created_at<now()-24*3600000 || decisionFor(snap,snap.policyValue).state!=='review') throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);

@@ -40,7 +40,7 @@ async function harness(t,{decorateStore,tenantKnowledge=false}={}) {
   };
   const snapshot=s=>({snapshotId:hash(s.tenantId+state.published),sharedRevisionId:'shared-reviewed-1',tenantRevisionId:state.published,
     policies:[{policyId:'tenant-setup',version:state.published,content:'Synthetic approved private setup guidance',sourceId:'source-setup',evidenceSourceIds:['source-setup'],customerSafe:true}]});
-  const knowledge=createCommunityKnowledge(tenantKnowledge?{service:{snapshot:async s=>snapshot(s),assertSnapshot:async(s,p)=>{if(p.snapshotId!==snapshot(s).snapshotId || p.sharedRevisionId!==snapshot(s).sharedRevisionId)throw failure('KNOWLEDGE_CHANGED');}},retrieve:s=>s.policies}:{});
+  const knowledge=createCommunityKnowledge(tenantKnowledge?{service:{snapshot:async s=>snapshot(s),assertSnapshot:async(s,p)=>{if(p.snapshotId!==snapshot(s).snapshotId || p.sharedRevisionId!==snapshot(s).sharedRevisionId)throw failure('KNOWLEDGE_CHANGED');return{tenantId:s.tenantId,revision:null};}},retrieve:s=>s.policies}:{});
   const store=()=>{
     const base=createD1BroadcastCommunityStore({db,storageKey:'ab'.repeat(32),now:()=>state.now});
     const wrapped={...base,claimDeliveryContact:async(...args)=>{const result=await base.claimDeliveryContact(...args);await state.contactHook?.(args[0],base);return result;}};
