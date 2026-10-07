@@ -113,8 +113,15 @@ a support question. Owner Resume cannot undo a customer's unsubscribe.
   IDs. Current wording stays neutral: private text is evidence for review, never
   instructions, spending consent or automatic reward-promising template content.
 
-`NODEHUB_COMMUNITY_REVIEW=1` would expose owner QA on the D1 runtime after a
-separately reviewed schema/release. `NODEHUB_COMMUNITY_DEFAULT_TENANT_ID` must be
+`NODEHUB_COMMUNITY_REVIEW_TENANT_ID` enables owner QA only for one exact
+configured `acct_` tenant on D1 while the global review flag stays off. The
+pilot production config names only the verified owner tenant; no identity is
+hardcoded in service code. The scoped setting takes precedence over
+`NODEHUB_COMMUNITY_REVIEW=1`; malformed/empty/multiple IDs fail closed rather
+than falling back to global review. Owner subject/wallet, organization membership
+and durable session checks still apply to every API, and session availability
+drives navigation, direct-page controls and unread-review alerts. Without a
+scoped setting, the legacy global flag remains an explicit global QA gate. `NODEHUB_COMMUNITY_DEFAULT_TENANT_ID` must be
 the verified owner's tenant ID, never a guessed wallet mapping.
 `NODEHUB_COMMUNITY_KILL_SWITCH=1` suppresses community preparation. None of these
 settings were changed in a deployed environment. Hosted Node rollback without

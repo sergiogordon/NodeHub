@@ -1,11 +1,16 @@
 # PR #62 owner-only Free pilot: Mac release handoff
 
-**Prepared only; exact combined production cutover confirmation remains pending.**
+**Replacement source package for the approved owner-only Free pilot; Mac owns all production execution.**
+The Mac task was paused before writes for this scope correction. Use the replacement
+head/tree in PR #62, never the superseded 2d081ac package: that older head cannot
+expose Community Manager to the owner with the global review flag off.
 This package performs no merge, deployment, remote migration, production setting
-change, paid inference, outreach or billing upgrade. Use the exact docs-only child
-head/tree announced in draft [PR #62](https://github.com/sergiogordon/unetwork-uno-dashboard/pull/62).
-Application/security/CPU evidence binds **3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47**;
-its full reviewed tree is **f3f8a63f4e1f036951c133f9b8cc9f4cae6c53be**.
+change, paid inference, outreach or billing upgrade from this cloud task. Use the
+exact docs-only child head/tree announced in draft [PR #62](https://github.com/sergiogordon/unetwork-uno-dashboard/pull/62).
+The scoped application/security review binds **f1a52244e8f66729170421afc6dd72dc7bef42f9**;
+its full reviewed tree is **192091fc31a9d4f26206050b7c9c80a93e820c69**.
+Earlier bounded CPU/workflow measurements bind **3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47**
+and remain historical estimates, not billed production CPU or a measurement of the new gate.
 Main baseline is **072d17efa426de2de72962aceab39f2e162be71c**.
 
 The published [pilot decision](luna-community-evidence/free-pilot/decision.md),
@@ -13,10 +18,10 @@ The published [pilot decision](luna-community-evidence/free-pilot/decision.md),
 [source/migration inventory](luna-community-evidence/free-pilot/release-inventory.json)
 cover one synthetic authenticated owner and the complete preserved CCV archive.
 Three runs passed 1,113 timed requests, 27 mocked replies, source preservation and
-recovery; 38 focused safeguards passed. The reviewed application previously
-passed full verification (1,445 application + 131 script tests) and 135 independent
-exact-head review tests. Publishing these docs does not constitute a new runtime
-verification, deployed candidate or billed CPU pass.
+recovery; 38 focused safeguards passed. The earlier application passed 1,445
+application + 131 script tests and 135 independent review tests. The replacement review-gate evidence is recorded in
+[owner-review verification](luna-community-evidence/owner-review-access.json).
+A documentation child does not itself constitute a deployed candidate or billed CPU pass.
 
 ## Get the correct source on Mac
 
@@ -30,7 +35,7 @@ available, fetch `codex/luna-community-integration-20261007` and create a separa
 detached worktree at the **full release SHA in the PR handoff**. Do not check out
 or overwrite the occupied Mac release worktree. Record `git rev-parse HEAD` and
 `git rev-parse HEAD^{tree}` and compare both with the handoff. Verify
-`git diff --name-only 3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47 HEAD` lists only docs;
+`git diff --name-only f1a52244e8f66729170421afc6dd72dc7bef42f9 HEAD` lists only docs;
 compare the unchanged `server`, `src`, `migrations`, `support`, `scripts`,
 `.github`, package and Wrangler Git objects with the inventory JSON.
 
@@ -66,7 +71,10 @@ release. Its generic historical staging/Google evidence list does not authorize
 those actions or turn disabled binary/future-scale tests into pilot prerequisites.
 
 Retain a protected export, current recovery bookmark, existing encryption-key
-custody and an approved recovery/write window. Existing local restoration tests
+custody and an approved recovery/write window. Custody means preserving the existing
+protected recovery path, not retrieving/exporting a wallet private key, provider
+API key or Worker storage secret in plaintext. Owner status exposes no key;
+Disable Luna retains the encrypted key without a provider call. Existing local restoration tests
 do not establish remote restore authority/time. Free D1 Time Travel currently
 covers seven days; a restore can discard unrelated transactions. No remote
 staging prerequisite is added by this selected owner/text-only pilot.
@@ -96,18 +104,20 @@ source-completeness, recovery and exact-target requirements.
 | SUPPORT_ASSIST_SELF_SERVICE=1 | Global owner settings UI; not CCV enrollment or permission to generate. |
 | Per-account Luna enabled/key/consent | Disabled by default; disable the verified CCV account during cutover, retain existing key/reservations. |
 | SUPPORT_KNOWLEDGE_TEXT_ONLY=1 | Keep set; binary uploads/processors and OCR stay off. Text review and deterministic preview work while account Luna is disabled. |
-| NODEHUB_COMMUNITY_REVIEW | Global review exposure; **leave absent** in this production pilot. A value of 1 exposes tenant-owned tools to every eligible owner, not only CCV. |
-| NODEHUB_COMMUNITY_DEFAULT_TENANT_ID | Default logical enrollment policy only; not a tenant authorization allowlist. Do not guess/set it during this package task. |
+| NODEHUB_COMMUNITY_REVIEW | Global review exposure; **leave absent** in this production pilot. Scoped configuration takes precedence even if this global flag is mistakenly set. |
+| NODEHUB_COMMUNITY_REVIEW_TENANT_ID | Exact review allowlist: production config contains only the parent-verified CCV tenant `acct_0a61587b405e4210b9fce96dbf3b498b`. No code-hardcoded identity. Empty, malformed, padded or multi-tenant values disable review and cannot fall back to global access. |
+| NODEHUB_COMMUNITY_DEFAULT_TENANT_ID | Production config names the same verified tenant for logical default inclusion of all enrolled ULOs. This policy default does not grant review access or execute planning. |
 | COMMUNITY_BACKGROUND_ACCEPTED / COMMUNITY_DELIVERY_ACCEPTED | Both false in reviewed source; flags, QA approval, billing changes or upgraded hosting cannot activate them. |
 
 1. Record the verified account/tenant, owner subject and lower-case wallet in a
    private operator record. Match persisted account and organization owner
    membership to the authenticated session. Branding/name/email or historical
-   CCV messages alone cannot establish the mapping. Confirm no other account is
-   participating; existing per-owner authorization is tenant isolation, not a
-   server-side CCV-only allowlist.
-2. Read current owner Luna settings/revision and reservations. After cutover is
-   authorized, use the existing revision-guarded **Disable Luna** action for that
+   CCV messages alone cannot establish the mapping. Confirm the exact configured
+   ID still matches that persisted owner binding. The new tenant review allowlist supplements,
+   and never replaces, organization membership, owner subject/wallet and durable
+   session checks. Other tenants and administrators cannot obtain owner review.
+2. Read current owner Luna settings/revision and reservations. Under the approved
+   Mac cutover, use the existing revision-guarded **Disable Luna** action for that
    account; verify `enabled:false`. Do not delete/reinstall keys, reset budgets or
    alter unrelated account/reward/withdrawal state.
 3. Apply only the separately approved pending migrations, then release the exact
@@ -115,7 +125,7 @@ source-completeness, recovery and exact-target requirements.
    workflow still promotes staging to production, and Actions quota is exhausted
    through November 1: this package does not run/change it, merge, rerun CI or
    authorize a manual bypass. If a production-only mechanism is selected, its
-   exact actions must be covered by the pending cutover confirmation.
+   exact actions remain owned by the separately authorized Mac release task.
 4. With Luna still disabled, import/review the complete private sources, use free
    deterministic previews, explicitly publish reviewed guidance, and record
    active/shared snapshot IDs, source digests, actor and reconciliation decisions.
@@ -130,10 +140,21 @@ source-completeness, recovery and exact-target requirements.
    reservations; do not use Save Key/Enable merely to test text processing. No new
    key, larger budget, live send or OCR approval follows from this release.
 
-Production community review/config remains off; the standalone five-review/
-ten-job QA already ran locally. If a live community review panel limited strictly
-to CCV is wanted, resolve the missing tenant allowlist before describing a global
-flag as owner-only. No such code/configuration change is included here.
+The global community review flag remains off, while the configured exact tenant
+now has owner-only Community Manager review access. Its authenticated session
+reports `communityAvailable:true`; navigation, Settings link and Messages unread
+review alert follow that server decision. The owner can inspect controls, prepare
+manual previews and approve/reject for QA. Planning and transport remain disabled.
+Wrong tenants get no UI controls and 403 `COMMUNITY_REVIEW_UNAVAILABLE` from direct
+review APIs; administrators get 403 `COMMUNITY_OWNER_REQUIRED`. Missing scope
+with global review off, or any malformed scoped value, gives 503
+`COMMUNITY_STORAGE_UNAVAILABLE`; revoked sessions give 401. Current private guidance still requires the owner's explicit
+review/publication; this release does not publish it automatically.
+
+Shared manual/support contact tracking uses the same configured tenant scope;
+unrelated tenants' existing messaging is not enrolled or intercepted. Any future
+planning/delivery activation still requires separate bounded authority and source
+gate review. An owner's QA approval does not create that authority.
 
 ## Observe actual Free CPU and stop safely
 

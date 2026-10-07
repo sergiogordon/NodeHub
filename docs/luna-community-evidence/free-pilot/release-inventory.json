@@ -1,20 +1,20 @@
 {
-  "schemaVersion": 1,
-  "status": "prepared-not-deployed-no-remote-inventory-verified",
-  "reviewedApplicationCommit": "3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47",
-  "reviewedApplicationFullTree": "f3f8a63f4e1f036951c133f9b8cc9f4cae6c53be",
+  "schemaVersion": 2,
+  "status": "replacement-owner-review-package-not-deployed-by-cloud",
+  "reviewedApplicationCommit": "f1a52244e8f66729170421afc6dd72dc7bef42f9",
+  "reviewedApplicationFullTree": "192091fc31a9d4f26206050b7c9c80a93e820c69",
   "baselineMain": "072d17efa426de2de72962aceab39f2e162be71c",
-  "releaseHeadLocation": "Exact docs-only child head and full tree are announced in draft PR #62 and the Mac handoff; this manifest cannot contain its own commit SHA. Verify only docs changed against reviewedApplicationCommit.",
+  "releaseHeadLocation": "Exact docs-only child head and full tree are announced in draft PR #62 and the final Mac handoff. Verify only docs changed against reviewedApplicationCommit; do not deploy the superseded release.",
   "unchangedApplicationObjects": {
-    "server": "9d444210a81ba0bc156271df268b087e95557150",
+    "server": "249dfeb6cc48556f7d715e18649bd5237701f80e",
     "src": "b1dd81c5e68f208ea4756de455859d243b5cb676",
     "migrations": "dc100c936db223f6e33abf30ea799f72310a9ef4",
     "support": "b20371288b33017775927f7c62f42dcb9bea5bfa",
-    "scripts": "97eb8384c25efe8ae8e588d214af55e3cc4bf5e5",
+    "scripts": "03cf9cd2ce667560ba718d620e48c4338413aa8c",
     ".github": "ec79a7f45474c1b9b04990914e08accf964bb1cf",
     "package.json": "ef8fc36630f732af457dc2e1a460636bb17398f2",
     "package-lock.json": "72767c6e930907b08dfa231fd90f63093175c5d2",
-    "wrangler.jsonc": "7c36e1c9f7f3d0b9dbd4463b3f107c1df9f7c1d5"
+    "wrangler.jsonc": "d2541c16d215e9d0a279fda9e0379f3e7d68eae9"
   },
   "migrationOrder": [
     {
@@ -104,15 +104,30 @@
     {
       "path": "docs/luna-community-evidence/free-pilot/summary.json",
       "sha256": "a6c79a647a78546c5aa06f9b308846df1ab48158554719354516f58e5a8fdf53"
+    },
+    {
+      "path": "docs/luna-community-evidence/owner-review-access.json",
+      "sha256": "4a62a7b81d757b42f18f3e0a818ceb72fc722f974fb79374887318ac3c3b17e4"
+    },
+    {
+      "path": "docs/luna-community-free-pilot-release.md",
+      "sha256": "0070f3c5c4d36fdb1fc0be0481fb1f1a8ee9a7ae62982808f50b07f85dc41622"
+    },
+    {
+      "path": "docs/ulo-community-manager.md",
+      "sha256": "3ada2e7879b12873bc013927e8320e53aaec5e9d633c71892318232e9a619115"
     }
   ],
-  "releaseAuthorization": "Pending exact combined PR62 cutover confirmation. No merge/deploy/migration/production setting/paid activation authorized by this document.",
+  "releaseAuthorization": "Owner-only Free pilot approved; Mac owns production execution and was paused before writes for this source replacement. Cloud publishes only the reviewed source/evidence. No inference/outreach/OCR/billing upgrade or automatic private publication.",
   "runtimeGates": {
-    "communityReview": "Global flag absent in production config; leave absent. It is not a CCV tenant allowlist.",
+    "communityReview": "Exact configured verified tenant allowlist in production; preserve owner/membership/session checks. Global review flag remains absent. Malformed scoped values deny, even global=1.",
     "communityBackground": "Source COMMUNITY_BACKGROUND_ACCEPTED=false",
     "communityDelivery": "Source COMMUNITY_DELIVERY_ACCEPTED=false",
     "knowledge": "SUPPORT_KNOWLEDGE_TEXT_ONLY=1; text review allowed for authenticated tenant owner even with account Luna disabled",
     "lunaGeneration": "Per-account enabled/key/consent; keep verified CCV account disabled for no-charge cutover/pilot",
-    "automaticPaidUpgrade": false
-  }
+    "automaticPaidUpgrade": false,
+    "logicalDefaultEnrollment": "Same exact configured tenant; logical enrolled-ULO inclusion only, no automatic planning."
+  },
+  "supersededReleaseCommit": "2d081aca500a5f2d37633847541ec1b80779ede1",
+  "historicalPilotEvidenceApplicationCommit": "3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47"
 }

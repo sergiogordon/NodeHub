@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 1,
+  "applicationCommit": "f1a52244e8f66729170421afc6dd72dc7bef42f9",
+  "applicationFullTree": "192091fc31a9d4f26206050b7c9c80a93e820c69",
+  "supersededReleaseCommit": "2d081aca500a5f2d37633847541ec1b80779ede1",
+  "baselineMain": "072d17efa426de2de72962aceab39f2e162be71c",
+  "scope": "Exact configured tenant Community REVIEW only. Preserve owner subject/wallet, organization membership and durable session proof. No global enablement or planning/delivery/OCR/model authority.",
+  "runtimeDelta": [
+    {
+      "path": "server/bff.mjs",
+      "sha256": "24cabce3eed865a1624c7d19b134a4b1f71162ef8fdca826c0ebcaa16701d0e7",
+      "blob": "c372dfee382aae248bdd3fb0e8824fe42aebe74d"
+    },
+    {
+      "path": "server/broadcast-community-access.mjs",
+      "sha256": "816c148a153c4a0319fed8b4f1211f66142aaf0be1bfef7c0a6e3ccd6e400ce9",
+      "blob": "4ace9f1ef55eb02936b1f6e706dcbb1fc2f41fb9"
+    },
+    {
+      "path": "wrangler.jsonc",
+      "sha256": "c27b7eeeb0d80b1ddfeb2532099c3f7613cee6f7274de8b395e2478f0dbd049c",
+      "blob": "d2541c16d215e9d0a279fda9e0379f3e7d68eae9"
+    }
+  ],
+  "configuration": {
+    "scopedReview": "NODEHUB_COMMUNITY_REVIEW_TENANT_ID: one parent-verified tenant in production config only",
+    "logicalDefaults": "NODEHUB_COMMUNITY_DEFAULT_TENANT_ID: same tenant; all enrolled ULOs logically included",
+    "globalReviewFlag": "absent in production",
+    "scopedPrecedence": "valid scope narrows even global=1; malformed/empty scope disables with no global fallback",
+    "planningAccepted": false,
+    "deliveryAccepted": false,
+    "textOnly": true,
+    "generation": "keep per-account disabled for no-charge pilot",
+    "staging": "unchanged"
+  },
+  "authorizationEvidence": {
+    "trackedAccessAndBffTests": {
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    "realAuthenticatedBffWorkerd": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "database": "disposable D1, all committed migrations",
+      "egress": "forbidden",
+      "coverage": [
+        "scoped owner with global off",
+        "wrong tenant",
+        "malformed/empty/missing configuration",
+        "mixed global/scoped flags",
+        "direct APIs",
+        "warm durable session revocation"
+      ]
+    },
+    "independentReview": {
+      "applicationCommit": "f1a52244e8f66729170421afc6dd72dc7bef42f9",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "findings": [],
+      "testNames": [
+        "independent gate matrix: exact identity, malformed config and global precedence",
+        "independent authenticated owner scope works with global flag off and makes no dispatch",
+        "independent wrong tenant denies every public route even with global flag on and causes no community mutations",
+        "independent malformed scoped config cannot fall back to global and missing gates deny routes",
+        "independent valid admin membership does not become review owner",
+        "independent warm cached authenticated session obeys durable revocation",
+        "independent scope precedence compiles and fails closed under real workerd D1 bindings"
+      ]
+    },
+    "browser": {
+      "applicationCommit": "f1a52244e8f66729170421afc6dd72dc7bef42f9",
+      "passed": 24,
+      "failed": 0,
+      "widths": [
+        375,
+        768,
+        1280,
+        1440
+      ],
+      "checks": [
+        "375: exact-owner API decision renders responsive review and labeled settings",
+        "375: actual owner summary produces Messages unread-review link",
+        "375: wrong tenant hides controls and rejects direct API",
+        "375: malformed scope hides controls and rejects direct API",
+        "375: missing scope hides controls and rejects direct API",
+        "375: revoked owner session cannot regain review access",
+        "768: exact-owner API decision renders responsive review and labeled settings",
+        "768: actual owner summary produces Messages unread-review link",
+        "768: wrong tenant hides controls and rejects direct API",
+        "768: malformed scope hides controls and rejects direct API",
+        "768: missing scope hides controls and rejects direct API",
+        "768: revoked owner session cannot regain review access",
+        "1280: exact-owner API decision renders responsive review and labeled settings",
+        "1280: actual owner summary produces Messages unread-review link",
+        "1280: wrong tenant hides controls and rejects direct API",
+        "1280: malformed scope hides controls and rejects direct API",
+        "1280: missing scope hides controls and rejects direct API",
+        "1280: revoked owner session cannot regain review access",
+        "1440: exact-owner API decision renders responsive review and labeled settings",
+        "1440: actual owner summary produces Messages unread-review link",
+        "1440: wrong tenant hides controls and rejects direct API",
+        "1440: malformed scope hides controls and rejects direct API",
+        "1440: missing scope hides controls and rejects direct API",
+        "1440: revoked owner session cannot regain review access"
+      ],
+      "pageErrors": [],
+      "existingCommunityRegressionPassed": 46
+    }
+  },
+  "fullVerification": {
+    "command": "NODE_USE_ENV_PROXY=1 npm run verify",
+    "exitCode": 0,
+    "applicationTests": 1454,
+    "scriptTests": 131,
+    "failed": 0,
+    "skipped": 0,
+    "checks": [
+      "lint",
+      "typecheck/build",
+      "tests",
+      "provider/account synthetic checks",
+      "contracts",
+      "secret scan",
+      "client artifact audit",
+      "85-asset complete public bundle audit",
+      "public read-only KYC/bridge canaries"
+    ],
+    "note": "Existing cloud proxy required Node fetch environment-proxy support. Only documentation changed during this final run; application source matches the recorded commit."
+  },
+  "productionConfigDryRun": {
+    "result": "pass; no deployment",
+    "uploadKiB": 4889.82,
+    "gzipKiB": 1139.36,
+    "storageSecretRetrieval": false
+  },
+  "historicalCpuEvidence": {
+    "applicationCommit": "3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47",
+    "location": "free-pilot/summary.json",
+    "limitation": "Historical local CDP estimates; not new-gate CPU measurements or billed production CPU. Actual owner pilot CPU still must be observed by the Mac release operator."
+  },
+  "productionActions": {
+    "cloudProductionWrites": 0,
+    "macExecution": "separate authorized Mac task, paused for replacement source",
+    "privateKnowledgePublication": "owner review still required; no automatic publication",
+    "realModelCalls": 0,
+    "realOutreach": 0,
+    "newCredentials": 0,
+    "automaticPaidUpgrade": false
+  }
+}
