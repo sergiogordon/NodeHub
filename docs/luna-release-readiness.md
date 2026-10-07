@@ -47,3 +47,24 @@ Use the guide flow for these scanned PDFs; the quick PDF flow has separate size/
 ## Consequential approval package
 
 Remaining approvals must identify the exact staging/production target, migration list, protected backup/bookmark, recovery/write-freeze plan, release commit and promotion behavior. Visual activation additionally needs verified capacity, provider privacy/consent terms and per-tenant spending limits. CCV activation needs verified owner/tenant mapping and reviewed private publication. No current chat memory is synchronized into knowledge. Keep the PR draft until these gates are resolved.
+
+## October 6 continuation
+
+The saved coding workspace was refreshed to PR60 `b631316aa70187089b3b54a246b533f360d1d8fa` against main `072d17efa426de2de72962aceab39f2e162be71c`. `wrangler whoami` was rechecked and is unauthenticated; no remote plan, target, backup, bookmark or account mapping has been verified in this execution environment. No migration, deploy, paid OCR call or IAM change was attempted.
+
+Run `node scripts/luna-release-inventory.mjs` to check complete archive preservation and print the exact reviewed migration list. With an authorized remote inventory saved as a JSON array of `{ "name": "migration.sql" }`, pass its file path to check pending migrations. It rejects unknown/duplicate migrations, missing pre-0020 baseline and out-of-order 0020/21/22 application. It has no apply or deployment path and never treats local inventory as remote readiness.
+
+Configured targets to verify against the signed-in Cloudflare account:
+
+| Environment | Worker / origin | D1 ID |
+| --- | --- | --- |
+| Staging | nodehub-staging / staging.unetworknodes.io | 167f457a-fded-49a3-94ab-2d5b00b95869 |
+| Production | nodehub / manage.unetworknodes.io | a271f28f-f14a-4ad4-996a-5da42b46418f |
+
+For each target, record the deployed version, account/plan, pending migrations, protected export location, current Time Travel bookmark, retained encryption-key custodian, restore authority and write-freeze window before applying 0020/21/22. No backup location or bookmark is yet available. Isolated staging restore must establish actual recovery time. Keep Google disabled through restores; an older ledger requires reconciliation of every later reservation before activation.
+
+The expanded real-workerd/D1 guide test passes an 80-page native guide and a 20-page mixed guide through extraction, complete page review, publication and encrypted persistence. This establishes functional coverage, not hosted CPU/memory capacity. The recovery test additionally retains a dispatched, uncertain Google attempt as charged after a post-migration snapshot restore and rejects replay. Pre-0020 restoration removes the OCR ledger as well as knowledge/guide schemas.
+
+The CCV reconciliation packet covers the complete preserved archive with explicit pending owner decisions. The separate Google action package is in the setup document. An independent review of the final release SHA remains required before merge; local validation cannot substitute for that review, hosted capacity, authenticated mapping or reviewed publication. Main merge still promotes through staging to production, and no merge or Actions rerun is authorized by these local results.
+
+Validation completed October 7: `NODE_USE_ENV_PROXY=1 npm run verify` passed all gates (1,372 application tests, 131 script/contract tests, zero platform skips in this Linux environment), including the upstream bundle audit and public canary. `npm run cf:dry-run` passed with Wrangler config/log paths redirected to `/tmp`; no deploy occurred. The previous publication race test assumed the first request won; it now retries the actual successful CAS request and verifies the losing request still conflicts. The upstream portal added four U-Grid call names; they are recorded as disabled, source-only, write-unknown inventory without adapters or access activation. No withdrawal implementation was changed.

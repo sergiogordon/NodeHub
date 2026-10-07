@@ -212,15 +212,16 @@ test("private guide evidence, new tenants, origin and membership checks, stale d
     reviewed: true,
     reviewedIssues: j.pageRefs[0].issues,
   };
-  const outputs = await Promise.all([
-    a.call(`${route}/${j.id}/publish`, body),
-    a.call(`${route}/${j.id}/publish`, {
-      ...body,
-      idempotencyKey: randomUUID(),
-    }),
-  ]);
+  const attempts = [body, { ...body, idempotencyKey: randomUUID() }];
+  const outputs = await Promise.all(
+    attempts.map(attempt => a.call(`${route}/${j.id}/publish`, attempt)),
+  );
   assert.deepEqual(outputs.map((o) => o.status).sort(), [200, 409]);
-  assert.equal((await a.call(`${route}/${j.id}/publish`, body)).status, 200);
+  // Either concurrent request may win the CAS. Replay the successful key,
+  // rather than assuming array order determines the committed publication.
+  const winner = outputs.findIndex(output => output.status === 200);
+  assert.equal((await a.call(`${route}/${j.id}/publish`, attempts[winner])).status, 200);
+  assert.equal((await a.call(`${route}/${j.id}/publish`, attempts[1 - winner])).status, 409);
   j = await action(a, j, "edit", {
     page: 1,
     text: "Updated connection instructions.",

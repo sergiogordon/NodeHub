@@ -6,7 +6,7 @@ import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { syntheticPDF } from "./fixtures/knowledge-files.mjs";
 test(
-  "20-page native and mixed guides persist separate encrypted D1 records through real workerd, bounded extraction and publication",
+  "80-page native and 20-page mixed guides persist separate encrypted D1 records through real workerd, bounded extraction and publication",
   { timeout: 60000 },
   async (t) => {
     const config = await readFile(
@@ -106,12 +106,13 @@ test(
       return v;
     };
     for (const mixed of [false, true]) {
+      const pageCount = mixed ? 20 : 80;
       let j = await call({
         op: "upload",
         name: mixed ? "mixed.pdf" : "native.pdf",
         mime: "application/pdf",
         file: syntheticPDF(
-          Array.from({ length: 20 }, (_, i) => ({
+          Array.from({ length: pageCount }, (_, i) => ({
             text: `Connection native clause ${i + 1}.`,
             ...(mixed && i % 2 ? { image: true } : {}),
           })),
@@ -119,10 +120,10 @@ test(
         consent: mixed,
         idempotencyKey: crypto.randomUUID(),
       });
-      for (let i = 0; i < 10; i++) j = await call({ op: "step", id: j.id });
+      for (let i = 0; i < pageCount / 2; i++) j = await call({ op: "step", id: j.id });
       assert.equal(j.state, "ready", j.error);
-      assert.equal(j.completedPages, 20);
-      for (let page = 1; page <= 20; page++)
+      assert.equal(j.completedPages, pageCount);
+      for (let page = 1; page <= pageCount; page++)
         j = await call({
           op: "review",
           action: "review",
@@ -145,11 +146,11 @@ test(
         reviewedIssues: [...new Set(j.pageRefs.flatMap((p) => p.issues))],
       });
       const snapshot = await call({ op: "snapshot" });
-      assert.equal(snapshot.guideRefs.at(-1).pageCount, 20);
+      assert.equal(snapshot.guideRefs.at(-1).pageCount, pageCount);
       assert.ok(
         snapshot.policies
           .filter((p) => p.fileId)
-          .some((p) => p.content.includes("native clause 20.")),
+          .some((p) => p.content.includes(`native clause ${pageCount}.`)),
       );
     }
     assert.equal(calls, 10);

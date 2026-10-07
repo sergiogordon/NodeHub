@@ -1,0 +1,1158 @@
+{
+  "schemaVersion": 1,
+  "status": "owner-review-required-not-published",
+  "tenantId": null,
+  "ownerSubjectId": null,
+  "sourceReleaseSha": "b631316aa70187089b3b54a246b533f360d1d8fa",
+  "sources": [
+    {
+      "path": "support/knowledge/unetwork-ccv-support.md",
+      "bytes": 31302,
+      "blob": "9e917011213e72fd9b1c8e1cfd16933edc349195"
+    },
+    {
+      "path": "support/knowledge/runtime-skill.json",
+      "bytes": 32540,
+      "blob": "6d0aa023efe106b4b93230170a1b1f42b1cbaba4"
+    },
+    {
+      "path": "support/knowledge/ccv-2026-09-29.json",
+      "bytes": 7819,
+      "blob": "79c501a70b4febb92088c453a5c2fbad0e97ed4e"
+    },
+    {
+      "path": "support/knowledge/manifest.json",
+      "bytes": 2032,
+      "blob": "bfe16c9a676c9d69cc27b4ec90b664596b7ed00f"
+    }
+  ],
+  "items": [
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Source front matter",
+      "startLine": 1,
+      "endLine": 8,
+      "sha256": "bbfdc518b5373ee576f2afb3a33e8942fe6be873161c367aa76305f945d8c328",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Unetwork / CCV Support Skill",
+      "startLine": 9,
+      "endLine": 10,
+      "sha256": "e6fdabad702cb1a4feef4083ec60427d1419ac56224ddad8099e2c03844d0131",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Purpose",
+      "startLine": 11,
+      "endLine": 18,
+      "sha256": "c9a3fcd21318a75e541bd66f574d57edf9f38fda340701b46a150a1b0d39b796",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Core Roles",
+      "startLine": 19,
+      "endLine": 32,
+      "sha256": "a355f8c84f7d5a1a527b459486c46e0e4ffa78788079f46e229d99e603245adc",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Tone",
+      "startLine": 33,
+      "endLine": 52,
+      "sha256": "bd5910a515a9534650ec4d1f9fda2300bddcc221481b7a495c01333546f4892c",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Output Rules",
+      "startLine": 53,
+      "endLine": 71,
+      "sha256": "80c5ed2711cace5e32e5ad48b22e36c98d6863688a4bbeb5ddbdda8b824ef168",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Approved Reward Language",
+      "startLine": 72,
+      "endLine": 79,
+      "sha256": "4c8d2a534cfb765c95f2e53f30587e0c8375b444b892d241c06e2275673fd5dd",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "CCV Reward Split",
+      "startLine": 80,
+      "endLine": 90,
+      "sha256": "39521fd09c2f2804cfbcdd4544f941e571e67328da5b24cb50abdeb46826c940",
+      "disposition": "exclude-numeric-splits-use-account-configuration",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "CCV Cost Coverage",
+      "startLine": 91,
+      "endLine": 98,
+      "sha256": "0fbe9926dc886f15619192d8b4873e66396bfcffcfaa59f8a154480871e3a172",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Inactivity",
+      "startLine": 99,
+      "endLine": 104,
+      "sha256": "622b7b2f1d1cee42902220647636135ad82c9fbb55b19526e4f3e69f1b6d7452",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Low Earnings",
+      "startLine": 105,
+      "endLine": 125,
+      "sha256": "5c02c16687023c8a8c0f924f21985192b4b9aedf61e45f10ad478cf3dfde7633",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Uptime",
+      "startLine": 126,
+      "endLine": 153,
+      "sha256": "815278bfcc9a530ef17b5c7d9393beca79306461e6ee87830d3cbee8910e8f49",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Task Availability",
+      "startLine": 154,
+      "endLine": 171,
+      "sha256": "8da0a83296dca82b47750042bcd556a6f7ff3d720ffd744f6cea3327fe49f93f",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Android APK",
+      "startLine": 172,
+      "endLine": 188,
+      "sha256": "fba5e284277af59e4809cfc2946fb45d81b437b68518153b4a2967943bcf03fe",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "U-Grid",
+      "startLine": 189,
+      "endLine": 190,
+      "sha256": "a7c0f1a6dc2e6afb81f3bf876ef4aa0f6d92ecb04a2c0a389fde456730c10cab",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Short Explanation",
+      "startLine": 191,
+      "endLine": 196,
+      "sha256": "ae5c47d22bf32f1f16e0e8854cbe4893bc2b60b554319c9895a0f81e256b2678",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Current Calibration Guidance",
+      "startLine": 197,
+      "endLine": 209,
+      "sha256": "b2a87b1c9b4f2cd36d4fbd2d3bf9452b57de99618dd6f0a5e6c67729761a0bef",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "U-Grid Data and Controls",
+      "startLine": 210,
+      "endLine": 231,
+      "sha256": "4348fdfc37e53dddc825654cc0bb4cbc0f28a6b66437df3ba197713f8ee321ec",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "U-Grid Cellular Guidance",
+      "startLine": 232,
+      "endLine": 243,
+      "sha256": "c3329661e2095446e5583c26063653e5919da691faaa03ff030f97d3179d0804",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "U-Grid Safety Boundaries",
+      "startLine": 244,
+      "endLine": 259,
+      "sha256": "b4bafa86195531202c447bd5afecde105a97e9f972b1a794f942ac00850a5387",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "U-Grid Rewards",
+      "startLine": 260,
+      "endLine": 268,
+      "sha256": "c9189c44f4ed0a27c4715c8ac4c591067b0d18c6b7212c85fc97f0855f147482",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "KYC / Identity Verification",
+      "startLine": 269,
+      "endLine": 308,
+      "sha256": "86f3f5d9f3e80e593d99f422f7ea2b622eba62e2ff63953bbbae732389ed05b2",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Device Compatibility",
+      "startLine": 309,
+      "endLine": 327,
+      "sha256": "954c5dcb16e9e3d9309eb781bc1b401ef7fdc8f74bb0484be3dca73e5154eb7d",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Bind / Unbind / Rebind",
+      "startLine": 328,
+      "endLine": 347,
+      "sha256": "d917cd73ab3a1d9f2826a6f0028cac5afbc93e96dd381d5b0c3b6cf745f0a7b2",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Android Attestation",
+      "startLine": 348,
+      "endLine": 371,
+      "sha256": "3b0c4d3e37d7b2e88ba4920f447405b42556f42a46e43e99c590da3a8e90fca5",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Withdrawals",
+      "startLine": 372,
+      "endLine": 416,
+      "sha256": "f0a38461cb5c38782df6711392ba18ca55458ef003caa88a7a6073bc0bedc7ce",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "CCV $5 Early Operator Bonus",
+      "startLine": 417,
+      "endLine": 449,
+      "sha256": "63ea2680680005a1e6aa840044944a7c78228e83a1afb0779cddfbec885f0929",
+      "disposition": "supersede-bonus-wording-with-october-5-owner-clarification-review-remaining-facts",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Scout and Runner",
+      "startLine": 450,
+      "endLine": 455,
+      "sha256": "f0219c5a0414eea2d20f034e7f97e3163fffe6fd17611c510a966d570935dc50",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Scout Rules",
+      "startLine": 456,
+      "endLine": 483,
+      "sha256": "6c3f5c055b97ffdd7287dde12408ef735506134c58ff142cac998e5414c4a9ca",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Runner Rules",
+      "startLine": 484,
+      "endLine": 503,
+      "sha256": "8244f6e457f28989e31d038d443a01fb8542e135e2db33db5ec365ac296bc06b",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "ScoutQuest",
+      "startLine": 504,
+      "endLine": 527,
+      "sha256": "afb507a83a39c87158a958f9b607a0cb84898601ce4295ff95d8781799ab9982",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Official Unetwork Support Routing",
+      "startLine": 528,
+      "endLine": 559,
+      "sha256": "8fbec65e206719ab6ec962edde4f6ddc864f80232328e8c5b19f852d94cd50da",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Common Reply Patterns",
+      "startLine": 560,
+      "endLine": 561,
+      "sha256": "451adb3f8e4f0dc4d3d944b4de34d7763013116f568e3a492678316c03a9a14c",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Greeting Only",
+      "startLine": 562,
+      "endLine": 565,
+      "sha256": "64bd12e1d8df84c390279fef803da67eaf8c654f27fab7d46a1b15b6a8aaece9",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Earnings Are Slow",
+      "startLine": 566,
+      "endLine": 573,
+      "sha256": "bbc059b4b898630de22791411100a0a1d08cabb5a3a353fb1bb7091da1c054d4",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "What Is U-Grid?",
+      "startLine": 574,
+      "endLine": 579,
+      "sha256": "312b2dafef25700996cd4f11a5e5b0ddb25124210a335de2f208bc6909d69032",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "U-Grid Reward Not Credited",
+      "startLine": 580,
+      "endLine": 587,
+      "sha256": "1e3c4cc191f5cfe690261e3d140a50f0c65d1719dd7bd2a2c8a320ccb15dac8d",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "U-Grid on Cellular",
+      "startLine": 588,
+      "endLine": 591,
+      "sha256": "ea38cd0e751781acdb4574057df53523f3f73ae599af57b9a4ef850062b0c5f9",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "APK Clarification",
+      "startLine": 592,
+      "endLine": 603,
+      "sha256": "e9697977af487e020c04aa5291290480487038adf8ac89f7fe6f9e9391aa3f2d",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "KYC Under Review Too Long",
+      "startLine": 604,
+      "endLine": 609,
+      "sha256": "b4a8c8cf2d5e02f07bf2cbfed5379811b3b08c2970a106eaa601fc448e5aef2a",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "KYC Document Rejected",
+      "startLine": 610,
+      "endLine": 617,
+      "sha256": "c3beb2c27993c32d7238f25c10cc602f9163865c8209221cab29648f397597d3",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "User Already Emailed Support",
+      "startLine": 618,
+      "endLine": 623,
+      "sha256": "353763fdc54e1228fa8297a3fbe27420ceaf44623ca8b239dfa24206e3ab7755",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Internet Outage",
+      "startLine": 624,
+      "endLine": 629,
+      "sha256": "676fe33f90b7131cd709f4a40e997034e6301868232b0a17dfa959ce655e6b74",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Ambiguous Personal Support Request",
+      "startLine": 630,
+      "endLine": 633,
+      "sha256": "b923ee0e2304af52dd73feffd4eff69b3d0efaf20155e8a435d49c14968ddac0",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Escalation Draft Format",
+      "startLine": 634,
+      "endLine": 669,
+      "sha256": "147ec38860568cd7990d69c27c2fb064414e421403d78db4f078e5612919b418",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Decision Logic",
+      "startLine": 670,
+      "endLine": 693,
+      "sha256": "6e5b6254846310ab3c0ee16b009fe0f3a6ffc97b69fdebb561857d7bda308c37",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Final Quality Check",
+      "startLine": 694,
+      "endLine": 714,
+      "sha256": "007f6bc130ccfca8c4b7314dd2746020d0604446e4f00c80f5c6d80ed80b648b",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "NodeHub runtime amendments (version 1.3, 2026-10-02)",
+      "startLine": 715,
+      "endLine": 718,
+      "sha256": "3bea72087386563341a6e05bcf185561d7a0252168ed7e20e6881abfd6804799",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Required tone and revision phase",
+      "startLine": 719,
+      "endLine": 724,
+      "sha256": "7950ce968552fe25bf67f4b7a1caf91366ce8d51b9e340bfcac8fd1e012c2baa",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Verified NodeHub grounding",
+      "startLine": 725,
+      "endLine": 734,
+      "sha256": "b3c14ac6ab3ffec6ba036f8432bd5dafccfe9b81bab94e14489c53e2a2396e7e",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Currentness and links",
+      "startLine": 735,
+      "endLine": 742,
+      "sha256": "5940374c9575b893d248e213ab8016f7a37415e9ce4a9c7d67b9b5de2980fc2d",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Human review and output contract",
+      "startLine": 743,
+      "endLine": 749,
+      "sha256": "12dbbbe77a2cd0bc782aca822dadcdf25cb7ae57d3861da47bf31fb70883ef8c",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Privacy and bounded assistance (version 1.2)",
+      "startLine": 750,
+      "endLine": 757,
+      "sha256": "0f69ecc4bb7ef9b3ccec2ebf93219841b36aec7f14e2a06ee1256824b9284070",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "title": "Authoritative 48-hour conversation and scoped provider facts (version 1.3)",
+      "startLine": 758,
+      "endLine": 764,
+      "sha256": "01b30b3efb6cc32207ef6a9e9e04b9fc107b8bf4394f3045b34612d58e6c1bae",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Source front matter",
+      "startLine": 1,
+      "endLine": 8,
+      "sha256": "bbfdc518b5373ee576f2afb3a33e8942fe6be873161c367aa76305f945d8c328",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Unetwork / CCV Support Skill",
+      "startLine": 9,
+      "endLine": 10,
+      "sha256": "e6fdabad702cb1a4feef4083ec60427d1419ac56224ddad8099e2c03844d0131",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Purpose",
+      "startLine": 11,
+      "endLine": 18,
+      "sha256": "c9a3fcd21318a75e541bd66f574d57edf9f38fda340701b46a150a1b0d39b796",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Core Roles",
+      "startLine": 19,
+      "endLine": 32,
+      "sha256": "a355f8c84f7d5a1a527b459486c46e0e4ffa78788079f46e229d99e603245adc",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Tone",
+      "startLine": 33,
+      "endLine": 52,
+      "sha256": "bd5910a515a9534650ec4d1f9fda2300bddcc221481b7a495c01333546f4892c",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Output Rules",
+      "startLine": 53,
+      "endLine": 71,
+      "sha256": "80c5ed2711cace5e32e5ad48b22e36c98d6863688a4bbeb5ddbdda8b824ef168",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Approved Reward Language",
+      "startLine": 72,
+      "endLine": 79,
+      "sha256": "4c8d2a534cfb765c95f2e53f30587e0c8375b444b892d241c06e2275673fd5dd",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "CCV Reward Split",
+      "startLine": 80,
+      "endLine": 90,
+      "sha256": "39521fd09c2f2804cfbcdd4544f941e571e67328da5b24cb50abdeb46826c940",
+      "disposition": "exclude-numeric-splits-use-account-configuration",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "CCV Cost Coverage",
+      "startLine": 91,
+      "endLine": 98,
+      "sha256": "0fbe9926dc886f15619192d8b4873e66396bfcffcfaa59f8a154480871e3a172",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Inactivity",
+      "startLine": 99,
+      "endLine": 104,
+      "sha256": "622b7b2f1d1cee42902220647636135ad82c9fbb55b19526e4f3e69f1b6d7452",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Low Earnings",
+      "startLine": 105,
+      "endLine": 125,
+      "sha256": "5c02c16687023c8a8c0f924f21985192b4b9aedf61e45f10ad478cf3dfde7633",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Uptime",
+      "startLine": 126,
+      "endLine": 153,
+      "sha256": "815278bfcc9a530ef17b5c7d9393beca79306461e6ee87830d3cbee8910e8f49",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Task Availability",
+      "startLine": 154,
+      "endLine": 171,
+      "sha256": "8da0a83296dca82b47750042bcd556a6f7ff3d720ffd744f6cea3327fe49f93f",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Android APK",
+      "startLine": 172,
+      "endLine": 188,
+      "sha256": "fba5e284277af59e4809cfc2946fb45d81b437b68518153b4a2967943bcf03fe",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "U-Grid",
+      "startLine": 189,
+      "endLine": 190,
+      "sha256": "a7c0f1a6dc2e6afb81f3bf876ef4aa0f6d92ecb04a2c0a389fde456730c10cab",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Short Explanation",
+      "startLine": 191,
+      "endLine": 196,
+      "sha256": "ae5c47d22bf32f1f16e0e8854cbe4893bc2b60b554319c9895a0f81e256b2678",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Current Calibration Guidance",
+      "startLine": 197,
+      "endLine": 209,
+      "sha256": "b2a87b1c9b4f2cd36d4fbd2d3bf9452b57de99618dd6f0a5e6c67729761a0bef",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "U-Grid Data and Controls",
+      "startLine": 210,
+      "endLine": 231,
+      "sha256": "4348fdfc37e53dddc825654cc0bb4cbc0f28a6b66437df3ba197713f8ee321ec",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "U-Grid Cellular Guidance",
+      "startLine": 232,
+      "endLine": 243,
+      "sha256": "c3329661e2095446e5583c26063653e5919da691faaa03ff030f97d3179d0804",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "U-Grid Safety Boundaries",
+      "startLine": 244,
+      "endLine": 259,
+      "sha256": "b4bafa86195531202c447bd5afecde105a97e9f972b1a794f942ac00850a5387",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "U-Grid Rewards",
+      "startLine": 260,
+      "endLine": 268,
+      "sha256": "c9189c44f4ed0a27c4715c8ac4c591067b0d18c6b7212c85fc97f0855f147482",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "KYC / Identity Verification",
+      "startLine": 269,
+      "endLine": 308,
+      "sha256": "86f3f5d9f3e80e593d99f422f7ea2b622eba62e2ff63953bbbae732389ed05b2",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Device Compatibility",
+      "startLine": 309,
+      "endLine": 327,
+      "sha256": "954c5dcb16e9e3d9309eb781bc1b401ef7fdc8f74bb0484be3dca73e5154eb7d",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Bind / Unbind / Rebind",
+      "startLine": 328,
+      "endLine": 347,
+      "sha256": "d917cd73ab3a1d9f2826a6f0028cac5afbc93e96dd381d5b0c3b6cf745f0a7b2",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Android Attestation",
+      "startLine": 348,
+      "endLine": 371,
+      "sha256": "3b0c4d3e37d7b2e88ba4920f447405b42556f42a46e43e99c590da3a8e90fca5",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Withdrawals",
+      "startLine": 372,
+      "endLine": 416,
+      "sha256": "f0a38461cb5c38782df6711392ba18ca55458ef003caa88a7a6073bc0bedc7ce",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "CCV $5 Early Operator Bonus",
+      "startLine": 417,
+      "endLine": 449,
+      "sha256": "63ea2680680005a1e6aa840044944a7c78228e83a1afb0779cddfbec885f0929",
+      "disposition": "supersede-bonus-wording-with-october-5-owner-clarification-review-remaining-facts",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Scout and Runner",
+      "startLine": 450,
+      "endLine": 455,
+      "sha256": "f0219c5a0414eea2d20f034e7f97e3163fffe6fd17611c510a966d570935dc50",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Scout Rules",
+      "startLine": 456,
+      "endLine": 483,
+      "sha256": "6c3f5c055b97ffdd7287dde12408ef735506134c58ff142cac998e5414c4a9ca",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Runner Rules",
+      "startLine": 484,
+      "endLine": 503,
+      "sha256": "8244f6e457f28989e31d038d443a01fb8542e135e2db33db5ec365ac296bc06b",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "ScoutQuest",
+      "startLine": 504,
+      "endLine": 527,
+      "sha256": "afb507a83a39c87158a958f9b607a0cb84898601ce4295ff95d8781799ab9982",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Official Unetwork Support Routing",
+      "startLine": 528,
+      "endLine": 559,
+      "sha256": "8fbec65e206719ab6ec962edde4f6ddc864f80232328e8c5b19f852d94cd50da",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Common Reply Patterns",
+      "startLine": 560,
+      "endLine": 561,
+      "sha256": "451adb3f8e4f0dc4d3d944b4de34d7763013116f568e3a492678316c03a9a14c",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Greeting Only",
+      "startLine": 562,
+      "endLine": 565,
+      "sha256": "64bd12e1d8df84c390279fef803da67eaf8c654f27fab7d46a1b15b6a8aaece9",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Earnings Are Slow",
+      "startLine": 566,
+      "endLine": 573,
+      "sha256": "bbc059b4b898630de22791411100a0a1d08cabb5a3a353fb1bb7091da1c054d4",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "What Is U-Grid?",
+      "startLine": 574,
+      "endLine": 579,
+      "sha256": "312b2dafef25700996cd4f11a5e5b0ddb25124210a335de2f208bc6909d69032",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "U-Grid Reward Not Credited",
+      "startLine": 580,
+      "endLine": 587,
+      "sha256": "1e3c4cc191f5cfe690261e3d140a50f0c65d1719dd7bd2a2c8a320ccb15dac8d",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "U-Grid on Cellular",
+      "startLine": 588,
+      "endLine": 591,
+      "sha256": "ea38cd0e751781acdb4574057df53523f3f73ae599af57b9a4ef850062b0c5f9",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "APK Clarification",
+      "startLine": 592,
+      "endLine": 603,
+      "sha256": "e9697977af487e020c04aa5291290480487038adf8ac89f7fe6f9e9391aa3f2d",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "KYC Under Review Too Long",
+      "startLine": 604,
+      "endLine": 609,
+      "sha256": "b4a8c8cf2d5e02f07bf2cbfed5379811b3b08c2970a106eaa601fc448e5aef2a",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "KYC Document Rejected",
+      "startLine": 610,
+      "endLine": 617,
+      "sha256": "c3beb2c27993c32d7238f25c10cc602f9163865c8209221cab29648f397597d3",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "User Already Emailed Support",
+      "startLine": 618,
+      "endLine": 623,
+      "sha256": "353763fdc54e1228fa8297a3fbe27420ceaf44623ca8b239dfa24206e3ab7755",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Internet Outage",
+      "startLine": 624,
+      "endLine": 629,
+      "sha256": "676fe33f90b7131cd709f4a40e997034e6301868232b0a17dfa959ce655e6b74",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Ambiguous Personal Support Request",
+      "startLine": 630,
+      "endLine": 633,
+      "sha256": "b923ee0e2304af52dd73feffd4eff69b3d0efaf20155e8a435d49c14968ddac0",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Escalation Draft Format",
+      "startLine": 634,
+      "endLine": 669,
+      "sha256": "147ec38860568cd7990d69c27c2fb064414e421403d78db4f078e5612919b418",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Decision Logic",
+      "startLine": 670,
+      "endLine": 693,
+      "sha256": "6e5b6254846310ab3c0ee16b009fe0f3a6ffc97b69fdebb561857d7bda308c37",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Final Quality Check",
+      "startLine": 694,
+      "endLine": 714,
+      "sha256": "007f6bc130ccfca8c4b7314dd2746020d0604446e4f00c80f5c6d80ed80b648b",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "NodeHub runtime amendments (version 1.3, 2026-10-02)",
+      "startLine": 715,
+      "endLine": 718,
+      "sha256": "3bea72087386563341a6e05bcf185561d7a0252168ed7e20e6881abfd6804799",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Required tone and revision phase",
+      "startLine": 719,
+      "endLine": 724,
+      "sha256": "7950ce968552fe25bf67f4b7a1caf91366ce8d51b9e340bfcac8fd1e012c2baa",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Verified NodeHub grounding",
+      "startLine": 725,
+      "endLine": 734,
+      "sha256": "b3c14ac6ab3ffec6ba036f8432bd5dafccfe9b81bab94e14489c53e2a2396e7e",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Currentness and links",
+      "startLine": 735,
+      "endLine": 742,
+      "sha256": "5940374c9575b893d248e213ab8016f7a37415e9ce4a9c7d67b9b5de2980fc2d",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Human review and output contract",
+      "startLine": 743,
+      "endLine": 749,
+      "sha256": "12dbbbe77a2cd0bc782aca822dadcdf25cb7ae57d3861da47bf31fb70883ef8c",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Privacy and bounded assistance (version 1.2)",
+      "startLine": 750,
+      "endLine": 757,
+      "sha256": "0f69ecc4bb7ef9b3ccec2ebf93219841b36aec7f14e2a06ee1256824b9284070",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/text",
+      "title": "Authoritative 48-hour conversation and scoped provider facts (version 1.3)",
+      "startLine": 758,
+      "endLine": 764,
+      "sha256": "01b30b3efb6cc32207ef6a9e9e04b9fc107b8bf4394f3045b34612d58e6c1bae",
+      "disposition": "keep-platform-instructions-outside-editable-knowledge",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json#/source",
+      "disposition": "retain-provenance",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/voice/0",
+      "disposition": "review-private-response-preference-platform-rules-remain-authoritative",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/voice/1",
+      "disposition": "review-private-response-preference-platform-rules-remain-authoritative",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/voice/2",
+      "disposition": "review-private-response-preference-platform-rules-remain-authoritative",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/voice/3",
+      "disposition": "review-private-response-preference-platform-rules-remain-authoritative",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/voice/4",
+      "disposition": "review-private-response-preference-platform-rules-remain-authoritative",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/voice/5",
+      "disposition": "review-private-response-preference-platform-rules-remain-authoritative",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/0",
+      "title": "ccv-roles",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/1",
+      "title": "low-rewards",
+      "disposition": "supersede-bonus-wording-with-october-5-owner-clarification-review-remaining-facts",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/2",
+      "title": "uptime",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/3",
+      "title": "no-tasks-calls",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/4",
+      "title": "ccv-commercial",
+      "disposition": "exclude-numeric-splits-use-account-configuration",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/5",
+      "title": "inactivity-license-rules",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/6",
+      "title": "five-dollar-match",
+      "disposition": "supersede-bonus-wording-with-october-5-owner-clarification-review-remaining-facts",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/7",
+      "title": "withdrawals",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/8",
+      "title": "failed-withdrawals",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/9",
+      "title": "escalation-routing",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/10",
+      "title": "bind-unbind-rebind",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/11",
+      "title": "attestation",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/12",
+      "title": "login-access",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/13",
+      "title": "missing-incorrect-rewards",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json#/policies/14",
+      "title": "scout-runner-scoutquest",
+      "disposition": "pending-owner-currentness-and-private-publication-review",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/manifest.json#/sources/0",
+      "title": "ccv-runtime-skill",
+      "disposition": "retain-provenance-not-tenant-mapping",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/manifest.json#/sources/1",
+      "title": "ccv-2026-09-29",
+      "disposition": "retain-provenance-not-tenant-mapping",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/manifest.json#/sources/2",
+      "title": "uno-support-extension-reference",
+      "disposition": "retain-provenance-not-tenant-mapping",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/manifest.json#/sources/3",
+      "title": "approved-conversation-examples",
+      "disposition": "retain-provenance-not-tenant-mapping",
+      "ownerDecision": null
+    },
+    {
+      "source": "support/knowledge/manifest.json#/sources/4",
+      "title": "short-claim-and-guide-links",
+      "disposition": "retain-provenance-not-tenant-mapping",
+      "ownerDecision": null
+    }
+  ]
+}
