@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CircleCheckBig, Info, LoaderCircle, LockKeyhole, Megaphone, RefreshCw, Send, ShieldCheck, Trash2, Users, X } from "lucide-react";
 import {
   confirmLicenseBroadcast,
@@ -19,7 +19,6 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 
 const MAX_BROADCAST_LENGTH = 5000;
-const Community = lazy(() => import("./broadcast-community").then(module => ({ default: module.BroadcastCommunity })));
 
 function shortLicenseId(value: string) {
   return value.length > 20 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
@@ -84,7 +83,7 @@ type SendState =
   | { phase: "sent"; result: LicenseBroadcastResult }
   | { phase: "unconfirmed"; result?: LicenseBroadcastResult };
 
-export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onClose, communityAvailable = false, onCommunityReviewCount }: { onCommunityReviewCount?: (count: number) => void; communityAvailable?: boolean; identity: string; revision: number; onUnauthorized: () => void; onClose: () => void }) {
+export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onClose }: { identity: string; revision: number; onUnauthorized: () => void; onClose: () => void }) {
   const [audience, setAudience] = useState<LicenseBroadcastAudienceId>(LICENSE_BROADCAST_AUDIENCES[0].id);
   const [draft, setDraft] = useState("");
   const [resource, setResource] = useState<Resource<LicenseBroadcastAudienceData> | null>(null);
@@ -213,7 +212,6 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
       </div>
     </CardHeader>
     <CardContent className="message-broadcast-body">
-      {communityAvailable && <Suspense fallback={<p role="status">Loading community manager…</p>}><Community key={identity} onUnauthorized={onUnauthorized} onReviewCount={onCommunityReviewCount} /></Suspense>}
       <fieldset className="message-broadcast-audience">
         <legend>Who should receive this broadcast</legend>
         {LICENSE_BROADCAST_AUDIENCES.map(option => <label key={option.id} className={`message-broadcast-option ${audience === option.id ? "is-selected" : ""}`}>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { isValidOperatorContextQuery, parseOperatorContext, type OperatorContext } from "./operator-context.ts";
 
-export type DashboardPage = "Overview" | "Nodes" | "Licenses" | "Insights" | "Trends" | "Rewards" | "Messages" | "License Pass" | "Tasks" | "Bridge" | "Security" | "Settings";
+export type DashboardPage = "Overview" | "Nodes" | "Licenses" | "Insights" | "Trends" | "Rewards" | "Messages" | "Community Manager" | "License Pass" | "Tasks" | "Bridge" | "Security" | "Settings";
 export type DashboardPageDefinition = { name: DashboardPage; href: string; description: string };
 export type DashboardNavigationGroup = { label: "Operate" | "Analyze" | "Support & distribution" | "System"; pages: readonly DashboardPageDefinition[] };
 
@@ -16,6 +16,7 @@ const ANALYZE_PAGES = [
   { name: "Rewards", href: "#/rewards", description: "Your earnings, allocations, and payout history." },
 ] as const satisfies readonly DashboardPageDefinition[];
 const SUPPORT_PAGES = [
+  { name: "Community Manager", href: "#/community-manager", description: "NodeHub community care for your ULOs, with private cadence, protections and owner review." },
   { name: "Messages", href: "#/messages", description: "Review account messaging status and unread activity." },
   { name: "License Pass", href: "#/license-pass", description: "Hand a usable license to a new device as a link or a website embed." },
   { name: "Tasks", href: "#/tasks", description: "Inspect provider-reported task allocations and coverage." },

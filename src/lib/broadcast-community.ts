@@ -73,7 +73,7 @@ export async function requestCommunitySummary(signal?: AbortSignal) {
 }
 export function communityError(error: unknown) {
   const key = error instanceof LicenseMessagingError ? error.code : '';
-  return ({ COMMUNITY_OWNER_REQUIRED:'Only the account owner can manage community broadcasts.', COMMUNITY_RECHECK_REQUIRED:'The conversation or controls changed. Refresh and prepare a new preview.',
+  return ({ COMMUNITY_OWNER_REQUIRED:'Only the account owner can manage Community Manager.', COMMUNITY_RECHECK_REQUIRED:'The conversation or controls changed. Refresh and prepare a new preview.',
     COMMUNITY_UNSUBSCRIBE_ACTIVE:'This ULO asked to stop messages. Community planning remains muted.',
     COMMUNITY_STATE_CHANGED:'Another request changed this review. Refresh before continuing.', COMMUNITY_REVIEW_EXPIRED:'This review expired. Refresh and prepare a new preview.',
     COMMUNITY_LIMIT_OR_STATE_CHANGED:'A review limit or recipient protection blocked this preview. Refresh to inspect the current state.',

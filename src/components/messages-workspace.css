@@ -244,36 +244,3 @@
 @media (max-width: 420px) {
   .message-inbox-summary { gap: .55rem .9rem; }
 }
-.community-broadcast {
-  --community-section-space: 1.25rem;
-  --community-gap: .75rem;
-  --community-field-gap: .5rem;
-  --community-field-width: 13rem;
-  --community-text-size: .875rem;
-  padding-bottom: var(--community-section-space);
-  border-bottom: 1px solid var(--border);
-}
-.community-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--community-field-width)), 1fr));
-  gap: var(--community-gap);
-}
-.community-fields label {
-  display: grid;
-  gap: var(--community-field-gap);
-  font-size: var(--community-text-size);
-  color: var(--text-muted);
-}
-.community-review-list { display: grid; gap: var(--community-gap); }
-.community-review-list > li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--community-gap);
-  padding-block: var(--community-gap);
-  border-top: 1px solid var(--border);
-  font-size: var(--community-text-size);
-  overflow-wrap: anywhere;
-}
-.community-review-list > .community-review-item { display: grid; }

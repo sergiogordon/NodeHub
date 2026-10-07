@@ -1,7 +1,8 @@
-# ULO community manager in Broadcasts
+# NodeHub Community Manager
 
-This branch adds community planning and owner QA review to NodeHub's existing
-Broadcasts workspace. It welcomes recent enrollments and prepares useful help
+This branch adds a standalone **Community Manager** feature to NodeHub at
+`#/community-manager`, with its own owner navigation, settings and QA review.
+It reuses the existing messaging, audience discovery and durable outbox internally. It welcomes recent enrollments and prepares useful help
 after previous engagement. It uses existing NodeHub ULO conversations. No email,
 SMS or paid model call is made. The internal delivery processor is implemented
 and tested with synthetic providers; production community delivery stays disabled.
@@ -15,8 +16,8 @@ disabled-by-default policies until they configure their own community planning.
 
 1. Inspect existing Broadcasts, owned-license messaging, tenant membership,
    support contexts, automation queue and encrypted outbox on verified main.
-2. Extend Broadcasts with private cadence controls, bounded recipient checks,
-   explainable previews and an owner-only QA queue.
+2. Create a standalone NodeHub Community Manager page with private cadence
+   controls, bounded recipient checks, explainable previews and owner-only QA.
 3. Persist tenant/ULO engagement, shared contact cooldowns, policy revisions,
    reservations and review claims with encrypted D1 CAS.
 4. Prepare a bounded planner using the existing queue, while leaving its
@@ -74,9 +75,13 @@ a support question. Owner Resume cannot undo a customer's unsubscribe.
   mutes and unresolved delivery barriers remain. Storage stops safely at one
   hundred checks per tenant/local day and 2,048 retained jobs per tenant. No
   unbounded purge or standing production retention job is created.
-- Owner-only UI uses the existing design, lazy loading and native labeled controls.
-  Messages exposes an unread community-review action. Account settings points to
-  Messages → Broadcasts. Unsaved controls prevent preview preparation.
+- The owner-only `#/community-manager` page uses the existing design and lazy
+  loading. Review queue, Recipients and Settings are separate views; explanation
+  identifies it as a NodeHub feature. Desktop/mobile navigation, Messages unread
+  alerts and Account settings open this page directly. Unavailable/non-owner
+  routes mount no private controls and issue no community request. Broadcasts no
+  longer embeds this UI. Unsaved customizations survive view changes and immediate
+  mute actions, and block new preview preparation until saved.
 - `server/broadcast-community-delivery.mjs` processes one approved recipient at a
   time through the existing reviewed single-thread messaging contract. It never
   invokes the refused mass-send command. Review approval alone cannot dispatch.
@@ -185,12 +190,15 @@ Browser evidence: [report](community-manager-evidence/report.json),
 [375px](community-manager-evidence/community-375.png),
 [768px](community-manager-evidence/community-768.png),
 [1280px](community-manager-evidence/community-1280.png),
-[1440px](community-manager-evidence/community-1440.png).
+[1440px](community-manager-evidence/community-1440.png),
+[mobile settings](community-manager-evidence/community-settings-375.png),
+[desktop settings](community-manager-evidence/community-settings-1280.png),
+[dark mobile](community-manager-evidence/community-dark-375.png).
 Run `npm run test:messages:community-browser` with the installed Playwright
 module and Chromium executable (override `PLAYWRIGHT_MODULE` and
 `PLAYWRIGHT_EXECUTABLE` where needed). All provider data is synthetic.
 
-## Continuation verification
+## Delivery continuation verification at c158016
 
 The continuation exercises discovery → durable planner → owner QA → finite
 activation → existing outbox → provider readback → receipt/cooldown. Ten delivery
@@ -213,7 +221,7 @@ Final local evidence for the continuation (the draft PR records the exact head):
   test intercepts all outbound traffic; it establishes local CAS/receipt behavior,
   not live provider acceptance or Worker CPU usage.
 - The browser rerun passed all 25 checks at 375/768/1280/1440 widths with zero
-  browser errors. The linked evidence is refreshed from that run.
+  browser errors. Updated standalone page evidence follows below.
 - Staging Worker `--dry-run` exited 0: 1,498.69 KiB bundle / 324.63 KiB gzip.
   This did not deploy or apply a remote migration.
 
@@ -226,6 +234,30 @@ was edited.
 | Planning, QA, bounded internal delivery, outbox recovery and neutral knowledge seam | Implemented and verified locally with synthetic providers; production gates remain false. |
 | Real published tenant knowledge | One BFF binding awaits PR #60's reviewed module/schema integration, as specified above. |
 | Deployment and live outreach | Separate release acceptance, CPU/schema validation and explicit finite activation remain required; none was performed. |
+
+## Standalone page verification
+
+Community Manager is now a separate product workspace. It retains the same private
+policy, recipient protections, review records, knowledge seam and durable delivery
+system. No delivery path or migration was added for the presentation change.
+
+- Full local `NODE_OPTIONS=--use-env-proxy npm run verify` exited 0: lint, typecheck,
+  build, **1,385 application + 130 script tests**, all audits and public read-only
+  canaries passed. Source coverage remains complete (85 assets, no missing names).
+- Independent GPT 6.1 Sol HIGH review passed **65/65** targeted rendered-component,
+  navigation, client and BFF tests; no unresolved concrete findings. The actual
+  owner route, private navigation, lazy mounting, draft retention and removal from
+  Broadcasts were inspected.
+- The browser harness uses actual DashboardShell, hash navigation, Messages,
+  Community Manager and the SQLite service with synthetic provider reads. **46
+  checks** cover 375/768/1280/1440 widths, keyboard navigation/save, own settings,
+  pause/resume, useful/suppressed previews, direct unread-alert routing, QA approval,
+  immediate mute with unsaved settings, theme tokens, back/reload, Broadcasts
+  separation and non-owner routing with zero private requests. Zero browser errors;
+  no dispatch, provider POST, inference or automation call. Screenshots/report above
+  are from this final standalone-page run.
+- Staging Worker dry-run exited 0, **1,498.69 KiB / 324.63 KiB gzip**; it did not
+  deploy. Only disposable fixtures and local files were used.
 
 ## Remaining release and activation decisions
 

@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { DASHBOARD_NAVIGATION, DASHBOARD_PAGES, buildInsightsHash, canonicalizeLegacyHash, pageFromHash, parseInsightsState } from "../src/lib/navigation.ts";
 
 test("all dashboard pages have stable unique navigation URLs", () => {
-  assert.equal(DASHBOARD_PAGES.length, 12);
+  assert.equal(DASHBOARD_PAGES.length, 13);
   assert.deepEqual(DASHBOARD_NAVIGATION.map(group => group.label), ["Operate", "Analyze", "Support & distribution", "System"]);
-  assert.equal(new Set(DASHBOARD_PAGES.map(p => p.href)).size, 12);
+  assert.equal(new Set(DASHBOARD_PAGES.map(p => p.href)).size, 13);
   for (const page of DASHBOARD_PAGES) {
     assert.equal(pageFromHash(page.href), page.name);
     assert.match(page.href, /^#\/[a-z-]+$/);
@@ -36,4 +36,9 @@ test("Insights view and route-local period are validated and build with account 
   assert.deepEqual(parseInsightsState("#/insights?view=invalid"), { view: "overview", period: "7D" });
   assert.equal(buildInsightsHash({ view: "network", period: "90D", context: { window: "7d", licenseId: "owned-1", status: "all" } }), "#/insights?view=network&period=90D&window=7d&license=owned-1");
   assert.equal(buildInsightsHash({ view: "reward-review", period: "7D", context: { window: "7d", licenseId: null, status: "all" } }), "#/insights?view=reward-review&window=7d");
+});
+
+test("Community Manager has its own stable NodeHub route", () => {
+  assert.equal(pageFromHash("#/community-manager"), "Community Manager");
+  assert.equal(pageFromHash("#/community-manager?wallet=foreign"), "Overview");
 });

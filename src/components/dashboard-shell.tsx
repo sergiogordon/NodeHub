@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowLeftRight, ChevronLeft, CircleDot, FileKey2, Gift, LayoutDashboard, ListChecks, LogOut, Menu, MessageSquare, Network, PackageOpen, RefreshCw, Settings2, ShieldCheck, Ticket, TrendingUp, WalletCards, X } from "lucide-react";
+import { Activity, ArrowLeftRight, ChevronLeft, CircleDot, FileKey2, Gift, LayoutDashboard, ListChecks, LogOut, Menu, MessageSquare, Network, PackageOpen, RefreshCw, Settings2, ShieldCheck, Ticket, TrendingUp, WalletCards, UsersRound, X } from "lucide-react";
 import { BrandMark } from "./brand-mark";
 import { Button } from "./ui/button";
 import { ConnectionStatus } from "./account-connection";
@@ -10,13 +10,13 @@ import { operatorContextHref, useOperatorContext, type OperatorContext } from ".
 import { OperatorContextBar } from "./operator-context-bar";
 import type { Theme } from "../lib/theme";
 
-const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, "License Pass": PackageOpen, Messages: MessageSquare, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
+const icons = { Overview: LayoutDashboard, Nodes: Network, Rewards: Gift, Trends: TrendingUp, Insights: Activity, Tasks: ListChecks, "License Pass": PackageOpen, Messages: MessageSquare, "Community Manager": UsersRound, "Network Incentives": Ticket, Bridge: ArrowLeftRight, Licenses: FileKey2, Security: ShieldCheck, Settings: Settings2 };
 
-function NavigationLinks({ active, onNavigate, collapsed = false, context }: { active: DashboardPage; onNavigate?: () => void; collapsed?: boolean; context: OperatorContext }) {
+function NavigationLinks({ active, onNavigate, collapsed = false, context, communityAvailable = false }: { communityAvailable?: boolean; active: DashboardPage; onNavigate?: () => void; collapsed?: boolean; context: OperatorContext }) {
   return <nav aria-label="Primary navigation" className="space-y-1">
     {DASHBOARD_NAVIGATION.map(group => <div key={group.label} className="nav-group">
       {!collapsed && <p className="nav-section-label mb-2 mt-5 first:mt-0">{group.label}</p>}
-      <div className="space-y-1">{group.pages.map(({ name, href }) => {
+      <div className="space-y-1">{group.pages.filter(page => page.name !== "Community Manager" || communityAvailable).map(({ name, href }) => {
         const Icon = icons[name];
         return <a key={name} href={operatorContextHref(href, context)} onClick={onNavigate} title={collapsed ? name : undefined} aria-label={name} aria-current={active === name ? "page" : undefined}
           className={"nav-link flex min-h-11 items-center gap-3 px-3 py-2 font-medium " + (active === name ? "nav-link-active" : "")}>
@@ -33,6 +33,7 @@ function Brand() {
 
 type ShellProps = {
   active: DashboardPage;
+  communityAvailable?: boolean;
   connection: ConnectionPresentation;
   walletLabel: string;
   authenticated: boolean;
@@ -47,7 +48,7 @@ type ShellProps = {
   children: ReactNode;
 };
 
-export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, theme, onToggleTheme, children }: ShellProps) {
+export function DashboardShell({ active, connection, walletLabel, authenticated, busy, loading, onLogout, onConnect, onRefresh, demoMode, theme, onToggleTheme, communityAvailable = false, children }: ShellProps) {
   const { context } = useOperatorContext();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -105,7 +106,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
     <div className="shell-layout flex min-h-screen">
       <aside className={"nav-rail sticky top-0 hidden h-dvh shrink-0 flex-col overflow-y-auto border-r lg:flex" + (collapsed ? " is-collapsed" : "")}>
         <div className="sidebar-brand-row">{!collapsed && <Brand />}<Button variant="ghost" size="icon" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><ChevronLeft size={18} className={collapsed ? "rotate-180" : ""} aria-hidden="true" /></Button></div>
-        <div className="sidebar-links"><NavigationLinks active={active} context={context} collapsed={collapsed} /></div>
+        <div className="sidebar-links"><NavigationLinks communityAvailable={communityAvailable} active={active} context={context} collapsed={collapsed} /></div>
         <div className={"sidebar-account mt-auto space-y-4 px-5 py-5" + (collapsed ? " sr-only" : "")}>
           <div className="session-panel">
             <p className="session-label">Session</p>
@@ -125,7 +126,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
         if (event.target === event.currentTarget && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) setMobileOpen(false);
       }}>
         <div className="flex items-center justify-between gap-2"><Brand /><Button variant="ghost" size="icon" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={20} aria-hidden="true" /></Button></div>
-        <div className="mt-8"><NavigationLinks active={active} context={context} onNavigate={() => {
+        <div className="mt-8"><NavigationLinks communityAvailable={communityAvailable} active={active} context={context} onNavigate={() => {
           setMobileOpen(false);
           window.requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
         }} /></div>
@@ -149,7 +150,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
               <RefreshCw size={15} aria-hidden="true" className={loading || refreshing ? "animate-spin" : ""} /><span className="hidden sm:inline">{authenticated ? "Refresh" : "Check connection"}</span>
             </Button><p role="status" className="sr-only">{refreshing ? "Checking connection…" : refreshMessage}</p></div>
           </div>
-          {!["Settings", "Security", "Bridge", "Licenses", "License Pass", "Messages"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
+          {!["Settings", "Security", "Bridge", "Licenses", "License Pass", "Messages", "Community Manager"].includes(active) && <OperatorContextBar authenticated={authenticated} compact={active === "Overview" || active === "Nodes"} />}
           {children}
           <footer className="shell-footer mt-10 flex flex-wrap justify-between gap-3 pt-4 text-xs"><span>{demoMode ? "Synthetic fixture data · Local demo" : authenticated ? "Account data supplied by Unetwork" : "NodeHub · Network operator dashboard"}</span><span>Nodes, rewards, and licenses in one place</span></footer>
         </main>
