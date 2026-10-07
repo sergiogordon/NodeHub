@@ -1,6 +1,6 @@
 # Dedicated Google OCR setup — approval required before activation
 
-Code is prepared in draft PR #60. No Google project, billing account, API, IAM grant, service account, credential, bucket or paid call has been created or enabled. No actual private file has been sent to Google. The existing CCV $5 authorization was for OpenAI; it has not been transferred, duplicated or replenished.
+Code is prepared in draft PR #60. Earlier setup status is superseded by the October 7 observation below. No credential, bucket or paid call has been created by this coding task. No actual private file has been sent to Google. The existing CCV $5 authorization was for OpenAI; it has not been transferred, duplicated or replenished.
 
 ## Routing and review
 
@@ -73,3 +73,9 @@ The action-specific permission package is:
 4. Install the secret only as part of the approved release procedure, because `wrangler secret put` may deploy. Confirm the destination environment and dedicated service-account identity. Revoke the key and remove the workload role on cancellation; disable the dedicated account if unused. Do not disable a shared project API without checking other consumers.
 
 API activation, dedicated account/IAM creation and credential creation each require action-time approval. The already-approved CCV 100-page / $0.15 total allowance does not need renewed approval. Keep global and verified-CCV tenant caps at 100 / 150000 micros with no refill; keep staging synthetic and other tenants unapproved. No live paid calls are needed for the current preparation.
+
+## October 7 account observation and deferred activation
+
+The authenticated parent browser observed project `gen-lang-client-0699133718` (unity-marketinghub), Vision API enabled, and dedicated enabled service account `nodehub-vision-ocr@gen-lang-client-0699133718.iam.gserviceaccount.com` with no keys. Custom role `projects/gen-lang-client-0699133718/roles/nodehubVisionOcrServiceUse` contains exactly `serviceusage.services.use`. This records account setup evidence, not live credential/adapter verification. No private document or paid OCR request was sent.
+
+The owner approved an initial text-only release. `SUPPORT_KNOWLEDGE_TEXT_ONLY=1` blocks binary imports and queued binary processing and skips Google initialization. Do not create a key or upgrade hosting for this release. Future activation requires separate action-time approval for the exact credential creation/secure handoff and any additional IAM/API changes, plus hosted binary capacity, private consent and ledger reconciliation. Existing CCV-only 100-page / $0.15 cumulative non-refilling Google allowance remains separate from the $5 OpenAI allowance; neither is replenished or transferable.

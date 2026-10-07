@@ -1446,15 +1446,20 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const knowledgeStore = env.DB ? createD1KnowledgeStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const guideStore = env.DB ? createD1GuideStore({db:env.DB,storageKey:requireStorageKey(env)}) : null;
+  // Cloudflare stays text-only even if the rollout variable is omitted.
+  // Restoring binary imports requires an explicit, reviewed opt-out.
+  const knowledgeTextOnly = env.SUPPORT_KNOWLEDGE_TEXT_ONLY === "1" ||
+    (env.NODEHUB_DEPLOYMENT === "cloudflare-workers" && env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== "0");
   let lunaGuides;
-  const googleOCR = env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch}) : null;
+  const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch}) : null;
   const googleEnabled = Boolean(googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
   const lunaKnowledge = createKnowledgeService({
+    textOnly: knowledgeTextOnly,
     guideManifest: (session,body)=>lunaGuides.manifest(session,body),
     readGuidePolicies: (session,refs)=>lunaGuides.policies(session,refs),
     ocrProfile:googleOCR?.profile,
     authorizeImport: googleOCR ? (session,body)=>googleOCR.authorize(session,body) : (session,body)=>{if(body.ocrProvider && body.ocrProvider!=='openai')throw new ProviderError('KNOWLEDGE_PROVIDER_CHANGED',409);return lunaSettings.runtime(session);},
-    imageEnabled: googleOCR ? googleEnabled : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1',
+    imageEnabled: !knowledgeTextOnly && (googleOCR ? googleEnabled : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1'),
     extract: googleOCR ? (googleEnabled ? googleOCR.extract : null) : selfServiceLuna && env.SUPPORT_KNOWLEDGE_IMAGE_APPROVED === '1' ? createKnowledgeExtractor({settings:lunaSettings,fetchImpl:upstreamFetch}) : null,
     retentionDays: boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS, { fallback: 7, min: 1, max: 30, errorCode: 'KNOWLEDGE_RETENTION_INVALID' }),
     store: knowledgeStore,
@@ -1464,7 +1469,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('LUNA_OWNER_REQUIRED', 403);
     },
   });
-  lunaGuides=createGuideService({store:guideStore,knowledgeSnapshot:session=>lunaKnowledge.snapshot(session),
+  lunaGuides=createGuideService({textOnly:knowledgeTextOnly,store:guideStore,knowledgeSnapshot:session=>lunaKnowledge.snapshot(session),
     ocrProfile:googleOCR?.profile,
     retentionDays:boundedInteger(env.SUPPORT_KNOWLEDGE_RETENTION_DAYS,{fallback:7,min:1,max:30,errorCode:'KNOWLEDGE_RETENTION_INVALID'}),
     assertOwner:session=>{authorizeAccount(session,'account.read');const tenant=tenantDirectory.resolveSession(session);if(tenant.owner.subjectId!==session.subjectId||tenant.owner.walletAddress!==session.walletAddress.toLowerCase())throw new ProviderError('LUNA_OWNER_REQUIRED',403);},

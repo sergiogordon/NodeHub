@@ -41,6 +41,7 @@ type Knowledge = {
     pageCount?: number;
   }[];
   imageEnabled: boolean;
+  textOnly?: boolean;
   remainingImports: number;
   retentionDays: number;
   sharedRevisionId: string;
@@ -104,6 +105,8 @@ const errorText = (cause: unknown) => {
           "Choose a verified PNG, JPEG or PDF no larger than 500 KB.",
         KNOWLEDGE_IMAGE_DIMENSIONS:
           "The image must be at most 4096 pixels per side and 8 megapixels.",
+        KNOWLEDGE_TEXT_ONLY:
+          "PDF and image imports are temporarily unavailable. Use a complete UTF-8 text or Markdown support guide.",
         KNOWLEDGE_PDF_INVALID:
           "This PDF is malformed. Re-export it from its source application and try again.",
         KNOWLEDGE_PDF_ENCRYPTED:
@@ -392,7 +395,9 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
               >
                 Save draft
               </Button>
-              <fieldset
+              {state.textOnly ? (
+                <p className="panel-note">PDF and image imports are temporarily unavailable. Use a complete text or Markdown support guide below.</p>
+              ) : <fieldset
                 disabled={busy || dirty}
                 className="border-t pt-4 space-y-3"
               >
@@ -462,7 +467,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                     : "Visual OCR is disabled pending separate provider and spending approval. Native-only PDFs can be extracted locally without consent or inference charges."}
                   {dirty ? " Save your text edits before importing." : ""}
                 </p>
-              </fieldset>
+              </fieldset>}
               {state.jobs.map((job) => (
                 <div key={job.id} className="state-callout p-3 text-sm">
                   <p>

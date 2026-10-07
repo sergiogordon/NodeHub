@@ -399,6 +399,7 @@ export function createKnowledgeService({
   now = Date.now,
   extract = null,
   imageEnabled = false,
+  textOnly = false,
   retentionDays = 7,
   guideManifest = null,
   readGuidePolicies = null,
@@ -448,7 +449,8 @@ export function createKnowledgeService({
         imageAvailable: Boolean(image) && now() < Date.parse(job.expiresAt),
       })),
       sharedRevisionId: value.active?.sharedRevisionId ?? SHARED_REVISION,
-      imageEnabled: Boolean(imageEnabled && extract && (!ocr || ocr.approved)),
+      textOnly,
+      imageEnabled: Boolean(!textOnly && imageEnabled && extract && (!ocr || ocr.approved)),
       ocr,
       remainingImports: Math.max(0, 10 - value.usedImports),
       importReservationUsd: 0.1,
@@ -531,6 +533,10 @@ export function createKnowledgeService({
     ]);
     if (Object.keys(body).some((field) => !allowed.has(field)))
       throw fail("KNOWLEDGE_COMMAND_INVALID");
+    if (textOnly && body.action === "import") {
+      tenant(s);
+      throw fail("KNOWLEDGE_TEXT_ONLY", 503);
+    }
     const value = await load(s),
       old = value.revision;
     if (
@@ -889,6 +895,7 @@ export function createKnowledgeService({
     let value = await load(s);
     const job = value.jobs.find((j) => j.id === id);
     if (!job) throw fail("KNOWLEDGE_JOB_NOT_FOUND", 404);
+    if (textOnly) throw fail("KNOWLEDGE_TEXT_ONLY", 503);
     if ((!imageEnabled || !extract) && !job.localOnly)
       throw fail("KNOWLEDGE_IMAGE_UNAVAILABLE", 503);
     if (job.state === "running" && now() > Date.parse(job.leaseExpiresAt)) {

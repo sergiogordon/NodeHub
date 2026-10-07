@@ -54,6 +54,7 @@ export function createGuideService({
   retentionDays = 7,
   now = Date.now,
   ocrProfile = null,
+  textOnly = false,
 } = {}) {
   const owner = (s) => {
     assertOwner(s);
@@ -80,6 +81,7 @@ export function createGuideService({
     const jobs = await store.list(owner(s));
     return {
       jobs: jobs.map(publicJob),
+      textOnly,
       reservedCents: await store.budget(s.tenantId),
       budgetCents: 400,
       maxFileBytes: 8388608,
@@ -91,6 +93,8 @@ export function createGuideService({
   }
   async function upload(s, body, { assertSession = () => {} } = {}) {
     const tenant = owner(s);
+    if (textOnly && body.mime !== "text/plain" && body.mime !== "text/markdown")
+      throw fail("KNOWLEDGE_TEXT_ONLY", 503);
     stableKey(body.idempotencyKey);
     if (
       !["application/pdf", "text/plain", "text/markdown"].includes(body.mime) ||
@@ -323,6 +327,8 @@ export function createGuideService({
   }
   async function step(s, id, { assertSession = () => {} } = {}) {
     let job = await load(s, id);
+    if (textOnly && job.mime !== "text/plain" && job.mime !== "text/markdown")
+      throw fail("KNOWLEDGE_TEXT_ONLY", 503);
     if (job.state === "running") {
       if (now() < Date.parse(job.leaseExpiresAt)) return job;
       job.state = job.pending?.phase === "dispatched" ? "uncertain" : "paused";

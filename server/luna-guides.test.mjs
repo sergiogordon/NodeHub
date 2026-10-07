@@ -508,3 +508,50 @@ test("malicious/OCR source claims require correction, native guides need no prov
     "GUIDE_OPERATION_LIMIT",
   );
 });
+
+test("text-first release blocks new and persisted binary work before parsing while complete Markdown survives restart and publication", async t => {
+  const h = await knowledgeHarness({ guideGate: true });
+  t.after(() => h.db.close());
+  const queuedPDF = okay(await h.call(route, {
+    mime: "application/pdf", name: "existing.pdf",
+    file: syntheticPDF([{ text: "Existing native source." }]), idempotencyKey: randomUUID(),
+  }));
+  h.env.SUPPORT_KNOWLEDGE_TEXT_ONLY = "1";
+  // Incomplete Google configuration must not initialize OCR in text-first mode.
+  h.env.SUPPORT_KNOWLEDGE_OCR_PROVIDER = "google-cloud-vision";
+  h.restart();
+  assert.equal(okay(await h.call(root)).textOnly, true);
+  assert.equal(okay(await h.call(root)).imageEnabled, false);
+  assert.equal(okay(await h.call(route)).textOnly, true);
+  for (const mime of ["application/pdf", "image/png", "image/jpeg"]) {
+    const result = await h.call(root, { action: "import", revision: null, mime, image: "not-encoded", idempotencyKey: randomUUID() });
+    assert.equal(result.status, 503);
+    assert.equal(result.body.error.code, "KNOWLEDGE_TEXT_ONLY");
+  }
+  const rejectedUpload = await h.call(route, { mime: "application/pdf", file: "not-encoded" });
+  assert.equal(rejectedUpload.body.error.code, "KNOWLEDGE_TEXT_ONLY");
+  const rejectedResume = await h.call(`${route}/${queuedPDF.id}/step`, {});
+  assert.equal(rejectedResume.body.error.code, "KNOWLEDGE_TEXT_ONLY");
+  const source = "Synthetic complete connection guidance.\n".repeat(850);
+  assert.ok(Buffer.byteLength(source) > 31302);
+  let j = okay(await h.call(route, { mime: "text/markdown", name: "complete.md", file: Buffer.from(source).toString("base64"), idempotencyKey: randomUUID() }));
+  j = await processAll(h, j);
+  let native = "";
+  for (const p of j.pageRefs) native += okay(await h.call(`${route}/${j.id}/pages/${p.page}`)).nativeText;
+  assert.equal(native, source);
+  j = await reviewAll(h, j);
+  okay(await publish(h, j));
+  h.restart();
+  const snapshot = await service(h).snapshot(h.session);
+  assert.equal(snapshot.guideRefs.at(-1).pageCount, j.pageCount);
+  assert.equal(snapshot.policies.filter(p => p.fileId === j.id).map(p => p.content).join(""), source);
+  const knowledgeStore = createD1KnowledgeStore({ db: h.db, storageKey: h.env.NODEHUB_STORAGE_KEY });
+  const saved = await knowledgeStore.load(h.tenantId), quickId = randomUUID();
+  await knowledgeStore.save(h.tenantId, saved.revision, {
+    ...saved, revision: randomUUID(), jobs: [{ id: quickId, mime: "application/pdf", localOnly: true, state: "queued", image: "invalid-untrusted-file" }],
+  });
+  h.restart();
+  const rejectedQuickResume = await h.call(root + "/process", { jobId: quickId });
+  assert.equal(rejectedQuickResume.body.error.code, "KNOWLEDGE_TEXT_ONLY");
+  assert.equal(h.state.calls.length, 0);
+});

@@ -28,6 +28,7 @@ type Job = {
 };
 type GuideState = {
   jobs: Job[];
+  textOnly?: boolean;
   reservedCents: number;
   budgetCents: number;
   ocr?: OCRProfile | null;
@@ -61,6 +62,7 @@ async function api(path: string, body?: unknown, signal?: AbortSignal) {
   return value.data;
 }
 const messages: Record<string, string> = {
+  KNOWLEDGE_TEXT_ONLY: "PDF and image imports are temporarily unavailable. Choose a complete UTF-8 text or Markdown guide.",
   OCR_BUDGET_EXHAUSTED:
     "The approved Google page or spending limit is exhausted. Further OCR calls are blocked.",
   GOOGLE_OCR_CONSENT_REQUIRED:
@@ -237,6 +239,10 @@ export function LunaGuides({
         : /\.txt$/i.test(picked.name)
           ? "text/plain"
           : "";
+    if (state?.textOnly && mime !== "text/plain" && mime !== "text/markdown") {
+      setError(messages.KNOWLEDGE_TEXT_ONLY);
+      return;
+    }
     if (!mime || picked.size > 8388608) {
       setError("Use a PDF, TXT or MD file up to 8 MiB.");
       return;
@@ -296,14 +302,14 @@ export function LunaGuides({
         Support guides
       </h4>
       <p className="panel-note">
-        PDF, text and Markdown guides: up to 8 MiB, 80 pages and 240,000
-        characters. Two pages process per durable batch while this screen is
-        open. Native text is free. Visual extraction requires separate tenant
-        consent and approved provider access. Closing this screen keeps the
-        checkpoint.
+        {state?.textOnly
+          ? "Complete UTF-8 text and Markdown guides: up to 240,000 characters. Two source blocks process per durable batch while this screen is open. Closing this screen keeps the checkpoint."
+          : "PDF, text and Markdown guides: up to 8 MiB, 80 pages and 240,000 characters. Two pages process per durable batch while this screen is open. Native text is free. Visual extraction requires separate tenant consent and approved provider access. Closing this screen keeps the checkpoint."}
       </p>
       <p className="panel-note">
-        {state?.ocr ? (
+        {state?.textOnly ? (
+          "Text and Markdown guides process locally without provider charges. PDF and image imports are temporarily unavailable. Complete source text and reviewed history remain private."
+        ) : state?.ocr ? (
           `${state.ocr.usedUnits} / ${state.ocr.maxUnits} Google OCR pages reserved; $${(state.ocr.reservedMicros / 1000000).toFixed(4)} / $${(state.ocr.maxMicros / 1000000).toFixed(2)} cumulative. No OpenAI allowance is transferred. Originals expire under configured retention; reviewed evidence remains private.`
         ) : (
           <>
@@ -336,10 +342,10 @@ export function LunaGuides({
         ref={file}
         aria-label="Support guide file"
         type="file"
-        accept="application/pdf,.txt,.md"
+        accept={state?.textOnly ? ".txt,.md" : "application/pdf,.txt,.md"}
         disabled={busy || disabled || dirty}
       />
-      <label className="flex items-start gap-2 text-sm">
+      {!state?.textOnly && <label className="flex items-start gap-2 text-sm">
         <input
           type="checkbox"
           checked={consent}
@@ -355,7 +361,7 @@ export function LunaGuides({
             limit. Existing reply consent does not authorize this import.
           </span>
         )}
-      </label>
+      </label>}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="outline"
