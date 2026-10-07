@@ -17,7 +17,7 @@ export const messagingInputHash = record => digest((record?.messages ?? []).map(
  * Unknown outcomes stay blocked until exact owner-scoped readback proves them.
  */
 export function createDurableLicenseMessaging(dependencies) {
-  const { sessions, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, onContactClaim, beforeDispatch, outbox, now = Date.now } = dependencies;
+  const { sessions, sessionProof, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, onContactClaim, beforeDispatch, outbox, now = Date.now } = dependencies;
   if (!outbox || typeof sessions?.confirmationSessionKey !== "function") throw failed("MESSAGING_STORAGE_UNAVAILABLE", 503);
   const reader = createLicenseMessaging({ ...dependencies, liveAccepted: false, idempotencyAccepted: false });
   const sessionKey = (context, session) => sessions.confirmationSessionKey(context, session);
@@ -126,7 +126,8 @@ export function createDurableLicenseMessaging(dependencies) {
       if (beforeDispatch) await beforeDispatch(session, current.target);
       // Knowledge may change while the shared contact reservation awaits D1.
       // Fence its checked revision after every asynchronous pre-send callback.
-      if (knowledgeGuard !== undefined) await outbox.fenceKnowledge(record, knowledgeGuard);
+      if (sessionProof) await outbox.fenceDispatch(record, sessionProof(session), knowledgeGuard);
+      else if (knowledgeGuard !== undefined) throw failed('MESSAGING_SESSION_BINDING_UNAVAILABLE',503);
       sessions.assertCurrentSession(context, session);
     } catch (error) {
       await outbox.transition(record, "rejected");

@@ -1,5 +1,12 @@
 # Luna release readiness — October 5, 2026
 
+The isolated combined PR60/PR61 candidate now includes additive migrations
+0020–0024 and the real Community Manager knowledge binding. Its current local
+security/compatibility evidence is in the [combined review](luna-community-security-review.md).
+The historical PR60-only sequence below still explains its original release
+gates; use the combined inventory for the combined candidate. No remote release
+or feature activation is authorized by either document.
+
 Draft PR: https://github.com/sergiogordon/unetwork-uno-dashboard/pull/60. No production migration, deployment, runtime feature activation, credential creation or paid inference has been performed by this coding task.
 
 The subsequent dedicated Google OCR implementation has separate provider consent and caps; see [Google OCR setup and approval package](google-vision-ocr-setup.md). It does not transfer the CCV OpenAI allowance. The release migration list now includes 0022 in addition to 0020/0021. Earlier OpenAI cost examples below describe that original provider path, not Google pricing.

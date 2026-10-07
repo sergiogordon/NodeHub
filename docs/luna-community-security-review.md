@@ -38,6 +38,7 @@ and intercepted transport, never real sessions or customer messages.
 | --- | --- | --- |
 | Knowledge archived after its final service check but before community approval/final dispatch CAS. | Stale QA approval; stale synthetic future delivery. High consequence if delivery were enabled later. | Ephemeral checked aggregate revision is bound in the same atomic SQL as policy/contact/session guards. Real encrypted SQLite/workerd regressions block late archive, publish and rollback with zero POSTs. |
 | Support confirmation did not revalidate an approved run's publication. | A human could send an approved draft based on subsequently archived knowledge through the separately accepted support transport. | Authorization checks immutable publication IDs; durable confirmation fences the checked revision after contact callbacks. Actual BFF tests cover archive, publish and rollback after approval. |
+| Cross-isolate logout after contact persistence bypassed a cached session check and allowed a support POST. | Blocking authorization race in initial combined candidate `005f29b`; one mocked send occurred before the eventual 401. | All BFF hosted confirmations now bind the durable active session/account, subject, wallet and expiry in their final outbox SQL, together with optional knowledge evidence. Support and ordinary manual probes reject revocation, suspension, identity changes and short TTL before POST. |
 | Disabled quick extraction consumed malformed JSON before its disabled gate. | Bounded unnecessary body work and inconsistent 400 response; no extraction occurred. | Text-only `/process` rejects before iteration. Body-read spies prove zero reads/provider calls. |
 | PR60 release inventory expected community migrations already applied for the combined candidate. | Legitimate pre-0020 inventory would be rejected. | Combined inventory includes additive 0020–0024 and rejects unknown, duplicate, missing baseline and out-of-order inventories; no apply path. |
 
@@ -68,7 +69,9 @@ and contact protections rather than refunding uncertain reservations.
 | Owner access, unread review alerts, responsive UI, navigation and accessibility | Community browser checks at 375/768/1280/1440; Luna UI with authenticated BFF/synthetic adapters. |
 
 Independent GPT 6.1 Sol HIGH review uses separate synthetic reproductions and
-source inspection. Final counts and exact SHA are recorded in the handoff. This
+source inspection. Initial exact-head review of `005f29b` found the additional
+durable logout race, so that intermediate commit was not security-cleared. Final
+counts and the corrected exact SHA are recorded in the handoff. This
 is supporting evidence, not a claim the system is exploit-proof.
 
 ## Verification and remaining limits
@@ -102,10 +105,10 @@ customer outreach or paid provider call was performed.
 
 ## Local verification record
 
-- Final offline verify sequence exited 0: **1,438 application tests and 131
+- Corrected-candidate offline verify exited 0: **1,442 application tests and 131
   script tests**, zero failures/skips; lint, typecheck/build, contract audit,
   secret scan and client artifact audit passed. Log:
-  `/tmp/nodehub-combined-verify-final.log`. Public upstream audits were excluded.
+  `/tmp/nodehub-combined-verify-release-candidate.log`. Public upstream audits were excluded.
 - Community browser: **46 checks**, four widths, zero browser errors or sends.
   [Report](luna-community-evidence/community-report.json).
 - Production text-only browser: **3 workflows**, four widths, complete **58,292
@@ -115,17 +118,19 @@ customer outreach or paid provider call was performed.
   [1440px](luna-community-evidence/knowledge-1440.png).
 - Existing optional binary-profile browser: 8 workflows, four widths, all
   provider adapters synthetic. This does not enable binary processing.
-- Independent follow-up review: **88/88** local tests, including six late-contact
-  support/legacy/uncertainty cases and a dedicated **real workerd no-op SQL fence**
-  probe. No unresolved blocking finding. Final exact-head confirmation follows in
-  the task handoff. Evidence under `/tmp/nodehub-adversarial-review/`.
+- Independent initial follow-up review passed 88 cases, then exact-head review
+  found the additional logout race (88 pass / 1 fail). After correction, **21/21
+  actual BFF contact-race probes** and the updated **real workerd outbox fence**
+  pass; the combined reviewer/targeted rerun is **107/107**. Final exact-head
+  confirmation follows in the handoff. Evidence under
+  `/tmp/nodehub-adversarial-review/`; intermediate `005f29b` is superseded.
 - Actual old main `072d17e` handler read new-schema (through 0024) sessions and
   Luna settings, then the combined handler retained its encrypted publication;
   zero model calls. `/tmp/nodehub-old-new-compat.log`. This is read compatibility,
   not authorization to run old support delivery against new private policies.
-- Staging Worker dry-run exited 0: **4,887.62 KiB / 1,138.83 KiB gzip**.
+- Corrected staging Worker dry-run exited 0: **4,888.65 KiB / 1,139.04 KiB gzip**.
   This includes the optional parser dependencies and does not establish hosted
-  CPU/cold-start capacity. `/tmp/nodehub-combined-dry-run.log`.
+  CPU/cold-start capacity. `/tmp/nodehub-combined-dry-run-final.log`.
 
 An optional non-blocking diagnostic inconsistency remains: missing knowledge
 tables in the Node SQLite shim can surface `ERR_SQLITE_ERROR` with no SQL or

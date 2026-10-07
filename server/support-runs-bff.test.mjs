@@ -97,7 +97,7 @@ async function harness(t, gates = {}) {
 
 const lunaKey = "sk-" + "synthetic-personal-settings-key";
 
-test('knowledge archived during shared contact reservation prevents a support POST and retry',async t=>{
+for(const operation of ['archive','logout','account','expiry'])test(`${operation} during shared contact reservation prevents a support POST and retry`,async t=>{
   const h=await configuredLuna(t,{env:{NODEHUB_DEPLOYMENT:'cloudflare-workers',NODEHUB_REVIEWED_MESSAGING:'1',NODEHUB_COMMUNITY_REVIEW:'1'}}),knowledge='/api/settings/luna/knowledge';
   const saved=await h.call(knowledge,{action:'save',revision:null,text:'Reviewed setup advice.'});
   const pub=await h.call(knowledge,{action:'publish',revision:saved.body.data.revision,draftId:saved.body.data.draft.id,reviewed:true,reviewedIssues:[],idempotencyKey:'late-support-publish'});
@@ -114,18 +114,41 @@ test('knowledge archived during shared contact reservation prevents a support PO
       const result=await statement.run();
       if(armed && /^(?:INSERT INTO|UPDATE) community_records/.test(sql) && statement.__params.includes('contact')){
         armed=false;
-        assert.equal((await h.call(knowledge,{action:'archive',revision:pub.body.data.revision,idempotencyKey:'late-support-archive'})).status,200);archives++;
+        if(operation==='archive')assert.equal((await h.call(knowledge,{action:'archive',revision:pub.body.data.revision,idempotencyKey:'late-support-archive'})).status,200);
+        else if(operation==='logout')await prepare('DELETE FROM sessions WHERE account_id = ?').bind(h.tenantId).run();
+        else if(operation==='account')await prepare("UPDATE accounts SET status = 'suspended' WHERE id = ?").bind(h.tenantId).run();
+        else await prepare('UPDATE sessions SET access_expires_at = ? WHERE account_id = ?').bind(Date.now()+10000,h.tenantId).run();
+        archives++;
       }
       return result;
     }});
     return wrap(prepare(sql));
   };
   const confirmed=await h.call('/api/licenses/messaging/send/confirm',{confirmationId:preview.body.confirmationId});
-  assert.equal(archives,1);assert.equal(confirmed.status,409,JSON.stringify(confirmed.body));assert.equal(confirmed.body.error.code,'KNOWLEDGE_CHANGED');
+  assert.equal(archives,1);assert.equal(confirmed.status,409,JSON.stringify(confirmed.body));assert.equal(confirmed.body.error.code,'MESSAGING_AUTHORIZATION_CHANGED');
   assert.equal(h.state.sends??0,0);
   assert.equal((await h.db.prepare("SELECT state FROM messaging_outbox").first()).state,'rejected');
-  assert.equal((await h.call('/api/licenses/messaging/send/confirm',{confirmationId:preview.body.confirmationId})).status,409);
+  assert.ok([401,403,409].includes((await h.call('/api/licenses/messaging/send/confirm',{confirmationId:preview.body.confirmationId})).status));
   assert.equal(h.state.sends??0,0);
+});
+
+test('ordinary manual confirmation also rejects durable logout after contact persistence without model calls',async t=>{
+  const h=await harness(t,{env:{NODEHUB_DEPLOYMENT:'cloudflare-workers',NODEHUB_REVIEWED_MESSAGING:'1',NODEHUB_COMMUNITY_REVIEW:'1'}});
+  const preview=await h.call('/api/licenses/messaging/send/preview',{licenseId:'license-one',page:1,body:'Reviewed ordinary reply'});
+  assert.equal(preview.status,200,JSON.stringify(preview.body));
+  const prepare=h.db.prepare.bind(h.db);let armed=true;
+  h.db.prepare=sql=>{
+    const wrap=statement=>({...statement,bind:(...args)=>wrap(statement.bind(...args)),run:async()=>{
+      const result=await statement.run();
+      if(armed && /^(?:INSERT INTO|UPDATE) community_records/.test(sql) && statement.__params.includes('contact')){
+        armed=false;await prepare('DELETE FROM sessions WHERE account_id = ?').bind(h.tenantId).run();
+      }
+      return result;
+    }});return wrap(prepare(sql));
+  };
+  const confirmed=await h.call('/api/licenses/messaging/send/confirm',{confirmationId:preview.body.confirmationId});
+  assert.equal(armed,false);assert.equal(confirmed.status,409,JSON.stringify(confirmed.body));
+  assert.equal(confirmed.body.error.code,'MESSAGING_AUTHORIZATION_CHANGED');assert.equal(h.state.sends??0,0);assert.equal(h.state.calls.length,0);
 });
 
 for (const operation of ['archive','publish','rollback','legacy']) test(`support confirmation rejects knowledge ${operation} after approval without a mocked send`, async t => {

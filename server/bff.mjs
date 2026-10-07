@@ -1397,7 +1397,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
   const licenseMessaging = (runtimeConfig.hostedMessagingEnabled ? createDurableLicenseMessaging : createLicenseMessaging)({
-    ...(runtimeConfig.hostedMessagingEnabled ? { outbox: createD1MessagingOutbox({ db: d1DatabaseFromEnv(env), storageKey: requireStorageKey(env) }) } : {}),
+    ...(runtimeConfig.hostedMessagingEnabled ? { outbox: createD1MessagingOutbox({ db: d1DatabaseFromEnv(env), storageKey: requireStorageKey(env) }), sessionProof: session => walletSessions.tenantSessionProof(session.tenantId,session) } : {}),
     authorizeDraftDelivery: input => authorizeSupportDelivery(input),
     ...(env.NODEHUB_COMMUNITY_REVIEW === '1' ? { onContactClaim: (session, target) => broadcastCommunity.recordContact(session, target) } : {}),
     sessions: accountSessions,
