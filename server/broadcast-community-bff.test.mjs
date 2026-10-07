@@ -54,7 +54,7 @@ async function harness(t, gates = {}) {
   const restart = () => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "0", NODEHUB_COMMUNITY_REVIEW:"1", NODEHUB_COMMUNITY_DEFAULT_TENANT_ID:row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env }, upstreamFetch }); };
   restart();
   state.logout = () => call("/api/auth/logout", {});
-  return { call, state, db, restart };
+  return { call, state, db, restart, automation:()=>handler.automation };
 }
 
 test('authenticated BFF binds designated-owner defaults, durable Broadcasts audience and QA review without any dispatch/model',async t=>{
@@ -83,4 +83,15 @@ test('logout removes community review access, owner gate is independent of live 
   const h=await harness(t);await h.state.logout();assert.equal((await h.call(route)).status,401);
   const inert=createBffRequestHandler({env:{NODE_ENV:'development',BFF_MODE:'live',UNETWORK_ALLOWED_ORIGINS:origin},upstreamFetch:()=>assert.fail('no session must not read provider')});
   const response=await runNodeHandler(inert,new Request(origin+route));assert.equal(response.status,401);
+});
+
+test('owner review and environment flags cannot activate community delivery or its queue processor',async t=>{
+  const h=await harness(t,{env:{NODEHUB_COMMUNITY_BACKGROUND:'1',NODEHUB_COMMUNITY_DELIVERY:'1'}});
+  const preview=await h.call(route,{action:'preview',licenseId:'license-one'});
+  assert.equal(preview.body.data.provenance.tenantRevisionId,null);
+  await h.call(route,{action:'review',jobId:preview.body.data.jobId,revision:preview.body.data.revision,decision:'approve'});
+  assert.deepEqual(await h.automation().process('work-community-delivery-'+preview.body.data.jobId),{state:'disabled'});
+  assert.equal((await h.call(route,{action:'activate',jobId:preview.body.data.jobId})).status,400);
+  assert.equal((await h.call(route,{action:'dispatch',jobId:preview.body.data.jobId})).status,400);
+  assert.equal(h.state.sends,0);assert.equal(h.state.modelRequests,0);
 });

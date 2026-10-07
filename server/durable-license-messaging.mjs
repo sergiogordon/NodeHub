@@ -17,7 +17,7 @@ export const messagingInputHash = record => digest((record?.messages ?? []).map(
  * Unknown outcomes stay blocked until exact owner-scoped readback proves them.
  */
 export function createDurableLicenseMessaging(dependencies) {
-  const { sessions, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, onContactClaim, outbox, now = Date.now } = dependencies;
+  const { sessions, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, onContactClaim, beforeDispatch, outbox, now = Date.now } = dependencies;
   if (!outbox || typeof sessions?.confirmationSessionKey !== "function") throw failed("MESSAGING_STORAGE_UNAVAILABLE", 503);
   const reader = createLicenseMessaging({ ...dependencies, liveAccepted: false, idempotencyAccepted: false });
   const sessionKey = (context, session) => sessions.confirmationSessionKey(context, session);
@@ -120,6 +120,9 @@ export function createDurableLicenseMessaging(dependencies) {
       // sends share its recipient cooldown. Persist before any provider write;
       // an uncertain send therefore also suppresses proactive follow-ups.
       if (onContactClaim) await onContactClaim(session, current.target);
+      // Internal community delivery uses this final guard after its durable
+      // contact reservation. It is never supplied by a browser request.
+      if (beforeDispatch) await beforeDispatch(session, current.target);
       sessions.assertCurrentSession(context, session);
     } catch (error) {
       await outbox.transition(record, "rejected");

@@ -67,6 +67,7 @@ import { COMMUNITY_ROUTE } from './broadcast-community-policy.mjs';
 import { createBroadcastCommunity } from './broadcast-community.mjs';
 import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
 import { COMMUNITY_BACKGROUND_ACCEPTED, createBroadcastCommunityPlanner } from './broadcast-community-planner.mjs';
+import { COMMUNITY_DELIVERY_ACCEPTED, createCommunityDelivery } from './broadcast-community-delivery.mjs';
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
 // Vite may be opened as either loopback hostname. Keep both explicit
@@ -1412,15 +1413,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const communityReviewEnabled = env.NODEHUB_COMMUNITY_REVIEW === '1' && Boolean(env.DB);
   const communityStore = communityReviewEnabled ? createD1BroadcastCommunityStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
+  const assertCommunityOwner = session => {
+    authorizeAccount(session, 'account.read');
+    const tenant = tenantDirectory.resolveSession(session);
+    if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('COMMUNITY_OWNER_REQUIRED', 403);
+  };
   const broadcastCommunity = createBroadcastCommunity({
     store: communityStore,
     defaultEnabledTenantId: env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID ?? null,
     killSwitch: env.NODEHUB_COMMUNITY_KILL_SWITCH === '1',
-    assertOwner: session => {
-      authorizeAccount(session, 'account.read');
-      const tenant = tenantDirectory.resolveSession(session);
-      if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('COMMUNITY_OWNER_REQUIRED', 403);
-    },
+    assertOwner: assertCommunityOwner,
     audience: (context, cursor) => messagingBroadcast.communityAudience(context, cursor),
     loadTarget: liveData.readOwnedMessagingTarget,
     loadConversation: liveData.readMessagingConversation,
@@ -1429,6 +1431,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return contexts.some(c => (c.participantIdentity === participant || c.conversationId === target.conversationId)
         && (c.unresolvedIssue || c.durableSummary?.unresolvedIssue || c.supportTicketNumber || !['none', 'not_detected', 'resolved', undefined, null].includes(c.durableSummary?.escalationStatus)));
     },
+  });
+  const communityDelivery = createCommunityDelivery({
+    store:communityStore,community:broadcastCommunity,
+    outbox:communityReviewEnabled?createD1MessagingOutbox({db:env.DB,storageKey:requireStorageKey(env)}):null,
+    accepted:COMMUNITY_DELIVERY_ACCEPTED && communityReviewEnabled,
+    assertOwner:assertCommunityOwner,requireTenantSession:walletSessions.requireTenantSession,assertTenantSession:walletSessions.assertCurrentTenantSession,
+    sessionProof:session=>walletSessions.tenantSessionProof(session.tenantId,session),
+    readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
+    sendQueue:typeof env.AUTOMATION_QUEUE?.send==='function'?message=>env.AUTOMATION_QUEUE.send(message):null,
   });
   const createFixtureMessagingBroadcast = (fixture) => createMessagingBroadcast({
     sessions: { requireSession: async () => fixtureSession },
@@ -1640,6 +1651,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     accepted: COMMUNITY_BACKGROUND_ACCEPTED && communityReviewEnabled && env.NODEHUB_COMMUNITY_BACKGROUND === '1',
     defaultTenant: env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID ?? null,
     requireTenantSession: walletSessions.requireTenantSession,
+    scheduleDelivery:communityDelivery.scheduleTenant,
     audienceForSession: messagingBroadcast.communityAudienceForSession,
     sendQueue: typeof env.AUTOMATION_QUEUE?.send === 'function' ? message => env.AUTOMATION_QUEUE.send(message) : null,
   });
@@ -2964,6 +2976,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     async process(workId) {
       await storage.hydrate();
       try {
+        if (workId.startsWith('work-community-delivery-')) return await communityDelivery.process(workId);
         if (workId.startsWith('work-community-')) return await communityPlanner.process(workId);
         const work = await rewardReviewStore.getWork({ workId });
         if (work?.kind === "message_triage") {

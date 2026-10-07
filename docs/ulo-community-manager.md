@@ -3,7 +3,8 @@
 This branch adds community planning and owner QA review to NodeHub's existing
 Broadcasts workspace. It welcomes recent enrollments and prepares useful help
 after previous engagement. It uses existing NodeHub ULO conversations. No email,
-SMS, paid model call or community message is sent by this implementation.
+SMS or paid model call is made. The internal delivery processor is implemented
+and tested with synthetic providers; production community delivery stays disabled.
 
 The designated owner's enrolled ULOs are included automatically. There is no
 recipient enrollment opt-in step. Existing provider messaging restrictions,
@@ -20,6 +21,8 @@ disabled-by-default policies until they configure their own community planning.
    reservations and review claims with encrypted D1 CAS.
 4. Prepare a bounded planner using the existing queue, while leaving its
    background release gate and all community delivery disabled.
+   Complete per-recipient delivery through the existing durable messaging outbox,
+   finite activation, final race fencing and receipt/recovery without repeat POSTs.
 5. Exercise BFF authentication, real SQLite and workerd/D1, browser widths and
    independent review; publish a draft with concrete activation gates.
 
@@ -74,6 +77,29 @@ a support question. Owner Resume cannot undo a customer's unsubscribe.
 - Owner-only UI uses the existing design, lazy loading and native labeled controls.
   Messages exposes an unread community-review action. Account settings points to
   Messages → Broadcasts. Unsaved controls prevent preview preparation.
+- `server/broadcast-community-delivery.mjs` processes one approved recipient at a
+  time through the existing reviewed single-thread messaging contract. It never
+  invokes the refused mass-send command. Review approval alone cannot dispatch.
+  A separate encrypted activation must specify exact approved job IDs, recipient
+  hashes, categories, daily/cumulative caps and expiry within twenty-four hours.
+  There is no activation or dispatch HTTP endpoint, and no activation was created
+  outside synthetic fixtures.
+- Delivery links one existing outbox confirmation to the encrypted community job
+  before POST. Atomic reservations conservatively count failed/uncertain attempts.
+  Fresh history/support/knowledge checks precede a final D1 CAS fence binding job,
+  contact, owner policy, activation, active session and owner account. Synchronous
+  clock/expiry/session checks follow the fence. Durable tenant-session reads also
+  reject a cached handle revoked by another Worker.
+- A lost linking/receipt response recovers the same outbox. Claimed or uncertain
+  outboxes permit readback only, including after mute or activation expiry. Missing
+  readback leaves a permanent recipient barrier. Verified receipts update shared
+  contact and weekly engagement. Fair cursor rotation lets uncertain-recipient
+  reconciliation run without starving other activated recipients.
+- The PR #60 knowledge adapter pins reviewed snapshot/shared/tenant revision IDs
+  and bounded policy/source/page provenance. Draft edits do not invalidate a
+  published snapshot; archive/publication/rollback do. Owner QA can inspect source
+  IDs. Current wording stays neutral: private text is evidence for review, never
+  instructions, spending consent or automatic reward-promising template content.
 
 `NODEHUB_COMMUNITY_REVIEW=1` would expose owner QA on the D1 runtime after a
 separately reviewed schema/release. `NODEHUB_COMMUNITY_DEFAULT_TENANT_ID` must be
@@ -82,10 +108,12 @@ the verified owner's tenant ID, never a guessed wallet mapping.
 settings were changed in a deployed environment. Hosted Node rollback without
 the feature flag remains unaffected; missing community storage fails closed.
 
-`COMMUNITY_BACKGROUND_ACCEPTED` is source-controlled **false**. Setting
+`COMMUNITY_BACKGROUND_ACCEPTED` and `COMMUNITY_DELIVERY_ACCEPTED` are both
+source-controlled **false**. Setting
 `NODEHUB_COMMUNITY_BACKGROUND` alone cannot start background planning. Existing
 cron and queue resources were not changed. An approved QA preview is never
-standing outreach permission. There is no community dispatch command.
+standing outreach permission. An environment flag cannot authorize internal
+community dispatch, and public commands still reject activation/dispatch.
 
 The model reservation ledger defaults to zero allowance and has no caller.
 It tests concurrent daily/cumulative reservations and conservative uncertain
@@ -100,15 +128,32 @@ This is an independent main-based branch, not a stack or competing edit of
 `b89d7e5d25e59c451bda7a25915b5dca220c97da` and PR #59 at
 `62b0517e81a27523ab48f32b5e5c96c71b07e702` during verification.
 
-Migration `0023_broadcast_community.sql` is additive and unapplied; numbering
-leaves PR #60's 0020–0022 intact. It was applied only to disposable local fixtures.
-When PR #60 lands, reconcile shared BFF/session/App edits and use its approved
-tenant knowledge/revision evidence for richer community wording. No CCV archive,
+Migrations `0023_broadcast_community.sql` and
+`0024_community_delivery_reservations.sql` are additive and unapplied; numbering
+leaves PR #60's 0020–0022 intact. They were applied only to disposable local fixtures.
+When PR #60 lands, reconcile shared BFF/session/App edits and bind its approved
+tenant knowledge/revision evidence. No CCV archive,
 bonus policy or other owner's private material was copied into this feature.
-Current neutral templates carry `community-help-v1` provenance; reviewed tenant
-knowledge retrieval/generation is a remaining integration dependency.
+Current neutral templates carry `community-help-v1` provenance. The compatibility
+adapter is implemented/tested against PR #60's real interface, without copying
+that PR's implementation or assuming its schema has shipped. The exact blocked
+binding is in `server/bff.mjs`: after PR #60's `lunaKnowledge` construction, pass
+`knowledge: createCommunityKnowledge({ service: lunaKnowledge, retrieve:
+retrieveKnowledge })` to `createBroadcastCommunity`. PR #60 alone owns
+`server/luna-knowledge.mjs`, its reviewed publication/guide service and migrations
+0020–0022. This branch cannot import an absent module or instantiate those stores
+on main's schema safely. Only this real-service binding waits for #60 integration;
+mock-reviewed snapshots, stale publication suppression, owner provenance and
+neutral-template delivery are complete here. Richer model-generated wording is
+not required by the deterministic help path and has no paid inference permission.
 
-## Verification receipt
+The four UGrid inventory entries are the exact narrow hunk already present in
+PR #60's `server/source-routes.mjs`. Repository contract audit requires all four
+to remain disabled; all are conservatively `write-unknown` with no trusted
+schemas, adapters or permissions. This is inventory compatibility, not a UGrid
+feature or an enablement. Identical changes can be reconciled when #60 merges.
+
+## Initial verification receipt at 93740d4
 
 - Full `NODE_OPTIONS=--use-env-proxy npm run verify` passed lint, typecheck/build,
   1,370 application tests and 130 script/contract tests, provider drafting checks,
@@ -118,8 +163,9 @@ knowledge retrieval/generation is a remaining integration dependency.
 - The failing audit scanned 85 public upstream assets with zero fetch failures.
   Missing entries were `ugrid_summary`, `ugrid_list`, `ugrid_enrolment_end` and
   `ugrid_enrol`. The identical command on an isolated unchanged-main checkout at
-  `072d17e` produced the identical missing list. Full verify is **not green**;
-  this pre-existing contract gap remains a release blocker.
+  `072d17e` produced the identical missing list. This initial run was not green;
+  it established the pre-existing gap. The inventory-only continuation above
+  addresses it without enabling capabilities; final continuation results follow.
 - The public read-only KYC/bridge canary passed separately with HTTP 200 and
   valid schemas. It exercises no customer messaging or financial actions.
 - Independent GPT 6.1 Sol HIGH review reran 57 focused tests and `git diff --check`.
@@ -144,22 +190,65 @@ Run `npm run test:messages:community-browser` with the installed Playwright
 module and Chromium executable (override `PLAYWRIGHT_MODULE` and
 `PLAYWRIGHT_EXECUTABLE` where needed). All provider data is synthetic.
 
+## Continuation verification
+
+The continuation exercises discovery → durable planner → owner QA → finite
+activation → existing outbox → provider readback → receipt/cooldown. Ten delivery
+tests cover concurrent caps/claims, whitelist rejection, lost responses/linking/
+receipt writes, readback after mute/expiry, final inbound/support/mute/policy/
+published-knowledge races, activation-await mute, durable cross-isolate logout,
+post-fence quiet/expiry changes and uncertain-recipient fairness. The separate
+workerd/D1 suite covers real CAS/encryption, one intercepted POST after lost
+response, concurrent delivery, final contact fence suppression and disabled gates.
+Every external provider call is synthetic; no paid model or customer is contacted.
+
+Final local evidence for the continuation (the draft PR records the exact head):
+
+- Full `NODE_OPTIONS=--use-env-proxy npm run verify` exited 0: lint, typecheck,
+  build, 1,383 application tests, 130 script/contract tests and all audits passed.
+  Public bundle coverage scanned 85 assets with zero fetch failures and no missing
+  RPC/functions; public read-only KYC/bridge canaries returned 200 with valid schemas.
+- Independent GPT 6.1 Sol HIGH review passed 99/99 combined tests, including both
+  real workerd/D1 tests, with no unresolved concrete findings. The delivery runtime
+  test intercepts all outbound traffic; it establishes local CAS/receipt behavior,
+  not live provider acceptance or Worker CPU usage.
+- The browser rerun passed all 25 checks at 375/768/1280/1440 widths with zero
+  browser errors. The linked evidence is refreshed from that run.
+- Staging Worker `--dry-run` exited 0: 1,498.69 KiB bundle / 324.63 KiB gzip.
+  This did not deploy or apply a remote migration.
+
+An initial continuation full-run failure from a disposable migration-loader
+comment/semicolon bug was fixed in the harness and rerun; no applied migration
+was edited.
+
+| Area | Status |
+| --- | --- |
+| Planning, QA, bounded internal delivery, outbox recovery and neutral knowledge seam | Implemented and verified locally with synthetic providers; production gates remain false. |
+| Real published tenant knowledge | One BFF binding awaits PR #60's reviewed module/schema integration, as specified above. |
+| Deployment and live outreach | Separate release acceptance, CPU/schema validation and explicit finite activation remain required; none was performed. |
+
 ## Remaining release and activation decisions
 
 Keep this PR draft. Before exposing QA, review migration target/backup/recovery,
-verify owner/tenant mapping and timezone, fix the upstream contract audit, and
+verify owner/tenant mapping and timezone, and
 validate the feature against real staging roster/support freshness. Measure
 Worker CPU for encrypted review/status/discovery on the current Free 10ms plan;
 local browser checks, SQLite and bundling cannot establish that budget.
 
 Before background planning, explicitly authorize and verify its bounded cadence,
 queue behavior, storage/retention capacity and runtime limits. Before outreach,
-verify the accepted provider delivery contract, connect community jobs to the
-existing durable outbox, implement final recency/mute/support/new-inbound checks
-at dispatch and prove uncertain-result reconciliation without duplicates. Obtain
+verify live acceptance of this community use of the established single-thread
+contract and the tested outbox/recovery path. The dispatch and final local race
+fence are implemented, rather than left as code work. Provider inbound activity
+or knowledge publication after its last external snapshot can still occur between
+read and POST: the provider has no observed atomic message-history precondition.
+The local D1 fence is the dispatch linearization point; already dispatched requests
+cannot be cancelled by a later mute. Validate this bounded read-to-POST limitation
+and staging freshness before live acceptance. Obtain
 separate bounded recipient/category activation; do not infer permission from
-these defaults or this roadmap. Richer wording additionally requires PR #60
-approved tenant knowledge and any separately consented, reserved inference budget.
+these defaults or this roadmap. Real reviewed tenant-knowledge binding requires
+the exact PR #60 dependency above; any optional richer inference additionally
+requires separate consent and a reserved budget.
 
 No merge, deployment, remote migration, production configuration change,
 recurring production job, customer outreach, paid inference or new credentials

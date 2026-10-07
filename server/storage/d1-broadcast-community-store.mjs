@@ -26,7 +26,7 @@ export function createD1BroadcastCommunityStore({ db, storageKey, now = Date.now
   const decode = async r => r ? { row: r, value: r.payload === null ? null : JSON.parse(await openString(await key, r.payload, jobAad(r))) } : null;
   const loadJob = async (tenant, id) => decode(await db.prepare('SELECT * FROM community_jobs WHERE tenant_id = ? AND job_id = ?').bind(tenant, id).first());
   async function recipientStatus(tenant, recipient) {
-    const rows = await db.prepare("SELECT job_id, state, created_at FROM community_jobs WHERE tenant_id = ? AND recipient_hash = ? AND (state IN ('review','approved','dispatching','unconfirmed') OR (state = 'verified' AND created_at > ?)) LIMIT 100").bind(tenant, recipient, now() - 7 * 86400000).all();
+    const rows = await db.prepare("SELECT job_id, state, created_at FROM community_jobs WHERE tenant_id = ? AND recipient_hash = ? AND (state IN ('review','approved','dispatching','unconfirmed') OR (state = 'verified' AND updated_at > ?)) LIMIT 100").bind(tenant, recipient, now() - 7 * 86400000).all();
     const pending = rows.results.find(r => r.state !== 'verified');
     return { pending: Boolean(pending), pendingJobId: pending?.job_id ?? null, pendingState: pending?.state ?? null, pendingCreatedAt: pending?.created_at ?? null, weekCount: rows.results.filter(r => r.state === 'verified').length };
   }
@@ -99,5 +99,66 @@ export function createD1BroadcastCommunityStore({ db, storageKey, now = Date.now
     if (row.results.length !== 1) return null;
     return { tenantId: row.results[0].tenant_id, ...await loadRecord(row.results[0].tenant_id, 'plan', id) };
   }
-  return Object.freeze({ loadRecord, saveRecord, loadJob, putJob, recipientStatus, transition, claimReview, list, metrics, reserveModel, planTenants, findPlan });
+  async function findDelivery(id) {
+    const rows=await db.prepare('SELECT tenant_id FROM community_jobs WHERE job_id = ? LIMIT 2').bind(id).all();
+    return rows.results.length===1?loadJob(rows.results[0].tenant_id,id):null;
+  }
+  async function deliveryCandidate(tenant,approvedIds=[],after='') {
+    const ids=approvedIds.filter(v=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v)).slice(0,25);
+    const row=await db.prepare(`SELECT job_id FROM community_jobs WHERE tenant_id = ? AND (lease_until IS NULL OR lease_until <= ?) AND (state IN ('dispatching','unconfirmed') OR (state = 'approved' AND job_id IN (${ids.length?ids.map(()=>'?').join(','):'NULL'}))) ORDER BY CASE WHEN job_id > ? THEN 0 ELSE 1 END, job_id LIMIT 1`).bind(tenant,now(),...ids,after).first();
+    return row?loadJob(tenant,row.job_id):null;
+  }
+  async function reserveDelivery(job,activation,dayKey,policy) {
+    const tenant=job.row.tenant_id,a=activation.value;
+    // Every attempt consumes an allowance conservatively, including failures.
+    // Reusing a job only reads the same reservation; lowered/changed activation
+    // still must pass the independent final gate before any provider POST.
+    await db.prepare(`INSERT INTO community_delivery_reservations (tenant_id,job_id,activation_id,day_key,created_at)
+      SELECT ?,?,?,?,? WHERE
+      (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'activation') IS ? AND
+      (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'owner') IS ? AND
+      (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'contact' AND record_key = ?) IS ? AND
+      EXISTS(SELECT 1 FROM community_jobs WHERE tenant_id = ? AND job_id = ? AND revision = ? AND state = 'dispatching') AND
+      (SELECT COUNT(*) FROM community_delivery_reservations WHERE tenant_id = ? AND day_key = ?) < ? AND
+      (SELECT COUNT(*) FROM community_delivery_reservations WHERE tenant_id = ?) < ? AND
+      (SELECT COUNT(*) FROM community_delivery_reservations WHERE tenant_id = ? AND activation_id = ?) < ? ON CONFLICT DO NOTHING`)
+      .bind(tenant,job.row.job_id,a.activationId,dayKey,now(),tenant,activation.revision,tenant,job.row.policy_revision,
+        tenant,job.row.recipient_hash,job.row.contact_revision,tenant,job.row.job_id,job.row.revision,
+        tenant,dayKey,Math.min(policy.dailyLimit,a.dailyLimit),tenant,policy.cumulativeLimit,tenant,a.activationId,a.cumulativeLimit).run();
+    const reserved=await db.prepare('SELECT activation_id FROM community_delivery_reservations WHERE tenant_id = ? AND job_id = ?').bind(tenant,job.row.job_id).first();
+    if (reserved?.activation_id!==a.activationId) throw communityFailure('COMMUNITY_DELIVERY_LIMIT_OR_STATE_CHANGED',409);
+  }
+  async function claimDeliveryContact(job,contact,activation) {
+    const tenant=job.row.tenant_id;
+    const value={...contact.value,lastContactAt:now(),deliveryJobId:job.row.job_id,deliveryLeaseUntil:now()+60000};
+    const r={tenant_id:tenant,kind:'contact',record_key:job.row.recipient_hash,revision:randomUUID(),updated_at:now()};
+    const payload=await sealString(await key,JSON.stringify(value),recordAad(r));
+    changed(await db.prepare(`UPDATE community_records SET revision = ?, updated_at = ?, payload = ? WHERE tenant_id = ? AND kind = 'contact' AND record_key = ? AND revision = ?
+      AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'owner') IS ?
+      AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'activation') IS ?
+      AND EXISTS(SELECT 1 FROM community_jobs WHERE tenant_id = ? AND job_id = ? AND revision = ? AND state = 'dispatching')
+      AND EXISTS(SELECT 1 FROM community_delivery_reservations WHERE tenant_id = ? AND job_id = ? AND activation_id = ?)`)
+      .bind(r.revision,r.updated_at,payload,tenant,r.record_key,contact.revision,tenant,job.row.policy_revision,tenant,activation.revision,
+        tenant,job.row.job_id,job.row.revision,tenant,job.row.job_id,activation.value.activationId).run());
+    return {revision:r.revision,value};
+  }
+  async function fenceDelivery(job,contactRevision,activationRevision,sessionProof,subjectId) {
+    if (!sessionProof || !/^[A-Za-z0-9_-]{43}$/.test(sessionProof.id??'')) throw communityFailure('COMMUNITY_SESSION_FENCE_REQUIRED',503);
+    const r={...job.row,revision:randomUUID(),updated_at:now()};
+    const payload=await sealString(await key,JSON.stringify(job.value),jobAad(r));
+    // Dispatch linearizes here. A mute, support contact, pause, activation
+    // change or durable logout that lands before this statement prevents POST.
+    // No asynchronous authorization work follows this successfully landed CAS.
+    changed(await db.prepare(`UPDATE community_jobs SET revision = ?, updated_at = ?, payload = ? WHERE tenant_id = ? AND job_id = ? AND revision = ? AND state = 'dispatching' AND lease_until > ?
+      AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'owner') IS ?
+      AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'contact' AND record_key = ?) IS ?
+      AND (SELECT revision FROM community_records WHERE tenant_id = ? AND kind = 'policy' AND record_key = 'activation') IS ?
+      AND EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ? AND s.account_id = ? AND s.unetwork_subject = ?
+        AND s.expires_at > ? AND s.access_expires_at > ? AND a.status = 'active' AND a.unetwork_subject = ? AND a.wallet_address = lower(s.wallet_address))`)
+      .bind(r.revision,r.updated_at,payload,r.tenant_id,r.job_id,job.row.revision,now(),r.tenant_id,r.policy_revision,
+        r.tenant_id,r.recipient_hash,contactRevision,r.tenant_id,activationRevision,sessionProof.id,r.tenant_id,subjectId,now(),now()+30000,subjectId).run());
+    return {row:r,value:job.value};
+  }
+  return Object.freeze({ loadRecord, saveRecord, loadJob, putJob, recipientStatus, transition, claimReview, list, metrics, reserveModel, planTenants, findPlan,
+    findDelivery,deliveryCandidate,reserveDelivery,claimDeliveryContact,fenceDelivery });
 }

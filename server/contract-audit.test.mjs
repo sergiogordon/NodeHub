@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { runContractAudit } from "./contract-audit.mjs";
+import { SOURCE_ONLY_UPSTREAM_ROUTES } from './source-routes.mjs';
 
 describe("contract registry audit", () => {
+  it('new UGrid names remain inventory-only write-unknown with no trusted capability',()=>{
+    for(const id of ['ugrid.summary','ugrid.list','ugrid.enrolment-end','ugrid.enrol']){
+      assert.equal(SOURCE_ONLY_UPSTREAM_ROUTES[id].enabled,false);
+      assert.equal(SOURCE_ONLY_UPSTREAM_ROUTES[id].safety,'write-unknown');
+    }
+  });
   it("requires a redacted fixture and read-only contract for every enabled route", () => {
     const result = runContractAudit();
     assert.equal(result.ok, true, result.errors.join("\n"));

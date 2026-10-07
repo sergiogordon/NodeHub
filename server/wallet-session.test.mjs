@@ -474,9 +474,12 @@ test("tenant session resolution rechecks a handle revoked during tenant loading"
     loadTenant: async () => tenantLoading,
   };
   const broker = createWalletSessions({ origins: [origin], request: async () => null, store, tenantDirectory });
+  broker.assertCurrentTenantSession(tenantId,session);
+  assert.throws(()=>broker.assertCurrentTenantSession('acct_foreign',session),{code:'PROVIDER_SESSION_UNAVAILABLE'});
   const pending = broker.requireTenantSession(tenantId);
   await new Promise(resolve => setImmediate(resolve));
   await broker.logout({ origin, cookieHeader: `nodehub_session=${handle}` });
+  assert.throws(()=>broker.assertCurrentTenantSession(tenantId,session),{code:'PROVIDER_SESSION_UNAVAILABLE'});
   releaseTenantLoad();
   await assert.rejects(pending, { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
 });

@@ -11,7 +11,7 @@ const terminal = new Set(['completed','paused','failed']);
  * No model or delivery dependency. Checkpoints are encrypted/CAS-protected and
  * lost replies may only repeat idempotent preview preparation. */
 export function createBroadcastCommunityPlanner({ store, community, requireTenantSession, audienceForSession, sendQueue, accepted = false,
-  defaultTenant = null, now = Date.now } = {}) {
+  scheduleDelivery, defaultTenant = null, now = Date.now } = {}) {
   async function scheduled() {
     if (!accepted || !store || !sendQueue) return { state:'disabled', queued:0 };
     const cursor = await store.loadRecord('_community_scheduler','plan','tenant-cursor');
@@ -20,6 +20,7 @@ export function createBroadcastCommunityPlanner({ store, community, requireTenan
     for (const tenantId of tenants) {
       try {
         const session = await requireTenantSession(tenantId);
+        await scheduleDelivery?.(session);
         const settings = await community.controls(session);
         const slot = communitySchedule(settings.policy,now());
         if (!settings.policy.enabled || settings.policy.paused || settings.killSwitch || slot.reason) continue;
