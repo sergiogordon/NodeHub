@@ -1,0 +1,204 @@
+# PR #62 owner-only Free pilot: Mac release handoff
+
+**Prepared only; exact combined production cutover confirmation remains pending.**
+This package performs no merge, deployment, remote migration, production setting
+change, paid inference, outreach or billing upgrade. Use the exact docs-only child
+head/tree announced in draft [PR #62](https://github.com/sergiogordon/unetwork-uno-dashboard/pull/62).
+Application/security/CPU evidence binds **3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47**;
+its full reviewed tree is **f3f8a63f4e1f036951c133f9b8cc9f4cae6c53be**.
+Main baseline is **072d17efa426de2de72962aceab39f2e162be71c**.
+
+The published [pilot decision](luna-community-evidence/free-pilot/decision.md),
+[checked repeated evidence](luna-community-evidence/free-pilot/summary.json) and
+[source/migration inventory](luna-community-evidence/free-pilot/release-inventory.json)
+cover one synthetic authenticated owner and the complete preserved CCV archive.
+Three runs passed 1,113 timed requests, 27 mocked replies, source preservation and
+recovery; 38 focused safeguards passed. The reviewed application previously
+passed full verification (1,445 application + 131 script tests) and 135 independent
+exact-head review tests. Publishing these docs does not constitute a new runtime
+verification, deployed candidate or billed CPU pass.
+
+## Get the correct source on Mac
+
+Use the existing authenticated GitHub route. No Library item was finalized after
+the earlier transfer 403; do not restart that batch or switch to a direct-save
+fallback. Old PR60 Mac artifacts and the d630 source package are historical and
+**cannot deploy the combined PR62 candidate**.
+
+From the operator's existing authenticated repository, after its release lane is
+available, fetch `codex/luna-community-integration-20261007` and create a separate
+detached worktree at the **full release SHA in the PR handoff**. Do not check out
+or overwrite the occupied Mac release worktree. Record `git rev-parse HEAD` and
+`git rev-parse HEAD^{tree}` and compare both with the handoff. Verify
+`git diff --name-only 3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47 HEAD` lists only docs;
+compare the unchanged `server`, `src`, `migrations`, `support`, `scripts`,
+`.github`, package and Wrangler Git objects with the inventory JSON.
+
+Alternatively, use the existing authenticated GitHub session or `gh api` GET to
+retrieve `repos/sergiogordon/unetwork-uno-dashboard/zipball/<full-release-sha>`.
+Fetch the immutable SHA, not a moving branch archive. GitHub-generated ZIP bytes
+can differ from a locally generated archive: verify commit/tree and the
+individual SHA-256 inventory, not a checksum from a different ZIP container.
+No login, token/key creation or Mac automation is part of this cloud task.
+
+## Migration and source packet
+
+Only these additive files belong to this combined release, in this order:
+
+| Order | Migration | SHA-256 |
+| --- | --- | --- |
+| 1 | 0020_luna_knowledge.sql | c93b3fae2fead197244d738095a746214f1d52eaa32078637e075acf3d1c6475 |
+| 2 | 0021_luna_guides.sql | 3f2f068f906cdaf9d4bc4a502dbf5b2ca2e7f3f5c4c5da84ccb89a1a8aaf34c9 |
+| 3 | 0022_google_vision_reservations.sql | a0f93e86521823963d6bca03c6058804c605c65ce91a51e2c903064c70c7df62 |
+| 4 | 0023_broadcast_community.sql | 745e2ab888493d0607048b89c153149a055ea4e0022815403f7beb1609352140 |
+| 5 | 0024_community_delivery_reservations.sql | c112124e3f45e8a8a232b8ba766b1bc0d3a834339640caa8207f398e66858c47 |
+
+0022/0024 do not enable OCR or delivery. Apply only the verified pending suffix,
+never reapply existing files or edit applied migrations. Before any authorized
+apply, compare exact production account, Worker `nodehub`, origin
+`manage.unetworknodes.io` and configured D1 ID
+`a271f28f-f14a-4ad4-996a-5da42b46418f`; these are configured targets, not fresh
+remote verification. Obtain the actual applied migration list and compare
+required pre-0020 schema/indexes, including 0017/0018/0019. Run the existing
+read-only `node scripts/luna-release-inventory.mjs <applied-inventory.json>`.
+Unknown, duplicate, missing-baseline or out-of-order inventories must stop the
+release. Its generic historical staging/Google evidence list does not authorize
+those actions or turn disabled binary/future-scale tests into pilot prerequisites.
+
+Retain a protected export, current recovery bookmark, existing encryption-key
+custody and an approved recovery/write window. Existing local restoration tests
+do not establish remote restore authority/time. Free D1 Time Travel currently
+covers seven days; a restore can discard unrelated transactions. No remote
+staging prerequisite is added by this selected owner/text-only pilot.
+[Cloudflare backup boundaries](https://developers.cloudflare.com/d1/reference/time-travel/).
+
+The complete CCV packet is the unchanged four files under `support/knowledge/`
+(**73,693 bytes**) and the [135-item reconciliation](ccv-private-reconciliation.json)
+(SHA-256 `887af2e35ca235834a5caefa945f4b743812abb7026c29adac77a3fbee8bd426`).
+The inventory JSON contains every source blob, SHA-256 and byte count. Runtime
+JSON text exactly duplicates the complete Markdown; preserve its original
+provenance without promoting executable instructions. Carry forward the already
+resolved one-time $5 Early Operator Bonus after at least 5 UP earned from that
+specific CCV-issued license; other UNOs' licenses do not qualify. Reconcile only
+remaining undated/conflicting facts, contacts and applicability. Actual account
+splits remain authoritative. Keep every native source block and explicit
+retained/superseded/unknown disposition; never silently fit the archive into the
+12k-character short editor. Local capacity surrogates are not the owner's private
+publication. [Existing private migration procedure](ccv-private-knowledge-migration.md).
+This handoff replaces that document's historical PR60-only migration/staging/
+binary sequence for the selected combined text-only pilot; it retains owner,
+source-completeness, recovery and exact-target requirements.
+
+## Gates and disable/reenable sequence
+
+| Gate | Scope and required pilot state |
+| --- | --- |
+| SUPPORT_ASSIST_SELF_SERVICE=1 | Global owner settings UI; not CCV enrollment or permission to generate. |
+| Per-account Luna enabled/key/consent | Disabled by default; disable the verified CCV account during cutover, retain existing key/reservations. |
+| SUPPORT_KNOWLEDGE_TEXT_ONLY=1 | Keep set; binary uploads/processors and OCR stay off. Text review and deterministic preview work while account Luna is disabled. |
+| NODEHUB_COMMUNITY_REVIEW | Global review exposure; **leave absent** in this production pilot. A value of 1 exposes tenant-owned tools to every eligible owner, not only CCV. |
+| NODEHUB_COMMUNITY_DEFAULT_TENANT_ID | Default logical enrollment policy only; not a tenant authorization allowlist. Do not guess/set it during this package task. |
+| COMMUNITY_BACKGROUND_ACCEPTED / COMMUNITY_DELIVERY_ACCEPTED | Both false in reviewed source; flags, QA approval, billing changes or upgraded hosting cannot activate them. |
+
+1. Record the verified account/tenant, owner subject and lower-case wallet in a
+   private operator record. Match persisted account and organization owner
+   membership to the authenticated session. Branding/name/email or historical
+   CCV messages alone cannot establish the mapping. Confirm no other account is
+   participating; existing per-owner authorization is tenant isolation, not a
+   server-side CCV-only allowlist.
+2. Read current owner Luna settings/revision and reservations. After cutover is
+   authorized, use the existing revision-guarded **Disable Luna** action for that
+   account; verify `enabled:false`. Do not delete/reinstall keys, reset budgets or
+   alter unrelated account/reward/withdrawal state.
+3. Apply only the separately approved pending migrations, then release the exact
+   combined candidate through the approved production mechanism. Main's existing
+   workflow still promotes staging to production, and Actions quota is exhausted
+   through November 1: this package does not run/change it, merge, rerun CI or
+   authorize a manual bypass. If a production-only mechanism is selected, its
+   exact actions must be covered by the pending cutover confirmation.
+4. With Luna still disabled, import/review the complete private sources, use free
+   deterministic previews, explicitly publish reviewed guidance, and record
+   active/shared snapshot IDs, source digests, actor and reconciliation decisions.
+   Check source completeness and immutable recovery. Preserve full originals;
+   raw download expiry is expected, while retained native pages/sections and
+   publication rollback must remain readable. No production inference is needed
+   to review, preview or publish text.
+5. **Remain disabled for the no-charge owner evaluation.** Later reply-generation
+   reenablement requires its separate bounded inference authority, existing
+   provider/privacy/budget consent and current complete publication. The existing
+   Enable action verifies the current key/model access and keeps cumulative
+   reservations; do not use Save Key/Enable merely to test text processing. No new
+   key, larger budget, live send or OCR approval follows from this release.
+
+Production community review/config remains off; the standalone five-review/
+ten-job QA already ran locally. If a live community review panel limited strictly
+to CCV is wanted, resolve the missing tenant allowlist before describing a global
+flag as owner-only. No such code/configuration change is included here.
+
+## Observe actual Free CPU and stop safely
+
+Before cutover, capture normal existing-main owner CPU/errors as a baseline.
+After an authorized release, use Workers & Pages → **nodehub** → Observability
+and Metrics. Verify logs actually exist for the production deployment: the repo
+contains observability configuration, but that alone does not prove deployed
+logging. If missing, pause CPU sign-off and review an observation path without
+silently changing logging, plan, limits or adding a paid service.
+
+For ordinary sequential owner session, knowledge status, guide upload/step/page
+review, free preview and publication requests, retain UTC time, method/path,
+request ID, exact deployment version, reported CPU time, separate wall time,
+status and invocation outcome. Separate first/cold observations where known from
+subsequent warm actions; absence of a cold marker is unknown, not a warm pass.
+Do not generate paid replies or synthetic load to fill a histogram. Warm local
+review/config often fits; cold/imports and mocked reply paths exceeded 10ms.
+No successful HTTP response or local timing substitutes for reported CPU.
+Check `exceededCpu`/Exceeded CPU Time Limits and Error 1102 immediately.
+[CPU limits/observation](https://developers.cloudflare.com/workers/platform/limits/),
+[Workers Logs dashboard](https://developers.cloudflare.com/workers/observability/logs/workers-logs/).
+Keep only metadata in the release record, no credentials, message/source bodies
+or private wallet/tenant mapping in public PR logs.
+
+On 1102 or a lost response, stop UI processing/retries and record the existing
+operation's idempotency key, input/file digest and identifiers privately. Inspect
+actual durable state before assuming nothing happened:
+
+- **Knowledge/publication:** inspect current revision, active/history IDs and
+  source refs through authenticated owner status. A committed publication with a
+  lost response is not a second publication; reuse exact command/key/inputs.
+  Resolve stale revisions deliberately, without inventing a new duplicate key.
+- **Guide:** inspect same job ID, file digest, revision, completed pages and lease/
+  pending phase via owner guide status. Partial uploads can resume only with the
+  original key and identical file/name/mime. Do not run another step while its
+  45-second lease is live. After expiry, use existing guarded recovery; a
+  dispatched/uncertain attempt needs explicit review, not automatic refund/retry.
+- **Support run:** read metadata for the same tenant/scope/key in `support_runs`,
+  then approved recovery inspection. The run API refuses while Luna is disabled;
+  do not reenable it merely to inspect state. If run lookup is separately allowed,
+  `RUN_IN_PROGRESS` retains its reservation; expiry
+  after the five-minute lease recovers to `SUPPORT_RUN_INTERRUPTED` with delivery
+  prohibited. Run lookup can write this lease recovery, so it belongs to the
+  approved recovery phase. Replaying that key cannot make another model call;
+  a new key would be a new reservation/call and needs separate authority.
+- **Outbox/community:** inspect existing states and reservations. `dispatching`
+  or `unconfirmed` is a duplicate barrier and readback-only condition; never
+  POST again or clear the ledger to retry. Community cannot dispatch under this
+  release's false source gates. Existing unrelated manual-message state must be
+  preserved, not treated as unused because this feature was disabled.
+
+Stop the pilot on any resource-limit failure, lost source/recovery, unauthorized
+access or unexpected provider call/send. Repeated actual CPU near/above 10ms,
+a sustained p95 approaching 8ms, growing guides/history/concurrency, or approaching
+Free usage quotas triggers review of optimization versus Paid. It **cannot**
+automatically upgrade, increase CPU/quotas, reset reservations or activate any
+feature. Any paid change still requires an explicit later decision.
+
+Prefer feature pause/disable and recovery of the last reviewed publication while
+preserving D1. If code rollback is separately authorized, use the recorded prior
+**Cloudflare Worker version ID**, not a Git SHA as a deployment ID. Worker rollback
+does not restore the application's D1 rows or reservations. Keep Luna disabled
+when considering old main/static-CCV code; the observed old-main/new-schema read
+compatibility is not a write/paid/tenant-policy rollback guarantee. Do not drop
+0020–0024 or restore the whole database automatically. Any database restore
+requires its own approved recovery point and reconciliation of every subsequent
+reservation/uncertain send and unrelated transaction.
+[Cloudflare version rollback constraints](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/).

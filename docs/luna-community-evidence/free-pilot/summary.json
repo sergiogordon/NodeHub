@@ -1,0 +1,2946 @@
+{
+  "candidate": "3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47",
+  "main": "072d17efa426de2de72962aceab39f2e162be71c",
+  "assessmentDate": "2026-10-07",
+  "scope": "Offline single-owner complete native CCV archive. Same-character-length neutral published guidance is a capacity surrogate, not approved CCV knowledge. No remote writes, paid calls, billing, limits or tracked edits.",
+  "measurementLimitations": "100us CDP wall-delta-weighted active JS/GC samples, not Cloudflare billed CPU. Native off-isolate work and full process/module startup are unestablished. Cold reconstructs real runtime/store or service objects. One-request concurrency. One-shot mutation cases are samples, not meaningful p95 distributions. History/source volume grow together; not an isolated history-effect experiment.",
+  "completeWorkflowRuns": 3,
+  "casesPerRun": [
+    109,
+    109,
+    109
+  ],
+  "timedInvocations": 1113,
+  "authenticatedMockedReplies": 27,
+  "sourceInventory": [
+    {
+      "path": "support/knowledge/unetwork-ccv-support.md",
+      "bytes": 31302,
+      "chars": 31278,
+      "blob": "9e917011213e72fd9b1c8e1cfd16933edc349195",
+      "unchangedFromMain": true
+    },
+    {
+      "path": "support/knowledge/runtime-skill.json",
+      "bytes": 32540,
+      "chars": 32516,
+      "blob": "6d0aa023efe106b4b93230170a1b1f42b1cbaba4",
+      "unchangedFromMain": true
+    },
+    {
+      "path": "support/knowledge/ccv-2026-09-29.json",
+      "bytes": 7819,
+      "chars": 7819,
+      "blob": "79c501a70b4febb92088c453a5c2fbad0e97ed4e",
+      "unchangedFromMain": true
+    },
+    {
+      "path": "support/knowledge/manifest.json",
+      "bytes": 2032,
+      "chars": 2032,
+      "blob": "bfe16c9a676c9d69cc27b4ec90b664596b7ed00f",
+      "unchangedFromMain": true
+    }
+  ],
+  "preservation": [
+    {
+      "source": "support/knowledge/unetwork-ccv-support.md",
+      "originalBytes": 31302,
+      "nativeChars": 31278,
+      "pages": 6,
+      "fullOriginalAndEveryBlockEqual": true,
+      "guidanceChars": 31278
+    },
+    {
+      "source": "support/knowledge/runtime-skill.json",
+      "originalBytes": 32540,
+      "nativeChars": 32516,
+      "pages": 6,
+      "fullOriginalAndEveryBlockEqual": true,
+      "guidanceChars": 32516
+    },
+    {
+      "source": "support/knowledge/ccv-2026-09-29.json",
+      "originalBytes": 7819,
+      "nativeChars": 7819,
+      "pages": 2,
+      "fullOriginalAndEveryBlockEqual": true,
+      "guidanceChars": 7819
+    },
+    {
+      "source": "support/knowledge/manifest.json",
+      "originalBytes": 2032,
+      "nativeChars": 2032,
+      "pages": 1,
+      "fullOriginalAndEveryBlockEqual": true,
+      "guidanceChars": 2032
+    }
+  ],
+  "rollback": {
+    "versionsRetained": 7,
+    "targetId": "962edc92-2393-4803-858b-550f488c758f",
+    "guideCount": 1,
+    "policyCount": 46,
+    "successful": true,
+    "fullOriginalsAfterArchiveAndRollback": true
+  },
+  "retention": {
+    "rawFileDownloadExpired": true,
+    "allNativeBlocksPreserved": true,
+    "publishedRetrievalUnchanged": true,
+    "earliestRollbackAfterPurge": true,
+    "finalHistory": 9
+  },
+  "safeguards": {
+    "tenantCount": 1,
+    "liveDispatch": false,
+    "backgroundPlanning": false,
+    "ocr": false,
+    "externalEgress": false,
+    "paidInference": false,
+    "sourceBytes": 73693,
+    "reducedProductionLimits": false
+  },
+  "repeatedCases": [
+    {
+      "label": "session-warm-empty",
+      "path": "/api/session",
+      "status": 200,
+      "runs": [
+        20,
+        20,
+        20
+      ],
+      "medianMsByRun": [
+        4.825,
+        5.16,
+        5.166
+      ],
+      "lowestSampleMs": 2.251,
+      "highestSampleMs": 10.751,
+      "largestWithinRunP95Ms": 7.026,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "session-cold-empty",
+      "path": "/api/session",
+      "status": 200,
+      "runs": [
+        8,
+        8,
+        8
+      ],
+      "medianMsByRun": [
+        12.991,
+        16.55,
+        18.607
+      ],
+      "lowestSampleMs": 8.899,
+      "highestSampleMs": 22.312,
+      "largestWithinRunP95Ms": 22.312,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "luna-settings-warm",
+      "path": "/api/settings/luna",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        4.947,
+        4.438,
+        4.51
+      ],
+      "lowestSampleMs": 0.795,
+      "highestSampleMs": 8.412,
+      "largestWithinRunP95Ms": 8.412,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "luna-settings-cold",
+      "path": "/api/settings/luna",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        14.909,
+        14.034,
+        14.079
+      ],
+      "lowestSampleMs": 6.125,
+      "highestSampleMs": 18.348,
+      "largestWithinRunP95Ms": 18.348,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "knowledge-empty-warm",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        4.751,
+        4.397,
+        4.649
+      ],
+      "lowestSampleMs": 2.163,
+      "highestSampleMs": 7.353,
+      "largestWithinRunP95Ms": 7.353,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "knowledge-empty-cold",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        14.635,
+        12.809,
+        14.644
+      ],
+      "lowestSampleMs": 7.256,
+      "highestSampleMs": 18.685,
+      "largestWithinRunP95Ms": 18.685,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-upload",
+      "path": "/api/settings/luna/knowledge/guides",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        12.766,
+        12.143,
+        13.197
+      ],
+      "lowestSampleMs": 12.143,
+      "highestSampleMs": 13.197,
+      "largestWithinRunP95Ms": 13.197,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-step-0",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/step",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        24.666,
+        20.095,
+        25.528
+      ],
+      "lowestSampleMs": 20.095,
+      "highestSampleMs": 25.528,
+      "largestWithinRunP95Ms": 25.528,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-step-1",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/step",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        14.96,
+        16.491,
+        15.563
+      ],
+      "lowestSampleMs": 14.96,
+      "highestSampleMs": 16.491,
+      "largestWithinRunP95Ms": 16.491,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-step-2",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/step",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        11.725,
+        14.401,
+        13.868
+      ],
+      "lowestSampleMs": 11.725,
+      "highestSampleMs": 14.401,
+      "largestWithinRunP95Ms": 14.401,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-read-page-1",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/pages/1",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.814,
+        3.629,
+        7.241
+      ],
+      "lowestSampleMs": 3.629,
+      "highestSampleMs": 7.241,
+      "largestWithinRunP95Ms": 7.241,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-edit-page-1",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        8.575,
+        8.986,
+        10.963
+      ],
+      "lowestSampleMs": 8.575,
+      "highestSampleMs": 10.963,
+      "largestWithinRunP95Ms": 10.963,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-review-page-1",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.327,
+        6.627,
+        7.031
+      ],
+      "lowestSampleMs": 4.327,
+      "highestSampleMs": 7.031,
+      "largestWithinRunP95Ms": 7.031,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-read-page-2",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/pages/2",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.75,
+        0,
+        4.094
+      ],
+      "lowestSampleMs": 0,
+      "highestSampleMs": 5.75,
+      "largestWithinRunP95Ms": 5.75,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-edit-page-2",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        9.599,
+        11.007,
+        7.781
+      ],
+      "lowestSampleMs": 7.781,
+      "highestSampleMs": 11.007,
+      "largestWithinRunP95Ms": 11.007,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-review-page-2",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.921,
+        5.936,
+        6.946
+      ],
+      "lowestSampleMs": 4.921,
+      "highestSampleMs": 6.946,
+      "largestWithinRunP95Ms": 6.946,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-read-page-3",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/pages/3",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.951,
+        2.171,
+        5.7
+      ],
+      "lowestSampleMs": 2.171,
+      "highestSampleMs": 5.951,
+      "largestWithinRunP95Ms": 5.951,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-edit-page-3",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.48,
+        6.12,
+        8.239
+      ],
+      "lowestSampleMs": 6.12,
+      "highestSampleMs": 8.239,
+      "largestWithinRunP95Ms": 8.239,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-review-page-3",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        3.239,
+        3.94,
+        7.161
+      ],
+      "lowestSampleMs": 3.239,
+      "highestSampleMs": 7.161,
+      "largestWithinRunP95Ms": 7.161,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-read-page-4",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/pages/4",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.787,
+        5.167,
+        7.198
+      ],
+      "lowestSampleMs": 4.787,
+      "highestSampleMs": 7.198,
+      "largestWithinRunP95Ms": 7.198,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-edit-page-4",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        7.167,
+        9.279,
+        7.967
+      ],
+      "lowestSampleMs": 7.167,
+      "highestSampleMs": 9.279,
+      "largestWithinRunP95Ms": 9.279,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-review-page-4",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.313,
+        4.476,
+        5.815
+      ],
+      "lowestSampleMs": 4.476,
+      "highestSampleMs": 6.313,
+      "largestWithinRunP95Ms": 6.313,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-read-page-5",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/pages/5",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        1.676,
+        4.93,
+        6.098
+      ],
+      "lowestSampleMs": 1.676,
+      "highestSampleMs": 6.098,
+      "largestWithinRunP95Ms": 6.098,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-edit-page-5",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.126,
+        9.042,
+        10.151
+      ],
+      "lowestSampleMs": 4.126,
+      "highestSampleMs": 10.151,
+      "largestWithinRunP95Ms": 10.151,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-review-page-5",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.585,
+        7.593,
+        4.51
+      ],
+      "lowestSampleMs": 4.51,
+      "highestSampleMs": 7.593,
+      "largestWithinRunP95Ms": 7.593,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-read-page-6",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/pages/6",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.812,
+        3.304,
+        4.02
+      ],
+      "lowestSampleMs": 3.304,
+      "highestSampleMs": 5.812,
+      "largestWithinRunP95Ms": 5.812,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-edit-page-6",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        10.058,
+        7.187,
+        8.7
+      ],
+      "lowestSampleMs": 7.187,
+      "highestSampleMs": 10.058,
+      "largestWithinRunP95Ms": 10.058,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-review-page-6",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.657,
+        3.658,
+        7.212
+      ],
+      "lowestSampleMs": 3.658,
+      "highestSampleMs": 7.212,
+      "largestWithinRunP95Ms": 7.212,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-guide-preview",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/preview",
+      "status": 200,
+      "runs": [
+        4,
+        4,
+        4
+      ],
+      "medianMsByRun": [
+        6.221,
+        9.973,
+        6.612
+      ],
+      "lowestSampleMs": 4.839,
+      "highestSampleMs": 17.991,
+      "largestWithinRunP95Ms": 17.991,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-0-publish",
+      "path": "/api/settings/luna/knowledge/guides/2a6146c1-065e-49fb-a94a-a36e12da65aa/publish",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        9.185,
+        7.885,
+        7.79
+      ],
+      "lowestSampleMs": 7.79,
+      "highestSampleMs": 9.185,
+      "largestWithinRunP95Ms": 9.185,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "knowledge-history-1-warm",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        4.829,
+        3.565,
+        5.316
+      ],
+      "lowestSampleMs": 2.312,
+      "highestSampleMs": 17.152,
+      "largestWithinRunP95Ms": 17.152,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "knowledge-history-1-cold",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        12.725,
+        13.22,
+        12.769
+      ],
+      "lowestSampleMs": 8.222,
+      "highestSampleMs": 16.146,
+      "largestWithinRunP95Ms": 16.146,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "reply-retrieval-history-1-warm",
+      "path": "/__service/retrieval",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        4.532,
+        4.131,
+        4.038
+      ],
+      "lowestSampleMs": 1.582,
+      "highestSampleMs": 13.223,
+      "largestWithinRunP95Ms": 13.223,
+      "scope": "service only; excludes complete BFF/auth boundary"
+    },
+    {
+      "label": "reply-retrieval-history-1-cold",
+      "path": "/__service/retrieval",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        4.576,
+        4.094,
+        4.612
+      ],
+      "lowestSampleMs": 2.328,
+      "highestSampleMs": 6.818,
+      "largestWithinRunP95Ms": 6.818,
+      "scope": "service only; excludes complete BFF/auth boundary"
+    },
+    {
+      "label": "mocked-support-reply-history-1-cold",
+      "path": "/api/licenses/messaging/support-brain/runs",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        60.385,
+        58.702,
+        59.391
+      ],
+      "lowestSampleMs": 58.702,
+      "highestSampleMs": 60.385,
+      "largestWithinRunP95Ms": 60.385,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "mocked-support-reply-history-1-warm",
+      "path": "/api/licenses/messaging/support-brain/runs",
+      "status": 200,
+      "runs": [
+        2,
+        2,
+        2
+      ],
+      "medianMsByRun": [
+        32.014,
+        31.609,
+        33.856
+      ],
+      "lowestSampleMs": 28.736,
+      "highestSampleMs": 33.856,
+      "largestWithinRunP95Ms": 33.856,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-upload",
+      "path": "/api/settings/luna/knowledge/guides",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        7.12,
+        12.293,
+        11.288
+      ],
+      "lowestSampleMs": 7.12,
+      "highestSampleMs": 12.293,
+      "largestWithinRunP95Ms": 12.293,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-step-0",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/step",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        24.238,
+        23.972,
+        19.398
+      ],
+      "lowestSampleMs": 19.398,
+      "highestSampleMs": 24.238,
+      "largestWithinRunP95Ms": 24.238,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-step-1",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/step",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        14.527,
+        10.318,
+        8.569
+      ],
+      "lowestSampleMs": 8.569,
+      "highestSampleMs": 14.527,
+      "largestWithinRunP95Ms": 14.527,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-step-2",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/step",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        13.642,
+        10.578,
+        10.585
+      ],
+      "lowestSampleMs": 10.578,
+      "highestSampleMs": 13.642,
+      "largestWithinRunP95Ms": 13.642,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-read-page-1",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/pages/1",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.698,
+        5.216,
+        5.402
+      ],
+      "lowestSampleMs": 5.216,
+      "highestSampleMs": 6.698,
+      "largestWithinRunP95Ms": 6.698,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-edit-page-1",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        9.752,
+        7.289,
+        7.744
+      ],
+      "lowestSampleMs": 7.289,
+      "highestSampleMs": 9.752,
+      "largestWithinRunP95Ms": 9.752,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-review-page-1",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.896,
+        6.425,
+        6.32
+      ],
+      "lowestSampleMs": 5.896,
+      "highestSampleMs": 6.425,
+      "largestWithinRunP95Ms": 6.425,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-read-page-2",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/pages/2",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.131,
+        5.144,
+        6.717
+      ],
+      "lowestSampleMs": 4.131,
+      "highestSampleMs": 6.717,
+      "largestWithinRunP95Ms": 6.717,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-edit-page-2",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.401,
+        9.746,
+        8.518
+      ],
+      "lowestSampleMs": 5.401,
+      "highestSampleMs": 9.746,
+      "largestWithinRunP95Ms": 9.746,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-review-page-2",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.093,
+        6.022,
+        6.348
+      ],
+      "lowestSampleMs": 4.093,
+      "highestSampleMs": 6.348,
+      "largestWithinRunP95Ms": 6.348,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-read-page-3",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/pages/3",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.969,
+        6.031,
+        4.274
+      ],
+      "lowestSampleMs": 4.274,
+      "highestSampleMs": 6.031,
+      "largestWithinRunP95Ms": 6.031,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-edit-page-3",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        7.956,
+        5.618,
+        9.905
+      ],
+      "lowestSampleMs": 5.618,
+      "highestSampleMs": 9.905,
+      "largestWithinRunP95Ms": 9.905,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-review-page-3",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        7.091,
+        5.754,
+        5.176
+      ],
+      "lowestSampleMs": 5.176,
+      "highestSampleMs": 7.091,
+      "largestWithinRunP95Ms": 7.091,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-read-page-4",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/pages/4",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.915,
+        5.369,
+        4.431
+      ],
+      "lowestSampleMs": 4.431,
+      "highestSampleMs": 5.369,
+      "largestWithinRunP95Ms": 5.369,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-edit-page-4",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.407,
+        5.269,
+        10.107
+      ],
+      "lowestSampleMs": 5.269,
+      "highestSampleMs": 10.107,
+      "largestWithinRunP95Ms": 10.107,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-review-page-4",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        9.786,
+        7.363,
+        7.381
+      ],
+      "lowestSampleMs": 7.363,
+      "highestSampleMs": 9.786,
+      "largestWithinRunP95Ms": 9.786,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-read-page-5",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/pages/5",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.652,
+        5.102,
+        6.112
+      ],
+      "lowestSampleMs": 5.102,
+      "highestSampleMs": 6.652,
+      "largestWithinRunP95Ms": 6.652,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-edit-page-5",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        15.478,
+        8.069,
+        8.249
+      ],
+      "lowestSampleMs": 8.069,
+      "highestSampleMs": 15.478,
+      "largestWithinRunP95Ms": 15.478,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-review-page-5",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.438,
+        7.039,
+        10.135
+      ],
+      "lowestSampleMs": 6.438,
+      "highestSampleMs": 10.135,
+      "largestWithinRunP95Ms": 10.135,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-read-page-6",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/pages/6",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.653,
+        12.676,
+        11.021
+      ],
+      "lowestSampleMs": 6.653,
+      "highestSampleMs": 12.676,
+      "largestWithinRunP95Ms": 12.676,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-edit-page-6",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        7.806,
+        5.371,
+        4.792
+      ],
+      "lowestSampleMs": 4.792,
+      "highestSampleMs": 7.806,
+      "largestWithinRunP95Ms": 7.806,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-review-page-6",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.955,
+        6.138,
+        6.297
+      ],
+      "lowestSampleMs": 5.955,
+      "highestSampleMs": 6.297,
+      "largestWithinRunP95Ms": 6.297,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-guide-preview",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/preview",
+      "status": 200,
+      "runs": [
+        4,
+        4,
+        4
+      ],
+      "medianMsByRun": [
+        4.124,
+        5.813,
+        6.132
+      ],
+      "lowestSampleMs": 2.477,
+      "highestSampleMs": 6.543,
+      "largestWithinRunP95Ms": 6.543,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-1-publish",
+      "path": "/api/settings/luna/knowledge/guides/e407846d-cef5-400a-ad1e-92d6875df30b/publish",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.933,
+        6.427,
+        6.601
+      ],
+      "lowestSampleMs": 6.427,
+      "highestSampleMs": 6.933,
+      "largestWithinRunP95Ms": 6.933,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-upload",
+      "path": "/api/settings/luna/knowledge/guides",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        8.682,
+        17.282,
+        13.582
+      ],
+      "lowestSampleMs": 8.682,
+      "highestSampleMs": 17.282,
+      "largestWithinRunP95Ms": 17.282,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-step-0",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/step",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        20.952,
+        15.057,
+        15.347
+      ],
+      "lowestSampleMs": 15.057,
+      "highestSampleMs": 20.952,
+      "largestWithinRunP95Ms": 20.952,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-read-page-1",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/pages/1",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.583,
+        5.072,
+        4.233
+      ],
+      "lowestSampleMs": 4.233,
+      "highestSampleMs": 5.072,
+      "largestWithinRunP95Ms": 5.072,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-edit-page-1",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.229,
+        7.847,
+        7.513
+      ],
+      "lowestSampleMs": 5.229,
+      "highestSampleMs": 7.847,
+      "largestWithinRunP95Ms": 7.847,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-review-page-1",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.934,
+        4.776,
+        4.67
+      ],
+      "lowestSampleMs": 4.67,
+      "highestSampleMs": 6.934,
+      "largestWithinRunP95Ms": 6.934,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-read-page-2",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/pages/2",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.863,
+        4.983,
+        5.91
+      ],
+      "lowestSampleMs": 4.983,
+      "highestSampleMs": 5.91,
+      "largestWithinRunP95Ms": 5.91,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-edit-page-2",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.399,
+        6.64,
+        4.047
+      ],
+      "lowestSampleMs": 4.047,
+      "highestSampleMs": 6.64,
+      "largestWithinRunP95Ms": 6.64,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-review-page-2",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.789,
+        4.004,
+        7.065
+      ],
+      "lowestSampleMs": 4.004,
+      "highestSampleMs": 7.065,
+      "largestWithinRunP95Ms": 7.065,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-guide-preview",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/preview",
+      "status": 200,
+      "runs": [
+        4,
+        4,
+        4
+      ],
+      "medianMsByRun": [
+        4.945,
+        6.328,
+        5.924
+      ],
+      "lowestSampleMs": 2.399,
+      "highestSampleMs": 7.188,
+      "largestWithinRunP95Ms": 7.188,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-2-publish",
+      "path": "/api/settings/luna/knowledge/guides/27b3f1c1-3e02-4191-a691-7f421c00401e/publish",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        7.811,
+        7.684,
+        7.056
+      ],
+      "lowestSampleMs": 7.056,
+      "highestSampleMs": 7.811,
+      "largestWithinRunP95Ms": 7.811,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "knowledge-history-3-warm",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        5.225,
+        5.299,
+        4.671
+      ],
+      "lowestSampleMs": 1.59,
+      "highestSampleMs": 11.234,
+      "largestWithinRunP95Ms": 11.234,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "knowledge-history-3-cold",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        15.589,
+        16.729,
+        13.116
+      ],
+      "lowestSampleMs": 10.227,
+      "highestSampleMs": 18.246,
+      "largestWithinRunP95Ms": 18.246,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "reply-retrieval-history-3-warm",
+      "path": "/__service/retrieval",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        8.01,
+        6.438,
+        6.43
+      ],
+      "lowestSampleMs": 3.606,
+      "highestSampleMs": 9.36,
+      "largestWithinRunP95Ms": 9.36,
+      "scope": "service only; excludes complete BFF/auth boundary"
+    },
+    {
+      "label": "reply-retrieval-history-3-cold",
+      "path": "/__service/retrieval",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        6.791,
+        6.457,
+        7.644
+      ],
+      "lowestSampleMs": 3.169,
+      "highestSampleMs": 11.719,
+      "largestWithinRunP95Ms": 11.719,
+      "scope": "service only; excludes complete BFF/auth boundary"
+    },
+    {
+      "label": "mocked-support-reply-history-3-cold",
+      "path": "/api/licenses/messaging/support-brain/runs",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        59.033,
+        53.829,
+        56.006
+      ],
+      "lowestSampleMs": 53.829,
+      "highestSampleMs": 59.033,
+      "largestWithinRunP95Ms": 59.033,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "mocked-support-reply-history-3-warm",
+      "path": "/api/licenses/messaging/support-brain/runs",
+      "status": 200,
+      "runs": [
+        2,
+        2,
+        2
+      ],
+      "medianMsByRun": [
+        46.696,
+        57.018,
+        39.709
+      ],
+      "lowestSampleMs": 38.04,
+      "highestSampleMs": 57.018,
+      "largestWithinRunP95Ms": 57.018,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-3-upload",
+      "path": "/api/settings/luna/knowledge/guides",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        12.786,
+        12.166,
+        10.31
+      ],
+      "lowestSampleMs": 10.31,
+      "highestSampleMs": 12.786,
+      "largestWithinRunP95Ms": 12.786,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-3-step-0",
+      "path": "/api/settings/luna/knowledge/guides/98dc205a-a9be-4b40-a30a-afa7f30a8258/step",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        14.651,
+        22.843,
+        23.721
+      ],
+      "lowestSampleMs": 14.651,
+      "highestSampleMs": 23.721,
+      "largestWithinRunP95Ms": 23.721,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-3-read-page-1",
+      "path": "/api/settings/luna/knowledge/guides/98dc205a-a9be-4b40-a30a-afa7f30a8258/pages/1",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        9.474,
+        6.431,
+        1.798
+      ],
+      "lowestSampleMs": 1.798,
+      "highestSampleMs": 9.474,
+      "largestWithinRunP95Ms": 9.474,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-3-edit-page-1",
+      "path": "/api/settings/luna/knowledge/guides/98dc205a-a9be-4b40-a30a-afa7f30a8258/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        7.899,
+        6.035,
+        7.518
+      ],
+      "lowestSampleMs": 6.035,
+      "highestSampleMs": 7.899,
+      "largestWithinRunP95Ms": 7.899,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-3-review-page-1",
+      "path": "/api/settings/luna/knowledge/guides/98dc205a-a9be-4b40-a30a-afa7f30a8258/action",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.938,
+        12.315,
+        9.304
+      ],
+      "lowestSampleMs": 4.938,
+      "highestSampleMs": 12.315,
+      "largestWithinRunP95Ms": 12.315,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-3-guide-preview",
+      "path": "/api/settings/luna/knowledge/guides/98dc205a-a9be-4b40-a30a-afa7f30a8258/preview",
+      "status": 200,
+      "runs": [
+        4,
+        4,
+        4
+      ],
+      "medianMsByRun": [
+        5.758,
+        8.165,
+        4.74
+      ],
+      "lowestSampleMs": 2.29,
+      "highestSampleMs": 8.607,
+      "largestWithinRunP95Ms": 8.607,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "source-3-publish",
+      "path": "/api/settings/luna/knowledge/guides/98dc205a-a9be-4b40-a30a-afa7f30a8258/publish",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.792,
+        8.332,
+        6.235
+      ],
+      "lowestSampleMs": 4.792,
+      "highestSampleMs": 8.332,
+      "largestWithinRunP95Ms": 8.332,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "guide-list-all-four-warm",
+      "path": "/api/settings/luna/knowledge/guides",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        5.678,
+        6.756,
+        5.851
+      ],
+      "lowestSampleMs": 2.618,
+      "highestSampleMs": 8.779,
+      "largestWithinRunP95Ms": 8.779,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "guide-list-all-four-cold",
+      "path": "/api/settings/luna/knowledge/guides",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        17.09,
+        16.145,
+        14.358
+      ],
+      "lowestSampleMs": 11.796,
+      "highestSampleMs": 20.931,
+      "largestWithinRunP95Ms": 20.931,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "text-draft-save-after-four",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        7.538,
+        11.74,
+        10.956
+      ],
+      "lowestSampleMs": 7.538,
+      "highestSampleMs": 11.74,
+      "largestWithinRunP95Ms": 11.74,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "text-draft-preview-after-four",
+      "path": "/api/settings/luna/knowledge/preview",
+      "status": 200,
+      "runs": [
+        8,
+        8,
+        8
+      ],
+      "medianMsByRun": [
+        5.099,
+        5.577,
+        6.014
+      ],
+      "lowestSampleMs": 2.359,
+      "highestSampleMs": 8.909,
+      "largestWithinRunP95Ms": 8.909,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "text-publish-fifth",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.386,
+        7.869,
+        7.162
+      ],
+      "lowestSampleMs": 6.386,
+      "highestSampleMs": 7.869,
+      "largestWithinRunP95Ms": 7.869,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "knowledge-history-5-warm",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        5.121,
+        5.216,
+        5.039
+      ],
+      "lowestSampleMs": 3.39,
+      "highestSampleMs": 6.958,
+      "largestWithinRunP95Ms": 6.958,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "knowledge-history-5-cold",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        16.891,
+        14.615,
+        18.186
+      ],
+      "lowestSampleMs": 10.428,
+      "highestSampleMs": 20.189,
+      "largestWithinRunP95Ms": 20.189,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "reply-retrieval-history-5-warm",
+      "path": "/__service/retrieval",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        7.157,
+        7.958,
+        8.392
+      ],
+      "lowestSampleMs": 1.771,
+      "highestSampleMs": 12.916,
+      "largestWithinRunP95Ms": 12.916,
+      "scope": "service only; excludes complete BFF/auth boundary"
+    },
+    {
+      "label": "reply-retrieval-history-5-cold",
+      "path": "/__service/retrieval",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        7.487,
+        8.987,
+        9.71
+      ],
+      "lowestSampleMs": 4.851,
+      "highestSampleMs": 19.571,
+      "largestWithinRunP95Ms": 19.571,
+      "scope": "service only; excludes complete BFF/auth boundary"
+    },
+    {
+      "label": "mocked-support-reply-history-5-cold",
+      "path": "/api/licenses/messaging/support-brain/runs",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        53.807,
+        59.647,
+        75.533
+      ],
+      "lowestSampleMs": 53.807,
+      "highestSampleMs": 75.533,
+      "largestWithinRunP95Ms": 75.533,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "mocked-support-reply-history-5-warm",
+      "path": "/api/licenses/messaging/support-brain/runs",
+      "status": 200,
+      "runs": [
+        2,
+        2,
+        2
+      ],
+      "medianMsByRun": [
+        44.408,
+        46.593,
+        48.71
+      ],
+      "lowestSampleMs": 43.44,
+      "highestSampleMs": 48.71,
+      "largestWithinRunP95Ms": 48.71,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "archive-sixth",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        4.32,
+        7.043,
+        12.633
+      ],
+      "lowestSampleMs": 4.32,
+      "highestSampleMs": 12.633,
+      "largestWithinRunP95Ms": 12.633,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "rollback-earliest-seventh",
+      "path": "/api/settings/luna/knowledge",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        5.416,
+        3.912,
+        6.869
+      ],
+      "lowestSampleMs": 3.912,
+      "highestSampleMs": 6.869,
+      "largestWithinRunP95Ms": 6.869,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-0-warm",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        6.878,
+        5.513,
+        5.482
+      ],
+      "lowestSampleMs": 2.676,
+      "highestSampleMs": 8.446,
+      "largestWithinRunP95Ms": 8.446,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-0-cold",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        16.552,
+        14.731,
+        16.011
+      ],
+      "lowestSampleMs": 11.423,
+      "highestSampleMs": 24.992,
+      "largestWithinRunP95Ms": 24.992,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-0-settings",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        3,
+        3,
+        3
+      ],
+      "medianMsByRun": [
+        10.126,
+        6.724,
+        8.093
+      ],
+      "lowestSampleMs": 4.252,
+      "highestSampleMs": 12.21,
+      "largestWithinRunP95Ms": 12.21,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-5-warm",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        5.614,
+        6.686,
+        6.61
+      ],
+      "lowestSampleMs": 2.641,
+      "highestSampleMs": 8.265,
+      "largestWithinRunP95Ms": 8.265,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-5-cold",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        16.303,
+        18.794,
+        16.958
+      ],
+      "lowestSampleMs": 10.765,
+      "highestSampleMs": 24.927,
+      "largestWithinRunP95Ms": 24.927,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-5-settings",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        3,
+        3,
+        3
+      ],
+      "medianMsByRun": [
+        8.202,
+        7.291,
+        8.456
+      ],
+      "lowestSampleMs": 6.351,
+      "highestSampleMs": 11.026,
+      "largestWithinRunP95Ms": 11.026,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-review-reject-five",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        6.23,
+        4.83,
+        6.273
+      ],
+      "lowestSampleMs": 4.83,
+      "highestSampleMs": 6.273,
+      "largestWithinRunP95Ms": 6.273,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-10-warm",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        7.297,
+        6.372,
+        6.324
+      ],
+      "lowestSampleMs": 3.045,
+      "highestSampleMs": 10.083,
+      "largestWithinRunP95Ms": 10.083,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-10-cold",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        17.292,
+        17.389,
+        18.265
+      ],
+      "lowestSampleMs": 12.676,
+      "highestSampleMs": 27.514,
+      "largestWithinRunP95Ms": 27.514,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-10-settings",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        3,
+        3,
+        3
+      ],
+      "medianMsByRun": [
+        8.277,
+        7.795,
+        7.943
+      ],
+      "lowestSampleMs": 5.717,
+      "highestSampleMs": 10.703,
+      "largestWithinRunP95Ms": 10.703,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "community-expired-five",
+      "path": "/api/licenses/messaging/broadcast/community",
+      "status": 200,
+      "runs": [
+        1,
+        1,
+        1
+      ],
+      "medianMsByRun": [
+        8.878,
+        10.257,
+        10.228
+      ],
+      "lowestSampleMs": 8.878,
+      "highestSampleMs": 10.257,
+      "largestWithinRunP95Ms": 10.257,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "session-warm-after-all-pilot-state",
+      "path": "/api/session",
+      "status": 200,
+      "runs": [
+        12,
+        12,
+        12
+      ],
+      "medianMsByRun": [
+        4.693,
+        4.706,
+        5.118
+      ],
+      "lowestSampleMs": 1.824,
+      "highestSampleMs": 6.607,
+      "largestWithinRunP95Ms": 6.607,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    },
+    {
+      "label": "session-cold-after-all-pilot-state",
+      "path": "/api/session",
+      "status": 200,
+      "runs": [
+        6,
+        6,
+        6
+      ],
+      "medianMsByRun": [
+        20.641,
+        16.613,
+        18.315
+      ],
+      "lowestSampleMs": 11.282,
+      "highestSampleMs": 23.553,
+      "largestWithinRunP95Ms": 23.553,
+      "scope": "complete request including real BFF/auth; fixture setup excluded"
+    }
+  ],
+  "controls": [
+    {
+      "name": "main-3",
+      "cases": [
+        {
+          "label": "session-warm-empty",
+          "path": "/api/session",
+          "status": 200,
+          "runs": 20,
+          "concurrency": 1,
+          "sampledAppStackRuns": 20,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 1.627,
+            "median": 5,
+            "p95": 7.308,
+            "max": 8.632
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 1.627,
+            "median": 5.319,
+            "p95": 7.7749999999999995,
+            "max": 8.632
+          },
+          "wallMsPerBatch": {
+            "min": 6.050932000000103,
+            "median": 6.601996000000327,
+            "p95": 9.225960000000214,
+            "max": 9.568582000000333
+          },
+          "totalSampledActiveJsGcMsPerRequest": 4.83535,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "fetch script-0.mjs:93758",
+              "ms": 0.84235
+            },
+            {
+              "name": "fetch :0",
+              "ms": 0.4242
+            },
+            {
+              "name": "runNodeHandler script-0.mjs:90190",
+              "ms": 0.31215
+            },
+            {
+              "name": "clone3 script-0.mjs:73539",
+              "ms": 0.3038
+            },
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 0.24275
+            },
+            {
+              "name": "text :0",
+              "ms": 0.2355
+            },
+            {
+              "name": "createNodeRequest script-0.mjs:90080",
+              "ms": 0.2134
+            },
+            {
+              "name": "Headers :0",
+              "ms": 0.20095
+            }
+          ]
+        },
+        {
+          "label": "session-cold-empty",
+          "path": "/api/session",
+          "status": 200,
+          "runs": 8,
+          "concurrency": 1,
+          "sampledAppStackRuns": 8,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 12.239,
+            "median": 15.507,
+            "p95": 17.252,
+            "max": 17.252
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 13.992,
+            "median": 17.252,
+            "p95": 21.345,
+            "max": 21.345
+          },
+          "wallMsPerBatch": {
+            "min": 17.481854999999996,
+            "median": 19.13327100000015,
+            "p95": 24.336373000000094,
+            "max": 24.336373000000094
+          },
+          "totalSampledActiveJsGcMsPerRequest": 15.107000000000001,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "fetch :0",
+              "ms": 2.113
+            },
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 1.279
+            },
+            {
+              "name": "text :0",
+              "ms": 0.962375
+            },
+            {
+              "name": "make script-0.mjs:93599",
+              "ms": 0.702125
+            },
+            {
+              "name": "_send cloudflare-internal:d1-api:196",
+              "ms": 0.65075
+            },
+            {
+              "name": "configFromEnv script-0.mjs:88403",
+              "ms": 0.599125
+            },
+            {
+              "name": "_wrappedFetch cloudflare-internal:d1-api:162",
+              "ms": 0.56975
+            },
+            {
+              "name": "enterSpan :0",
+              "ms": 0.533875
+            }
+          ]
+        },
+        {
+          "label": "luna-settings-warm",
+          "path": "/api/settings/luna",
+          "status": 200,
+          "runs": 12,
+          "concurrency": 1,
+          "sampledAppStackRuns": 12,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 2.783,
+            "median": 3.95,
+            "p95": 6.902,
+            "max": 6.902
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 3.192,
+            "median": 5.022,
+            "p95": 10.328,
+            "max": 10.328
+          },
+          "wallMsPerBatch": {
+            "min": 6.393320000000131,
+            "median": 6.835229000000254,
+            "p95": 13.706315999999788,
+            "max": 13.706315999999788
+          },
+          "totalSampledActiveJsGcMsPerRequest": 4.2499166666666675,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "fetch script-0.mjs:93758",
+              "ms": 0.5880833333333333
+            },
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 0.48175
+            },
+            {
+              "name": "(garbage collector) :0",
+              "ms": 0.46391666666666664
+            },
+            {
+              "name": "fetch :0",
+              "ms": 0.44358333333333333
+            },
+            {
+              "name": "clone3 script-0.mjs:73539",
+              "ms": 0.23425
+            },
+            {
+              "name": "_send cloudflare-internal:d1-api:196",
+              "ms": 0.15433333333333332
+            },
+            {
+              "name": "set :0",
+              "ms": 0.15308333333333332
+            },
+            {
+              "name": "createNodeResponse script-0.mjs:90108",
+              "ms": 0.15291666666666667
+            }
+          ]
+        },
+        {
+          "label": "luna-settings-cold",
+          "path": "/api/settings/luna",
+          "status": 200,
+          "runs": 6,
+          "concurrency": 1,
+          "sampledAppStackRuns": 6,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 11.972,
+            "median": 17.638,
+            "p95": 18.732,
+            "max": 18.732
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 11.972,
+            "median": 17.735,
+            "p95": 19.55,
+            "max": 19.55
+          },
+          "wallMsPerBatch": {
+            "min": 15.449239999999918,
+            "median": 20.639683000000332,
+            "p95": 21.352950999999848,
+            "max": 21.352950999999848
+          },
+          "totalSampledActiveJsGcMsPerRequest": 15.451166666666666,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 2.345666666666667
+            },
+            {
+              "name": "fetch :0",
+              "ms": 1.8163333333333334
+            },
+            {
+              "name": "text :0",
+              "ms": 1.617
+            },
+            {
+              "name": "decrypt :0",
+              "ms": 1.3466666666666667
+            },
+            {
+              "name": "(anonymous) cloudflare-internal:d1-api:487",
+              "ms": 0.9095
+            },
+            {
+              "name": "atob :0",
+              "ms": 0.5166666666666667
+            },
+            {
+              "name": "deriveStorageKey script-0.mjs:72879",
+              "ms": 0.4851666666666667
+            },
+            {
+              "name": "addD1MetaToSpan cloudflare-internal:d1-api:640",
+              "ms": 0.44333333333333336
+            }
+          ]
+        },
+        {
+          "label": "mocked-support-reply-main-cold",
+          "path": "/api/licenses/messaging/support-brain/runs",
+          "status": 200,
+          "runs": 2,
+          "concurrency": 1,
+          "sampledAppStackRuns": 2,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 26.277,
+            "median": 71.491,
+            "p95": 71.491,
+            "max": 71.491
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 28.715,
+            "median": 76.334,
+            "p95": 76.334,
+            "max": 76.334
+          },
+          "wallMsPerBatch": {
+            "min": 34.90568600000006,
+            "median": 86.11632800000007,
+            "p95": 86.11632800000007,
+            "max": 86.11632800000007
+          },
+          "totalSampledActiveJsGcMsPerRequest": 48.884,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "(garbage collector) :0",
+              "ms": 5.623
+            },
+            {
+              "name": "fetch :0",
+              "ms": 5.2455
+            },
+            {
+              "name": "(anonymous) script-0.mjs:83029",
+              "ms": 3.7605
+            },
+            {
+              "name": "text :0",
+              "ms": 2.4285
+            },
+            {
+              "name": "URL :0",
+              "ms": 1.61
+            },
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 1.358
+            },
+            {
+              "name": "base64urlToBytes script-0.mjs:72856",
+              "ms": 1.2665
+            },
+            {
+              "name": "(anonymous) :0",
+              "ms": 1.1715
+            }
+          ]
+        },
+        {
+          "label": "mocked-support-reply-main-warm",
+          "path": "/api/licenses/messaging/support-brain/runs",
+          "status": 200,
+          "runs": 6,
+          "concurrency": 1,
+          "sampledAppStackRuns": 6,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 20.889,
+            "median": 25.409,
+            "p95": 26.087,
+            "max": 26.087
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 24.019,
+            "median": 26.413,
+            "p95": 26.834,
+            "max": 26.834
+          },
+          "wallMsPerBatch": {
+            "min": 24.3831880000007,
+            "median": 27.692638999999872,
+            "p95": 29.06703800000014,
+            "max": 29.06703800000014
+          },
+          "totalSampledActiveJsGcMsPerRequest": 24.500500000000002,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "upstreamFetch script-0.mjs:93424",
+              "ms": 1.8821666666666668
+            },
+            {
+              "name": "fetch :0",
+              "ms": 1.8543333333333334
+            },
+            {
+              "name": "fetch script-0.mjs:93758",
+              "ms": 1.0321666666666667
+            },
+            {
+              "name": "redactSensitive script-0.mjs:82777",
+              "ms": 1.0176666666666667
+            },
+            {
+              "name": "call script-0.mjs:87452",
+              "ms": 0.9601666666666666
+            },
+            {
+              "name": "clone3 script-0.mjs:73539",
+              "ms": 0.8808333333333334
+            },
+            {
+              "name": "openString script-0.mjs:72898",
+              "ms": 0.8195
+            },
+            {
+              "name": "URL :0",
+              "ms": 0.6185
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "current-empty-1",
+      "cases": [
+        {
+          "label": "session-warm-empty",
+          "path": "/api/session",
+          "status": 200,
+          "runs": 20,
+          "concurrency": 1,
+          "sampledAppStackRuns": 20,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 1.562,
+            "median": 5.081,
+            "p95": 6.138,
+            "max": 6.703
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 3.626,
+            "median": 5.599,
+            "p95": 7.19,
+            "max": 7.234
+          },
+          "wallMsPerBatch": {
+            "min": 5.947556000000077,
+            "median": 6.711488999999801,
+            "p95": 8.317027000000053,
+            "max": 9.07465000000002
+          },
+          "totalSampledActiveJsGcMsPerRequest": 4.82115,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "fetch script-0.mjs:93884",
+              "ms": 0.569
+            },
+            {
+              "name": "fetch :0",
+              "ms": 0.47865
+            },
+            {
+              "name": "(anonymous) :0",
+              "ms": 0.24775
+            },
+            {
+              "name": "createNodeResponse script-0.mjs:93244",
+              "ms": 0.2142
+            },
+            {
+              "name": "createNodeRequest script-0.mjs:93216",
+              "ms": 0.19665
+            },
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 0.1961
+            },
+            {
+              "name": "Request :0",
+              "ms": 0.1956
+            },
+            {
+              "name": "clone3 script-0.mjs:74265",
+              "ms": 0.19505
+            }
+          ]
+        },
+        {
+          "label": "session-cold-empty",
+          "path": "/api/session",
+          "status": 200,
+          "runs": 8,
+          "concurrency": 1,
+          "sampledAppStackRuns": 8,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 12.461,
+            "median": 17.056,
+            "p95": 18.209,
+            "max": 18.209
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 12.629,
+            "median": 17.222,
+            "p95": 18.896,
+            "max": 18.896
+          },
+          "wallMsPerBatch": {
+            "min": 17.879771999999775,
+            "median": 20.055868999999802,
+            "p95": 22.050618999999642,
+            "max": 22.050618999999642
+          },
+          "totalSampledActiveJsGcMsPerRequest": 15.507875,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "fetch :0",
+              "ms": 1.995625
+            },
+            {
+              "name": "(anonymous) :0",
+              "ms": 1.55125
+            },
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 1.46475
+            },
+            {
+              "name": "_wrappedFetch cloudflare-internal:d1-api:162",
+              "ms": 0.83025
+            },
+            {
+              "name": "(anonymous) cloudflare-internal:d1-api:487",
+              "ms": 0.638375
+            },
+            {
+              "name": "text :0",
+              "ms": 0.6365
+            },
+            {
+              "name": "normalizeAllowedOrigins2 script-0.mjs:91455",
+              "ms": 0.481875
+            },
+            {
+              "name": "URL :0",
+              "ms": 0.430125
+            }
+          ]
+        },
+        {
+          "label": "luna-settings-warm",
+          "path": "/api/settings/luna",
+          "status": 200,
+          "runs": 12,
+          "concurrency": 1,
+          "sampledAppStackRuns": 12,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 2.277,
+            "median": 4.939,
+            "p95": 7.102,
+            "max": 7.102
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 3.242,
+            "median": 4.939,
+            "p95": 9.505,
+            "max": 9.505
+          },
+          "wallMsPerBatch": {
+            "min": 5.701624999999694,
+            "median": 6.3696060000002035,
+            "p95": 11.290673999999854,
+            "max": 11.290673999999854
+          },
+          "totalSampledActiveJsGcMsPerRequest": 4.589250000000001,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "fetch script-0.mjs:93884",
+              "ms": 0.48333333333333334
+            },
+            {
+              "name": "createNodeRequest script-0.mjs:93216",
+              "ms": 0.42883333333333334
+            },
+            {
+              "name": "fetch :0",
+              "ms": 0.34208333333333335
+            },
+            {
+              "name": "clone3 script-0.mjs:74265",
+              "ms": 0.33375
+            },
+            {
+              "name": "_send cloudflare-internal:d1-api:196",
+              "ms": 0.19975
+            },
+            {
+              "name": "(anonymous) cloudflare-internal:d1-api:606",
+              "ms": 0.19416666666666665
+            },
+            {
+              "name": "bffRequestHandler script-0.mjs:92012",
+              "ms": 0.16975
+            },
+            {
+              "name": "(garbage collector) :0",
+              "ms": 0.15458333333333332
+            }
+          ]
+        },
+        {
+          "label": "luna-settings-cold",
+          "path": "/api/settings/luna",
+          "status": 200,
+          "runs": 6,
+          "concurrency": 1,
+          "sampledAppStackRuns": 6,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 8.79,
+            "median": 13.864,
+            "p95": 14.892,
+            "max": 14.892
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 9.447,
+            "median": 14.409,
+            "p95": 15.139,
+            "max": 15.139
+          },
+          "wallMsPerBatch": {
+            "min": 15.442302000000382,
+            "median": 16.727379999999357,
+            "p95": 18.988822000000255,
+            "max": 18.988822000000255
+          },
+          "totalSampledActiveJsGcMsPerRequest": 12.998166666666668,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "fetch :0",
+              "ms": 2.6858333333333335
+            },
+            {
+              "name": "text :0",
+              "ms": 1.2601666666666667
+            },
+            {
+              "name": "(anonymous) cloudflare-internal:d1-api:175",
+              "ms": 0.8255
+            },
+            {
+              "name": "URL :0",
+              "ms": 0.669
+            },
+            {
+              "name": "enterSpan :0",
+              "ms": 0.49466666666666664
+            },
+            {
+              "name": "createBffRequestHandler script-0.mjs:91503",
+              "ms": 0.44666666666666666
+            },
+            {
+              "name": "(anonymous) cloudflare-internal:d1-api:487",
+              "ms": 0.44533333333333336
+            },
+            {
+              "name": "setAttributes :0",
+              "ms": 0.4176666666666667
+            }
+          ]
+        },
+        {
+          "label": "mocked-support-reply-current-empty-cold",
+          "path": "/api/licenses/messaging/support-brain/runs",
+          "status": 200,
+          "runs": 2,
+          "concurrency": 1,
+          "sampledAppStackRuns": 2,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 29.049,
+            "median": 49.588,
+            "p95": 49.588,
+            "max": 49.588
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 30.434,
+            "median": 56.633,
+            "p95": 56.633,
+            "max": 56.633
+          },
+          "wallMsPerBatch": {
+            "min": 35.29319399999986,
+            "median": 59.310191999999915,
+            "p95": 59.310191999999915,
+            "max": 59.310191999999915
+          },
+          "totalSampledActiveJsGcMsPerRequest": 39.3185,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "(anonymous) script-0.mjs:85020",
+              "ms": 3.429
+            },
+            {
+              "name": "fetch :0",
+              "ms": 3.379
+            },
+            {
+              "name": "(anonymous) cloudflare-internal:d1-api:606",
+              "ms": 1.3335
+            },
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 1.236
+            },
+            {
+              "name": "prepare2 script-0.mjs:85197",
+              "ms": 1.179
+            },
+            {
+              "name": "createBffRequestHandler script-0.mjs:91503",
+              "ms": 1.1115
+            },
+            {
+              "name": "clone3 script-0.mjs:74265",
+              "ms": 1.1115
+            },
+            {
+              "name": "Headers :0",
+              "ms": 1.004
+            }
+          ]
+        },
+        {
+          "label": "mocked-support-reply-current-empty-warm",
+          "path": "/api/licenses/messaging/support-brain/runs",
+          "status": 200,
+          "runs": 6,
+          "concurrency": 1,
+          "sampledAppStackRuns": 6,
+          "sampledActiveJsGcMsPerBatch": {
+            "min": 16.965,
+            "median": 23.518,
+            "p95": 41.649,
+            "max": 41.649
+          },
+          "sampledNonIdleIncludingProgramMsPerBatch": {
+            "min": 18.655,
+            "median": 25.232,
+            "p95": 45.261,
+            "max": 45.261
+          },
+          "wallMsPerBatch": {
+            "min": 23.057216999999582,
+            "median": 27.16338799999994,
+            "p95": 53.19270200000028,
+            "max": 53.19270200000028
+          },
+          "totalSampledActiveJsGcMsPerRequest": 24.23766666666667,
+          "topFunctionsMsPerRequest": [
+            {
+              "name": "fetch :0",
+              "ms": 2.3096666666666668
+            },
+            {
+              "name": "(garbage collector) :0",
+              "ms": 1.9121666666666666
+            },
+            {
+              "name": "enterSpan :0",
+              "ms": 1.2041666666666666
+            },
+            {
+              "name": "fetch script-0.mjs:93884",
+              "ms": 1.1461666666666666
+            },
+            {
+              "name": "upstreamFetch script-0.mjs:93550",
+              "ms": 1.1285
+            },
+            {
+              "name": "toJson cloudflare-internal:d1-api:624",
+              "ms": 0.9476666666666667
+            },
+            {
+              "name": "compiledSnapshot script-0.mjs:84201",
+              "ms": 0.852
+            },
+            {
+              "name": "(anonymous) :0",
+              "ms": 0.69
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "hashes": {
+    "server/bff.mjs": "0b7c0d26a6940055578e4e31f521f30ec8652cf309eb6b91f2faf48beaa14fe1",
+    "server/runtime/cloudflare-runtime.mjs": "c0adb015342d7a0938b452f6c04cce158c1325b7250594feee0179eeb3c0e656",
+    "server/storage/cloudflare-crypto.mjs": "cac372da219ac84a128c5aa356775c97cd221dafc625cd3fde8abf6de6aeb7d4",
+    "server/storage/d1-tenant-store.mjs": "7914260fb66cbeb4a6a01dbea9840d3a31fdd4d0d43bc690264c1e19c95958ea",
+    "server/luna-knowledge.mjs": "6003ace921c7e93cc6df5368758a8f27fabb5d74ac4ebbacee681417d94d0c19",
+    "server/luna-guides.mjs": "5b421b760ca37bc72a7feb081318643d1874642b5ad5771c89d0fa3ff805f886",
+    "server/storage/d1-luna-knowledge.mjs": "b8c645e3d2dbfb7cafb6f10777caa1d8d1106e8546094a449e7cf9ff6e1ded87",
+    "server/storage/d1-luna-guides.mjs": "a1f06c25f015f8bbc0f2c8f4a25eaa52f55ae8aa0f6d42f0ea069e959e24e474",
+    "server/support-runs.mjs": "e59c1be013734a9979c6b7662164c9156abc928de43ea58e0890ba22ebc70130",
+    "server/broadcast-community.mjs": "60f77d88924b343cde3ccef410b1ab9420fa8fdbc4a8c746cce6001b83e914a8",
+    "server/broadcast-community-policy.mjs": "a3d24eee42df39bc7ee6c4f2a916564096128ed7e3ae55714b371e6254621a40",
+    "wrangler.jsonc": "fa1e9b31371f38d0c1372da892368e3ddffed3e542418f37560f3a938b7ac974",
+    "artifacts/ccv-free-pilot/profile.mjs": "44097205d87ec8a870d59d27a2b54efb7e6beddb500f2b5ff48d5b6446ce9413",
+    "artifacts/ccv-free-pilot/worker.mjs": "85794f61e497a36fc658c1ca17c7f36e4bb3de169b50d5addd5198b3fc117712",
+    "artifacts/ccv-free-pilot/scenarios.mjs": "eae21773ee3124783d998de996dcf75aa733274080b0a11a91d3ac54658ac0c6",
+    "artifacts/ccv-free-pilot/build-profile.py": "c7f4b2b0fce95d2901e7d564e8fd0581aead973780ae4f1d1256e17605700011"
+  },
+  "artifacts": [
+    "artifacts/ccv-free-pilot/current-5/report.json",
+    "artifacts/ccv-free-pilot/current-6/report.json",
+    "artifacts/ccv-free-pilot/current-7/report.json",
+    "artifacts/ccv-free-pilot/main-3/report.json",
+    "artifacts/ccv-free-pilot/current-empty-1/report.json"
+  ]
+}
