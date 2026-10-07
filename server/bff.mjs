@@ -70,6 +70,7 @@ import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-b
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
 import { COMMUNITY_ROUTE } from './broadcast-community-policy.mjs';
 import { createBroadcastCommunity } from './broadcast-community.mjs';
+import { communityReviewAccess } from './broadcast-community-access.mjs';
 import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
 import { COMMUNITY_BACKGROUND_ACCEPTED, createBroadcastCommunityPlanner } from './broadcast-community-planner.mjs';
 import { COMMUNITY_DELIVERY_ACCEPTED, createCommunityDelivery } from './broadcast-community-delivery.mjs';
@@ -1396,10 +1397,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     liveAccepted: runtimeConfig.providerWritesOptedIn,
     readManagement: (context, selection) => liveData.load(LICENSE_MANAGEMENT_ROUTE, context, new URLSearchParams({ licenseId: selection.licenseId, page: String(selection.page) })),
   });
+  const communityAccess = communityReviewAccess(env);
+  const communityReviewEnabled = communityAccess.enabled;
   const licenseMessaging = (runtimeConfig.hostedMessagingEnabled ? createDurableLicenseMessaging : createLicenseMessaging)({
     ...(runtimeConfig.hostedMessagingEnabled ? { outbox: createD1MessagingOutbox({ db: d1DatabaseFromEnv(env), storageKey: requireStorageKey(env) }), sessionProof: session => walletSessions.tenantSessionProof(session.tenantId,session) } : {}),
     authorizeDraftDelivery: input => authorizeSupportDelivery(input),
-    ...(env.NODEHUB_COMMUNITY_REVIEW === '1' ? { onContactClaim: (session, target) => broadcastCommunity.recordContact(session, target) } : {}),
+    ...(communityReviewEnabled ? { onContactClaim: (session, target) => communityAccess.allows(session) ? broadcastCommunity.recordContact(session, target) : undefined } : {}),
     sessions: accountSessions,
     request: providerRequest,
     liveAccepted: runtimeConfig.messagingLiveAccepted,
@@ -1417,12 +1420,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readLicenseIdentities: liveData.readLicenseIdentities,
     readMessagingEligibility: liveData.readMessagingEligibility,
   });
-  const communityReviewEnabled = env.NODEHUB_COMMUNITY_REVIEW === '1' && Boolean(env.DB);
   const communityStore = communityReviewEnabled ? createD1BroadcastCommunityStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const assertCommunityOwner = session => {
     authorizeAccount(session, 'account.read');
     const tenant = tenantDirectory.resolveSession(session);
     if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('COMMUNITY_OWNER_REQUIRED', 403);
+    if (communityReviewEnabled && !communityAccess.allows(session)) throw new ProviderError('COMMUNITY_REVIEW_UNAVAILABLE', 403);
   };
   const createFixtureMessagingBroadcast = (fixture) => createMessagingBroadcast({
     sessions: { requireSession: async () => fixtureSession },
@@ -1834,7 +1837,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
                 walletSessions.assertCurrentSession(sessionContext, expected);
                 const tenant = tenantDirectory.resolveSession(expected);
                 const lunaSettingsAvailable = selfServiceLuna && Boolean(env.DB) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
-                const communityAvailable = communityReviewEnabled && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
+                const communityAvailable = communityAccess.allows(expected) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
                 json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
@@ -2440,7 +2443,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             if (resolved !== body.conversationId) throw new ProviderError("SUPPORT_RUN_BINDING_INVALID", 409);
             body.conversationId = target.conversationId;
           }
-            if (!fixtureRequest && communityReviewEnabled) {
+            if (!fixtureRequest && communityAccess.allows(session)) {
               const target = await liveData.readOwnedMessagingTarget(session, { licenseId: body.licenseId });
               await broadcastCommunity.recordContact(session, target, { supportHold: true });
               walletSessions.assertCurrentSession(sessionContext, session);

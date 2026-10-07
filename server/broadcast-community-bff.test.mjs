@@ -68,6 +68,28 @@ test('authenticated BFF binds designated-owner defaults, durable Broadcasts audi
   assert.equal(result.status,200,JSON.stringify(result.body));assert.equal(result.body.data.state,'approved');assert.equal(result.body.data.liveDispatchEnabled,false);
   assert.equal(h.state.sends??0,0);assert.equal(h.state.modelRequests??0,0);
 });
+test('exact configured tenant completes owner preview/approval with global review off and mixed flags cannot broaden it', async t => {
+  const env = { NODEHUB_COMMUNITY_REVIEW: '0' };
+  const h = await harness(t, { env });
+  const owner = await h.db.prepare("SELECT id FROM accounts WHERE unetwork_subject = 'uno-one'").first();
+  env.NODEHUB_COMMUNITY_REVIEW_TENANT_ID = owner.id;
+  h.restart();
+  assert.equal((await h.call('/api/session')).body.data.communityAvailable, true);
+  const preview = await h.call(route, { action: 'preview', licenseId: 'license-one' });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.equal(preview.body.data.state, 'review');
+  const reviewed = await h.call(route, { action: 'review', jobId: preview.body.data.jobId, revision: preview.body.data.revision, decision: 'approve' });
+  assert.equal(reviewed.status, 200, JSON.stringify(reviewed.body));
+  assert.equal(reviewed.body.data.state, 'approved');
+  assert.equal(reviewed.body.data.liveDispatchEnabled, false);
+  env.NODEHUB_COMMUNITY_REVIEW = '1';
+  env.NODEHUB_COMMUNITY_REVIEW_TENANT_ID = 'acct_' + 'f'.repeat(32);
+  h.restart();
+  assert.equal((await h.call('/api/session')).body.data.communityAvailable, false);
+  assert.equal((await h.call(route)).status, 403);
+  assert.equal(h.state.sends, 0);
+  assert.equal(h.state.modelRequests, 0);
+});
 test('community HTTP boundary rejects CSRF, forged tenant, malformed commands/cursors and missing migration',async t=>{
   const h=await harness(t);
   assert.equal((await h.call(route,{action:'preview',licenseId:'license-one'},'https://foreign.example')).status,403);
