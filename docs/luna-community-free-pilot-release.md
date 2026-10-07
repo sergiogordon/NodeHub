@@ -1,14 +1,24 @@
 # PR #62 owner-only Free pilot: Mac release handoff
 
-**Replacement source package for the approved owner-only Free pilot; Mac owns all production execution.**
-The Mac task was paused before writes for this scope correction. Use the replacement
-head/tree in PR #62, never the superseded 2d081ac package: that older head cannot
-expose Community Manager to the owner with the global review flag off.
+**Focused audience CPU optimization for the approved owner-only Free pilot; Mac owns all production execution.**
+Mac reports that b8d2392 deployed at 100% as Worker
+`f00ad9c8-5c59-4a2a-9979-74cdf11c0c6d`, with migrations 0020–0024 applied and
+zero foreign-key violations. Evaluation then stopped at the existing CPU gate:
+two initial audience GETs returned HTTP 200/outcome `ok`, but reported 51ms and
+532ms CPU. Each checked four of 3,346 bound/leased licenses with zero unresolved.
+Those are parent/Mac observations, not production reads by this cloud task.
+The new candidate reduces full-catalog sorting to bounded four-item selection,
+preserving fresh complete membership, default locale ordering, exact totals,
+cursor semantics, opt-outs and all owner/tenant/suppression checks. It does not
+establish the cause of the full spike or a Cloudflare CPU pass.
 This package performs no merge, deployment, remote migration, production setting
 change, paid inference, outreach or billing upgrade from this cloud task. Use the
 exact docs-only child head/tree announced in draft [PR #62](https://github.com/sergiogordon/unetwork-uno-dashboard/pull/62).
-The scoped application/security review binds **f1a52244e8f66729170421afc6dd72dc7bef42f9**;
-its full reviewed tree is **192091fc31a9d4f26206050b7c9c80a93e820c69**.
+The focused application/security review binds **aba954b43dd7ebbc4838736b685c35362f732bff**;
+its full reviewed tree is **c78b8ae4b8e00c0d46478b4952563671c955638d**.
+The prior scoped access review remains historical at f1a52244; its runtime gates
+and configuration are unchanged. Current tests and local CPU observations are in
+[audience optimization evidence](luna-community-evidence/audience-capacity-optimization.json).
 Earlier bounded CPU/workflow measurements bind **3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47**
 and remain historical estimates, not billed production CPU or a measurement of the new gate.
 Main baseline is **072d17efa426de2de72962aceab39f2e162be71c**.
@@ -22,6 +32,9 @@ recovery; 38 focused safeguards passed. The earlier application passed 1,445
 application + 131 script tests and 135 independent review tests. The replacement review-gate evidence is recorded in
 [owner-review verification](luna-community-evidence/owner-review-access.json).
 A documentation child does not itself constitute a deployed candidate or billed CPU pass.
+Complete local BFF timings still vary above 10ms. Keep evaluation paused until
+Mac releases this exact reviewed replacement under its existing authority and
+rechecks actual invocation CPU. Do not claim Free capacity from local estimates.
 
 ## Get the correct source on Mac
 
@@ -35,7 +48,7 @@ available, fetch `codex/luna-community-integration-20261007` and create a separa
 detached worktree at the **full release SHA in the PR handoff**. Do not check out
 or overwrite the occupied Mac release worktree. Record `git rev-parse HEAD` and
 `git rev-parse HEAD^{tree}` and compare both with the handoff. Verify
-`git diff --name-only f1a52244e8f66729170421afc6dd72dc7bef42f9 HEAD` lists only docs;
+`git diff --name-only aba954b43dd7ebbc4838736b685c35362f732bff HEAD` lists only docs;
 compare the unchanged `server`, `src`, `migrations`, `support`, `scripts`,
 `.github`, package and Wrangler Git objects with the inventory JSON.
 
@@ -120,14 +133,21 @@ source-completeness, recovery and exact-target requirements.
    Mac cutover, use the existing revision-guarded **Disable Luna** action for that
    account; verify `enabled:false`. Do not delete/reinstall keys, reset budgets or
    alter unrelated account/reward/withdrawal state.
-3. Apply only the separately approved pending migrations, then release the exact
+3. Read the applied migration ledger first. Mac already reports 0020–0024 applied;
+   do not rerun them, undo schema or restore the database. Apply only any separately
+   approved genuinely pending migrations, then release the exact
    combined candidate through the approved production mechanism. Main's existing
    workflow still promotes staging to production, and Actions quota is exhausted
    through November 1: this package does not run/change it, merge, rerun CI or
    authorize a manual bypass. If a production-only mechanism is selected, its
    exact actions remain owned by the separately authorized Mac release task.
-4. With Luna still disabled, import/review the complete private sources, use free
-   deterministic previews, explicitly publish reviewed guidance, and record
+4. First recheck the initial audience GET under the existing CPU stop gate,
+   then continue owner configuration/review only if that gate permits. Measure
+   first/middle/final pages, exact totals and only four eligibility checks where
+   available; preserve the actual production corpus rather than shrinking it.
+   With Luna still disabled and the CPU gate passing, import/review the complete
+   private sources and use free deterministic previews. Publication remains
+   pending explicit owner decisions; publish only actually approved guidance and record
    active/shared snapshot IDs, source digests, actor and reconciliation decisions.
    Check source completeness and immutable recovery. Preserve full originals;
    raw download expiry is expected, while retained native pages/sections and

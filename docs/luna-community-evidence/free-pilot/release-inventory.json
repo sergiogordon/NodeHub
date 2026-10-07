@@ -1,16 +1,16 @@
 {
   "schemaVersion": 2,
-  "status": "replacement-owner-review-package-not-deployed-by-cloud",
-  "reviewedApplicationCommit": "f1a52244e8f66729170421afc6dd72dc7bef42f9",
-  "reviewedApplicationFullTree": "192091fc31a9d4f26206050b7c9c80a93e820c69",
+  "status": "focused-audience-cpu-package-not-deployed-by-cloud",
+  "reviewedApplicationCommit": "aba954b43dd7ebbc4838736b685c35362f732bff",
+  "reviewedApplicationFullTree": "c78b8ae4b8e00c0d46478b4952563671c955638d",
   "baselineMain": "072d17efa426de2de72962aceab39f2e162be71c",
   "releaseHeadLocation": "Exact docs-only child head and full tree are announced in draft PR #62 and the final Mac handoff. Verify only docs changed against reviewedApplicationCommit; do not deploy the superseded release.",
   "unchangedApplicationObjects": {
-    "server": "249dfeb6cc48556f7d715e18649bd5237701f80e",
+    "server": "82ada72b1f0fe4cd116ac585dca4492a271cafe0",
     "src": "b1dd81c5e68f208ea4756de455859d243b5cb676",
     "migrations": "dc100c936db223f6e33abf30ea799f72310a9ef4",
     "support": "b20371288b33017775927f7c62f42dcb9bea5bfa",
-    "scripts": "03cf9cd2ce667560ba718d620e48c4338413aa8c",
+    "scripts": "bb78a71ac326ca6972da02d02173563d1e27ab42",
     ".github": "ec79a7f45474c1b9b04990914e08accf964bb1cf",
     "package.json": "ef8fc36630f732af457dc2e1a460636bb17398f2",
     "package-lock.json": "72767c6e930907b08dfa231fd90f63093175c5d2",
@@ -111,14 +111,18 @@
     },
     {
       "path": "docs/luna-community-free-pilot-release.md",
-      "sha256": "0070f3c5c4d36fdb1fc0be0481fb1f1a8ee9a7ae62982808f50b07f85dc41622"
+      "sha256": "e58110c5d82207507212e90ac2ed01c8b0d9f0c39dba9156819088f246325ee8"
     },
     {
       "path": "docs/ulo-community-manager.md",
       "sha256": "3ada2e7879b12873bc013927e8320e53aaec5e9d633c71892318232e9a619115"
+    },
+    {
+      "path": "docs/luna-community-evidence/audience-capacity-optimization.json",
+      "sha256": "cae27988b19e8e1699f1d0467ce9935c6a59d2289866b89b8c6ef582158295ad"
     }
   ],
-  "releaseAuthorization": "Owner-only Free pilot approved; Mac owns production execution and was paused before writes for this source replacement. Cloud publishes only the reviewed source/evidence. No inference/outreach/OCR/billing upgrade or automatic private publication.",
+  "releaseAuthorization": "Owner-only Free pilot approved. Mac reports b8 deployment and migrations complete; evaluation paused after audience CPU 51/532 ms. Mac owns focused replacement release and actual CPU evaluation. Cloud publishes only reviewed source/evidence. No schema undo/reapply, inference/outreach/OCR/billing upgrade or automatic private publication.",
   "runtimeGates": {
     "communityReview": "Exact configured verified tenant allowlist in production; preserve owner/membership/session checks. Global review flag remains absent. Malformed scoped values deny, even global=1.",
     "communityBackground": "Source COMMUNITY_BACKGROUND_ACCEPTED=false",
@@ -129,5 +133,7 @@
     "logicalDefaultEnrollment": "Same exact configured tenant; logical enrolled-ULO inclusion only, no automatic planning."
   },
   "supersededReleaseCommit": "2d081aca500a5f2d37633847541ec1b80779ede1",
-  "historicalPilotEvidenceApplicationCommit": "3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47"
+  "historicalPilotEvidenceApplicationCommit": "3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47",
+  "priorScopedAccessApplicationCommit": "f1a52244e8f66729170421afc6dd72dc7bef42f9",
+  "priorDeployedReleaseCommit": "b8d2392afcacfa15cdad19a5140f3cc0437babba"
 }

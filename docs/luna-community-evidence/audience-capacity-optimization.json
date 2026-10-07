@@ -1,0 +1,3972 @@
+{
+  "schemaVersion": 1,
+  "applicationCommit": "aba954b43dd7ebbc4838736b685c35362f732bff",
+  "applicationFullTree": "c78b8ae4b8e00c0d46478b4952563671c955638d",
+  "baselineDeployedSource": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+  "runtimeDelta": [
+    {
+      "path": "server/license-broadcast.mjs",
+      "sha256": "84891ba9b3657697f06abfaad777b85714a1fed56314a1700cc33064c5a127ed"
+    }
+  ],
+  "parentReportedProductionEvidence": {
+    "source": "Delegating parent / authorized Mac release task; cloud did not access production",
+    "workerVersion": "f00ad9c8-5c59-4a2a-9979-74cdf11c0c6d",
+    "migrations0020Through0024": "applied; zero foreign-key violations",
+    "requests": [
+      {
+        "utc": "2026-10-07T21:08:22.812Z",
+        "requestId": "c0c8561438d4a9b62055860f6e6de977",
+        "method": "GET",
+        "path": "/api/licenses/messaging/broadcast/community/audience",
+        "query": "",
+        "reportedCpuMs": 51,
+        "wallMs": 1212,
+        "httpStatus": 200,
+        "workerOutcome": "ok"
+      },
+      {
+        "utc": "2026-10-07T21:09:43.523Z",
+        "requestId": "a2d28700a8e7dedaf1cd2fdb38ed7408",
+        "method": "GET",
+        "path": "/api/licenses/messaging/broadcast/community/audience",
+        "query": "",
+        "reportedCpuMs": 532,
+        "wallMs": 3465,
+        "httpStatus": 200,
+        "workerOutcome": "ok"
+      }
+    ],
+    "checkedPerRequest": 4,
+    "boundLeasedTotal": 3346,
+    "unresolved": 0,
+    "coldOrWarm": "unknown",
+    "overlap": false,
+    "responseBytesProviderCallsTotalUpstreamCatalogSize": "unknown",
+    "evaluation": "paused at repeated CPU overrun gate; remaining production unauthorized checks incomplete"
+  },
+  "change": "Single-pass bounded next-four selection; cached default Intl.Collator; normalize only selected aliases. Complete fresh membership and exact unique bound/leased totals still read every request. No audience/result/authorization cache. Legacy alias-ordered broadcast selection unchanged.",
+  "preserved": [
+    "Exact configured tenant plus account owner/membership/durable session boundaries",
+    "Stable default locale order and equal-key insertion order",
+    "Duplicate first occurrence before bound/leased filter",
+    "Strict after-cursor selection and exact next-cursor rule",
+    "Maximum four fresh provider eligibility reads, provider subject/opt-in checks and ULO deduplication",
+    "Cadence, support collisions, mute/STOP, freshness, retention, idempotency and delivery barriers",
+    "Generation/planning/delivery/OCR gates, quotas, storage encryption, schema and production configuration"
+  ],
+  "verification": {
+    "fullVerify": {
+      "command": "NODE_USE_ENV_PROXY=1 npm run verify",
+      "exitCode": 0,
+      "applicationTests": 1461,
+      "scriptTests": 131,
+      "failures": 0,
+      "skips": 0,
+      "log": "/tmp/nodehub-audience-full-verify.log",
+      "logSha256": "8af1a9b55a8db44c5c06e15155aec5d451f77fbbccd552d7e1869a3d7cd6be22"
+    },
+    "focused": {
+      "unitAndBffTests": 42,
+      "workerdTests": 1,
+      "log": "/tmp/nodehub-audience-affected.log",
+      "workerdLog": "/tmp/nodehub-audience-workerd.log",
+      "logSha256": "691adae072478ca5fcc9c50f753650564ab2bfc4549faac6c51e70cf5d53151f",
+      "workerdLogSha256": "86e7d34ec0b1e0411830a6ac6cbe201a5a94c08081127773b6c1c2a2d14e1717"
+    },
+    "independentReview": {
+      "applicationCommit": "aba954b43dd7ebbc4838736b685c35362f732bff",
+      "baselineEquivalenceAssertions": 1803,
+      "affectedTests": 43,
+      "findings": [],
+      "script": "/tmp/community-audience-independent-review.mjs"
+    },
+    "browser": {
+      "ownerChecks": 24,
+      "communityRegressionChecks": 46,
+      "widths": [
+        375,
+        768,
+        1280,
+        1440
+      ],
+      "errors": [],
+      "ownerLog": "/tmp/nodehub-audience-owner-browser.log",
+      "communityLog": "/tmp/nodehub-audience-community-browser.log",
+      "ownerLogSha256": "7d3338480bec7e84804e47dfcc9539ba6f677be5dcf2da44a3d184822e1b1a20",
+      "communityLogSha256": "099983ca9a53b79a32c6751c10f2538c046d3c33ceafd4d4806c1d33c179daec"
+    },
+    "productionConfigDryRun": {
+      "command": "XDG_CONFIG_HOME=/tmp/nodehub-wrangler-config WRANGLER_SEND_METRICS=false npx wrangler deploy --env production --dry-run --outdir artifacts/community-audience/dry-run",
+      "exitCode": 0,
+      "scope": "Local bundle only; no deployment or remote database access",
+      "log": "/tmp/nodehub-audience-dry-run.log",
+      "logSha256": "cb6c1b08e7c75bce24f20fcb6703931d1be16605a7bfd0cfa576ced5d4b4c252"
+    }
+  },
+  "profile": {
+    "reproduce": [
+      "node scripts/community-audience-profile.mjs baseline-N",
+      "node scripts/community-audience-profile.mjs bounded-N"
+    ],
+    "syntheticBoundLeasedLicenses": 3346,
+    "syntheticCatalogBytes": 420487,
+    "scope": "Real local workerd, repository production compatibility flags, authenticated BFF and encrypted D1. Provider JSON pre-serialized outside the measured isolate; no external egress, model, queue or send. Two repeat pairs published; preliminary local run also occurred. 3,346 is confirmed bound/leased count only: complete production catalog size, response bytes and ordering remain unknown. Synthetic catalog is a representative lower bound, not a production payload reconstruction.",
+    "method": "100us CDP samples weighted by time deltas; active JS/GC separated from (program)/idle. Wall time separate. Native off-isolate work and full process/module startup unknown. bff-first follows auth/session and diagnostic sort/service; reconstructed cases recreate runtime/stores only. Small sample sizes do not establish stable p95.",
+    "summary": [
+      {
+        "label": "baseline-2",
+        "runtimeSourceSha256": "deb25c6a5844ca11ca4f84cca58b0d3684158ce8e5b1555a01258d55317abc7f",
+        "cases": [
+          {
+            "name": "service",
+            "runs": 5,
+            "medianMs": 5.965,
+            "minMs": 2.759,
+            "maxMs": 10.715
+          },
+          {
+            "name": "bff-first",
+            "runs": 1,
+            "medianMs": 31.672,
+            "minMs": 31.672,
+            "maxMs": 31.672
+          },
+          {
+            "name": "bff-warm",
+            "runs": 8,
+            "medianMs": 12.104,
+            "minMs": 10.197,
+            "maxMs": 13.075
+          },
+          {
+            "name": "bff-reconstructed",
+            "runs": 3,
+            "medianMs": 21.907,
+            "minMs": 20.124,
+            "maxMs": 22.45
+          }
+        ]
+      },
+      {
+        "label": "bounded-2",
+        "runtimeSourceSha256": "84891ba9b3657697f06abfaad777b85714a1fed56314a1700cc33064c5a127ed",
+        "cases": [
+          {
+            "name": "service",
+            "runs": 5,
+            "medianMs": 3.032,
+            "minMs": 2.607,
+            "maxMs": 5.907
+          },
+          {
+            "name": "bff-first",
+            "runs": 1,
+            "medianMs": 14.392,
+            "minMs": 14.392,
+            "maxMs": 14.392
+          },
+          {
+            "name": "bff-warm",
+            "runs": 8,
+            "medianMs": 13.209,
+            "minMs": 9.136,
+            "maxMs": 22.915
+          },
+          {
+            "name": "bff-reconstructed",
+            "runs": 3,
+            "medianMs": 18.335,
+            "minMs": 16.429,
+            "maxMs": 18.942
+          }
+        ]
+      },
+      {
+        "label": "baseline-3",
+        "runtimeSourceSha256": "deb25c6a5844ca11ca4f84cca58b0d3684158ce8e5b1555a01258d55317abc7f",
+        "cases": [
+          {
+            "name": "service",
+            "runs": 5,
+            "medianMs": 5.327,
+            "minMs": 4.5,
+            "maxMs": 7.161
+          },
+          {
+            "name": "bff-first",
+            "runs": 1,
+            "medianMs": 19.41,
+            "minMs": 19.41,
+            "maxMs": 19.41
+          },
+          {
+            "name": "bff-warm",
+            "runs": 8,
+            "medianMs": 16.657,
+            "minMs": 13.664,
+            "maxMs": 17.486
+          },
+          {
+            "name": "bff-reconstructed",
+            "runs": 3,
+            "medianMs": 28.213,
+            "minMs": 26.221,
+            "maxMs": 28.789
+          }
+        ]
+      },
+      {
+        "label": "bounded-3",
+        "runtimeSourceSha256": "84891ba9b3657697f06abfaad777b85714a1fed56314a1700cc33064c5a127ed",
+        "cases": [
+          {
+            "name": "service",
+            "runs": 5,
+            "medianMs": 2.96,
+            "minMs": 0.834,
+            "maxMs": 4.757
+          },
+          {
+            "name": "bff-first",
+            "runs": 1,
+            "medianMs": 32.597,
+            "minMs": 32.597,
+            "maxMs": 32.597
+          },
+          {
+            "name": "bff-warm",
+            "runs": 8,
+            "medianMs": 11.218,
+            "minMs": 9.366,
+            "maxMs": 12.302
+          },
+          {
+            "name": "bff-reconstructed",
+            "runs": 3,
+            "medianMs": 20.412,
+            "minMs": 19.603,
+            "maxMs": 23.008
+          }
+        ]
+      }
+    ],
+    "reports": [
+      {
+        "label": "baseline-2",
+        "baseline": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+        "head": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+        "modified": "M server/broadcast-community-access-workerd.test.mjs\n M server/license-broadcast.mjs\n?? scripts/community-audience-profile.mjs\n?? server/community-audience-selection.test.mjs",
+        "runtimeSourceSha256": "deb25c6a5844ca11ca4f84cca58b0d3684158ce8e5b1555a01258d55317abc7f",
+        "catalogSize": 3346,
+        "catalogBytes": 420487,
+        "scope": "Synthetic 3,346 bound/leased licenses. Local workerd CDP 100us sampled active JS/GC; not Cloudflare billed CPU. Provider catalog/eligibility JSON pre-serialized outside profiled isolate; no external egress. Cold cases reconstruct runtime/stores, not full fresh-process startup. The full JSON transport remains in every audience request; no partial or cached membership is used.",
+        "cases": [
+          {
+            "name": "sort",
+            "index": 0,
+            "wallMs": 14.439139999999952,
+            "sampledActiveJsGcMs": 13.392,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "compareId script-0.mjs:93534",
+                "ms": 7.899
+              },
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 5.01
+              },
+              {
+                "frame": " script-0.mjs:93541",
+                "ms": 0.483
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 1,
+            "wallMs": 5.5678280000001905,
+            "sampledActiveJsGcMs": 2.461,
+            "sampledProgramMs": 2.147,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 1.3
+              },
+              {
+                "frame": " script-0.mjs:93541",
+                "ms": 0.989
+              },
+              {
+                "frame": "compareId script-0.mjs:93534",
+                "ms": 0.172
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 2,
+            "wallMs": 4.409546999999748,
+            "sampledActiveJsGcMs": 3.693,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 3.507
+              },
+              {
+                "frame": " script-0.mjs:93541",
+                "ms": 0.186
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 3,
+            "wallMs": 5.590813000000253,
+            "sampledActiveJsGcMs": 2.753,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 2.05
+              },
+              {
+                "frame": "compareId script-0.mjs:93534",
+                "ms": 0.703
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 4,
+            "wallMs": 5.189017000000149,
+            "sampledActiveJsGcMs": 1.648,
+            "sampledProgramMs": 2.353,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 1.484
+              },
+              {
+                "frame": " script-0.mjs:93541",
+                "ms": 0.164
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 0,
+            "wallMs": 11.789326999999957,
+            "sampledActiveJsGcMs": 10.715,
+            "sampledProgramMs": 0.17,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 4.194
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 2.471
+              },
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 2.229
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.918
+              },
+              {
+                "frame": "communityAudience script-0.mjs:82460",
+                "ms": 0.35
+              },
+              {
+                "frame": " script-0.mjs:82285",
+                "ms": 0.188
+              },
+              {
+                "frame": " script-0.mjs:82287",
+                "ms": 0.185
+              },
+              {
+                "frame": "json :-1",
+                "ms": 0.18
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 1,
+            "wallMs": 8.017295999999988,
+            "sampledActiveJsGcMs": 6.103,
+            "sampledProgramMs": 0.167,
+            "topFunctions": [
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 2.655
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 2.065
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.129
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.158
+              },
+              {
+                "frame": " script-0.mjs:82287",
+                "ms": 0.096
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 2,
+            "wallMs": 9.314724000000297,
+            "sampledActiveJsGcMs": 2.759,
+            "sampledProgramMs": 5.597,
+            "topFunctions": [
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.458
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 0.655
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.482
+              },
+              {
+                "frame": "classify script-0.mjs:82213",
+                "ms": 0.164
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 3,
+            "wallMs": 7.707312000000002,
+            "sampledActiveJsGcMs": 4.595,
+            "sampledProgramMs": 2.08,
+            "topFunctions": [
+              {
+                "frame": "createMessagingBroadcast script-0.mjs:82240",
+                "ms": 1.953
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.642
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 0.674
+              },
+              {
+                "frame": "mapPool script-0.mjs:82228",
+                "ms": 0.166
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.16
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 4,
+            "wallMs": 7.124009999999998,
+            "sampledActiveJsGcMs": 5.965,
+            "sampledProgramMs": 0.161,
+            "topFunctions": [
+              {
+                "frame": "createMessagingBroadcast script-0.mjs:82240",
+                "ms": 2.682
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.517
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.273
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.326
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.167
+              }
+            ]
+          },
+          {
+            "name": "bff-first",
+            "index": 0,
+            "wallMs": 36.84632999999985,
+            "sampledActiveJsGcMs": 31.672,
+            "sampledProgramMs": 5.367,
+            "topFunctions": [
+              {
+                "frame": "(garbage collector) :-1",
+                "ms": 10.566
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 2.586
+              },
+              {
+                "frame": "assertLicenseIds script-0.mjs:70390",
+                "ms": 2.254
+              },
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 2.104
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 2.103
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.739
+              },
+              {
+                "frame": "withSpan cloudflare-internal:tracing-helpers:33",
+                "ms": 1.66
+              },
+              {
+                "frame": "timeout :-1",
+                "ms": 0.881
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.809
+              },
+              {
+                "frame": " script-0.mjs:70213",
+                "ms": 0.759
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.675
+              },
+              {
+                "frame": "limit script-0.mjs:82259",
+                "ms": 0.663
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 0,
+            "wallMs": 14.913117000000057,
+            "sampledActiveJsGcMs": 10.197,
+            "sampledProgramMs": 2.801,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.634
+              },
+              {
+                "frame": "requireSession script-0.mjs:73411",
+                "ms": 1.615
+              },
+              {
+                "frame": "normalizeTenantWallet script-0.mjs:72847",
+                "ms": 1.166
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.141
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 0.981
+              },
+              {
+                "frame": "text :-1",
+                "ms": 0.522
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 0.504
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.334
+              },
+              {
+                "frame": "fromArrayBuffer node-internal:internal_buffer:164",
+                "ms": 0.326
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.324
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.323
+              },
+              {
+                "frame": "Response :-1",
+                "ms": 0.321
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 1,
+            "wallMs": 14.984971999999743,
+            "sampledActiveJsGcMs": 10.374,
+            "sampledProgramMs": 1.13,
+            "topFunctions": [
+              {
+                "frame": "fetch :-1",
+                "ms": 1.965
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.65
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.238
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.181
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.816
+              },
+              {
+                "frame": "isSessionActive script-0.mjs:74171",
+                "ms": 0.609
+              },
+              {
+                "frame": "checkEntitlement script-0.mjs:72795",
+                "ms": 0.536
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 0.498
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.359
+              },
+              {
+                "frame": "upstreamFetch script-0.mjs:93553",
+                "ms": 0.185
+              },
+              {
+                "frame": "refreshDemoFixture script-0.mjs:90727",
+                "ms": 0.178
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.175
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 2,
+            "wallMs": 14.679102999999941,
+            "sampledActiveJsGcMs": 12.702,
+            "sampledProgramMs": 0.319,
+            "topFunctions": [
+              {
+                "frame": "Headers :-1",
+                "ms": 2.231
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.69
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.576
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 1.26
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.143
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 0.993
+              },
+              {
+                "frame": "authorize script-0.mjs:74566",
+                "ms": 0.674
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.65
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.504
+              },
+              {
+                "frame": "readCookie script-0.mjs:73221",
+                "ms": 0.5
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.326
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.171
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 3,
+            "wallMs": 16.34395799999993,
+            "sampledActiveJsGcMs": 11.19,
+            "sampledProgramMs": 3.655,
+            "topFunctions": [
+              {
+                "frame": "jsonRequest script-0.mjs:76386",
+                "ms": 2.838
+              },
+              {
+                "frame": "handle2 script-0.mjs:93478",
+                "ms": 2.101
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.983
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 0.972
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 0.845
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.824
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.333
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.173
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.166
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.164
+              },
+              {
+                "frame": "Response :-1",
+                "ms": 0.163
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.162
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 4,
+            "wallMs": 14.93884399999979,
+            "sampledActiveJsGcMs": 11.871,
+            "sampledProgramMs": 1.655,
+            "topFunctions": [
+              {
+                "frame": "createNodeRequest script-0.mjs:93229",
+                "ms": 2.125
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 1.987
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.482
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.359
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.161
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.842
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.658
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.641
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.459
+              },
+              {
+                "frame": "flush script-0.mjs:73202",
+                "ms": 0.171
+              },
+              {
+                "frame": "concat node-internal:internal_buffer:263",
+                "ms": 0.169
+              },
+              {
+                "frame": "upstreamFetch script-0.mjs:93553",
+                "ms": 0.167
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 5,
+            "wallMs": 15.939253999999892,
+            "sampledActiveJsGcMs": 12.625,
+            "sampledProgramMs": 0.869,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 2.089
+              },
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 1.981
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.473
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.062
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.991
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.952
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.743
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 0.647
+              },
+              {
+                "frame": "set :-1",
+                "ms": 0.494
+              },
+              {
+                "frame": "assertActive script-0.mjs:73395",
+                "ms": 0.488
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.337
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.183
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 6,
+            "wallMs": 15.445850000000064,
+            "sampledActiveJsGcMs": 13.075,
+            "sampledProgramMs": 1.026,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 2.191
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.797
+              },
+              {
+                "frame": " :-1",
+                "ms": 1.641
+              },
+              {
+                "frame": "next :-1",
+                "ms": 1.627
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 1.474
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 0.852
+              },
+              {
+                "frame": "_sendOrThrow cloudflare-internal:d1-api:182",
+                "ms": 0.663
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.649
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 0.606
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.169
+              },
+              {
+                "frame": "upstreamFetch script-0.mjs:93553",
+                "ms": 0.168
+              },
+              {
+                "frame": "isObject2 script-0.mjs:70166",
+                "ms": 0.164
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 7,
+            "wallMs": 14.954477000000225,
+            "sampledActiveJsGcMs": 12.338,
+            "sampledProgramMs": 1.307,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 2.14
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.837
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.329
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.31
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.14
+              },
+              {
+                "frame": "Response :-1",
+                "ms": 1
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:486",
+                "ms": 0.998
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.651
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.489
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.302
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.175
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.167
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 0,
+            "wallMs": 25.55794400000059,
+            "sampledActiveJsGcMs": 22.45,
+            "sampledProgramMs": 1.144,
+            "topFunctions": [
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 4.519
+              },
+              {
+                "frame": "configFromEnv script-0.mjs:91354",
+                "ms": 2.268
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.962
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.315
+              },
+              {
+                "frame": "runHydrate script-0.mjs:75432",
+                "ms": 1.164
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.16
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.153
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:174",
+                "ms": 1.007
+              },
+              {
+                "frame": "openString script-0.mjs:73623",
+                "ms": 0.847
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.835
+              },
+              {
+                "frame": "requireSession script-0.mjs:73411",
+                "ms": 0.682
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 0.656
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 1,
+            "wallMs": 25.749454999999216,
+            "sampledActiveJsGcMs": 20.124,
+            "sampledProgramMs": 1.644,
+            "topFunctions": [
+              {
+                "frame": "fetch :-1",
+                "ms": 3.016
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 2.519
+              },
+              {
+                "frame": "assertNoFilesystemStores script-0.mjs:90819",
+                "ms": 2.276
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.556
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.451
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 1.206
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.159
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:605",
+                "ms": 0.996
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.717
+              },
+              {
+                "frame": "upstreamFetch script-0.mjs:93553",
+                "ms": 0.648
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.489
+              },
+              {
+                "frame": "firstIfArray cloudflare-internal:d1-api:585",
+                "ms": 0.488
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 2,
+            "wallMs": 25.012531999999737,
+            "sampledActiveJsGcMs": 21.907,
+            "sampledProgramMs": 1.764,
+            "topFunctions": [
+              {
+                "frame": "createCloudflareRuntime script-0.mjs:93472",
+                "ms": 2.43
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 2.292
+              },
+              {
+                "frame": "runHydrate script-0.mjs:77975",
+                "ms": 2.165
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 1.851
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.809
+              },
+              {
+                "frame": " script-0.mjs:86193",
+                "ms": 1.54
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.309
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.297
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.125
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:174",
+                "ms": 0.987
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.84
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.504
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "label": "bounded-2",
+        "baseline": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+        "head": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+        "modified": "M server/broadcast-community-access-workerd.test.mjs\n M server/license-broadcast.mjs\n?? scripts/community-audience-profile.mjs\n?? server/community-audience-selection.test.mjs",
+        "runtimeSourceSha256": "84891ba9b3657697f06abfaad777b85714a1fed56314a1700cc33064c5a127ed",
+        "catalogSize": 3346,
+        "catalogBytes": 420487,
+        "scope": "Synthetic 3,346 bound/leased licenses. Local workerd CDP 100us sampled active JS/GC; not Cloudflare billed CPU. Provider catalog/eligibility JSON pre-serialized outside profiled isolate; no external egress. Cold cases reconstruct runtime/stores, not full fresh-process startup. The full JSON transport remains in every audience request; no partial or cached membership is used.",
+        "cases": [
+          {
+            "name": "sort",
+            "index": 0,
+            "wallMs": 19.337997000000087,
+            "sampledActiveJsGcMs": 17.368,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 11.168
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 5.845
+              },
+              {
+                "frame": " script-0.mjs:93570",
+                "ms": 0.181
+              },
+              {
+                "frame": " script-0.mjs:93571",
+                "ms": 0.174
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 1,
+            "wallMs": 4.869583999999577,
+            "sampledActiveJsGcMs": 3.835,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 3.01
+              },
+              {
+                "frame": " script-0.mjs:93571",
+                "ms": 0.66
+              },
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 0.165
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 2,
+            "wallMs": 6.902700000000095,
+            "sampledActiveJsGcMs": 5.717,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 5.203
+              },
+              {
+                "frame": " script-0.mjs:93571",
+                "ms": 0.365
+              },
+              {
+                "frame": "json :-1",
+                "ms": 0.149
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 3,
+            "wallMs": 6.015386999999919,
+            "sampledActiveJsGcMs": 5.21,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 4.869
+              },
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 0.341
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 4,
+            "wallMs": 4.655248000000029,
+            "sampledActiveJsGcMs": 3.818,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 3.491
+              },
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 0.327
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 0,
+            "wallMs": 7.0820480000002135,
+            "sampledActiveJsGcMs": 5.907,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 2.401
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 2.213
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 0.567
+              },
+              {
+                "frame": "communityAudience script-0.mjs:82490",
+                "ms": 0.357
+              },
+              {
+                "frame": " script-0.mjs:82317",
+                "ms": 0.186
+              },
+              {
+                "frame": "source2 script-0.mjs:82210",
+                "ms": 0.183
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 1,
+            "wallMs": 3.96669699999984,
+            "sampledActiveJsGcMs": 3.032,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 2.818
+              },
+              {
+                "frame": "json :-1",
+                "ms": 0.184
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 0.03
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 2,
+            "wallMs": 3.5139210000002095,
+            "sampledActiveJsGcMs": 2.607,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 2.549
+              },
+              {
+                "frame": "mapPool script-0.mjs:82228",
+                "ms": 0.058
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 3,
+            "wallMs": 4.117643000000044,
+            "sampledActiveJsGcMs": 3.157,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "createMessagingBroadcast script-0.mjs:82265",
+                "ms": 2.261
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 0.788
+              },
+              {
+                "frame": "mapPool script-0.mjs:82228",
+                "ms": 0.108
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 4,
+            "wallMs": 3.640426999999818,
+            "sampledActiveJsGcMs": 2.979,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "communityAudience script-0.mjs:82490",
+                "ms": 1.98
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 0.796
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 0.133
+              },
+              {
+                "frame": "readMessagingEligibility script-0.mjs:93576",
+                "ms": 0.07
+              }
+            ]
+          },
+          {
+            "name": "bff-first",
+            "index": 0,
+            "wallMs": 23.601248999999825,
+            "sampledActiveJsGcMs": 14.392,
+            "sampledProgramMs": 6.347,
+            "topFunctions": [
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 2.255
+              },
+              {
+                "frame": "next :-1",
+                "ms": 1.81
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.775
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 0.935
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.899
+              },
+              {
+                "frame": "assertLicenseIds script-0.mjs:70390",
+                "ms": 0.877
+              },
+              {
+                "frame": "authorize script-0.mjs:74566",
+                "ms": 0.787
+              },
+              {
+                "frame": " script-0.mjs:73222",
+                "ms": 0.763
+              },
+              {
+                "frame": "assertActive script-0.mjs:73395",
+                "ms": 0.76
+              },
+              {
+                "frame": "assertOptionalString script-0.mjs:70197",
+                "ms": 0.372
+              },
+              {
+                "frame": "concat :-1",
+                "ms": 0.366
+              },
+              {
+                "frame": " script-0.mjs:70213",
+                "ms": 0.193
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 0,
+            "wallMs": 17.562463000000207,
+            "sampledActiveJsGcMs": 13.254,
+            "sampledProgramMs": 0.532,
+            "topFunctions": [
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 2.081
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.734
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 1.113
+              },
+              {
+                "frame": "toArrayOfObjects cloudflare-internal:d1-api:590",
+                "ms": 1.103
+              },
+              {
+                "frame": "requireSession script-0.mjs:73411",
+                "ms": 0.976
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.951
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.917
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.822
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.765
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 0.756
+              },
+              {
+                "frame": "upstreamFetch script-0.mjs:93583",
+                "ms": 0.401
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 0.382
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 1,
+            "wallMs": 25.946234000000004,
+            "sampledActiveJsGcMs": 22.915,
+            "sampledProgramMs": 0.204,
+            "topFunctions": [
+              {
+                "frame": "(garbage collector) :-1",
+                "ms": 9.36
+              },
+              {
+                "frame": " :-1",
+                "ms": 1.972
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 1.937
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 1.557
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.41
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 1.13
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.932
+              },
+              {
+                "frame": "resolveTenant script-0.mjs:74493",
+                "ms": 0.899
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.763
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 0.575
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.546
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.373
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 2,
+            "wallMs": 13.615264999999908,
+            "sampledActiveJsGcMs": 10.965,
+            "sampledProgramMs": 1.005,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 2.427
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.682
+              },
+              {
+                "frame": "checkEntitlement script-0.mjs:72795",
+                "ms": 1.326
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.133
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 0.981
+              },
+              {
+                "frame": "Headers :-1",
+                "ms": 0.662
+              },
+              {
+                "frame": "setHeader script-0.mjs:93298",
+                "ms": 0.353
+              },
+              {
+                "frame": "assertLicenseIds script-0.mjs:70390",
+                "ms": 0.341
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.327
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.309
+              },
+              {
+                "frame": "timeout :-1",
+                "ms": 0.249
+              },
+              {
+                "frame": "_sendOrThrow cloudflare-internal:d1-api:182",
+                "ms": 0.176
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 3,
+            "wallMs": 18.249182999999903,
+            "sampledActiveJsGcMs": 16.14,
+            "sampledProgramMs": 0.371,
+            "topFunctions": [
+              {
+                "frame": "addD1MetaToSpan cloudflare-internal:d1-api:639",
+                "ms": 3.665
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 1.897
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.877
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.564
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 1.363
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 1.302
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.854
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:486",
+                "ms": 0.789
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.729
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.523
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.357
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.356
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 4,
+            "wallMs": 15.131838000000243,
+            "sampledActiveJsGcMs": 13.408,
+            "sampledProgramMs": 0.545,
+            "topFunctions": [
+              {
+                "frame": "URL :-1",
+                "ms": 2.072
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.938
+              },
+              {
+                "frame": "keys :-1",
+                "ms": 1.528
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.377
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:605",
+                "ms": 1.112
+              },
+              {
+                "frame": "_wrappedFetch cloudflare-internal:d1-api:161",
+                "ms": 0.775
+              },
+              {
+                "frame": "text :-1",
+                "ms": 0.579
+              },
+              {
+                "frame": "structuredClone :-1",
+                "ms": 0.571
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.562
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.546
+              },
+              {
+                "frame": "assertLicenseIds script-0.mjs:70390",
+                "ms": 0.522
+              },
+              {
+                "frame": "from node-internal:internal_buffer:143",
+                "ms": 0.362
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 5,
+            "wallMs": 12.573921000000155,
+            "sampledActiveJsGcMs": 9.136,
+            "sampledProgramMs": 0.357,
+            "topFunctions": [
+              {
+                "frame": "next :-1",
+                "ms": 1.357
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.305
+              },
+              {
+                "frame": "readCookie script-0.mjs:73221",
+                "ms": 1.152
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.147
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 1.007
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 0.983
+              },
+              {
+                "frame": "resolveTenant script-0.mjs:74493",
+                "ms": 0.502
+              },
+              {
+                "frame": "runNodeHandler script-0.mjs:93369",
+                "ms": 0.198
+              },
+              {
+                "frame": "upstreamFetch script-0.mjs:93583",
+                "ms": 0.178
+              },
+              {
+                "frame": "concat :-1",
+                "ms": 0.169
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.169
+              },
+              {
+                "frame": "assertObjectArray script-0.mjs:70212",
+                "ms": 0.168
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 6,
+            "wallMs": 16.75614399999995,
+            "sampledActiveJsGcMs": 13.164,
+            "sampledProgramMs": 1.941,
+            "topFunctions": [
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 2.627
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 2.437
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 1.927
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.459
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.349
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:605",
+                "ms": 0.658
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.499
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.372
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.326
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.207
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.191
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 0.176
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 7,
+            "wallMs": 15.056348000000071,
+            "sampledActiveJsGcMs": 11.4,
+            "sampledProgramMs": 0.328,
+            "topFunctions": [
+              {
+                "frame": "refreshDemoFixture script-0.mjs:90757",
+                "ms": 2.181
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 2.066
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 1.412
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:217",
+                "ms": 1.29
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 1.167
+              },
+              {
+                "frame": " :-1",
+                "ms": 1.05
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.661
+              },
+              {
+                "frame": "assertLicenseIds script-0.mjs:70390",
+                "ms": 0.292
+              },
+              {
+                "frame": "concat :-1",
+                "ms": 0.248
+              },
+              {
+                "frame": "Response :-1",
+                "ms": 0.197
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.169
+              },
+              {
+                "frame": "withSpan cloudflare-internal:tracing-helpers:33",
+                "ms": 0.164
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 0,
+            "wallMs": 26.502170000000206,
+            "sampledActiveJsGcMs": 18.335,
+            "sampledProgramMs": 2.821,
+            "topFunctions": [
+              {
+                "frame": "addAggregatedD1MetaToSpan cloudflare-internal:d1-api:632",
+                "ms": 1.694
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.644
+              },
+              {
+                "frame": "withSpan cloudflare-internal:tracing-helpers:33",
+                "ms": 1.275
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 1.165
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 1.125
+              },
+              {
+                "frame": "openString script-0.mjs:73623",
+                "ms": 1.078
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.042
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.916
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:486",
+                "ms": 0.804
+              },
+              {
+                "frame": "isAnyArrayBuffer :-1",
+                "ms": 0.766
+              },
+              {
+                "frame": "resolveSession script-0.mjs:75226",
+                "ms": 0.665
+              },
+              {
+                "frame": "decrypt :-1",
+                "ms": 0.658
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 1,
+            "wallMs": 22.767563999999766,
+            "sampledActiveJsGcMs": 18.942,
+            "sampledProgramMs": 1.973,
+            "topFunctions": [
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 3.01
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 2.828
+              },
+              {
+                "frame": "storedMember script-0.mjs:74409",
+                "ms": 2.231
+              },
+              {
+                "frame": "createCloudflareRuntime script-0.mjs:93502",
+                "ms": 1.822
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.303
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 0.885
+              },
+              {
+                "frame": "encode :-1",
+                "ms": 0.871
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.69
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.665
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 0.662
+              },
+              {
+                "frame": "runHydrate script-0.mjs:76291",
+                "ms": 0.495
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:174",
+                "ms": 0.489
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 2,
+            "wallMs": 23.148858999999902,
+            "sampledActiveJsGcMs": 16.429,
+            "sampledProgramMs": 0.614,
+            "topFunctions": [
+              {
+                "frame": " :-1",
+                "ms": 3.079
+              },
+              {
+                "frame": "upstreamFetch script-0.mjs:93583",
+                "ms": 1.639
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 1.169
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.057
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 1.006
+              },
+              {
+                "frame": "runHydrate script-0.mjs:77975",
+                "ms": 1.003
+              },
+              {
+                "frame": "readCookie script-0.mjs:73221",
+                "ms": 0.87
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 0.804
+              },
+              {
+                "frame": "cookieName script-0.mjs:73217",
+                "ms": 0.801
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.79
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:605",
+                "ms": 0.681
+              },
+              {
+                "frame": "toArrayOfObjects cloudflare-internal:d1-api:590",
+                "ms": 0.651
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "label": "baseline-3",
+        "baseline": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+        "head": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+        "modified": "M server/broadcast-community-access-workerd.test.mjs\n M server/license-broadcast.mjs\n?? scripts/community-audience-profile.mjs\n?? server/community-audience-selection.test.mjs",
+        "runtimeSourceSha256": "deb25c6a5844ca11ca4f84cca58b0d3684158ce8e5b1555a01258d55317abc7f",
+        "catalogSize": 3346,
+        "catalogBytes": 420487,
+        "scope": "Synthetic 3,346 bound/leased licenses. Local workerd CDP 100us sampled active JS/GC; not Cloudflare billed CPU. Provider catalog/eligibility JSON pre-serialized outside profiled isolate; no external egress. Cold cases reconstruct runtime/stores, not full fresh-process startup. The full JSON transport remains in every audience request; no partial or cached membership is used.",
+        "cases": [
+          {
+            "name": "sort",
+            "index": 0,
+            "wallMs": 27.154766999999993,
+            "sampledActiveJsGcMs": 24.804,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "(garbage collector) :-1",
+                "ms": 9.772
+              },
+              {
+                "frame": "compareId script-0.mjs:93534",
+                "ms": 8.019
+              },
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 6.124
+              },
+              {
+                "frame": "json :-1",
+                "ms": 0.525
+              },
+              {
+                "frame": " script-0.mjs:93541",
+                "ms": 0.364
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 1,
+            "wallMs": 5.831558000000314,
+            "sampledActiveJsGcMs": 4.878,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 4.043
+              },
+              {
+                "frame": " script-0.mjs:93541",
+                "ms": 0.491
+              },
+              {
+                "frame": "json :-1",
+                "ms": 0.181
+              },
+              {
+                "frame": "compareId script-0.mjs:93534",
+                "ms": 0.163
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 2,
+            "wallMs": 4.7182329999996,
+            "sampledActiveJsGcMs": 3.832,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 3.119
+              },
+              {
+                "frame": "compareId script-0.mjs:93534",
+                "ms": 0.548
+              },
+              {
+                "frame": " script-0.mjs:93541",
+                "ms": 0.165
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 3,
+            "wallMs": 5.042393000000175,
+            "sampledActiveJsGcMs": 4.42,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 3.807
+              },
+              {
+                "frame": "compareId script-0.mjs:93534",
+                "ms": 0.433
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.18
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 4,
+            "wallMs": 6.217654999999922,
+            "sampledActiveJsGcMs": 4.647,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 3.757
+              },
+              {
+                "frame": "compareId script-0.mjs:93534",
+                "ms": 0.495
+              },
+              {
+                "frame": " script-0.mjs:93541",
+                "ms": 0.23
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.165
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 0,
+            "wallMs": 8.786849999999959,
+            "sampledActiveJsGcMs": 7.161,
+            "sampledProgramMs": 0.166,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 2.108
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 2.064
+              },
+              {
+                "frame": "fetch script-0.mjs:93535",
+                "ms": 1.744
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.608
+              },
+              {
+                "frame": "communityAudience script-0.mjs:82460",
+                "ms": 0.289
+              },
+              {
+                "frame": " script-0.mjs:82287",
+                "ms": 0.187
+              },
+              {
+                "frame": "requireSession script-0.mjs:93546",
+                "ms": 0.161
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 1,
+            "wallMs": 7.338886999999886,
+            "sampledActiveJsGcMs": 5.654,
+            "sampledProgramMs": 0.333,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 3.004
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 2.307
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.175
+              },
+              {
+                "frame": " script-0.mjs:82287",
+                "ms": 0.168
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 2,
+            "wallMs": 9.267565999999988,
+            "sampledActiveJsGcMs": 4.593,
+            "sampledProgramMs": 0.202,
+            "topFunctions": [
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 1.949
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.661
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 0.813
+              },
+              {
+                "frame": "json :-1",
+                "ms": 0.17
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 3,
+            "wallMs": 8.184995999999956,
+            "sampledActiveJsGcMs": 5.327,
+            "sampledProgramMs": 0.166,
+            "topFunctions": [
+              {
+                "frame": "createMessagingBroadcast script-0.mjs:82240",
+                "ms": 2.539
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.293
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.145
+              },
+              {
+                "frame": "json :-1",
+                "ms": 0.187
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.163
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 4,
+            "wallMs": 7.397518999999647,
+            "sampledActiveJsGcMs": 4.5,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.901
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.744
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.855
+              }
+            ]
+          },
+          {
+            "name": "bff-first",
+            "index": 0,
+            "wallMs": 25.501303000000007,
+            "sampledActiveJsGcMs": 19.41,
+            "sampledProgramMs": 1.424,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 3.671
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.906
+              },
+              {
+                "frame": "next :-1",
+                "ms": 1.276
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:605",
+                "ms": 1.242
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 1.22
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.216
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.214
+              },
+              {
+                "frame": "assertLicenseIds script-0.mjs:70390",
+                "ms": 0.876
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.856
+              },
+              {
+                "frame": "bffRequestHandler script-0.mjs:92025",
+                "ms": 0.667
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 0.659
+              },
+              {
+                "frame": "ensureSession script-0.mjs:74547",
+                "ms": 0.5
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 0,
+            "wallMs": 20.715991999999915,
+            "sampledActiveJsGcMs": 16.077,
+            "sampledProgramMs": 1.241,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 3.46
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 2.299
+              },
+              {
+                "frame": "createNodeResponse script-0.mjs:93257",
+                "ms": 2.003
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.682
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.174
+              },
+              {
+                "frame": " :-1",
+                "ms": 1.086
+              },
+              {
+                "frame": "assertCommunityOwner script-0.mjs:91724",
+                "ms": 0.562
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.525
+              },
+              {
+                "frame": "toString :-1",
+                "ms": 0.435
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.375
+              },
+              {
+                "frame": "Headers :-1",
+                "ms": 0.348
+              },
+              {
+                "frame": " script-0.mjs:79929",
+                "ms": 0.347
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 1,
+            "wallMs": 20.327856999999767,
+            "sampledActiveJsGcMs": 17.486,
+            "sampledProgramMs": 1.23,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 2.437
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 2.18
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 2.125
+              },
+              {
+                "frame": "resolveTenant script-0.mjs:74493",
+                "ms": 1.867
+              },
+              {
+                "frame": " :-1",
+                "ms": 1.297
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.92
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 0.876
+              },
+              {
+                "frame": "timeout :-1",
+                "ms": 0.809
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.776
+              },
+              {
+                "frame": "structuredClone :-1",
+                "ms": 0.773
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.736
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.704
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 2,
+            "wallMs": 20.131909000000178,
+            "sampledActiveJsGcMs": 16.772,
+            "sampledProgramMs": 1.07,
+            "topFunctions": [
+              {
+                "frame": "isApplicationRequestPath script-0.mjs:93363",
+                "ms": 2.279
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 2.245
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.727
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.714
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.551
+              },
+              {
+                "frame": "next :-1",
+                "ms": 1.458
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 0.997
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.69
+              },
+              {
+                "frame": "randomUUID :-1",
+                "ms": 0.587
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:605",
+                "ms": 0.566
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.543
+              },
+              {
+                "frame": "authorize script-0.mjs:74566",
+                "ms": 0.498
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 3,
+            "wallMs": 19.501924000000145,
+            "sampledActiveJsGcMs": 13.664,
+            "sampledProgramMs": 2.518,
+            "topFunctions": [
+              {
+                "frame": "cookieName script-0.mjs:73217",
+                "ms": 2.723
+              },
+              {
+                "frame": "runNodeHandler script-0.mjs:93339",
+                "ms": 1.905
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.309
+              },
+              {
+                "frame": "next :-1",
+                "ms": 1.285
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.224
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 0.92
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:486",
+                "ms": 0.727
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.653
+              },
+              {
+                "frame": " script-0.mjs:73222",
+                "ms": 0.489
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.372
+              },
+              {
+                "frame": "Response :-1",
+                "ms": 0.342
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.207
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 4,
+            "wallMs": 20.67331400000012,
+            "sampledActiveJsGcMs": 16.838,
+            "sampledProgramMs": 1.783,
+            "topFunctions": [
+              {
+                "frame": " :-1",
+                "ms": 2.847
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 2.224
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 2.079
+              },
+              {
+                "frame": "next :-1",
+                "ms": 1.432
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 1.349
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.275
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 1.126
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 0.785
+              },
+              {
+                "frame": "Headers :-1",
+                "ms": 0.759
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.574
+              },
+              {
+                "frame": "_wrappedFetch cloudflare-internal:d1-api:161",
+                "ms": 0.366
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.359
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 5,
+            "wallMs": 17.317690000000766,
+            "sampledActiveJsGcMs": 15.1,
+            "sampledProgramMs": 0.83,
+            "topFunctions": [
+              {
+                "frame": "next :-1",
+                "ms": 3.71
+              },
+              {
+                "frame": "structuredClone :-1",
+                "ms": 1.987
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.266
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.177
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.149
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 1.045
+              },
+              {
+                "frame": "readMessagingOptIn script-0.mjs:79969",
+                "ms": 1.04
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.004
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.499
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.327
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.301
+              },
+              {
+                "frame": "assertLicenseIds script-0.mjs:70390",
+                "ms": 0.232
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 6,
+            "wallMs": 20.11869899999965,
+            "sampledActiveJsGcMs": 16.542,
+            "sampledProgramMs": 1.797,
+            "topFunctions": [
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.864
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.86
+              },
+              {
+                "frame": "get :-1",
+                "ms": 1.857
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 1.506
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.368
+              },
+              {
+                "frame": "set :-1",
+                "ms": 1.288
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.2
+              },
+              {
+                "frame": "(garbage collector) :-1",
+                "ms": 1.199
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.821
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 0.652
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.541
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.498
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 7,
+            "wallMs": 21.216661999999815,
+            "sampledActiveJsGcMs": 17.231,
+            "sampledProgramMs": 1.816,
+            "topFunctions": [
+              {
+                "frame": "createNodeRequest script-0.mjs:93229",
+                "ms": 2.799
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 2.286
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 2.023
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.924
+              },
+              {
+                "frame": "assertActive script-0.mjs:73395",
+                "ms": 1.489
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.102
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.867
+              },
+              {
+                "frame": "normalizeTenantWallet script-0.mjs:72847",
+                "ms": 0.773
+              },
+              {
+                "frame": "isSessionActive script-0.mjs:74171",
+                "ms": 0.674
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.571
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.545
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.529
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 0,
+            "wallMs": 33.52456600000005,
+            "sampledActiveJsGcMs": 28.789,
+            "sampledProgramMs": 2.424,
+            "topFunctions": [
+              {
+                "frame": "mapRowGroups script-0.mjs:74956",
+                "ms": 3.563
+              },
+              {
+                "frame": " :-1",
+                "ms": 3.364
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 2.753
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 2.57
+              },
+              {
+                "frame": "boundedInteger2 script-0.mjs:91348",
+                "ms": 2.21
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 1.942
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.715
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.579
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 1.541
+              },
+              {
+                "frame": "next :-1",
+                "ms": 1.264
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 1.144
+              },
+              {
+                "frame": "openString script-0.mjs:73623",
+                "ms": 1.143
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 1,
+            "wallMs": 33.42439899999954,
+            "sampledActiveJsGcMs": 28.213,
+            "sampledProgramMs": 1.005,
+            "topFunctions": [
+              {
+                "frame": "addD1MetaToSpan cloudflare-internal:d1-api:639",
+                "ms": 4.753
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 2.839
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 2.585
+              },
+              {
+                "frame": "withSpan cloudflare-internal:tracing-helpers:33",
+                "ms": 2.026
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 1.716
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.573
+              },
+              {
+                "frame": "readCookie script-0.mjs:73221",
+                "ms": 1.421
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.186
+              },
+              {
+                "frame": "workingSession script-0.mjs:73748",
+                "ms": 1.088
+              },
+              {
+                "frame": "sessionFromRow script-0.mjs:73842",
+                "ms": 0.886
+              },
+              {
+                "frame": "safeAlias script-0.mjs:82205",
+                "ms": 0.869
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.7
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 2,
+            "wallMs": 28.682371999999305,
+            "sampledActiveJsGcMs": 26.221,
+            "sampledProgramMs": 0.333,
+            "topFunctions": [
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 4.08
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 2.274
+              },
+              {
+                "frame": "createCloudflareRuntime script-0.mjs:93472",
+                "ms": 1.861
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82269",
+                "ms": 1.815
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 1.338
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 1.335
+              },
+              {
+                "frame": "_wrappedFetch cloudflare-internal:d1-api:161",
+                "ms": 1.298
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.245
+              },
+              {
+                "frame": "runHydrate script-0.mjs:77975",
+                "ms": 1.059
+              },
+              {
+                "frame": "next :-1",
+                "ms": 1.019
+              },
+              {
+                "frame": "Headers :-1",
+                "ms": 0.987
+              },
+              {
+                "frame": " script-0.mjs:82284",
+                "ms": 0.974
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "label": "bounded-3",
+        "baseline": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+        "head": "b8d2392afcacfa15cdad19a5140f3cc0437babba",
+        "modified": "M server/broadcast-community-access-workerd.test.mjs\n M server/license-broadcast.mjs\n?? scripts/community-audience-profile.mjs\n?? server/community-audience-selection.test.mjs",
+        "runtimeSourceSha256": "84891ba9b3657697f06abfaad777b85714a1fed56314a1700cc33064c5a127ed",
+        "catalogSize": 3346,
+        "catalogBytes": 420487,
+        "scope": "Synthetic 3,346 bound/leased licenses. Local workerd CDP 100us sampled active JS/GC; not Cloudflare billed CPU. Provider catalog/eligibility JSON pre-serialized outside profiled isolate; no external egress. Cold cases reconstruct runtime/stores, not full fresh-process startup. The full JSON transport remains in every audience request; no partial or cached membership is used.",
+        "cases": [
+          {
+            "name": "sort",
+            "index": 0,
+            "wallMs": 15.417437999999947,
+            "sampledActiveJsGcMs": 13.994,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 7.883
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 5.668
+              },
+              {
+                "frame": " script-0.mjs:93571",
+                "ms": 0.27
+              },
+              {
+                "frame": " script-0.mjs:93570",
+                "ms": 0.173
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 1,
+            "wallMs": 5.42589100000032,
+            "sampledActiveJsGcMs": 4.272,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": " script-0.mjs:93570",
+                "ms": 1.986
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 0.959
+              },
+              {
+                "frame": " script-0.mjs:93571",
+                "ms": 0.7
+              },
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 0.627
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 2,
+            "wallMs": 6.163794000000053,
+            "sampledActiveJsGcMs": 5.178,
+            "sampledProgramMs": 0.176,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 4.541
+              },
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 0.5
+              },
+              {
+                "frame": " script-0.mjs:93571",
+                "ms": 0.137
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 3,
+            "wallMs": 6.7348329999999805,
+            "sampledActiveJsGcMs": 5.316,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 4.633
+              },
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 0.51
+              },
+              {
+                "frame": " script-0.mjs:93571",
+                "ms": 0.173
+              }
+            ]
+          },
+          {
+            "name": "sort",
+            "index": 4,
+            "wallMs": 6.8603369999996175,
+            "sampledActiveJsGcMs": 5.389,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 4.873
+              },
+              {
+                "frame": " script-0.mjs:93571",
+                "ms": 0.345
+              },
+              {
+                "frame": "compareId script-0.mjs:93564",
+                "ms": 0.171
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 0,
+            "wallMs": 6.084698000000117,
+            "sampledActiveJsGcMs": 4.757,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 2.185
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.391
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 0.402
+              },
+              {
+                "frame": "consume script-0.mjs:82231",
+                "ms": 0.362
+              },
+              {
+                "frame": "currentSession script-0.mjs:82291",
+                "ms": 0.175
+              },
+              {
+                "frame": "communityAudience script-0.mjs:82490",
+                "ms": 0.162
+              },
+              {
+                "frame": " script-0.mjs:82262",
+                "ms": 0.08
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 1,
+            "wallMs": 5.718319999999949,
+            "sampledActiveJsGcMs": 0.834,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 0.834
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 2,
+            "wallMs": 4.013966999999866,
+            "sampledActiveJsGcMs": 3.078,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 2.927
+              },
+              {
+                "frame": "classify script-0.mjs:82213",
+                "ms": 0.151
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 3,
+            "wallMs": 3.8919769999997698,
+            "sampledActiveJsGcMs": 2.942,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 2.942
+              }
+            ]
+          },
+          {
+            "name": "service",
+            "index": 4,
+            "wallMs": 3.9793449999997392,
+            "sampledActiveJsGcMs": 2.96,
+            "sampledProgramMs": 0,
+            "topFunctions": [
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 2.96
+              }
+            ]
+          },
+          {
+            "name": "bff-first",
+            "index": 0,
+            "wallMs": 37.80639699999983,
+            "sampledActiveJsGcMs": 32.597,
+            "sampledProgramMs": 2.705,
+            "topFunctions": [
+              {
+                "frame": "(garbage collector) :-1",
+                "ms": 10.784
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 6.093
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.778
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.544
+              },
+              {
+                "frame": "readMessagingOptIn script-0.mjs:79969",
+                "ms": 1.161
+              },
+              {
+                "frame": "assertLicenseIds script-0.mjs:70390",
+                "ms": 1.056
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.956
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.947
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.942
+              },
+              {
+                "frame": "consume script-0.mjs:82231",
+                "ms": 0.916
+              },
+              {
+                "frame": "timeout :-1",
+                "ms": 0.871
+              },
+              {
+                "frame": "keys :-1",
+                "ms": 0.748
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 0,
+            "wallMs": 16.87887499999988,
+            "sampledActiveJsGcMs": 12.022,
+            "sampledProgramMs": 0.763,
+            "topFunctions": [
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.921
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.92
+              },
+              {
+                "frame": "toArrayOfObjects cloudflare-internal:d1-api:590",
+                "ms": 1.141
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.942
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.875
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:486",
+                "ms": 0.792
+              },
+              {
+                "frame": "structuredClone :-1",
+                "ms": 0.772
+              },
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 0.754
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.547
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.372
+              },
+              {
+                "frame": "readLicenseIdentities2 script-0.mjs:79927",
+                "ms": 0.359
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.195
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 1,
+            "wallMs": 13.820212000000083,
+            "sampledActiveJsGcMs": 12.302,
+            "sampledProgramMs": 0.16,
+            "topFunctions": [
+              {
+                "frame": "fetch :-1",
+                "ms": 3.043
+              },
+              {
+                "frame": "createNodeRequest script-0.mjs:93259",
+                "ms": 2
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.607
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 1.535
+              },
+              {
+                "frame": " :-1",
+                "ms": 1.334
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 1.17
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.363
+              },
+              {
+                "frame": "readSource script-0.mjs:79382",
+                "ms": 0.348
+              },
+              {
+                "frame": "flush script-0.mjs:73202",
+                "ms": 0.187
+              },
+              {
+                "frame": "readMessagingEligibility script-0.mjs:79975",
+                "ms": 0.185
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.182
+              },
+              {
+                "frame": "_sendOrThrow cloudflare-internal:d1-api:182",
+                "ms": 0.177
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 2,
+            "wallMs": 12.749959999999646,
+            "sampledActiveJsGcMs": 9.715,
+            "sampledProgramMs": 1.609,
+            "topFunctions": [
+              {
+                "frame": "Headers :-1",
+                "ms": 1.801
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.423
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.416
+              },
+              {
+                "frame": "firstIfArray cloudflare-internal:d1-api:585",
+                "ms": 1.004
+              },
+              {
+                "frame": "withSpan cloudflare-internal:tracing-helpers:33",
+                "ms": 0.683
+              },
+              {
+                "frame": "ensureSession script-0.mjs:74547",
+                "ms": 0.671
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.5
+              },
+              {
+                "frame": "assertCurrentSession script-0.mjs:73383",
+                "ms": 0.495
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.344
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.195
+              },
+              {
+                "frame": "mapPool script-0.mjs:82228",
+                "ms": 0.193
+              },
+              {
+                "frame": "isObject2 script-0.mjs:70166",
+                "ms": 0.169
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 3,
+            "wallMs": 15.307236000000103,
+            "sampledActiveJsGcMs": 11.467,
+            "sampledProgramMs": 0.159,
+            "topFunctions": [
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 3.32
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.79
+              },
+              {
+                "frame": "normalizeTenantWallet script-0.mjs:72847",
+                "ms": 1.505
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.126
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.886
+              },
+              {
+                "frame": "text :-1",
+                "ms": 0.565
+              },
+              {
+                "frame": "readMessagingOptIn script-0.mjs:79969",
+                "ms": 0.522
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.334
+              },
+              {
+                "frame": "_from node-internal:internal_buffer:100",
+                "ms": 0.242
+              },
+              {
+                "frame": "json4 script-0.mjs:91358",
+                "ms": 0.176
+              },
+              {
+                "frame": "concat node-internal:internal_buffer:263",
+                "ms": 0.175
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.168
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 4,
+            "wallMs": 12.633098000000246,
+            "sampledActiveJsGcMs": 10.843,
+            "sampledProgramMs": 0.369,
+            "topFunctions": [
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 2.049
+              },
+              {
+                "frame": "fetch script-0.mjs:93565",
+                "ms": 1.838
+              },
+              {
+                "frame": "readMessagingOptIn script-0.mjs:79969",
+                "ms": 1.307
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.156
+              },
+              {
+                "frame": "firstIfArray cloudflare-internal:d1-api:585",
+                "ms": 0.984
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 0.817
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.631
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 0.521
+              },
+              {
+                "frame": "concat node-internal:internal_buffer:263",
+                "ms": 0.342
+              },
+              {
+                "frame": "flush script-0.mjs:77966",
+                "ms": 0.192
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.177
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.174
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 5,
+            "wallMs": 14.157756999999947,
+            "sampledActiveJsGcMs": 11.167,
+            "sampledProgramMs": 1.079,
+            "topFunctions": [
+              {
+                "frame": "isApplicationRequestPath script-0.mjs:93393",
+                "ms": 1.811
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.346
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 1.269
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 0.999
+              },
+              {
+                "frame": "get :-1",
+                "ms": 0.817
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 0.692
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:605",
+                "ms": 0.673
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.664
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.664
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.374
+              },
+              {
+                "frame": "concat node-internal:internal_buffer:263",
+                "ms": 0.331
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 0.183
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 6,
+            "wallMs": 15.245996999999988,
+            "sampledActiveJsGcMs": 11.27,
+            "sampledProgramMs": 0.471,
+            "topFunctions": [
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.876
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:486",
+                "ms": 1.309
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 1.251
+              },
+              {
+                "frame": " :-1",
+                "ms": 1.185
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.832
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:174",
+                "ms": 0.831
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.794
+              },
+              {
+                "frame": "readMessagingOptIn script-0.mjs:79969",
+                "ms": 0.654
+              },
+              {
+                "frame": "Response :-1",
+                "ms": 0.633
+              },
+              {
+                "frame": "from node-internal:internal_buffer:143",
+                "ms": 0.409
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.302
+              },
+              {
+                "frame": "randomUUID :-1",
+                "ms": 0.181
+              }
+            ]
+          },
+          {
+            "name": "bff-warm",
+            "index": 7,
+            "wallMs": 13.284595000000081,
+            "sampledActiveJsGcMs": 9.366,
+            "sampledProgramMs": 2.705,
+            "topFunctions": [
+              {
+                "frame": "fetch :-1",
+                "ms": 1.463
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.17
+              },
+              {
+                "frame": "isSessionActive script-0.mjs:74171",
+                "ms": 1.134
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 1.064
+              },
+              {
+                "frame": " :-1",
+                "ms": 0.843
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.681
+              },
+              {
+                "frame": "getObservedRoute script-0.mjs:70108",
+                "ms": 0.673
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.634
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:486",
+                "ms": 0.487
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 0.377
+              },
+              {
+                "frame": "fromArrayLike node-internal:internal_buffer:160",
+                "ms": 0.171
+              },
+              {
+                "frame": "communityCandidates script-0.mjs:82241",
+                "ms": 0.169
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 0,
+            "wallMs": 26.78431499999988,
+            "sampledActiveJsGcMs": 23.008,
+            "sampledProgramMs": 1.143,
+            "topFunctions": [
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 4.095
+              },
+              {
+                "frame": "createCloudflareRuntime script-0.mjs:93502",
+                "ms": 2.333
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 2.193
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 2.038
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.991
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 1.734
+              },
+              {
+                "frame": "runHydrate script-0.mjs:75432",
+                "ms": 1.516
+              },
+              {
+                "frame": "refreshDemoFixture script-0.mjs:90757",
+                "ms": 1.015
+              },
+              {
+                "frame": "runHydrate script-0.mjs:77975",
+                "ms": 0.856
+              },
+              {
+                "frame": "setAttributes :-1",
+                "ms": 0.816
+              },
+              {
+                "frame": "assertOrigin2 script-0.mjs:73691",
+                "ms": 0.66
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 0.546
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 1,
+            "wallMs": 25.619755000000623,
+            "sampledActiveJsGcMs": 20.412,
+            "sampledProgramMs": 1.478,
+            "topFunctions": [
+              {
+                "frame": "toJson cloudflare-internal:d1-api:623",
+                "ms": 3.606
+              },
+              {
+                "frame": "assertDurableStoresForPublicHosting script-0.mjs:82523",
+                "ms": 2.257
+              },
+              {
+                "frame": " :-1",
+                "ms": 1.171
+              },
+              {
+                "frame": "openString script-0.mjs:73623",
+                "ms": 1.14
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 1.131
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 0.99
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 0.946
+              },
+              {
+                "frame": "URL :-1",
+                "ms": 0.941
+              },
+              {
+                "frame": "_wrappedFetch cloudflare-internal:d1-api:161",
+                "ms": 0.832
+              },
+              {
+                "frame": "enterSpan :-1",
+                "ms": 0.772
+              },
+              {
+                "frame": "clone3 script-0.mjs:74264",
+                "ms": 0.759
+              },
+              {
+                "frame": "runHydrate script-0.mjs:77975",
+                "ms": 0.687
+              }
+            ]
+          },
+          {
+            "name": "bff-reconstructed",
+            "index": 2,
+            "wallMs": 25.057198999999855,
+            "sampledActiveJsGcMs": 19.603,
+            "sampledProgramMs": 2.84,
+            "topFunctions": [
+              {
+                "frame": "storedAccount script-0.mjs:74389",
+                "ms": 2.629
+              },
+              {
+                "frame": "fetch :-1",
+                "ms": 2.564
+              },
+              {
+                "frame": " :-1",
+                "ms": 2.327
+              },
+              {
+                "frame": "_send cloudflare-internal:d1-api:195",
+                "ms": 2.176
+              },
+              {
+                "frame": "createCloudflareRuntime script-0.mjs:93502",
+                "ms": 2.052
+              },
+              {
+                "frame": "resolveAudience script-0.mjs:82294",
+                "ms": 1.088
+              },
+              {
+                "frame": " script-0.mjs:86223",
+                "ms": 0.836
+              },
+              {
+                "frame": " cloudflare-internal:d1-api:486",
+                "ms": 0.826
+              },
+              {
+                "frame": "next :-1",
+                "ms": 0.672
+              },
+              {
+                "frame": "runHydrate script-0.mjs:75432",
+                "ms": 0.643
+              },
+              {
+                "frame": "request script-0.mjs:67805",
+                "ms": 0.64
+              },
+              {
+                "frame": "toString node-internal:internal_buffer:347",
+                "ms": 0.334
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "conclusion": "Selector service work reduced consistently in these repeats; whole BFF varied, with one paired warm median regression, and observations still exceeded 10 ms. This does not explain the 532 ms production spike, prove billed CPU, or grant a capacity pass."
+  },
+  "handoff": "Mac owns exact replacement release and actual CPU/readback testing under existing authority. No migration reapply/DB restore, scope change, paid plan, model calls, private publication or outreach. Retain keys/reservations and all source/recovery state. Stop again on repeated actual CPU near/above 10 ms, CPU-limit error, unauthorized access, lost state or unexpected provider calls. Do not retry an uncertain mutation without readback.",
+  "cloudProductionActions": []
+}
