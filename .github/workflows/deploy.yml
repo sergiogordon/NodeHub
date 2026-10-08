@@ -69,6 +69,8 @@ jobs:
         env:
           NODEHUB_BETA_ALLOWED_IPS: ${{ vars.NODEHUB_BETA_ALLOWED_IPS }}
           NODEHUB_BETA_D1_ID: ${{ vars.NODEHUB_BETA_D1_ID }}
+          NODEHUB_BETA_WORKER_NAME: ${{ vars.NODEHUB_BETA_WORKER_NAME || 'nodehub-beta' }}
+          NODEHUB_BETA_QUEUE_NAME: ${{ vars.NODEHUB_BETA_QUEUE_NAME || 'nodehub-beta-automation' }}
         run: node scripts/release-artifact.mjs config .release beta
       - name: Deploy the immutable beta artifact
         env:
@@ -78,6 +80,7 @@ jobs:
       - name: Beta security and read-only smoke acceptance
         env:
           NODEHUB_BETA_ALTERNATE_ORIGINS: ${{ vars.NODEHUB_BETA_ALTERNATE_ORIGINS }}
+          NODEHUB_BETA_WORKER_NAME: ${{ vars.NODEHUB_BETA_WORKER_NAME || 'nodehub-beta' }}
         run: npm run cf:beta:accept
       # Future deployment acceptance uses a fresh empty wallet. The beta
       # transport denies provider writes/spend; no automation is requested.

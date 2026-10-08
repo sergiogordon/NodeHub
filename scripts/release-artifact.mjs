@@ -46,6 +46,15 @@ export function releaseConfig(config, channel, sha, env = process.env) {
   // Resources and exact IPs are action-time inputs, never guessed or copied
   // from production. No provider credential is read or serialized here.
   if (channel === "beta") {
+    // The release owner may reuse the already isolated staging Worker and its
+    // storage secret/queues after the audit. Never select production resources
+    // or require a new persistent credential merely to stand up beta.
+    const workerName = env.NODEHUB_BETA_WORKER_NAME ?? "nodehub-beta";
+    const queueName = env.NODEHUB_BETA_QUEUE_NAME ?? "nodehub-beta-automation";
+    if (!["nodehub-beta", "nodehub-staging"].includes(workerName)
+      || !["nodehub-beta-automation", "nodehub-staging-automation"].includes(queueName)) throw new Error("BETA_RESOURCE_REUSE_SCOPE_INVALID");
+    result.name = workerName;
+    result.queues.producers[0].queue = queueName;
     const id = env.NODEHUB_BETA_D1_ID;
     if (!/^[a-f0-9-]{36}$/.test(id ?? "") || /^0{8}-/.test(id) || config.env.production.d1_databases.some(db => db.database_id === id)
       || config.d1_databases.some(db => db.database_id === id)) throw new Error("BETA_ISOLATED_D1_REQUIRED");
@@ -53,6 +62,7 @@ export function releaseConfig(config, channel, sha, env = process.env) {
     try { ips = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_EXACT_IPS_REQUIRED"); }
     if (!Array.isArray(ips) || !ips.length || ips.length > 4 || ips.some(ip => !normalizeExactIp(ip))) throw new Error("BETA_EXACT_IPS_REQUIRED");
     result.d1_databases[0].database_id = id;
+    if (id === "167f457a-fded-49a3-94ab-2d5b00b95869") result.d1_databases[0].database_name = "nodehub-staging";
     result.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(ips);
     assertBetaSafety(result.vars);
   }

@@ -27,6 +27,11 @@ test("beta acceptance checks exact release, retained auth, security policy and r
   for (const missing of [[], [alternates[0], alternates[0]], ["https://unrelated.example", "https://denied.example"], alternates.slice(0, -1)]) {
     assert.throws(() => assertAlternateInventory(missing));
   }
+  const reused = [...REQUIRED_ALTERNATE_ORIGINS, "https://12345678-nodehub-staging.nodehub-uno.workers.dev", "https://041850cf-nodehub-staging.nodehub-uno.workers.dev"];
+  assert.doesNotThrow(() => assertAlternateInventory(reused, "nodehub-staging"));
+  assert.throws(() => assertAlternateInventory(reused.slice(0, -1), "nodehub-staging"));
+  assert.throws(() => assertAlternateInventory([...reused.slice(0, -1), "https://abcdef12-nodehub-staging.nodehub-uno.workers.dev"], "nodehub-staging"), /KNOWN_LEGACY_PREVIEW/);
+  assert.throws(() => assertAlternateInventory(reused, "nodehub"));
 });
 
 test("outside-IP check cannot succeed when any path is exposed or proxy headers bypass denial", async () => {
