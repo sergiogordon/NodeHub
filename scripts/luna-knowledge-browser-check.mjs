@@ -94,7 +94,7 @@ try {
   assert.equal(ready.status, 200);
   await ready.text();
   browser = await chromium.launch({
-    channel: process.env.PW_CHANNEL ?? "chrome",
+    ...(process.env.PW_EXECUTABLE_PATH ? { executablePath: process.env.PW_EXECUTABLE_PATH } : { channel: process.env.PW_CHANNEL ?? "chrome" }),
     headless: true,
   });
   const context = await browser.newContext({
@@ -134,7 +134,7 @@ try {
   await page.getByRole("button", { name: "Preview sample reply" }).click();
   await page.getByText(/local policy preview/).waitFor();
   await page
-    .getByRole("button", { name: "Publish reviewed knowledge" })
+    .getByRole("button", { name: "Publish Reviewed Knowledge" })
     .click();
   await page
     .getByText(
@@ -195,9 +195,9 @@ try {
   assert.ok((await editor.inputValue()).includes(original));
   assert.equal(
     await page
-      .getByRole("button", { name: "Publish reviewed knowledge" })
+      .getByRole("button", { name: "Publish Reviewed Knowledge" })
       .isEnabled(),
-    false,
+    true,
   );
   await page.getByText(/^Source evidence \(\d+\)$/).waitFor();
   await page.getByRole("button", { name: "View original source" }).click();
@@ -205,10 +205,7 @@ try {
     .getByAltText("Private screenshot or PDF source", { exact: true })
     .waitFor();
   await page
-    .getByLabel(/I compared the extraction with the original file/)
-    .check();
-  await page
-    .getByRole("button", { name: "Publish reviewed knowledge" })
+    .getByRole("button", { name: "Publish Reviewed Knowledge" })
     .click();
   await page
     .getByText(
@@ -216,7 +213,7 @@ try {
     )
     .waitFor();
   report.checks.push(
-    "Private PNG → async extraction → source review → required transcription acknowledgment → explicit publish",
+    "Private PNG → async extraction → source review → source notes and single deliberate action → explicit publish",
   );
   await page.getByText("Version history (2)", { exact: true }).click();
   await page
@@ -261,7 +258,6 @@ try {
         document.querySelector("#luna-knowledge-text").value.length > length,
       previousLength,
     );
-    await page.getByLabel(/I compared the extraction/).check();
     if (mime === "application/pdf") {
       await page.getByText(/all 2 PDF pages included/).waitFor();
       await page
@@ -275,7 +271,7 @@ try {
         .waitFor();
     }
     await page
-      .getByRole("button", { name: "Publish reviewed knowledge" })
+      .getByRole("button", { name: "Publish Reviewed Knowledge" })
       .click();
     await page
       .getByText(

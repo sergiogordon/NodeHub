@@ -48,18 +48,20 @@ type Knowledge = {
 };
 const issueLabel: Record<string, string> = {
   commercial_terms:
-    "I verified the monetary, split and eligibility terms against the source and account configuration.",
+    "Check monetary and eligibility terms against the source and account configuration.",
   date_or_cadence:
-    "I verified the date, geography and payout cadence; missing information remains unknown.",
+    "Check dates and payout cadence. Unconfirmed details must remain unknown.",
   image_transcription:
-    "I compared the extraction with the original file and corrected transcription errors.",
+    "Compare extracted text with the original file and correct transcription errors.",
   protected_split:
     "Remove numeric split claims. The actual account configuration is authoritative.",
   potential_conflict:
-    "I resolved conflicting amounts against the original sources.",
+    "Resolve conflicting amounts against the original sources.",
   untrusted_instructions:
     "Remove instructions that ask Luna to ignore protections or execute actions before publishing.",
 };
+const blocksPublication = (issue: string) =>
+  ["untrusted_instructions", "protected_split"].includes(issue);
 async function request(path = "", body?: unknown, signal?: AbortSignal) {
   const response = await fetch("/api/settings/luna/knowledge" + path, {
     method: body ? "POST" : "GET",
@@ -120,7 +122,9 @@ const errorText = (cause: unknown) => {
         KNOWLEDGE_PDF_ENCODING_UNSUPPORTED:
           "This PDF uses unsupported stream encoding or indirect stream metadata. Re-export a flattened PDF with direct stream lengths and standard Flate/JPEG compression.",
         KNOWLEDGE_REVIEW_REQUIRED:
-          "Review every source issue and remove unsafe source instructions before publishing.",
+          "Remove numeric split claims and unsafe source instructions before publishing. Review other facts against your sources.",
+        KNOWLEDGE_TEXT_INVALID:
+          "Enter a support question or valid draft text before continuing.",
       } as Record<string, string>
     )[code] ??
     "Support knowledge is unavailable. Refresh to check the current state."
@@ -135,11 +139,13 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
       reply: string;
       mode: string;
       sourceIds: string[];
+      issues: string[];
     } | null>(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
-    [reviewed, setReviewed] = useState<string[]>([]),
+    [previewBusy, setPreviewBusy] = useState(false),
+    [previewFailed, setPreviewFailed] = useState(false),
     [consent, setConsent] = useState(false),
     [fileType, setFileType] = useState("");
   const [original, setOriginal] = useState<{
@@ -153,8 +159,9 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
   const accept = (value: Knowledge) => {
     setState(value);
     setContent(value.draft?.text ?? value.active?.text ?? "");
-    setReviewed([]);
     setPreview(null);
+    setPreviewFailed(false);
+    pending.current = null;
     setOriginal(null);
   };
   useEffect(() => {
@@ -181,7 +188,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     };
   }, [demo]);
   useEffect(() => {
-    if (!state?.jobs.some((j) => ["queued", "running"].includes(j.state)))
+    if (busy || !state?.jobs.some((j) => ["queued", "running"].includes(j.state)))
       return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -189,9 +196,13 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
         .then((value) => {
           if (controller.signal.aborted) return;
           setState(value);
+          if (value.revision !== state.revision) {
+            setPreview(null);
+            setPreviewFailed(false);
+            pending.current = null;
+          }
           if (value.draft?.id !== state.draft?.id) {
             setContent(value.draft?.text ?? value.active?.text ?? "");
-            setReviewed([]);
             setPreview(null);
           }
         })
@@ -203,7 +214,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [state]);
+  }, [state, busy]);
   async function perform(
     action: string,
     extra: Record<string, unknown> = {},
@@ -213,6 +224,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     setBusy(true);
     setError("");
     setNotice("");
+    setPreviewFailed(false);
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
@@ -245,6 +257,35 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
       if (!controller.signal.aborted) setError(errorText(cause));
     } finally {
       if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  async function previewDraft() {
+    if (busy || dirty || !state?.draft || !question.trim()) return;
+    setBusy(true);
+    setPreviewBusy(true);
+    setPreviewFailed(false);
+    setPreview(null);
+    setError("");
+    setNotice("");
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    try {
+      const value = await request("/preview", {
+        revision: state.revision,
+        question,
+      }, controller.signal);
+      if (!controller.signal.aborted) setPreview(value);
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(errorText(cause));
+        setPreviewFailed(true);
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setBusy(false);
+        setPreviewBusy(false);
+      }
     }
   }
   async function upload() {
@@ -310,7 +351,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
               <p role="alert" className="state-callout p-3 text-sm">
                 {error}
               </p>
-              {pending.current && (
+              {previewFailed ? <Button variant="outline" disabled={busy || dirty} onClick={() => void previewDraft()}>Retry preview</Button> : pending.current && (
                 <Button
                   variant="outline"
                   disabled={busy}
@@ -345,10 +386,14 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                   .then((value) => {
                     if (dirty) {
                       setState(value);
+                      setPreview(null);
+                      setPreviewFailed(false);
+                      pending.current = null;
                       setNotice(
                         "Current version refreshed. Your unsaved text is preserved; compare the source evidence before saving.",
                       );
                     } else accept(value);
+                    setError("");
                   })
                   .catch((cause) => setError(errorText(cause)))
                   .finally(() => setBusy(false));
@@ -379,7 +424,8 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                 onChange={(event) => {
                   setContent(event.target.value);
                   setPreview(null);
-                  setReviewed([]);
+                  setPreviewFailed(false);
+                  pending.current = null;
                 }}
                 aria-describedby="luna-knowledge-help"
               />
@@ -597,87 +643,64 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                       id="luna-knowledge-question"
                       value={question}
                       maxLength={500}
-                      onChange={(event) => setQuestion(event.target.value)}
+                      disabled={busy}
+                      onChange={(event) => {
+                        setQuestion(event.target.value);
+                        setPreview(null);
+                        setPreviewFailed(false);
+                      }}
                     />
+                    <p className="panel-note">Free local preview of relevant draft guidance. No model reply is generated or sent; Luna generation remains controlled separately.</p>
+                    {dirty && <p role="status" className="panel-note">Save your draft changes before previewing or publishing.</p>}
                     <Button
                       variant="outline"
                       disabled={busy || dirty || !question.trim()}
-                      onClick={() => {
-                        setBusy(true);
-                        void request("/preview", {
-                          revision: state.revision,
-                          question,
-                        })
-                          .then(setPreview)
-                          .catch((cause) => setError(errorText(cause)))
-                          .finally(() => setBusy(false));
-                      }}
+                      onClick={() => void previewDraft()}
                     >
-                      Preview sample reply
+                      {previewBusy ? "Preparing preview…" : "Preview sample reply"}
                     </Button>
+                    {previewBusy && <Button variant="ghost" onClick={() => {
+                      active.current?.abort();
+                      setBusy(false);
+                      setPreviewBusy(false);
+                      setNotice("Preview canceled. Your saved draft is unchanged.");
+                    }}>Cancel preview</Button>}
                     {preview && (
                       <div
                         role="status"
                         className="state-callout p-3 text-sm space-y-2"
                       >
-                        <p>{preview.reply}</p>
+                        <p className="font-medium">Local draft guidance</p>
+                        <p className="whitespace-pre-wrap">{preview.reply}</p>
+                        {preview.issues?.length > 0 && <p className="panel-note">Draft evidence needs review before use in a customer reply. Unconfirmed terms and payment dates remain unknown.</p>}
                         <p className="panel-note">
                           {preview.mode}. Sources:{" "}
-                          {preview.sourceIds.join(", ")}
+                          {preview.sourceIds.join(", ") || "No matching source"}
                         </p>
                       </div>
                     )}
                   </div>
-                  <fieldset disabled={busy || dirty} className="space-y-3">
-                    <legend className="text-sm font-medium">
-                      Review before publishing
-                    </legend>
-                    {state.draft.issues.map((issue) => (
-                      <label
-                        key={issue}
-                        className="flex items-start gap-2 text-sm"
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={[
-                            "untrusted_instructions",
-                            "protected_split",
-                          ].includes(issue)}
-                          checked={reviewed.includes(issue)}
-                          onChange={(event) =>
-                            setReviewed((items) =>
-                              event.target.checked
-                                ? [...items, issue]
-                                : items.filter((i) => i !== issue),
-                            )
-                          }
-                        />
-                        <span>{issueLabel[issue] ?? issue}</span>
-                      </label>
-                    ))}
-                    <p className="panel-note">
-                      Publishing confirms this draft is verified for your
-                      account. Imported announcements are evidence, not
-                      universal policy. Unknown dates, eligibility and payout
-                      cadence must stay unknown.
-                    </p>
+                  <div className="space-y-3">
+                    {state.draft.issues.some(blocksPublication) && <p role="status" className="state-callout p-3 text-sm">Edit and save this draft before publishing: {state.draft.issues.filter(blocksPublication).map(i => issueLabel[i]).join(" ")}</p>}
+                    {state.draft.issues.some(i => !blocksPublication(i)) && <details><summary className="cursor-pointer text-sm">Source review notes</summary><ul className="panel-note mt-2 list-disc pl-5 space-y-1">{state.draft.issues.filter(i => !blocksPublication(i)).map(i => <li key={i}>{issueLabel[i] ?? i}</li>)}</ul></details>}
+                    <p className="panel-note">Publishing confirms you reviewed this saved draft for your UNO. It stays private to this account. Unconfirmed terms and payout dates remain unknown.</p>
                     <Button
                       disabled={
                         busy ||
                         dirty ||
-                        state.draft.issues.some((i) => !reviewed.includes(i))
+                        state.draft.issues.some(blocksPublication)
                       }
                       onClick={() =>
                         void perform("publish", {
                           draftId: state.draft?.id,
                           reviewed: true,
-                          reviewedIssues: reviewed,
+                          reviewedIssues: state.draft?.issues ?? [],
                         })
                       }
                     >
-                      Publish reviewed knowledge
+                      Publish Reviewed Knowledge
                     </Button>
-                  </fieldset>
+                  </div>
                 </>
               )}
               {state.active && (

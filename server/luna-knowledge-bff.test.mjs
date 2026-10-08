@@ -42,6 +42,28 @@ const generate = async (h, key) => {
   });
 };
 
+test("saved private knowledge can preview and deliberately publish with Luna generation disabled", async t => {
+  const h = await knowledgeHarness({ imageGate: false });
+  t.after(() => h.db.close());
+  h.env.SUPPORT_KNOWLEDGE_TEXT_ONLY = "1";
+  h.restart();
+  const text = "uGrid production-test data is priced at 2 USD per GB consumed and reported monthly. The net split is unclear. The exact payment day is unconfirmed.";
+  const d = await save(h, text);
+  assert.equal((await h.call("/api/settings/luna")).body.data.enabled, false);
+  const preview = await h.call(route + "/preview", { revision: d.revision, question: "When will uGrid pay out?" });
+  assert.equal(preview.status, 200);
+  assert.match(preview.body.data.reply, /payment day is unconfirmed/);
+  assert.equal((await state(h)).active, null);
+  const live = await publish(h, d, "disabled-generation-publish");
+  assert.equal(live.active.text, text);
+  assert.equal((await h.call("/api/settings/luna")).body.data.enabled, false);
+  assert.deepEqual(h.state.calls, []);
+  assert.equal((await h.call(route + "/preview", { revision: d.revision, question: "uGrid payout" })).status, 409);
+  assert.equal((await h.call(route + "/preview", { revision: live.revision, question: "uGrid payout" }, { cookie: "" })).status, 401);
+  h.restart();
+  assert.equal((await state(h)).active.id, live.active.id);
+});
+
 test("authenticated text and screenshot flows survive isolate restart, feed reply snapshot/source provenance and roll back", async (t) => {
   const h = await knowledgeHarness();
   t.after(() => h.db.close());
