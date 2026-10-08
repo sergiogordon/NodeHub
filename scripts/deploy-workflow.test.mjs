@@ -37,7 +37,9 @@ test("one verified bundle is sealed before either deployment, and never rebuilt 
   assert.doesNotMatch(before, /secrets\./);
   for (const job of ["beta", "production"]) {
     assert.match(jobs[job], /release-artifact.mjs config .release/);
-    assert.match(jobs[job], /--no-bundle --strict/);
+    assert.match(jobs[job], /release-upload.mjs/);
+    assert.match(jobs[job], /wrangler versions deploy/);
+    assert.doesNotMatch(jobs[job], /wrangler deploy/);
     assert.doesNotMatch(jobs[job], /npm run build|wrangler deploy --env/);
   }
 });
@@ -54,7 +56,7 @@ test("job retries download the prepared immutable artifact name and digest", () 
 test("production requires beta signed acceptance, outside-IP denial and recorded human acceptance", () => {
   assert.match(jobs.production, /needs: \[prepare, beta, beta-denial\]/);
   assert.match(jobs.production, /environment:\n {6}name: production/);
-  assert.ok(jobs.production.indexOf("beta-promotion-gate.mjs") < jobs.production.indexOf("wrangler deploy"));
+  assert.ok(jobs.production.indexOf("beta-promotion-gate.mjs") < jobs.production.indexOf("release-upload.mjs"));
   assert.match(jobs.beta, /runs-on: \[self-hosted, nodehub-beta\]/);
   assert.equal((jobs.beta.match(/run: npm run cf:accept/g) ?? []).length, 2);
   assert.equal((jobs.beta.match(/ACCEPT_BASE_URL: https:\/\/beta.unetworknodes.io/g) ?? []).length, 2);
@@ -66,9 +68,14 @@ test("production requires beta signed acceptance, outside-IP denial and recorded
 });
 
 test("Cloudflare secrets are separately scoped to beta and production upload steps", () => {
+  const betaUpload = step("beta", "run: node scripts/release-upload.mjs");
+  assert.match(betaUpload, /NODEHUB_BETA_WORKER_NAME: \$\{\{ vars.NODEHUB_BETA_WORKER_NAME \}\}/);
+  assert.match(betaUpload, /NODEHUB_BETA_QUEUE_NAME: \$\{\{ vars.NODEHUB_BETA_QUEUE_NAME \}\}/);
+  assert.match(betaUpload, /NODEHUB_BETA_ALLOWED_IPS: \$\{\{ vars.NODEHUB_BETA_ALLOWED_IPS \}\}/);
+  assert.match(betaUpload, /NODEHUB_BETA_D1_ID: \$\{\{ vars.NODEHUB_BETA_D1_ID \}\}/);
   for (const [job, secret] of [["beta", "CLOUDFLARE_BETA_API_TOKEN"], ["production", "CLOUDFLARE_PRODUCTION_API_TOKEN"]]) {
-    assert.equal((jobs[job].match(/CLOUDFLARE_API_TOKEN:/g) ?? []).length, 1);
-    const deploy = step(job, "run: npx wrangler deploy");
+    assert.equal((jobs[job].match(/CLOUDFLARE_API_TOKEN:/g) ?? []).length, 2);
+    const deploy = step(job, "run: node scripts/release-upload.mjs");
     assert.match(deploy, new RegExp(`CLOUDFLARE_API_TOKEN: \\$\\{\\{ secrets\\.${secret} \\}\\}`));
     assert.match(deploy, /CLOUDFLARE_ACCOUNT_ID: \$\{\{ secrets.CLOUDFLARE_ACCOUNT_ID \}\}/);
   }
@@ -76,7 +83,7 @@ test("Cloudflare secrets are separately scoped to beta and production upload ste
 });
 
 test("the production origin is smoked read-only after promotion", () => {
-  assert.ok(jobs.production.indexOf("wrangler deploy") < jobs.production.indexOf("npm run cf:smoke"));
+  assert.ok(jobs.production.indexOf("release-upload.mjs") < jobs.production.indexOf("npm run cf:smoke"));
   const smoke = step("production", "run: npm run cf:smoke");
   assert.match(smoke, /SMOKE_BASE_URL: https:\/\/manage.unetworknodes.io/);
   assert.deepEqual([...smoke.matchAll(/^ {8}run:(.*)$/gm)].map(match => match[1].trim()), ["npm run cf:smoke"]);

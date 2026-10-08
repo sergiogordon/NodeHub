@@ -49,6 +49,9 @@ test("beta requires its own D1 and exact IPs; production application configurati
   assert.deepEqual(beta.triggers.crons, []); assert.deepEqual(beta.queues.consumers, []);
   assert.equal(beta.assets.run_worker_first, true);
   assert.equal(beta.vars.NODEHUB_BETA_ALLOWED_IPS, base.NODEHUB_BETA_ALLOWED_IPS);
+  const unsetOptional = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "", NODEHUB_BETA_QUEUE_NAME: "" });
+  assert.equal(unsetOptional.name, "nodehub-beta");
+  assert.equal(unsetOptional.queues.producers[0].queue, "nodehub-beta-automation");
   const reuse = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "nodehub-staging", NODEHUB_BETA_QUEUE_NAME: "nodehub-staging-automation", NODEHUB_BETA_D1_ID: "167f457a-fded-49a3-94ab-2d5b00b95869" });
   assert.equal(reuse.name, "nodehub-staging");
   assert.equal(reuse.queues.producers[0].queue, "nodehub-staging-automation");

@@ -49,8 +49,8 @@ export function releaseConfig(config, channel, sha, env = process.env) {
     // The release owner may reuse the already isolated staging Worker and its
     // storage secret/queues after the audit. Never select production resources
     // or require a new persistent credential merely to stand up beta.
-    const workerName = env.NODEHUB_BETA_WORKER_NAME ?? "nodehub-beta";
-    const queueName = env.NODEHUB_BETA_QUEUE_NAME ?? "nodehub-beta-automation";
+    const workerName = env.NODEHUB_BETA_WORKER_NAME || "nodehub-beta";
+    const queueName = env.NODEHUB_BETA_QUEUE_NAME || "nodehub-beta-automation";
     if (!["nodehub-beta", "nodehub-staging"].includes(workerName)
       || !["nodehub-beta-automation", "nodehub-staging-automation"].includes(queueName)) throw new Error("BETA_RESOURCE_REUSE_SCOPE_INVALID");
     result.name = workerName;

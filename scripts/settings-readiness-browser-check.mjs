@@ -63,6 +63,9 @@ try {
   await page.goto(origin + "/#/settings/lease-preferences");
   const consent = page.getByRole("button", { name: "Continue with essential cookies" });
   if (await consent.isVisible()) await consent.click();
+  await page.getByRole("button", { name: "Accept terms without Google OCR", exact: true }).click();
+  await page.getByText("Google OCR permission declined or withdrawn", { exact: true }).waitFor();
+  report.checks.push("Real synthetic wallet session explicitly accepts terms without Google OCR before Settings mounts");
   const share = page.getByRole("slider", { name: "Default owner share percentage" });
   await share.waitFor();
   await page.getByText("Current account values", { exact: true }).click();
@@ -177,6 +180,12 @@ try {
   await settingsNav.getByRole("link", { name: "Lease Preferences", exact: true }).click();
   await share.press("ArrowRight");
   const unsavedShare = await share.inputValue();
+  await page.getByRole("button", { name: "Privacy choices", exact: true }).click();
+  await page.getByRole("heading", { name: "NodeHub privacy choices", exact: true }).waitFor();
+  assert.equal(await share.inputValue(), unsavedShare, "Opening privacy keeps the dirty Settings editor mounted");
+  await page.getByRole("button", { name: "Close privacy choices", exact: true }).click();
+  assert.equal(await share.inputValue(), unsavedShare);
+  report.checks.push("Opening and closing privacy choices preserves the mounted lease draft and navigation guard");
   await settingsNav.getByRole("link", { name: "General", exact: true }).click();
   assert.match(page.url(), /lease-preferences$/);
   assert.equal(await share.inputValue(), unsavedShare);
@@ -226,6 +235,10 @@ try {
   acceptNavigation = true;
   await settingsNav.getByRole("link", { name: "General", exact: true }).click();
   acceptNavigation = false;
+  await page.waitForFunction(() => {
+    const title = document.querySelector("#settings-page-title");
+    return title?.textContent === "General" && title.getBoundingClientRect().top >= 0;
+  });
   assert.ok(await page.locator("#settings-page-title").evaluate(node => node.getBoundingClientRect().top >= 0));
   report.checks.push("Private knowledge draft survives declined navigation; accepted page switch focuses a visible heading after long-page scroll");
   await page.emulateMedia({ reducedMotion: "no-preference" });
