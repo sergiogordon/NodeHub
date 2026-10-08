@@ -1,3 +1,4 @@
+import { useSettingsDirty } from "../lib/settings-navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -58,7 +59,7 @@ const issueLabel: Record<string, string> = {
   potential_conflict:
     "Resolve conflicting amounts against the original sources.",
   untrusted_instructions:
-    "Remove instructions that ask Luna to ignore protections or execute actions before publishing.",
+    "Remove instructions that ask AI suggested replies to ignore protections or execute actions before publishing.",
 };
 const blocksPublication = (issue: string) =>
   ["untrusted_instructions", "protected_split"].includes(issue);
@@ -87,6 +88,8 @@ const errorText = (cause: unknown) => {
   return (
     (
       {
+        ACCOUNT_GOOGLE_ACCEPTANCE_REQUIRED: "Review Privacy choices to allow Google OCR under the current terms. No new OCR transfer was authorized.",
+        ACCOUNT_ACCEPTANCE_UNAVAILABLE: "Privacy acceptance could not be checked. Retry when NodeHub is available; OCR is blocked.",
         KNOWLEDGE_CHANGED:
           "Knowledge changed in another request. Refresh and compare before saving.",
         KNOWLEDGE_DRAFT_STALE:
@@ -171,6 +174,13 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     state?.ocr?.termsVersion,
     state?.ocr?.configurationId,
   ]);
+  useEffect(() => {
+    if (demo) return;
+    const controller = new AbortController();
+    const update = () => { void request("", undefined, controller.signal).then(value => { if (!controller.signal.aborted) setState(previous => previous ? { ...previous, ocr: value.ocr } : previous); }).catch(() => {}); };
+    window.addEventListener("nodehub-privacy-updated", update);
+    return () => { controller.abort(); window.removeEventListener("nodehub-privacy-updated", update); };
+  }, [demo]);
   useEffect(() => {
     if (demo) return;
     const controller = new AbortController();
@@ -290,7 +300,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
   }
   async function upload() {
     const image = file.current?.files?.[0];
-    if (!image || (!consent && image.type !== "application/pdf")) return;
+    if (!image || (!(state?.ocr ? state.ocr.googleAccepted : consent) && image.type !== "application/pdf")) return;
     if (
       image.size > 512000 ||
       !["image/png", "image/jpeg", "application/pdf"].includes(image.type)
@@ -305,13 +315,14 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     await perform("import", {
       image: btoa(binary),
       mime: image.type,
-      consent,
+      consent: state?.ocr ? state.ocr.googleAccepted === true : consent,
       ...ocrConsentFields(state?.ocr),
     });
     setConsent(false);
     setFileType("");
   }
   const dirty = content !== (state?.draft?.text ?? state?.active?.text ?? "");
+  useSettingsDirty(!demo && dirty, !demo && (busy || previewBusy));
   return (
     <section
       aria-labelledby="luna-knowledge-title"
@@ -473,17 +484,14 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                     setConsent(false);
                   }}
                 />
-                <label className="flex items-start gap-2 text-sm">
+                {state.ocr ? <p className="panel-note"><GoogleOCRConsent profile={state.ocr} /></p> : <label className="flex items-start gap-2 text-sm">
                   <input
                     type="checkbox"
                     checked={consent}
                     disabled={!state.imageEnabled}
                     onChange={(event) => setConsent(event.target.checked)}
                   />
-                  {state.ocr ? (
-                    <GoogleOCRConsent profile={state.ocr} />
-                  ) : (
-                    <span>
+                  <span>
                       I authorize this file to be sent to my configured OpenAI
                       project for extraction with store=false. I accept its
                       retention terms and a separate US$0.10 reservation per
@@ -491,14 +499,13 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                       reservations. This is separate from reply consent. The
                       preview below uses local rules and costs nothing.
                     </span>
-                  )}
-                </label>
+                </label>}
                 <Button
                   variant="outline"
                   disabled={
                     busy ||
                     dirty ||
-                    (!consent && fileType !== "application/pdf") ||
+                    (!(state.ocr ? state.ocr.googleAccepted : consent) && fileType !== "application/pdf") ||
                     (!state.imageEnabled && fileType !== "application/pdf")
                   }
                   onClick={() => void upload()}
@@ -650,7 +657,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                         setPreviewFailed(false);
                       }}
                     />
-                    <p className="panel-note">Free local preview of relevant draft guidance. No model reply is generated or sent; Luna generation remains controlled separately.</p>
+                    <p className="panel-note">Free local preview of relevant draft guidance. No model reply is generated or sent; AI suggested replies generation remains controlled separately.</p>
                     {dirty && <p role="status" className="panel-note">Save your draft changes before previewing or publishing.</p>}
                     <Button
                       variant="outline"

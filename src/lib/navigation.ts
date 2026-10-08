@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { installSettingsNavigationGuard, settingsSectionFromHash } from "./settings-navigation.ts";
 import { isValidOperatorContextQuery, parseOperatorContext, type OperatorContext } from "./operator-context.ts";
 
 export type DashboardPage = "Overview" | "Nodes" | "Licenses" | "Insights" | "Trends" | "Rewards" | "Messages" | "Community Manager" | "License Pass" | "Tasks" | "Bridge" | "Security" | "Settings";
@@ -24,7 +25,7 @@ const SUPPORT_PAGES = [
 const SYSTEM_PAGES = [
   { name: "Bridge", href: "#/bridge", description: "Transfers and assets moving between networks." },
   { name: "Security", href: "#/security", description: "Verification status and account messages." },
-  { name: "Settings", href: "#/settings", description: "Your current leasing and marketplace preferences." },
+  { name: "Settings", href: "#/settings", description: "Appearance, account and support preferences." },
 ] as const satisfies readonly DashboardPageDefinition[];
 
 export const DASHBOARD_NAVIGATION: readonly DashboardNavigationGroup[] = [
@@ -257,6 +258,7 @@ export function buildInsightsHash({ view = "overview", period = "7D", context = 
 export function pageFromHash(hash: string): DashboardPage {
   const canonical = canonicalizeLegacyHash(hash) ?? hash;
   if (!isValidOperatorContextQuery(canonical)) return "Overview";
+  if (settingsSectionFromHash(canonical)) return "Settings";
   return DASHBOARD_PAGES.find(page => page.href === splitHash(canonical).route)?.name ?? "Overview";
 }
 
@@ -273,10 +275,11 @@ export function useDashboardPage() {
   };
   const [page, setPage] = useState<DashboardPage>(() => pageFromHash(typeof window === "undefined" ? "" : window.location.hash));
   useEffect(() => {
+    const removeGuard = installSettingsNavigationGuard();
     const update = () => { setPage(read()); setHashRevision(value => value + 1); };
     update();
     window.addEventListener("hashchange", update);
-    return () => window.removeEventListener("hashchange", update);
+    return () => { removeGuard(); window.removeEventListener("hashchange", update); };
   }, []);
   useEffect(() => { document.title = `${page} · NodeHub`; }, [page]);
   return page;

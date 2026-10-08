@@ -2,124 +2,100 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-// The deploy workflow holds a Cloudflare token that can publish to production,
-// so its security shape is asserted here rather than left to review. These are
-// the properties a later edit is most likely to drop silently.
+// These assertions protect deployment authorization and credential scope;
+// artifact content/digest and human approval behavior have separate executable
+// negative tests in release-artifact.test.mjs and beta-acceptance.test.mjs.
 const workflow = readFileSync(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-const [stagingSection, productionSection] = workflow.split(/\n {2}production:\n/);
-const deployCommands = [...workflow.matchAll(/npx wrangler deploy --env (\w+)/g)].map(match => match[1]);
+const jobs = Object.fromEntries([...workflow.matchAll(/^ {2}([\w-]+):\n([\s\S]*?)(?=^ {2}[\w-]+:\n|$(?![\s\S]))/gm)].filter(match => ["prepare", "beta", "beta-denial", "production"].includes(match[1])).map(match => [match[1], match[2]]));
+const steps = job => jobs[job].split(/\n(?= {6}- )/);
+const step = (job, command) => steps(job).find(part => part.includes(command));
 
-test("the deploy workflow publishes only from main, and can be re-run by hand", () => {
+test("release publishing remains main-only, serialized and opt-in", () => {
   assert.match(workflow, /on:\n {2}push:\n {4}branches: \[main\]\n {2}workflow_dispatch:/);
-  assert.match(workflow, /group: deploy-cloudflare/);
-  // A cancelled upload can leave the previous version serving a revision nobody chose.
-  assert.match(workflow, /cancel-in-progress: false/);
+  assert.match(workflow, /group: deploy-cloudflare\n {2}cancel-in-progress: false/);
+  assert.match(jobs.prepare, /github.ref == 'refs\/heads\/main' && vars.NODEHUB_BETA_DEPLOY_ENABLED == 'true'/);
+  assert.match(jobs.production, /vars.NODEHUB_PRODUCTION_PROMOTION_ENABLED == 'true'/);
 });
 
-test("the deploy workflow keeps the token's blast radius narrow", () => {
+test("actions are immutable, checkout has no persisted credentials and approval token is read-only", () => {
   assert.match(workflow, /^permissions:\n {2}contents: read$/m);
-  // An unpinned tag on a job that holds a production credential is a supply-chain
-  // hole: a retagged action would run with that credential.
-  assert.doesNotMatch(workflow, /uses: actions\/[a-z-]+@v\d/);
-  for (const use of workflow.matchAll(/uses: (actions\/[a-z-]+@\S+)/g)) {
-    const [, ref] = use;
-    assert.match(ref, /@[0-9a-f]{40}$/, `${ref} must be pinned to a full commit SHA`);
-  }
-  // Never leave a token in .git/config for the code under test to read.
-  const checkouts = (workflow.match(/uses: actions\/checkout@/g) ?? []).length;
-  assert.ok(checkouts >= 2, "both jobs check out the repository");
-  assert.equal((workflow.match(/persist-credentials: false/g) ?? []).length, checkouts);
-  assert.doesNotMatch(workflow, /github\.token/);
+  for (const use of workflow.matchAll(/uses: (actions\/[a-z-]+@\S+)/g)) assert.match(use[1], /@[0-9a-f]{40}$/);
+  assert.equal((workflow.match(/persist-credentials: false/g) ?? []).length, (workflow.match(/uses: actions\/checkout@/g) ?? []).length);
+  assert.match(jobs.production, /permissions:\n {6}contents: read\n {6}actions: read/);
+  assert.equal((workflow.match(/GITHUB_TOKEN:/g) ?? []).length, 1);
+  const approval = step("production", "run: node scripts/beta-promotion-gate.mjs");
+  assert.match(approval, /GITHUB_TOKEN: \$\{\{ github.token \}\}/);
+  assert.doesNotMatch(approval, /CLOUDFLARE_|secrets\./);
 });
 
-test("the deployed artifact is the verified artifact", () => {
-  assert.match(stagingSection, /- run: npm run verify/);
-  // .github/workflows/verify.yml also runs this audit, and `npm run verify`
-  // does not, so without it the deploy gate is weaker than the pull-request gate.
-  assert.match(stagingSection, /- run: npm audit --omit=dev --audit-level=high/);
-  const verifyIndex = stagingSection.indexOf("npm run verify");
-  const deployIndex = stagingSection.indexOf("npx wrangler deploy --env staging");
-  assert.ok(verifyIndex !== -1 && verifyIndex < deployIndex, "the gate runs before the first upload");
-});
-
-test("production is gated on staging answering a real signature", () => {
-  assert.deepEqual(deployCommands, ["staging", "production"], "staging is deployed before production");
-  assert.match(stagingSection, /ACCEPT_BASE_URL: https:\/\/staging\.unetworknodes\.io/);
-  assert.match(stagingSection, /run: npm run cf:accept/);
-  assert.match(productionSection, /needs: staging/);
-  // Publishing on a push to main is the requirement, so this environment must
-  // not carry required reviewers; it exists for the deployment record.
-  assert.match(productionSection, /environment: production/);
-});
-
-test("a schema change is never applied by the workflow", () => {
-  // The command is named in a comment so a migration author knows the step
-  // exists; what must never appear is a step that actually runs it.
-  const executable = workflow.split("\n").filter(line => /^\s*(-\s*)?run:/.test(line));
-  assert.equal(executable.filter(line => /d1 migrations apply/.test(line)).length, 0);
-  assert.match(workflow, /#\s+npx wrangler d1 migrations apply/, "the manual step stays documented in place");
-});
-
-test("credentials come from secrets and are scoped to the deploy steps", () => {
-  assert.equal((workflow.match(/\$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}/g) ?? []).length, 2);
-  assert.equal((workflow.match(/\$\{\{ secrets\.CLOUDFLARE_ACCOUNT_ID \}\}/g) ?? []).length, 2);
-  for (const line of workflow.split("\n")) {
-    if (!/CLOUDFLARE_API_TOKEN/.test(line)) continue;
-    assert.match(line.trim(), /^CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}$/);
+test("one verified bundle is sealed before either deployment, and never rebuilt at promotion", () => {
+  const before = jobs.prepare;
+  assert.match(before, /npm run verify && npm run test:beta/);
+  assert.match(before, /npm audit --omit=dev --audit-level=high/);
+  assert.ok(before.indexOf("npm run verify") < before.indexOf("--dry-run"));
+  assert.ok(before.indexOf("--dry-run") < before.indexOf("release-artifact.mjs seal"));
+  assert.doesNotMatch(before, /secrets\./);
+  for (const job of ["beta", "production"]) {
+    assert.match(jobs[job], /release-artifact.mjs config .release/);
+    assert.match(jobs[job], /release-upload.mjs/);
+    assert.match(jobs[job], /wrangler versions deploy/);
+    assert.doesNotMatch(jobs[job], /wrangler deploy/);
+    assert.doesNotMatch(jobs[job], /npm run build|wrangler deploy --env/);
   }
 });
 
-// A green upload is not a working origin: the deploy step only proves
-// Cloudflare accepted the version. The production job therefore reads the
-// customer-facing origin back, and these tests pin where that happens and what
-// it is allowed to carry.
-const productionSteps = productionSection.split(/\n(?= {6}- )/);
-
-function productionStep(name) {
-  const step = productionSteps.find((candidate) => candidate.startsWith(`      - name: ${name}\n`));
-  assert.ok(step, `the production job has a step named "${name}"`);
-  return step;
-}
-
-test("the smoke check runs after the production deploy, not before", () => {
-  const deployIndex = productionSection.indexOf("npx wrangler deploy --env production");
-  const smokeIndex = productionSection.indexOf("npm run cf:smoke");
-  assert.notEqual(deployIndex, -1, "production still deploys");
-  assert.notEqual(smokeIndex, -1, "production is smoked");
-  assert.ok(
-    deployIndex < smokeIndex,
-    "the smoke check reads back the version the deploy it follows has just uploaded",
-  );
-  // Reading the origin back deploys nothing, so the command list is unchanged.
-  assert.deepEqual(deployCommands, ["staging", "production"]);
+test("job retries download the prepared immutable artifact name and digest", () => {
+  assert.match(jobs.prepare, /artifact_name: \$\{\{ steps.seal.outputs.artifact_name \}\}/);
+  for (const job of ["beta", "production"]) {
+    assert.match(jobs[job], /name: \$\{\{ needs.prepare.outputs.artifact_name \}\}/);
+    assert.match(jobs[job], /RELEASE_DIGEST: \$\{\{ needs.prepare.outputs.digest \}\}/);
+    assert.doesNotMatch(jobs[job], /github.run_attempt/);
+  }
 });
 
-test("the smoke step is scoped to the production origin and runs exactly one command", () => {
-  const step = productionStep("Smoke the production origin");
-  assert.match(
-    step,
-    /^ {6}- name: Smoke the production origin\n {8}env:\n {10}SMOKE_BASE_URL: https:\/\/manage\.unetworknodes\.io\n {8}run: npm run cf:smoke\n/m,
-  );
-  // A `run:` that merely contains the command would accept
-  // `npm run cf:smoke && npm run cf:accept`, which provisions a production
-  // tenant from the step that is supposed to only read the origin back. The
-  // command is therefore pinned whole, and chaining it is refused outright.
-  const commands = [...step.matchAll(/^ {8}run:(.*)$/gm)].map((match) => match[1].trim());
-  assert.deepEqual(commands, ["npm run cf:smoke"]);
-  assert.doesNotMatch(commands[0], /&&|\|\||[;|`]|\$\(/);
-  // No second way to execute something inside the same step.
-  assert.doesNotMatch(step, /^ {8}uses:/m);
-  // A read-only origin check needs no credential, and one here would widen the
-  // blast radius of the job that already holds the deploy token.
-  assert.doesNotMatch(step, /secrets\./);
-  assert.doesNotMatch(step, /CLOUDFLARE_/);
+test("production requires beta signed acceptance, outside-IP denial and recorded human acceptance", () => {
+  assert.match(jobs.production, /needs: \[prepare, beta, beta-denial\]/);
+  assert.match(jobs.production, /environment:\n {6}name: production/);
+  assert.ok(jobs.production.indexOf("beta-promotion-gate.mjs") < jobs.production.indexOf("release-upload.mjs"));
+  assert.match(jobs.beta, /runs-on: \[self-hosted, nodehub-beta\]/);
+  assert.equal((jobs.beta.match(/run: npm run cf:accept/g) ?? []).length, 2);
+  assert.equal((jobs.beta.match(/ACCEPT_BASE_URL: https:\/\/beta.unetworknodes.io/g) ?? []).length, 2);
+  assert.match(jobs.beta, /ACCEPT_RESUME: '1'/);
+  assert.match(jobs.beta, /npm run cf:beta:accept/);
+  assert.doesNotMatch(jobs.beta, /ACCEPT_AUTOMATION:|ACCEPT_ACCOUNT_SETTINGS_WRITE:|ACCEPT_PRIVATE_KEY:/);
+  assert.match(jobs["beta-denial"], /run: node scripts\/beta-acceptance.mjs denial/);
+  assert.doesNotMatch(jobs.production, /run: npm run cf:accept/);
 });
 
-test("the tenant-provisioning acceptance never reaches production", () => {
-  // `cf:accept` signs up a real tenant on the origin it is pointed at, so a
-  // second occurrence — or one in production — is a production data change.
-  assert.equal((workflow.match(/npm run cf:accept/g) ?? []).length, 1);
-  assert.match(stagingSection, /run: npm run cf:accept/);
-  assert.doesNotMatch(productionSection, /cf:accept/);
-  assert.match(stagingSection, /ACCEPT_BASE_URL: https:\/\/staging\.unetworknodes\.io/);
+test("Cloudflare secrets are separately scoped to beta and production upload steps", () => {
+  const betaUpload = step("beta", "run: node scripts/release-upload.mjs");
+  assert.match(betaUpload, /NODEHUB_BETA_WORKER_NAME: \$\{\{ vars.NODEHUB_BETA_WORKER_NAME \}\}/);
+  assert.match(betaUpload, /NODEHUB_BETA_QUEUE_NAME: \$\{\{ vars.NODEHUB_BETA_QUEUE_NAME \}\}/);
+  assert.match(betaUpload, /NODEHUB_BETA_ALLOWED_IPS: \$\{\{ vars.NODEHUB_BETA_ALLOWED_IPS \}\}/);
+  assert.match(betaUpload, /NODEHUB_BETA_D1_ID: \$\{\{ vars.NODEHUB_BETA_D1_ID \}\}/);
+  assert.match(betaUpload, /NODEHUB_BETA_D1_NAME: \$\{\{ vars.NODEHUB_BETA_D1_NAME \}\}/);
+  const acceptance = step("beta", "run: npm run cf:beta:accept");
+  assert.match(acceptance, /NODEHUB_WORKERS_SUBDOMAIN: \$\{\{ vars.NODEHUB_WORKERS_SUBDOMAIN \}\}/);
+  assert.match(acceptance, /NODEHUB_BETA_LEGACY_VERSION_ID: \$\{\{ vars.NODEHUB_BETA_LEGACY_VERSION_ID \}\}/);
+  assert.match(acceptance, /NODEHUB_BETA_CURRENT_VERSION_ID: \$\{\{ steps.beta-upload.outputs.version_id \}\}/);
+  for (const [job, secret] of [["beta", "CLOUDFLARE_BETA_API_TOKEN"], ["production", "CLOUDFLARE_PRODUCTION_API_TOKEN"]]) {
+    assert.equal((jobs[job].match(/CLOUDFLARE_API_TOKEN:/g) ?? []).length, 2);
+    const deploy = step(job, "run: node scripts/release-upload.mjs");
+    assert.match(deploy, new RegExp(`CLOUDFLARE_API_TOKEN: \\$\\{\\{ secrets\\.${secret} \\}\\}`));
+    assert.match(deploy, /CLOUDFLARE_ACCOUNT_ID: \$\{\{ secrets.CLOUDFLARE_ACCOUNT_ID \}\}/);
+  }
+  assert.doesNotMatch(jobs["beta-denial"], /secrets\./);
+});
+
+test("the production origin is smoked read-only after promotion", () => {
+  assert.ok(jobs.production.indexOf("release-upload.mjs") < jobs.production.indexOf("npm run cf:smoke"));
+  const smoke = step("production", "run: npm run cf:smoke");
+  assert.match(smoke, /SMOKE_BASE_URL: https:\/\/manage.unetworknodes.io/);
+  assert.deepEqual([...smoke.matchAll(/^ {8}run:(.*)$/gm)].map(match => match[1].trim()), ["npm run cf:smoke"]);
+  assert.doesNotMatch(smoke, /CLOUDFLARE_|secrets\./);
+});
+
+test("the workflow never deploys retired staging or applies a remote migration", () => {
+  assert.doesNotMatch(workflow, /--env staging|release-staging.json|d1 migrations apply/);
+  assert.match(workflow, /D1 migrations.*separately reviewed/);
 });

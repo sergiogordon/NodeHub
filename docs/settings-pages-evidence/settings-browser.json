@@ -1,0 +1,360 @@
+{
+  "evidence": "Local provider simulation through real wallet authentication, BFF, provider transport and rendered UI",
+  "checks": [
+    "Untouched draft follows account refresh without invented unsaved changes",
+    "Discard keeps provider values unchanged",
+    "Four boundary values saved, read back and persisted after reload",
+    "Stale review refuses write; refresh retains draft for a new review",
+    "Unconfirmed result never shows saved success and requires fresh values",
+    "Accent preset and custom color persist across reload; reset and keyboard arrow/Home navigation restore account default",
+    "Automation thresholds and triage opt-in validate and persist; manual triage completes",
+    "Declined link, back and direct-hash navigation preserve drafts; accepted back/forward uses the original history entries",
+    "All six settings pages verified in both themes at 375, 768, 1280 and 1440px with route focus and no visible Luna branding",
+    "Private knowledge draft survives declined navigation; accepted page switch focuses a visible heading after long-page scroll",
+    "Repeated motion-enabled transitions settle on the requested page; reduced motion disables link transitions",
+    "Delayed lease save blocks navigation until verification, then returning shows verified values",
+    "Signed-in root opens real account Overview without demo captures",
+    "Session transport failure shows recovery without synthetic account captures",
+    "Unauthorized preference save returns to sign-in and clears account controls",
+    "Unauthorized preference refresh returns to sign-in and clears account controls"
+  ],
+  "layouts": [
+    {
+      "theme": "dark",
+      "width": 375,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "dark",
+      "width": 768,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "light",
+      "width": 375,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "light",
+      "width": 768,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "light",
+      "width": 1280,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "theme": "light",
+      "width": 1440,
+      "overflow": false,
+      "missingLabels": 0
+    },
+    {
+      "label": "General",
+      "theme": "dark",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Account and Plan",
+      "theme": "dark",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Lease Preferences",
+      "theme": "dark",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Suggested Replies",
+      "theme": "dark",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Support Knowledge",
+      "theme": "dark",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Scheduled Automation",
+      "theme": "dark",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "General",
+      "theme": "dark",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Account and Plan",
+      "theme": "dark",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Lease Preferences",
+      "theme": "dark",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Suggested Replies",
+      "theme": "dark",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Support Knowledge",
+      "theme": "dark",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Scheduled Automation",
+      "theme": "dark",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "General",
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Account and Plan",
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Lease Preferences",
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Suggested Replies",
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Support Knowledge",
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Scheduled Automation",
+      "theme": "dark",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "General",
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Account and Plan",
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Lease Preferences",
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Suggested Replies",
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Support Knowledge",
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Scheduled Automation",
+      "theme": "dark",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "General",
+      "theme": "light",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Account and Plan",
+      "theme": "light",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Lease Preferences",
+      "theme": "light",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Suggested Replies",
+      "theme": "light",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Support Knowledge",
+      "theme": "light",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "Scheduled Automation",
+      "theme": "light",
+      "width": 375,
+      "overflow": false
+    },
+    {
+      "label": "General",
+      "theme": "light",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Account and Plan",
+      "theme": "light",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Lease Preferences",
+      "theme": "light",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Suggested Replies",
+      "theme": "light",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Support Knowledge",
+      "theme": "light",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "Scheduled Automation",
+      "theme": "light",
+      "width": 768,
+      "overflow": false
+    },
+    {
+      "label": "General",
+      "theme": "light",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Account and Plan",
+      "theme": "light",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Lease Preferences",
+      "theme": "light",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Suggested Replies",
+      "theme": "light",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Support Knowledge",
+      "theme": "light",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "Scheduled Automation",
+      "theme": "light",
+      "width": 1280,
+      "overflow": false
+    },
+    {
+      "label": "General",
+      "theme": "light",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Account and Plan",
+      "theme": "light",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Lease Preferences",
+      "theme": "light",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Suggested Replies",
+      "theme": "light",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Support Knowledge",
+      "theme": "light",
+      "width": 1440,
+      "overflow": false
+    },
+    {
+      "label": "Scheduled Automation",
+      "theme": "light",
+      "width": 1440,
+      "overflow": false
+    }
+  ],
+  "browserErrors": []
+}

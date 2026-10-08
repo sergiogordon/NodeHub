@@ -35,6 +35,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { privateKeyToAccount } from "viem/accounts";
 import worker from "./cloudflare-worker.mjs";
+import { readConfig } from "../scripts/release-artifact.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
 // Every committed migration, in order: the schema the BFF's whole durable store
@@ -56,7 +57,9 @@ try {
   sqliteUnavailable = true;
 }
 
-const WORKER_ORIGIN = "https://staging.unetworknodes.io";
+const TEST_BETA = process.env.NODEHUB_TEST_BETA === "1";
+const WORKER_ORIGIN = TEST_BETA ? "https://beta.unetworknodes.io" : "https://worker-routes.nodehub.test";
+const BETA_VARS = TEST_BETA ? readConfig().env.beta.vars : {};
 // The Worker Secret shape `wrangler secret put NODEHUB_STORAGE_KEY` holds: 64
 // hex characters, from which the per-purpose store keys are derived.
 const STORAGE_KEY = "5b".repeat(32);
@@ -156,6 +159,7 @@ function workerEnv(db) {
   // env identity, so this is how the "same database, new isolate" case below is
   // driven through the Worker rather than through an adapter shortcut.
   return {
+    ...BETA_VARS,
     NODE_ENV: "production",
     NODEHUB_DEPLOYMENT: "cloudflare-workers",
     BFF_MODE: "live",
@@ -165,6 +169,7 @@ function workerEnv(db) {
     STRIPE_WEBHOOK_SECRET: STRIPE_SECRET,
     DB: db,
     ASSETS,
+    ...(TEST_BETA ? { NODEHUB_BETA_ALLOWED_IPS: '["203.0.113.11"]' } : {}),
   };
 }
 
@@ -172,7 +177,7 @@ function apiRequest(path, { method = "GET", headers = {}, body, clientIp } = {})
   const requestHeaders = { ...headers };
   // Cloudflare overwrites CF-Connecting-IP, and the bridge reads it as the
   // client address the session broker rate limits on.
-  if (clientIp) requestHeaders["cf-connecting-ip"] = clientIp;
+  if (clientIp || TEST_BETA) requestHeaders["cf-connecting-ip"] = TEST_BETA ? "203.0.113.11" : clientIp;
   return new Request(`${WORKER_ORIGIN}${path}`, { method, headers: requestHeaders, body });
 }
 
@@ -273,7 +278,7 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     // Same isolate, second hostname: the Worker boundary refuses before any
     // route runs.
     const foreign = await worker.fetch(new Request("https://evil.example/api/health"), env);
-    assert.equal(foreign.status, 421);
+    assert.equal(foreign.status, TEST_BETA ? 403 : 421);
   });
 
   it("POST /api/auth/challenge issues a SIWE challenge cookie through the Worker", async () => {

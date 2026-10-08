@@ -18,3 +18,7 @@ alibaba-findings.md
 # screenshots live under docs/pr-07-evidence/ when they need publication.
 /artifacts/
 scripts/__pycache__/
+
+.release/
+release-beta.json
+release-production.json

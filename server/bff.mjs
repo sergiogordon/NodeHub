@@ -1,4 +1,5 @@
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
+import { ACCOUNT_ACCEPTANCE_ROUTE, createAccountAcceptance } from './account-acceptance.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
 import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
@@ -1461,6 +1462,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError("LUNA_OWNER_REQUIRED", 403);
     },
   });
+  const accountAcceptance = createAccountAcceptance({ db: env.DB });
   const knowledgeStore = env.DB ? createD1KnowledgeStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const guideStore = env.DB ? createD1GuideStore({db:env.DB,storageKey:requireStorageKey(env)}) : null;
   // Cloudflare stays text-only even if the rollout variable is omitted.
@@ -1468,7 +1470,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const knowledgeTextOnly = env.SUPPORT_KNOWLEDGE_TEXT_ONLY === "1" ||
     (env.NODEHUB_DEPLOYMENT === "cloudflare-workers" && env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== "0");
   let lunaGuides;
-  const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch}) : null;
+  const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch, sessionProof: session => walletSessions.tenantSessionProof(session.tenantId, session)}) : null;
   const googleEnabled = Boolean(googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
   const lunaKnowledge = createKnowledgeService({
     textOnly: knowledgeTextOnly,
@@ -1838,13 +1840,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
                 const tenant = tenantDirectory.resolveSession(expected);
                 const lunaSettingsAvailable = selfServiceLuna && Boolean(env.DB) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
                 const communityAvailable = communityAccess.allows(expected) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
-                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
+                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, accountAcceptanceAvailable: Boolean(env.DB), lunaSettingsAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
               }
             };
           }
-          json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable: false }, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, accountAcceptanceAvailable: Boolean(env.DB), lunaSettingsAvailable: false }, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
@@ -2140,6 +2142,28 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       } catch (error) {
         json(res, error.status ?? 503, errorBody(error.code ?? 'COMMUNITY_STORAGE_UNAVAILABLE'), requestId, allowedOrigin);
       }
+      return;
+    }
+
+    if (url.pathname === ACCOUNT_ACCEPTANCE_ROUTE) {
+      try {
+        if (runtimeConfig.mode !== 'live' || fixtureRequest) throw new ProviderError('LIVE_MODE_REQUIRED', 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers['sec-fetch-site'] === 'cross-site' || (req.method !== 'GET' && requestOrigin !== hostOrigin)) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        if (url.search || !['GET', 'POST'].includes(req.method)) throw new ProviderError('ACCOUNT_ACCEPTANCE_INVALID', 400);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        const assertSession = () => { walletSessions.assertCurrentSession(sessionContext, session); authorizeAccount(session, 'account.read'); return walletSessions.tenantSessionProof(session.tenantId, session); };
+        let data;
+        if (req.method === 'POST') {
+          if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
+          const body = await readJsonBody(req, 4096);
+          await flushStorage();
+          assertSession();
+          data = await accountAcceptance.command(session, body, { assertSession });
+        } else data = await accountAcceptance.status(session);
+        assertSession();
+        json(res, 200, { version: 1, ok: true, data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 503, errorBody(error.code ?? 'ACCOUNT_ACCEPTANCE_UNAVAILABLE'), requestId, allowedOrigin); }
       return;
     }
 

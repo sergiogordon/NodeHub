@@ -7,13 +7,15 @@
  */
 import { createCloudflareRuntime } from "./runtime/cloudflare-runtime.mjs";
 import { INTERNAL_ERROR_BODY, HSTS_MAX_AGE } from "./runtime/node-runtime.mjs";
+import { assertBetaSafety, betaRequestGate, betaReadOnlyFetch, isRestrictedRelease } from "./beta-policy.mjs";
 
 let cached = null;
 
 function runtimeFor(env) {
   // Wrangler hands the same env object to every request in an isolate.
   if (cached && cached.env === env) return cached.runtime;
-  const runtime = createCloudflareRuntime({ env });
+  assertBetaSafety(env);
+  const runtime = createCloudflareRuntime({ env, upstreamFetch: isRestrictedRelease(env) ? betaReadOnlyFetch() : undefined });
   cached = { env, runtime };
   return runtime;
 }
@@ -31,8 +33,17 @@ function configurationFailure() {
 
 export default {
   async fetch(request, env, executionContext) {
+    const denial = betaRequestGate(request, env);
+    if (denial) return denial;
     try {
-      return await runtimeFor(env).fetch(request, executionContext);
+      const response = await runtimeFor(env).fetch(request, executionContext);
+      const headers = new Headers(response.headers);
+      if (isRestrictedRelease(env)) {
+        headers.set("cache-control", "private, no-store");
+        headers.set("x-robots-tag", "noindex, nofollow");
+      }
+      if (/^[a-f0-9]{40}$/.test(env.NODEHUB_RELEASE_SHA ?? "")) headers.set("x-nodehub-release-sha", env.NODEHUB_RELEASE_SHA);
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
     } catch (error) {
       // A configuration error must not return a stack trace or a partially
       // configured runtime. Log the reason and answer with the same opaque
@@ -42,11 +53,16 @@ export default {
     }
   },
   async scheduled(controller, env, executionContext) {
+    if (isRestrictedRelease(env)) return;
     const work = runtimeFor(env).scheduled(controller);
     if (typeof executionContext?.waitUntil === "function") executionContext.waitUntil(work);
     else await work;
   },
   async queue(batch, env, executionContext) {
+    if (isRestrictedRelease(env)) {
+      batch.retryAll({ delaySeconds: 3600 });
+      return;
+    }
     const work = runtimeFor(env).queue(batch);
     if (typeof executionContext?.waitUntil === "function") executionContext.waitUntil(work);
     else await work;

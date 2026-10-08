@@ -1,0 +1,29 @@
+{
+  "checks": [
+    "Existing-user review, clear versioned disclosure and responsive layout at four widths",
+    "Decline keeps workspace available and OCR permission off",
+    "Two uploads after acceptance use no checkbox, only mocked Google OCR and no fallback",
+    "Reload retains real account acceptance without another upload checkbox",
+    "Withdrawal refreshes upload metadata and late old status cannot restore permission"
+  ],
+  "layouts": [
+    {
+      "width": 375,
+      "disclosure": "fits"
+    },
+    {
+      "width": 768,
+      "disclosure": "fits"
+    },
+    {
+      "width": 1280,
+      "disclosure": "fits"
+    },
+    {
+      "width": 1440,
+      "disclosure": "fits"
+    }
+  ],
+  "browserErrors": [],
+  "externalRequests": []
+}

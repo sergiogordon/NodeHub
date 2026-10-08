@@ -1,0 +1,20 @@
+{
+  "scope": "local production text-only Luna components, authenticated BFF and SQLite; generation disabled and zero extraction/model calls",
+  "checks": [
+    "Three flagged issues: zero review checkboxes; hard numeric split blocks publication with an explanation, while safe local payout preview remains available",
+    "Changed question clears preview; unsaved text disables preview/publication and survives refresh",
+    "Canceled delayed preview cannot replace a subsequent current preview",
+    "Failed local preview has a dedicated working retry and clears the error",
+    "Single deliberate publish with disabled generation; uncertain-response retry creates one audited revision; source provenance/private text survive reload; zero model calls",
+    "Stale saved draft cannot preview or publish; explicit refresh compares the new revision and enables a current preview",
+    "Delayed preview pauses import polling; resumed polling replaces the revision and clears old preview/retry state",
+    "Real BFF denies signed-out and foreign-origin reads; separate authenticated owner receives no private knowledge"
+  ],
+  "layouts": [
+    375,
+    768,
+    1280,
+    1440
+  ],
+  "browserErrors": []
+}

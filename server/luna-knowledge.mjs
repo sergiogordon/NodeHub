@@ -627,7 +627,7 @@ export function createKnowledgeService({
     } else if (body.action === "import") {
       if ((!imageEnabled || !extract) && body.mime !== "application/pdf")
         throw fail("KNOWLEDGE_IMAGE_UNAVAILABLE", 503);
-      if (body.consent !== true && body.mime !== "application/pdf")
+      if (!ocrProfile && body.consent !== true && body.mime !== "application/pdf")
         throw fail("KNOWLEDGE_IMAGE_CONSENT_REQUIRED", 403);
       if (value.usedImports >= 10) throw fail("KNOWLEDGE_IMPORT_LIMIT", 429);
       if (
@@ -658,7 +658,7 @@ export function createKnowledgeService({
       if (!localOnly) {
         if (!imageEnabled || !extract)
           throw fail("KNOWLEDGE_IMAGE_UNAVAILABLE", 503);
-        if (body.consent !== true)
+        if (!ocrProfile && body.consent !== true)
           throw fail("KNOWLEDGE_IMAGE_CONSENT_REQUIRED", 403);
         importApproval = await authorizeImport(s, body);
       }
@@ -697,8 +697,9 @@ export function createKnowledgeService({
         ocrConfigurationId: body.ocrConfigurationId ?? null,
         consentAudit: {
           actor: s.subjectId,
-          consentAccepted: !localOnly && body.consent === true,
-          ...(!localOnly ? { acceptedAt: stamp() } : {}),
+          consentAccepted: !localOnly && (importApproval?.acceptance ? true : body.consent === true),
+          ...(!localOnly ? { acceptedAt: importApproval?.acceptance?.acceptedAt ?? stamp() } : {}),
+          ...(importApproval?.acceptance ? { accountAcceptance: importApproval.acceptance } : {}),
           provider: localOnly ? "local" : (body.ocrProvider ?? "openai"),
           termsVersion: localOnly
             ? null
@@ -988,7 +989,7 @@ export function createKnowledgeService({
                     ? "Google Cloud Vision"
                     : "OpenAI",
                 actor: s.subjectId,
-                acceptedAt: stamp(),
+                acceptedAt: job.consentAudit.acceptedAt,
                 termsVersion: "luna-knowledge-image-2026-10-05-v1",
                 budgetUsd: 1,
                 maxImports: 10,
