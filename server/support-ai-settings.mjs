@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { SUPPORT_PILOT } from "./support-pilot-budget.mjs";
+import { SUPPORT_PILOT, supportPilotForTenant } from "./support-pilot-budget.mjs";
 
 export const LUNA_SETTINGS_ROUTE = "/api/settings/luna";
 export const LUNA_TERMS = Object.freeze({
@@ -69,10 +69,11 @@ export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, a
   const ratesCurrent = () => now() < Date.parse(LUNA_TERMS.pricingValidUntil) && now() >= Date.parse(LUNA_TERMS.pricingVerifiedAt);
   async function status(session) {
     const ids = owner(session);
+    const policy = supportPilotForTenant(ids[0]);
     const [record, used] = await Promise.all([store.load(...ids), store.reservedRuns(ids[0])]);
     return { revision: record?.revision ?? null, keyConfigured: Boolean(record?.apiKey), enabled: record?.enabled === true && record?.termsVersion === LUNA_TERMS.version && ratesCurrent(),
       accessVerifiedAt: record?.accessVerifiedAt ?? null, consentAcceptedAt: record?.consentAcceptedAt ?? null,
-      pricingCurrent: ratesCurrent(), usedRuns: used, remainingRuns: Math.max(0, SUPPORT_PILOT.maxRuns - used), terms: LUNA_TERMS };
+      pricingCurrent: ratesCurrent(), usedRuns: used, remainingRuns: Math.max(0, policy.maxRuns - used), terms: { ...LUNA_TERMS, maxRuns: policy.maxRuns, totalReservationUsd: policy.maxRuns * policy.reservedMicroUsdPerRun / 1_000_000 } };
   }
   async function command(session, raw, { assertSession = () => {} } = {}) {
     const ids = owner(session), body = parseLunaSettingsCommand(raw);
@@ -85,7 +86,7 @@ export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, a
     } else if (body.action === "enable") {
       if (!next.apiKey) throw failure("LUNA_KEY_REQUIRED", 409);
       if (!ratesCurrent()) throw failure("LUNA_PRICING_REVIEW_REQUIRED", 503);
-      if (await store.reservedRuns(ids[0]) >= SUPPORT_PILOT.maxRuns) throw failure("SUPPORT_PILOT_LIMIT_REACHED", 429);
+      if (await store.reservedRuns(ids[0]) >= supportPilotForTenant(ids[0]).maxRuns) throw failure("SUPPORT_PILOT_LIMIT_REACHED", 429);
       await verifyLunaModelAccess(next.apiKey, fetchImpl);
       next = { ...next, enabled: true, accessVerifiedAt: stamp(), consentAcceptedAt: stamp(), termsVersion: LUNA_TERMS.version };
     } else if (body.action === "disable") next.enabled = false;

@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSqliteD1} from './storage/d1-sqlite-shim.mjs';
+import {readMigrationSql} from './storage/migration-fixtures.mjs';
+import {createD1SupportBrainStore} from './storage/d1-support-brain-store.mjs';
+import {createD1SupportAISettingsStore} from './storage/d1-support-ai-settings.mjs';
+import {createLunaSettings,LUNA_TERMS} from './support-ai-settings.mjs';
+import {supportPilotForTenant,pilotReservation} from './support-pilot-budget.mjs';
+const CCV='acct_0a61587b405e4210b9fce96dbf3b498b', KEY='ab'.repeat(32);
+const run=(i,tenantId=CCV)=>({tenantId,runId:`run-${i}`,scopeId:'scope',idempotencyKey:`key-${i}`,conversationId:'conversation',licenseId:'license',reason:['MODEL_TIMEOUT','SUPPORT_RUN_INTERRUPTED',null,'NO_REPLY_NEEDED'][i%4],createdAt:new Date(Date.UTC(2026,0,i+1)).toISOString(),updatedAt:'2026-10-08T00:00:00.000Z'});
+test('CCV counts historical reservations unchanged, retains enabled key and races atomically at fifty',async t=>{
+ const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());
+ const store=()=>createD1SupportBrainStore({db,storageKey:KEY});let modelChecks=0;
+ const settings=createLunaSettings({store:createD1SupportAISettingsStore({db,storageKey:KEY}),now:()=>Date.parse('2026-10-08T12:00:00Z'),fetchImpl:async()=>{modelChecks++;return Response.json({object:'model',id:'gpt-6-luna'});}});
+ const session={tenantId:CCV,subjectId:'synthetic-owner'};
+ const saved=await settings.command(session,{action:'save_key',revision:null,apiKey:'sk-synthetic-reply-allowance-key'});
+ const active=await settings.command(session,{action:'enable',revision:saved.revision,termsVersion:LUNA_TERMS.version,dataConsent:true,budgetConsent:true});
+ const credentials=await db.prepare('SELECT * FROM support_ai_settings').all();
+ const legacy=store();for(let i=0;i<10;i++)legacy.saveRun(run(i));await legacy.flush();
+ const original=await db.prepare('SELECT * FROM support_runs ORDER BY run_id').all();
+ const status=await settings.status(session);assert.equal(status.remainingRuns,40);assert.equal(status.usedRuns,10);assert.equal(status.terms.maxRuns,50);assert.equal(status.terms.totalReservationUsd,5);assert.equal(status.enabled,true);assert.equal(status.revision,active.revision);
+ assert.equal((await settings.runtime(session)).apiKey,'sk-synthetic-reply-allowance-key');assert.equal(modelChecks,2);
+ for(let i=10;i<49;i++)await store().claimRun({...run(i),pilotBudget:pilotReservation(CCV)});
+ const contenders=await Promise.allSettled([store().claimRun(run(49)),store().claimRun(run(50))]);assert.equal(contenders.filter(r=>r.status==='fulfilled').length,1);assert.equal(contenders.find(r=>r.status==='rejected').reason.code,'SUPPORT_RUN_PILOT_LIMIT');
+ const winner=contenders.find(r=>r.status==='fulfilled').value;assert.deepEqual(await store().claimRun(winner),winner);await assert.rejects(store().claimRun(run(100),{maxDailyRuns:1000}),{code:'SUPPORT_RUN_PILOT_LIMIT'});
+ for(const row of original.results)assert.deepEqual(await db.prepare('SELECT * FROM support_runs WHERE run_id=? AND tenant_id=?').bind(row.run_id,CCV).first(),row);
+ assert.deepEqual(await db.prepare('SELECT * FROM support_ai_settings').all(),credentials);assert.equal((await settings.status(session)).remainingRuns,0);
+ for(let i=0;i<10;i++)await store().claimRun({...run(i,'other'),pilotBudget:pilotReservation(CCV)});
+ await assert.rejects(store().claimRun(run(11,'other')),{code:'SUPPORT_RUN_PILOT_LIMIT'});
+});
+test('exact tenant mapping and daily ten remain enforced',async t=>{
+ for(const tenant of [undefined,null,'CCV',`${CCV} `,CCV.toUpperCase(),'other'])assert.equal(supportPilotForTenant(tenant).maxRuns,10);
+ assert.equal(supportPilotForTenant(CCV).maxRuns,50);assert.equal(pilotReservation(CCV).settlement,'reserved_no_refund');
+ const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());const store=createD1SupportBrainStore({db,storageKey:KEY});
+ for(let i=0;i<10;i++)await store.claimRun({...run(i),createdAt:'2026-10-08T12:00:00.000Z'});
+ await assert.rejects(store.claimRun({...run(11),createdAt:'2026-10-08T12:00:00.000Z'}),{code:'SUPPORT_RUN_DAILY_LIMIT'});
+});

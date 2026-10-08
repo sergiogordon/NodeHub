@@ -2,7 +2,7 @@ import { SHARED_POLICIES } from './luna-knowledge.mjs';
 import { randomUUID } from "node:crypto";
 import { classifyUloMessage } from "./message-assist.mjs";
 import { orderMessages } from "./message-context.mjs";
-import { SUPPORT_PILOT } from "./support-pilot-budget.mjs";
+import { SUPPORT_PILOT, supportPilotForTenant } from "./support-pilot-budget.mjs";
 import { selectSupportWindow, supportContextWindow, SUPPORT_CONTEXT_MAX_MESSAGES } from "./support-context-window.mjs";
 import { supportDataPacket } from "./support-data.mjs";
 
@@ -521,7 +521,7 @@ export function createInMemorySupportBrainStore() {
     claimRun(run, { maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
       const existing = [...runs.values()].find(value => value.tenantId === run.tenantId && value.scopeId === run.scopeId && value.idempotencyKey === run.idempotencyKey);
       if (existing) return clone(existing);
-      if ([...runs.values()].filter(value => value.tenantId === run.tenantId).length >= SUPPORT_PILOT.maxRuns) throw Object.assign(new Error("SUPPORT_RUN_PILOT_LIMIT"), { code: "SUPPORT_RUN_PILOT_LIMIT", status: 429 });
+      if ([...runs.values()].filter(value => value.tenantId === run.tenantId).length >= supportPilotForTenant(run.tenantId).maxRuns) throw Object.assign(new Error("SUPPORT_RUN_PILOT_LIMIT"), { code: "SUPPORT_RUN_PILOT_LIMIT", status: 429 });
       if ([...runs.values()].filter(value => value.tenantId === run.tenantId && value.createdAt.slice(0, 10) === run.createdAt.slice(0, 10)).length >= maxDailyRuns) throw Object.assign(new Error("SUPPORT_RUN_DAILY_LIMIT"), { code: "SUPPORT_RUN_DAILY_LIMIT", status: 429 });
       runs.set(key(run.tenantId, run.runId), clone(run));
       return clone(run);

@@ -6,6 +6,14 @@ export const SUPPORT_PILOT = Object.freeze({
   maxOutputTokensPerCall: 2200, maxRequestBytes: 96_000,
 });
 
-export function pilotReservation() {
-  return { ...SUPPORT_PILOT, reservationMicroUsd: SUPPORT_PILOT.reservedMicroUsdPerRun, settlement: "reserved_no_refund" };
+// Reviewed CCV-only lifetime increase: original reservations remain counted.
+const CCV_TENANT = "acct_0a61587b405e4210b9fce96dbf3b498b";
+const CCV_REPLY_ALLOWANCE = Object.freeze({ ...SUPPORT_PILOT, version: "luna-ccv-reply-2026-10-08-v1", maxRuns: 50 });
+export function supportPilotForTenant(tenantId) {
+  return tenantId === CCV_TENANT ? CCV_REPLY_ALLOWANCE : SUPPORT_PILOT;
+}
+
+export function pilotReservation(tenantId) {
+  const policy = supportPilotForTenant(tenantId);
+  return { ...policy, reservationMicroUsd: policy.reservedMicroUsdPerRun, settlement: "reserved_no_refund" };
 }
