@@ -23,8 +23,8 @@ export function ocrConsentFields(profile?: OCRProfile | null) {
 export function GoogleOCRConsent({ profile }: { profile: OCRProfile }) {
   return (
     <span>
-      {profile.googleAccepted ? "Your account privacy acceptance covers Google Cloud Vision text extraction for private images and selected PDF pages." : "Google OCR requires current account privacy acceptance. Review Privacy choices to allow visual text extraction."}{" "}
-      Native PDF text stays local. Approved cumulative limits: {profile.maxUnits} pages
+      {profile.googleAccepted ? "Your current terms and privacy acceptance covers the disclosed Google Cloud Vision processing for requested private-image and selected-page extraction." : "Review current Terms and privacy before requesting visual extraction. An earlier Google OCR decline or withdrawal remains in effect until explicitly restored."}{" "}
+      Native PDF text is extracted within NodeHub without Google. Approved cumulative limits: {profile.maxUnits} pages
       and ${(profile.maxMicros / 1000000).toFixed(2)}; uncertain attempts consume reservations.{" "}
       <a
         className="underline"
@@ -34,7 +34,7 @@ export function GoogleOCRConsent({ profile }: { profile: OCRProfile }) {
       >
         Google data handling
       </a>
-      {" "}<button type="button" className="underline" onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Privacy choices</button>
+      {" "}<button type="button" className="underline" onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Terms and privacy</button>
     </span>
   );
 }

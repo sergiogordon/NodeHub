@@ -27,12 +27,17 @@ export function createAccountAcceptance({ db, now = Date.now } = {}) {
   async function command(s, body, { assertSession = () => {} } = {}) {
     const keys = ["scope", "revision", "mutationId", "action", "termsVersion", "privacyVersion", "googleVersion"];
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== keys.length || keys.some(k => !Object.hasOwn(body, k)) ||
-      body.scope !== scope(s) || !["accept_google", "decline_google", "revoke_google"].includes(body.action) ||
+      body.scope !== scope(s) || !["accept_terms", "accept_google", "decline_google", "revoke_google"].includes(body.action) ||
       !/^[a-f0-9-]{36}$/.test(body.mutationId ?? "") || (body.revision !== null && !/^[a-f0-9-]{36}$/.test(body.revision ?? ""))) throw fail("ACCOUNT_ACCEPTANCE_INVALID", 400);
     if (body.termsVersion !== ACCOUNT_DISCLOSURE.termsVersion || body.privacyVersion !== ACCOUNT_DISCLOSURE.privacyVersion || body.googleVersion !== ACCOUNT_DISCLOSURE.googleVersion) throw fail("ACCOUNT_ACCEPTANCE_OUTDATED", 409);
     await assertSession();
-    const old = await load(s), decision = { accept_google: "accepted", decline_google: "declined", revoke_google: "revoked" }[body.action];
-    if (old?.mutation_id === body.mutationId && old.previous_revision === body.revision && old.google_decision === decision && current(old)) return present(s, old);
+    const old = await load(s);
+    // Normal terms acceptance includes the disclosed optional extraction processing.
+    // An earlier explicit opt-out remains sticky until a separate owner restoration.
+    const decision = body.action === "accept_terms"
+      ? ["declined", "revoked"].includes(old?.google_decision) ? old.google_decision : "accepted"
+      : { accept_google: "accepted", decline_google: "declined", revoke_google: "revoked" }[body.action];
+    if (old?.mutation_id === body.mutationId && old.previous_revision === body.revision && old.google_decision === decision && old.action === body.action && current(old)) return present(s, old);
     if ((old?.revision ?? null) !== body.revision) throw fail("ACCOUNT_ACCEPTANCE_CHANGED", 409);
     if (body.action === "revoke_google" && !old) throw fail("ACCOUNT_ACCEPTANCE_INVALID", 400);
     const revision = crypto.randomUUID(), at = new Date(now()).toISOString();
@@ -45,9 +50,9 @@ export function createAccountAcceptance({ db, now = Date.now } = {}) {
     const fenceValues = [proof.id, s.tenantId, s.subjectId, now(), now(), s.subjectId];
     try {
       const write = old
-        ? db.prepare("UPDATE account_acceptance SET revision=?, previous_revision=?, mutation_id=?, terms_version=?, privacy_version=?, google_version=?, google_decision=?, accepted_at=?, updated_at=? WHERE account_id=? AND subject_id=? AND revision=? AND " + fence).bind(revision, body.revision, body.mutationId, terms, privacy, body.googleVersion, decision, acceptedAt, at, s.tenantId, s.subjectId, body.revision, ...fenceValues)
-        : db.prepare("INSERT INTO account_acceptance(account_id,subject_id,revision,previous_revision,mutation_id,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE " + fence + " ON CONFLICT DO NOTHING").bind(s.tenantId, s.subjectId, revision, null, body.mutationId, terms, privacy, body.googleVersion, decision, acceptedAt, at, ...fenceValues);
-      await db.batch([write, db.prepare("INSERT INTO account_acceptance_events(id,account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,recorded_at) SELECT ?,account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at FROM account_acceptance WHERE account_id=? AND subject_id=? AND revision=?").bind(crypto.randomUUID(), s.tenantId, s.subjectId, revision)]);
+        ? db.prepare("UPDATE account_acceptance SET revision=?, previous_revision=?, mutation_id=?, terms_version=?, privacy_version=?, google_version=?, google_decision=?, accepted_at=?, updated_at=?, action=? WHERE account_id=? AND subject_id=? AND revision=? AND " + fence).bind(revision, body.revision, body.mutationId, terms, privacy, body.googleVersion, decision, acceptedAt, at, body.action, s.tenantId, s.subjectId, body.revision, ...fenceValues)
+        : db.prepare("INSERT INTO account_acceptance(account_id,subject_id,revision,previous_revision,mutation_id,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at,action) SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE " + fence + " ON CONFLICT DO NOTHING").bind(s.tenantId, s.subjectId, revision, null, body.mutationId, terms, privacy, body.googleVersion, decision, acceptedAt, at, body.action, ...fenceValues);
+      await db.batch([write, db.prepare("INSERT INTO account_acceptance_events(id,account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,recorded_at,action) SELECT ?,account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at,action FROM account_acceptance WHERE account_id=? AND subject_id=? AND revision=?").bind(crypto.randomUUID(), s.tenantId, s.subjectId, revision)]);
     } catch { throw fail("ACCOUNT_ACCEPTANCE_UNAVAILABLE"); }
     await assertSession();
     const saved = await load(s);

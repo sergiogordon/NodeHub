@@ -52,27 +52,31 @@ export function AccountAcceptance({ children, demo = false, onUnauthorized }: { 
     } finally { mutating.current = false; if (mounted.current && !controller.signal.aborted) setBusy(false); }
   }
   if (demo) return children;
-  const reviewing = !status?.current || editing;
   return <>
-    {reviewing ? <section className="state-callout p-5 sm:p-7 space-y-4" aria-labelledby="account-privacy-title">
-      <h2 id="account-privacy-title" className="text-xl font-semibold">{status?.current ? "NodeHub privacy choices" : "Review NodeHub terms and privacy"}</h2>
-      <p className="text-sm leading-6">{status?.current ? "Your terms and privacy choice is saved for this account and signed-in user. You can change Google OCR permission below." : "This account needs an explicit choice for the updated terms and privacy policy. Your wallet sign-in and earlier upload permissions do not count as acceptance. Your choice is saved for this account and signed-in user."}</p>
+    <div className="mb-4 flex justify-end"><Button size="sm" variant="ghost" onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Terms and privacy</Button></div>
+    {editing && <section className="border border-[var(--border)] rounded-lg bg-[var(--surface)] p-5 sm:p-7 space-y-4 mb-5" aria-labelledby="account-privacy-title">
+      <h2 id="account-privacy-title" className="text-xl font-semibold">NodeHub terms and privacy</h2>
+      <p className="text-sm leading-6">Review the current terms and privacy policy before accepting them. Acceptance is saved for this account and signed-in user. Signing in does not accept them, and acceptance does not grant wallet access, provider credentials or spending approval.</p>
       <p className="text-sm"><a className="underline" href="/terms" target="_blank" rel="noreferrer">Terms &amp; conditions</a>{" · "}<a className="underline" href="/privacy#google-ocr" target="_blank" rel="noreferrer">Privacy policy</a></p>
-      <h3 className="font-semibold">Google OCR for private uploads</h3>
+      <h3 className="font-semibold">Private upload processing included in these documents</h3>
       <p className="text-sm leading-6">{status?.googleText ?? ACCOUNT_DISCLOSURE.googleText}</p>
       <p className="text-sm"><a className="underline" href="https://cloud.google.com/vision/docs/data-usage" target="_blank" rel="noreferrer">Google data handling</a></p>
       <p className="text-xs text-[var(--text-muted)]">Versions: {status?.termsVersion ?? ACCOUNT_DISCLOSURE.termsVersion} · {status?.privacyVersion ?? ACCOUNT_DISCLOSURE.privacyVersion} · {status?.googleVersion ?? ACCOUNT_DISCLOSURE.googleVersion}</p>
+      {status?.current && <p className="text-sm">Current terms and privacy acceptance saved for this account.</p>}
+      {status && ["declined", "revoked"].includes(status.decision ?? "") && <p className="text-sm">Your earlier Google OCR decline or withdrawal stays in effect when you accept updated terms.</p>}
       {error && <p role="alert" className="text-sm">Your choice could not be confirmed. Refresh privacy status and try again. ({error})</p>}
       <div className="flex flex-wrap gap-3">
-        <Button disabled={busy || !status} onClick={() => void choose("accept_google")}>Accept terms and allow Google OCR</Button>
-        <Button variant="outline" disabled={busy || !status} onClick={() => void choose("decline_google")}>Accept terms without Google OCR</Button>
-        {status?.current && status.googleAccepted && <Button variant="outline" disabled={busy} onClick={() => void choose("revoke_google")}>Withdraw Google OCR permission</Button>}
-        {status?.current && <Button variant="ghost" disabled={busy} onClick={() => setEditing(false)}>Close privacy choices</Button>}
-        {!status && <Button variant="outline" onClick={() => window.location.reload()}>Retry privacy status</Button>}
+        {!status?.current && <Button disabled={busy || !status} onClick={() => void choose("accept_terms")}>Accept terms and privacy</Button>}
+        <Button variant="ghost" disabled={busy} onClick={() => setEditing(false)}>Close terms and privacy</Button>
+        {(!status || error) && <Button variant="outline" disabled={busy} onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Refresh privacy status</Button>}
       </div>
-    </section> : <>
-      <div className="mb-4 flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]"><span>{status.googleAccepted ? "Google OCR privacy acceptance saved" : "Google OCR permission declined or withdrawn"}</span><Button size="sm" variant="ghost" onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Privacy choices</Button></div>
-    </>}
-    {status?.current ? children : null}
+      {status?.current && <details className="text-sm space-y-3"><summary className="cursor-pointer min-h-11 font-medium">Optional Google OCR controls</summary>
+        <p className="text-sm leading-6">These controls change only future Google OCR dispatches. Native PDF extraction remains available. Withdrawal cannot recall content already sent.</p>
+        {status.googleAccepted
+          ? <Button variant="outline" disabled={busy} onClick={() => void choose("revoke_google")}>Withdraw Google OCR permission</Button>
+          : <Button variant="outline" disabled={busy} onClick={() => void choose("accept_google")}>Restore Google OCR permission</Button>}
+      </details>}
+    </section>}
+    {children}
   </>;
 }

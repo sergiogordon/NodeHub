@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { knowledgeHarness, syntheticPNG } from "./fixtures/knowledge-harness.mjs";
 import { syntheticPDF } from "./fixtures/knowledge-files.mjs";
 import { configureSyntheticGoogle } from "./fixtures/google-ocr.mjs";
@@ -161,4 +163,67 @@ test("a refreshed provider session is durably flushed before its acceptance SQL 
   await h.db.prepare("UPDATE sessions SET access_expires_at=? WHERE account_id=?").bind(Date.now()-1000,h.tenantId).run();
   h.restart();
   const saved = okay(await h.call(route, body)); assert.equal(saved.googleAccepted, true); assert.equal((await events(h)).length, 1);
+});
+
+test("normal terms acceptance explicitly binds current disclosure versions and auditable action, without a Google checkbox", async t => {
+  const { h, fields } = await harness(t);
+  const before = await status(h);
+  const body = choice(before, "accept_terms");
+  const saved = okay(await h.call(route, body));
+  assert.equal(saved.current, true); assert.equal(saved.googleAccepted, true);
+  const audit = await events(h);
+  assert.equal(audit.length, 1); assert.equal(audit[0].action, "accept_terms");
+  assert.equal(audit[0].subject_id, h.subject); assert.equal(audit[0].account_id, h.tenantId);
+  assert.equal(audit[0].terms_version, saved.termsVersion); assert.equal(audit[0].privacy_version, saved.privacyVersion);
+  assert.equal(audit[0].google_version, saved.googleVersion); assert.equal(audit[0].accepted_at, saved.acceptedAt);
+  assert.equal((await h.db.prepare("SELECT action FROM account_acceptance WHERE account_id=?").bind(h.tenantId).first()).action, "accept_terms");
+  assert.equal(okay(await h.call(route, body)).revision, saved.revision);
+  assert.equal((await h.call(route, { ...body, action: "accept_google" })).status, 409, "same mutation cannot be replayed as a different affirmative action");
+  assert.equal((await events(h)).length, 1);
+  const noCheckbox = { ...fields }; delete noCheckbox.consent;
+  assert.equal((await source(h, noCheckbox)).status, 200);
+});
+
+test("terms reacceptance preserves prior declined and revoked choices until explicit restoration", async t => {
+  for (const prior of ["decline_google", "revoke_google"]) {
+    const { h, fields } = await harness(t);
+    let saved = okay(await h.call(route, choice(await status(h), prior === "revoke_google" ? "accept_google" : prior)));
+    if (prior === "revoke_google") okay(await h.call(route, choice(saved, prior)));
+    await h.db.prepare("UPDATE account_acceptance SET terms_version='nodehub-terms-2026-10-08-v2',privacy_version='nodehub-privacy-2026-10-08-v2',google_version='nodehub-google-ocr-2026-10-08-v1',action=NULL WHERE account_id=?").bind(h.tenantId).run();
+    const outdated = await status(h); assert.equal(outdated.current, false); assert.equal(outdated.googleAccepted, false);
+    saved = okay(await h.call(route, choice(outdated, "accept_terms")));
+    assert.equal(saved.current, true); assert.equal(saved.googleAccepted, false); assert.equal(saved.decision, prior === "decline_google" ? "declined" : "revoked");
+    assert.equal((await source(h, fields)).status, 403); assert.equal(h.state.googleCalls.length, 0);
+    assert.equal((await events(h)).at(-1).action, "accept_terms");
+    saved = okay(await h.call(route, choice(saved, "accept_google")));
+    assert.equal(saved.googleAccepted, true); assert.equal((await events(h)).at(-1).action, "accept_google");
+  }
+});
+
+test("sign-in, status reads, stale terms acceptance and audit migration never backfill agreement", async t => {
+  const { h, fields } = await harness(t);
+  for (let n = 0; n < 3; n++) { const s = await status(h); assert.equal(s.revision, null); assert.equal(s.googleAccepted, false); }
+  const request = choice(await status(h), "accept_terms");
+  for (const versions of [{ termsVersion: "nodehub-terms-2026-10-08-v2" }, { privacyVersion: "nodehub-privacy-2026-10-08-v2" }, { googleVersion: "nodehub-google-ocr-2026-10-08-v1" }]) assert.equal((await h.call(route, { ...request, ...versions })).status, 409);
+  assert.equal((await h.call(route, { ...request, consent: true })).status, 400);
+  assert.equal((await h.db.prepare("SELECT count(*) n FROM account_acceptance").first()).n, 0);
+  assert.equal((await events(h)).length, 0); assert.equal((await source(h, fields)).status, 403);
+});
+
+
+test("action audit migration leaves historical agreement and unknown action unchanged", async t => {
+  const db = createSqliteD1(); t.after(() => db.close());
+  db.exec("CREATE TABLE accounts(id TEXT PRIMARY KEY); CREATE TABLE luna_ocr_reservations(id TEXT PRIMARY KEY); INSERT INTO accounts VALUES('historical-test');");
+  db.exec(readFileSync(new URL("../migrations/0025_account_acceptance.sql", import.meta.url), "utf8"));
+  await db.prepare("INSERT INTO account_acceptance VALUES('historical-test','owner','old-revision',NULL,'old-mutation','old-terms','old-privacy','old-google','declined','2026-10-01','2026-10-01')").run();
+  await db.prepare("INSERT INTO account_acceptance_events VALUES('old-event','historical-test','owner','old-revision','old-terms','old-privacy','old-google','declined','2026-10-01','2026-10-01')").run();
+  db.exec(readFileSync(new URL("../migrations/0027_account_acceptance_action.sql", import.meta.url), "utf8"));
+  const old = await db.prepare("SELECT * FROM account_acceptance").first();
+  const event = await db.prepare("SELECT * FROM account_acceptance_events").first();
+  assert.equal(old.action, null); assert.equal(event.action, null);
+  assert.equal(old.google_decision, "declined"); assert.equal(event.google_decision, "declined");
+  assert.equal(old.terms_version, "old-terms"); assert.equal(old.accepted_at, "2026-10-01");
+  assert.equal((await db.prepare("SELECT count(*) n FROM account_acceptance_events").first()).n, 1);
+  const record = await createAccountAcceptance({ db }).status({ tenantId: "historical-test", subjectId: "owner" });
+  assert.equal(record.current, false); assert.equal(record.googleAccepted, false);
 });
