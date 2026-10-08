@@ -10,6 +10,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createBffServer } from "../server/bff.mjs";
 import { createSqliteD1 } from "../server/storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "../server/storage/migration-fixtures.mjs";
+import { ACCOUNT_DISCLOSURE } from "../src/lib/account-disclosure.mjs";
 
 const out = process.env.NODEHUB_SETTINGS_EVIDENCE ?? "artifacts/settings-readiness";
 await mkdir(out, { recursive: true });
@@ -44,11 +45,11 @@ const bff = createBffServer({
 });
 await new Promise(resolve => bff.listen(0, "127.0.0.1", resolve));
 let vite, browser;
-const report = { evidence: "Local provider simulation through real wallet authentication, BFF, provider transport and rendered UI", checks: [], layouts: [], browserErrors: [] };
+const report = { evidence: "Local provider simulation through real wallet authentication, BFF, provider transport and rendered UI", checks: [], layouts: [], browserErrors: [], externalRequests: [] };
 try {
   vite = await createViteServer({ configFile: false, cacheDir: `${out}/vite-cache`, plugins: [(await import("@vitejs/plugin-react")).default(), (await import("@tailwindcss/vite")).default()], server: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": { target: `http://127.0.0.1:${bff.address().port}`, changeOrigin: false } } } });
   await vite.listen();
-  browser = await chromium.launch({ headless: true, channel: process.env.PW_CHANNEL ?? "chrome" });
+  browser = await chromium.launch({ headless: true, ...(process.env.PW_EXECUTABLE_PATH ? { executablePath: process.env.PW_EXECUTABLE_PATH } : { channel: process.env.PW_CHANNEL ?? "chrome" }) });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", colorScheme: "dark" });
   await context.addInitScript(address => { window.localStorage.setItem("nodehub-theme", "dark"); window.ethereum = { request: async ({ method }) => method === "eth_chainId" ? "0x1" : method === "eth_accounts" ? [address] : null }; }, account.address);
   const challengeResponse = await context.request.post(origin + "/api/auth/challenge", { headers: { origin }, data: { address: account.address, chainId: 1 } });
@@ -60,14 +61,22 @@ try {
   let acceptNavigation = false, navigationPrompts = 0;
   page.on("dialog", dialog => { if (dialog.type() === "beforeunload") return dialog.accept().catch(error => { if (!error.message.includes("No dialog is showing")) throw error; }); navigationPrompts++; return (acceptNavigation ? dialog.accept() : dialog.dismiss()).catch(error => { if (!error.message.includes("No dialog is showing")) throw error; }); });
   page.on("pageerror", error => report.browserErrors.push(error.message));
+  await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.fallback() : (report.externalRequests.push(route.request().url()), route.abort("blockedbyclient")));
   await page.goto(origin + "/#/settings/lease-preferences");
   const consent = page.getByRole("button", { name: "Continue with essential cookies" });
   if (await consent.isVisible()) await consent.click();
-  await page.getByRole("button", { name: "Accept terms without Google OCR", exact: true }).click();
-  await page.getByText("Google OCR permission declined or withdrawn", { exact: true }).waitFor();
-  report.checks.push("Real synthetic wallet session explicitly accepts terms without Google OCR before Settings mounts");
   const share = page.getByRole("slider", { name: "Default owner share percentage" });
   await share.waitFor();
+  assert.equal(await page.getByRole("heading", { name: "NodeHub terms and privacy", exact: true }).count(), 0, "Settings mounts without a login terms/Google interstitial");
+  assert.equal((await db.prepare("SELECT count(*) n FROM account_acceptance_events").first()).n, 0, "sign-in does not accept terms");
+  await page.getByRole("button", { name: "Terms and privacy", exact: true }).click();
+  await page.getByRole("button", { name: "Accept terms and privacy", exact: true }).click();
+  await page.getByRole("heading", { name: "NodeHub terms and privacy", exact: true }).waitFor({ state: "detached" });
+  const receipt = (await db.prepare("SELECT * FROM account_acceptance_events ORDER BY rowid").all()).results;
+  assert.equal(receipt.length, 1); assert.equal(receipt[0].action, "accept_terms");
+  assert.equal(receipt[0].subject_id, subject); assert.equal(receipt[0].terms_version, ACCOUNT_DISCLOSURE.termsVersion);
+  assert.equal(receipt[0].privacy_version, ACCOUNT_DISCLOSURE.privacyVersion); assert.equal(receipt[0].google_version, ACCOUNT_DISCLOSURE.googleVersion);
+  report.checks.push("Settings mounts before consent; explicit normal terms acceptance records exact affirmative action and document versions");
   await page.getByText("Current account values", { exact: true }).click();
   assert.equal(await share.isEnabled(), true);
   assert.equal(await page.getByRole("button", { name: "Review changes", exact: true }).isEnabled(), false);
@@ -180,12 +189,12 @@ try {
   await settingsNav.getByRole("link", { name: "Lease Preferences", exact: true }).click();
   await share.press("ArrowRight");
   const unsavedShare = await share.inputValue();
-  await page.getByRole("button", { name: "Privacy choices", exact: true }).click();
-  await page.getByRole("heading", { name: "NodeHub privacy choices", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Terms and privacy", exact: true }).click();
+  await page.getByRole("heading", { name: "NodeHub terms and privacy", exact: true }).waitFor();
   assert.equal(await share.inputValue(), unsavedShare, "Opening privacy keeps the dirty Settings editor mounted");
-  await page.getByRole("button", { name: "Close privacy choices", exact: true }).click();
+  await page.getByRole("button", { name: "Close terms and privacy", exact: true }).click();
   assert.equal(await share.inputValue(), unsavedShare);
-  report.checks.push("Opening and closing privacy choices preserves the mounted lease draft and navigation guard");
+  report.checks.push("Opening and closing normal Terms/privacy review preserves the mounted lease draft and navigation guard");
   await settingsNav.getByRole("link", { name: "General", exact: true }).click();
   assert.match(page.url(), /lease-preferences$/);
   assert.equal(await share.inputValue(), unsavedShare);
@@ -306,7 +315,7 @@ try {
   await page.getByText("Your account session has ended. Sign in to Unetwork again to reload your data.", { exact: true }).waitFor({ timeout: 5000 });
   assert.equal(await page.locator(".settings-workspace").count(), 0, "Expired-session refresh clears account controls");
   report.checks.push("Unauthorized preference refresh returns to sign-in and clears account controls");
-  assert.deepEqual(report.browserErrors, []);
+  assert.deepEqual(report.browserErrors, []); assert.deepEqual(report.externalRequests, []);
   console.log(`PASS: ${report.checks.length} Settings flows and ${report.layouts.length} responsive layouts`);
 } finally {
   await writeFile(`${out}/report.json`, JSON.stringify(report, null, 2) + "\n");
