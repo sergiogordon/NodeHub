@@ -51,7 +51,7 @@ const testPage = async (_req, res) => {
   res.end(
     await vite.transformIndexHtml(
       "/knowledge-test",
-      `<html><head><title>Local Luna knowledge acceptance</title></head><body><div id="root"></div><script type="module">import React from 'react';import{createRoot}from'react-dom/client';import{LunaSettings}from'/src/components/luna-settings.tsx';import'/src/index.css';createRoot(document.getElementById('root')).render(React.createElement('main',{className:'mx-auto max-w-4xl p-4'},React.createElement(LunaSettings)));</script></body></html>`,
+      `<html><head><title>Local Luna knowledge acceptance</title></head><body><div id="root"></div><script type="module">import React from 'react';import{createRoot}from'react-dom/client';import{LunaKnowledge}from'/src/components/luna-knowledge.tsx';import'/src/index.css';createRoot(document.getElementById('root')).render(React.createElement('main',{className:'mx-auto max-w-4xl p-4'},React.createElement(LunaKnowledge)));</script></body></html>`,
     ),
   );
 };

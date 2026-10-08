@@ -36,11 +36,11 @@ export async function requestLunaSettings(command?: LunaCommand, signal?: AbortS
 
 export function lunaSettingsError(error: unknown): string {
   const code = error instanceof LicenseMessagingError ? error.code : "";
-  return ({ LUNA_OWNER_REQUIRED: "Only the account owner can manage Luna and its key.", LUNA_SETTINGS_CHANGED: "Settings changed in another request. Refresh before trying again.",
+  return ({ LUNA_OWNER_REQUIRED: "Only the account owner can manage AI suggested replies and its key.", LUNA_SETTINGS_CHANGED: "Settings changed in another request. Refresh before trying again.",
     LUNA_KEY_INVALID: "Enter a valid OpenAI API key.", LUNA_KEY_ACCESS_DENIED: "OpenAI rejected this key or its model permissions. Check your project key.",
     LUNA_MODEL_UNAVAILABLE: "This OpenAI project cannot access gpt-6-luna.", LUNA_ACCESS_CHECK_FAILED: "NodeHub could not complete the OpenAI model check. Try again; if this continues, contact NodeHub support.",
-    LUNA_KEY_REQUIRED: "Save and verify your OpenAI key first.", LUNA_CONSENT_REQUIRED: "Accept both the data terms and the pilot spending terms before enabling Luna.",
-    LUNA_PRICING_REVIEW_REQUIRED: "Luna is paused until its pricing limits have been reviewed.", SUPPORT_PILOT_LIMIT_REACHED: "All reply reservations have been used. Replacing a key does not reset this limit.",
-    SIGN_IN_REQUIRED: "Your session expired. Reconnect before managing Luna.", LUNA_SETTINGS_RESULT_INVALID: "The settings response could not be verified. Refresh to check the current state." } as Record<string, string>)[code]
-    ?? "Luna settings are unavailable. Refresh to check the current state before retrying.";
+    LUNA_KEY_REQUIRED: "Save and verify your OpenAI key first.", LUNA_CONSENT_REQUIRED: "Accept both the data terms and the pilot spending terms before enabling AI suggested replies.",
+    LUNA_PRICING_REVIEW_REQUIRED: "AI suggested replies are paused until its pricing limits have been reviewed.", SUPPORT_PILOT_LIMIT_REACHED: "All reply reservations have been used. Replacing a key does not reset this limit.",
+    SIGN_IN_REQUIRED: "Your session expired. Reconnect before managing AI suggested replies.", LUNA_SETTINGS_RESULT_INVALID: "The settings response could not be verified. Refresh to check the current state." } as Record<string, string>)[code]
+    ?? "AI suggested replies settings are unavailable. Refresh to check the current state before retrying.";
 }

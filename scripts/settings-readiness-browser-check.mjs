@@ -1,5 +1,5 @@
 // Local E2E: real sign-in/BFF/provider transport and UI, simulated provider only.
-/* global window, document, innerWidth */
+/* global window, document, innerWidth, location, getComputedStyle */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -17,6 +17,7 @@ const pw = process.env.PW_MODULE ?? "playwright";
 const { chromium } = await import(isAbsolute(pw) ? pathToFileURL(pw).href : pw);
 const account = privateKeyToAccount(generatePrivateKey()), subject = "browser-settings-subject";
 const initial = { licenseLeaseDefaultSharePercentage: 50, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 55, licenseMarketplaceOn: true };
+let releaseDelayedSave;
 let wallet = { ...initial }, behavior = "save", writes = 0, providerRevoked = false;
 const probe = portProbe();
 await new Promise(resolve => probe.listen(0, "127.0.0.1", resolve));
@@ -31,7 +32,7 @@ const bff = createBffServer({
     if (parsed.searchParams.has("grant_type")) return Response.json({ access_token: "browser-settings-access", refresh_token: "browser-settings-refresh", expires_in: 3600, token_type: "bearer", user: { id: subject } });
     if (rpc === "user") return Response.json({ id: subject, identities: [{ id: `web3:ethereum:${account.address.toLowerCase()}`, provider: "web3", user_id: subject, identity_data: { sub: `web3:ethereum:${account.address.toLowerCase()}` } }] });
     if (rpc === "wallet_settings_get") return providerRevoked ? Response.json({}, { status: 401 }) : Response.json([{ walletAddress: account.address, ...wallet }]);
-    if (rpc === "wallet_settings_save") { if (behavior === "unauthorized") { providerRevoked = true; return Response.json({}, { status: 401 }); } writes++; if (behavior === "save") wallet = JSON.parse(init.body); return Response.json(null); }
+    if (rpc === "wallet_settings_save") { if (behavior === "unauthorized") { providerRevoked = true; return Response.json({}, { status: 401 }); } writes++; if (behavior === "delay") await new Promise(resolve => { releaseDelayedSave = resolve; }); if (["save", "delay"].includes(behavior)) wallet = JSON.parse(init.body); return Response.json(null); }
     if (rpc === "messaging_opt_in_get") return Response.json(false);
     if (["rewards_get_balance", "licenses_get_activation_credits_balance"].includes(rpc)) return Response.json(0);
     if (rpc === "config") return Response.json({ chains: [], assets: [], swapPairs: [] });
@@ -56,13 +57,15 @@ try {
   const verified = await context.request.post(origin + "/api/auth/verify", { headers: { origin }, data: { message: challenge.message, signature: await account.signMessage({ message: challenge.message }) } });
   assert.equal(verified.status(), 200);
   const page = await context.newPage();
+  let acceptNavigation = false, navigationPrompts = 0;
+  page.on("dialog", dialog => { if (dialog.type() === "beforeunload") return dialog.accept().catch(error => { if (!error.message.includes("No dialog is showing")) throw error; }); navigationPrompts++; return (acceptNavigation ? dialog.accept() : dialog.dismiss()).catch(error => { if (!error.message.includes("No dialog is showing")) throw error; }); });
   page.on("pageerror", error => report.browserErrors.push(error.message));
-  await page.goto(origin + "/#/settings");
+  await page.goto(origin + "/#/settings/lease-preferences");
   const consent = page.getByRole("button", { name: "Continue with essential cookies" });
   if (await consent.isVisible()) await consent.click();
   const share = page.getByRole("slider", { name: "Default owner share percentage" });
   await share.waitFor();
-  await page.locator("#luna-settings").getByText("No OpenAI key configured", { exact: false }).waitFor();
+  await page.getByText("Current account values", { exact: true }).click();
   assert.equal(await share.isEnabled(), true);
   assert.equal(await page.getByRole("button", { name: "Review changes", exact: true }).isEnabled(), false);
   await page.screenshot({ path: `${out}/before-1440.png`, fullPage: true });
@@ -114,6 +117,8 @@ try {
   assert.equal(await share.isEnabled(), false);
   assert.equal(writes, 2);
   report.checks.push("Unconfirmed result never shows saved success and requires fresh values");
+  await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await page.getByRole("navigation", { name: "Settings navigation" }).getByRole("link", { name: "General", exact: true }).click();
   await page.getByRole("radio", { name: "Blue accent", exact: true }).click();
   await page.reload();
   await page.getByRole("radio", { name: "Blue accent (selected)", exact: true }).waitFor();
@@ -122,10 +127,19 @@ try {
   assert.equal(await page.getByLabel("Choose a custom accent color").inputValue(), "#a54d12");
   await page.getByRole("button", { name: "Reset to Green", exact: true }).click();
   await page.getByRole("radio", { name: "Green accent (selected)", exact: true }).waitFor();
-  report.checks.push("Accent preset and custom color persist across reload; reset restores account default");
+  const green = page.getByRole("radio", { name: "Green accent (selected)", exact: true });
+  await green.focus(); await green.press("ArrowRight");
+  assert.equal(await page.getByRole("radio", { name: "Teal accent (selected)", exact: true }).evaluate(node => document.activeElement === node), true);
+  await page.getByRole("radio", { name: "Teal accent (selected)", exact: true }).press("Home");
+  await page.getByRole("radio", { name: "Green accent (selected)", exact: true }).waitFor();
+  report.checks.push("Accent preset and custom color persist across reload; reset and keyboard arrow/Home navigation restore account default");
+  await page.getByRole("navigation", { name: "Settings navigation" }).getByRole("link", { name: "Scheduled Automation", exact: true }).click();
   const automation = page.locator(".automation-workspace");
   await automation.getByLabel("Uptime threshold (%)").fill("101");
   assert.equal(await automation.getByRole("button", { name: "Save preferences", exact: true }).isEnabled(), false);
+  await page.getByRole("navigation", { name: "Settings navigation" }).getByRole("link", { name: "General", exact: true }).click();
+  assert.match(page.url(), /scheduled-automation$/);
+  assert.equal(await automation.getByLabel("Uptime threshold (%)").inputValue(), "101");
   await automation.getByLabel("Uptime threshold (%)").fill("95.50");
   await automation.getByLabel("Owner earnings minimum (USD)").fill("0.015487");
   await automation.getByRole("switch", { name: "Enable twice-daily NodeHub Messages triage" }).check();
@@ -141,6 +155,8 @@ try {
   await automation.getByText("Inbox triage completed", { exact: true }).waitFor();
   report.checks.push("Automation thresholds and triage opt-in validate and persist; manual triage completes");
   behavior = "save";
+  await page.getByRole("navigation", { name: "Settings navigation" }).getByRole("link", { name: "Lease Preferences", exact: true }).click();
+  await share.waitFor();
   await share.press("ArrowRight");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   for (const theme of ["dark", "light"]) {
@@ -155,6 +171,91 @@ try {
     }
   }
   await page.locator(".settings-workspace").screenshot({ path: `${out}/lease-preferences-review.png` });
+  await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+  const settingsNav = page.getByRole("navigation", { name: "Settings navigation" });
+  await settingsNav.getByRole("link", { name: "General", exact: true }).click();
+  await settingsNav.getByRole("link", { name: "Lease Preferences", exact: true }).click();
+  await share.press("ArrowRight");
+  const unsavedShare = await share.inputValue();
+  await settingsNav.getByRole("link", { name: "General", exact: true }).click();
+  assert.match(page.url(), /lease-preferences$/);
+  assert.equal(await share.inputValue(), unsavedShare);
+  await page.goBack();
+  await page.waitForURL("**/settings/lease-preferences");
+  assert.equal(await share.inputValue(), unsavedShare);
+  await page.evaluate(() => { location.hash = "#/settings/account"; });
+  await page.waitForURL("**/settings/lease-preferences");
+  assert.equal(await share.inputValue(), unsavedShare);
+  acceptNavigation = true;
+  await page.goBack();
+  await page.waitForURL("**/settings/general");
+  await page.goForward();
+  await page.waitForURL("**/settings/lease-preferences");
+  assert.notEqual(await share.inputValue(), unsavedShare);
+  acceptNavigation = false;
+  assert.ok(navigationPrompts >= 4);
+  report.checks.push("Declined link, back and direct-hash navigation preserve drafts; accepted back/forward uses the original history entries");
+  const sections = ["General", "Account and Plan", "Lease Preferences", "Suggested Replies", "Support Knowledge", "Scheduled Automation"];
+  for (const theme of ["dark", "light"]) {
+    await settingsNav.getByRole("link", { name: "General", exact: true }).click();
+    await page.getByRole("button", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
+    for (const width of [375, 768, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 1000 });
+      for (const label of sections) {
+        const priorLabel = await page.locator("#settings-page-title").innerText();
+        await settingsNav.getByRole("link", { name: label, exact: true }).click();
+        await page.locator("#settings-page-title").filter({ hasText: label }).waitFor();
+        await page.getByRole("status").filter({ hasText: /^Loading settings/ }).waitFor({ state: "detached" });
+        if (priorLabel !== label) assert.equal(await page.locator("#settings-page-title").evaluate(node => node === document.activeElement), true, `${label} route focus`);
+        const geometry = await page.evaluate(() => ({ overflow: document.documentElement.scrollWidth > innerWidth }));
+        assert.equal(geometry.overflow, false, `${label} ${theme} ${width} overflows`);
+        assert.doesNotMatch(await page.locator(".settings-page").innerText(), /\bLuna\b/);
+        if ([375, 1440].includes(width)) await page.screenshot({ path: `${out}/page-${label.toLowerCase().replaceAll(" ", "-")}-${theme}-${width}.png`, fullPage: true });
+        report.layouts.push({ label, theme, width, ...geometry });
+      }
+    }
+  }
+  report.checks.push("All six settings pages verified in both themes at 375, 768, 1280 and 1440px with route focus and no visible Luna branding");
+  await settingsNav.getByRole("link", { name: "Support Knowledge", exact: true }).click();
+  const knowledgeText = page.locator("#luna-knowledge-text");
+  await knowledgeText.fill("Synthetic private guidance edited for navigation protection.");
+  await settingsNav.getByRole("link", { name: "General", exact: true }).click();
+  assert.match(page.url(), /support-knowledge$/);
+  assert.equal(await knowledgeText.inputValue(), "Synthetic private guidance edited for navigation protection.");
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  acceptNavigation = true;
+  await settingsNav.getByRole("link", { name: "General", exact: true }).click();
+  acceptNavigation = false;
+  assert.ok(await page.locator("#settings-page-title").evaluate(node => node.getBoundingClientRect().top >= 0));
+  report.checks.push("Private knowledge draft survives declined navigation; accepted page switch focuses a visible heading after long-page scroll");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  for (let i = 0; i < 12; i++) {
+    await settingsNav.getByRole("link", { name: sections[i % sections.length], exact: true }).click();
+  }
+  await page.locator("#settings-page-title").filter({ hasText: "Scheduled Automation" }).waitFor();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await settingsNav.getByRole("link", { name: "General", exact: true }).click();
+  assert.ok(parseFloat(await page.locator(".settings-navigation a").first().evaluate(node => getComputedStyle(node).transitionDuration)) <= 0.00001);
+  report.checks.push("Repeated motion-enabled transitions settle on the requested page; reduced motion disables link transitions");
+  await settingsNav.getByRole("link", { name: "Lease Preferences", exact: true }).click();
+  await share.press("ArrowRight");
+  await page.getByRole("button", { name: "Review changes", exact: true }).click();
+  behavior = "delay";
+  await page.getByRole("button", { name: "Save lease preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Saving and verifying…", exact: true }).waitFor();
+  assert.ok(releaseDelayedSave);
+  acceptNavigation = true;
+  await settingsNav.getByRole("link", { name: "General", exact: true }).click();
+  assert.match(page.url(), /lease-preferences$/);
+  releaseDelayedSave();
+  await page.getByRole("status").filter({ hasText: "Lease preferences saved and verified" }).waitFor();
+  const savedShare = await share.inputValue();
+  await settingsNav.getByRole("link", { name: "General", exact: true }).click();
+  await settingsNav.getByRole("link", { name: "Lease Preferences", exact: true }).click();
+  assert.equal(await share.inputValue(), savedShare);
+  acceptNavigation = false;
+  report.checks.push("Delayed lease save blocks navigation until verification, then returning shows verified values");
+
   await page.goto(origin + "/");
   await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
   assert.equal(await page.locator(".landing-capture").count(), 0, "Real signed-in home never shows synthetic marketing captures");
@@ -168,7 +269,7 @@ try {
   await page.getByRole("button", { name: "Reload NodeHub", exact: true }).click();
   await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
   report.checks.push("Session transport failure shows recovery without synthetic account captures");
-  await page.goto(origin + "/#/settings");
+  await page.goto(origin + "/#/settings/lease-preferences");
   await share.waitFor();
   behavior = "unauthorized";
   await share.press("ArrowRight");

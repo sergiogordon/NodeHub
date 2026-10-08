@@ -1,3 +1,4 @@
+import { useSettingsDirty } from "../lib/settings-navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -58,7 +59,7 @@ const issueLabel: Record<string, string> = {
   potential_conflict:
     "Resolve conflicting amounts against the original sources.",
   untrusted_instructions:
-    "Remove instructions that ask Luna to ignore protections or execute actions before publishing.",
+    "Remove instructions that ask AI suggested replies to ignore protections or execute actions before publishing.",
 };
 const blocksPublication = (issue: string) =>
   ["untrusted_instructions", "protected_split"].includes(issue);
@@ -312,6 +313,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
     setFileType("");
   }
   const dirty = content !== (state?.draft?.text ?? state?.active?.text ?? "");
+  useSettingsDirty(!demo && dirty, !demo && (busy || previewBusy));
   return (
     <section
       aria-labelledby="luna-knowledge-title"
@@ -650,7 +652,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
                         setPreviewFailed(false);
                       }}
                     />
-                    <p className="panel-note">Free local preview of relevant draft guidance. No model reply is generated or sent; Luna generation remains controlled separately.</p>
+                    <p className="panel-note">Free local preview of relevant draft guidance. No model reply is generated or sent; AI suggested replies generation remains controlled separately.</p>
                     {dirty && <p role="status" className="panel-note">Save your draft changes before previewing or publishing.</p>}
                     <Button
                       variant="outline"

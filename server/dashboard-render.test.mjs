@@ -1064,7 +1064,7 @@ test("every account page renders its populated read projection", () => {
   const data = { kyc: { status: "verified", verifiedAt: today }, wallet: { licenseLeaseDefaultSharePercentage: 45, licenseLeaseDefaultDurationMonths: 12, licenseLeaseDefaultMinUptimePercentage: 60, licenseMarketplaceOn: false }, messaging: { unreadCount: 2, conversationCount: 4 } };
   const security = render("Account", { data, settings: false });
   assert.match(security, /verified/); assert.match(security, /4 conversations/);
-  const settings = render("Account", { data, settings: true });
+  const settings = render("SettingsWorkspace", { data, missing: [], settings: true });
   assert.match(settings, /45%/); assert.match(settings, /12 months/); assert.match(settings, /60%/); assert.match(settings, /Disabled/);
   assert.match(settings, /Owner share \(UNO\)|Operator \(ULO\) receives 55%/);
   assert.match(settings, /Review changes/);
@@ -1078,7 +1078,7 @@ test("empty account pages do not fabricate activity or balances", () => {
     ["LicenseInventory", inventoryProps({ licenses: [] }), /No licenses returned/],
     ["Bridge", { data: { configuredChainCount: 2, transitAssetCount: 0, requestCount: 0, requests: [] } }, /No bridge requests returned/],
     ["Account", { data: { kyc: null, wallet: null, messaging: null }, settings: false }, /No verification status returned/],
-    ["Account", { data: { wallet: null }, settings: true }, /Lease preferences/],
+    ["SettingsWorkspace", { data: { wallet: null }, missing: [] }, /Lease preferences/],
   ];
   for (const [view, props, expected] of pages) {
     const html = render(view, props);
@@ -1225,7 +1225,7 @@ test("Security and Settings distinguish failed sources from missing account data
   const passedWithoutDate = render("Account", { data: { kyc: { status: "passed", verifiedAt: null }, wallet: null, messaging: null }, settings: false, missing: ["messaging.conversations"] });
   assert.match(passedWithoutDate, /Verification date was not returned/);
   assert.doesNotMatch(passedWithoutDate, /Last verified: —/);
-  const settings = render("Account", { data, settings: true, missing: ["wallet.settings"] });
+  const settings = render("SettingsWorkspace", { data, missing: ["wallet.settings"] });
   assert.match(settings, /temporarily unavailable/);
   assert.doesNotMatch(settings, /Default share|Disabled/);
   assert.match(source, /<Account data=\{data\} missing=\{missing\}/);
