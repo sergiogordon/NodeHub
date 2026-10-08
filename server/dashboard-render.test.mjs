@@ -11,7 +11,7 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
 const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace } from './components/messages-workspace';\nexport { MessageBroadcastPanel } from './components/messages-broadcast';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
-const sourceWithRewardAnalytics = source + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { AutomationWorkspace } from './components/automation-workspace';\nexport { RewardReviewWorkspace } from './components/reward-review-workspace';\nexport { buildRewardAnalytics } from './lib/reward-analytics';\nexport { DailyAllocationsContext, DailyAllocationsProvider, DAILY_ALLOCATIONS_SURFACES, visibleDailyAllocations, settledDailyAllocations } from './components/daily-allocations-provider';\nexport { buildDailyAllocationSeries, parseDailyAllocations } from './lib/daily-allocations';";
+const sourceWithRewardAnalytics = source + "\nexport { CommunityManagerWorkspace } from './components/community-manager';\n" + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { AutomationWorkspace } from './components/automation-workspace';\nexport { RewardReviewWorkspace } from './components/reward-review-workspace';\nexport { buildRewardAnalytics } from './lib/reward-analytics';\nexport { DailyAllocationsContext, DailyAllocationsProvider, DAILY_ALLOCATIONS_SURFACES, visibleDailyAllocations, settledDailyAllocations } from './components/daily-allocations-provider';\nexport { buildDailyAllocationSeries, parseDailyAllocations } from './lib/daily-allocations';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
 const bootstrapSource = readFileSync(new URL("../src/theme-bootstrap.ts", import.meta.url), "utf8");
@@ -1022,6 +1022,9 @@ test("every account page renders its populated read projection", () => {
   assert.doesNotMatch(overview, /Active licenses|NETWORK HEALTH/);
   assert.ok(overview.includes("<title>" + today + ": $1.00 rewards</title>"), "Chart tooltips must contain accessible text");
   assert.match(overview, /7D · UTC/);
+  assert.match(overview, /aria-label="Overview chart period"/);
+  assert.match(overview, /aria-pressed="true"[^>]*>7D/);
+  for (const label of ["30D", "90D", "All time"]) assert.ok(overview.includes(`>${label}</button>`));
   assert.doesNotMatch(overview, /aria-label="Chart period"|Earnings chart type|Earnings view|View earnings data/);
   assert.match(overview, /USD reward value/);
   assert.doesNotMatch(overview, /NaN|undefined|Invalid Date|NDX|manage\.unetwork\.io/);
@@ -1318,4 +1321,20 @@ test("large earnings chart axes stay exact while using compact two-decimal USD l
   assert.match(chart, />\$10\.00Q<\/text>/);
   assert.match(chart, /\$9,007,199,254,740,993\.12/);
   assert.doesNotMatch(chart, /NaN|Infinity|9007199254740993000000/);
+});
+
+
+test("Community Manager is a separate owner workspace with private navigation", () => {
+  const shell = available => render("DashboardShell", {active:"Community Manager",communityAvailable:available,connection:connectionPresentation({authenticated:true,walletReady:true,checking:false,busy:false}),walletLabel:"Synthetic owner",authenticated:true,busy:false,loading:false,onLogout(){},onConnect(){},onRefresh:async()=>{},demoMode:false,children:render("CommunityManagerWorkspace", {available,onUnauthorized(){}})});
+  const owner=shell(true), nonOwner=shell(false);
+  assert.match(owner, /<h1[^>]*>Community Manager<\/h1>/);
+  assert.match(owner, /NodeHub community care/);
+  assert.match(owner, /href="#\/community-manager"[^>]*aria-label="Community Manager"/);
+  assert.match(owner, /Community Manager views/);
+  assert.match(owner, /How Community Manager works/);
+  assert.doesNotMatch(owner, /Filter nodes|Broadcast message/);
+  assert.match(nonOwner, /Owner access required/);
+  assert.doesNotMatch(nonOwner, /aria-label="Community Manager"|Community Manager views/);
+  const broadcast=render("MessageBroadcastPanel", {identity:"owner",revision:0,onUnauthorized(){},onClose(){}});
+  assert.doesNotMatch(broadcast, /Community Manager|community-manager|community\/audience/);
 });

@@ -2,6 +2,7 @@
 @import "./fonts.css";
 @import "./components/overview-dashboard.css";
 @import "./components/messages-workspace.css";
+@import "./components/community-manager.css";
 
 @theme inline {
   --font-sans: "Geist", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;

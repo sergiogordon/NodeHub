@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 const bundle = await build({ stdin: { contents: "export * from './src/lib/reward-format'; export * from './src/lib/earnings-series'; export * from './src/lib/earning-license-series'; export * from './src/lib/chart-paths';", resolveDir: process.cwd(), loader: "ts" }, bundle: true, write: false, platform: "node", format: "cjs", logLevel: "silent" });
 const compiled = { exports: {} };
 new Function("require", "module", "exports", bundle.outputFiles[0].text)(createRequire(import.meta.url), compiled, compiled.exports);
-const { parseMicros, formatRewards, formatRewardsUsd, formatDate, formatTimestampUtc, utcDay, earningsSeries, earningsGeometry, buildEarningLicenseWindows, buildObservedEarningLicenseHistory, linePath, areaPath, DAY_MS } = compiled.exports;
+const { parseMicros, formatRewards, formatRewardsUsd, formatDate, formatTimestampUtc, utcDay, earningsSeries, earningsGeometry, overviewEarningsBuckets, mergeOverviewEarnings, consecutiveOverviewBuckets, buildEarningLicenseWindows, buildObservedEarningLicenseHistory, linePath, areaPath, DAY_MS } = compiled.exports;
 const now = new Date("2026-09-12T12:00:00.000Z");
 const row = (date, amountMicros) => ({ date, amountMicros });
 
@@ -188,4 +188,57 @@ test("long histories preserve every data point with bounded tooltip DOM", () => 
   assert.equal(geometry.plot.length, 5000);
   assert.equal((geometry.markers.match(/M/g) ?? []).length, 5000);
   assert.ok(geometry.tooltipPoints.length <= 121);
+});
+
+test("Overview windows use inclusive UTC dates across timezone/DST/month boundaries", () => {
+  const utcNow = new Date('2026-11-01T23:30:00-08:00');
+  const today = Date.UTC(2026, 10, 2);
+  const data = Array.from({length: 500}, (_, i) => row(new Date(today - i * DAY_MS).toISOString().slice(0,10), String(i + 1)));
+  data.push(row('2026-11-03', '999999999'));
+  for (const [range, days] of [['7D',7],['30D',30],['90D',90],['All',500]]) {
+    const series = earningsSeries(data, range, false, utcNow);
+    assert.equal(series.points.length, days);
+    assert.equal(series.points.at(-1).date, '2026-11-02');
+    assert.equal(series.points[0].timestamp, today - (days - 1) * DAY_MS);
+    assert.equal(series.points.reduce((sum,p)=>sum+p.amountMicros,0n), BigInt(days*(days+1)/2));
+  }
+});
+
+test("Overview weekly/monthly buckets retain every returned day and exact signed/large rewards", () => {
+  for (const [count, granularity] of [[90,'daily'],[200,'weekly'],[5000,'monthly']]) {
+    const data = Array.from({length:count}, (_,i)=>row(new Date(Date.UTC(2026,8,12)-i*DAY_MS).toISOString().slice(0,10), i%2 ? '-999999999999999999' : '1000000000000000000'));
+    const raw = earningsSeries(data, 'All', false, now).points;
+    const grouped = overviewEarningsBuckets(raw);
+    assert.equal(grouped.granularity, granularity);
+    assert.equal(grouped.points.reduce((sum,p)=>sum+p.amountMicros,0n),raw.reduce((sum,p)=>sum+p.amountMicros,0n));
+    assert.deepEqual([...grouped.periods.values()].flatMap(p=>p.dates),raw.map(p=>p.date));
+    if(granularity==='monthly')assert.ok(grouped.points.length<170);
+    if(granularity==='weekly')for(const p of grouped.points)assert.equal(new Date(p.timestamp).getUTCDay(),1);
+  }
+});
+
+test("Overview aggregation never counts unknown amounts as zero or fills unreturned days", () => {
+  const raw = earningsSeries(Array.from({length:200},(_,i)=>row(new Date(Date.UTC(2026,8,12)-i*DAY_MS).toISOString().slice(0,10),i===10?null:'1')).filter((_,i)=>i!==20),'All',false,now).points;
+  const grouped = overviewEarningsBuckets(raw);
+  assert.equal(grouped.points.filter(p=>p.amountMicros===null).length,1);
+  assert.equal([...grouped.periods.values()].flatMap(p=>p.dates).length,199);
+  assert.equal(overviewEarningsBuckets([]).points.length,0);
+});
+
+test("Overview keeps longer statistics history when a bounded allocation read succeeds", () => {
+  const daily=Array.from({length:200},(_,i)=>row(new Date(Date.UTC(2026,8,12)-i*DAY_MS).toISOString().slice(0,10),'1'));
+  const allocations=daily.slice(0,31).map(p=>({...p,amountMicros:'2'}));
+  const combined=earningsSeries(mergeOverviewEarnings(daily,allocations),'All',false,now).points;
+  assert.equal(combined.length,200);
+  assert.equal(combined.reduce((sum,p)=>sum+p.amountMicros,0n),231n);
+  assert.equal(combined[0].amountMicros,1n);
+  assert.equal(combined.at(-1).amountMicros,2n);
+});
+
+test("Aggregated line/area paths break on absent UTC weeks or months",()=>{
+  assert.equal(consecutiveOverviewBuckets(Date.UTC(2026,8,7),Date.UTC(2026,8,14),'weekly'),true);
+  assert.equal(consecutiveOverviewBuckets(Date.UTC(2026,8,7),Date.UTC(2026,8,21),'weekly'),false);
+  assert.equal(consecutiveOverviewBuckets(Date.UTC(2026,0,1),Date.UTC(2026,1,1),'monthly'),true);
+  assert.equal(consecutiveOverviewBuckets(Date.UTC(2026,11,1),Date.UTC(2027,0,1),'monthly'),true);
+  assert.equal(consecutiveOverviewBuckets(Date.UTC(2026,0,1),Date.UTC(2026,2,1),'monthly'),false);
 });

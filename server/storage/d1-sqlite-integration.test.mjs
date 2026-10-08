@@ -140,11 +140,11 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     const names = tables.results.map((row) => row.name).filter((name) => !name.startsWith("sqlite_"));
     assert.deepEqual(names, [
       "accounts", "audit_events", "auth_challenges", "automation_preferences", "automation_runs",
-      "automation_work_items", "billing_events",
+      "automation_work_items", "billing_events", "community_delivery_reservations", "community_jobs", "community_model_reservations", "community_records",
       "dashboard_layouts", "earning_history", "fleet_scan_jobs", "license_index_build_leases",
       "license_index_records",
       "license_index_state", "license_pass_allocations", "license_pass_configs", "license_pass_jobs",
-      "license_pass_pool", "license_pass_reservations", "message_scan_items", "message_scan_runs", "messaging_outbox", "organization_members",
+      "license_pass_pool", "license_pass_reservations", "luna_guide_budget", "luna_guide_files", "luna_guide_jobs", "luna_guide_pages", "luna_guide_sections", "luna_knowledge", "luna_ocr_reservations", "message_scan_items", "message_scan_runs", "messaging_outbox", "organization_members",
       "organizations", "reward_review_cases", "reward_review_draft_cases", "reward_review_draft_evidence",
       "reward_review_drafts", "reward_review_evidence", "reward_review_run_licenses", "sessions", "subscriptions", "support_ai_settings", "support_drafts",
       "support_policy_entries", "support_reply_examples", "support_runs", "support_thread_contexts",

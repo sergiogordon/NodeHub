@@ -1,3 +1,5 @@
+import { LicenseMessagingError } from "../lib/bff-client";
+import { requestCommunitySummary } from "../lib/broadcast-community";
 import { useMessageInbox, type InboxItem } from '../lib/message-inbox';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, LoaderCircle, Megaphone, MessageSquare, RefreshCw, Search, X } from "lucide-react";
@@ -130,8 +132,16 @@ function ScanNotice({ scan, onRetry, onRetryFailed }: { scan: ScanState; onRetry
   return <div className="message-coverage-note" role="status"><span>Scan {run.state} · {run.processedCount.toLocaleString()} of {run.candidateCount.toLocaleString()} processed · {coverage}{run.coverage.reason ? ` (${run.coverage.reason})` : ""}</span>{run.failureCount > 0 && onRetryFailed && <Button size="sm" variant="outline" onClick={onRetryFailed}><RefreshCw size={14} aria-hidden="true" />Retry failed ({run.failureCount})</Button>}</div>;
 }
 
-export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading: _licensesLoading = false, targetPagination, historyContext }: { data?: AccountStatus | null; missing: string[]; scopeKey?: string; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
+export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading: _licensesLoading = false, targetPagination, historyContext, communityAvailable = false }: { communityAvailable?: boolean; data?: AccountStatus | null; missing: string[]; scopeKey?: string; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
   const [mode, setMode] = useState<MessagesMode>("inbox");
+  const [communityReviews, setCommunityReviews] = useState<number | null>(null);
+  useEffect(() => {
+    if (!communityAvailable || !historyContext?.identity) { setCommunityReviews(null);return; }
+    const controller = new AbortController();
+    void requestCommunitySummary(controller.signal).then(value => { if (!controller.signal.aborted) setCommunityReviews(value.unreadReviews); })
+      .catch(error => { if (!controller.signal.aborted && error instanceof LicenseMessagingError && error.status === 401) historyContext.onUnauthorized(); });
+    return () => controller.abort();
+  },[communityAvailable,historyContext?.identity,historyContext?.revision,historyContext?.onUnauthorized]);
   const [filter, setFilter] = useState<InboxFilter>("needs_reply");
   const [selected, setSelected] = useState<License | null>(null);
   const [conversationBusy, setConversationBusy] = useState(false);
@@ -315,6 +325,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
       <div><h2>Messages</h2></div>
       <div className="message-inbox-header-actions">
         <Button size="sm" variant="outline" disabled={!historyContext || inbox.loading || conversationBusy} onClick={() => void inbox.refresh()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
+        {communityAvailable && communityReviews !== null && communityReviews > 0 && <Button asChild size="sm" variant="outline"><a href="#/community-manager">Community Manager reviews ({communityReviews})</a></Button>}
         <details className="message-tools"><summary>More actions</summary><div>
           <Button size="sm" variant="ghost" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}><MessageSquare size={15} aria-hidden="true" />{scan.status === "loading" ? "Scanning…" : "Prepare all drafts"}</Button>
           {historyContext && <Button size="sm" variant="ghost" disabled={conversationBusy} onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />{mode === "broadcast" ? "Back to messages" : "New broadcast"}</Button>}

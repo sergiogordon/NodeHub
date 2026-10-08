@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createOpenAIResponsesProvider } from "./openai-responses.mjs";
 import { SUPPORT_COURTESY_INSTRUCTIONS } from "../support-reply-courtesy.mjs";
 import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
-import { CCV_SUPPORT_RUNTIME_SKILL } from "../support-knowledge.mjs";
+import { PROTECTED_KNOWLEDGE_RULES } from "../luna-knowledge.mjs";
 
 const countedFetch = impl => async (url, options) => url.endsWith("/input_tokens") ? { ok: true, json: async () => ({ input_tokens: 16000 }) } : impl(url, options);
 
@@ -20,7 +20,7 @@ test("Luna request is stateless, strict, bounded, and does not grant tools", asy
     assert.equal(options.redirect, "manual");
     sent = JSON.parse(options.body);
     return { ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({
-      replyNeeded: true, intent: "low_rewards", issueSummary: "Low rewards", customerDraft: "I hear you.\n\nRegards, Serg",
+      replyNeeded: true, intent: "low_rewards", issueSummary: "Low rewards", customerDraft: "I hear you.\n\nRegards",
       escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: ["low-rewards"], claimSupport: [],
       toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false },
     }) }] }] }) };
@@ -32,7 +32,7 @@ test("Luna request is stateless, strict, bounded, and does not grant tools", asy
   assert.equal(result.usage.calls.length, 2);
   assert.equal(sent.text.format.strict, true);
   assert.equal(sent.tools, undefined);
-  assert.equal(result.draft, "I hear you.\n\nRegards, Serg");
+  assert.equal(result.draft, "I hear you.\n\nRegards");
   assert.deepEqual(result.citedPolicyIds, ["low-rewards"]);
 });
 
@@ -44,7 +44,7 @@ test("refusals and invented source IDs remain unavailable", async () => {
 });
 
 const tone = { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false };
-const output = { replyNeeded: true, intent: "uptime", issueSummary: "Reporting problem", customerDraft: "I understand why this is frustrating. Thanks for the update.\n\nRegards, Serg", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: [], claimSupport: [], toneCheck: tone };
+const output = { replyNeeded: true, intent: "uptime", issueSummary: "Reporting problem", customerDraft: "I understand why this is frustrating. Thanks for the update.\n\nRegards", escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: [], claimSupport: [], toneCheck: tone };
 const response = value => ({ ok: true, json: async () => ({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100, output_tokens_details: { reasoning_tokens: 20 } }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(value) }] }] }) });
 
 test("completed refusals retain a fixed diagnostic in either phase without leaking refusal content or retrying", async () => {
@@ -170,7 +170,7 @@ test("hardware model acknowledgments are safe while internal AI details remain b
 });
 
 test("a grounded greeting using today reaches the separate tone review and yields an editable draft", async () => {
-  for (const draft of ["Hi! How can I help you today?\n\nRegards, Serg", "Hi there, how can I help you today? Best, Serg"]) {
+  for (const draft of ["Hi! How can I help you today?\n\nRegards", "Hi there, how can I help you today? Best"]) {
   let calls = 0;
   const claim = draft.includes("Hi there") ? "how can I help you today?" : "How can I help you today?";
   const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => { calls++; return response({ ...output, customerDraft: draft, claimSupport: [{ claim, sourceIds: ["greeting-message"] }] }); }) });
@@ -208,7 +208,7 @@ test("APK ordering needs supplied policy support and no greeting bypasses ground
 });
 
 test("both provider phases share reviewed courtesy and quote-equivalent spans without replacing the draft", async () => {
-  const customerDraft = 'Hi there, it’s showing “Loading”. Happy to help! Best, Serg';
+  const customerDraft = 'Hi there, it’s showing “Loading”. Happy to help! Best';
   const requests = [];
   const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async (_url, options) => {
     requests.push(JSON.parse(options.body));
@@ -222,14 +222,14 @@ test("both provider phases share reviewed courtesy and quote-equivalent spans wi
 
 test("tone revisions require new claim spans and still reject added facts or names", async () => {
   const initialDraft = "Please restart the app.";
-  const revisedDraft = "You're welcome! Restart the app and check its status. Let me know if you need anything else! Best, Serg";
+  const revisedDraft = "You're welcome! Restart the app and check its status. Let me know if you need anything else! Best";
   const packet = { ...request, policies: [{ policyId: "app-guide", content: "Restart the app and check its status." }] };
   const initial = { ...output, customerDraft: initialDraft, usedPolicyIds: ["app-guide"], claimSupport: [{ claim: initialDraft, sourceIds: ["app-guide"] }] };
   for (const [customerDraft, claimSupport, succeeds] of [
     [revisedDraft, [{ claim: "Restart the app and check its status.", sourceIds: ["app-guide"] }], true],
     [revisedDraft, initial.claimSupport, false],
-    ["You're welcome! Your withdrawal is queued. Best, Serg", [{ claim: "Your withdrawal is queued.", sourceIds: ["app-guide"] }], false],
-    ["Hi Mark, thanks for the update! Best, Serg", [], false],
+    ["You're welcome! Your withdrawal is queued. Best", [{ claim: "Your withdrawal is queued.", sourceIds: ["app-guide"] }], false],
+    ["Hi Mark, thanks for the update! Best", [], false],
   ]) {
     let calls = 0;
     const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? initial : { ...output, customerDraft, usedPolicyIds: ["app-guide"], claimSupport, toneCheck: { ...tone, revised: true } })) });
@@ -249,7 +249,7 @@ test("a separate tone revision checks care without forced cheerfulness or promis
   assert.equal(calls.length, 2);
   assert.equal(JSON.parse(calls[0].input).phase, "draft"); assert.equal(JSON.parse(calls[1].input).phase, "tone_review");
   assert.equal(JSON.parse(calls[1].input).initialDraft.customerDraft, "Check the app.");
-  assert.match(calls[1].instructions, /Do not force cheerful language/); assert.match(calls[1].instructions, /## ScoutQuest/);
+  assert.match(calls[1].instructions, /Do not force cheerful language/); assert.match(calls[1].instructions, /Actual account configuration alone determines splits/);
   assert.equal(result.toneCheck.revised, true); assert.doesNotMatch(result.draft, /Congrats|guarantee|will be fixed/);
 });
 
@@ -269,7 +269,7 @@ test("tone review input stays bounded when the first draft approaches the contex
   let calls = 0;
   const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => { calls++; return response({ ...output, customerDraft: "Thanks for the update. ".repeat(180) }); }) });
   const base = { ...request, extra: "" };
-  base.extra = "x".repeat(64000 - CCV_SUPPORT_RUNTIME_SKILL.length - JSON.stringify({ ...base, phase: "draft", initialDraft: null }).length - 100);
+  base.extra = "x".repeat(64000 - PROTECTED_KNOWLEDGE_RULES.length - JSON.stringify({ ...base, phase: "draft", initialDraft: null }).length - 100);
   const result = await provider.generate(base);
   assert.equal(calls, 1); assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_INPUT_TOO_LARGE");
 });
@@ -324,8 +324,8 @@ test("unknown, oversized and failed token counts never cross the generation boun
 test("full serialized UTF-8 requests are bounded before any transmission, including multibyte text", async () => {
   let calls = 0;
   const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: async () => { calls++; throw new Error("must not transmit"); } });
-  const packet = { ...request, extra: "汉".repeat(26000) };
-  assert.ok(JSON.stringify(packet).length + CCV_SUPPORT_RUNTIME_SKILL.length < 64000);
+  const packet = { ...request, extra: "\u754c".repeat(46000) };
+  assert.ok(JSON.stringify(packet).length + PROTECTED_KNOWLEDGE_RULES.length < 64000);
   const result = await provider.generate(packet);
   assert.equal(result.errorCode, "MODEL_INPUT_TOO_LARGE"); assert.equal(calls, 0);
 });

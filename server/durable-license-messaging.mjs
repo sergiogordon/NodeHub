@@ -17,7 +17,7 @@ export const messagingInputHash = record => digest((record?.messages ?? []).map(
  * Unknown outcomes stay blocked until exact owner-scoped readback proves them.
  */
 export function createDurableLicenseMessaging(dependencies) {
-  const { sessions, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, outbox, now = Date.now } = dependencies;
+  const { sessions, sessionProof, readOwnedMessagingTarget, readMessagingConversation, request, authorizeDraftDelivery, onContactClaim, beforeDispatch, outbox, now = Date.now } = dependencies;
   if (!outbox || typeof sessions?.confirmationSessionKey !== "function") throw failed("MESSAGING_STORAGE_UNAVAILABLE", 503);
   const reader = createLicenseMessaging({ ...dependencies, liveAccepted: false, idempotencyAccepted: false });
   const sessionKey = (context, session) => sessions.confirmationSessionKey(context, session);
@@ -110,11 +110,24 @@ export function createDurableLicenseMessaging(dependencies) {
     if (messagingInputHash(before) !== value.inputHash) throw failed("MESSAGING_INPUT_CHANGED");
     record = await outbox.transition(record, "dispatching");
     try {
+      let knowledgeGuard;
       if (await sessions.requireSession(context) !== session) throw failed("SIGN_IN_REQUIRED", 401);
       if (value.supportRunId) {
         if (typeof authorizeDraftDelivery !== "function") throw failed("SUPPORT_RUN_DELIVERY_INVALID");
-        await authorizeDraftDelivery({ session, runId: value.supportRunId, licenseId: value.licenseId, body: value.body });
+        knowledgeGuard = (await authorizeDraftDelivery({ session, runId: value.supportRunId, licenseId: value.licenseId, body: value.body }))?.knowledgeGuard;
       }
+      sessions.assertCurrentSession(context, session);
+      // When community review is explicitly released, operator and support
+      // sends share its recipient cooldown. Persist before any provider write;
+      // an uncertain send therefore also suppresses proactive follow-ups.
+      if (onContactClaim) await onContactClaim(session, current.target);
+      // Internal community delivery uses this final guard after its durable
+      // contact reservation. It is never supplied by a browser request.
+      if (beforeDispatch) await beforeDispatch(session, current.target);
+      // Knowledge may change while the shared contact reservation awaits D1.
+      // Fence its checked revision after every asynchronous pre-send callback.
+      if (sessionProof) await outbox.fenceDispatch(record, sessionProof(session), knowledgeGuard);
+      else if (knowledgeGuard !== undefined) throw failed('MESSAGING_SESSION_BINDING_UNAVAILABLE',503);
       sessions.assertCurrentSession(context, session);
     } catch (error) {
       await outbox.transition(record, "rejected");

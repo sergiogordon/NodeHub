@@ -45,7 +45,7 @@ await new Promise(resolve => bff.listen(0, "127.0.0.1", resolve));
 let vite, browser;
 const report = { evidence: "Local provider simulation through real wallet authentication, BFF, provider transport and rendered UI", checks: [], layouts: [], browserErrors: [] };
 try {
-  vite = await createViteServer({ configFile: false, plugins: [(await import("@vitejs/plugin-react")).default(), (await import("@tailwindcss/vite")).default()], server: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": { target: `http://127.0.0.1:${bff.address().port}`, changeOrigin: false } } } });
+  vite = await createViteServer({ configFile: false, cacheDir: `${out}/vite-cache`, plugins: [(await import("@vitejs/plugin-react")).default(), (await import("@tailwindcss/vite")).default()], server: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": { target: `http://127.0.0.1:${bff.address().port}`, changeOrigin: false } } } });
   await vite.listen();
   browser = await chromium.launch({ headless: true, channel: process.env.PW_CHANNEL ?? "chrome" });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce", colorScheme: "dark" });

@@ -50,7 +50,7 @@ describe("support brain context and retrieval", () => {
       "Please share the period and I will review the provider record.",
       "I checked the app and restarted the node.",
     ));
-    assert.deepEqual(summary.issueHistory, ["missing_incorrect_rewards (escalation)", "ccv_vs_unetwork (general)"]);
+    assert.deepEqual(summary.issueHistory, ["missing_incorrect_rewards (escalation)", "uno_vs_unetwork (general)"]);
     assert.match(summary.troubleshooting[0], /restarted/);
     assert.match(summary.commitments[0], /share the period/);
     assert.equal(summary.escalationStatus, "review_required");
@@ -165,7 +165,7 @@ describe("support brain drafting and feedback", () => {
     assert.equal(result.state, "hold");
     assert.equal(result.draft, null);
     assert.equal(result.escalationRecommendation.recommended, true);
-    assert.ok(result.provenance.providedSourceIds.includes("failed-withdrawals"));
+    assert.ok(result.provenance.providedSourceIds.includes(SUPPORT_POLICY_PACK.find(p => p.category === "failed_withdrawals").policyId));
     assert.deepEqual(result.provenance.policyVersionIds, []);
     assert.ok(result.decisionDetails.policy.some(policy => policy.category === "failed_withdrawals"));
   });
@@ -191,7 +191,7 @@ describe("support brain drafting and feedback", () => {
 
 it("keeps the source policy pack complete for the required support categories", () => {
   const categories = new Set(SUPPORT_POLICY_PACK.map(policy => policy.category));
-  for (const category of ["withdrawals", "low_rewards", "uptime", "no_tasks_calls", "bind_unbind_rebind", "attestation", "login_access", "missing_incorrect_rewards", "failed_withdrawals", "scout_runner_scoutquest", "ccv_vs_unetwork", "five_dollar_match", "inactivity_license_rules", "escalation_routing"]) {
+  for (const category of ["withdrawals", "low_rewards", "uptime", "no_tasks_calls", "bind_unbind_rebind", "attestation", "login_access", "missing_incorrect_rewards", "failed_withdrawals", "scout_runner_scoutquest", "uno_vs_unetwork", "inactivity_license_rules", "escalation_routing"]) {
     assert.equal(categories.has(category), true, category);
   }
 });

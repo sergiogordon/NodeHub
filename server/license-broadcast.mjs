@@ -149,6 +149,32 @@ async function mapPool(items, concurrency, worker) {
   return results;
 }
 
+let communityIdCollator;
+function communityCandidates(identities, afterLicenseId) {
+  // Preserve localeCompare's default ordering and stable ties. Only the next
+  // four candidates need ordering/aliases; the complete scan still proves the
+  // exact unique bound/leased total and whether another page exists.
+  const compare = (communityIdCollator ??= new Intl.Collator()).compare;
+  const seen = new Set(), selected = [];
+  let total = 0, remaining = 0;
+  for (const identity of identities) {
+    if (!identity || typeof identity.id !== "string" || !identity.id || seen.has(identity.id)) continue;
+    seen.add(identity.id);
+    if (identity.isBound !== true || identity.isLeased !== true) continue;
+    total++;
+    if (afterLicenseId !== null && compare(identity.id, afterLicenseId) <= 0) continue;
+    remaining++;
+    let index = selected.length;
+    while (index > 0 && compare(identity.id, selected[index - 1].id) < 0) index--;
+    if (index < 4) {
+      selected.splice(index, 0, identity);
+      if (selected.length > 4) selected.pop();
+    }
+  }
+  return { total, hasNext: remaining > selected.length,
+    checked: selected.map(identity => ({ licenseId: identity.id, alias: safeAlias(identity.alias) })) };
+}
+
 export function createMessagingBroadcast({
   sessions,
   readMessagingOptIn,
@@ -194,27 +220,31 @@ export function createMessagingBroadcast({
    * Every checked license lands in exactly one bucket, so
    * `eligible + excluded + unresolved === checked` always holds.
    */
-  async function resolveAudience(context, audienceId) {
-    const session = await currentSession(context);
+  async function resolveAudience(context, audienceId, communityPage = null) {
+    const session = communityPage?.session ?? await currentSession(context);
     limit(session);
     const optedIn = await readMessagingOptIn(session);
     if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
     const identities = await readLicenseIdentities(session);
     if (!Array.isArray(identities)) throw new ProviderError("MESSAGING_BROADCAST_SOURCE_INVALID", 502);
 
-    const seen = new Set();
-    const candidates = [];
-    for (const identity of identities) {
-      if (!identity || typeof identity.id !== "string" || !identity.id || seen.has(identity.id)) continue;
-      seen.add(identity.id);
-      if (identity.isBound !== true || identity.isLeased !== true) continue;
-      candidates.push({ licenseId: identity.id, alias: safeAlias(identity.alias) });
+    let total, checked, hasNext;
+    if (communityPage) {
+      ({ total, checked, hasNext } = communityCandidates(identities, communityPage.afterLicenseId));
+    } else {
+      const seen = new Set();
+      const candidates = [];
+      for (const identity of identities) {
+        if (!identity || typeof identity.id !== "string" || !identity.id || seen.has(identity.id)) continue;
+        seen.add(identity.id);
+        if (identity.isBound !== true || identity.isLeased !== true) continue;
+        candidates.push({ licenseId: identity.id, alias: safeAlias(identity.alias) });
+      }
+      // Broadcasts retain their alias ordering and representative selection.
+      candidates.sort((left, right) => (left.alias ?? "").localeCompare(right.alias ?? "") || left.licenseId.localeCompare(right.licenseId));
+      total = candidates.length;
+      checked = candidates.slice(0, maxRecipients);
     }
-    // Deterministic order, so two identical accounts select the same
-    // representative licenses and the same sample.
-    candidates.sort((left, right) => (left.alias ?? "").localeCompare(right.alias ?? "") || left.licenseId.localeCompare(right.licenseId));
-
-    const checked = candidates.slice(0, maxRecipients);
     const classified = await mapPool(checked, concurrency, async (candidate) => {
       let rows;
       try {
@@ -266,7 +296,7 @@ export function createMessagingBroadcast({
       recipients.push({ licenseId: result.licenseId, alias: result.alias });
     }
 
-    const truncated = candidates.length > checked.length;
+    const truncated = total > checked.length;
     const coverageState = truncated || unresolved > 0 ? "partial" : "complete";
     const coverageReason = truncated && unresolved > 0 ? "audience_truncated_and_unresolved"
       : truncated ? "audience_truncated"
@@ -274,7 +304,7 @@ export function createMessagingBroadcast({
       : undefined;
     const audience = {
       id: audienceId,
-      boundLeasedLicenses: candidates.length,
+      boundLeasedLicenses: total,
       checkedLicenses: checked.length,
       eligibleLicenses: recipients.length,
       // Several bound licenses can be leased to the same operator, so the
@@ -289,6 +319,7 @@ export function createMessagingBroadcast({
     };
     return {
       session,
+      ...(communityPage ? { nextCursor: hasNext ? checked.at(-1).licenseId : null } : {}),
       audience,
       recipients,
       excluded,
@@ -303,13 +334,13 @@ export function createMessagingBroadcast({
       // `totalLicenses - eligible` always reconciles with it, truncated
       // candidates included. `audience.excludedLicenses` stays the narrower
       // concrete number of checked licenses that were classified out.
-      counts: { totalLicenses: candidates.length, eligible: recipients.length, excluded: candidates.length - recipients.length },
+      counts: { totalLicenses: total, eligible: recipients.length, excluded: total - recipients.length },
       // The aggregated breakdown over the same licenses the per-license
       // `excluded` list names, plus the buckets that list cannot hold.
       exclusions: [
         ...[...exclusionCounts].map(([reason, count]) => ({ reason, count })),
         ...(unresolved > 0 ? [{ reason: ELIGIBILITY_UNAVAILABLE_REASON, count: unresolved }] : []),
-        ...(truncated ? [{ reason: TRUNCATED_REASON, count: candidates.length - checked.length }] : []),
+        ...(truncated ? [{ reason: TRUNCATED_REASON, count: total - checked.length }] : []),
       ].sort((left, right) => right.count - left.count || left.reason.localeCompare(right.reason)),
       partial: coverageState !== "complete",
       sources: [
@@ -405,5 +436,20 @@ export function createMessagingBroadcast({
     throw new ProviderError("LIVE_BROADCAST_NOT_ACCEPTED", 503);
   }
 
-  return Object.freeze({ audience, preview, confirm });
+  // Community planning uses the same owned bound/leased audience and provider
+  // restrictions. Four candidates per request leave room for fresh per-thread
+  // reads. Cross-page duplicates are stopped by the durable recipient barrier.
+  async function communityAudience(context, afterLicenseId = null) {
+    if (afterLicenseId !== null && (typeof afterLicenseId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(afterLicenseId))) throw new ProviderError('COMMUNITY_CURSOR_INVALID', 400);
+    const resolved = await resolveAudience(context, MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, { afterLicenseId });
+    return { recipients: resolved.recipients, excluded: resolved.excluded, unresolved: resolved.audience.unresolvedLicenses, nextCursor: resolved.nextCursor,
+      checked: resolved.audience.checkedLicenses, total: resolved.audience.boundLeasedLicenses };
+  }
+  async function communityAudienceForSession(session, afterLicenseId = null) {
+    if (afterLicenseId !== null && (typeof afterLicenseId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(afterLicenseId))) throw new ProviderError('COMMUNITY_CURSOR_INVALID', 400);
+    const resolved = await resolveAudience(null, MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, { afterLicenseId, session });
+    return { recipients: resolved.recipients, excluded: resolved.excluded, unresolved: resolved.audience.unresolvedLicenses, nextCursor: resolved.nextCursor,
+      checked: resolved.audience.checkedLicenses, total: resolved.audience.boundLeasedLicenses };
+  }
+  return Object.freeze({ audience, preview, confirm, communityAudience, communityAudienceForSession });
 }

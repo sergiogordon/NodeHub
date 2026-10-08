@@ -331,6 +331,11 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     // handle while it is in flight; never let the captured bearer cross the
     // provider boundary after that local revocation has completed.
     if (!candidateId || sessions.get(candidateId) !== candidate || candidate.expires <= now() || candidate.accessExpires <= now() + 30_000) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+    // A warm Worker may still cache a handle another Worker logged out.
+    // Use the same direct durable revocation check as browser requireSession.
+    try { await assertActive(candidateId,candidate,candidate.origin); }
+    catch(error) { if(error.code==='SIGN_IN_REQUIRED')throw new ProviderError('PROVIDER_SESSION_UNAVAILABLE',503);throw error; }
+    if (candidate.accessExpires <= now()+30000) throw new ProviderError('PROVIDER_SESSION_UNAVAILABLE',503);
     ensureTenant(candidate);
     if (candidate.tenantId !== tenantId) throw new ProviderError("UPSTREAM_SUBJECT_MISMATCH", 401);
     return candidate;
@@ -405,7 +410,19 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     return createHash("sha256").update(JSON.stringify([context.origin, readCookie(context.origin, "session", context.cookieHeader)])).digest("hex");
   }
 
-  return Object.freeze({ challenge, verify, requireSession, currentSession, assertCurrentSession, confirmationSessionKey, requireTenantSession, session, logout });
+  function assertCurrentTenantSession(tenantId, expected) {
+    purge();
+    if (expected?.tenantId !== tenantId || ![...sessions.values()].some(s=>s===expected && s.expires>now() && s.accessExpires>now()+30000)) throw new ProviderError('PROVIDER_SESSION_UNAVAILABLE',503);
+    ensureTenant(expected);
+  }
+  function tenantSessionProof(tenantId,expected) {
+    assertCurrentTenantSession(tenantId,expected);
+    const entry=[...sessions.entries()].find(([,s])=>s===expected);
+    // Internal D1 fence only: never returned by an HTTP endpoint or persisted
+    // in a community job. The active session is proven again by SQL at claim.
+    return {id:entry[0]};
+  }
+  return Object.freeze({ challenge, verify, requireSession, currentSession, assertCurrentSession, assertCurrentTenantSession, tenantSessionProof, confirmationSessionKey, requireTenantSession, session, logout });
 }
 
 // The per-isolate creation bound, exported alongside the file store's

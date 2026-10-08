@@ -41,7 +41,7 @@ function harness(t) {
       return { message };
     },
   };
-  const service = () => createDurableLicenseMessaging({ ...dependencies, outbox: createD1MessagingOutbox({ db, storageKey: "ab".repeat(32), now: () => state.now }) });
+  const service = (options = {}) => createDurableLicenseMessaging({ ...dependencies, outbox: createD1MessagingOutbox({ db, storageKey: "ab".repeat(32), now: () => state.now }), ...options });
   const preview = instance => instance.preview({}, { ...selection, body: "Reviewed synthetic reply" });
   return { db, state, dependencies, service, preview };
 }
@@ -142,6 +142,30 @@ test("final model delivery consent and synchronous session guards survive the du
     assert.equal(h.state.sends, 0);
     assert.equal((await h.db.prepare("SELECT state FROM messaging_outbox").first()).state, "rejected");
   }
+});
+
+test("shared community contact is persisted before sending and failure closes the provider boundary", async t => {
+  const failed = harness(t);
+  const blocked = failed.service({ onContactClaim: async () => { throw new ProviderError("COMMUNITY_STATE_CHANGED", 409); } });
+  const pending = await failed.preview(blocked);
+  await assert.rejects(blocked.confirm({}, { confirmationId: pending.confirmationId }), { code: "COMMUNITY_STATE_CHANGED" });
+  assert.equal(failed.state.sends, 0);
+  assert.equal((await failed.db.prepare("SELECT state FROM messaging_outbox").first()).state, "rejected");
+
+  const uncertain = harness(t); uncertain.state.mode = "no-change";
+  let contactRecorded = false;
+  const service = uncertain.service({ onContactClaim: async (session, target) => {
+    assert.equal(uncertain.state.sends, 0);
+    assert.equal(session.tenantId, uncertain.state.session.tenantId);
+    assert.equal(target.eligibility.uloUserId, uncertain.state.expectedParticipant);
+    contactRecorded = true;
+  } });
+  uncertain.state.beforeSend = async () => assert.equal(contactRecorded, true);
+  const preview = await uncertain.preview(service);
+  assert.equal((await service.confirm({}, { confirmationId: preview.confirmationId })).state, "unconfirmed");
+  assert.equal(contactRecorded, true);
+  assert.equal((await service.confirm({}, { confirmationId: preview.confirmationId })).state, "unconfirmed");
+  assert.equal(uncertain.state.sends, 1);
 });
 
 test("transcript ordering does not alter binding, while a delayed old message cannot prove a new send", async t => {

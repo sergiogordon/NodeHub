@@ -1,0 +1,15 @@
+{
+  "scope": "local production text-only Luna components, authenticated BFF and SQLite; zero extraction/model calls",
+  "checks": [
+    "Text save, source evidence, free preview, explicit publish, published content remains editable",
+    "Text-only 58292-byte Markdown: complete source, 10 blocks reviewed, free preview and explicit publication; no OCR/model calls",
+    "Archive returns to shared guidance only"
+  ],
+  "layouts": [
+    375,
+    768,
+    1280,
+    1440
+  ],
+  "browserErrors": []
+}

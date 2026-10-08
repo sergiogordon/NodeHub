@@ -83,6 +83,9 @@
         // Requires separately verified 0017/0018 schema. Every account remains
         // off until its owner submits a key and accepts data/spend terms.
         "SUPPORT_ASSIST_SELF_SERVICE": "1",
+        // Text-first rollout: block all PDF/image decoding and OCR dispatch.
+        // Complete text/Markdown guides remain available for reviewed migration.
+        "SUPPORT_KNOWLEDGE_TEXT_ONLY": "1",
         // Requires separately verified 0019 outbox and both duplicate indexes.
         // Every message still needs exact human review and Send confirmation.
         "NODEHUB_REVIEWED_MESSAGING": "1",
@@ -143,6 +146,14 @@
         // Requires separately verified 0017/0018 schema. Every account remains
         // off until its owner submits a key and accepts data/spend terms.
         "SUPPORT_ASSIST_SELF_SERVICE": "1",
+        // Text-first rollout: block all PDF/image decoding and OCR dispatch.
+        // Complete text/Markdown guides remain available for reviewed migration.
+        "SUPPORT_KNOWLEDGE_TEXT_ONLY": "1",
+        // Exact verified tenant: human community review only. The global
+        // NODEHUB_COMMUNITY_REVIEW flag remains absent; other owners are denied.
+        // Source-controlled background planning and delivery remain disabled.
+        "NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b",
+        "NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b",
         // Requires separately verified 0019 outbox and both duplicate indexes.
         // Every message still needs exact human review and Send confirmation.
         "NODEHUB_REVIEWED_MESSAGING": "1",

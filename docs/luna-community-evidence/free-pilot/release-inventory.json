@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 2,
+  "status": "focused-audience-cpu-package-not-deployed-by-cloud",
+  "reviewedApplicationCommit": "aba954b43dd7ebbc4838736b685c35362f732bff",
+  "reviewedApplicationFullTree": "c78b8ae4b8e00c0d46478b4952563671c955638d",
+  "baselineMain": "072d17efa426de2de72962aceab39f2e162be71c",
+  "releaseHeadLocation": "Exact docs-only child head and full tree are announced in draft PR #62 and the final Mac handoff. Verify only docs changed against reviewedApplicationCommit; do not deploy the superseded release.",
+  "unchangedApplicationObjects": {
+    "server": "82ada72b1f0fe4cd116ac585dca4492a271cafe0",
+    "src": "b1dd81c5e68f208ea4756de455859d243b5cb676",
+    "migrations": "dc100c936db223f6e33abf30ea799f72310a9ef4",
+    "support": "b20371288b33017775927f7c62f42dcb9bea5bfa",
+    "scripts": "bb78a71ac326ca6972da02d02173563d1e27ab42",
+    ".github": "ec79a7f45474c1b9b04990914e08accf964bb1cf",
+    "package.json": "ef8fc36630f732af457dc2e1a460636bb17398f2",
+    "package-lock.json": "72767c6e930907b08dfa231fd90f63093175c5d2",
+    "wrangler.jsonc": "d2541c16d215e9d0a279fda9e0379f3e7d68eae9"
+  },
+  "migrationOrder": [
+    {
+      "order": 1,
+      "path": "migrations/0020_luna_knowledge.sql",
+      "sha256": "c93b3fae2fead197244d738095a746214f1d52eaa32078637e075acf3d1c6475",
+      "blob": "34e5264afe33892eaa7bbcc67b58612b510f932f"
+    },
+    {
+      "order": 2,
+      "path": "migrations/0021_luna_guides.sql",
+      "sha256": "3f2f068f906cdaf9d4bc4a502dbf5b2ca2e7f3f5c4c5da84ccb89a1a8aaf34c9",
+      "blob": "e6f250187459527d173718b906d52e6f75cd7432"
+    },
+    {
+      "order": 3,
+      "path": "migrations/0022_google_vision_reservations.sql",
+      "sha256": "a0f93e86521823963d6bca03c6058804c605c65ce91a51e2c903064c70c7df62",
+      "blob": "1242543fe1da63ebabfa0eb5cdef5ebf99d44793"
+    },
+    {
+      "order": 4,
+      "path": "migrations/0023_broadcast_community.sql",
+      "sha256": "745e2ab888493d0607048b89c153149a055ea4e0022815403f7beb1609352140",
+      "blob": "18e05b55b2140659a7be4dcc0a9c812c25d497d0"
+    },
+    {
+      "order": 5,
+      "path": "migrations/0024_community_delivery_reservations.sql",
+      "sha256": "c112124e3f45e8a8a232b8ba766b1bc0d3a834339640caa8207f398e66858c47",
+      "blob": "f3815969909d54a6d9500b1948baeb3fedc755ce"
+    }
+  ],
+  "preservedSourceInventory": [
+    {
+      "path": "support/knowledge/unetwork-ccv-support.md",
+      "bytes": 31302,
+      "sha256": "e95cf3114a4961c1ace62afd9404ba11cbe7c5f3a5d5f80397eb9e4439a22d14",
+      "blob": "9e917011213e72fd9b1c8e1cfd16933edc349195",
+      "baselineBlob": "9e917011213e72fd9b1c8e1cfd16933edc349195"
+    },
+    {
+      "path": "support/knowledge/runtime-skill.json",
+      "bytes": 32540,
+      "sha256": "4028549089cbdd91a0a063d6aaf9d299755c75249db765b8c2092cb45e7fb35b",
+      "blob": "6d0aa023efe106b4b93230170a1b1f42b1cbaba4",
+      "baselineBlob": "6d0aa023efe106b4b93230170a1b1f42b1cbaba4"
+    },
+    {
+      "path": "support/knowledge/ccv-2026-09-29.json",
+      "bytes": 7819,
+      "sha256": "39d472dec623dd4219f80ea250c56c712404eb5303594abde9e7697dcc8cf6c4",
+      "blob": "79c501a70b4febb92088c453a5c2fbad0e97ed4e",
+      "baselineBlob": "79c501a70b4febb92088c453a5c2fbad0e97ed4e"
+    },
+    {
+      "path": "support/knowledge/manifest.json",
+      "bytes": 2032,
+      "sha256": "bc99287db4a523730a9e9b7a8589be1b6dcac0ab6e80d678f1376501d6c10d78",
+      "blob": "bfe16c9a676c9d69cc27b4ec90b664596b7ed00f",
+      "baselineBlob": "bfe16c9a676c9d69cc27b4ec90b664596b7ed00f"
+    }
+  ],
+  "reconciliation": {
+    "path": "docs/ccv-private-reconciliation.json",
+    "sha256": "887af2e35ca235834a5caefa945f4b743812abb7026c29adac77a3fbee8bd426",
+    "items": 135,
+    "ownerDecisionsPublished": false
+  },
+  "publishedEvidence": [
+    {
+      "path": "docs/luna-community-evidence/free-pilot/current-empty-control.json",
+      "sha256": "3eb83a1f9d9582378e06a418e03bd05e1b31e51745a71862b11dd1b5b725b4c5"
+    },
+    {
+      "path": "docs/luna-community-evidence/free-pilot/current-final.json",
+      "sha256": "2f9355663eb43be3d95819537bc1ebeb7fd528ea1ce4cd4df518efe29b9a36fd"
+    },
+    {
+      "path": "docs/luna-community-evidence/free-pilot/decision.md",
+      "sha256": "4ed0f3ef0e3f402a6f907ebba42ae7de980a8789c90a9bcf35c09f2088fd05bb"
+    },
+    {
+      "path": "docs/luna-community-evidence/free-pilot/main-control.json",
+      "sha256": "3933ba5f045c411efeceb0237ba14b4e1bb89f03b69ee8d86b9f3587fb8360fc"
+    },
+    {
+      "path": "docs/luna-community-evidence/free-pilot/summary.json",
+      "sha256": "a6c79a647a78546c5aa06f9b308846df1ab48158554719354516f58e5a8fdf53"
+    },
+    {
+      "path": "docs/luna-community-evidence/owner-review-access.json",
+      "sha256": "4a62a7b81d757b42f18f3e0a818ceb72fc722f974fb79374887318ac3c3b17e4"
+    },
+    {
+      "path": "docs/luna-community-free-pilot-release.md",
+      "sha256": "e58110c5d82207507212e90ac2ed01c8b0d9f0c39dba9156819088f246325ee8"
+    },
+    {
+      "path": "docs/ulo-community-manager.md",
+      "sha256": "3ada2e7879b12873bc013927e8320e53aaec5e9d633c71892318232e9a619115"
+    },
+    {
+      "path": "docs/luna-community-evidence/audience-capacity-optimization.json",
+      "sha256": "cae27988b19e8e1699f1d0467ce9935c6a59d2289866b89b8c6ef582158295ad"
+    }
+  ],
+  "releaseAuthorization": "Owner-only Free pilot approved. Mac reports b8 deployment and migrations complete; evaluation paused after audience CPU 51/532 ms. Mac owns focused replacement release and actual CPU evaluation. Cloud publishes only reviewed source/evidence. No schema undo/reapply, inference/outreach/OCR/billing upgrade or automatic private publication.",
+  "runtimeGates": {
+    "communityReview": "Exact configured verified tenant allowlist in production; preserve owner/membership/session checks. Global review flag remains absent. Malformed scoped values deny, even global=1.",
+    "communityBackground": "Source COMMUNITY_BACKGROUND_ACCEPTED=false",
+    "communityDelivery": "Source COMMUNITY_DELIVERY_ACCEPTED=false",
+    "knowledge": "SUPPORT_KNOWLEDGE_TEXT_ONLY=1; text review allowed for authenticated tenant owner even with account Luna disabled",
+    "lunaGeneration": "Per-account enabled/key/consent; keep verified CCV account disabled for no-charge cutover/pilot",
+    "automaticPaidUpgrade": false,
+    "logicalDefaultEnrollment": "Same exact configured tenant; logical enrolled-ULO inclusion only, no automatic planning."
+  },
+  "supersededReleaseCommit": "2d081aca500a5f2d37633847541ec1b80779ede1",
+  "historicalPilotEvidenceApplicationCommit": "3d1bbb74ad3ae9bd177d7c70ee3183d27d8cee47",
+  "priorScopedAccessApplicationCommit": "f1a52244e8f66729170421afc6dd72dc7bef42f9",
+  "priorDeployedReleaseCommit": "b8d2392afcacfa15cdad19a5140f3cc0437babba"
+}

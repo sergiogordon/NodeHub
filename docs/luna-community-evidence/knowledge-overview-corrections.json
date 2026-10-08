@@ -1,0 +1,185 @@
+{
+  "status": "reviewed application; Mac release QA pending; activation requires separate approval",
+  "base_deployed_source_parent_reported": "32f5b2f45ed21eabb2a50302d56bfd4696784c02",
+  "reviewed_application_commit": "c946f3ea74f1df0be0c7dd98d085a6b0f271bcbf",
+  "reviewed_application_tree": "c9b214352173b259bd29f2aa576a8d634ba829bd",
+  "main_baseline": "072d17efa426de2de72962aceab39f2e162be71c",
+  "changed_application_files": {
+    "scripts/luna-knowledge-browser-check.mjs": {
+      "sha256": "d72b17fa5aae85bddac2829a11a8a46107b38dec55c836b568cc576ed591e128",
+      "git_object": "e37fd027acd517f3751c3cc2583c26be60b6ae9a"
+    },
+    "scripts/luna-knowledge-editor-browser-check.mjs": {
+      "sha256": "2750aa94756634f3206a71a4634eccbb77ed5fbb1389f6e864391d11d8172924",
+      "git_object": "c824300ba094c45304b7bd29539874a353b02b67"
+    },
+    "scripts/overview-periods-browser-check.mjs": {
+      "sha256": "9864018067fdebddcbce5020af6cb2073edf48b1ce828c96407637025e02587d",
+      "git_object": "93d734acf1529114d0cde0ccc2e091bdfe4e986b"
+    },
+    "server/dashboard-render.test.mjs": {
+      "sha256": "6f1ce4a66b32da6c29a735416375602aa91074c1cd2551916faa45e33d374eee",
+      "git_object": "9bc026aad6fbefd00bb9b68d49739bfbf0d23ac8"
+    },
+    "server/earnings-series.test.mjs": {
+      "sha256": "b4f232c93b22c58c51270594c7c6276fe92e03ff77ffa4557f329c4d2b180876",
+      "git_object": "9e07ebfbce3f36471cc6483a3e8041c7729324c9"
+    },
+    "server/luna-knowledge-bff.test.mjs": {
+      "sha256": "c90ec53874be07357ef575cfcd4b501e784f66578ae1e7dacea5748cdc650f8f",
+      "git_object": "2dd3ef606dd50331fd2b94a50a56b38ba25c2711"
+    },
+    "server/luna-knowledge.mjs": {
+      "sha256": "b281dadd138e213d08e169791f5d3cedeb513b293a6f59a09b59302c36bc8851",
+      "git_object": "b3210fcf28a1a0edc1739eab37890bd45d17c75e"
+    },
+    "server/luna-knowledge.test.mjs": {
+      "sha256": "ccfa1124a8605d56459ca73420120c408f20bb5755e3cc6dea8e5ffe45455c75",
+      "git_object": "03a5d25cab56f9103cc94c8e65f0dd4d596ca17d"
+    },
+    "src/components/dashboard-widgets.tsx": {
+      "sha256": "8601e45db0c5a79e1853b5d697adf9eb92b9f7a73c2c5b48de9eaf57193a39ea",
+      "git_object": "445f6b0bf8363f1d853ea44a695e6a7273eac84b"
+    },
+    "src/components/earnings-trend.tsx": {
+      "sha256": "32c32de17b1410a2159f0458c94c85c6f04c061c7dd9810b42c266e6f776a0b0",
+      "git_object": "068fb17af46455e81e28f20c0d554dcb3b7e909b"
+    },
+    "src/components/luna-knowledge.tsx": {
+      "sha256": "6871ef569b79f0a8c563170208dc37364e25d7688f6c4bd0740bbddbc98e7c4c",
+      "git_object": "80e1ffaa133be6679998217b8105bf2133744cbb"
+    },
+    "src/components/overview-dashboard.tsx": {
+      "sha256": "49a15e2a3f33239bcd9b5b2726e5a7cf732fb8f433687abfc2c24267118822ad",
+      "git_object": "639adcc77fb95cc55a22f54ad91f653dd8248d00"
+    },
+    "src/lib/earnings-series.ts": {
+      "sha256": "7e4c76fb2e59c996f1e62e1a2c895b848b4fa88e37de98e30f82d8c644f272d9",
+      "git_object": "3438c545bc96db427a1e26e1793a5fc64486d00c"
+    }
+  },
+  "preserved_objects": {
+    "migrations": {
+      "base": "dc100c936db223f6e33abf30ea799f72310a9ef4",
+      "reviewed_application": "dc100c936db223f6e33abf30ea799f72310a9ef4"
+    },
+    "wrangler.jsonc": {
+      "base": "d2541c16d215e9d0a279fda9e0379f3e7d68eae9",
+      "reviewed_application": "d2541c16d215e9d0a279fda9e0379f3e7d68eae9"
+    },
+    "support": {
+      "base": "b20371288b33017775927f7c62f42dcb9bea5bfa",
+      "reviewed_application": "b20371288b33017775927f7c62f42dcb9bea5bfa"
+    },
+    ".github": {
+      "base": "ec79a7f45474c1b9b04990914e08accf964bb1cf",
+      "reviewed_application": "ec79a7f45474c1b9b04990914e08accf964bb1cf"
+    },
+    "package.json": {
+      "base": "ef8fc36630f732af457dc2e1a460636bb17398f2",
+      "reviewed_application": "ef8fc36630f732af457dc2e1a460636bb17398f2"
+    },
+    "package-lock.json": {
+      "base": "72767c6e930907b08dfa231fd90f63093175c5d2",
+      "reviewed_application": "72767c6e930907b08dfa231fd90f63093175c5d2"
+    }
+  },
+  "test_counts": {
+    "application": 1470,
+    "scripts": 131,
+    "failures": 0,
+    "skips": 0
+  },
+  "verification_final_chain": "complete NODE_USE_ENV_PROXY=1 npm run verify rerun exited0; prior transient upstream fetch failure preserved separately",
+  "production_config_local_dry_run": {
+    "upload_kib": 4892.29,
+    "gzip_kib": 1140.29,
+    "remote_access": false
+  },
+  "independent_review": {
+    "application_commit": "c946f3ea74f1df0be0c7dd98d085a6b0f271bcbf",
+    "no_remaining_findings": true,
+    "knowledge_bff_tests": 14,
+    "detector_assertions": 39211,
+    "earlier_helper_assertions": 501,
+    "earlier_affected_tests": 56
+  },
+  "browser_reports": {
+    "knowledge_editor": {
+      "scope": "local production text-only Luna components, authenticated BFF and SQLite; generation disabled and zero extraction/model calls",
+      "checks": [
+        "Three flagged issues: zero review checkboxes; hard numeric split blocks publication with an explanation, while safe local payout preview remains available",
+        "Changed question clears preview; unsaved text disables preview/publication and survives refresh",
+        "Canceled delayed preview cannot replace a subsequent current preview",
+        "Failed local preview has a dedicated working retry and clears the error",
+        "Single deliberate publish with disabled generation; uncertain-response retry creates one audited revision; source provenance/private text survive reload; zero model calls",
+        "Stale saved draft cannot preview or publish; explicit refresh compares the new revision and enables a current preview",
+        "Delayed preview pauses import polling; resumed polling replaces the revision and clears old preview/retry state",
+        "Real BFF denies signed-out and foreign-origin reads; separate authenticated owner receives no private knowledge"
+      ],
+      "layouts": [
+        375,
+        768,
+        1280,
+        1440
+      ],
+      "browserErrors": []
+    },
+    "overview_periods": {
+      "scope": "real Overview component and layout hook with authenticated BFF/SQLite autosave; synthetic complete daily histories and allocation loading/error fixtures; zero inference",
+      "checks": [
+        "7D/30D/90D/All time select the full inclusive UTC windows, exact totals and honest returned-history coverage; long history uses weekly presentation",
+        "Fast switching coalesces through existing guarded autosave; final selection survives reload and browser back without manual metric editing",
+        "Delayed full allocation success retains older reward history; overlapping allocation totals are counted once; aggregated license values are labeled peak recorded daily throughout keyboard tooltip/readout",
+        "Loading, failed allocation read/retry, empty history and unavailable rewards retain period controls and do not invent zero rewards",
+        "5,000 returned UTC days retain exact total with bounded monthly chart DOM"
+      ],
+      "layouts": [
+        375,
+        768,
+        1280,
+        1440
+      ],
+      "browserErrors": []
+    }
+  },
+  "legacy_knowledge_browser": {
+    "workflows": 3,
+    "widths": [
+      375,
+      768,
+      1280,
+      1440
+    ],
+    "errors": 0,
+    "mode": "text-only"
+  },
+  "production_observations": {
+    "source": "parent Mac; not independently read by cloud",
+    "deployed_commit": "32f5b2f45ed21eabb2a50302d56bfd4696784c02",
+    "worker_version": "254dbb00-817c-4fa5-8000-274ea92cf28f",
+    "workers_paid_active": true,
+    "generation_planning_delivery_ocr": "off",
+    "owner_draft": "preserve saved production edits; no automatic publication"
+  },
+  "cloud_actions": {
+    "deployment": false,
+    "merge": false,
+    "remote_migrations": false,
+    "paid_inference": false,
+    "customer_outreach": false,
+    "credentials_created": false,
+    "actions_dispatch_or_rerun": false
+  },
+  "verification_log_sha256": "fdb028c63f588ce8cb906e4335f37e8e18cc8c8b78014e0df49fa5131bed7e71",
+  "verification_upstream_bundle": {
+    "entryPage": "https://manage.unetwork.io/settings",
+    "assetsScanned": 85,
+    "complete": true,
+    "assetFetchFailures": 0,
+    "rpcLiteralCount": 92,
+    "functionLiteralCount": 28,
+    "missingRpc": [],
+    "missingFunctions": []
+  }
+}

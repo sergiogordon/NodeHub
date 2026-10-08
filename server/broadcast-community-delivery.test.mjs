@@ -1,0 +1,233 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createBroadcastCommunity } from './broadcast-community.mjs';
+import { createCommunityDelivery, COMMUNITY_DELIVERY_ACCEPTED } from './broadcast-community-delivery.mjs';
+import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
+import { createMessagingBroadcast } from './license-broadcast.mjs';
+import { createBroadcastCommunityPlanner } from './broadcast-community-planner.mjs';
+import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
+import { createD1MessagingOutbox } from './storage/d1-messaging-outbox.mjs';
+import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
+import { createD1TenantDirectory } from './storage/d1-tenant-store.mjs';
+import { createWalletSessions } from './wallet-session.mjs';
+import { createDurableLicenseMessaging } from './durable-license-messaging.mjs';
+import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
+import { readMigrationSql } from './storage/migration-fixtures.mjs';
+import { COMMUNITY_TEMPLATES } from './broadcast-community-policy.mjs';
+
+const NOW=Date.parse('2026-10-07T12:00:00Z'),hash=v=>createHash('sha256').update(v).digest('hex');
+const failure=code=>Object.assign(new Error(code),{code,status:409});
+async function harness(t,{decorateStore,tenantKnowledge=false}={}) {
+  const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());
+  const session={tenantId:'acct_'+'1'.repeat(32),subjectId:'uno-delivery',accessToken:'synthetic-access'};
+  const sessionId='s'.repeat(43),wallet='0x'+'ab'.repeat(20);
+  await db.prepare("INSERT INTO accounts (id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES (?,?,?,'free',?,?)").bind(session.tenantId,session.subjectId,wallet,new Date(NOW).toISOString(),new Date(NOW).toISOString()).run();
+  await db.prepare("INSERT INTO sessions (id,account_id,unetwork_subject,wallet_address,chain_id,origin,encrypted_access_token,encrypted_refresh_token,access_expires_at,expires_at,created_at,updated_at) VALUES (?,?,?,?,1,'http://localhost:5173','synthetic-encrypted','synthetic-encrypted',?,?,?,?)")
+    .bind(sessionId,session.tenantId,session.subjectId,wallet,NOW+3*86400000,NOW+3*86400000,new Date(NOW).toISOString(),new Date(NOW).toISOString()).run();
+  const state={now:NOW,sends:0,mode:'ok',readFails:false,messages:new Map(),owner:true,active:true,support:false,restricted:false,
+    published:'published-1',draft:'draft-1',queue:[],licenseIds:['license-a'],contactHook:null};
+  const assertOwner=s=>{if(!state.owner || s.tenantId!==session.tenantId || s.subjectId!==session.subjectId)throw failure('COMMUNITY_OWNER_REQUIRED');};
+  const requireTenantSession=async tenant=>{if(!state.active || tenant!==session.tenantId)throw failure('PROVIDER_SESSION_UNAVAILABLE');return session;};
+  const assertTenantSession=(tenant,s)=>{if(!state.active || tenant!==session.tenantId || s!==session)throw failure('PROVIDER_SESSION_UNAVAILABLE');};
+  const target=async(s,{licenseId})=>({licenseId,alias:'Synthetic '+licenseId,leaseId:state.replacementLease??'lease-'+licenseId,conversationId:'thread-'+licenseId,
+    leaseStartAt:new Date(NOW-86400000).toISOString(),status:{flagged:false},eligibility:{isEligible:!state.restricted,unoUserId:s.subjectId,unoOptedIn:true,uloOptedIn:!state.restricted,uloUserId:'ulo-'+licenseId}});
+  const conversation=async(s,target)=>{
+    if(state.readFails)throw failure('PROVIDER_NETWORK_ERROR');
+    return {conversation:{id:target.conversationId,licenseId:target.licenseId,leaseId:target.leaseId,unoUserId:s.subjectId,uloUserId:target.eligibility.uloUserId,
+      createdAt:new Date(NOW-86400000).toISOString(),updatedAt:new Date(state.now).toISOString()},userRole:'uno',myOptIn:true,theirOptIn:!state.restricted,
+      isArchived:false,hasMore:false,messages:structuredClone(state.messages.get(target.licenseId)??[])};
+  };
+  const snapshot=s=>({snapshotId:hash(s.tenantId+state.published),sharedRevisionId:'shared-reviewed-1',tenantRevisionId:state.published,
+    policies:[{policyId:'tenant-setup',version:state.published,content:'Synthetic approved private setup guidance',sourceId:'source-setup',evidenceSourceIds:['source-setup'],customerSafe:true}]});
+  const knowledge=createCommunityKnowledge(tenantKnowledge?{service:{snapshot:async s=>snapshot(s),assertSnapshot:async(s,p)=>{if(p.snapshotId!==snapshot(s).snapshotId || p.sharedRevisionId!==snapshot(s).sharedRevisionId)throw failure('KNOWLEDGE_CHANGED');return{tenantId:s.tenantId,revision:null};}},retrieve:s=>s.policies}:{});
+  const store=()=>{
+    const base=createD1BroadcastCommunityStore({db,storageKey:'ab'.repeat(32),now:()=>state.now});
+    const wrapped={...base,claimDeliveryContact:async(...args)=>{const result=await base.claimDeliveryContact(...args);await state.contactHook?.(args[0],base);return result;}};
+    return decorateStore?decorateStore(wrapped,state):wrapped;
+  };
+  const broadcast=createMessagingBroadcast({sessions:{requireSession:requireTenantSession.bind(null,session.tenantId)},now:()=>state.now,
+    readMessagingOptIn:async()=>true,readLicenseIdentities:async()=>state.licenseIds.map(id=>({id,isBound:true,isLeased:true,alias:'Synthetic '+id})),
+    readMessagingEligibility:async(s,id)=>[{...(await target(s,{licenseId:id})).eligibility,activeLeaseId:'lease-'+id,conversationId:'thread-'+id}]});
+  const community=()=>createBroadcastCommunity({store:store(),assertOwner,knowledge,now:()=>state.now,defaultEnabledTenantId:session.tenantId,
+    loadTarget:target,loadConversation:conversation,loadSupportState:async()=>state.support,audience:(ctx,cursor)=>broadcast.communityAudience(ctx,cursor)});
+  const delivery=(accepted=true)=>createCommunityDelivery({store:store(),community:community(),accepted,now:()=>state.now,
+    outbox:createD1MessagingOutbox({db,storageKey:'ab'.repeat(32),now:()=>state.now}),requireTenantSession,assertTenantSession,assertOwner,sessionProof:()=>({id:sessionId}),
+    readOwnedMessagingTarget:target,readMessagingConversation:conversation,sendQueue:async m=>state.queue.push(m),
+    request:async(path,options)=>{
+      assert.equal(path,'/functions/v1/messaging_send_message');assert.equal(options.method,'POST');assert.equal(options.accessToken,'synthetic-access');
+      assert.equal(Object.keys(options.body).sort().join(','),'body,leaseId');assert.ok(Object.values(COMMUNITY_TEMPLATES).includes(options.body.body));state.sends++;
+      const licenseId=options.body.leaseId.slice('lease-'.length);
+      const message={id:'sent-'+state.sends,conversationId:'thread-'+licenseId,senderUserId:session.subjectId,body:options.body.body,sentAt:new Date(state.now).toISOString(),readAt:null};
+      if(state.mode!=='no-change')state.messages.set(licenseId,[...(state.messages.get(licenseId)??[]),message]);
+      if(state.mode==='read-failure')state.readFails=true;
+      if(state.mode==='lost-response')throw failure('PROVIDER_NETWORK_ERROR');return{message};
+    }});
+  const prepare=async(id='license-a')=>{
+    const p=await community().command(session,{action:'preview',licenseId:id});assert.equal(p.state,'review');
+    const result=await community().command(session,{action:'review',jobId:p.jobId,revision:p.revision,decision:'approve'});return result;
+  };
+  const activate=async(jobs,patch={})=>delivery().prepareActivation(session,{enabled:true,jobIds:jobs.map(j=>j.jobId),recipientHashes:jobs.map(j=>j.contactId),categories:[...new Set(jobs.map(j=>j.category))],
+    startsAt:state.now,expiresAt:state.now+86400000,dailyLimit:5,cumulativeLimit:20,...patch});
+  const work=j=>'work-community-delivery-'+j.jobId;
+  return{db,state,session,store,community,delivery,prepare,activate,work,target,broadcast,requireTenantSession};
+}
+
+test('Broadcasts discovery -> durable planner -> owner QA -> finite activation -> existing outbox -> receipt and cooldown',async t=>{
+  const h=await harness(t,{tenantKnowledge:true});
+  const planner=createBroadcastCommunityPlanner({store:h.store(),community:h.community(),accepted:true,defaultTenant:h.session.tenantId,now:()=>h.state.now,
+    requireTenantSession:h.requireTenantSession,audienceForSession:h.broadcast.communityAudienceForSession,sendQueue:async m=>h.state.queue.push(m)});
+  assert.equal((await planner.scheduled()).queued,1);
+  const planned=h.state.queue.shift().workId;let result;
+  for(let i=0;i<6;i++){result=await planner.process(planned);if(result.state==='completed')break;}
+  assert.equal(result.state,'completed');
+  const status=await h.community().status(h.session),preview=status.jobs.find(j=>j.state==='review');assert.ok(preview);
+  const approved=await h.community().command(h.session,{action:'review',jobId:preview.jobId,revision:preview.revision,decision:'approve'});
+  await h.activate([approved]);assert.equal((await h.delivery().scheduleTenant(h.session)).queued,1);
+  const deliveryWork=h.state.queue.shift().workId;
+  assert.equal((await h.delivery().process(deliveryWork)).delivery,'verified');assert.equal(h.state.sends,1);
+  assert.equal((await h.delivery().process(deliveryWork)).state,'completed');assert.equal(h.state.sends,1);
+  const stored=await h.store().loadJob(h.session.tenantId,approved.jobId);
+  assert.equal(stored.value.knowledgeEvidence.tenantRevisionId,'published-1');assert.equal(stored.value.receipt.messageId,'sent-1');
+  assert.equal((await h.community().command(h.session,{action:'preview',licenseId:'license-a'})).reason,'SHARED_CONTACT_COOLDOWN');
+  const raw=JSON.stringify((await h.db.prepare('SELECT payload FROM community_records UNION ALL SELECT payload FROM community_jobs UNION ALL SELECT payload FROM messaging_outbox').all()).results);
+  assert.doesNotMatch(raw,/synthetic-access|Synthetic approved|Welcome|confirmationId|lease-license/);
+});
+test('source-closed delivery and missing finite activation cannot send, schedule or create outbox attempts',async t=>{
+  assert.equal(COMMUNITY_DELIVERY_ACCEPTED,false);
+  const h=await harness(t),job=await h.prepare();
+  assert.equal((await h.delivery(false).process(h.work(job))).state,'disabled');assert.equal((await h.delivery(false).scheduleTenant(h.session)).queued,0);
+  assert.equal((await h.delivery().scheduleTenant(h.session)).queued,0);
+  assert.equal((await h.delivery().process(h.work(job))).delivery,'suppressed');assert.equal(h.state.sends,0);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS count FROM messaging_outbox').first()).count,0);
+});
+test('last boundary rechecks mute/support/new inbound/operator contact/policy/knowledge/activation/provider/lease/session/quiet-hour races',async t=>{
+  for(const kind of ['mute','support','inbound','operator','policy','knowledge','activation','provider','lease','session','quiet']){
+    const h=await harness(t,{tenantKnowledge:true}),job=await h.prepare();await h.activate([job]);
+    h.state.contactHook=async(j,store)=>{
+      h.state.contactHook=null;
+      if(kind==='mute'){const c=await store.loadRecord(h.session.tenantId,'contact',job.contactId);await store.saveRecord(h.session.tenantId,'contact',job.contactId,c.revision,{...c.value,muted:true});}
+      if(kind==='support')h.state.support=true;
+      if(kind==='inbound')h.state.messages.set('license-a',[{id:'new-inbound',conversationId:'thread-license-a',senderUserId:'ulo-license-a',body:'Please stop messaging me',sentAt:new Date(h.state.now).toISOString(),readAt:null}]);
+      if(kind==='operator')await h.community().recordContact(h.session,await h.target(h.session,{licenseId:'license-a'}),{supportHold:true});
+      if(kind==='policy'){const s=await h.community().controls(h.session);await h.community().command(h.session,{action:'settings',revision:s.revision,policy:{...s.policy,paused:true}});}
+      if(kind==='knowledge')h.state.published='published-2';
+      if(kind==='activation'){const a=await store.loadRecord(h.session.tenantId,'policy','activation');await store.saveRecord(h.session.tenantId,'policy','activation',a.revision,{...a.value,enabled:false});}
+      if(kind==='provider')h.state.restricted=true;
+      if(kind==='lease')h.state.replacementLease='replacement-lease';
+      if(kind==='session')h.state.active=false;
+      if(kind==='quiet')h.state.now=Date.parse('2026-10-07T22:00:00Z');
+    };
+    const result=await h.delivery().process(h.work(job));assert.equal(result.delivery,'suppressed',kind);assert.equal(h.state.sends,0,kind);
+    assert.equal((await h.db.prepare('SELECT state FROM messaging_outbox').first()).state,'rejected',kind);
+  }
+});
+test('committed response loss, delayed readback and uncertain restart never repeat the provider POST even after mute/expiry',async t=>{
+  for(const mode of ['lost-response','read-failure','no-change']){
+    const h=await harness(t),job=await h.prepare();await h.activate([job]);h.state.mode=mode;
+    const first=await h.delivery().process(h.work(job));assert.equal(first.delivery,mode==='lost-response'?'verified':'unconfirmed');assert.equal(h.state.sends,1);
+    if(mode==='lost-response')continue;
+    h.state.now+=2*86400000;h.state.readFails=false;
+    const c=await h.store().loadRecord(h.session.tenantId,'contact',job.contactId);await h.store().saveRecord(h.session.tenantId,'contact',job.contactId,c.revision,{...c.value,muted:true});
+    assert.equal((await h.delivery().process(h.work(job))).delivery,mode==='no-change'?'unconfirmed':'verified');assert.equal(h.state.sends,1);
+    if(mode==='no-change'){
+      h.state.messages.set('license-a',[{id:'sent-delayed',conversationId:'thread-license-a',senderUserId:h.session.subjectId,body:COMMUNITY_TEMPLATES.welcome,sentAt:new Date(NOW).toISOString(),readAt:null}]);
+      assert.equal((await h.delivery().process(h.work(job))).delivery,'verified');assert.equal(h.state.sends,1);
+    }
+    assert.equal((await h.store().loadRecord(h.session.tenantId,'contact',job.contactId)).value.muted,true);
+  }
+});
+test('lost job-link and receipt persistence responses recover from the same encrypted outbox with no second send',async t=>{
+  for(const phase of ['dispatching','verified']){
+    let fail=true;
+    const h=await harness(t,{decorateStore:base=>({...base,transition:async(record,state,options)=>{
+      const result=await base.transition(record,state,options);
+      if(state===phase && fail){fail=false;throw failure('SYNTHETIC_AFTER_COMMIT');}return result;
+    }})});
+    const job=await h.prepare();await h.activate([job]);await h.delivery().process(h.work(job));
+    assert.equal(h.state.sends,phase==='dispatching'?0:1);
+    h.state.now+=61000;
+    const result=await h.delivery().process(h.work(job));assert.equal(result.state,'completed');
+    assert.equal((await h.store().loadJob(h.session.tenantId,job.jobId)).row.state,'verified');assert.equal(h.state.sends,1);
+  }
+});
+test('concurrent delivery claims and caps are atomic and reject non-whitelisted jobs/categories/recipients',async t=>{
+  const h=await harness(t);h.state.licenseIds.push('license-b');const a=await h.prepare(),b=await h.prepare('license-b');
+  await assert.rejects(h.activate([a],{categories:['reward_pressure']}),{code:'COMMUNITY_ACTIVATION_INVALID'});
+  await assert.rejects(h.activate([a],{recipientHashes:[hash('other')]}),{code:'COMMUNITY_ACTIVATION_INVALID'});
+  await assert.rejects(h.activate([a],{expiresAt:NOW+86400001}),{code:'COMMUNITY_ACTIVATION_INVALID'});
+  await h.activate([a,b],{dailyLimit:1,cumulativeLimit:1});
+  const results=await Promise.all([h.delivery().process(h.work(a)),h.delivery().process(h.work(a))]);
+  assert.equal(results.filter(r=>r.delivery==='verified').length,1);assert.equal(h.state.sends,1);
+  assert.equal((await h.delivery().process(h.work(b))).delivery,'suppressed');assert.equal(h.state.sends,1);
+  assert.equal((await h.db.prepare('SELECT COUNT(*) AS count FROM community_delivery_reservations').first()).count,1);
+  assert.equal((await h.store().loadJob(h.session.tenantId,b.jobId)).row.state,'suppressed');
+});
+test('published knowledge revisions are pinned; drafts do not invalidate jobs, archive/publication does and templates cannot leak private facts',async t=>{
+  const h=await harness(t,{tenantKnowledge:true}),job=await h.prepare();await h.activate([job]);h.state.draft='draft-2';
+  assert.equal((await h.delivery().process(h.work(job))).delivery,'verified');assert.doesNotMatch(h.state.messages.get('license-a')[0].body,/Synthetic approved/);
+  const other=await harness(t,{tenantKnowledge:true}),stale=await other.prepare();await other.activate([stale]);other.state.published='archived';
+  assert.equal((await other.delivery().process(other.work(stale))).delivery,'suppressed');assert.equal(other.state.sends,0);
+  const record=await h.store().loadJob(h.session.tenantId,job.jobId);
+  const wrong=createCommunityKnowledge();await assert.rejects(wrong.assertCurrent({...h.session,tenantId:'foreign'},record.value.knowledgeEvidence),{code:'COMMUNITY_KNOWLEDGE_CHANGED'});
+});
+
+test('an uncertain recipient keeps its barrier without starving a different approved recipient in repeated scheduling',async t=>{
+  const h=await harness(t);const a=await h.prepare(),b=await h.prepare('license-b');await h.activate([a,b]);h.state.mode='no-change';
+  assert.equal((await h.delivery().process(h.work(a))).delivery,'unconfirmed');h.state.mode='ok';
+  const scheduled=[];
+  for(let i=0;i<2;i++){assert.equal((await h.delivery().scheduleTenant(h.session)).queued,1);scheduled.push(h.state.queue.shift().workId);}
+  assert.deepEqual(new Set(scheduled),new Set([h.work(a),h.work(b)]));
+  assert.equal((await h.delivery().process(h.work(b))).delivery,'verified');
+  assert.equal((await h.delivery().process(h.work(a))).delivery,'unconfirmed');assert.equal(h.state.sends,2);
+});
+
+test('final fence rejects mute during the last activation await, durable logout after session check, and clock expiry during CAS',async t=>{
+  for(const kind of ['mute','logout','expiry','quiet']){
+    const h=await harness(t,{decorateStore:(base,state)=>({...base,
+      loadRecord:async(tenant,recordKind,id)=>{
+        const value=await base.loadRecord(tenant,recordKind,id);
+        if(kind==='mute' && state.armFenceRace && recordKind==='policy' && id==='activation'){
+          state.armFenceRace=false;const c=await base.loadRecord(tenant,'contact',state.racingContact);
+          await base.saveRecord(tenant,'contact',state.racingContact,c.revision,{...c.value,muted:true});
+        }
+        return value;
+      },
+      fenceDelivery:async(...args)=>{
+        if(kind==='logout')await h.db.prepare('DELETE FROM sessions').run();
+        const fenced=await base.fenceDelivery(...args);
+        if(kind==='expiry')state.now+=1000;
+        if(kind==='quiet')state.now=Date.parse('2026-10-07T22:00:00Z');
+        return fenced;
+      }})});
+    const job=await h.prepare();await h.activate([job],kind==='expiry'?{expiresAt:NOW+1000}:{});
+    h.state.racingContact=job.contactId;h.state.contactHook=()=>{h.state.armFenceRace=true;};
+    assert.equal((await h.delivery().process(h.work(job))).delivery,'suppressed',kind);assert.equal(h.state.sends,0,kind);
+    assert.equal((await h.db.prepare('SELECT state FROM messaging_outbox').first()).state,'rejected',kind);
+  }
+});
+
+test('two durable brokers cannot use a cached delivery session after another isolate logs out',async t=>{
+  const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());
+  const now=()=>NOW,key='ab'.repeat(32),origin='http://localhost:5173',handle='d'.repeat(43),wallet='0x'+'bc'.repeat(20);
+  const directory=createD1TenantDirectory({db,storageKey:key,now});await directory.hydrate();
+  const tenant=directory.provisionForIdentity({subjectId:'uno-durable',walletAddress:wallet});await directory.flush();
+  const a=createD1WalletSessionStore({db,storageKey:key,now});await a.hydrate();
+  const session={tenantId:tenant.accountId,organizationId:tenant.organizationId,subjectId:'uno-durable',walletAddress:wallet,chainId:1,
+    origin,accessToken:'synthetic-access',refreshToken:'synthetic-refresh',expires:NOW+3600000,accessExpires:NOW+3600000,refreshing:null};
+  a.sessions.set(handle,session);a.persist();await a.flush();
+  const b=createD1WalletSessionStore({db,storageKey:key,now});await b.hydrate();await b.loadSession(handle);
+  const brokerA=createWalletSessions({store:a,tenantDirectory:directory,now,origins:[origin],request:async()=>null});
+  const brokerB=createWalletSessions({store:b,tenantDirectory:directory,now,origins:[origin],request:async()=>null});
+  assert.equal(await brokerA.requireTenantSession(tenant.accountId),session);
+  let sends=0;
+  const messaging=createDurableLicenseMessaging({now,outbox:createD1MessagingOutbox({db,storageKey:key,now}),
+    sessions:{requireSession:()=>brokerA.requireTenantSession(tenant.accountId),assertCurrentSession:()=>brokerA.assertCurrentTenantSession(tenant.accountId,session),confirmationSessionKey:()=>hash('durable-broker-test')},
+    readOwnedMessagingTarget:async()=>({licenseId:'license-broker',leaseId:'lease-broker',conversationId:'thread-broker',eligibility:{isEligible:true,unoOptedIn:true,uloOptedIn:true,uloUserId:'ulo-broker'}}),
+    readMessagingConversation:async()=>({conversation:{id:'thread-broker',licenseId:'license-broker',leaseId:'lease-broker',unoUserId:'uno-durable',uloUserId:'ulo-broker',createdAt:new Date(NOW).toISOString(),updatedAt:new Date(NOW).toISOString()},messages:[],hasMore:false,isArchived:false,myOptIn:true,theirOptIn:true}),
+    onContactClaim:async()=>{await brokerB.logout({origin,cookieHeader:'nodehub_session='+handle});await b.flush();},
+    beforeDispatch:()=>brokerA.requireTenantSession(tenant.accountId),request:async()=>{sends++;assert.fail('Revoked cached session must not POST');}});
+  const preview=await messaging.preview({}, {licenseId:'license-broker',page:1,body:COMMUNITY_TEMPLATES.welcome});
+  await assert.rejects(messaging.confirm({}, {confirmationId:preview.confirmationId}),{code:'PROVIDER_SESSION_UNAVAILABLE'});
+  assert.equal(sends,0);assert.equal((await db.prepare('SELECT state FROM messaging_outbox').first()).state,'rejected');
+});

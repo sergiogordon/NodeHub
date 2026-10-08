@@ -17,9 +17,7 @@ export const SUPPORT_COURTESY_PHRASES = Object.freeze([
   "I hear you", "I understand why this is frustrating",
   "Let me know if you have any questions", "Let me know if you have any other questions",
   "Let me know if you need anything else",
-  "Regards, Serg", "Regards Serg", "Best, Serg", "Best Serg",
-  "Thanks, Serg", "Thanks Serg", "Cheers, Serg", "Cheers Serg",
-  "Kind regards, Serg", "Kind regards Serg",
+  "Regards", "Best", "Kind regards",
 ]);
 const courtesy = new Set(SUPPORT_COURTESY_PHRASES.map(value => normalizeClaimText(value).toLowerCase()));
 const greetingPrefix = new RegExp(`^\\s*(?:${greetings.join("|")})\\s*[,!.]\\s*`, "i");

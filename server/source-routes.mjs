@@ -51,7 +51,13 @@ const rpcReads = [
   ["survey.sessions", "survey_get_sessions"],
 ];
 
+// October 6 public bundle audit observed these U-Grid names. Conservatively
+// classify every new entry as write-unknown until request/effect captures exist.
+// They are inventory only: no adapter, enabled route or contract is added.
 const rpcMutations = [
+  ["ugrid.summary", "ugrid_summary"],
+  ["ugrid.list", "ugrid_list"],
+  ["ugrid.enrolment-end", "ugrid_enrolment_end"],
   ["bank.account-save", "bank_account_save"],
   ["cli.task.pause", "cli_task_pause"],
   ["cli.task.resume", "cli_task_resume"],
@@ -102,6 +108,7 @@ const functionReads = [
 ];
 
 const functionMutations = [
+  ["ugrid.enrol", "ugrid_enrol"],
   ["cli.task.enroll", "cli_task_enroll"],
   ["cli.task.verify-call", "cli_task_verify_call"],
   ["cli.task.verify-phone", "cli_task_verify_phone_number"],

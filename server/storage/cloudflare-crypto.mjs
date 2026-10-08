@@ -31,6 +31,9 @@ export const STORAGE_ENVELOPE_INVALID = "STORAGE_ENVELOPE_INVALID";
 export const STORAGE_DECRYPT_FAILED = "STORAGE_DECRYPT_FAILED";
 
 function bytesToBase64url(bytes) {
+  // Native workerd codecs avoid a JavaScript loop over every encrypted byte.
+  // Older Node/V8 runtimes keep the same v1 envelope through the fallback.
+  if (typeof bytes.toBase64 === "function") return bytes.toBase64({ alphabet: "base64url", omitPadding: true });
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
@@ -38,6 +41,10 @@ function bytesToBase64url(bytes) {
 
 function base64urlToBytes(value) {
   if (typeof value !== "string" || value.length === 0 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error(STORAGE_ENVELOPE_INVALID);
+  if (typeof Uint8Array.fromBase64 === "function") {
+    try { return Uint8Array.fromBase64(value, { alphabet: "base64url" }); }
+    catch { throw new Error(STORAGE_ENVELOPE_INVALID); }
+  }
   const padded = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
   let binary;
   try { binary = atob(padded); } catch { throw new Error(STORAGE_ENVELOPE_INVALID); }

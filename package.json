@@ -24,6 +24,7 @@
     "test:messages:provider": "node scripts/message-drafting-provider-check.mjs",
     "test:messages:browser": "node scripts/message-drafting-browser-check.mjs",
     "test:messages:luna-browser": "node scripts/luna-support-browser-check.mjs",
+    "test:messages:community-browser": "node scripts/broadcast-community-browser-check.mjs",
     "security:scan": "node server/secret-scan.mjs",
     "audit:contracts": "node server/contract-audit.mjs",
     "audit:bundle": "node server/bundle-audit.mjs",
@@ -51,10 +52,13 @@
     "@radix-ui/react-slot": "^1.2.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "jpeg-js": "0.4.4",
     "lucide-react": "^0.468.0",
+    "pdf-lib": "1.17.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwind-merge": "^2.6.0",
+    "unpdf": "1.8.1",
     "viem": "^2.56.3"
   },
   "devDependencies": {

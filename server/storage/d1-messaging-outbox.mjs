@@ -83,5 +83,20 @@ export function createD1MessagingOutbox({ db, storageKey, now = Date.now } = {})
     if (value.scopeHash !== scopeHash || value.inputHash !== row.input_hash || value.expiresAt !== row.expires_at || value.result?.state !== "verified") throw failed("MESSAGING_STORAGE_INVALID");
     return { row, value };
   }
-  return Object.freeze({ ready, put, load, unresolved, latestVerified, transition });
+  async function fenceDispatch(record, sessionProof, guard) {
+    if (!sessionProof || !/^[A-Za-z0-9_-]{43}$/.test(sessionProof.id??'')) throw failed('MESSAGING_SESSION_BINDING_UNAVAILABLE');
+    if (guard !== undefined && (!guard || guard.tenantId !== record.row.tenant_id || !(guard.revision === null || typeof guard.revision === "string" && guard.revision.length > 0 && guard.revision.length <= 160))) throw failed("KNOWLEDGE_UNAVAILABLE");
+    // No payload rewrite or additional awaited operation after this final CAS.
+    // IS NULL also fences the absent aggregate before a tenant's first publish.
+    const knowledge = guard === undefined ? '' : ' AND (SELECT revision FROM luna_knowledge WHERE tenant_id = ?) IS ?';
+    const bindings = [record.row.confirmation_hash,record.row.tenant_id,record.row.subject_id,record.row.session_hash,record.row.updated_at,
+      sessionProof.id,record.row.tenant_id,record.row.subject_id,now(),now()+30000,record.row.subject_id];
+    if(guard !== undefined)bindings.push(guard.tenantId,guard.revision);
+    const result = await db.prepare(`UPDATE messaging_outbox SET updated_at = updated_at WHERE confirmation_hash = ? AND tenant_id = ? AND subject_id = ? AND session_hash = ? AND state = 'dispatching' AND updated_at = ?
+      AND EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ? AND s.account_id = ? AND s.unetwork_subject = ?
+        AND s.expires_at > ? AND s.access_expires_at > ? AND a.status = 'active' AND a.unetwork_subject = ? AND a.wallet_address = lower(s.wallet_address))${knowledge}`)
+      .bind(...bindings).run();
+    if (result?.success === false || result?.meta?.changes !== 1) throw new ProviderError("MESSAGING_AUTHORIZATION_CHANGED", 409);
+  }
+  return Object.freeze({ ready, put, load, unresolved, latestVerified, transition, fenceDispatch });
 }
