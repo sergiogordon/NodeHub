@@ -4,6 +4,9 @@ import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
 import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
 import { DASHBOARD_LAYOUTS_ROUTE, MAX_LAYOUT_BYTES, createDashboardLayoutStore, parseLayoutCommand } from "./dashboard-layouts.mjs";
+import { isRestrictedRelease } from './beta-policy.mjs';
+import { BETA_TEST_ROUTE, MAX_BETA_TEST_COMMAND_BYTES, parseBetaTestCommand } from './beta-workflow-tests.mjs';
+import { createD1BetaWorkflowTestStore } from './storage/d1-beta-workflow-test-store.mjs';
 import { createD1DashboardLayoutStore } from "./storage/d1-dashboard-layout-store.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -1222,6 +1225,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const supportBrainStore = supportBrainStoreFromEnv(env);
   const messageScanStore = messageScanStoreFromEnv(env);
   const rewardReviewStore = rewardReviewStoreFromEnv(env);
+  const betaTestsEnabled = env.NODEHUB_RELEASE_CHANNEL === 'beta' && isRestrictedRelease(env) && Boolean(d1DatabaseFromEnv(env));
+  const betaTestStore = betaTestsEnabled ? createD1BetaWorkflowTestStore({ db: d1DatabaseFromEnv(env), storageKey: requireStorageKey(env) }) : null;
   const dashboardLayoutStore = d1DatabaseFromEnv(env) ? createD1DashboardLayoutStore({ db: d1DatabaseFromEnv(env) }) : createDashboardLayoutStore();
   // Order matters: the tenant directory is flushed first so an account row
   // exists before any session references it. Every durable adapter is
@@ -1840,7 +1845,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
                 const tenant = tenantDirectory.resolveSession(expected);
                 const lunaSettingsAvailable = selfServiceLuna && Boolean(env.DB) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
                 const communityAvailable = communityAccess.allows(expected) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
-                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, accountAcceptanceAvailable: Boolean(env.DB), lunaSettingsAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
+                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, accountAcceptanceAvailable: Boolean(env.DB), lunaSettingsAvailable, communityAvailable, betaTestingAvailable: betaTestsEnabled && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase() }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
               }
@@ -2274,6 +2279,34 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         json(res, 200, { version: 1, route: DASHBOARD_LAYOUTS_ROUTE, state: "ok", data }, requestId, allowedOrigin);
       } catch (error) {
         json(res, error.status ?? 503, errorBody(error.code ?? "DASHBOARD_STORAGE_UNAVAILABLE"), requestId, allowedOrigin);
+      }
+      return;
+    }
+
+    if (url.pathname === BETA_TEST_ROUTE) {
+      try {
+        if (!betaTestsEnabled || fixtureRequest || !betaTestStore) throw new ProviderError('BETA_TEST_UNAVAILABLE', 404);
+        if (!['GET', 'POST'].includes(req.method)) throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+        if (url.search) throw new ProviderError('READ_QUERY_NOT_ALLOWED', 400);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers['sec-fetch-site'] === 'cross-site') throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        const tenant = tenantDirectory.resolveSession(session);
+        if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError('BETA_TEST_OWNER_REQUIRED', 403);
+        let data;
+        if (req.method === 'POST') {
+          if (requestOrigin !== hostOrigin) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+          if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
+          const command = parseBetaTestCommand(await readJsonBody(req, MAX_BETA_TEST_COMMAND_BYTES));
+          await flushStorage();
+          if (await walletSessions.requireSession(sessionContext) !== session) throw new ProviderError('SIGN_IN_REQUIRED', 401);
+          authorizeAccount(session, 'account.read');
+          data = await betaTestStore.mutate(session.tenantId, command);
+        } else data = await betaTestStore.load(session.tenantId);
+        if (await walletSessions.requireSession(sessionContext) !== session) throw new ProviderError('SIGN_IN_REQUIRED', 401);
+        json(res, 200, { version: 1, route: BETA_TEST_ROUTE, state: 'ok', data }, requestId, allowedOrigin);
+      } catch (error) {
+        json(res, error.status ?? 503, errorBody(error.code ?? 'BETA_TEST_STORAGE_UNAVAILABLE'), requestId, allowedOrigin);
       }
       return;
     }

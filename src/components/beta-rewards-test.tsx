@@ -27,7 +27,7 @@ function amount(value: string | null) {
 export function BetaRewardsTest({ state, onAction, busy }: {
   state: BetaRewardsState; onAction: (command: Record<string, unknown>) => Promise<void>; busy: boolean;
 }) {
-  const action = (name: string, fields: Record<string, unknown> = {}) => { void onAction({ action: name, ...fields }); };
+  const action = (name: string, fields: Record<string, unknown> = {}) => { void onAction({ action: name, ...fields }).catch(() => {}); };
   const eligible = state.cases.some(item => item.state === "open" && item.decision === "investigate" && state.records.find(row => row.id === item.recordId)?.result === "mock_review");
   return <section className="beta-rewards-test" aria-labelledby="beta-rewards-title" aria-busy={busy}>
     <div className="beta-rewards-heading">

@@ -1,0 +1,8 @@
+.beta-testing { min-width: 0; display: grid; gap: 1rem; }
+.beta-testing-heading { display: flex; gap: 1rem; align-items: start; justify-content: space-between; }
+.beta-testing-heading h2 { color: var(--text); font-size: 1.25rem; font-weight: 650; }
+.beta-testing-heading p { color: var(--text-muted); margin-top: .375rem; font-size: .875rem; }
+.beta-testing-navigation, .beta-testing-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+.beta-testing-content { margin: 0; padding: 0; border: 0; min-width: 0; border-top: 1px solid var(--border); padding-top: 1.25rem; }
+.beta-testing-content blockquote, .beta-testing-content td { overflow-wrap: anywhere; }
+@media (max-width: 767px) { .beta-testing-heading { flex-wrap: wrap; } .beta-testing-navigation { display: grid; grid-template-columns: minmax(0, 1fr); } }
