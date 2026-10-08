@@ -4,6 +4,7 @@
     "Touch navigation 7D→network→overview retains a rendered summary without hook errors",
     "Browser back/forward restores Insights views",
     "Synthetic reward-change evidence opens with keyboard; daily table region is focusable; Escape restores trigger focus",
+    "All 1,000 unknown scan rewards excluded from rankings with explicit unavailable count; flagged exception says Unavailable, never $0; desktop light and mobile dark screenshots",
     "No uncaught browser errors"
   ],
   "errors": [],
@@ -34,19 +35,19 @@
     },
     {
       "method": "GET",
-      "path": "/api/rewards/daily-allocations"
-    },
-    {
-      "method": "GET",
-      "path": "/api/rewards/daily-allocations"
-    },
-    {
-      "method": "GET",
-      "path": "/api/rewards/daily-allocations"
-    },
-    {
-      "method": "GET",
       "path": "/api/statistics/earning-licenses"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations"
     },
     {
       "method": "GET",
@@ -83,19 +84,98 @@
     {
       "method": "GET",
       "path": "/api/statistics/earning-licenses"
+    },
+    {
+      "method": "GET",
+      "path": "/api/session",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/licenses/pending-rewards",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/licenses/inventory",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/statistics/fleet-performance",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/licenses/inventory",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/dashboard/summary",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/statistics",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/statistics/earning-licenses",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations",
+      "scenario": "unknown-rewards"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rewards/daily-allocations",
+      "scenario": "unknown-rewards"
     }
   ],
   "timings": [
     {
       "action": "Cold Insights summary visible",
-      "milliseconds": 1325
+      "milliseconds": 2891
     },
     {
       "action": "7D→network→overview rendered",
-      "milliseconds": 316
+      "milliseconds": 1668
     }
   ],
+  "unknownRewards": {
+    "interceptedScans": 1,
+    "rows": 1000,
+    "screenshots": [
+      "artifacts/core-ux/insights/unknown-rewards-1440-light.png",
+      "artifacts/core-ux/insights/unknown-rewards-375-dark.png"
+    ],
+    "visibleText": "WHOLE-FLEET FINDINGS\n\nTop contributors and exceptions from the latest complete ownership-checked scan.\n\nReceived Oct 8, 2026, 3:40 AM UTC\nTop contributors\n\n1,000 licenses have unavailable 7D rewards. Ranking excludes these values; scan coverage still includes the licenses.\n\nNo usable 7D reward rows were returned.\n\nNeeds investigation\nSynthetic flagged license with unknown rewards\n90.00% 7D uptime\nUnavailable\n\nReward concentration is unavailable because one or more 7D reward values were not returned."
+  },
   "limitations": [
-    "Synthetic demo fixtures, not production performance. Timings include a contended shared execution environment. Unknown scan rewards require a separate complete-scan fixture and are not exercised here."
+    "Synthetic demo fixtures, not production performance. Timings include a contended shared execution environment."
   ]
 }
