@@ -46,7 +46,9 @@
     "cf:dry-run": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
     "cf:accept": "node scripts/cloudflare-acceptance.mjs",
     "cf:browser": "node scripts/browser-acceptance.mjs",
-    "cf:smoke": "node scripts/cloudflare-smoke.mjs"
+    "cf:smoke": "node scripts/cloudflare-smoke.mjs",
+    "test:beta": "NODEHUB_TEST_BETA=1 node --test server/cloudflare-routes.test.mjs",
+    "cf:beta:accept": "node scripts/beta-acceptance.mjs"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.3",

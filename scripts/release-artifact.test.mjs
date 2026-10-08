@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readConfig, releaseConfig, sealRelease, verifyRelease } from "./release-artifact.mjs";
+import { assertHumanBetaAcceptance } from "./beta-promotion-gate.mjs";
+
+const sha = "a".repeat(40), digest = "b".repeat(64);
+test("promotion requires Sergio's recorded approval for the exact SHA and digest", () => {
+  const approved = { state: "approved", user: { login: "sergiogordon", type: "User" }, environments: [{ name: "production" }], comment: `accept-beta ${sha} ${digest}` };
+  assert.doesNotThrow(() => assertHumanBetaAcceptance([approved], { sha, digest }));
+  for (const changed of [
+    { state: "rejected" }, { user: { login: "agent", type: "User" } }, { user: { login: "sergiogordon", type: "Bot" } },
+    { environments: [{ name: "beta" }] }, { comment: "tests passed" }, { comment: `accept-beta ${"c".repeat(40)} ${digest}` },
+    { comment: `accept-beta ${sha} ${"c".repeat(64)}` },
+  ]) assert.throws(() => assertHumanBetaAcceptance([{ ...approved, ...changed }], { sha, digest }), /EXPLICIT_HUMAN/);
+  assert.throws(() => assertHumanBetaAcceptance([], { sha, digest }), /EXPLICIT_HUMAN/);
+});
+
+test("sealed release refuses changed bytes, SHA/digest substitution, extra files and links", () => {
+  const root = mkdtempSync(join(tmpdir(), "nodehub-release-"));
+  try {
+    mkdirSync(join(root, "worker")); mkdirSync(join(root, "dist"));
+    writeFileSync(join(root, "worker/cloudflare-worker.js"), "export default {};");
+    writeFileSync(join(root, "dist/index.html"), "<html></html>");
+    writeFileSync(join(root, "deployment.json"), "{}");
+    const hash = sealRelease(root, sha);
+    assert.equal(verifyRelease(root, sha, hash).sha, sha);
+    assert.throws(() => verifyRelease(root, "c".repeat(40), hash), /SHA_MISMATCH/);
+    assert.throws(() => verifyRelease(root, sha, digest), /DIGEST_MISMATCH/);
+    writeFileSync(join(root, "extra.js"), "injected");
+    assert.throws(() => verifyRelease(root, sha, hash), /FILE_SET_MISMATCH/);
+    rmSync(join(root, "extra.js"));
+    const asset = readFileSync(join(root, "dist/index.html"));
+    writeFileSync(join(root, "dist/index.html"), "changed");
+    assert.throws(() => verifyRelease(root, sha, hash), /CONTENT_MISMATCH/);
+    writeFileSync(join(root, "dist/index.html"), asset);
+    symlinkSync(join(root, "deployment.json"), join(root, "link.json"));
+    assert.throws(() => verifyRelease(root, sha, hash), /SPECIAL_FILE/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("beta requires its own D1 and exact IPs; production application configuration is preserved", () => {
+  const config = readConfig();
+  const base = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
+  const beta = releaseConfig(config, "beta", sha, base);
+  assert.equal(beta.workers_dev, false); assert.equal(beta.preview_urls, false);
+  assert.deepEqual(beta.triggers.crons, []); assert.deepEqual(beta.queues.consumers, []);
+  assert.equal(beta.assets.run_worker_first, true);
+  assert.equal(beta.vars.NODEHUB_BETA_ALLOWED_IPS, base.NODEHUB_BETA_ALLOWED_IPS);
+  for (const id of [undefined, config.env.production.d1_databases[0].database_id, config.d1_databases[0].database_id, "00000000-0000-0000-0000-000000000000"]) {
+    assert.throws(() => releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_D1_ID: id }), /ISOLATED_D1/);
+  }
+  for (const ips of [undefined, "[]", '["198.51.100.0/24"]', "true"]) {
+    assert.throws(() => releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_ALLOWED_IPS: ips }), /EXACT_IPS/);
+  }
+  const production = releaseConfig(config, "production", sha, {});
+  assert.deepEqual(production.vars, { ...config.env.production.vars, NODEHUB_RELEASE_SHA: sha });
+  assert.deepEqual(production.d1_databases, config.env.production.d1_databases);
+  assert.deepEqual(production.queues, config.env.production.queues);
+  assert.equal(production.no_bundle, true);
+  assert.equal(production.main, beta.main);
+});

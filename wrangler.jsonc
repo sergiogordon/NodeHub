@@ -56,63 +56,46 @@
     "UNETWORK_ALLOWED_ORIGINS": "http://localhost:8787,http://127.0.0.1:8787"
   },
   "env": {
-    // The staging and production shapes declare NODEHUB_DEPLOYMENT so the
-    // deployment is *named*, and therefore refused by name
-    // (`PRODUCTION_TENANT_STORE_NOT_DURABLE`) until the tenant and
-    // earning-history stores are durable in D1. See
-    // `server/storage/readiness.mjs` and `docs/cloudflare-migration.md`.
-    "staging": {
-      "name": "nodehub-staging",
-      // The staging Worker is reached at its own subdomain of the zone that
-      // owns NodeHub. A custom domain (rather than a route pattern) is what
-      // gives the Worker the TLS certificate and the hostname Cloudflare
-      // proxies: it creates the DNS record itself, so no hand-managed A/AAAA
-      // entry exists to drift.
+    // Beta is denied until the owner confirms exact IPs and its own D1.
+    // Never bind production data/secrets; staging remains a retired deny-all shape.
+    "beta": {
+      "name": "nodehub-beta",
+      "workers_dev": false,
+      "preview_urls": false,
       "routes": [
         {
-          "pattern": "staging.unetworknodes.io",
+          "pattern": "beta.unetworknodes.io",
           "custom_domain": true
         }
       ],
       "vars": {
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
+        "NODEHUB_RELEASE_CHANNEL": "beta",
         "BFF_MODE": "live",
-        "NODEHUB_PUBLIC_DEMO": "1",
-        "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",
-        // Requires separately verified 0017/0018 schema. Every account remains
-        // off until its owner submits a key and accepts data/spend terms.
-        "SUPPORT_ASSIST_SELF_SERVICE": "1",
-        // Text-first rollout: block all PDF/image decoding and OCR dispatch.
-        // Complete text/Markdown guides remain available for reviewed migration.
+        "UNETWORK_ALLOWED_ORIGINS": "https://beta.unetworknodes.io",
+        "NODEHUB_BETA_ALLOWED_IPS": "[]",
+        "UNETWORK_LIVE_MUTATIONS": "0",
+        "UNETWORK_LIVE_MESSAGING": "0",
+        "NODEHUB_REVIEWED_MESSAGING": "0",
+        "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "0",
+        "NODEHUB_PUBLIC_DEMO": "0",
+        "SUPPORT_ASSIST_SELF_SERVICE": "0",
         "SUPPORT_KNOWLEDGE_TEXT_ONLY": "1",
-        // Requires separately verified 0019 outbox and both duplicate indexes.
-        // Every message still needs exact human review and Send confirmation.
-        "NODEHUB_REVIEWED_MESSAGING": "1",
-        // Deployment intent for the two source-approved provider writes
-        // (alias rename and future-lease-default saves). It is inert on its
-        // own: each command also carries a source-controlled approval, and
-        // every write still confirms once and verifies with a fresh readback.
-        // Review-only lease lifecycle commands stay fail-closed regardless.
-        "UNETWORK_LIVE_MUTATIONS": "1",
-        // The Worker host check uses the first allowlist entry as the canonical
-        // origin, so this must be the URL the staging Worker is actually served
-        // from: the custom domain attached above. `custom_domain` creates the
-        // DNS record itself, so this origin is the one Cloudflare proxies.
-        // The workers.dev hostname of this environment still resolves, and
-        // deliberately answers 421, because it is not the canonical host.
-        "UNETWORK_ALLOWED_ORIGINS": "https://staging.unetworknodes.io"
+        "NODEHUB_COMMUNITY_BACKGROUND": "0",
+        "NODEHUB_LICENSE_PASS_ISSUING": "0"
       },
       "triggers": {
-        "crons": ["*/15 * * * *"]
+        "crons": []
       },
       "queues": {
         "producers": [
-          { "binding": "AUTOMATION_QUEUE", "queue": "nodehub-staging-automation" }
+          {
+            "binding": "AUTOMATION_QUEUE",
+            "queue": "nodehub-beta-automation"
+          }
         ],
-        "consumers": [
-          { "queue": "nodehub-staging-automation", "max_batch_size": 1, "max_retries": 8, "dead_letter_queue": "nodehub-staging-automation-failed" }
-        ]
+        "consumers": []
       },
       "assets": {
         "directory": "./dist",
@@ -123,11 +106,31 @@
       "d1_databases": [
         {
           "binding": "DB",
-          "database_name": "nodehub-staging",
-          "database_id": "167f457a-fded-49a3-94ab-2d5b00b95869",
+          "database_name": "nodehub-beta",
+          "database_id": "00000000-0000-0000-0000-000000000000",
           "migrations_dir": "migrations"
         }
       ]
+    },
+    "staging": {
+      "name": "nodehub-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [],
+      "vars": {
+        "NODE_ENV": "production",
+        "NODEHUB_RELEASE_CHANNEL": "retired-staging",
+        "BFF_MODE": "live",
+        "UNETWORK_ALLOWED_ORIGINS": "https://staging.unetworknodes.io",
+        "UNETWORK_LIVE_MUTATIONS": "0"
+      },
+      "triggers": {
+        "crons": []
+      },
+      "queues": {
+        "producers": [],
+        "consumers": []
+      }
     },
     "production": {
       "name": "nodehub",
