@@ -134,7 +134,7 @@ const errorText = (cause: unknown) => {
   );
 };
 
-export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
+export function LunaKnowledge({ demo = false, privateBeta = false }: { demo?: boolean; privateBeta?: boolean }) {
   const [state, setState] = useState<Knowledge | null>(null),
     [content, setContent] = useState(""),
     [question, setQuestion] = useState(""),
@@ -338,6 +338,7 @@ export function LunaKnowledge({ demo = false }: { demo?: boolean }) {
           memory does not sync here.
         </p>
       </div>
+      {privateBeta && !demo && <p className="state-callout p-3 text-sm" role="note"><strong>Private beta knowledge</strong><br />Import your own text or Markdown, review the extracted content and publish it for this beta account. Storage is isolated from production: existing production publications are not shared, and publishing here does not update production. This does not enable AI replies or paid extraction.</p>}
       {demo ? (
         <p className="state-callout p-3 text-sm">
           Connect your own account to manage private knowledge.

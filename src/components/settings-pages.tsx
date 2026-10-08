@@ -42,6 +42,7 @@ export function SettingsPages({ session, identity, theme, onToggleTheme, accent,
   }, [selected.label]);
 
   const available = session.lunaSettingsAvailable === true || session.demo === true;
+  const knowledgeAvailable = session.demo === true || (session.supportKnowledgeAvailable ?? session.lunaSettingsAvailable === true);
   return <div className="settings-pages">
     <nav className="settings-navigation" aria-label="Settings navigation">
       {SETTINGS_SECTIONS.map(item => <a key={item.id} href={`#/settings/${item.id}`} aria-current={section === item.id ? "page" : undefined}>{item.label}</a>)}
@@ -55,7 +56,7 @@ export function SettingsPages({ session, identity, theme, onToggleTheme, accent,
         </> : section === "account" ? <><AccountPlanSummary session={session} /><a className="settings-related-link" href="#/security">Review account security →</a></>
           : section === "lease-preferences" ? leasePreferences
             : section === "suggested-replies" ? available ? <Replies demo={session.demo === true} onUnauthorized={onUnauthorized} /> : <p className="state-callout p-4" role="status">AI suggested replies are unavailable for this account. Contact your administrator for access.</p>
-              : section === "support-knowledge" ? available ? <Knowledge demo={session.demo === true} /> : <p className="state-callout p-4" role="status">Support knowledge is unavailable for this account. Contact your administrator for access.</p>
+              : section === "support-knowledge" ? knowledgeAvailable ? <Knowledge demo={session.demo === true} privateBeta={window.location.hostname === "beta.unetworknodes.io"} /> : <p className="state-callout p-4" role="status">Support knowledge is unavailable for this account. Contact your administrator for access.</p>
                 : <><Automation identity={identity} demo={session.demo === true} />{session.communityAvailable && <p className="panel-note mt-4">Community cadence and quiet hours are in <a className="underline" href="#/community-manager">Community Manager</a>.</p>}</>}
       </Suspense>
     </section>
