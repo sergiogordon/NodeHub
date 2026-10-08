@@ -118,13 +118,16 @@ test('durable session revocation denies a warm owner even with exact scoped conf
   assert.notEqual(session.body.data.communityAvailable, true);
 });
 
-test('production review and logical defaults configure only the verified tenant; staging is unchanged', async () => {
+test('production review and OCR pilot configure only the verified tenant; retired staging has no community tenant', async () => {
   const config = await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
   const prod = config.slice(config.indexOf('"production":'));
   const staging = config.slice(config.indexOf('"staging":'), config.indexOf('"production":'));
   assert.match(prod, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b"/);
   assert.match(prod, /"NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b"/);
   assert.doesNotMatch(prod, /"NODEHUB_COMMUNITY_(?:REVIEW|BACKGROUND|DELIVERY)":/);
-  assert.match(prod, /"SUPPORT_KNOWLEDGE_TEXT_ONLY": "1"/);
+  assert.match(prod, /"SUPPORT_KNOWLEDGE_TEXT_ONLY": "0"/);
+  assert.match(prod, /"SUPPORT_KNOWLEDGE_OCR_PROVIDER": "google-cloud-vision"/);
+  assert.match(prod, /"GOOGLE_VISION_GLOBAL_MAX_UNITS": "100"/);
+  assert.match(prod, /"GOOGLE_VISION_GLOBAL_MAX_MICROS": "150000"/);
   assert.doesNotMatch(staging, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID":/);
 });

@@ -483,7 +483,11 @@ if (signedIn) {
     closeSync(stateFd);
   }
   console.log(`\nsession saved to ${STATE_FILE} for the redeploy-survival phase`);
-  console.log(`next: npx wrangler deploy ${PRINT_BASE.includes("staging") ? "--env staging" : "--env production"} && ACCEPT_RESUME=1 ACCEPT_BASE_URL=${shellWord(PRINT_BASE)} node scripts/cloudflare-acceptance.mjs`);
+  if (ORIGIN === "https://beta.unetworknodes.io") {
+    console.log(`next: ACCEPT_RESUME=1 ACCEPT_BASE_URL=${shellWord(PRINT_BASE)} node scripts/cloudflare-acceptance.mjs (deployments and production promotion remain controlled by the release workflow)`);
+  } else {
+    console.log(`next: npx wrangler deploy ${PRINT_BASE.includes("staging") ? "--env staging" : "--env production"} && ACCEPT_RESUME=1 ACCEPT_BASE_URL=${shellWord(PRINT_BASE)} node scripts/cloudflare-acceptance.mjs`);
+  }
 }
 
 // ---------------------------------------------------------------------------
