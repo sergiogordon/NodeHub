@@ -1,5 +1,12 @@
 # PR #62 owner-only Free pilot: Mac release handoff
 
+> Historical audience optimization package. The current application includes
+> knowledge-editor and Overview fixes: use
+> [the correction handoff](knowledge-overview-correction-release.md). Its source
+> differs from the earlier application, so the docs-only comparison below does
+> not apply to that candidate. Mac now reports Workers Paid active; the earlier
+> Free CPU stop gate and no-upgrade instruction below are historical.
+
 **Focused audience CPU optimization for the approved owner-only Free pilot; Mac owns all production execution.**
 Mac reports that b8d2392 deployed at 100% as Worker
 `f00ad9c8-5c59-4a2a-9979-74cdf11c0c6d`, with migrations 0020–0024 applied and
