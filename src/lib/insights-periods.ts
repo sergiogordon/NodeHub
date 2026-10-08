@@ -61,7 +61,7 @@ export type ScanRow = {
 export type ScanEntry = {
   licenseId: string;
   label: string;
-  rewardsMicros: bigint;
+  rewardsMicros: bigint | null;
   uptime: number | null;
 };
 
@@ -282,7 +282,7 @@ function scanEntries(rows: ScanRow[] | null) {
     entries.push({
       licenseId,
       label: typeof row.alias === "string" && row.alias.trim() ? row.alias.trim() : licenseId,
-      rewardsMicros: rewardsMicros ?? 0n,
+      rewardsMicros,
       uptime: isKnownUptime(row.uptime7d) ? row.uptime7d : null,
     });
   }
@@ -293,6 +293,8 @@ function scanEntries(rows: ScanRow[] | null) {
 function byRewards(descending: boolean) {
   return (a: ScanEntry, b: ScanEntry) => {
     if (a.rewardsMicros === b.rewardsMicros) return a.label.localeCompare(b.label);
+    if (a.rewardsMicros === null) return 1;
+    if (b.rewardsMicros === null) return -1;
     return (a.rewardsMicros < b.rewardsMicros) === descending ? 1 : -1;
   };
 }
@@ -306,11 +308,11 @@ function byUptime(descending: boolean) {
 
 function buildConcentration(entries: ScanEntry[], unknownRewardRows: number, thresholds: InsightThresholds): ScanConcentration {
   const known = unknownRewardRows === 0 && entries.length > 0;
-  const rewards = entries.map(entry => entry.rewardsMicros);
+  const rewards = entries.flatMap(entry => entry.rewardsMicros === null ? [] : [entry.rewardsMicros]);
   const total = known ? rewards.reduce((sum, value) => sum + value, 0n) : null;
-  const ranked = entries.slice().sort(byRewards(true));
+  const ranked = entries.filter(entry => entry.rewardsMicros !== null).sort(byRewards(true));
   const topCount = Math.min(thresholds.topShareCount, ranked.length);
-  const topRewards = topCount ? ranked.slice(0, topCount).reduce((sum, entry) => sum + entry.rewardsMicros, 0n) : null;
+  const topRewards = topCount ? ranked.slice(0, topCount).reduce((sum, entry) => sum + (entry.rewardsMicros ?? 0n), 0n) : null;
   return {
     scannedLicenses: entries.length,
     knownRewardRows: entries.length - unknownRewardRows,
@@ -327,16 +329,17 @@ function buildConcentration(entries: ScanEntry[], unknownRewardRows: number, thr
 }
 
 function buildRankings(entries: ScanEntry[], thresholds: InsightThresholds): ScanRankings {
+  const rewardEntries = entries.filter(entry => entry.rewardsMicros !== null);
   const uptimeEntries = entries.filter(entry => entry.uptime !== null);
   return {
-    topRewards: entries.slice().sort(byRewards(true)).slice(0, thresholds.rankCount),
-    bottomRewards: entries.slice().sort(byRewards(false)).slice(0, thresholds.rankCount),
+    topRewards: rewardEntries.slice().sort(byRewards(true)).slice(0, thresholds.rankCount),
+    bottomRewards: rewardEntries.slice().sort(byRewards(false)).slice(0, thresholds.rankCount),
     lowestUptime: uptimeEntries.slice().sort(byUptime(false)).slice(0, thresholds.rankCount),
     highestUptime: uptimeEntries.slice().sort(byUptime(true)).slice(0, thresholds.rankCount),
   };
 }
 
-type ExceptionMatch = { kind: ScanExceptionKind; detail: string; evidence: string; entry: ScanEntry; index: number };
+type ExceptionMatch = { kind: ScanExceptionKind; detail: string; evidence: string; entry: Omit<ScanEntry, "rewardsMicros"> & { rewardsMicros: bigint | null }; index: number };
 
 const EXCEPTION_ORDER: ScanExceptionKind[] = ["flagged", "leased-not-bound", "low-uptime", "zero-rewards"];
 
@@ -349,10 +352,10 @@ function buildExceptions(rows: ScanRow[] | null, thresholds: InsightThresholds):
     index += 1;
     const rewardsMicros = typeof row.ups7dMicros === "number" && Number.isSafeInteger(row.ups7dMicros) ? parseMicros(row.ups7dMicros) : null;
     const uptime = isKnownUptime(row.uptime7d) ? row.uptime7d : null;
-    const entry: ScanEntry = {
+    const entry: ExceptionMatch["entry"] = {
       licenseId,
       label: typeof row.alias === "string" && row.alias.trim() ? row.alias.trim() : licenseId,
-      rewardsMicros: rewardsMicros ?? 0n,
+      rewardsMicros,
       uptime,
     };
     if (row.flagged === true) matches.push({ kind: "flagged", detail: "The provider returned this license as flagged.", evidence: "licensePerformance.flagged", entry, index });
@@ -365,7 +368,9 @@ function buildExceptions(rows: ScanRow[] | null, thresholds: InsightThresholds):
   const ordered = matches.slice().sort((a, b) => {
     const byKind = EXCEPTION_ORDER.indexOf(a.kind) - EXCEPTION_ORDER.indexOf(b.kind);
     if (byKind !== 0) return byKind;
-    const byReward = a.entry.rewardsMicros === b.entry.rewardsMicros ? 0 : a.entry.rewardsMicros < b.entry.rewardsMicros ? -1 : 1;
+    const aReward = a.entry.rewardsMicros;
+    const bReward = b.entry.rewardsMicros;
+    const byReward = aReward === bReward ? 0 : aReward === null ? 1 : bReward === null ? -1 : aReward < bReward ? -1 : 1;
     return byReward !== 0 ? byReward : a.index - b.index;
   }).slice(0, thresholds.exceptionLimit).map(({ kind, detail, evidence, entry }) => ({
     kind,

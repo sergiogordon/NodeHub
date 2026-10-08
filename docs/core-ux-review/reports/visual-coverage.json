@@ -1,0 +1,90 @@
+{
+  "baselineRevision": "32f5b2f",
+  "scope": "Local synthetic fixture browser evidence only",
+  "visual": {
+    "before": {
+      "routes": [
+        "Messages",
+        "Licenses",
+        "Insights"
+      ],
+      "widths": [
+        375,
+        768,
+        1280,
+        1440
+      ],
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "screenshots": 24,
+      "uncaughtErrors": 0,
+      "horizontalOverflow": 0,
+      "visibleBusy": 0,
+      "externalRequests": 0,
+      "reducedMotion": "reduce",
+      "touch375": true
+    },
+    "after": {
+      "routes": [
+        "Messages",
+        "Licenses",
+        "Insights"
+      ],
+      "widths": [
+        375,
+        768,
+        1280,
+        1440
+      ],
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "screenshots": 24,
+      "uncaughtErrors": 0,
+      "horizontalOverflow": 0,
+      "visibleBusy": 0,
+      "externalRequests": 0,
+      "reducedMotion": "reduce",
+      "touch375": true
+    }
+  },
+  "insights": {
+    "checks": [
+      "All reports returned-record total with explicit lifetime coverage limitation",
+      "Touch navigation 7D→network→overview retains a rendered summary without hook errors",
+      "Browser back/forward restores Insights views",
+      "Synthetic reward-change evidence opens with keyboard; daily table region is focusable; Escape restores trigger focus",
+      "No uncaught browser errors"
+    ],
+    "timings": [
+      {
+        "action": "Cold Insights summary visible",
+        "milliseconds": 1380
+      },
+      {
+        "action": "7D→network→overview rendered",
+        "milliseconds": 895
+      }
+    ],
+    "apiRequests": 19,
+    "nonGetRequests": 0
+  },
+  "communityBaseline": "before/community/report.json (original standalone SQLite synthetic harness)",
+  "relatedAgentEvidence": [
+    "../broadcast-community/report.json",
+    "../licenses-focused/report.json",
+    "../message-drafting/report.json"
+  ],
+  "limitations": [
+    "Visual matrix verifies resting fixture routes, not every action or every state at each size/theme.",
+    "Reduced-motion preference was enabled; all computed animation properties were not audited.",
+    "Touch-capable browser and tap interactions are emulation, not physical-device testing.",
+    "Keyboard evidence covers period activation, supporting dialog opening, table focus and Escape focus restoration; exhaustive tab order and screen-reader speech not audited.",
+    "Unknown scan reward rendering belongs to lead separate rendered regression; not covered by this main-app script.",
+    "Loading/error/empty/stale/search/pagination/high-count/long-text/repeated-action coverage is supplied by specialized agents; consult their final reports rather than inferring from screenshots.",
+    "No live/customer/provider data, sends, deployment, production load or performance guarantee."
+  ]
+}

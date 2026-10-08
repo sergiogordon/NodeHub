@@ -79,7 +79,7 @@ function DailyEvidenceWindow({ label, start, end, total, daily }: { label: strin
   return <div className="insight-support-window">
     <div className="insight-support-window-heading"><h4>{label}</h4><span>{start} – {end} UTC</span></div>
     <p className="insight-support-window-total">Window total <strong>{total}</strong></p>
-    <div className="insight-support-table-scroll">
+    <div className="insight-support-table-scroll" tabIndex={0} role="region" aria-label={`${label} daily reward records`}>
       <table className="insight-support-table">
         <caption className="sr-only">{label} daily reward records from {start} through {end} UTC</caption>
         <thead><tr><th scope="col">UTC day</th><th scope="col">Rewards</th><th scope="col">Allocations</th></tr></thead>
@@ -131,9 +131,9 @@ function LicenseEvidenceList({ rows, identity, uptimeFinding }: { rows: LicenseE
   }, [query, rows]);
   const visible = filtered.slice(0, limit);
   return <section className="insight-support-license-section" aria-labelledby="insight-support-license-title">
-    <div className="insight-support-list-heading"><h4 id="insight-support-license-title">Matching licenses</h4><span>{filtered.length.toLocaleString()} match · showing {visible.length.toLocaleString()}</span></div>
+    <div className="insight-support-list-heading"><h4 id="insight-support-license-title">Matching licenses</h4><span role="status" aria-live="polite" aria-atomic="true">{filtered.length.toLocaleString()} match · showing {visible.length.toLocaleString()}</span></div>
     <label className="insight-support-search"><span className="sr-only">Search matching licenses</span><Search size={15} aria-hidden="true" /><Input type="search" placeholder="Search alias or license ID" value={query} onChange={event => { setQuery(event.target.value); setLimit(30); }} /></label>
-    <div className="insight-support-license-list" aria-live="polite">
+    <div className="insight-support-license-list">
       {visible.map(row => <a key={row.licenseId} className="insight-support-license" href={operatorContextHref("#/nodes", { licenseId: createLicenseRouteRef(identity, row.licenseId) })}>
         <span className="insight-support-license-name"><strong>{row.label}</strong><small>{row.licenseId}</small></span>
         <span className="insight-support-license-value"><strong>{uptimeFinding ? (row.uptime === null ? "—" : formatUptime(row.uptime)) : formatRewards(row.rewardsMicros)}</strong><small>{uptimeFinding ? "7D uptime" : "7D rewards"}</small></span>

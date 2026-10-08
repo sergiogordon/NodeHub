@@ -7,9 +7,12 @@ import { EarningPerLicenseMetric } from "./earning-per-license-metric";
 import { Trend } from "./earnings-trend";
 import { RewardAnalytics } from "./reward-analytics";
 import { formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, parseMicros, utcDay } from "../lib/reward-format";
+import { buildInsightsSelectionHash } from "../lib/insights-navigation";
+import { returnedRewardSummary } from "../lib/insights-summary";
+import "./insights-workspace.css";
 import { formatUptime } from "../lib/uptime-format";
 import { operatorContextHref, useOperatorContext } from "../lib/operator-context";
-import { buildInsightsHash, parseInsightsState, type InsightsPeriod, type InsightsView } from "../lib/navigation";
+import { parseInsightsState, type InsightsPeriod, type InsightsView } from "../lib/navigation";
 import { createLicenseRouteRef } from "../lib/navigation";
 import { NetworkIncentivesDetail } from "./network-incentives-workspace";
 import { InsightsViewNav } from "./insights-view-nav";
@@ -56,7 +59,7 @@ function averageUptime(rows: StatisticsOverview["licensePerformance"] | undefine
 }
 
 function periodReason(comparison: RewardPeriodComparison | null, period: EarningsRange) {
-  if (!comparison) return period === "All" ? "A lifetime period has no equal prior window." : "This period is not available from the returned reward records.";
+  if (!comparison) return period === "All" ? "All returned records have no equal prior window." : "This period is not available from the returned reward records.";
   if (comparison.availability === "prior-empty") return "Prior period totalled $0.00; percentage change is undefined.";
   if (comparison.availability === "current-incomplete") return "Current period is not fully covered by returned UTC-day records.";
   if (comparison.availability === "prior-incomplete") return "Prior comparable period is not fully covered by returned UTC-day records.";
@@ -89,19 +92,19 @@ function FindingRow({ finding, onOpen }: { finding: InsightFinding; onOpen: (fin
 
 function FindingsSection({ findings, onOpen }: { findings: InsightFinding[]; onOpen: (finding: InsightFinding) => void }) {
   return <section className="insights-findings" aria-labelledby="insights-findings-title">
-    <div className="insights-section-heading"><div><h2 id="insights-findings-title">What changed</h2><p className="panel-note">A short list of conclusions supported by the returned evidence.</p></div><span className="insights-section-count">{findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"}` : "No material change"}</span></div>
+    <div className="insights-section-heading"><div><h2 id="insights-findings-title">What changed</h2><p className="panel-note">Findings across returned reward windows and the latest fleet evidence.</p></div><span className="insights-section-count">{findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"}` : "No material change"}</span></div>
     {findings.length ? <div className="insight-finding-list">{findings.map(finding => <FindingRow key={`${finding.kind}:${finding.title}`} finding={finding} onOpen={onOpen} />)}</div> : <div className="insights-empty-findings"><p>No evidence-backed change or fleet exception is ready to call out for this period.</p><p className="panel-note">Try a complete scan when you need whole-fleet rankings; missing values are never interpreted as zero.</p></div>}
   </section>;
 }
 
-function EntryLink({ entry, identity = "anonymous" }: { entry: ScanEntry; identity?: string }) {
+function EntryLink({ entry, identity = "anonymous" }: { entry: Omit<ScanEntry, "rewardsMicros"> & { rewardsMicros: bigint | null }; identity?: string }) {
   const label = entry.label === entry.licenseId
     ? entry.licenseId.length > 4 ? `${entry.licenseId.slice(0, 2)}…${entry.licenseId.slice(-2)}` : "Unnamed license"
     : entry.label;
   return <a className="insight-entry-row" href={operatorContextHref("#/nodes", { licenseId: createLicenseRouteRef(identity, entry.licenseId) })}>
     <span className="insight-entry-rank" aria-hidden="true" />
     <span className="min-w-0"><strong>{label}</strong><small>{entry.uptime === null ? "Uptime unavailable" : `${formatUptime(entry.uptime)} 7D uptime`}</small></span>
-    <b>{formatRewards(entry.rewardsMicros)}</b><ArrowUpRight size={14} aria-hidden="true" />
+    <b>{entry.rewardsMicros === null ? "Unavailable" : formatRewards(entry.rewardsMicros)}</b><ArrowUpRight size={14} aria-hidden="true" />
   </a>;
 }
 
@@ -116,8 +119,8 @@ function CompleteScanHighlights({ scan, identity = "anonymous" }: { scan: NonNul
   return <Card className="insights-scan-highlights">
     <CardHeader><div className="insights-section-heading"><div><CardTitle>Whole-fleet findings</CardTitle><p className="panel-note mt-1">Top contributors and exceptions from the latest complete ownership-checked scan.</p></div>{scan.observedAt && <span className="insights-freshness">Received {formatTimestampUtc(scan.observedAt)} UTC</span>}</div></CardHeader>
     <CardContent><div className="insights-highlight-grid">
-      <div><h3>Top contributors</h3>{top.length ? <div className="insight-entry-list">{top.map(entry => <EntryLink key={entry.licenseId} entry={entry} identity={identity} />)}</div> : <p className="panel-note mt-3">No usable 7D reward rows were returned.</p>}</div>
-      <div><h3>Needs investigation</h3>{exceptions.length ? <div className="insight-entry-list">{exceptions.map(entry => <EntryLink key={`${entry.kind}:${entry.licenseId}`} entry={{ licenseId: entry.licenseId, label: entry.label, rewardsMicros: entry.rewardsMicros ?? 0n, uptime: entry.uptime }} identity={identity} />)}</div> : <p className="panel-note mt-3">No flagged, leased-unbound, low-uptime, or zero-reward exceptions were returned.</p>}</div>
+      <div><h3>Top contributors</h3>{Boolean(scan.concentration?.unknownRewardRows) && <p className="panel-note mt-2">{scan.concentration?.unknownRewardRows.toLocaleString()} {scan.concentration?.unknownRewardRows === 1 ? "license has" : "licenses have"} unavailable 7D rewards. Ranking excludes these values; scan coverage still includes the licenses.</p>}{top.length ? <div className="insight-entry-list">{top.map(entry => <EntryLink key={entry.licenseId} entry={entry} identity={identity} />)}</div> : <p className="panel-note mt-3">No usable 7D reward rows were returned.</p>}</div>
+      <div><h3>Needs investigation</h3>{exceptions.length ? <div className="insight-entry-list">{exceptions.map(entry => <EntryLink key={`${entry.kind}:${entry.licenseId}`} entry={{ licenseId: entry.licenseId, label: entry.label, rewardsMicros: entry.rewardsMicros, uptime: entry.uptime }} identity={identity} />)}</div> : <p className="panel-note mt-3">No flagged, leased-unbound, low-uptime, or zero-reward exceptions were returned.</p>}</div>
     </div><p className="panel-note mt-4 border-t border-[var(--border-soft)] pt-4">{scan.scannedLicenses < 5 ? "Reward concentration is not reported for scans with fewer than five licenses." : scan.concentration?.topShareRatio === null || scan.concentration?.topShareRatio === undefined ? "Reward concentration is unavailable because one or more 7D reward values were not returned." : `The top ${scan.concentration.topCount} licenses account for ${(scan.concentration.topShareRatio * 100).toFixed(1)}% of scanned 7D rewards.`}</p></CardContent>
   </Card>;
 }
@@ -147,9 +150,8 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
   }, [view]);
   const selectPeriod = (next: InsightsPeriod) => {
     setPeriod(next);
-    window.location.hash = buildInsightsHash({ view, period: next, context });
+    window.location.hash = buildInsightsSelectionHash({ view, period: next, context });
   };
-  if (view === "network") return <NetworkIncentivesDetail statistics={statistics} statisticsMissing={statisticsMissing} statisticsLoading={statisticsLoading} />;
   const endsAt = useMemo(() => latestRewardDate(summary.daily), [summary.daily]);
   const analysis = useMemo(() => buildInsightsAnalysis({
     daily: summary.daily,
@@ -157,6 +159,8 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
     accountObservedAt: summary.fetchedAt ?? statistics?.fetchedAt ?? null,
     scan: fleetScan.data ? { rows: fleetScan.data.rows, complete: true, totalLicenses: fleetScan.data.totalLicenses, observedAt: fleetScan.data.fetchedAt } : statistics ? { rows: statistics.licensePerformance, complete: false, totalLicenses: statistics.fleetSummary?.[0]?.totalLicenses, observedAt: statistics.fetchedAt } : null,
   }), [endsAt, fleetScan.data, statistics, summary.daily, summary.fetchedAt]);
+  const returnedRewards = useMemo(() => returnedRewardSummary(summary.daily), [summary.daily]);
+  if (view === "network") return <NetworkIncentivesDetail statistics={statistics} statisticsMissing={statisticsMissing} statisticsLoading={statisticsLoading} />;
   const comparison = analysis.comparisons.find(entry => entry.key === period) ?? null;
   const scannedUptime = averageUptime(fleetScan.data?.rows);
   const currentFleetUptime = statistics?.fleetSummary?.[0]?.avgUptime;
@@ -165,13 +169,13 @@ export function InsightsWorkspace({ summary, summaryMissing, statistics, statist
   const earningLicenses = fleetScan.data ? analysis.scan?.concentration?.earningLicenses : earningCounts?.last7Days ?? null;
   const earningDetail = fleetScan.data ? `Complete scan · received ${formatTimestampUtc(fleetScan.data.fetchedAt)} UTC` : earningCounts ? `Complete count · received ${formatTimestampUtc(earningCounts.fetchedAt)} UTC` : "Run full analysis to count the fleet";
   const providerSevenDayRewards = parseMicros(summary.rewardWindows?.last7DaysMicros);
-  const currentRewards = comparison?.currentMicros ?? (period === "7D" ? providerSevenDayRewards : null);
-  const periodDetail = comparison?.current && comparison.prior ? `${comparison.current.startDate}–${comparison.current.endDate} vs ${comparison.prior.startDate}–${comparison.prior.endDate} UTC` : providerSevenDayRewards !== null && period === "7D" ? "Provider 7D window · prior comparison unavailable" : periodReason(comparison, period);
+  const currentRewards = period === "All" ? returnedRewards?.total ?? null : comparison?.currentMicros ?? (period === "7D" ? providerSevenDayRewards : null);
+  const periodDetail = period === "All" ? returnedRewards ? `${returnedRewards.count} returned UTC-day records · ${returnedRewards.start}–${returnedRewards.end}. Gaps are not treated as zero; lifetime coverage is not verified.` : "Returned records are missing, repeated, or invalid; total withheld." : comparison?.current && comparison.prior ? `${comparison.current.startDate}–${comparison.current.endDate} vs ${comparison.prior.startDate}–${comparison.prior.endDate} UTC` : providerSevenDayRewards !== null && period === "7D" ? "Provider 7D window · prior comparison unavailable" : periodReason(comparison, period);
   return <div className="insights-workspace space-y-5">
     <InsightsViewNav active="overview" context={context} />
     <section className="insights-summary" aria-labelledby="insights-summary-title">
       <div className="insights-summary-heading"><div><h2 id="insights-summary-title">Analysis summary</h2><p className="panel-note">Start with the selected period, then follow the evidence into the fleet.</p></div><div role="group" aria-label="Analysis period" className="insights-periods">{PERIODS.map(value => <Button key={value} size="sm" variant={period === value ? "outline" : "ghost"} aria-pressed={period === value} onClick={() => selectPeriod(value)}>{value}</Button>)}</div></div>
-      <MetricStrip label="Analysis summary metrics" className="insights-summary-metrics" items={[{ label: `Rewards · ${period}`, value: formatRewards(currentRewards), details: [periodDetail] }, { label: `Change vs prior ${period}`, value: changeValue(comparison, period), details: [comparison?.comparable ? `Current ${formatRewards(comparison.currentMicros)} · prior ${formatRewards(comparison.priorMicros)}` : periodReason(comparison, period)] }, { label: "Earning licenses", value: earningLicenses === null || earningLicenses === undefined ? "—" : earningLicenses.toLocaleString(), details: [earningDetail] }, { label: "Average 7D uptime", value: formatUptime(fleetUptime), details: [fleetUptimeDetail] }]} />
+      <MetricStrip label="Analysis summary metrics" className="insights-summary-metrics" items={[{ label: period === "All" ? "Rewards · all returned" : `Rewards · ${period}`, value: formatRewards(currentRewards), details: [periodDetail] }, { label: `Change vs prior ${period}`, value: changeValue(comparison, period), details: [comparison?.comparable ? `Current ${formatRewards(comparison.currentMicros)} · prior ${formatRewards(comparison.priorMicros)}` : periodReason(comparison, period)] }, { label: "Earning licenses", value: earningLicenses === null || earningLicenses === undefined ? "—" : earningLicenses.toLocaleString(), details: [earningDetail] }, { label: "Average 7D uptime", value: formatUptime(fleetUptime), details: [fleetUptimeDetail] }]} />
       <EarningPerLicenseMetric daily={summary.daily} />
     </section>
 

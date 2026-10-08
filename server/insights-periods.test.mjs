@@ -154,6 +154,7 @@ test("one unusable reward value withholds every scan total but keeps the ranked 
   assert.equal(scan.concentration.earningLicenses, null);
   assert.equal(scan.concentration.zeroRewardLicenses, null);
   assert.equal(scan.concentration.largest.label, "lic-1");
+  for (const ranked of [scan.rankings.topRewards, scan.rankings.bottomRewards]) assert.ok(ranked.every(entry => entry.licenseId !== "lic-3"));
 });
 
 test("scan rows without a license id are skipped and exception lists stay capped", () => {
@@ -176,4 +177,13 @@ test("threshold overrides replace only the named defaults", () => {
   assert.equal(scan.concentration.topCount, 1);
   assert.equal(scan.concentration.topShareRatio, 0.333333);
   assert.equal(DEFAULT_INSIGHT_THRESHOLDS.topShareCount, 5);
+});
+
+
+test("unknown rewards stay nullable in uptime rankings and exceptions, never rank as zero", () => {
+  const scan = buildScanInsights([scanRow("unknown", null, { uptime7d: 0.2, flagged: true }), scanRow("zero", 0, { uptime7d: 0.4 })], true);
+  assert.deepEqual(scan.rankings.topRewards.map(row => row.licenseId), ["zero"]);
+  assert.equal(scan.rankings.lowestUptime.find(row => row.licenseId === "unknown").rewardsMicros, null);
+  assert.equal(scan.exceptions.entries.find(row => row.licenseId === "unknown").rewardsMicros, null);
+  assert.equal(scan.exceptions.counts["zero-rewards"], 1);
 });

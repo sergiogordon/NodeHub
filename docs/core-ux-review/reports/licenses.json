@@ -1,0 +1,911 @@
+{
+  "baseUrl": "http://127.0.0.1:5201",
+  "scope": "licenses",
+  "widths": [
+    375,
+    768,
+    1280,
+    1440
+  ],
+  "runs": [
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "performanceCalls": 2,
+      "bothCell": "UNO\n$10.00\nULO est.\n$15.00\nTotal\n$25.00",
+      "overflowPx": 0,
+      "errors": [],
+      "screenshot": "artifacts/licenses-focused/reward-views-375.png"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "firstRowMs": 1653.2,
+      "completeMs": 3565.7,
+      "pendingAliasSearchMs": 160.8,
+      "warmAliasSearchMs": 46.5,
+      "warmIdSearchMs": 7.6,
+      "warmFilterMs": 96.4,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 0,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "servedMs": 1541.6,
+      "refreshSearchMs": 159.6,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 6,
+      "errors": []
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "performanceCalls": 2,
+      "bothCell": "UNO\n$10.00\nULO est.\n$15.00\nTotal\n$25.00",
+      "overflowPx": 0,
+      "errors": [],
+      "screenshot": "artifacts/licenses-focused/reward-views-768.png"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "firstRowMs": 1571.1,
+      "completeMs": 3686.3,
+      "pendingAliasSearchMs": 170.3,
+      "warmAliasSearchMs": 107.9,
+      "warmIdSearchMs": 11.4,
+      "warmFilterMs": 107.3,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 0,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "servedMs": 8875.9,
+      "refreshSearchMs": 302,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 6,
+      "errors": []
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "performanceCalls": 2,
+      "bothCell": "UNO\n$10.00\nULO est.\n$15.00\nTotal\n$25.00",
+      "overflowPx": 0,
+      "errors": [],
+      "screenshot": "artifacts/licenses-focused/reward-views-1280.png"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "firstRowMs": 2733.2,
+      "completeMs": 4604.7,
+      "pendingAliasSearchMs": 96.5,
+      "warmAliasSearchMs": 121.9,
+      "warmIdSearchMs": 29,
+      "warmFilterMs": 255,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 0,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "servedMs": 2724.5,
+      "refreshSearchMs": 254.8,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 6,
+      "errors": []
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "performanceCalls": 2,
+      "bothCell": "UNO\n$10.00\nULO est.\n$15.00\nTotal\n$25.00",
+      "overflowPx": 0,
+      "errors": [],
+      "screenshot": "artifacts/licenses-focused/reward-views-1440.png"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "firstRowMs": 1578.4,
+      "completeMs": 3754.9,
+      "pendingAliasSearchMs": 195.1,
+      "warmAliasSearchMs": 338,
+      "warmIdSearchMs": 138.3,
+      "warmFilterMs": 461.5,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 0,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "servedMs": 3356.2,
+      "refreshSearchMs": 97.8,
+      "mountedRows": 18,
+      "inventoryCalls": 2,
+      "polls": 6,
+      "errors": []
+    }
+  ],
+  "checks": [
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "prefix paints rows before the account-wide snapshot lands",
+      "ok": true,
+      "firstRowMs": 1653.2000000000116,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "prefix coverage is labelled partial",
+      "ok": true,
+      "status": "Indexing 500 of 5,005 licenses\u2026 The loaded records remain visible while it finishes.",
+      "shown": "500 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "alias search answers from the pending prefix",
+      "ok": true,
+      "ms": 160.79999999998836,
+      "shown": "1 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "complete snapshot declares the account-wide row count",
+      "ok": true,
+      "rowcount": "5006"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "virtualization bounds the mounted rows",
+      "ok": true,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "deep scroll search and sort reset, repeated filters retain focus and hidden selection, empty results recover",
+      "ok": true
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "warm alias search answers across the complete index",
+      "ok": true,
+      "ms": 46.5,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "warm license ID search answers across the complete index",
+      "ok": true,
+      "ms": 7.599999999976717,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "warm status filter answers locally",
+      "ok": true,
+      "ms": 96.40000000002328,
+      "shown": "2,503 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "UNO view keeps the provider-reported value",
+      "ok": true,
+      "cell": "$10.00\nUNO \u00b7 24H"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "ULO view estimates from the 40/60 split and includes the combined total",
+      "ok": true,
+      "cell": "ULO est.\n$15.00\nTotal\n$25.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "7D window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$70.00\nULO est.\n$105.00\nTotal\n$175.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "30D window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$300.00\nULO est.\n$450.00\nTotal\n$750.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "All window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$500.00\nULO est.\n$750.00\nTotal\n$1,250.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "Both view shows UNO, estimated ULO, and their sum",
+      "ok": true,
+      "cell": "UNO\n$10.00\nULO est.\n$15.00\nTotal\n$25.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "a license-default 50/50 split also produces the expected ULO estimate and total",
+      "ok": true,
+      "cell": "UNO\n$20.00\nULO est.\n$20.00\nTotal\n$40.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 375,
+      "name": "missing license split leaves ULO and total unavailable",
+      "ok": true,
+      "cell": "UNO\n$30.00\nULO est.\n\u2014\nTotal\n\u2014"
+    },
+    {
+      "scenario": "cold",
+      "width": 375,
+      "name": "Cold inventory reports uncaught page errors",
+      "ok": true,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "stale snapshot keeps the whole account on screen",
+      "ok": true,
+      "rowcount": "5006",
+      "status": "Indexing 1,300 of 5,005 licenses\u2026 License IDs remain visible while detailed health data finishes.",
+      "firstRowMs": 1541.600000000035
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "search answers across the served snapshot while it refreshes",
+      "ok": true,
+      "ms": 159.59999999997672,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "the promoted replacement settles without dropping rows",
+      "ok": true,
+      "rowcount": "5006",
+      "mounted": 18
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "the refresh read the compact progress route",
+      "ok": true,
+      "polls": 6
+    },
+    {
+      "scenario": "refresh",
+      "width": 375,
+      "name": "Refresh inventory reports uncaught page errors",
+      "ok": true,
+      "errors": []
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "prefix paints rows before the account-wide snapshot lands",
+      "ok": true,
+      "firstRowMs": 1571.100000000035,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "prefix coverage is labelled partial",
+      "ok": true,
+      "status": "Indexing 500 of 5,005 licenses\u2026 The loaded records remain visible while it finishes.",
+      "shown": "500 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "alias search answers from the pending prefix",
+      "ok": true,
+      "ms": 170.29999999998836,
+      "shown": "1 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "complete snapshot declares the account-wide row count",
+      "ok": true,
+      "rowcount": "5006"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "virtualization bounds the mounted rows",
+      "ok": true,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "deep scroll search and sort reset, repeated filters retain focus and hidden selection, empty results recover",
+      "ok": true
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "warm alias search answers across the complete index",
+      "ok": true,
+      "ms": 107.89999999996508,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "warm license ID search answers across the complete index",
+      "ok": true,
+      "ms": 11.399999999965075,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "warm status filter answers locally",
+      "ok": true,
+      "ms": 107.30000000004657,
+      "shown": "2,503 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "UNO view keeps the provider-reported value",
+      "ok": true,
+      "cell": "$10.00\nUNO \u00b7 24H"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "ULO view estimates from the 40/60 split and includes the combined total",
+      "ok": true,
+      "cell": "ULO est.\n$15.00\nTotal\n$25.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "7D window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$70.00\nULO est.\n$105.00\nTotal\n$175.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "30D window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$300.00\nULO est.\n$450.00\nTotal\n$750.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "All window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$500.00\nULO est.\n$750.00\nTotal\n$1,250.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "Both view shows UNO, estimated ULO, and their sum",
+      "ok": true,
+      "cell": "UNO\n$10.00\nULO est.\n$15.00\nTotal\n$25.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "a license-default 50/50 split also produces the expected ULO estimate and total",
+      "ok": true,
+      "cell": "UNO\n$20.00\nULO est.\n$20.00\nTotal\n$40.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 768,
+      "name": "missing license split leaves ULO and total unavailable",
+      "ok": true,
+      "cell": "UNO\n$30.00\nULO est.\n\u2014\nTotal\n\u2014"
+    },
+    {
+      "scenario": "cold",
+      "width": 768,
+      "name": "Cold inventory reports uncaught page errors",
+      "ok": true,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "stale snapshot keeps the whole account on screen",
+      "ok": true,
+      "rowcount": "5006",
+      "status": "Indexing 1,300 of 5,005 licenses\u2026 License IDs remain visible while detailed health data finishes.",
+      "firstRowMs": 8875.900000000023
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "search answers across the served snapshot while it refreshes",
+      "ok": true,
+      "ms": 302,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "the promoted replacement settles without dropping rows",
+      "ok": true,
+      "rowcount": "5006",
+      "mounted": 18
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "the refresh read the compact progress route",
+      "ok": true,
+      "polls": 6
+    },
+    {
+      "scenario": "refresh",
+      "width": 768,
+      "name": "Refresh inventory reports uncaught page errors",
+      "ok": true,
+      "errors": []
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "prefix paints rows before the account-wide snapshot lands",
+      "ok": true,
+      "firstRowMs": 2733.2000000000116,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "prefix coverage is labelled partial",
+      "ok": true,
+      "status": "Indexing 500 of 5,005 licenses\u2026 The loaded records remain visible while it finishes.",
+      "shown": "500 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "alias search answers from the pending prefix",
+      "ok": true,
+      "ms": 96.5,
+      "shown": "1 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "complete snapshot declares the account-wide row count",
+      "ok": true,
+      "rowcount": "5006"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "virtualization bounds the mounted rows",
+      "ok": true,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "deep scroll search and sort reset, repeated filters retain focus and hidden selection, empty results recover",
+      "ok": true
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "warm alias search answers across the complete index",
+      "ok": true,
+      "ms": 121.89999999996508,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "warm license ID search answers across the complete index",
+      "ok": true,
+      "ms": 29,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "warm status filter answers locally",
+      "ok": true,
+      "ms": 255,
+      "shown": "2,503 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "UNO view keeps the provider-reported value",
+      "ok": true,
+      "cell": "$10.00\nUNO \u00b7 24H"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "ULO view estimates from the 40/60 split and includes the combined total",
+      "ok": true,
+      "cell": "ULO est.\n$15.00\nTotal\n$25.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "7D window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$70.00\nULO est.\n$105.00\nTotal\n$175.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "30D window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$300.00\nULO est.\n$450.00\nTotal\n$750.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "All window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$500.00\nULO est.\n$750.00\nTotal\n$1,250.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "Both view shows UNO, estimated ULO, and their sum",
+      "ok": true,
+      "cell": "UNO\n$10.00\nULO est.\n$15.00\nTotal\n$25.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "a license-default 50/50 split also produces the expected ULO estimate and total",
+      "ok": true,
+      "cell": "UNO\n$20.00\nULO est.\n$20.00\nTotal\n$40.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1280,
+      "name": "missing license split leaves ULO and total unavailable",
+      "ok": true,
+      "cell": "UNO\n$30.00\nULO est.\n\u2014\nTotal\n\u2014"
+    },
+    {
+      "scenario": "cold",
+      "width": 1280,
+      "name": "Cold inventory reports uncaught page errors",
+      "ok": true,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "stale snapshot keeps the whole account on screen",
+      "ok": true,
+      "rowcount": "5006",
+      "status": "Indexing 1,300 of 5,005 licenses\u2026 License IDs remain visible while detailed health data finishes.",
+      "firstRowMs": 2724.5
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "search answers across the served snapshot while it refreshes",
+      "ok": true,
+      "ms": 254.79999999998836,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "the promoted replacement settles without dropping rows",
+      "ok": true,
+      "rowcount": "5006",
+      "mounted": 18
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "the refresh read the compact progress route",
+      "ok": true,
+      "polls": 6
+    },
+    {
+      "scenario": "refresh",
+      "width": 1280,
+      "name": "Refresh inventory reports uncaught page errors",
+      "ok": true,
+      "errors": []
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "prefix paints rows before the account-wide snapshot lands",
+      "ok": true,
+      "firstRowMs": 1578.4000000000233,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "prefix coverage is labelled partial",
+      "ok": true,
+      "status": "Indexing 500 of 5,005 licenses\u2026 The loaded records remain visible while it finishes.",
+      "shown": "500 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "alias search answers from the pending prefix",
+      "ok": true,
+      "ms": 195.09999999997672,
+      "shown": "1 of 500 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "complete snapshot declares the account-wide row count",
+      "ok": true,
+      "rowcount": "5006"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "virtualization bounds the mounted rows",
+      "ok": true,
+      "mounted": 18
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "deep scroll search and sort reset, repeated filters retain focus and hidden selection, empty results recover",
+      "ok": true
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "warm alias search answers across the complete index",
+      "ok": true,
+      "ms": 338,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "warm license ID search answers across the complete index",
+      "ok": true,
+      "ms": 138.30000000004657,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "warm status filter answers locally",
+      "ok": true,
+      "ms": 461.5,
+      "shown": "2,503 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "UNO view keeps the provider-reported value",
+      "ok": true,
+      "cell": "$10.00\nUNO \u00b7 24H"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "ULO view estimates from the 40/60 split and includes the combined total",
+      "ok": true,
+      "cell": "ULO est.\n$15.00\nTotal\n$25.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "7D window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$70.00\nULO est.\n$105.00\nTotal\n$175.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "30D window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$300.00\nULO est.\n$450.00\nTotal\n$750.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "All window estimates use that same provider reward window",
+      "ok": true,
+      "cell": "UNO\n$500.00\nULO est.\n$750.00\nTotal\n$1,250.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "Both view shows UNO, estimated ULO, and their sum",
+      "ok": true,
+      "cell": "UNO\n$10.00\nULO est.\n$15.00\nTotal\n$25.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "a license-default 50/50 split also produces the expected ULO estimate and total",
+      "ok": true,
+      "cell": "UNO\n$20.00\nULO est.\n$20.00\nTotal\n$40.00"
+    },
+    {
+      "scenario": "reward-views",
+      "width": 1440,
+      "name": "missing license split leaves ULO and total unavailable",
+      "ok": true,
+      "cell": "UNO\n$30.00\nULO est.\n\u2014\nTotal\n\u2014"
+    },
+    {
+      "scenario": "cold",
+      "width": 1440,
+      "name": "Cold inventory reports uncaught page errors",
+      "ok": true,
+      "errors": []
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "stale snapshot keeps the whole account on screen",
+      "ok": true,
+      "rowcount": "5006",
+      "status": "Indexing 1,300 of 5,005 licenses\u2026 License IDs remain visible while detailed health data finishes.",
+      "firstRowMs": 3356.2000000000116
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "search answers across the served snapshot while it refreshes",
+      "ok": true,
+      "ms": 97.79999999998836,
+      "shown": "1 of 5,005 licenses shown"
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "the promoted replacement settles without dropping rows",
+      "ok": true,
+      "rowcount": "5006",
+      "mounted": 18
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "layout stays inside the viewport",
+      "ok": true,
+      "overflowPx": 0
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "the refresh read the compact progress route",
+      "ok": true,
+      "polls": 6
+    },
+    {
+      "scenario": "refresh",
+      "width": 1440,
+      "name": "Refresh inventory reports uncaught page errors",
+      "ok": true,
+      "errors": []
+    }
+  ],
+  "failures": 0
+}
