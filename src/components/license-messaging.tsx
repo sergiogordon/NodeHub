@@ -14,6 +14,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
 import { SupportRunDiagnostics } from "./support-run-diagnostics";
+import { supportToneIssues } from "../lib/support-run-diagnostics";
 
 function reasonLabel(reason: string) {
   const labels: Record<string, string> = {
@@ -514,7 +515,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
               {supportRun.provenance && <p className="panel-note">{[supportRun.provenance.provider, supportRun.provenance.modelVersion, supportRun.provenance.knowledgeVersion].filter(Boolean).join(" · ")}</p>}
               {supportRun.reason && !["NO_UNANSWERED_MESSAGE_IN_WINDOW", "NO_REPLY_NEEDED"].includes(supportRun.reason) && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before Luna can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before Luna can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "Luna requires approved server-side API access." : ["SUPPORT_CONTEXT_TOO_LARGE", "MODEL_INPUT_TOO_LARGE", "RUN_IN_PROGRESS", "SUPPORT_RUN_INTERRUPTED", "MODEL_UNGROUNDED_CLAIM"].includes(supportRun.reason) ? supportFailureText(supportRun.reason) : supportRun.reason.replaceAll("_", " ")}</p>}
               {supportRun.reviewReasons.includes("provider_flag") && <p>The provider flagged this license. Review its record and the conversation before replying.</p>}
-              {supportRun.provenance?.toneCheck && <p className="panel-note">Tone reviewed: engaged, understanding, natural and personable.</p>}
+              {supportRun.provenance?.toneCheck && <p className="panel-note">{supportToneIssues(supportRun.provenance.toneCheck).length ? `Tone needs your review: ${supportToneIssues(supportRun.provenance.toneCheck).join(", ")}. Edit as needed before approving the reply.` : "Tone reviewed: engaged, understanding, natural and personable."}</p>}
               {supportRun.customerDraft && draft !== supportRun.customerDraft && <><p className="whitespace-pre-wrap">{supportRun.customerDraft}</p><Button type="button" variant="outline" size="sm" disabled={busy || modelBusy} onClick={() => useAssistDraft(supportRun.customerDraft!)}>Use suggested draft</Button></>}
             </div>}
             {data.conversationRef && <SupportRunDiagnostics key={`${identity}:${licenseId}:${data.conversationRef}:${supportRun?.runId ?? ""}`} run={supportRun} licenseId={licenseId} conversationRef={data.conversationRef} />}

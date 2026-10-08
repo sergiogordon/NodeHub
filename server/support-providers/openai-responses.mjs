@@ -132,7 +132,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
               "claimSupport must cover every substantive sentence, question, instruction and uncertainty statement with exact verbatim spans from customerDraft and nonempty supplied sourceIds. Cite transcript message IDs only for customer-reported facts/questions, policies for general guidance, and verified evidence for current state. Include every cited policy in usedPolicyIds. Questions such as How can I help you today? need a claimSupport span citing the relevant customer message. Examples cannot establish facts. Missing ULO account evidence never supports a current account/withdrawal/KYC/earnings status.",
               SUPPORT_COURTESY_INSTRUCTIONS,
               PROTECTED_KNOWLEDGE_RULES,
-              phase === "tone_review" ? "Separate post-draft review: check enthusiasm appropriate to this situation, sympathy/understanding, natural spoken English and personable care. Revise the initial draft where needed without changing supported facts or safety. Whenever customerDraft changes, regenerate claimSupport with exact spans from the final customerDraft and the correct supplied source IDs; never copy stale claim spans from the initial draft. Courtesy additions must follow the shared courtesy definition above. Do not force cheerful language on frustrated customers. Return the final reply and honest toneCheck booleans; revised records whether you changed the draft." : "Draft the reply, then record an initial toneCheck. A separate review phase will follow.",
+              phase === "tone_review" ? "Separate post-draft review: check enthusiasm appropriate to this situation, sympathy/understanding, natural spoken English and personable care. Improve any unmet tone criterion in this revision without changing supported facts or safety. Assess the final revised reply in toneCheck, not the initial draft. Whenever customerDraft changes, regenerate claimSupport with exact spans from the final customerDraft and the correct supplied source IDs; never copy stale claim spans from the initial draft. Courtesy additions must follow the shared courtesy definition above. Do not force cheerful language on frustrated customers. Return the final reply and honest toneCheck booleans; revised records whether you changed the draft." : "Draft the reply, then record an initial toneCheck. A separate review phase will follow.",
             ].join("\n"),
             input,
             text: { format: { type: "json_schema", name: "ulo_support_draft", strict: true, schema } },
@@ -207,8 +207,12 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         if (!validateClaimGrounding(parsed, packet)) return invalid("CLAIM_GROUNDING_FAILED", "MODEL_UNGROUNDED_CLAIM");
         const draft = parsed.replyNeeded && typeof parsed.customerDraft === "string" && parsed.customerDraft.trim() ? parsed.customerDraft.trim() : null;
         if (draft && (draft.length > 5000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(draft))) return invalid("DRAFT_INVALID", "MODEL_OUTPUT_INVALID");
-        if (draft && (!parsed.toneCheck || ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare"].some(key => parsed.toneCheck[key] !== true) || typeof parsed.toneCheck.revised !== "boolean")) return invalid("TONE_REVIEW_FAILED", "MODEL_TONE_REVIEW_FAILED");
         if (draft && !customerTextIsSourceSafe(draft, packet)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_UNSUPPORTED_CLAIM");
+        // Shape, grounding and customer-text safety remain hard gates above.
+        // Subjective tone concerns need an honest operator review, not another
+        // paid attempt or loss of a fully validated reply. Never relabel them
+        // as passing, or give this result permission to send automatically.
+        if (draft) usage.calls.at(-1).toneReviewIssues = ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare"].filter(key => parsed.toneCheck[key] === false);
         return {
           intent: parsed.intent.slice(0, 96), summary: parsed.issueSummary.slice(0, 1200), draft,
           replyNeeded: parsed.replyNeeded,

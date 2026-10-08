@@ -176,6 +176,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       const noReplyNeeded = !reason && !result?.errorCode && (acknowledgementOnly || result?.replyNeeded === false);
       const availability = reason ? "unavailable" : !unanswered.length || noReplyNeeded ? "no_reply" : customerDraft ? "generated" : "unavailable";
       const reviewReasons = customerDraft ? ["operator_review"] : [];
+      if (customerDraft && ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare"].some(key => result?.provenance?.toneCheck?.[key] === false)) reviewReasons.push("tone_review_required");
       if (current.target.status?.flagged === true) reviewReasons.push("provider_flag");
       if (current.target.eligibility?.reason === "HISTORICAL_CONVERSATION") reviewReasons.push("historical_conversation");
       if (runBase.historyPartial) reviewReasons.push("partial_history");

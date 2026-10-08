@@ -52,7 +52,7 @@ async function harness(t, gates = {}) {
       state.calls.push(body);
       assert.equal(parsed.pathname, "/v1/responses"); assert.equal(options.headers.authorization, `Bearer ${state.settingsKey ?? "synthetic-test-key"}`);
       if (gates.onModel) await gates.onModel(state);
-      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. Use verified account and license facts only.\n\nRegards", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["shared-0"], claimSupport: [{ claim: "Use verified account and license facts only.", sourceIds: ["shared-0"] }], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } }) }] }] });
+      return Response.json({ status: "completed", usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ replyNeeded: true, intent: "device_setup", issueSummary: "Second device question", customerDraft: "Thanks for sharing the model and Android version. Use verified account and license facts only.\n\nRegards", escalationRecommended: false, escalationReason: null, missingFacts: ["second device"], usedPolicyIds: ["shared-0"], claimSupport: [{ claim: "Use verified account and license facts only.", sourceIds: ["shared-0"] }], toneCheck: { enthusiastic: true, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false, ...(JSON.parse(body.input).phase === "tone_review" ? gates.toneReviewCheck : {}) } }) }] }] });
     }
     assert.notEqual(parsed.hostname, "judge.example.test", "Luna must not transmit to a separately configured judge");
     if (parsed.pathname === "/auth/v1/token") return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh", expires_in: 3600, token_type: "bearer", user: { id: "uno-one" } });
@@ -185,6 +185,29 @@ async function configuredLuna(t, gates = {}) {
   h.state.settingsRevision = enabled.body.data.revision;
   return h;
 }
+
+test("completed grounded reply with negative tone review remains an editable owner-review draft without sending", async t => {
+  const h = await configuredLuna(t, { env: { NODEHUB_DEPLOYMENT: "cloudflare-workers", NODEHUB_REVIEWED_MESSAGING: "1" }, toneReviewCheck: { enthusiastic: false, sympathetic: false } });
+  const generated = await h.call(route, h.input);
+  assert.equal(generated.status, 200, JSON.stringify(generated.body));
+  const run = generated.body.data;
+  assert.equal(run.availability, "generated"); assert.ok(run.customerDraft);
+  assert.ok(run.reviewReasons.includes("tone_review_required"));
+  assert.equal(run.provenance.toneCheck.enthusiastic, false);
+  assert.equal(run.provenance.toneCheck.sympathetic, false);
+  assert.deepEqual(run.provenance.usage.calls[1].toneReviewIssues, ["enthusiastic", "sympathetic"]);
+  assert.equal(h.state.calls.length, 2); assert.equal(h.state.sends ?? 0, 0);
+  const copied = await h.call(`${route}/${run.runId}/copied`, {});
+  assert.equal(copied.status, 409, JSON.stringify(copied.body));
+  assert.equal(copied.body.error.code, "SUPPORT_RUN_COPY_INVALID");
+  const unapprovedPreview = await h.call("/api/licenses/messaging/send/preview", { licenseId: "license-one", page: 1, body: run.customerDraft, supportRunId: run.runId });
+  assert.equal(unapprovedPreview.status, 409, JSON.stringify(unapprovedPreview.body));
+  assert.equal(unapprovedPreview.body.error.code, "SUPPORT_RUN_DELIVERY_INVALID"); assert.equal(h.state.sends ?? 0, 0);
+  const approved = await h.call(`${route}/${run.runId}/feedback`, { decision: "approved_edited", finalReply: "Thanks for sharing the device details." });
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  assert.equal((await h.call(`${route}/${run.runId}`)).body.data.provenance.toneCheck.enthusiastic, false);
+  assert.equal(h.state.calls.length, 2); assert.equal(h.state.sends ?? 0, 0);
+});
 
 test("a private draft with a publishing warning does not block shared-guidance Messages generation or enter model context", async t => {
   const h = await configuredLuna(t);

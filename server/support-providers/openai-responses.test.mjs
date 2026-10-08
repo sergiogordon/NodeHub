@@ -63,7 +63,7 @@ test("completed refusals retain a fixed diagnostic in either phase without leaki
   }
 });
 
-test("grounding failures in either phase and failed final tone retain fixed private diagnostics", async () => {
+test("grounding failures remain hard blocks while valid final replies retain honest tone concerns for owner review", async () => {
   const privateDraft = "Your account has been verified. PRIVATE_CUSTOMER_CONTENT";
   for (const phase of [1, 2]) {
     let calls = 0;
@@ -76,9 +76,26 @@ test("grounding failures in either phase and failed final tone retain fixed priv
   let calls = 0;
   const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? output : { ...output, toneCheck: { ...tone, sympathetic: false } })) });
   const result = await provider.generate(request);
-  assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_TONE_REVIEW_FAILED");
-  assert.equal(result.usage.calls.at(-1).validationFailure, "TONE_REVIEW_FAILED");
+  assert.equal(result.draft, output.customerDraft); assert.equal(result.errorCode, undefined);
+  assert.equal(result.toneCheck.sympathetic, false);
+  assert.equal(result.usage.calls.at(-1).validationFailure, null);
+  assert.deepEqual(result.usage.calls.at(-1).toneReviewIssues, ["sympathetic"]);
   assert.equal(calls, 2);
+});
+
+test("every subjective tone concern remains honest and bounded; unsupported final facts still block", async () => {
+  for (const keys of [["enthusiastic"], ["sympathetic"], ["naturalSpokenEnglish"], ["personableCare"], ["enthusiastic", "sympathetic", "naturalSpokenEnglish", "personableCare"]]) {
+    let calls = 0;
+    const check = { ...tone, ...Object.fromEntries(keys.map(key => [key, false])) };
+    const provider = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? output : { ...output, toneCheck: check })) });
+    const result = await provider.generate(request);
+    assert.equal(result.draft, output.customerDraft); assert.deepEqual(result.toneCheck, check);
+    assert.deepEqual(result.usage.calls[1].toneReviewIssues, keys); assert.equal(calls, 2);
+  }
+  let calls = 0;
+  const unsafe = createOpenAIResponsesProvider({ apiKey: "synthetic-key", fetchImpl: countedFetch(async () => response(++calls === 1 ? output : { ...output, customerDraft: "Your account has been verified.", usedPolicyIds: ["low-rewards"], claimSupport: [{ claim: "Your account has been verified.", sourceIds: ["low-rewards"] }], toneCheck: { ...tone, sympathetic: false } })) });
+  const result = await unsafe.generate(request);
+  assert.equal(result.draft, null); assert.equal(result.errorCode, "MODEL_UNGROUNDED_CLAIM"); assert.equal(calls, 2);
 });
 
 test("no-reply empty strings normalize to absence, but substantive hidden drafts reject", async () => {
@@ -253,8 +270,8 @@ test("a separate tone revision checks care without forced cheerfulness or promis
   assert.equal(result.toneCheck.revised, true); assert.doesNotMatch(result.draft, /Congrats|guarantee|will be fixed/);
 });
 
-test("failed tone, malformed drafts, guarantees, timeout and missing key fail honestly", async () => {
-  for (const value of [{ ...output, toneCheck: { ...tone, sympathetic: false } }, { ...output, customerDraft: "x".repeat(5001) }, { ...output, customerDraft: "We guarantee your rewards." }, { ...output, missingFacts: [4] }, { ...output, claimSupport: [{ claim: "checked", sourceIds: ["invented"] }] }]) {
+test("malformed tone, malformed drafts, guarantees, timeout and missing key fail honestly", async () => {
+  for (const value of [{ ...output, toneCheck: { ...tone, sympathetic: "false" } }, { ...output, customerDraft: "x".repeat(5001) }, { ...output, customerDraft: "We guarantee your rewards." }, { ...output, missingFacts: [4] }, { ...output, claimSupport: [{ claim: "checked", sourceIds: ["invented"] }] }]) {
     const provider = createOpenAIResponsesProvider({ apiKey: "test-key", fetchImpl: countedFetch( async () => response(value)) });
     assert.equal((await provider.generate(request)).draft, null);
   }

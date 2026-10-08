@@ -13,6 +13,11 @@ const incompleteReasons = new Set(["max_output_tokens", "content_filter"]);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const category = (value: unknown, allowed: Set<string>) => typeof value === "string" && allowed.has(value) ? value : "not recorded";
 export type SupportRunDiagnostic = { phase: string; validationFailure: string; responseStatus: string; incompleteReason: string };
+export function supportToneIssues(toneCheck: unknown): string[] {
+  if (!record(toneCheck)) return [];
+  const labels: Record<string, string> = { enthusiastic: "appropriate engagement", sympathetic: "understanding", naturalSpokenEnglish: "natural language", personableCare: "personal care" };
+  return Object.keys(labels).filter(key => toneCheck[key] === false).map(key => labels[key]);
+}
 
 /** Only closed categories cross this display boundary. Never stringify raw provenance. */
 export function supportRunDiagnostics(provenance: unknown): SupportRunDiagnostic[] {
