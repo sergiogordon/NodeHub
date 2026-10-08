@@ -166,7 +166,7 @@ export function Overview(props: OverviewProps) {
           <Button variant="ghost" size="icon" aria-label={"Duplicate " + widget.title} disabled={!canEdit || dashboard.widgets.length >= MAX_WIDGETS} onClick={() => changeWidgets([...dashboard.widgets.slice(0, index + 1), { ...structuredClone(widget), id: crypto.randomUUID() }, ...dashboard.widgets.slice(index + 1)])}><Copy size={15} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Remove " + widget.title} disabled={!canEdit} onClick={() => { changeWidgets(dashboard.widgets.filter(w => w.id !== widget.id)); setAnnouncement(widget.title + " removed. Undo is available."); }}><Trash2 size={15} /></Button>
         </div>}
-        <DashboardWidgetView widget={widget} context={context} history={history[historyKey(widget)]} onRangeChange={widget.type === "average-per-license" && canEdit ? range => updateWidget(widget.id, { range }) : undefined} />
+        <DashboardWidgetView widget={widget} context={context} history={history[historyKey(widget)]} onRangeChange={["average-per-license", "reward-history"].includes(widget.type) && canEdit ? range => updateWidget(widget.id, { range }) : undefined} />
         {editing && <button type="button" className="dashboard-resize-handle" aria-label={"Resize " + widget.title + "; use the size menu for keyboard resizing"} tabIndex={-1} onPointerDown={event => startDrag(event, widget, "resize")}>↔</button>}
       </section>)}
     </div>

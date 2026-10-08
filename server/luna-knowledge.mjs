@@ -125,9 +125,25 @@ export function knowledgeIssues(value, imported = false) {
     )
   )
     issues.push("untrusted_instructions");
+  // A data price or calendar date near an unresolved split is not an account
+  // split claim. Keep numeric ratios/percentages protected, including historical
+  // split evidence; account configuration remains their sole authority.
+  const calendarDate = token => {
+    const parts = token.split(/[-/]/).map(Number);
+    const [year, a, b] = token.includes("-") ? parts : [parts[2], parts[0], parts[1]];
+    const valid = (month, day) => {
+      const date = new Date(Date.UTC(year, month - 1, day));
+      return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+    };
+    return valid(a, b) || (!token.includes("-") && valid(b, a));
+  };
+  const splitEvidence = value
+    .replace(/(?:\$\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:USD|dollars?)|USD\s*\d+(?:\.\d+)?)\s*(?:\/|per)\s*(?:GB|gigabytes?)\b/gi, " ")
+    .replace(/\b(on|dated|date|meeting)\s*[:=]?\s*(20\d{2}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/(?:19|20)\d{2})\b/gi,
+      (match, context, token) => calendarDate(token) ? context + " " : match);
   if (
     /\b(?:split|share)\b[^.\n]{0,40}\d|\d+\s*\/\s*\d+|\b(?:UNO|ULO)\b[^.\n]{0,40}\d+\s*%/i.test(
-      value,
+      splitEvidence,
     )
   )
     issues.push("protected_split");
@@ -861,30 +877,32 @@ export function createKnowledgeService({
     if (body?.revision !== value.revision || !value.draft)
       throw fail("KNOWLEDGE_CHANGED", 409);
     const question = text(body.question).slice(0, 500);
-    const terms = question.toLowerCase().match(/[a-z]{3,}/g) ?? [];
+    const normalize = value => value.toLowerCase().replace(/\bpay\s+out\b|\b(?:payouts?|payments?|paid)\b/g, "payout");
+    const terms = [...new Set(normalize(question).match(/[a-z]{3,}/g) ?? [])]
+      .filter(term => !["when", "will", "the", "you", "your", "and", "how", "can", "does", "for", "are"].includes(term));
     const candidates = [
-      ...SHARED_POLICIES,
       ...value.draft.text.split(/\n+/).map((content, i) => ({
         policyId: `draft-${i}`,
         content,
         sourceId: value.draft.sourceIds.at(-1),
       })),
+      ...SHARED_POLICIES,
     ];
     const selected = candidates
       .map((p) => ({
         ...p,
-        score: terms.filter((t) => p.content.toLowerCase().includes(t)).length,
+        score: terms.filter((t) => normalize(p.content).includes(t)).length,
       }))
+      .filter(p => p.score > 0 && !knowledgeIssues(p.content).some(issue => ["untrusted_instructions", "protected_split"].includes(issue)))
       .sort((a, b) => b.score - a.score)
       .slice(0, 3);
     return {
-      reply: value.draft.issues.length
-        ? "This draft has unresolved source uncertainty. Review the source and confirm the facts before replying."
-        : selected
-            .map((p) => p.content)
-            .join(" ")
-            .slice(0, 900),
-      sourceIds: selected.map((p) => p.sourceId),
+      // This is owner-only evidence inspection, never a generated customer reply.
+      // Keep each selected paragraph complete so an unknown-date qualifier cannot
+      // be silently cut off. Review flags still gate deliberate publication.
+      reply: selected.length ? selected.map(p => p.content).join("\n\n")
+        : "No matching safe guidance was found in this draft. Missing facts remain unknown; review the source before replying.",
+      sourceIds: [...new Set(selected.map((p) => p.sourceId))],
       mode: "local policy preview — no inference or customer data sent",
       issues: value.draft.issues,
       sharedRevisionId: SHARED_REVISION,
