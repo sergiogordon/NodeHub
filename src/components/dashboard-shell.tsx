@@ -135,6 +135,7 @@ export function DashboardShell({ active, connection, walletLabel, authenticated,
         <header className="topbar flex min-h-16 items-center justify-between gap-3 border-b px-5 md:px-8">
           <Button variant="ghost" size="icon" className="shrink-0 lg:hidden" aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu aria-hidden="true" /></Button>
           <p className="topbar-context hidden md:flex">Node operator console</p>
+          {window.location.hostname === "beta.unetworknodes.io" && <span className="status-badge" aria-label="Private beta environment">Private beta</span>}
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
             {demoMode && <span className="status-badge status-badge-demo" title="This dashboard is using synthetic fixture data"><CircleDot size={13} aria-hidden="true" />Demo data</span>}
             <span className="hidden items-center gap-1.5 text-xs text-[var(--text-subtle)] lg:flex"><span className={"status-dot " + (demoMode || authenticated ? "status-dot-live" : "status-dot-warning")} aria-hidden="true" />{demoMode ? "Local fixture" : authenticated ? "Unetwork" : "Awaiting sign-in"}</span>

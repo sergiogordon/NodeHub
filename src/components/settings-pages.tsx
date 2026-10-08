@@ -8,7 +8,6 @@ import { AccountPlanSummary } from "./account-plan-summary";
 import { Button } from "./ui/button";
 import "./settings-pages.css";
 
-const BetaTests = lazy(() => import("./beta-testing-workspace").then(module => ({ default: module.BetaTestingWorkspace })));
 const Replies = lazy(() => import("./luna-settings").then(module => ({ default: module.LunaSettings })));
 const Knowledge = lazy(() => import("./luna-knowledge").then(module => ({ default: module.LunaKnowledge })));
 const Automation = lazy(() => import("./automation-workspace").then(module => ({ default: module.AutomationWorkspace })));
@@ -57,7 +56,7 @@ export function SettingsPages({ session, identity, theme, onToggleTheme, accent,
           : section === "lease-preferences" ? leasePreferences
             : section === "suggested-replies" ? available ? <Replies demo={session.demo === true} onUnauthorized={onUnauthorized} /> : <p className="state-callout p-4" role="status">AI suggested replies are unavailable for this account. Contact your administrator for access.</p>
               : section === "support-knowledge" ? available ? <Knowledge demo={session.demo === true} /> : <p className="state-callout p-4" role="status">Support knowledge is unavailable for this account. Contact your administrator for access.</p>
-                : session.betaTestingAvailable === true ? <BetaTests onUnauthorized={onUnauthorized} initialModule="triage" /> : <><Automation identity={identity} demo={session.demo === true} />{session.communityAvailable && <p className="panel-note mt-4">Community cadence and quiet hours are in <a className="underline" href="#/community-manager">Community Manager</a>.</p>}</>}
+                : <><Automation identity={identity} demo={session.demo === true} />{session.communityAvailable && <p className="panel-note mt-4">Community cadence and quiet hours are in <a className="underline" href="#/community-manager">Community Manager</a>.</p>}</>}
       </Suspense>
     </section>
   </div>;

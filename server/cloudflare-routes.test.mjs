@@ -493,47 +493,17 @@ describe("Cloudflare Worker routes", { skip: sqliteUnavailable ? "node:sqlite un
     assert.equal(data.planId, "operator");
   });
 
-  it("beta workflow tests are unavailable on other deployments and fenced in beta", async () => {
+  it("synthetic workflow APIs are unavailable even to authenticated beta owners", async () => {
     const path = '/api/beta/workflow-tests';
-    const response = await call(env, path);
-    assert.equal(response.status, TEST_BETA ? 401 : 404);
-    if (!TEST_BETA) return;
+    assert.equal((await call(env, path)).status, 404);
     const headers = { origin: WORKER_ORIGIN, cookie: sessionCookie, 'content-type': 'application/json' };
-    const current = await call(env, path, { headers });
-    assert.equal(current.status, 200, await current.clone().text());
-    const data = (await current.json()).data;
-    assert.equal(data.mode, 'synthetic'); assert.equal(data.rewards.providerSemanticsVerified, false);
-    const sessionView = await call(env, '/api/session', { headers });
-    assert.equal((await sessionView.json()).data.betaTestingAvailable, true);
-    for (const [options, expected] of [
-      [{ method: 'DELETE', headers }, 405],
-      [{ method: 'POST', headers: { ...headers, origin: 'https://evil.example' }, body: '{}' }, 403],
-      [{ method: 'POST', headers: { cookie: sessionCookie, 'content-type': 'application/json' }, body: '{}' }, 403],
-      [{ method: 'POST', headers: { ...headers, 'content-type': 'text/plain' }, body: '{}' }, 415],
-      [{ method: 'POST', headers, body: JSON.stringify({ module: 'community', command: {action:'reset'}, expectedRevision: 0, mutationId:'synthetic-mutation1', tenantId: 'other' }) }, 400],
-    ]) assert.equal((await call(env, path, options)).status, expected);
-    assert.equal((await call(env, path + '?tenant=other', {headers})).status, 400);
-  });
-  it("beta workflow state persists across isolates with idempotent account-scoped writes", async () => {
-    if (!TEST_BETA) return;
-    const path = '/api/beta/workflow-tests';
-    const headers = { origin: WORKER_ORIGIN, cookie: sessionCookie, 'content-type': 'application/json' };
-    const initial = (await (await call(env, path, {headers})).json()).data;
-    const body = JSON.stringify({module:'community',command:{action:'reset'},expectedRevision:initial.revision,mutationId:'synthetic-mutation-002'});
-    const response = await call(env,path,{method:'POST',headers,body});
-    assert.equal(response.status,200,await response.clone().text());
-    const saved = (await response.json()).data;
-    assert.equal(saved.revision,initial.revision+1);
-    const freshEnv = workerEnv(db);
-    const replay = await call(freshEnv,path,{method:'POST',headers,body});
-    assert.equal(replay.status,200,await replay.clone().text());
-    assert.deepEqual((await replay.json()).data,saved);
-    const stale = await call(freshEnv,path,{method:'POST',headers,body:JSON.stringify({...JSON.parse(body),mutationId:'synthetic-mutation-003'})});
-    assert.equal(stale.status,409);
-    const encrypted = await db.prepare('SELECT state_enc FROM beta_workflow_tests WHERE account_id = ?').bind(tenantAccountId).first();
-    assert.match(encrypted.state_enc,/^v1\./); assert.ok(!encrypted.state_enc.includes('synthetic'));
-    assert.ok(upstreamCalls.filter(url=>url.includes('/auth/')).length > 0);
-    assert.ok(!upstreamCalls.some(url=>/openai|vision.googleapis|messaging_send|withdraw|payout/.test(url)));
+    assert.equal((await call(env, path, { headers })).status, 404);
+    assert.equal((await call(env, path, { method: 'POST', headers, body: JSON.stringify({module:'community',command:{action:'plan'}}) })).status, 404);
+    const session = (await (await call(env, '/api/session', { headers })).json()).data;
+    assert.equal(session.authenticated, true);
+    assert.equal(session.betaTestingAvailable, undefined);
+    const row = await db.prepare('SELECT count(*) AS count FROM beta_workflow_tests').first();
+    assert.equal(row.count, 0);
   });
 
   it("POST /api/auth/logout clears the session cookies and stays idempotent when anonymous", async () => {
