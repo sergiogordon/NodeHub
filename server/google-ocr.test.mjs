@@ -245,6 +245,7 @@ test("project-wide reservation CAS rejects concurrent tenant spending and stale 
       "first-attempt",
       {
         revision: "stale-revision",
+        sessionId: "s".repeat(43), acceptance: { revision: "stale", actor: h.subject, termsVersion: "old", privacyVersion: "old", googleVersion: "old" },
       },
       base,
     ),
@@ -265,7 +266,7 @@ test("project-wide reservation CAS rejects concurrent tenant spending and stale 
       base.project,
       h.tenantId,
       "first-attempt",
-      { revision: "live-revision" },
+      { revision: "live-revision", sessionId: "s".repeat(43), acceptance: { revision: "stale", actor: h.subject, termsVersion: "old", privacyVersion: "old", googleVersion: "old" } },
       { ...base, globalUnits: 1 },
     ),
     { code: "OCR_ATTEMPT_UNCERTAIN" },

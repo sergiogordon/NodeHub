@@ -125,6 +125,11 @@ test('production review and logical defaults configure only the verified tenant;
   assert.match(prod, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b"/);
   assert.match(prod, /"NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b"/);
   assert.doesNotMatch(prod, /"NODEHUB_COMMUNITY_(?:REVIEW|BACKGROUND|DELIVERY)":/);
-  assert.match(prod, /"SUPPORT_KNOWLEDGE_TEXT_ONLY": "1"/);
+  // PR67 activated the separately reviewed CCV-only Google pilot.
+  assert.match(prod, /"SUPPORT_KNOWLEDGE_TEXT_ONLY": "0"/);
+  assert.match(prod, /"SUPPORT_KNOWLEDGE_OCR_PROVIDER": "google-cloud-vision"/);
+  assert.match(prod, /"SUPPORT_GOOGLE_VISION_APPROVED": "1"/);
+  const approvals = JSON.parse(JSON.parse(prod.match(/"GOOGLE_VISION_TENANT_APPROVALS":\s*("(?:\\.|[^"\\])*")/)[1]));
+  assert.deepEqual(approvals, { acct_0a61587b405e4210b9fce96dbf3b498b: { termsVersion: "google-vision-ocr-2026-10-05-v1", maxUnits: 100, maxMicros: 150000 } });
   assert.doesNotMatch(staging, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID":/);
 });

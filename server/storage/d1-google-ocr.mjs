@@ -71,6 +71,8 @@ export function createD1GoogleOCRStore({ db } = {}) {
         throw fail("OCR_ATTEMPT_UNCERTAIN", 409);
     },
     async dispatch(project, tenant, attempt, guard, caps) {
+      if (!guard?.acceptance?.revision || !guard.acceptance.actor) throw fail("ACCOUNT_GOOGLE_ACCEPTANCE_REQUIRED", 403);
+      if (!/^[A-Za-z0-9_-]{43}$/.test(guard.sessionId ?? "")) throw fail("SIGN_IN_REQUIRED", 401);
       if (!guard?.revision) throw fail("OCR_LEASE_CHANGED", 409);
       if (
         !caps ||
@@ -87,17 +89,22 @@ export function createD1GoogleOCRStore({ db } = {}) {
         : "EXISTS(SELECT 1 FROM luna_knowledge WHERE tenant_id=? AND revision=?)";
       const result = await db
         .prepare(
-          "UPDATE luna_ocr_reservations SET phase='dispatched' WHERE project_id=? AND tenant_id=? AND attempt_id=? AND phase='reserved' AND " +
+          "UPDATE luna_ocr_reservations SET phase='dispatched',dispatch_acceptance_json=? WHERE project_id=? AND tenant_id=? AND attempt_id=? AND phase='reserved' AND " +
             clause +
+            " AND EXISTS(SELECT 1 FROM account_acceptance WHERE account_id=? AND subject_id=? AND revision=? AND terms_version=? AND privacy_version=? AND google_version=? AND google_decision='accepted')" +
+            " AND EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.id=? AND s.account_id=? AND s.unetwork_subject=? AND s.expires_at>? AND s.access_expires_at>? AND a.status='active' AND a.unetwork_subject=? AND a.wallet_address=lower(s.wallet_address))" +
             " AND (SELECT coalesce(sum(units),0) FROM luna_ocr_reservations WHERE project_id=?) <= ? AND (SELECT coalesce(sum(reserved_micros),0) FROM luna_ocr_reservations WHERE project_id=?) <= ? AND (SELECT coalesce(sum(units),0) FROM luna_ocr_reservations WHERE project_id=? AND tenant_id=?) <= ? AND (SELECT coalesce(sum(reserved_micros),0) FROM luna_ocr_reservations WHERE project_id=? AND tenant_id=?) <= ?",
         )
         .bind(
+          JSON.stringify(guard.acceptance),
           project,
           tenant,
           attempt,
           tenant,
           ...(guard.guide ? [guard.id] : []),
           guard.revision,
+          tenant, guard.acceptance.actor, guard.acceptance.revision, guard.acceptance.termsVersion, guard.acceptance.privacyVersion, guard.acceptance.googleVersion,
+          guard.sessionId, tenant, guard.acceptance.actor, Date.now(), Date.now(), guard.acceptance.actor,
           project,
           caps.globalUnits,
           project,

@@ -3,7 +3,7 @@ import { GOOGLE_OCR_TERMS } from "../support-providers/google-vision.mjs";
 /** Synthetic ephemeral credentials; no live Google account or API calls. */
 export async function configureSyntheticGoogle(
   h,
-  { maxUnits = 100, globalUnits = 200 } = {},
+  { maxUnits = 100, globalUnits = 200, accept = true } = {},
 ) {
   const key = await crypto.subtle.generateKey(
     {
@@ -96,6 +96,11 @@ export async function configureSyntheticGoogle(
     });
   };
   h.restart();
+  if (accept) {
+    const status = (await h.call("/api/account/acceptance")).body.data;
+    const result = await h.call("/api/account/acceptance", { scope: status.scope, revision: status.revision, mutationId: crypto.randomUUID(), action: "accept_google", termsVersion: status.termsVersion, privacyVersion: status.privacyVersion, googleVersion: status.googleVersion });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+  }
   return {
     consent: true,
     ocrProvider: GOOGLE_OCR_TERMS.provider,

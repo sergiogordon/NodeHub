@@ -9,6 +9,7 @@ export type OCRProfile = {
   reservedMicros: number;
   maxMicros: number;
   unitMicros: number;
+  googleAccepted?: boolean;
 };
 export function ocrConsentFields(profile?: OCRProfile | null) {
   return profile
@@ -22,22 +23,18 @@ export function ocrConsentFields(profile?: OCRProfile | null) {
 export function GoogleOCRConsent({ profile }: { profile: OCRProfile }) {
   return (
     <span>
-      I authorize this private image or selected PDF pages to be sent to Google
-      Cloud Vision project {profile.project ?? "pending approval"} for text
-      detection. Google says online images are processed in memory without disk
-      persistence, with temporary request metadata logs and no model training. I
-      accept the separately approved cumulative limits: {profile.maxUnits} pages
-      and ${(profile.maxMicros / 1000000).toFixed(2)}. Reservations count each
-      submitted page at $0.0015 even if free credits apply; uncertain attempts
-      consume reservations. This does not authorize OpenAI processing.{" "}
+      {profile.googleAccepted ? "Your account privacy acceptance covers Google Cloud Vision text extraction for private images and selected PDF pages." : "Google OCR requires current account privacy acceptance. Review Privacy choices to allow visual text extraction."}{" "}
+      Native PDF text stays local. Approved cumulative limits: {profile.maxUnits} pages
+      and ${(profile.maxMicros / 1000000).toFixed(2)}; uncertain attempts consume reservations.{" "}
       <a
         className="underline"
         href="https://cloud.google.com/vision/docs/data-usage"
         target="_blank"
         rel="noreferrer"
       >
-        Google data terms
+        Google data handling
       </a>
+      {" "}<button type="button" className="underline" onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Privacy choices</button>
     </span>
   );
 }

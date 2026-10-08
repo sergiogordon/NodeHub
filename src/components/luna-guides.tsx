@@ -65,8 +65,10 @@ const messages: Record<string, string> = {
   KNOWLEDGE_TEXT_ONLY: "PDF and image imports are temporarily unavailable. Choose a complete UTF-8 text or Markdown guide.",
   OCR_BUDGET_EXHAUSTED:
     "The approved Google page or spending limit is exhausted. Further OCR calls are blocked.",
+  ACCOUNT_GOOGLE_ACCEPTANCE_REQUIRED: "Review Privacy choices to allow Google OCR under the current terms before resuming.",
+  ACCOUNT_ACCEPTANCE_UNAVAILABLE: "Privacy acceptance could not be checked. Retry when NodeHub is available; OCR is blocked.",
   GOOGLE_OCR_CONSENT_REQUIRED:
-    "Google processing needs current, separate consent for this project. Review the Google terms before resuming.",
+    "Google OCR needs current account privacy acceptance. Review Privacy choices before resuming.",
   KNOWLEDGE_PROVIDER_CHANGED:
     "This guide was created for a different provider. Upload it again and give fresh provider consent.",
   OCR_ATTEMPT_UNCERTAIN:
@@ -131,6 +133,12 @@ export function LunaGuides({
     state?.ocr?.termsVersion,
     state?.ocr?.configurationId,
   ]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const update = () => { void api("/guides", undefined, controller.signal).then(value => { if (!controller.signal.aborted) setState(previous => previous ? { ...previous, ocr: value.ocr } : previous); }).catch(() => {}); };
+    window.addEventListener("nodehub-privacy-updated", update);
+    return () => { controller.abort(); window.removeEventListener("nodehub-privacy-updated", update); };
+  }, []);
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
@@ -262,7 +270,7 @@ export function LunaGuides({
         name: picked.name,
         mime,
         file: encoded,
-        consent,
+        consent: state?.ocr ? state.ocr.googleAccepted === true : consent,
         ...ocrConsentFields(state?.ocr),
         idempotencyKey: crypto.randomUUID(),
       }).then((value) => {
@@ -304,7 +312,7 @@ export function LunaGuides({
       <p className="panel-note">
         {state?.textOnly
           ? "Complete UTF-8 text and Markdown guides: up to 240,000 characters. Two source blocks process per durable batch while this screen is open. Closing this screen keeps the checkpoint."
-          : "PDF, text and Markdown guides: up to 8 MiB, 80 pages and 240,000 characters. Two pages process per durable batch while this screen is open. Native text is free. Visual extraction requires separate tenant consent and approved provider access. Closing this screen keeps the checkpoint."}
+          : "PDF, text and Markdown guides: up to 8 MiB, 80 pages and 240,000 characters. Two pages process per durable batch while this screen is open. Native text is free. Visual extraction requires current account privacy acceptance and approved provider access. Closing this screen keeps the checkpoint."}
       </p>
       <p className="panel-note">
         {state?.textOnly ? (
@@ -345,23 +353,19 @@ export function LunaGuides({
         accept={state?.textOnly ? ".txt,.md" : "application/pdf,.txt,.md"}
         disabled={busy || disabled || dirty}
       />
-      {!state?.textOnly && <label className="flex items-start gap-2 text-sm">
+      {!state?.textOnly && (state?.ocr ? <p className="panel-note"><GoogleOCRConsent profile={state.ocr} /></p> : <label className="flex items-start gap-2 text-sm">
         <input
           type="checkbox"
           checked={consent}
           onChange={(e) => setConsent(e.target.checked)}
           disabled={busy || disabled}
         />
-        {state?.ocr ? (
-          <GoogleOCRConsent profile={state.ocr} />
-        ) : (
-          <span>
+        <span>
             I authorize visual page extraction with this UNO’s verified OpenAI
             project, without stored provider responses, within the $4 guide
             limit. Existing reply consent does not authorize this import.
           </span>
-        )}
-      </label>}
+      </label>)}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="outline"
@@ -448,7 +452,7 @@ export function LunaGuides({
                   disabled={busy || disabled || dirty}
                   onClick={() =>
                     void action("resume", {
-                      consent,
+                      consent: state?.ocr ? state.ocr.googleAccepted === true : consent,
                       ...ocrConsentFields(state?.ocr),
                     })
                   }
@@ -461,7 +465,7 @@ export function LunaGuides({
                 job.state === "cancelled")) && (
               <Button
                 variant="outline"
-                disabled={busy || disabled || dirty || !consent}
+                disabled={busy || disabled || dirty || !(state?.ocr ? state.ocr.googleAccepted : consent)}
                 onClick={() =>
                   void action("resume", {
                     retryUncertain: true,

@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { syntheticPNG } from "./fixtures/knowledge-harness.mjs";
 import { syntheticPDF } from "./fixtures/knowledge-files.mjs";
+import { ACCOUNT_DISCLOSURE } from "../src/lib/account-disclosure.mjs";
 import { GOOGLE_OCR_TERMS } from "./support-providers/google-vision.mjs";
 test(
   "Google JWT, inline PDF/image requests and global hard caps run through real workerd/D1",
@@ -49,7 +50,7 @@ test(
         private_key: `-----BEGIN PRIVATE KEY-----\n${privateKey}\n-----END PRIVATE KEY-----\n`,
       }),
     };
-    const source = `import{createGoogleVision}from'./server/support-providers/google-vision.mjs';export default{async fetch(req,env){try{const b=await req.json(),s={tenantId:'worker-google',subjectId:'owner'},g=createGoogleVision({env}),p=await g.profile(s);return Response.json(await g.extract({...b,session:s,consent:{consent:true,ocrProvider:p.provider,ocrTermsVersion:p.termsVersion,ocrConfigurationId:p.configurationId},assertSession:async()=>({revision:'live-revision'})}))}catch(e){return Response.json({code:e.code},{status:e.status??503})}}};`;
+    const source = `import{createGoogleVision}from'./server/support-providers/google-vision.mjs';export default{async fetch(req,env){try{const b=await req.json(),s={tenantId:'worker-google',subjectId:'owner'},g=createGoogleVision({env,sessionProof:()=>({id:"s".repeat(43)})}),p=await g.profile(s);return Response.json(await g.extract({...b,session:s,consent:{consent:true,ocrProvider:p.provider,ocrTermsVersion:p.termsVersion,ocrConfigurationId:p.configurationId},assertSession:async()=>({revision:'live-revision'})}))}catch(e){return Response.json({code:e.code},{status:e.status??503})}}};`;
     const bundle = await build({
       stdin: {
         contents: source,
@@ -121,11 +122,12 @@ test(
     );
     t.after(() => mf.dispose());
     const db = await mf.getD1Database("DB");
-    await db.prepare("CREATE TABLE accounts(id TEXT PRIMARY KEY)").run();
-    await db.prepare("INSERT INTO accounts(id) VALUES('worker-google')").run();
+    await db.prepare("CREATE TABLE accounts(id TEXT PRIMARY KEY, status TEXT, unetwork_subject TEXT, wallet_address TEXT)").run();
+    await db.prepare("INSERT INTO accounts(id,status,unetwork_subject,wallet_address) VALUES('worker-google','active','owner','synthetic-wallet')").run();
     for (const name of [
       "0020_luna_knowledge.sql",
       "0022_google_vision_reservations.sql",
+      "0025_account_acceptance.sql",
     ]) {
       const sql = await readFile(
         new URL("../migrations/" + name, import.meta.url),
@@ -138,6 +140,9 @@ test(
         .filter(Boolean))
         await db.prepare(stmt).run();
     }
+    await db.prepare("CREATE TABLE sessions(id TEXT PRIMARY KEY, account_id TEXT, unetwork_subject TEXT, wallet_address TEXT, expires_at INTEGER, access_expires_at INTEGER)").run();
+    await db.prepare("INSERT INTO sessions VALUES(?, 'worker-google','owner','synthetic-wallet',?,?)").bind("s".repeat(43),Date.now()+600000,Date.now()+600000).run();
+    await db.prepare("INSERT INTO account_acceptance VALUES('worker-google','owner','accepted-revision',NULL,'synthetic-mutation',?,?,?,'accepted',?,?)").bind(ACCOUNT_DISCLOSURE.termsVersion,ACCOUNT_DISCLOSURE.privacyVersion,ACCOUNT_DISCLOSURE.googleVersion,new Date().toISOString(),new Date().toISOString()).run();
     await db
       .prepare(
         "INSERT INTO luna_knowledge(tenant_id,revision,payload,updated_at) VALUES('worker-google','live-revision','[]','2026-10-05')",
