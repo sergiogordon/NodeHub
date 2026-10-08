@@ -58,6 +58,7 @@ export function ConnectAccountCard({ state, onSignIn, rememberDevice = false, on
         {state.busy && onCancel && <Button variant="outline" onClick={onCancel}>Cancel sign-in</Button>}
       </>}
     </div>}
+    <p className="mt-5 text-sm text-[var(--text-muted)]">After sign-in, review and accept the <a className="underline" href="/terms" target="_blank" rel="noreferrer">NodeHub terms</a> and <a className="underline" href="/privacy#google-ocr" target="_blank" rel="noreferrer">privacy policy</a>, including your choice about Google OCR. Signing in does not accept them.</p>
     <p className="mt-5 text-sm text-[var(--text-muted)]">Your dashboard stays in NodeHub. Unetwork provides authentication and account data.</p>
     {!unsupported && <p className="mt-5 text-xs leading-5 text-[var(--text-subtle)]">The signature names Unetwork’s authentication domain, unitynodes.io, and identifies this NodeHub address in its statement. Your wallet may flag the different domain; review the message before deciding whether to sign. No transfer or spending approval is requested.</p>}
     {chains.length > 0 && <div className="mt-7 border-t border-[var(--border-soft)] pt-5"><p className="text-xs font-medium text-[var(--text-subtle)]">Bridge networks available</p><div className="mt-3 flex flex-wrap gap-2">{chains.map(chain => <Badge key={chain.chainId} variant="muted">{chain.name}</Badge>)}</div></div>}

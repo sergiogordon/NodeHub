@@ -1,0 +1,7 @@
+// Material changes require a new version; never infer agreement from sign-in.
+export const ACCOUNT_DISCLOSURE = Object.freeze({
+  termsVersion: "nodehub-terms-2026-10-08-v2",
+  privacyVersion: "nodehub-privacy-2026-10-08-v2",
+  googleVersion: "nodehub-google-ocr-2026-10-08-v1",
+  googleText: "When you choose visual text extraction, NodeHub sends your uploaded private image or selected PDF pages, including any personal information in them, to Google Cloud Vision to detect text for your private support knowledge. Native PDF text is extracted locally. Google states that online image data is processed in memory without disk persistence, that it temporarily logs request metadata, and that it does not use submitted content to train Cloud Vision. NodeHub keeps private source files for the displayed retention period (up to 30 days), and retains extracted drafts, published knowledge and revision history for account operations; replacing or archiving knowledge does not erase its history. Contact the NodeHub operator about deletion. Your acceptance applies only to Google OCR in this account; other providers and reply generation require their own approvals. You must have permission to submit the content. You can decline or withdraw Google OCR permission in Privacy choices; this stops future OCR dispatches, but cannot recall data already sent. Approved account spending limits still apply, and uncertain attempts consume reservations.",
+});
