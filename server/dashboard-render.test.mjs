@@ -1022,6 +1022,9 @@ test("every account page renders its populated read projection", () => {
   assert.doesNotMatch(overview, /Active licenses|NETWORK HEALTH/);
   assert.ok(overview.includes("<title>" + today + ": $1.00 rewards</title>"), "Chart tooltips must contain accessible text");
   assert.match(overview, /7D · UTC/);
+  assert.match(overview, /aria-label="Overview chart period"/);
+  assert.match(overview, /aria-pressed="true"[^>]*>7D/);
+  for (const label of ["30D", "90D", "All time"]) assert.ok(overview.includes(`>${label}</button>`));
   assert.doesNotMatch(overview, /aria-label="Chart period"|Earnings chart type|Earnings view|View earnings data/);
   assert.match(overview, /USD reward value/);
   assert.doesNotMatch(overview, /NaN|undefined|Invalid Date|NDX|manage\.unetwork\.io/);

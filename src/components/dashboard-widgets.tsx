@@ -101,7 +101,7 @@ export function DashboardWidgetView({ widget, context, history, onRangeChange }:
     { label: "24H rewards", value: metricValue({ ...widget, type: "today" }, context.data, context.missing).value, details: ["UTC day"] },
     { label: "7D rewards", value: metricValue({ ...widget, type: "seven-days" }, context.data, context.missing).value, details: ["Last 7 UTC days"] },
   ]} />;
-  if (widget.type === "reward-history") return <Trend daily={context.data.daily} unavailable={context.missing.includes("rewards.daily-statistics")} overview widget={{ title: widget.title, range: widget.range as EarningsRange, display: widget.display as "bar" | "line" | "area" }} />;
+  if (widget.type === "reward-history") return <Trend daily={context.data.daily} unavailable={context.missing.includes("rewards.daily-statistics")} overview onRangeChange={onRangeChange} widget={{ title: widget.title, range: widget.range as EarningsRange, display: widget.display as "bar" | "line" | "area" }} />;
   if (widget.type === "license-history") {
     if (!history?.data && !history?.error) return <Card className="chart-panel"><CardHeader><CardTitle>{widget.title}</CardTitle></CardHeader><CardContent><ChartSkeleton label="Loading license history…" height={220} /></CardContent></Card>;
     if (!history.data) return <Unavailable title={widget.title}>{history.error}</Unavailable>;

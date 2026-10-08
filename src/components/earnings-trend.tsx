@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Button } from "./ui/button";
 import { ChartActiveDot, ChartBaseline, ChartLiveBar, ChartValueLabel, VALUE_LABEL_HEADROOM, VALUE_LABEL_LINE_HEADROOM, valueLabelY, ChartContainer, ChartCursor, ChartCursorBand, ChartEmpty, ChartGradient, ChartGrid, ChartHeadline, ChartLegend, ChartStat, ChartSurface, ChartTooltip, ChartXAxis, ChartYAxis, axisWidth, responsiveChartHeight, seriesColor, type ChartConfig, type ChartFrame, type ChartLegendItem, type ChartTooltipItem } from "./ui/chart";
 import { DataTable } from "./data-table";
-import { DAY_MS, earningsGeometry, earningsSeries, type DailyEarning, type EarningsRange } from "../lib/earnings-series";
+import { DAY_MS, consecutiveOverviewBuckets, earningsGeometry, earningsSeries, mergeOverviewEarnings, overviewEarningsBuckets, type DailyEarning, type EarningsRange } from "../lib/earnings-series";
 import { buildDailyAllocationSeries, pendingStackable, type DailyAllocationPoint } from "../lib/daily-allocations";
 import { barPath, labelIndices, niceCountTicks, niceMicrosTicks, percentChange, placeValueLabels, smoothAreaPath, smoothLinePath } from "../lib/chart-scale";
 import { formatBarValueUsd, formatCompactRewardsUsd, formatDate, formatRewardsUsd as formatRewards, formatTimestampUtc, parseMicros, utcDay } from "../lib/reward-format";
@@ -30,6 +30,7 @@ type TooltipPoint = {
   pendingUnstacked: boolean;
   licenseCount: number | null;
   soFar: boolean;
+  aggregated?: boolean;
 };
 
 function tooltipRows(point: TooltipPoint): TooltipRow[] {
@@ -37,7 +38,7 @@ function tooltipRows(point: TooltipPoint): TooltipRow[] {
   rows.push({ text: `Rewards: ${point.amountMicros === null ? "Unavailable" : formatRewards(point.amountMicros)}`, tone: "muted" });
   if (point.unlockedMicros !== null) rows.push({ text: `Unlocked: ${formatRewards(point.unlockedMicros)}`, tone: "muted" });
   if (point.pendingMicros !== null) rows.push({ text: `Pending: ${formatRewards(point.pendingMicros)}${point.pendingUnstacked ? " · not stacked" : ""}`, tone: "pending" });
-  if (point.licenseCount !== null) rows.push({ text: `Earning licenses (UTC day): ${point.licenseCount.toLocaleString()}`, tone: "license" });
+  if (point.licenseCount !== null) rows.push({ text: `${point.aggregated ? "Peak recorded daily earning licenses" : "Earning licenses (UTC day)"}: ${point.licenseCount.toLocaleString()}`, tone: "license" });
   return rows;
 }
 
@@ -99,7 +100,7 @@ export function Trend({
   daily: DailyEarning[];
   unavailable?: boolean;
   boundedPeriod?: string;
-  /** Compact, read-only presentation used by the Overview command center. */
+  /** Compact presentation used by the Overview command center. */
   overview?: boolean;
   /** Optional controlled period for analysis workspaces. */
   range?: EarningsRange;
@@ -113,8 +114,8 @@ export function Trend({
   const gradientId = useId().replace(/:/g, "");
   const { context, updateContext } = useOperatorContext();
   const contextRange = operatorWindowToEarningsRange(context.window);
-  const [internalRange, setInternalRange] = useState<EarningsRange>(boundedPeriod ? "All" : defaultRange ?? (overview ? "7D" : contextRange));
-  const range = widget?.range ?? rangeProp ?? internalRange;
+  const [internalRange, setInternalRange] = useState<EarningsRange>(boundedPeriod ? "All" : widget?.range ?? defaultRange ?? (overview ? "7D" : contextRange));
+  const range = overview ? rangeProp ?? internalRange : widget?.range ?? rangeProp ?? internalRange;
   const [cumulative, setCumulative] = useState(false);
   const [internalChartType, setChartType] = useState<"line" | "area" | "bar">("bar");
   const chartType = widget?.display ?? internalChartType;
@@ -126,6 +127,10 @@ export function Trend({
   useEffect(() => {
     if (!widget && !boundedPeriod && !overview && rangeProp === undefined && defaultRange === undefined) setInternalRange(contextRange);
   }, [boundedPeriod, contextRange, defaultRange, overview, rangeProp, widget]);
+  const configuredRange = widget?.range;
+  useEffect(() => {
+    if (overview && configuredRange) setInternalRange(configuredRange);
+  }, [overview, configuredRange]);
 
   const selectRange = (nextRange: EarningsRange) => {
     if (rangeProp === undefined) setInternalRange(nextRange);
@@ -133,7 +138,7 @@ export function Trend({
     setPage(1);
     setPinnedKey(null);
     const nextWindow = earningsRangeToOperatorWindow(nextRange);
-    if (nextWindow && !widget) updateContext({ window: nextWindow });
+    if (nextWindow && !widget && !overview) updateContext({ window: nextWindow });
   };
 
   // The account-wide allocation read belongs to the account chart only. A
@@ -160,13 +165,20 @@ export function Trend({
     ? null
     : allocationSeries.soFarDate === currentUtcDay ? "today so far" : "partial day at read";
   const chartDaily = useMemo<DailyEarning[]>(
-    () => allocationAvailable ? allocationSeries.points.map(point => ({ date: point.date, amountMicros: point.totalMicros.toString() })) : daily,
-    [allocationAvailable, allocationSeries, daily],
+    () => {
+      if (!allocationAvailable) return daily;
+      const covered = allocationSeries.points.map(point => ({ date: point.date, amountMicros: point.totalMicros.toString() }));
+      return overview && !unavailable ? mergeOverviewEarnings(daily, covered) : covered;
+    },
+    [allocationAvailable, allocationSeries, daily, overview, unavailable],
   );
   // Cumulative runs keep running totals for the line, while the period KPIs
   // stay on the per-day series so a running total is never summed again.
   const dailySeries = useMemo(() => earningsSeries(chartDaily, range, false), [chartDaily, range]);
-  const series = useMemo(() => cumulative ? earningsSeries(chartDaily, range, true) : dailySeries, [cumulative, chartDaily, range, dailySeries]);
+  const rawSeries = useMemo(() => cumulative ? earningsSeries(chartDaily, range, true) : dailySeries, [cumulative, chartDaily, range, dailySeries]);
+  const buckets = useMemo(() => overviewEarningsBuckets(overview ? rawSeries.points : []), [overview, rawSeries]);
+  const aggregated = overview && buckets.granularity !== "daily";
+  const series = aggregated ? { ...rawSeries, points: buckets.points } : rawSeries;
   const bounds = useMemo(() => earningsGeometry(series.points), [series.points]);
   const rewardTicks = useMemo(() => niceMicrosTicks(bounds.min, bounds.max), [bounds.max, bounds.min]);
   const pageCount = Math.max(1, Math.ceil(series.points.length / PAGE_SIZE));
@@ -185,14 +197,18 @@ export function Trend({
     if (!licenseEnabled) return counts;
     if (licenseWindow.points.length > 0) {
       for (const point of licenseWindow.points) counts.set(point.date, point.licenseCount);
-      return counts;
+    } else {
+      for (const point of dailySeries.points) {
+        const detail = detailByDate.get(point.date);
+        if (detail) counts.set(point.date, detail.licenseCount);
+      }
     }
-    for (const point of series.points) {
-      const detail = detailByDate.get(point.date);
-      if (detail) counts.set(point.date, detail.licenseCount);
-    }
+    if (aggregated) return new Map([...buckets.periods].flatMap(([date, period]) => {
+      const observed = period.dates.map(day => counts.get(day)).filter((count): count is number => count !== undefined);
+      return observed.length ? [[date, Math.max(...observed)] as const] : [];
+    }));
     return counts;
-  }, [detailByDate, licenseEnabled, licenseWindow.points, series.points]);
+  }, [aggregated, buckets.periods, dailySeries.points, detailByDate, licenseEnabled, licenseWindow.points]);
   const maxLicenseCount = Math.max(0, ...series.points.map(point => licenseCounts.get(point.date) ?? 0));
   const licenseTicks = niceCountTicks(maxLicenseCount);
   // The compact Overview shows one metric at a time instead of two competing
@@ -220,21 +236,24 @@ export function Trend({
   const splitPending = allocationAvailable && !overview && !cumulative && chartType === "bar" && !licensesPrimary;
   // The open day is the allocation read's own UTC day; without that read the
   // provider's record for the current UTC day is still accumulating.
-  const openDate = allocationAvailable ? allocationSeries.soFarDate : series.points.at(-1)?.date === currentUtcDay ? currentUtcDay : null;
+  const rawOpenDate = allocationAvailable ? allocationSeries.soFarDate : rawSeries.points.at(-1)?.date === currentUtcDay ? currentUtcDay : null;
+  const openDate = aggregated && rawOpenDate ? [...buckets.periods].find(([, period]) => period.dates.includes(rawOpenDate))?.[0] ?? null : rawOpenDate;
   const openDateLabel = allocationAvailable ? openDayLabel : openDate ? "today so far" : null;
 
   const tooltipPoints: TooltipPoint[] = series.points.map(point => {
-    const detail = allocationAvailable ? detailByDate.get(point.date) : undefined;
+    const detail = allocationAvailable && !aggregated ? detailByDate.get(point.date) : undefined;
+    const period = aggregated ? buckets.periods.get(point.date) : null;
     const count = licenseCounts.get(point.date) ?? null;
     return {
       key: point.date,
-      label: formatDate(point.date) + " (UTC)" + (detail?.soFar && openDayLabel ? ` · ${openDayLabel}` : ""),
+      label: (period ? `${formatDate(period.startDate)} – ${formatDate(period.endDate)}` : formatDate(point.date)) + " (UTC)" + (point.date === openDate && openDateLabel ? ` · ${openDateLabel}` : ""),
       amountMicros: point.amountMicros,
       unlockedMicros: cumulative || !detail ? null : detail.unlockedMicros,
       pendingMicros: cumulative || !detail ? null : detail.pendingMicros,
       pendingUnstacked: Boolean(detail && detail.pendingMicros !== 0n && !pendingStackable(detail)),
       licenseCount: count,
       soFar: Boolean(detail?.soFar),
+      aggregated,
     };
   });
   const interactivePoints = tooltipPoints.filter(point => point.amountMicros !== null || point.licenseCount !== null);
@@ -244,12 +263,13 @@ export function Trend({
   const nextDay = pinnedIndex >= 0 && pinnedIndex < series.points.length - 1 ? series.points[pinnedIndex + 1] : null;
   const hasPlottablePoint = series.points.some(point => point.amountMicros !== null) || licenseCounts.size > 0;
   const title = widget?.title ?? (overview ? "Earnings trend" : allocationAvailable && !cumulative ? "Earnings & earning licenses" : "Earnings trend");
-  const description = overview ? `${licensesPrimary ? "Unique licenses earning" : "Daily rewards"} · ${range} · UTC` : allocationAvailable
+  const rangeLabel = range === "All" && overview ? "All returned history" : range;
+  const description = overview ? `${licensesPrimary ? aggregated ? "Peak daily earning licenses" : "Unique licenses earning" : aggregated ? `${buckets.granularity === "monthly" ? "Monthly" : "Weekly"} rewards` : "Daily rewards"} · ${rangeLabel} · UTC` : allocationAvailable
     ? cumulative
       ? "Cumulative rewards by UTC day. Each day's total already includes its pending part, so nothing is added twice."
       : "Daily rewards split into unlocked and pending, with the licenses that earned on each UTC day."
     : widget ? "Daily reward movement · " + widget.range + " · UTC" : "Reward movement across returned UTC records";
-  const windowNote = widget ? widget.range + " · " : boundedPeriod ? `${boundedPeriod} · ` : range === "1D" ? openDayLabel === "partial day at read" ? "Partial day at read · " : "Today so far · " : "";
+  const windowNote = widget ? rangeLabel + " · " : boundedPeriod ? `${boundedPeriod} · ` : range === "1D" ? openDayLabel === "partial day at read" ? "Partial day at read · " : "Today so far · " : "";
   const statusText = cumulative
     ? allocationAvailable ? "Cumulative total · pending is inside each day total" : "Cumulative total of records in this period"
     : allocationAvailable ? "Daily totals with pending split out" : "Daily rewards";
@@ -281,14 +301,15 @@ export function Trend({
       detail === undefined ? "Unavailable" : detail.licenseCount.toLocaleString(),
     ];
   }) : [];
+  const licenseLabel = aggregated ? "Peak recorded daily licenses" : "Licenses earning";
 
   const config: ChartConfig = {
     rewards: { label: overview ? "Earnings (USD)" : "Rewards", color: licensesPrimary ? "var(--chart-2)" : "var(--chart-1)" },
     pending: { label: "Pending", color: "var(--chart-pending)" },
-    licenses: { label: "Licenses earning", color: licensesPrimary ? "var(--chart-1)" : "var(--chart-2)" },
+    licenses: { label: licenseLabel, color: licensesPrimary ? "var(--chart-1)" : "var(--chart-2)" },
   };
   const legendItems: ChartLegendItem[] = licensesPrimary
-    ? [{ key: "licenses", label: "Licenses earning", indicator: chartType === "bar" ? "bar" : "line", series: "licenses" }]
+    ? [{ key: "licenses", label: aggregated ? "Peak recorded daily licenses" : "Licenses earning", indicator: chartType === "bar" ? "bar" : "line", series: "licenses" }]
     : [
       splitPending
         ? { key: "unlocked", label: "Unlocked", indicator: "bar", series: "rewards" }
@@ -298,12 +319,12 @@ export function Trend({
       ...(openDate && chartType === "bar" && series.points.some(point => point.date === openDate) ? [{ key: "open", label: openDateLabel === "partial day at read" ? "Partial day" : "Today so far", indicator: "partial" as const, series: "rewards", className: "chart-indicator-live" }] : []),
     ];
   const latestLicenseDate = [...series.points].reverse().find(point => licenseCounts.has(point.date))?.date ?? null;
-  const chartLabel = (licenseEnabled ? overview ? "Daily rewards and unique licenses earning" : "Daily rewards with pending split and licenses earning" : cumulative ? "Cumulative rewards" : "Daily rewards") + " for " + (boundedPeriod ?? range) + " · " + chartType + " chart in USD. Each day is a selectable button.";
+  const chartLabel = (licenseEnabled ? overview ? aggregated ? "Rewards and peak recorded daily earning licenses" : "Daily rewards and unique licenses earning" : "Daily rewards with pending split and licenses earning" : cumulative ? "Cumulative rewards" : "Daily rewards") + " for " + (boundedPeriod ?? rangeLabel) + " · " + chartType + ` chart in USD. Each ${aggregated ? "period" : "day"} is a selectable button.`;
 
   function renderPlot(frame: ChartFrame) {
     const first = series.points[0]?.timestamp ?? 0;
     const last = series.points.at(-1)?.timestamp ?? first;
-    const dayCount = Math.max(1, Math.round((last - first) / DAY_MS) + 1);
+    const dayCount = aggregated ? series.points.length : Math.max(1, Math.round((last - first) / DAY_MS) + 1);
     const span = Math.max(1, frame.right - frame.left);
     const slot = span / dayCount;
     const inset = chartType === "bar" || dayCount === 1 ? slot / 2 : Math.min(slot / 2, 12);
@@ -317,7 +338,7 @@ export function Trend({
       const points: Array<{ x: number; y: number } | null> = [];
       geometry.plot.forEach((point, index) => {
         const previous = geometry.plot[index - 1];
-        if (previous && point.timestamp - previous.timestamp !== DAY_MS) points.push(null);
+        if (previous && !consecutiveOverviewBuckets(previous.timestamp, point.timestamp, aggregated ? buckets.granularity : "daily")) points.push(null);
         const v = value(index);
         points.push(v === null ? null : { x: point.x, y: v });
       });
@@ -337,13 +358,13 @@ export function Trend({
     const hitAreas = geometry.hitAreas.map((area, index) => index === 0 ? { ...area, width: area.width + area.x - frame.left, x: frame.left } : index === geometry.hitAreas.length - 1 ? { ...area, width: frame.right - area.x } : area);
     const tooltipItems: ChartTooltipItem[] = [];
     if (activePoint) {
-      const detail = allocationAvailable ? detailByDate.get(activePoint.key) : undefined;
-      if (licensesPrimary) tooltipItems.push({ key: "licenses", label: "Licenses earning", value: activePoint.licenseCount?.toLocaleString() ?? "—", series: "licenses" });
+      const detail = allocationAvailable && !aggregated ? detailByDate.get(activePoint.key) : undefined;
+      if (licensesPrimary) tooltipItems.push({ key: "licenses", label: licenseLabel, value: activePoint.licenseCount?.toLocaleString() ?? "—", series: "licenses" });
       tooltipItems.push({ key: "rewards", label: cumulative ? "Cumulative" : detail ? "Total" : "Rewards", value: activePoint.amountMicros === null ? "Unavailable" : formatRewards(activePoint.amountMicros), series: "rewards", indicator: chartType === "bar" ? "bar" : "line", muted: licensesPrimary });
       const pendingShown = activePoint.pendingMicros !== null && activePoint.pendingMicros !== 0n && !licensesPrimary;
       if (pendingShown && activePoint.unlockedMicros !== null) tooltipItems.push({ key: "unlocked", label: "Unlocked", value: formatRewards(activePoint.unlockedMicros), series: "rewards", indicator: "bar" });
       if (pendingShown) tooltipItems.push({ key: "pending", label: activePoint.pendingUnstacked ? "Pending · not stacked" : "Pending", value: formatRewards(activePoint.pendingMicros!), series: "pending", indicator: "bar" });
-      if (!licensesPrimary && activePoint.licenseCount !== null) tooltipItems.push({ key: "licenses", label: "Licenses earning", value: activePoint.licenseCount.toLocaleString(), series: "licenses", indicator: "line" });
+      if (!licensesPrimary && activePoint.licenseCount !== null) tooltipItems.push({ key: "licenses", label: licenseLabel, value: activePoint.licenseCount.toLocaleString(), series: "licenses", indicator: "line" });
     }
     const valueLabels = showValueLabels ? geometry.bars.map(bar => {
       const amount = series.points.find(point => point.date === bar.date)!.amountMicros!;
@@ -422,7 +443,7 @@ export function Trend({
         <ChartXAxis frame={frame} ticks={xTicks} />
         {interactivePoints.map(point => {
           const area = hitAreas[series.points.findIndex(item => item.date === point.key)];
-          return <rect key={`hit-${point.key}`} className="chart-hit-area" data-chart-day={point.key} x={area.x} y={frame.top} width={area.width} height={Math.max(0, frame.bottom - frame.top)} fill="transparent" pointerEvents="all" tabIndex={0} role="button" aria-pressed={pinnedKey === point.key} aria-label={tooltipAriaLabel(point)} onMouseEnter={() => setHoveredKey(point.key)} onMouseLeave={() => setHoveredKey(null)} onFocus={() => setHoveredKey(point.key)} onBlur={() => setHoveredKey(null)} onClick={() => setPinnedKey(current => current === point.key ? null : point.key)} onKeyDown={event => { if (event.key !== "Enter" && event.key !== " ") return; event.preventDefault(); setPinnedKey(current => current === point.key ? null : point.key); }}><title>{point.key + ": " + (point.amountMicros === null ? "Rewards unavailable" : formatRewards(point.amountMicros)) + " rewards"}</title><desc>{point.licenseCount === null ? "Earning license count unavailable for this UTC day" : "Earning licenses on this UTC day: " + point.licenseCount.toLocaleString()}</desc></rect>;
+          return <rect key={`hit-${point.key}`} className="chart-hit-area" data-chart-day={point.key} x={area.x} y={frame.top} width={area.width} height={Math.max(0, frame.bottom - frame.top)} fill="transparent" pointerEvents="all" tabIndex={0} role="button" aria-pressed={pinnedKey === point.key} aria-label={tooltipAriaLabel(point)} onMouseEnter={() => setHoveredKey(point.key)} onMouseLeave={() => setHoveredKey(null)} onFocus={() => setHoveredKey(point.key)} onBlur={() => setHoveredKey(null)} onClick={() => setPinnedKey(current => current === point.key ? null : point.key)} onKeyDown={event => { if (event.key !== "Enter" && event.key !== " ") return; event.preventDefault(); setPinnedKey(current => current === point.key ? null : point.key); }}><title>{(aggregated ? point.label : point.key) + ": " + (point.amountMicros === null ? "Rewards unavailable" : formatRewards(point.amountMicros)) + " rewards"}</title><desc>{point.licenseCount === null ? `Earning license count unavailable for this UTC ${aggregated ? "period" : "day"}` : (aggregated ? "Peak recorded daily earning licenses in this UTC period: " : "Earning licenses on this UTC day: ") + point.licenseCount.toLocaleString()}</desc></rect>;
         })}
       </ChartSurface>
       {activePoint && activeX !== null && <ChartTooltip frame={frame} x={activeX} title={activePoint.label} items={tooltipItems} footer={footer} />}
@@ -433,12 +454,12 @@ export function Trend({
   const leftLabels = licensesPrimary ? licenseTicks.ticks.map(tick => tick.toLocaleString()) : rewardTicks.ticks.map(tick => formatCompactRewardsUsd(tick));
   const margin = { top: showValueLabels ? VALUE_LABEL_HEADROOM + (showLicenseLine ? VALUE_LABEL_LINE_HEADROOM : 0) : undefined, left: axisWidth(leftLabels) + 8, right: showLicenseLine ? axisWidth(licenseTicks.ticks.map(tick => tick.toLocaleString())) + 8 : 8 };
   const headline = licensesPrimary
-    ? <ChartHeadline label={latestLicenseDate ? `Licenses earning · ${dayLabel(latestLicenseDate)}` : "Licenses earning"} value={latestLicenseDate ? licenseCounts.get(latestLicenseDate)!.toLocaleString() : "—"} detail={`Peak ${maxLicenseCount.toLocaleString()} in ${range}`} />
-    : <ChartHeadline label={cumulative ? "Total in period" : overview ? `Rewards · ${range}` : "Total rewards"} value={formatRewards(total)} change={change} detail={change ? undefined : average !== null && overview ? `${formatRewards(average)} avg/day` : undefined} />;
+    ? <ChartHeadline label={latestLicenseDate ? `${licenseLabel} · ${aggregated ? tooltipPoints.find(p => p.key === latestLicenseDate)?.label : dayLabel(latestLicenseDate)}` : licenseLabel} value={latestLicenseDate ? licenseCounts.get(latestLicenseDate)!.toLocaleString() : "—"} detail={`Peak ${maxLicenseCount.toLocaleString()} across returned counts`} />
+    : <ChartHeadline label={cumulative ? "Total in period" : overview ? `Rewards · ${rangeLabel}` : "Total rewards"} value={formatRewards(total)} change={change} detail={change ? undefined : average !== null && overview ? `${formatRewards(average)} avg/day` : undefined} />;
 
-  if (unavailable && !allocationAvailable) return <Card className="chart-panel"><CardHeader><CardTitle>Earnings trend</CardTitle></CardHeader><CardContent><ChartEmpty tone="alert">Earnings history is temporarily unavailable.</ChartEmpty></CardContent></Card>;
   return <Card className={overview ? "chart-panel chart-panel-overview" : "chart-panel"}>
     <CardHeader className="gap-3"><div className="chart-toolbar"><div><CardTitle>{title}</CardTitle><p className="panel-note mt-1">{description}</p></div>
+      {overview && <div role="group" aria-label="Overview chart period" className="chart-periods">{(["7D", "30D", "90D", "All"] as const).map(value => <Button key={value} variant={range === value ? "outline" : "ghost"} size="sm" aria-pressed={range === value} onClick={() => selectRange(value)}>{value === "All" ? "All time" : value}</Button>)}</div>}
       {overview && licenseEnabled && <div role="group" aria-label="Chart metric" className="chart-periods">
         <Button variant="ghost" size="sm" aria-pressed={metric === "rewards"} onClick={() => setMetric("rewards")}>Earnings</Button>
         <Button variant="ghost" size="sm" aria-pressed={metric === "licenses"} onClick={() => setMetric("licenses")}>Licenses</Button>
@@ -449,10 +470,12 @@ export function Trend({
       <label className="chart-control-label">View<select aria-label="Earnings view" value={cumulative ? "cumulative" : "daily"} onChange={event => { setCumulative(event.target.value === "cumulative"); setPage(1); setPinnedKey(null); }} className="ui-select"><option value="daily">Daily</option><option value="cumulative">Cumulative</option></select></label></div>}
     </div></CardHeader>
     <CardContent>
+      {overview && range === "All" && <p className="chart-overlay-status">All returned history{dailySeries.points.length ? `: ${formatDate(dailySeries.points[0].date)} – ${formatDate(dailySeries.points.at(-1)!.date)} UTC` : ""}. Provider retention is not verified as lifetime coverage.{aggregated ? ` ${buckets.granularity === "monthly" ? "Monthly" : "Weekly"} bars sum every returned day; license counts show the peak recorded daily count.` : ""}</p>}
+      {overview && (range === "90D" || range === "All") && licenseEnabled && <p className="chart-overlay-status">License counts cover returned or cached UTC days only. Older unreported counts remain unavailable.</p>}
       {!allocationAvailable && allocationResource && allocationResource.loading && <p role="status" className="chart-overlay-status">Loading license counts…</p>}
       {!allocationAvailable && !licensesOnly && allocationFailed && <p role="alert" className="chart-overlay-status">Unique licenses per day could not be read. Rewards stay on daily statistics. A license is counted once per day, so allocation totals are not shown in its place. <Button variant="outline" size="sm" onClick={dailyAllocations.refresh}><RefreshCw size={13} aria-hidden="true" />Retry license read</Button></p>}
       {(dailySeries.invalidRecords > 0 || dailySeries.missingAmounts > 0) && <p role="status" className="state-callout mb-3 p-3 text-xs leading-5">Some earnings records are incomplete. Missing values are not counted as zero{cumulative ? "; totals after a missing value are unavailable" : ""}.</p>}
-      {hasPlottablePoint ? <>
+      {unavailable && !allocationAvailable ? <ChartEmpty tone="alert">Earnings history is temporarily unavailable.</ChartEmpty> : hasPlottablePoint ? <>
         {!analysisMode && <div className="chart-summary">
           <div className="chart-summary-stats">
             {headline}
@@ -476,10 +499,10 @@ export function Trend({
             <div><dt>Total</dt><dd>{formatRewards(activePoint.amountMicros)}</dd></div>
             <div><dt>Unlocked</dt><dd>{activePoint.unlockedMicros === null ? "Unavailable" : formatRewards(activePoint.unlockedMicros)}</dd></div>
             <div><dt>Pending</dt><dd>{activePoint.pendingMicros === null ? "Unavailable" : formatRewards(activePoint.pendingMicros) + (activePoint.pendingUnstacked ? " · not stacked" : "")}</dd></div>
-            <div><dt>Earning licenses</dt><dd>{activePoint.licenseCount === null ? "Unavailable" : activePoint.licenseCount.toLocaleString()}</dd></div>
+            <div><dt>{aggregated ? "Peak recorded daily licenses" : "Earning licenses"}</dt><dd>{activePoint.licenseCount === null ? "Unavailable" : activePoint.licenseCount.toLocaleString()}</dd></div>
           </dl>
         </div>}
-        <p className="chart-footnote">{allocationAvailable ? "Days inside the returned range include true zero days; days outside it stay unreported. Select a day for its totals." : "Gaps indicate days without a returned record."}</p>
+        <p className="chart-footnote">{aggregated ? "Each bar sums its returned UTC days. Unreturned days stay unreported; select a period for its totals." : allocationAvailable ? "Days inside the returned allocation range include true zero days; days outside it stay unreported. Select a day for its totals." : "Gaps indicate days without a returned record."}</p>
       </> : <ChartEmpty>{dailySeries.missingAmounts || dailySeries.invalidRecords ? "Earnings records could not be plotted." : "No earnings recorded in this period."}</ChartEmpty>}
       {!overview && series.points.length > 0 && <details className="mt-4 text-sm text-[var(--text-muted)]" open={showData} onToggle={event => setShowData(event.currentTarget.open)}>
         <summary className="min-h-11 cursor-pointer py-3">View earnings data</summary>

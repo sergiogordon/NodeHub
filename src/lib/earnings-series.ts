@@ -8,6 +8,19 @@ export type DailyEarning = { date: string; amountMicros: string | null; allocati
 export type EarningsPoint = { date: string; timestamp: number; amountMicros: bigint | null; allocationCount: number | null };
 export const DAY_MS = 86400000;
 
+/** Prefer the complete allocation total on days it covers, keeping every
+ * statistics day outside that bounded read. Never add both sources together. */
+export function mergeOverviewEarnings(daily: DailyEarning[], allocations: DailyEarning[]) {
+  const covered = new Set(allocations.map(point => point.date));
+  return [...daily.filter(point => !covered.has(point.date)), ...allocations];
+}
+
+export function consecutiveOverviewBuckets(previous: number, next: number, granularity: "daily" | "weekly" | "monthly") {
+  if (granularity !== "monthly") return next - previous === (granularity === "weekly" ? 7 : 1) * DAY_MS;
+  const date = new Date(previous);
+  return next === Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+}
+
 function isAllocationCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -42,6 +55,26 @@ export function earningsSeries(daily: DailyEarning[], range: EarningsRange, cumu
     if (cumulative) point.amountMicros = known ? total : null;
   }
   return { points, invalidRecords, missingAmounts: points.filter(point => point.amountMicros === null).length };
+}
+
+/** Overview presentation only. Accounting totals remain on the daily series.
+ * Never omit a returned day or turn an unknown amount into zero. */
+export function overviewEarningsBuckets(points: EarningsPoint[]) {
+  const granularity: "daily" | "weekly" | "monthly" = points.length > 730 ? "monthly" : points.length > 120 ? "weekly" : "daily";
+  const periods = new Map<string, { startDate: string; endDate: string; dates: string[] }>();
+  const buckets = new Map<string, EarningsPoint>();
+  for (const point of points) {
+    const date = new Date(point.timestamp);
+    const timestamp = granularity === "monthly" ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)
+      : granularity === "weekly" ? point.timestamp - ((date.getUTCDay() + 6) % 7) * DAY_MS : point.timestamp;
+    const key = new Date(timestamp).toISOString().slice(0, 10);
+    const previous = buckets.get(key);
+    buckets.set(key, { date: key, timestamp, amountMicros: previous ? previous.amountMicros === null || point.amountMicros === null ? null : previous.amountMicros + point.amountMicros : point.amountMicros, allocationCount: null });
+    const period = periods.get(key);
+    if (period) { period.endDate = point.date; period.dates.push(point.date); }
+    else periods.set(key, { startDate: point.date, endDate: point.date, dates: [point.date] });
+  }
+  return { granularity, points: [...buckets.values()], periods };
 }
 
 // BigInt arithmetic keeps labels/totals exact. Only bounded chart coordinates
