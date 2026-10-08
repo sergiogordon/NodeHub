@@ -158,7 +158,7 @@ export type SupportRun = {
   availability: "generated" | "unavailable" | "no_reply";
   reviewReasons: string[]; deliveryPermission: "manual_send" | "copy_only" | "prohibited";
   customerDraft: string | null; summary: string; reason: string | null;
-    provenance: { provider?: string; modelVersion?: string; knowledgeVersion?: string; toneCheck?: { enthusiastic: boolean; sympathetic: boolean; naturalSpokenEnglish: boolean; personableCare: boolean; revised: boolean } | null; policyVersionIds?: string[]; evidenceIds?: string[] } | null;
+    provenance: { provider?: string; modelVersion?: string; knowledgeVersion?: string; usage?: unknown; toneCheck?: { enthusiastic: boolean; sympathetic: boolean; naturalSpokenEnglish: boolean; personableCare: boolean; revised: boolean } | null; policyVersionIds?: string[]; evidenceIds?: string[] } | null;
   approvedAt: string | null; copiedAt: string | null; verifiedSentAt: string | null;
   decision: string | null; finalReply: string | null; createdAt: string; updatedAt: string;
 };

@@ -13,6 +13,7 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
+import { SupportRunDiagnostics } from "./support-run-diagnostics";
 
 function reasonLabel(reason: string) {
   const labels: Record<string, string> = {
@@ -516,6 +517,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
               {supportRun.provenance?.toneCheck && <p className="panel-note">Tone reviewed: engaged, understanding, natural and personable.</p>}
               {supportRun.customerDraft && draft !== supportRun.customerDraft && <><p className="whitespace-pre-wrap">{supportRun.customerDraft}</p><Button type="button" variant="outline" size="sm" disabled={busy || modelBusy} onClick={() => useAssistDraft(supportRun.customerDraft!)}>Use suggested draft</Button></>}
             </div>}
+            {data.conversationRef && <SupportRunDiagnostics key={`${identity}:${licenseId}:${data.conversationRef}:${supportRun?.runId ?? ""}`} run={supportRun} licenseId={licenseId} conversationRef={data.conversationRef} />}
             {supportRun?.dataView && <SupportFacts data={supportRun.dataView} />}
             {displayedAssist && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} draft={draft} onRefresh={requestAssist} onUseDraft={useAssistDraft} />}
             <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendReply(); else void copyReply(); } }} value={draft} onChange={event => { setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
