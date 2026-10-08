@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { supportRunDiagnostics, readSupportRunDiagnostics } from "../src/lib/support-run-diagnostics.ts";
+import { supportRunDiagnostics, readSupportRunDiagnostics, supportToneIssues } from "../src/lib/support-run-diagnostics.ts";
+
+test("owner tone warning uses honest false criteria and fixed labels only", () => {
+  assert.deepEqual(supportToneIssues({ enthusiastic: false, sympathetic: false, naturalSpokenEnglish: false, personableCare: false, revised: false, secret: "PRIVATE" }), ["appropriate engagement", "understanding", "natural language", "personal care"]);
+  assert.deepEqual(supportToneIssues({ enthusiastic: "PRIVATE", secret: false }), []);
+  assert.deepEqual(supportToneIssues(null), []);
+});
 
 test("diagnostics emit only bounded closed categories, never arbitrary provenance or model text", () => {
   const diagnostic = { phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null, output: "SECRET RAW MODEL TEXT", token: "SECRET KEY" };

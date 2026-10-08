@@ -72,6 +72,7 @@ try {
       if (mode === "in-progress") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: "RUN_IN_PROGRESS", deliveryPermission: "prohibited" };
       if (mode === "interrupted" || mode === "ungrounded") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: mode === "interrupted" ? "SUPPORT_RUN_INTERRUPTED" : "MODEL_UNGROUNDED_CLAIM", deliveryPermission: "prohibited" };
       if (mode === "ungrounded") body.data.provenance = { usage: { calls: [{ phase: "tone_review", validationFailure: "CLAIM_GROUNDING_FAILED", responseStatus: "completed", incompleteReason: null, output: "PRIVATE RAW OUTPUT MUST NOT APPEAR" }] } };
+      if (mode === "tone-review-required") body.data = { ...body.data, reviewReasons: [...body.data.reviewReasons, "tone_review_required"], provenance: { ...body.data.provenance, toneCheck: { enthusiastic: false, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: true } } };
       if (mode === "delay") await gate;
       if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
       if (mode === "malformed") body.data.licenseId = "foreign-license";
@@ -222,7 +223,12 @@ try {
         }
         await page.screenshot({ path: `${out}/${next}-${width}.png`, fullPage: true });
       }
-      mode = "ok"; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
+      mode = "tone-review-required"; await composer.fill("");
+      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
+      await page.getByText("Tone needs your review: appropriate engagement. Edit as needed before approving the reply.", { exact: true }).waitFor();
+      assert.equal(await composer.inputValue(), runResponses.at(-1).customerDraft, "tone concerns keep a validated editable draft");
+      assert.equal(await page.getByText("Tone reviewed: engaged, understanding, natural and personable.", { exact: true }).count(), 0);
+      assert.equal(confirmRequests, 0); mode = "ok";
     });
     await check(`${width}: owner reads an existing run diagnostic without another generation or changing reply`, async () => {
       const before = calls, composer = page.locator("textarea.message-composer-input"), text = await composer.inputValue();
