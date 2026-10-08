@@ -31,7 +31,7 @@ export function AccentColorSettings({ value, onChange, onReset }: AccentColorSet
           <p className="metric-label">Choose a color</p>
           <p className="panel-note mt-1">Saved locally for this wallet on this browser. Light and dark themes adapt the contrast automatically.</p>
           <div className="accent-palette" role="radiogroup" aria-label="Accent color presets">
-            {ACCENT_PALETTE.map(preset => {
+            {ACCENT_PALETTE.map((preset, index) => {
               const selected = preset.hex === value;
               return <button
                 key={preset.id}
@@ -40,9 +40,18 @@ export function AccentColorSettings({ value, onChange, onReset }: AccentColorSet
                 style={{ backgroundColor: preset.hex }}
                 role="radio"
                 aria-checked={selected}
+                tabIndex={selected || (!selectedPreset && index === 0) ? 0 : -1}
                 aria-label={`${preset.label} accent${selected ? " (selected)" : ""}`}
                 title={preset.label}
                 onClick={() => onChange(preset.hex)}
+                onKeyDown={event => {
+                  const direction = ["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 0;
+                  if (!direction && event.key !== "Home" && event.key !== "End") return;
+                  event.preventDefault();
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? ACCENT_PALETTE.length - 1 : (index + direction + ACCENT_PALETTE.length) % ACCENT_PALETTE.length;
+                  onChange(ACCENT_PALETTE[next].hex);
+                  event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+                }}
               >{selected && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}</button>;
             })}
           </div>

@@ -40,16 +40,16 @@ function shortLicenseId(value: string) {
 
 function supportFailureText(code: string) {
   const reasons: Record<string, string> = {
-    SUPPORT_RUN_PILOT_LIMIT: "The approved Luna pilot has reached its total run limit. Your text is kept. Continue editing manually; an administrator must review any extension.",
-    SUPPORT_RUN_DAILY_LIMIT: "Today's Luna run limit has been reached. Your text is kept. Continue editing manually or try on another day.",
+    SUPPORT_RUN_PILOT_LIMIT: "The approved AI suggested replies pilot has reached its total run limit. Your text is kept. Continue editing manually; an administrator must review any extension.",
+    SUPPORT_RUN_DAILY_LIMIT: "Today's AI suggested replies run limit has been reached. Your text is kept. Continue editing manually or try on another day.",
     SUPPORT_WINDOW_INCOMPLETE: "The provider's latest 100 messages do not cover the full last 48 hours. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
     SUPPORT_WINDOW_TOO_LARGE: "The last 48 hours exceed the safe message limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
     SUPPORT_CONTEXT_TOO_LARGE: "The last 48 hours exceed the safe text limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
-    MODEL_INPUT_TOO_LARGE: "The conversation exceeds Luna's safe input limit. Your text is kept. Review it in Unetwork and continue editing manually.",
+    MODEL_INPUT_TOO_LARGE: "The conversation exceeds the safe input limit for AI suggested replies. Your text is kept. Review it in Unetwork and continue editing manually.",
     SUPPORT_RUN_TIMEOUT: "Reply preparation outlasted this page's wait. The server may still finish. Try Suggest reply again to retrieve the same run; your text is kept.",
     RUN_IN_PROGRESS: "Your existing reply run has not completed. Retry to retrieve that same run. If it stays unavailable, continue editing manually and ask an administrator to check it.",
     SUPPORT_RUN_INTERRUPTED: "Reply preparation was interrupted. This run will not resume or use another model call on retry. Review the conversation manually; an administrator can check the reserved run.",
-    MODEL_UNGROUNDED_CLAIM: "Luna could not verify the sources for every part of this reply. Review the conversation and current support guidance manually.",
+    MODEL_UNGROUNDED_CLAIM: "AI suggested replies could not verify the sources for every part of this reply. Review the conversation and current support guidance manually.",
     SUPPORT_RUN_RECOVERY_LIMIT: "Several prior requests have no confirmed result. Continue editing manually and ask an administrator to check them before starting more runs.",
   };
   return reasons[code] ?? `Reply preparation failed (${code}). Your text is kept. Try Suggest reply again.`;
@@ -70,7 +70,7 @@ function SupportFacts({ data }: { data: SupportDataView }) {
     <p><strong>Your UNO account</strong> (operator view only)</p>
     <p>KYC: {kyc.value?.status ?? (kyc.value?.isVerified === true ? "Verified" : kyc.value?.isVerified === false ? "Not verified" : "Unknown")}. {kyc.value?.updatedAt ? `Record updated ${formatTimestampUtc(kyc.value.updatedAt)} UTC.` : "Record update time unknown."}</p>
     <p>Latest returned withdrawal: {latest ? `${latest.status}, ${formatRewards(latest.amountMicros)} reward units, requested ${formatTimestampUtc(latest.requestedAt)} UTC.` : withdrawals.state === "available" ? "No records returned." : "Unknown; the provider read was unavailable."} {withdrawals.historyPartial && "History is limited to the latest 20 returned records."}</p>
-    <p className="panel-note">KYC source: {kyc.source}; read {formatTimestampUtc(kyc.readAt)} UTC. Withdrawal source: {withdrawals.source}; read {formatTimestampUtc(withdrawals.readAt)} UTC. These owner-account values are excluded from Luna input.</p>
+    <p className="panel-note">KYC source: {kyc.source}; read {formatTimestampUtc(kyc.readAt)} UTC. Withdrawal source: {withdrawals.source}; read {formatTimestampUtc(withdrawals.readAt)} UTC. These owner-account values are excluded from AI suggested replies input.</p>
     <p><strong>ULO account</strong>: earnings, KYC, withdrawals and open task inventory are unknown. Authorized provider reads do not expose those customer account facts.</p>
   </details>;
 }
@@ -507,13 +507,13 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
             </div>
             {!sendingEnabled && <p className="message-delivery-note">Sending from NodeHub is unavailable. Copy your reply to send it in Unetwork.</p>}
             {sendingEnabled && <p className="panel-note">Check the recipient and edit your reply here. Send delivers this exact text to {displayAlias}.</p>}
-            <p className="panel-note">{data.replyAssist?.mode === "model" ? data.replyAssist.provider === "synthetic-support" ? "Synthetic support fixture · no model call" : "Luna support drafts · human review required" : "NodeHub policy drafts · Luna is not enabled"}</p>
+            <p className="panel-note">{data.replyAssist?.mode === "model" ? data.replyAssist.provider === "synthetic-support" ? "Synthetic support fixture · no model call" : "AI suggested replies support drafts · human review required" : "NodeHub policy drafts · AI suggested replies are not enabled"}</p>
             {modelError && <p role="alert">{supportFailureText(modelError)}</p>}
             {supportRun && <div className="message-assist-panel" role="status">
               <p>{supportRun.availability === "generated" ? "Suggested reply ready for your review." : supportRun.availability === "no_reply" ? supportRun.reason === "NO_UNANSWERED_MESSAGE_IN_WINDOW" ? "No unanswered message in the last 48 hours needs a reply." : "The latest messages do not need a reply. Your text is kept." : "Reply draft unavailable. Your text is kept."}</p>
               {supportRun.historyWindow && <p className="panel-note">Context: {formatTimestampUtc(supportRun.historyWindow.startAt)} to {formatTimestampUtc(supportRun.historyWindow.endAt)} UTC.</p>}
               {supportRun.provenance && <p className="panel-note">{[supportRun.provenance.provider, supportRun.provenance.modelVersion, supportRun.provenance.knowledgeVersion].filter(Boolean).join(" · ")}</p>}
-              {supportRun.reason && !["NO_UNANSWERED_MESSAGE_IN_WINDOW", "NO_REPLY_NEEDED"].includes(supportRun.reason) && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before Luna can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before Luna can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "Luna requires approved server-side API access." : ["SUPPORT_CONTEXT_TOO_LARGE", "MODEL_INPUT_TOO_LARGE", "RUN_IN_PROGRESS", "SUPPORT_RUN_INTERRUPTED", "MODEL_UNGROUNDED_CLAIM"].includes(supportRun.reason) ? supportFailureText(supportRun.reason) : supportRun.reason.replaceAll("_", " ")}</p>}
+              {supportRun.reason && !["NO_UNANSWERED_MESSAGE_IN_WINDOW", "NO_REPLY_NEEDED"].includes(supportRun.reason) && <p>{supportRun.reason === "MODEL_DATA_CONSENT_REQUIRED" ? "An administrator must approve the customer-context data use before AI suggested replies can draft." : supportRun.reason === "MODEL_BUDGET_APPROVAL_REQUIRED" ? "An administrator must approve the model budget before AI suggested replies can draft." : supportRun.reason === "MODEL_CREDENTIALS_MISSING" ? "AI suggested replies require approved server-side API access." : ["SUPPORT_CONTEXT_TOO_LARGE", "MODEL_INPUT_TOO_LARGE", "RUN_IN_PROGRESS", "SUPPORT_RUN_INTERRUPTED", "MODEL_UNGROUNDED_CLAIM"].includes(supportRun.reason) ? supportFailureText(supportRun.reason) : supportRun.reason.replaceAll("_", " ")}</p>}
               {supportRun.reviewReasons.includes("provider_flag") && <p>The provider flagged this license. Review its record and the conversation before replying.</p>}
               {supportRun.provenance?.toneCheck && <p className="panel-note">{supportToneIssues(supportRun.provenance.toneCheck).length ? `Tone needs your review: ${supportToneIssues(supportRun.provenance.toneCheck).join(", ")}. Edit as needed before approving the reply.` : "Tone reviewed: engaged, understanding, natural and personable."}</p>}
               {supportRun.customerDraft && draft !== supportRun.customerDraft && <><p className="whitespace-pre-wrap">{supportRun.customerDraft}</p><Button type="button" variant="outline" size="sm" disabled={busy || modelBusy} onClick={() => useAssistDraft(supportRun.customerDraft!)}>Use suggested draft</Button></>}

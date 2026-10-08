@@ -1,3 +1,4 @@
+import { useSettingsDirty } from "../lib/settings-navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -110,6 +111,7 @@ export function LunaGuides({
     pending = useRef<{ path: string; body: unknown } | null>(null);
   const job = state?.jobs.find((j) => j.id === selected),
     dirty = page !== null && text !== page.guidance;
+  useSettingsDirty(dirty, busy);
   const pageConflict =
     !!page &&
     page.revision !== job?.pageRefs.find((p) => p.page === page.page)?.revision;

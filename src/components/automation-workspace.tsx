@@ -9,6 +9,7 @@ import {
   type AutomationRun,
   type AutomationStatus,
 } from "../lib/bff-client";
+import { useSettingsDirty } from "../lib/settings-navigation";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
@@ -103,6 +104,7 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const dirtyRef = useRef(false);
+  useSettingsDirty(dirty, busy);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const result = await getAutomationStatus(undefined, signal);

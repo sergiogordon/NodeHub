@@ -21,7 +21,7 @@ export function SupportRunDiagnostics({ run, licenseId, conversationRef }: { run
     finally { if (!controller.signal.aborted) { pending.current = null; setBusy(false); } }
   };
   return <details className="message-optional-details">
-    <summary>Luna diagnostics</summary>
+    <summary>AI suggested replies diagnostics</summary>
     <p className="panel-note">Read an existing run without generating a reply or using the model budget.</p>
     {diagnostics && <div role="status" className="break-words">
       <p className="panel-note">Run ID: {diagnostics.runId}</p>
