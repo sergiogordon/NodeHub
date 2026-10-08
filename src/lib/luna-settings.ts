@@ -21,9 +21,9 @@ export async function requestLunaSettings(command?: LunaCommand, signal?: AbortS
   const value = result?.data;
   if (result?.ok !== true || result?.version !== 1 || !value || typeof value.keyConfigured !== "boolean" || typeof value.enabled !== "boolean"
     || typeof value.pricingCurrent !== "boolean" || !(value.revision === null || typeof value.revision === "string" && /^[0-9a-f-]{36}$/.test(value.revision))
-    || !Number.isSafeInteger(value.usedRuns) || value.usedRuns < 0 || !Number.isSafeInteger(value.remainingRuns) || value.remainingRuns < 0 || value.remainingRuns > 10
-    || value.terms?.model !== "gpt-6-luna" || value.terms?.provider !== "OpenAI" || value.terms?.maxRuns !== 10
-    || value.terms?.totalReservationUsd !== 1 || value.terms?.reservedUsdPerRun !== 0.1 || typeof value.terms?.version !== "string"
+    || !Number.isSafeInteger(value.usedRuns) || value.usedRuns < 0 || !Number.isSafeInteger(value.remainingRuns) || value.remainingRuns < 0 || value.remainingRuns !== Math.max(0, value.terms?.maxRuns - value.usedRuns)
+    || value.terms?.model !== "gpt-6-luna" || value.terms?.provider !== "OpenAI" || ![10, 50].includes(value.terms?.maxRuns)
+    || value.terms?.totalReservationUsd !== value.terms?.maxRuns / 10 || value.terms?.reservedUsdPerRun !== 0.1 || typeof value.terms?.version !== "string"
     || [value.accessVerifiedAt, value.consentAcceptedAt].some(time => time !== null && (typeof time !== "string" || !Number.isFinite(Date.parse(time))))) throw new LicenseMessagingError("LUNA_SETTINGS_RESULT_INVALID", 502);
   // Keep only the public contract, even if a malformed server adds fields.
   return { revision: value.revision, keyConfigured: value.keyConfigured, enabled: value.enabled, pricingCurrent: value.pricingCurrent,
@@ -40,7 +40,7 @@ export function lunaSettingsError(error: unknown): string {
     LUNA_KEY_INVALID: "Enter a valid OpenAI API key.", LUNA_KEY_ACCESS_DENIED: "OpenAI rejected this key or its model permissions. Check your project key.",
     LUNA_MODEL_UNAVAILABLE: "This OpenAI project cannot access gpt-6-luna.", LUNA_ACCESS_CHECK_FAILED: "NodeHub could not complete the OpenAI model check. Try again; if this continues, contact NodeHub support.",
     LUNA_KEY_REQUIRED: "Save and verify your OpenAI key first.", LUNA_CONSENT_REQUIRED: "Accept both the data terms and the pilot spending terms before enabling Luna.",
-    LUNA_PRICING_REVIEW_REQUIRED: "Luna is paused until its pricing limits have been reviewed.", SUPPORT_PILOT_LIMIT_REACHED: "All ten pilot reservations have been used. Replacing a key does not reset this limit.",
+    LUNA_PRICING_REVIEW_REQUIRED: "Luna is paused until its pricing limits have been reviewed.", SUPPORT_PILOT_LIMIT_REACHED: "All reply reservations have been used. Replacing a key does not reset this limit.",
     SIGN_IN_REQUIRED: "Your session expired. Reconnect before managing Luna.", LUNA_SETTINGS_RESULT_INVALID: "The settings response could not be verified. Refresh to check the current state." } as Record<string, string>)[code]
     ?? "Luna settings are unavailable. Refresh to check the current state before retrying.";
 }

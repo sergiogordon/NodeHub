@@ -32,3 +32,9 @@ test("an unknown model-check failure does not diagnose a bad key or echo provide
       return true;
     });
 });
+
+test('client accepts fifty-run policy and rejects inconsistent allowances',async()=>{
+ const expanded={...status,usedRuns:10,remainingRuns:40,terms:{...LUNA_TERMS,maxRuns:50,totalReservationUsd:5}};
+ assert.equal((await requestLunaSettings(undefined,undefined,reply(expanded))).remainingRuns,40);
+ for(const patch of [{remainingRuns:50},{terms:{...expanded.terms,totalReservationUsd:1}},{terms:{...expanded.terms,maxRuns:500,totalReservationUsd:50}}])await assert.rejects(requestLunaSettings(undefined,undefined,reply({...expanded,...patch})),{code:'LUNA_SETTINGS_RESULT_INVALID'});
+});

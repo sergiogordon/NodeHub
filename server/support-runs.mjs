@@ -133,7 +133,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       availability: "unavailable", reviewReasons: [], deliveryPermission: "prohibited", customerDraft: null,
       summary: "Reply preparation is in progress.", provenance: null, reason: "RUN_IN_PROGRESS",
       approvedAt: null, copiedAt: null, verifiedSentAt: null, decision: null, finalReply: null, createdAt: stamp, updatedAt: stamp,
-      pilotBudget: pilotReservation(),
+      pilotBudget: pilotReservation(tenantId),
       dataView: null,
       leaseExpiresAt: new Date(Date.parse(stamp) + SUPPORT_RUN_LEASE_MS).toISOString(),
     };

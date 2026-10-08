@@ -8,7 +8,7 @@
  */
 import { createInMemorySupportBrainStore } from "../support-brain.mjs";
 import { parseStorageKey, deriveStorageKey, sealString, openString } from "./cloudflare-crypto.mjs";
-import { SUPPORT_PILOT } from "../support-pilot-budget.mjs";
+import { SUPPORT_PILOT, supportPilotForTenant } from "../support-pilot-budget.mjs";
 
 const POLICY_SELECT = "SELECT tenant_id, policy_id, version, category, effective_at, supersedes, authority, customer_safe, content, created_at, updated_at FROM support_policy_entries ORDER BY tenant_id, category, effective_at DESC, policy_id";
 const CONTEXT_SELECT = "SELECT tenant_id, thread_id, conversation_id, license_id, participant_identity, recent_messages, durable_summary, unresolved_issue, previous_guidance, support_ticket_number, last_operator_response, latest_inbound_message_id, latest_inbound_at, last_processed_message_id, updated_at FROM support_thread_contexts ORDER BY tenant_id, updated_at DESC";
@@ -39,7 +39,7 @@ const RUN_UPSERT = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idemp
 const RUN_CLAIM = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
   SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
   WHERE (SELECT COUNT(*) FROM support_runs WHERE tenant_id = ? AND created_at >= ? AND created_at < ?) < ?
-  AND (SELECT COUNT(*) FROM support_runs WHERE tenant_id = ?) < ${SUPPORT_PILOT.maxRuns}
+  AND (SELECT COUNT(*) FROM support_runs WHERE tenant_id = ?) < ?
   ON CONFLICT(tenant_id, scope_id, idempotency_key) DO NOTHING`;
 
 function rowsOf(result) {
@@ -270,11 +270,11 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
       if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
       const start = value.createdAt.slice(0, 10) + "T00:00:00.000Z";
       const end = new Date(Date.parse(start) + 86_400_000).toISOString();
-      await db.prepare(RUN_CLAIM).bind(...await sealRunParams(runParams(value)), value.tenantId, start, end, maxDailyRuns, value.tenantId).run();
+      await db.prepare(RUN_CLAIM).bind(...await sealRunParams(runParams(value)), value.tenantId, start, end, maxDailyRuns, value.tenantId, supportPilotForTenant(value.tenantId).maxRuns).run();
       const row = await db.prepare(RUN_BY_KEY).bind(value.tenantId, value.scopeId, value.idempotencyKey).first();
       if (!row) {
         const total = await db.prepare(RUN_COUNT).bind(value.tenantId).first();
-        const code = total?.count >= SUPPORT_PILOT.maxRuns ? "SUPPORT_RUN_PILOT_LIMIT" : "SUPPORT_RUN_DAILY_LIMIT";
+        const code = total?.count >= supportPilotForTenant(value.tenantId).maxRuns ? "SUPPORT_RUN_PILOT_LIMIT" : "SUPPORT_RUN_DAILY_LIMIT";
         throw Object.assign(new Error(code), { code, status: 429 });
       }
       const claimed = await runFromRow(row);
