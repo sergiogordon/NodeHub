@@ -1,0 +1,28 @@
+.beta-rewards-test {
+  --beta-rewards-gap: 1rem;
+  --beta-rewards-section: 1.5rem;
+  --beta-rewards-copy: 0.875rem;
+  display: grid; gap: var(--beta-rewards-section); min-width: 0;
+}
+.beta-rewards-test h2, .beta-rewards-test h3, .beta-rewards-test p { margin: 0; }
+.beta-rewards-test h2, .beta-rewards-test h3, .beta-rewards-test strong { color: var(--text-strong); }
+.beta-rewards-test section, .beta-rewards-draft { display: grid; gap: var(--beta-rewards-gap); min-width: 0; }
+.beta-rewards-heading, .beta-rewards-case { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: var(--beta-rewards-gap); }
+.beta-rewards-heading > div { flex: 1; min-width: min(100%, 18rem); }
+.beta-rewards-heading .panel-note, .beta-rewards-case .panel-note { margin-top: calc(var(--beta-rewards-gap) / 2); }
+.beta-rewards-records { border-top: 1px solid var(--border); }
+.beta-rewards-record { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--beta-rewards-gap); padding-block: var(--beta-rewards-gap); border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.beta-rewards-record h3 { font-size: var(--beta-rewards-copy); }
+.beta-rewards-record .panel-note { margin-block: calc(var(--beta-rewards-gap) / 2); }
+.beta-rewards-record dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--beta-rewards-gap); margin: 0; font-size: var(--beta-rewards-copy); }
+.beta-rewards-record dt { color: var(--text-muted); }
+.beta-rewards-record dd { margin: 0; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.beta-rewards-actions { display: flex; flex-wrap: wrap; gap: calc(var(--beta-rewards-gap) / 2); }
+.beta-rewards-draft { padding: var(--beta-rewards-gap); background: var(--surface-inset); border-radius: var(--radius); overflow-wrap: anywhere; }
+.beta-rewards-draft pre { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; margin: 0; font: inherit; font-size: var(--beta-rewards-copy); }
+.beta-rewards-draft > button { justify-self: start; }
+@media (max-width: 600px) {
+  .beta-rewards-record { grid-template-columns: minmax(0, 1fr); }
+  .beta-rewards-heading > button, .beta-rewards-actions > button { width: 100%; white-space: normal; height: auto; min-height: 2.75rem; }
+  .beta-rewards-actions { width: 100%; }
+}
