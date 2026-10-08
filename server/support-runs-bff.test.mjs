@@ -186,6 +186,26 @@ async function configuredLuna(t, gates = {}) {
   return h;
 }
 
+test("a private draft with a publishing warning does not block shared-guidance Messages generation or enter model context", async t => {
+  const h = await configuredLuna(t);
+  const privateText = "PRIVATE UNPUBLISHED MEETING. The split is 45/55.";
+  const saved = await h.call("/api/settings/luna/knowledge", { action: "save", revision: null, text: privateText });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.data.active, null);
+  assert.ok(saved.body.data.draft.issues.includes("protected_split"));
+  const generated = await h.call(route, h.input);
+  assert.equal(generated.status, 200, JSON.stringify(generated.body));
+  assert.equal(generated.body.data.availability, "generated");
+  assert.ok(generated.body.data.customerDraft);
+  assert.equal(h.state.calls.length, 2);
+  for (const call of h.state.calls) {
+    assert.doesNotMatch(call.input, /PRIVATE UNPUBLISHED MEETING|45\/55/);
+    assert.ok(call.text.format.schema.properties.usedPolicyIds.items.enum.includes("shared-0"));
+  }
+  assert.equal(h.state.sends ?? 0, 0);
+  assert.equal((await h.call("/api/settings/luna/knowledge")).body.data.active, null);
+});
+
 test("durable hosted transport integrates signed auth, live conversation shape, human draft approval, isolate restart and exact verified send", async t => {
   const h = await configuredLuna(t, { omitConversationLicense: true, env: { NODEHUB_DEPLOYMENT: "cloudflare-workers", NODEHUB_REVIEWED_MESSAGING: "1" } });
   const read = await h.call("/api/licenses/messaging?licenseId=license-one&page=1");

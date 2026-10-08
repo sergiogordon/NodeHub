@@ -342,3 +342,33 @@ test("missing or implausible usage holds the full reservation and prevents a ton
     assert.equal(generations, 1); assert.equal(result.usage.calls[0].modelCallStarted, true); assert.equal(result.usage.calls[0].usage, null);
   }
 });
+
+test('strict decoder schema binds both phases to supplied citation IDs and runtime limits without weakening grounding',async()=>{
+  const packets=[];
+  const packet={...request,transcript:[{id:'m1',role:'ulo',body:'Why are rewards low?'}],evidence:[{id:'known-state',value:false},{id:'unknown-state',value:null,state:'unknown'}]};
+  const provider=createOpenAIResponsesProvider({apiKey:'synthetic-key',fetchImpl:async(url,options)=>{
+    const body=JSON.parse(options.body);packets.push({url,body});
+    if(url.endsWith('/input_tokens'))return{ok:true,json:async()=>({input_tokens:16000})};
+    const schema=body.text.format.schema,p=schema.properties;
+    assert.deepEqual(p.usedPolicyIds.items.enum,['low-rewards']);
+    assert.deepEqual(p.claimSupport.items.properties.sourceIds.items.enum,['low-rewards','known-state','m1']);
+    assert.equal(p.claimSupport.items.properties.sourceIds.minItems,1);assert.equal(p.claimSupport.items.properties.sourceIds.maxItems,12);
+    assert.equal(p.claimSupport.maxItems,12);assert.equal(p.missingFacts.maxItems,12);assert.equal(p.usedPolicyIds.maxItems,24);
+    for(const [field,max] of [[p.intent,96],[p.issueSummary,1200],[p.customerDraft,5000],[p.escalationReason,600],[p.missingFacts.items,160],[p.claimSupport.items.properties.claim,600]]){
+      assert.equal(new RegExp(field.pattern).test('a'.repeat(max)),true);assert.equal(new RegExp(field.pattern).test('a'.repeat(max+1)),false);
+    }
+    assert.equal(p.claimSupport.items.properties.sourceIds.items.enum.includes('made-up'),false);
+    return response(output);
+  }});
+  const result=await provider.generate(packet);assert.ok(result.draft);assert.equal(result.usage.calls.length,2);assert.equal(packets.length,4);
+  for(let index=0;index<4;index+=2)assert.deepEqual(packets[index].body.text,packets[index+1].body.text,'token count includes exact constrained schema');
+});
+test('empty supplied source sets remain valid strict schemas and unsupported model claims still reject',async()=>{
+  let sent;
+  const provider=createOpenAIResponsesProvider({apiKey:'synthetic-key',fetchImpl:countedFetch(async(_url,options)=>{sent=JSON.parse(options.body);return response(output);})});
+  assert.ok((await provider.generate({...request,policies:[],evidence:[],transcript:[]})).draft);
+  assert.equal(sent.text.format.schema.properties.usedPolicyIds.maxItems,0);assert.equal(sent.text.format.schema.properties.claimSupport.maxItems,0);
+  assert.doesNotMatch(JSON.stringify(sent.text.format.schema),/"enum":\[\]/);
+  const unsafe=createOpenAIResponsesProvider({apiKey:'synthetic-key',fetchImpl:countedFetch(async()=>response({...output,customerDraft:'Your account has been verified.',usedPolicyIds:['low-rewards'],claimSupport:[{claim:'Your account has been verified.',sourceIds:['low-rewards']}]}))});
+  const rejected=await unsafe.generate(request);assert.equal(rejected.errorCode,'MODEL_UNGROUNDED_CLAIM');assert.equal(rejected.draft,null);
+});

@@ -36,7 +36,7 @@ let browser;
 try {
   await vite.listen();
   await writeFile(`${out}/browser-target.json`, JSON.stringify({ base, scope: "local synthetic fixture only" }));
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge", headless: true });
+  browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE } : { channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge" }), headless: true });
   for (const width of [375, 768, 1280, 1440]) {
     // Each viewport gets a fresh local in-memory fixture pilot. Production D1
     // never resets this way; cumulative persistence is tested in real SQLite.
@@ -71,6 +71,7 @@ try {
       if (mode === "lost-response") return route.abort("timedout");
       if (mode === "in-progress") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: "RUN_IN_PROGRESS", deliveryPermission: "prohibited" };
       if (mode === "interrupted" || mode === "ungrounded") body.data = { ...body.data, availability: "unavailable", customerDraft: null, reason: mode === "interrupted" ? "SUPPORT_RUN_INTERRUPTED" : "MODEL_UNGROUNDED_CLAIM", deliveryPermission: "prohibited" };
+      if (mode === "ungrounded") body.data.provenance = { usage: { calls: [{ phase: "tone_review", validationFailure: "CLAIM_GROUNDING_FAILED", responseStatus: "completed", incompleteReason: null, output: "PRIVATE RAW OUTPUT MUST NOT APPEAR" }] } };
       if (mode === "delay") await gate;
       if (mode === "empty") body.data = { ...body.data, availability: "no_reply", customerDraft: null, deliveryPermission: "prohibited" };
       if (mode === "malformed") body.data.licenseId = "foreign-license";
@@ -214,9 +215,31 @@ try {
         mode = next; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
         await page.getByText(next === "interrupted" ? "Reply preparation was interrupted." : "Luna could not verify the sources", { exact: false }).waitFor();
         assert.equal(await composer.inputValue(), originalText); assert.equal(confirmRequests, 0);
+        if (next === "ungrounded") {
+          await page.getByText("Luna diagnostics", { exact: true }).click();
+          await page.getByText("Phase: tone_review · Validation: CLAIM_GROUNDING_FAILED", { exact: false }).waitFor();
+          assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE RAW OUTPUT/);
+        }
         await page.screenshot({ path: `${out}/${next}-${width}.png`, fullPage: true });
       }
       mode = "ok"; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
+    });
+    await check(`${width}: owner reads an existing run diagnostic without another generation or changing reply`, async () => {
+      const before = calls, composer = page.locator("textarea.message-composer-input"), text = await composer.inputValue();
+      const runId = runResponses.at(-1).runId;
+      await page.route(`**/api/licenses/messaging/support-brain/runs/${runId}`, async route => {
+        const response = await route.fetch(), body = await response.json();
+        body.data.provenance = { usage: { calls: [{ phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null, output: "PRIVATE RAW OUTPUT MUST NOT APPEAR" }] } };
+        await route.fulfill({ response, json: body });
+      });
+      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await page.getByLabel("Existing run ID", { exact: true }).fill(runId);
+      await page.getByRole("button", { name: "Read diagnostics", exact: true }).click();
+      await page.getByText("Phase: draft · Validation: SOURCE_IDS_INVALID", { exact: false }).waitFor();
+      assert.equal(calls, before); assert.equal(await composer.inputValue(), text);
+      assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE RAW OUTPUT/);
+      await page.screenshot({ path: `${out}/diagnostics-${width}.png`, fullPage: true });
+      await page.getByText("Luna diagnostics", { exact: true }).click();
     });
     await check(`${width}: approved review permits only actual clipboard-failure manual fallback`, async () => {
       const reviews = feedbackRequests, receipts = copyRequests; await page.evaluate(() => { globalThis.__clipboardFailure = true; });
@@ -255,7 +278,7 @@ try {
     await check(`${width}: Send preflight failures preserve edited reply and never confirm`, async () => {
       await back(); allowReview = true; mode = "review"; await open("Current operator");
       await page.locator("textarea.message-composer-input").fill("");
-      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByRole("button", { name: "Send", exact: true }).waitFor();
+      await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor(); await page.getByRole("button", { name: "Send", exact: true }).waitFor();
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), runResponses.at(-1).customerDraft, "Generate fills the editable composer automatically");
       assert.equal(previewRequests, 0); assert.equal(confirmRequests, 0);
       await page.screenshot({ path: `${out}/generate-to-composer-${width}.png`, fullPage: true });
@@ -338,6 +361,25 @@ try {
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), originalText);
       assert.equal(confirmRequests, 2);
       await page.screenshot({ path: `${out}/history-hold-${width}.png`, fullPage: true });
+    });
+    await check(`${width}: changing threads discards an in-flight diagnostic lookup`, async () => {
+      const runId = runResponses.at(-1).runId, before = calls;
+      let releaseRead, markStarted;
+      const delayedRead = new Promise(resolve => { releaseRead = resolve; }), started = new Promise(resolve => { markStarted = resolve; });
+      await page.route(`**/api/licenses/messaging/support-brain/runs/${runId}`, async route => {
+        const response = await route.fetch(), body = await response.json(); markStarted(); await delayedRead;
+        body.data.provenance = { usage: { calls: [{ phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null }] } };
+        await route.fulfill({ response, json: body });
+      });
+      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await page.getByLabel("Existing run ID", { exact: true }).fill(runId);
+      await page.getByRole("button", { name: "Read diagnostics", exact: true }).click(); await started;
+      await back(); await open("Other operator"); releaseRead();
+      await page.getByText("Luna diagnostics", { exact: true }).click();
+      assert.equal(await page.getByText("Phase: draft · Validation: SOURCE_IDS_INVALID", { exact: false }).count(), 0);
+      assert.equal(await page.getByLabel("Existing run ID", { exact: true }).inputValue(), "");
+      assert.equal(calls, before);
+      await back(); await open("Current operator");
     });
     await check(`${width}: expired review cannot copy or offer manual copy`, async () => {
       await back(); allowReview = false; mode = "ok"; await open("Current operator");

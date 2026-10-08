@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { supportRunDiagnostics, readSupportRunDiagnostics } from "../src/lib/support-run-diagnostics.ts";
+
+test("diagnostics emit only bounded closed categories, never arbitrary provenance or model text", () => {
+  const diagnostic = { phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null, output: "SECRET RAW MODEL TEXT", token: "SECRET KEY" };
+  assert.deepEqual(supportRunDiagnostics({ usage: { calls: [diagnostic] } }), [{ phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: "none" }]);
+  for (const field of ["phase", "validationFailure", "responseStatus", "incompleteReason"]) {
+    const result = supportRunDiagnostics({ usage: { calls: [{ ...diagnostic, [field]: "SECRET KEY" }] } });
+    assert.equal(result[0][field], "not recorded"); assert.doesNotMatch(JSON.stringify(result), /SECRET/);
+  }
+  assert.equal(supportRunDiagnostics({ usage: { calls: Array(100).fill(diagnostic) } }).length, 2);
+  for (const value of [null, [], { usage: null }, { usage: { calls: {} } }]) assert.deepEqual(supportRunDiagnostics(value), []);
+});
+
+const stamp = "2026-10-02T10:00:00Z";
+const selection = { licenseId: "license-one", conversationRef: "threadref-" + "a".repeat(40) };
+const run = { runId: "run-one", scopeId: selection.conversationRef, ...selection, latestMessageId: "latest-one", unansweredMessageIds: ["latest-one"], availability: "unavailable", customerDraft: null, historyPartial: false, reviewReasons: [], deliveryPermission: "prohibited", summary: "Unavailable", reason: "MODEL_OUTPUT_INVALID", approvedAt: null, copiedAt: null, verifiedSentAt: null, createdAt: stamp, updatedAt: stamp, provenance: { usage: { calls: [{ phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null }] } } };
+const response = data => Response.json({ version: 1, route: "/api/licenses/messaging/support-brain/runs/run-one", state: "ok", sources: [], data });
+test("existing diagnostic lookup uses authenticated read only and discards the rest of the run", async () => {
+  const calls = [];
+  const result = await readSupportRunDiagnostics("run-one", selection, undefined, async (url, options) => {
+    calls.push({ url, options }); return response(run);
+  });
+  assert.deepEqual(result, { runId: "run-one", calls: supportRunDiagnostics(run.provenance) });
+  assert.equal(calls.length, 1); assert.match(calls[0].url, /support-brain\/runs\/run-one$/);
+  assert.ok(!calls[0].options.method || calls[0].options.method === "GET");
+  assert.equal(calls[0].options.credentials, "same-origin"); assert.equal(calls[0].options.body, undefined);
+  for (const patch of [{ licenseId: "foreign" }, { conversationRef: "foreign" }, { runId: "other-run" }]) {
+    await assert.rejects(readSupportRunDiagnostics("run-one", selection, undefined, async () => response({ ...run, ...patch })), /DIAGNOSTIC_SELECTION_MISMATCH/);
+  }
+});
