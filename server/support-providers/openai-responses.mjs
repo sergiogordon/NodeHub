@@ -25,6 +25,25 @@ const SCHEMA = Object.freeze({
   required: ["replyNeeded", "intent", "issueSummary", "customerDraft", "escalationRecommended", "escalationReason", "missingFacts", "usedPolicyIds", "claimSupport", "toneCheck"],
 });
 
+// Strict JSON shape alone does not constrain citations or our finite field
+// limits. Give the decoder the same bounds and exact supplied source vocabulary
+// as the independent server checks. This never substitutes for grounding.
+function responseSchema(policyIds, sourceIds) {
+  const schema = structuredClone(SCHEMA), p = schema.properties;
+  const boundedText = (field, max, min = 0) => { field.pattern = `^[\\s\\S]{${min},${max}}$`; };
+  boundedText(p.intent,96,1);boundedText(p.issueSummary,1200,1);
+  boundedText(p.customerDraft,5000);boundedText(p.escalationReason,600);
+  p.missingFacts.maxItems=12;boundedText(p.missingFacts.items,160);
+  p.usedPolicyIds.maxItems=policyIds.size ? 24 : 0;
+  if(policyIds.size)p.usedPolicyIds.items.enum=[...policyIds];
+  p.claimSupport.maxItems=sourceIds.size ? 12 : 0;
+  boundedText(p.claimSupport.items.properties.claim,600,1);
+  const sources=p.claimSupport.items.properties.sourceIds;
+  sources.minItems=1;sources.maxItems=12;
+  if(sourceIds.size)sources.items.enum=[...sourceIds];
+  return schema;
+}
+
 function unavailable(errorCode) {
   return { draft: null, summary: "Model draft unavailable", missingFacts: [], citedPolicyIds: [], citedEvidenceIds: [], retrievedExampleIds: [], claimSupport: [], errorCode };
 }
@@ -93,6 +112,10 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
       const suppliedEvidenceIds = new Set((packet.evidence ?? []).map(item => item.id));
       const suppliedExampleIds = new Set((packet.examples ?? []).map(item => item.exampleId));
       const sourceIds = new Set([...suppliedPolicyIds, ...suppliedEvidenceIds, ...(packet.transcript ?? []).map(item => item.id).filter(id => typeof id === "string")]);
+      const groundedSourceIds = new Set([...suppliedPolicyIds,
+        ...(packet.evidence ?? []).filter(item=>item.value !== null && item.value !== undefined && item.state !== 'unknown').map(item=>item.id),
+        ...(packet.transcript ?? []).map(item=>item.id).filter(id=>typeof id === 'string')]);
+      const schema = responseSchema(suppliedPolicyIds,groundedSourceIds);
       try {
         const call = async (phase, initial = null) => {
           const input = JSON.stringify({ ...packet, phase, initialDraft: initial });
@@ -104,7 +127,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
               "Decide whether a reply is needed using the entire unanswered message cluster and preceding operator response. Acknowledgment-only replies to answered guidance need no new reply; never invent an additional issue or request merely to fill the composer. A new question, problem or supplied diagnostic details may still require a reply.",
               "Use only supplied current policy and verified evidence. Never invent account facts, actions, promises, or source IDs.",
               "A missing fact is unknown, never zero. UNO owner rewards are not ULO earnings. The server already verifies the license ID. Never request or disclose a license identifier; use licenseIdKnown only.",
-              "Return the exact schema. Source IDs must refer to supplied policy, verified evidence, or transcript message IDs. No customer-facing internal notes.",
+              "Return the exact schema and respect its field/array bounds. For usedPolicyIds and claimSupport sourceIds choose exact IDs from their schema enum lists. Policy titles, sourceId provenance labels, runtime skill sections and revision/version strings are not citation IDs. No customer-facing internal notes.",
               "Keep the customer reply concise (normally under 120 words). Use at most 12 claimSupport entries, 12 missingFacts and 24 usedPolicyIds. If replyNeeded is false, customerDraft must be null and claimSupport must be empty; if true, customerDraft must contain a reply. Every sourceId must be an exact ID from the packet arrays, not a policy title, runtime skill section or a new identifier.",
               "claimSupport must cover every substantive sentence, question, instruction and uncertainty statement with exact verbatim spans from customerDraft and nonempty supplied sourceIds. Cite transcript message IDs only for customer-reported facts/questions, policies for general guidance, and verified evidence for current state. Include every cited policy in usedPolicyIds. Questions such as How can I help you today? need a claimSupport span citing the relevant customer message. Examples cannot establish facts. Missing ULO account evidence never supports a current account/withdrawal/KYC/earnings status.",
               SUPPORT_COURTESY_INSTRUCTIONS,
@@ -112,7 +135,7 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
               phase === "tone_review" ? "Separate post-draft review: check enthusiasm appropriate to this situation, sympathy/understanding, natural spoken English and personable care. Revise the initial draft where needed without changing supported facts or safety. Whenever customerDraft changes, regenerate claimSupport with exact spans from the final customerDraft and the correct supplied source IDs; never copy stale claim spans from the initial draft. Courtesy additions must follow the shared courtesy definition above. Do not force cheerful language on frustrated customers. Return the final reply and honest toneCheck booleans; revised records whether you changed the draft." : "Draft the reply, then record an initial toneCheck. A separate review phase will follow.",
             ].join("\n"),
             input,
-            text: { format: { type: "json_schema", name: "ulo_support_draft", strict: true, schema: SCHEMA } },
+            text: { format: { type: "json_schema", name: "ulo_support_draft", strict: true, schema } },
           };
           const body = JSON.stringify(request);
           const requestBytes = new TextEncoder().encode(body).byteLength;

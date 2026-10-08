@@ -36,7 +36,7 @@ let browser;
 try {
   await vite.listen();
   await writeFile(`${out}/browser-target.json`, JSON.stringify({ base, scope: "local synthetic fixture only" }));
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge", headless: true });
+  browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE } : { channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge" }), headless: true });
   for (const width of [375, 768, 1280, 1440]) {
     // Each viewport gets a fresh local in-memory fixture pilot. Production D1
     // never resets this way; cumulative persistence is tested in real SQLite.
