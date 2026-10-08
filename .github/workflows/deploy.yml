@@ -69,6 +69,7 @@ jobs:
         env:
           NODEHUB_BETA_ALLOWED_IPS: ${{ vars.NODEHUB_BETA_ALLOWED_IPS }}
           NODEHUB_BETA_D1_ID: ${{ vars.NODEHUB_BETA_D1_ID }}
+          NODEHUB_BETA_D1_NAME: ${{ vars.NODEHUB_BETA_D1_NAME }}
           NODEHUB_BETA_WORKER_NAME: ${{ vars.NODEHUB_BETA_WORKER_NAME || 'nodehub-beta' }}
           NODEHUB_BETA_QUEUE_NAME: ${{ vars.NODEHUB_BETA_QUEUE_NAME || 'nodehub-beta-automation' }}
         run: node scripts/release-artifact.mjs config .release beta
@@ -79,6 +80,7 @@ jobs:
           NODEHUB_BETA_QUEUE_NAME: ${{ vars.NODEHUB_BETA_QUEUE_NAME }}
           NODEHUB_BETA_ALLOWED_IPS: ${{ vars.NODEHUB_BETA_ALLOWED_IPS }}
           NODEHUB_BETA_D1_ID: ${{ vars.NODEHUB_BETA_D1_ID }}
+          NODEHUB_BETA_D1_NAME: ${{ vars.NODEHUB_BETA_D1_NAME }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BETA_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/release-upload.mjs .release release-beta.json beta
@@ -91,6 +93,9 @@ jobs:
       - name: Beta security and read-only smoke acceptance
         env:
           NODEHUB_BETA_ALTERNATE_ORIGINS: ${{ vars.NODEHUB_BETA_ALTERNATE_ORIGINS }}
+          NODEHUB_WORKERS_SUBDOMAIN: ${{ vars.NODEHUB_WORKERS_SUBDOMAIN }}
+          NODEHUB_BETA_LEGACY_VERSION_ID: ${{ vars.NODEHUB_BETA_LEGACY_VERSION_ID }}
+          NODEHUB_BETA_CURRENT_VERSION_ID: ${{ steps.beta-upload.outputs.version_id }}
           NODEHUB_BETA_WORKER_NAME: ${{ vars.NODEHUB_BETA_WORKER_NAME || 'nodehub-beta' }}
         run: npm run cf:beta:accept
       # Future deployment acceptance uses a fresh empty wallet. The beta

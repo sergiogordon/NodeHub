@@ -73,6 +73,11 @@ test("Cloudflare secrets are separately scoped to beta and production upload ste
   assert.match(betaUpload, /NODEHUB_BETA_QUEUE_NAME: \$\{\{ vars.NODEHUB_BETA_QUEUE_NAME \}\}/);
   assert.match(betaUpload, /NODEHUB_BETA_ALLOWED_IPS: \$\{\{ vars.NODEHUB_BETA_ALLOWED_IPS \}\}/);
   assert.match(betaUpload, /NODEHUB_BETA_D1_ID: \$\{\{ vars.NODEHUB_BETA_D1_ID \}\}/);
+  assert.match(betaUpload, /NODEHUB_BETA_D1_NAME: \$\{\{ vars.NODEHUB_BETA_D1_NAME \}\}/);
+  const acceptance = step("beta", "run: npm run cf:beta:accept");
+  assert.match(acceptance, /NODEHUB_WORKERS_SUBDOMAIN: \$\{\{ vars.NODEHUB_WORKERS_SUBDOMAIN \}\}/);
+  assert.match(acceptance, /NODEHUB_BETA_LEGACY_VERSION_ID: \$\{\{ vars.NODEHUB_BETA_LEGACY_VERSION_ID \}\}/);
+  assert.match(acceptance, /NODEHUB_BETA_CURRENT_VERSION_ID: \$\{\{ steps.beta-upload.outputs.version_id \}\}/);
   for (const [job, secret] of [["beta", "CLOUDFLARE_BETA_API_TOKEN"], ["production", "CLOUDFLARE_PRODUCTION_API_TOKEN"]]) {
     assert.equal((jobs[job].match(/CLOUDFLARE_API_TOKEN:/g) ?? []).length, 2);
     const deploy = step(job, "run: node scripts/release-upload.mjs");

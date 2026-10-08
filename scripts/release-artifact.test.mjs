@@ -52,13 +52,14 @@ test("beta requires its own D1 and exact IPs; production application configurati
   const unsetOptional = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "", NODEHUB_BETA_QUEUE_NAME: "" });
   assert.equal(unsetOptional.name, "nodehub-beta");
   assert.equal(unsetOptional.queues.producers[0].queue, "nodehub-beta-automation");
-  const reuse = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "nodehub-staging", NODEHUB_BETA_QUEUE_NAME: "nodehub-staging-automation", NODEHUB_BETA_D1_ID: "167f457a-fded-49a3-94ab-2d5b00b95869" });
+  const reuse = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "nodehub-staging", NODEHUB_BETA_QUEUE_NAME: "nodehub-staging-automation", NODEHUB_BETA_D1_NAME: "nodehub-staging", NODEHUB_BETA_D1_ID: "22222222-2222-4222-8222-222222222222" });
   assert.equal(reuse.name, "nodehub-staging");
   assert.equal(reuse.queues.producers[0].queue, "nodehub-staging-automation");
-  assert.equal(reuse.d1_databases[0].database_id, "167f457a-fded-49a3-94ab-2d5b00b95869");
+  assert.equal(reuse.d1_databases[0].database_id, "22222222-2222-4222-8222-222222222222");
   assert.equal(reuse.d1_databases[0].database_name, "nodehub-staging");
   assert.deepEqual(reuse.triggers.crons, []);
   assert.deepEqual(reuse.queues.consumers, []);
+  assert.throws(() => releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_D1_NAME: config.env.production.d1_databases[0].database_name }), /DATABASE_NAME/);
   for (const denied of [{ NODEHUB_BETA_WORKER_NAME: "nodehub" }, { NODEHUB_BETA_QUEUE_NAME: "nodehub-automation" }]) {
     assert.throws(() => releaseConfig(config, "beta", sha, { ...base, ...denied }), /RESOURCE_REUSE_SCOPE/);
   }

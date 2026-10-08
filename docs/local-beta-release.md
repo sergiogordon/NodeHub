@@ -57,17 +57,17 @@ verification failures remain unexecuted CI evidence, never passing checks.
    and after; abort on drift. Finish with read-only production smoke and record
    the acceptance evidence and unchanged artifact digest.
 
-Prefer audited reuse of `nodehub-staging`, its separate D1
-`167f457a-fded-49a3-94ab-2d5b00b95869`, storage secret and staging queue/DLQ,
-using `NODEHUB_BETA_WORKER_NAME=nodehub-staging` and
-`NODEHUB_BETA_QUEUE_NAME=nodehub-staging-automation`. First confirm its data,
+Prefer audited reuse of `<REUSABLE_TEST_WORKER_NAME>`, its separate D1
+`<APPROVED_ISOLATED_D1_ID>`, storage secret and test queue/DLQ, using the
+`NODEHUB_BETA_WORKER_NAME`, `NODEHUB_BETA_D1_NAME` and
+`NODEHUB_BETA_QUEUE_NAME` values from the private operator worksheet. First confirm its data,
 tokens and pending work are disposable test state, freeze old triggers, then
 replace the old live transport with the beta denial policy. Retain existing data;
 never clear a database to make an audit pass. Dedicated resources are necessary
 only if that audit fails or the owner chooses isolation.
 
 `release-upload.mjs` requires an existing Worker. If creating a dedicated beta, create
-`nodehub-beta` with a reviewed **deny-all** bootstrap (403 for every request, no
+`<BETA_WORKER_NAME>` with a reviewed **deny-all** bootstrap (403 for every request, no
 route, cron, consumer, workers.dev or preview URL), then install its newly generated
 independent storage key. Do not copy the production key or use plain deploy on an
 existing application Worker. The bootstrap is not the tested beta artifact; the
@@ -83,13 +83,15 @@ allowances merely to expose a UI.
 
 ## Smallest external security package
 
-All changes below are confined to account `02f254b7029867c10f7bd62a56ec8ecc` and
-the `unetworknodes.io` zone, whose ownership and overlapping rules must be checked
-at action time. `manage.unetworknodes.io` and unrelated hosts are excluded.
+All changes below are confined to `<APPROVED_ACCOUNT_ID>` and `<APPROVED_ZONE>`,
+whose ownership and overlapping rules must be checked at action time.
+`<PRODUCTION_HOSTNAME>` and unrelated hosts are excluded. Angle-bracket values
+are non-executable placeholders; exact identifiers/inventory stay only in the
+local operator worksheet.
 
 - One WAF block rule for all beta paths/methods: allow only the then-approved Mac
   IPv4 `/32` and IPv6 `/128`; also block Worker subrequests via authoritative
-  `cf.worker.upstream_zone`. Deny `staging.unetworknodes.io` for everyone. Exact
+  `cf.worker.upstream_zone`. Deny `<RETIRED_TEST_HOSTNAME>` for everyone. Exact
   proposed expression and historical observations are in `beta-release.md`.
 - One cache-bypass rule for only beta and staging, after inspecting existing
   overrides/redirects/service bindings. Worker defenses remain exact-IP ingress,
@@ -99,10 +101,10 @@ at action time. `manage.unetworknodes.io` and unrelated hosts are excluded.
   reviewed migrations through **0025** with empty acceptance tables.
   No production data, provider key, published source, ledger or session is copied.
   Native extraction works; Google/OpenAI/Stripe and upstream writes remain denied.
-- Bind only `beta.unetworknodes.io` to the reviewed beta Worker after external
+- Bind only `<BETA_HOSTNAME>` to the reviewed beta Worker after external
   denial is in place. Disable beta/staging workers.dev and **all** version/alias
-  previews. Account subdomain was verified `nodehub-uno` on October 8; enumerate
-  again at provisioning, including historical staging versions and aliases.
+  previews. Verify `<LIVE_WORKERS_SUBDOMAIN>` at provisioning and enumerate historical
+  test versions and aliases in the private operator worksheet.
 - Retire old staging routes/domain, its 15-minute cron and queue consumers after
   inspecting pending work. Retain its D1, queues/DLQ and secret for recovery;
   do not discard or acknowledge pending messages. Source config alone does not

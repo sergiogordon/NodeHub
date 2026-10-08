@@ -62,7 +62,9 @@ export function releaseConfig(config, channel, sha, env = process.env) {
     try { ips = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_EXACT_IPS_REQUIRED"); }
     if (!Array.isArray(ips) || !ips.length || ips.length > 4 || ips.some(ip => !normalizeExactIp(ip))) throw new Error("BETA_EXACT_IPS_REQUIRED");
     result.d1_databases[0].database_id = id;
-    if (id === "167f457a-fded-49a3-94ab-2d5b00b95869") result.d1_databases[0].database_name = "nodehub-staging";
+    const databaseName = env.NODEHUB_BETA_D1_NAME || result.d1_databases[0].database_name;
+    if (![config.env.beta.d1_databases[0].database_name, config.env.staging.name].includes(databaseName)) throw new Error("BETA_DATABASE_NAME_INVALID");
+    result.d1_databases[0].database_name = databaseName;
     result.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(ips);
     assertBetaSafety(result.vars);
   }

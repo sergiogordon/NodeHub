@@ -56,13 +56,13 @@ Mac lane and [beta-release.md](beta-release.md) for exact external denial policy
 Existing staging resources are optional audited reuse; new resources, persistent
 runners and new API grants are not automatically required.
 
-Historical IP observation was IPv4 `99.150.146.192/32` and IPv6
-`2600:1700:589:77f0:dd71:3e5e:4734:cd3/128`. **Reobserve both after Mac reconnect,
-confirm browser egress and obtain the exact action-time policy approval.** No
-external policy change has been made. Do not apply the obsolete `cd30` spelling.
+Exact action-time network addresses and deployed resource/version inventory are
+kept only in the release owner's local operator worksheet. Repository runbooks use
+clearly labeled placeholders. Reobserve Mac/browser egress immediately before the
+scoped policy approval. No external policy change has been made.
 
 0025 must be applied and recovered in beta first; no acceptance backfill is allowed.
-Production stays on Worker `bdd4a6b5-2207-4ec3-960f-616df03983a2` until real beta
+Production stays on `<KNOWN_PRODUCTION_VERSION>` until real beta
 checks and Sergio's own acceptance of the exact source SHA/manifest digest pass.
 Rolling back to pre-consent code requires disabling Google dispatch first.
 
@@ -70,3 +70,16 @@ Actions verification has not executed successfully because of the supplied minut
 exhaustion. Fresh branch metadata reported main unprotected with no required status
 contexts; connector administrative reads were restricted. Recheck actual protections
 at merge time. No status/check or protected-environment approval has been fabricated.
+
+The earlier beta PR contained operator IPs and resource inventory. This combined
+proposed tree removes those values from runbooks and makes preview inventory and
+reused database identification runtime inputs. It does not rewrite earlier history;
+old commit content can remain accessible and needs operator awareness.
+
+The reduced-data revision passed lint/actionlint, all 139 script tests, the scoped
+production-config regression and all 12 beta Worker/SQLite tests. Independent
+re-review approved the sanitized code/runbooks after 21 targeted tests passed.
+The current-preview regression starts with operator inventory that lacks the newly
+uploaded version and proves exact preview assembly without discarding aliases.
+Personal IPs, account/database IDs and deployed preview inventory were absent from
+all newly added lines in the proposed baseline-to-integration diff.
