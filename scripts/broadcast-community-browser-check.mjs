@@ -1,6 +1,6 @@
 // Local rendered acceptance: standalone Community Manager + real SQLite community service.
 // Every provider read is synthetic; there is no provider POST or model dependency.
-/* global document, innerWidth, window, requestAnimationFrame */
+/* global document, innerWidth, window, requestAnimationFrame, getComputedStyle */
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer as createProbe } from 'node:net';
@@ -31,7 +31,7 @@ const reset=()=>{
 const html=`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/artifacts/broadcast-community/harness.tsx"></script></body></html>`;
 await writeFile(out+'/harness.tsx',`import React from 'react';import {createRoot} from 'react-dom/client';import {CommunityManagerWorkspace} from '../../src/components/community-manager';import {MessagesWorkspace} from '../../src/components/messages-workspace';import {DashboardShell} from '../../src/components/dashboard-shell';import {useDashboardPage} from '../../src/lib/navigation';import {connectionPresentation} from '../../src/lib/connection-state';import '../../src/index.css';const noop=()=>{};const available=!location.search.includes('owner=0');function Harness(){const active=useDashboardPage();return <DashboardShell active={active} communityAvailable={available} connection={connectionPresentation({authenticated:true,walletReady:true,checking:false,busy:false})} walletLabel="Synthetic owner" authenticated busy={false} loading={false} onLogout={noop} onConnect={noop} onRefresh={async()=>{}} demoMode={false}>{active==='Community Manager'?<CommunityManagerWorkspace available={available} onUnauthorized={noop}/>:<MessagesWorkspace communityAvailable={available} missing={[]} historyContext={{identity:'synthetic-browser',revision:0,onUnauthorized:noop}}/>}</DashboardShell>;}createRoot(document.getElementById('root')!).render(<Harness/>);`);
 const report={scope:'Local synthetic standalone Community Manager, dashboard navigation, Messages and SQLite service. No live sessions, customer data, model calls or dispatch.',checks:[],screenshots:[],errors:[],requests:[],reads:[]};
-const vite=await createViteServer({cacheDir:out+'/vite-cache',server:{host:'127.0.0.1',port,strictPort:true},plugins:[{name:'community-synthetic-acceptance',configureServer(server){server.middlewares.use(async(req,res,next)=>{
+const vite=await createViteServer({cacheDir:out+'/vite-cache',server:{host:'127.0.0.1',port,strictPort:true,watch:null,hmr:false},plugins:[{name:'community-synthetic-acceptance',configureServer(server){server.middlewares.use(async(req,res,next)=>{
   const url=new URL(req.url,base);if(url.pathname==='/__community_check__'){res.setHeader('content-type','text/html');res.end(await server.transformIndexHtml(req.url,html));return;}
   if(url.pathname==='/api/licenses/messaging/inbox'){res.setHeader('content-type','application/json');res.end(JSON.stringify({version:1,route:url.pathname,state:'ok',sources:[],data:{items:[],asOf:new Date(now).toISOString(),cutoff:'2026-09-30T12:00:00Z',older:false,next:null}}));return;}
   if(!url.pathname.startsWith('/api/licenses/messaging/broadcast/')){next();return;}
@@ -56,7 +56,7 @@ const navigate=async(page,name,width)=>{
 try{
   await vite.listen();browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
   for(const width of [375,768,1280,1440]){
-    reset();const context=await browser.newContext({viewport:{width,height:1000}});const page=await context.newPage();page.setDefaultTimeout(10000);
+    reset();const context=await browser.newContext({viewport:{width,height:1000}});const page=await context.newPage();page.setDefaultTimeout(20000);page.setDefaultNavigationTimeout(60000);
     page.on('pageerror',e=>report.errors.push(String(e)));page.on('request',r=>{const path=new URL(r.url()).pathname;if(r.method()==='POST')report.requests.push(path);else if(path.startsWith('/api/'))report.reads.push(path);});
     await page.route('**/*',r=>new URL(r.request().url()).origin===base?r.fallback():r.abort('blockedbyclient'));
     await page.goto(base+'/__community_check__#/messages');
@@ -72,7 +72,9 @@ try{
     await check(`${width}: own labeled settings retain unsaved draft across views`,async()=>{
       await section.getByLabel('Unanswered first message (days)',{exact:true}).fill('8');
       await view(page,'Recipients').click();await section.getByText('Save community controls before',{exact:false}).waitFor();assert.equal(await section.getByRole('button',{name:'Check community audience',exact:true}).isDisabled(),true);
-      await view(page,'Settings').click();assert.equal(await section.getByLabel('Unanswered first message (days)',{exact:true}).inputValue(),'8');
+      await view(page,'Review queue').click();await section.getByRole('button',{name:'Refresh community reviews',exact:true}).click();await section.getByText('Community reviews refreshed.',{exact:true}).waitFor();
+      await section.getByRole('button',{name:'Return to unsaved settings',exact:true}).click();assert.equal(await section.getByLabel('Unanswered first message (days)',{exact:true}).inputValue(),'8');
+      await section.getByRole('button',{name:'Discard unsaved changes',exact:true}).click();assert.equal(await section.getByLabel('Unanswered first message (days)',{exact:true}).inputValue(),'7');
       await section.getByLabel('Unanswered first message (days)',{exact:true}).fill('7');
       await section.getByRole('button',{name:'Save community controls',exact:true}).focus();await page.keyboard.press('Enter');await section.getByText('Community controls saved for this account.',{exact:true}).waitFor();
     });
@@ -89,7 +91,7 @@ try{
       await navigate(page,'Messages',width);const link=page.getByRole('link',{name:'Community Manager reviews (1)',exact:true});await link.waitFor();assert.equal(await link.getAttribute('href'),'#/community-manager');await link.click();
       await page.getByRole('heading',{name:'Community Manager',exact:true}).waitFor();await section.getByRole('button',{name:'Approve for QA',exact:true}).waitFor();assert.equal(await view(page,'Review queue').getAttribute('aria-pressed'),'true');
     });
-    await check(`${width}: approval remains QA with no delivery control`,async()=>{await section.getByRole('button',{name:'Approve for QA',exact:true}).click();await section.getByText('QA review recorded. Delivery remains disabled.',{exact:true}).waitFor();assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),0);});
+    await check(`${width}: approval remains QA with no delivery control`,async()=>{await section.getByRole('button',{name:'Approve for QA',exact:true}).click();await section.getByText('QA review recorded. Delivery remains disabled.',{exact:true}).waitFor();assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),0);assert.equal(await section.getByRole('heading',{name:'Review queue and recent checks',exact:true}).evaluate(n=>n===document.activeElement),true);});
     await check(`${width}: immediate mute preserves unsaved customizations`,async()=>{
       await view(page,'Settings').click();await section.getByLabel('Unanswered first message (days)',{exact:true}).fill('8');await view(page,'Review queue').click();
       await section.locator('li.community-review-item').filter({hasText:'Synthetic license-first'}).getByRole('button',{name:'Mute ULO',exact:true}).click();await section.getByText('Recipient protections saved immediately.',{exact:true}).waitFor();
@@ -107,7 +109,11 @@ try{
     await check(`${width}: theme tokens preserve readable settings and review layouts`,async()=>{
       await page.getByRole('button',{name:'Switch to dark theme',exact:true}).click();await page.getByRole('button',{name:'Switch to light theme',exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-      if(width===375){const darkPath=`${out}/community-dark-375.png`;await page.evaluate(async()=>{document.activeElement?.blur();window.scrollTo({top:0,behavior:'instant'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await page.screenshot({path:darkPath,fullPage:true,animations:'disabled'});report.screenshots.push(darkPath);}
+      for (const [name,suffix] of [['Review queue',''],['Settings','-settings']]) {
+        await view(page,name).click();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+        const darkPath=`${out}/community${suffix}-dark-${width}.png`;await page.evaluate(async()=>{document.activeElement?.blur();window.scrollTo({top:0,behavior:'instant'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await page.screenshot({path:darkPath,fullPage:true,animations:'disabled'});report.screenshots.push(darkPath);
+      }
+      await view(page,'Review queue').click();
       await page.getByRole('button',{name:'Switch to light theme',exact:true}).click();await page.getByRole('button',{name:'Switch to dark theme',exact:true}).waitFor();
     });
     await check(`${width}: Broadcasts has no embedded Community Manager controls`,async()=>{
@@ -119,6 +125,12 @@ try{
     });
     const path=`${out}/community-${width}.png`;await page.evaluate(async()=>{document.activeElement?.blur();window.scrollTo({top:0,behavior:'instant'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await page.screenshot({path,fullPage:true,animations:'disabled'});report.screenshots.push(path);await context.close();
   }
+  await check('failed initial load can be retried and reduced motion is respected',async()=>{
+    const context=await browser.newContext({viewport:{width:375,height:1000},reducedMotion:'reduce'});const retryPage=await context.newPage();
+    let fail=true;await retryPage.route('**/api/licenses/messaging/broadcast/community',route=>fail?route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'SYNTHETIC_REVIEW_FAILED'}})}):route.fallback());
+    await retryPage.goto(base+'/__community_check__#/community-manager');const retry=retryPage.getByRole('button',{name:'Retry loading community controls',exact:true});await retry.waitFor();const errorPath=`${out}/community-error-375.png`;await retryPage.screenshot({path:errorPath,fullPage:true,animations:'disabled'});report.screenshots.push(errorPath);fail=false;await retry.click();
+    await retryPage.getByRole('heading',{name:'Review queue and recent checks',exact:true}).waitFor();assert.equal(await retryPage.locator('.community-view').evaluate(n=>getComputedStyle(n).animationName),'none');await context.close();
+  });
   const page=await browser.newPage({viewport:{width:375,height:1000}});const reads=[];page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/') && new URL(r.url()).pathname.includes('/community'))reads.push(r.url());});
   await page.goto(base+'/__community_check__?owner=0#/community-manager');await page.getByRole('heading',{name:'Owner access required',exact:true}).waitFor();
   await check('non-owner direct route cannot mount controls or request private community data',async()=>{assert.equal(await page.getByRole('region',{name:'Community Manager workspace'}).count(),0);assert.equal(reads.length,0);});

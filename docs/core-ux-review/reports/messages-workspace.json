@@ -1,0 +1,24 @@
+{
+  "evidence": "synthetic provider fixtures through actual BFF and rendered UI",
+  "checks": [
+    "HTTP ordinary reply, flagged=true",
+    "HTTP ordinary reply, flagged=false",
+    "HTTP ordinary reply, flagged=null",
+    "HTTP answered flagged thread",
+    "HTTP empty flagged thread",
+    "HTTP sensitive flagged request",
+    "HTTP flagged escalation",
+    "HTTP ineligible flagged thread",
+    "browser 375: flagged draft, review warning, selected thread",
+    "browser 375: keyboard return restores inbox focus and draft",
+    "browser 768: flagged draft, review warning, selected thread",
+    "browser 768: keyboard return restores inbox focus and draft",
+    "browser 1280: flagged draft, review warning, selected thread",
+    "browser 1280: keyboard return restores inbox focus and draft",
+    "browser 1440: flagged draft, review warning, selected thread",
+    "browser 1440: keyboard return restores inbox focus and draft"
+  ],
+  "failures": [],
+  "browserErrors": [],
+  "browser": "151.0.7922.173"
+}

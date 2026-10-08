@@ -743,6 +743,14 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
   const scannedInsights = render("InsightsWorkspace", { summary, summaryMissing: [], statistics, identity: "test-account", revision: 0, onUnauthorized() {}, scan: { resource: { identity: "test-account:0:fleet-performance", data: completeScan, loading: false, refreshing: false, error: null, refreshError: null, partial: false, missing: [] }, data: completeScan, requested: true, refresh() {}, cancel() {} } });
   for (const label of ["Top contributors", "Needs investigation", "Alpha", "Gamma", "latest complete ownership-checked scan"]) assert.match(scannedInsights, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.doesNotMatch(scannedInsights, /href="#\/nodes\?license=license-[abc]/);
+  const unknownScan = { ...completeScan, rows: [{ ...completeScan.rows[2], ups7dMicros: null }] };
+  const unknownInsights = render("InsightsWorkspace", { summary, summaryMissing: [], scan: { data: unknownScan, requested: true, resource: null, refresh() {}, cancel() {} } });
+  const exceptions = unknownInsights.split("Needs investigation")[1].split("</a>")[0];
+  assert.match(exceptions, /Unavailable/);
+  assert.doesNotMatch(exceptions, /\$0\.00/);
+  assert.match(unknownInsights, /No usable 7D reward rows were returned/);
+  assert.match(unknownInsights, /1 license has unavailable 7D rewards/);
+
   assert.match(scannedInsights, /href="#\/nodes\?license=lr_[A-Za-z0-9]+/);
   assert.doesNotMatch(scannedInsights, /Current returned performance page only/);
 

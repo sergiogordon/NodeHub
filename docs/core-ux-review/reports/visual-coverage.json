@@ -1,0 +1,116 @@
+{
+  "baselineRevision": "32f5b2f",
+  "scope": "Local synthetic fixture browser evidence only",
+  "visual": {
+    "before": {
+      "routes": [
+        "Messages",
+        "Licenses",
+        "Insights"
+      ],
+      "widths": [
+        375,
+        768,
+        1280,
+        1440
+      ],
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "screenshots": 24,
+      "uncaughtErrors": 0,
+      "horizontalOverflow": 0,
+      "visibleBusy": 0,
+      "externalRequests": 0,
+      "reducedMotion": "reduce",
+      "touch375": true
+    },
+    "after": {
+      "routes": [
+        "Messages",
+        "Licenses",
+        "Insights"
+      ],
+      "widths": [
+        375,
+        768,
+        1280,
+        1440
+      ],
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "screenshots": 24,
+      "uncaughtErrors": 0,
+      "horizontalOverflow": 0,
+      "visibleBusy": 0,
+      "externalRequests": 0,
+      "reducedMotion": "reduce",
+      "touch375": true
+    }
+  },
+  "insights": {
+    "checks": [
+      "All reports returned-record total with explicit lifetime coverage limitation",
+      "Touch navigation 7D\u2192network\u2192overview retains a rendered summary without hook errors",
+      "Browser back/forward restores Insights views",
+      "Synthetic reward-change evidence opens with keyboard; daily table region is focusable; Escape restores trigger focus",
+      "All 1,000 unknown scan rewards excluded from rankings with explicit unavailable count; flagged exception says Unavailable, never $0; desktop light and mobile dark screenshots",
+      "No uncaught browser errors"
+    ],
+    "timings": [
+      {
+        "action": "Cold Insights summary visible",
+        "milliseconds": 2891
+      },
+      {
+        "action": "7D\u2192network\u2192overview rendered",
+        "milliseconds": 1668
+      }
+    ],
+    "apiRequests": 33,
+    "nonGetRequests": 0,
+    "unknownRewards": {
+      "interceptedScans": 1,
+      "rows": 1000,
+      "screenshots": [
+        "artifacts/core-ux/insights/unknown-rewards-1440-light.png",
+        "artifacts/core-ux/insights/unknown-rewards-375-dark.png"
+      ],
+      "visibleText": "WHOLE-FLEET FINDINGS\n\nTop contributors and exceptions from the latest complete ownership-checked scan.\n\nReceived Oct 8, 2026, 3:40 AM UTC\nTop contributors\n\n1,000 licenses have unavailable 7D rewards. Ranking excludes these values; scan coverage still includes the licenses.\n\nNo usable 7D reward rows were returned.\n\nNeeds investigation\nSynthetic flagged license with unknown rewards\n90.00% 7D uptime\nUnavailable\n\nReward concentration is unavailable because one or more 7D reward values were not returned."
+    }
+  },
+  "communityBaseline": "before/community/report.json (original standalone SQLite synthetic harness)",
+  "relatedAgentEvidence": [
+    "../broadcast-community/report.json",
+    "../licenses-focused/report.json",
+    "../message-drafting/report.json"
+  ],
+  "limitations": [
+    "Visual matrix verifies resting fixture routes, not every action or every state at each size/theme.",
+    "Reduced-motion preference was enabled; all computed animation properties were not audited.",
+    "Touch-capable browser and tap interactions are emulation, not physical-device testing.",
+    "Keyboard evidence covers period activation, supporting dialog opening, table focus and Escape focus restoration; exhaustive tab order and screen-reader speech not audited.",
+    "Loading/error/empty/stale/search/pagination/high-count/long-text/repeated-action coverage is supplied by specialized agents; consult their final reports rather than inferring from screenshots.",
+    "No live/customer/provider data, sends, deployment, production load or performance guarantee."
+  ],
+  "integratedAfterBuild": {
+    "base": "http://127.0.0.1:5200",
+    "screenshots": 24,
+    "uncaughtErrors": 0,
+    "visibleBusy": 0,
+    "horizontalOverflow": 0
+  },
+  "communityMatrix": {
+    "before": {
+      "screenshots": 17,
+      "checks": 47
+    },
+    "after": {
+      "screenshots": 17,
+      "checks": 47
+    }
+  }
+}

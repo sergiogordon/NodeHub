@@ -82,7 +82,7 @@ const statusVariant = (item: ScanAssistItem) => item.decision?.route === "ready"
 
 type SearchState = { query: string; page: number; retry: number; onQuery: (value: string) => void; onPage: (value: number) => void; onRetry: () => void };
 
-function SearchPanel({ search, selectedId, onSelect, historyContext, focusOnMount = false }: { search: SearchState; selectedId: string | null; onSelect: (license: License) => void; historyContext?: HistoryContext; focusOnMount?: boolean }) {
+function SearchPanel({ search, selectedId, onSelect, historyContext, focusOnMount = false, busy = false }: { search: SearchState; selectedId: string | null; onSelect: (license: License) => void; historyContext?: HistoryContext; focusOnMount?: boolean; busy?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const active = search.query.trim().length > 0;
   useLayoutEffect(() => { if (focusOnMount) inputRef.current?.focus(); }, [focusOnMount]);
@@ -103,20 +103,20 @@ function SearchPanel({ search, selectedId, onSelect, historyContext, focusOnMoun
   return <div className="message-inbox-search">
     <label className="message-search-field"><span className="sr-only">Search all conversations</span><Input ref={inputRef} type="search" name="message-search" autoComplete="off" maxLength={120} placeholder="Search all licenses by alias or ID" aria-label="Search all conversations" aria-controls={active ? "message-target-results" : undefined} value={search.query} onChange={event => { search.onQuery(event.target.value); search.onPage(1); }} onKeyDown={event => { if (event.key === "Escape" && search.query) { event.preventDefault(); clear(); } }} /><Search size={15} aria-hidden="true" /></label>
     {search.query && <Button size="icon" variant="ghost" aria-label="Clear conversation search" onClick={clear}><X size={15} aria-hidden="true" /></Button>}
-    {active && <div id="message-target-results" className="message-search-results" aria-live="polite" aria-busy={pending}>
-      <p>{pending ? "Searching the account…" : `${result?.data?.pagination.totalCount?.toLocaleString() ?? 0} matching operators`}</p>
+    {active && <div id="message-target-results" className="message-search-results" role="region" aria-label="Conversation search results" aria-busy={pending}>
+      <p role="status">{result?.error ? "Search unavailable" : pending ? "Searching the account…" : `${result?.data?.pagination.totalCount?.toLocaleString() ?? 0} matching operators`}</p>
       {result?.error && <div className="message-inline-error" role="alert"><span>{result.error}</span><Button size="sm" variant="outline" onClick={search.onRetry}>Retry search</Button></div>}
       {!pending && !result?.error && matches.length === 0 && <p>{incomplete ? "Search coverage is incomplete. Retry before treating this as empty." : "No matching operators."}</p>}
-      {matches.map(license => <button key={license.id} type="button" className={`message-search-result ${selectedId === license.id ? "is-selected" : ""}`} onClick={() => onSelect(license)}><span><strong>{license.alias || "Unnamed operator"}</strong><small>{compactId(license.id)}</small></span><ChevronRight size={15} aria-hidden="true" /></button>)}
+      {matches.map(license => <button key={license.id} type="button" className={`message-search-result ${selectedId === license.id ? "is-selected" : ""}`} disabled={busy} aria-current={selectedId === license.id ? "true" : undefined} onClick={() => onSelect(license)}><span><strong>{license.alias || "Unnamed operator"}</strong><small>{compactId(license.id)}</small></span><ChevronRight size={15} aria-hidden="true" /></button>)}
       {active && <LicenseDirectoryPagination label="Conversation search" info={result?.data?.pagination} loading={pending} onChange={search.onPage} />}
     </div>}
   </div>;
 }
 
-function ConversationRow({ item, target, selected, onSelect }: { item: ScanAssistItem; target?: License; selected: boolean; onSelect: (item: ScanAssistItem, target?: License) => void }) {
+function ConversationRow({ item, target, selected, busy, onSelect }: { item: ScanAssistItem; target?: License; selected: boolean; busy: boolean; onSelect: (item: ScanAssistItem, target?: License) => void }) {
   const title = item.alias || target?.alias || "Unnamed operator";
   const targetVerified = Boolean(item.licenseId && target?.id === item.licenseId);
-  return <button type="button" className={`message-conversation-row ${selected ? "is-selected" : ""}`} aria-current={selected ? "true" : undefined} disabled={!targetVerified} title={targetVerified ? undefined : "A verified license target is required before opening this conversation."} onClick={() => { if (targetVerified) onSelect(item, target); }}>
+  return <button type="button" className={`message-conversation-row ${selected ? "is-selected" : ""}`} aria-current={selected ? "true" : undefined} disabled={!targetVerified || busy} title={targetVerified ? undefined : "A verified license target is required before opening this conversation."} onClick={() => { if (targetVerified) onSelect(item, target); }}>
     <span className="message-conversation-row-main"><span className="message-conversation-row-title"><strong>{title}</strong><Badge variant={statusVariant(item)}>{statusLabel(item)}</Badge></span><span className="message-conversation-row-summary">{item.summary}</span><span className="message-conversation-row-meta"><span>{activity(item.latestMessageAt)}</span></span></span>
     <ChevronRight size={16} aria-hidden="true" />
   </button>;
@@ -124,7 +124,7 @@ function ConversationRow({ item, target, selected, onSelect }: { item: ScanAssis
 
 function ScanNotice({ scan, onRetry, onRetryFailed }: { scan: ScanState; onRetry: () => void; onRetryFailed?: () => void }) {
   if (scan.status === "idle") return null;
-  if (scan.status === "loading") return <p className="message-coverage-note" role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Scanning account conversations…</p>;
+  if (scan.status === "loading") return <p className="message-coverage-note" role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Preparing account conversation drafts…</p>;
   if (scan.status === "error") return <div className="message-inline-error" role="alert"><span>{scan.error ?? "The message scan could not be completed."}</span><Button size="sm" variant="outline" onClick={onRetry}><RefreshCw size={14} aria-hidden="true" />{scan.data?.run.state === "running" ? "Retry status" : "Retry scan"}</Button></div>;
   const run = scan.data?.run;
   if (!run) return null;
@@ -156,6 +156,11 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
   const [lastScanRunId, setLastScanRunId] = useState<string | null>(null);
   const scanController = useRef<AbortController | null>(null);
   const savedRunId = useRef<string | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const returnToInbox = useRef(false);
+  const broadcastRef = useRef<HTMLElement>(null);
+  const broadcastTriggerRef = useRef<HTMLDetailsElement>(null);
+  const previousMode = useRef(mode);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedIdentity = useRef(historyContext?.identity);
   const inbox = useMessageInbox(historyContext?.identity ? `${scopeKey ?? "session"}:${historyContext.identity}` : undefined, historyContext?.revision);
@@ -263,7 +268,18 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     void pollScanStatus(runId, controller, historyContext.identity, true);
     return () => { controller.abort(); if (scanController.current === controller) scanController.current = null; };
   }, [historyContext?.identity, pollScanStatus]);
-  useLayoutEffect(() => { if (selected && mode === "inbox") headingRef.current?.focus(); }, [selected, mode]);
+  useLayoutEffect(() => {
+    if (mode === "broadcast") broadcastRef.current?.focus();
+    else if (previousMode.current === "broadcast") broadcastTriggerRef.current?.querySelector("summary")?.focus();
+    else if (selected) headingRef.current?.focus();
+    else if (returnToInbox.current) {
+      returnToInbox.current = false;
+      const opener = openerRef.current;
+      if (opener?.isConnected && opener.getClientRects().length && !opener.matches(":disabled")) opener.focus();
+      else setFocusSearch(true);
+    }
+    previousMode.current = mode;
+  }, [selected, mode]);
 
   const scanMessages = useCallback(async () => {
     if (!historyContext || scan.status === "loading") return;
@@ -308,10 +324,13 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     const next = explicitTarget ?? (isAssist && item?.licenseId ? targets.get(item.licenseId) : itemOrTarget as License | undefined);
     if (!next) return;
     const preparedAssist = !item?.discoveryOnly && item?.licenseId === next.id ? item as MessageAssistItem : undefined;
+    // Preserve the original list/search target when advancing with Next reply.
+    const activeElement = document.activeElement;
+    if (activeElement instanceof HTMLElement && activeElement.matches(".message-conversation-row, .message-search-result")) openerRef.current = activeElement;
     setSelected({ ...next, alias: item ? item.alias : next.alias, conversationId: item?.conversationId, ...(preparedAssist ? { preparedAssist } : {}) });
     setMode("inbox");
   };
-  const closeConversation = () => { if (conversationBusy) return; setSelected(null); setFocusSearch(false); };
+  const closeConversation = () => { if (conversationBusy) return; returnToInbox.current = true; setSelected(null); };
   const selectedPreparedAssist = selectedItem ? !selectedItem.discoveryOnly && selectedItem.licenseId === selected?.id ? selectedItem as MessageAssistItem : undefined : selected?.preparedAssist;
   const selectedTarget = selected && selectedIdentity.current === historyContext?.identity ? { ...selected, preparedAssist: selectedPreparedAssist } : null;
 
@@ -326,7 +345,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
       <div className="message-inbox-header-actions">
         <Button size="sm" variant="outline" disabled={!historyContext || inbox.loading || conversationBusy} onClick={() => void inbox.refresh()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
         {communityAvailable && communityReviews !== null && communityReviews > 0 && <Button asChild size="sm" variant="outline"><a href="#/community-manager">Community Manager reviews ({communityReviews})</a></Button>}
-        <details className="message-tools"><summary>More actions</summary><div>
+        <details ref={broadcastTriggerRef} className="message-tools"><summary>More actions</summary><div>
           <Button size="sm" variant="ghost" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}><MessageSquare size={15} aria-hidden="true" />{scan.status === "loading" ? "Scanning…" : "Prepare all drafts"}</Button>
           {historyContext && <Button size="sm" variant="ghost" disabled={conversationBusy} onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />{mode === "broadcast" ? "Back to messages" : "New broadcast"}</Button>}
         </div></details>
@@ -335,18 +354,18 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     <p className="message-coverage-note" role="status">{inbox.loading ? `Loading ${inbox.loadingOlder ? "older history" : "the last 7 days"}… ${inbox.items.length} conversations available.` : inbox.complete ? `Last 7 days loaded · ${inbox.items.length} ${inbox.items.length === 1 ? "conversation" : "conversations"}${inbox.olderLoaded ? " including older history" : ""}` : "Recent conversations load automatically when connected."}</p>
     {inbox.error && <div className="message-inline-error" role="alert"><span>{inbox.error}</span><Button size="sm" variant="outline" onClick={() => void (inbox.complete ? inbox.loadOlder() : inbox.refresh())}>Retry history</Button></div>}
     {accountError && <div className="message-inline-error" role="status"><span>Account summary is unavailable; the conversation workspace can still be used.</span>{onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry summary</Button>}</div>}
-    {mode === "broadcast" && historyContext ? <section className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
-      <div className="message-inbox-toolbar"><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} /><ScanNotice scan={scan} onRetry={() => { if (savedRunId.current && (!scan.data || scan.data.run.state === "running")) { scanController.current?.abort(); const controller = new AbortController(); scanController.current = controller; void pollScanStatus(savedRunId.current, controller, historyContext?.identity); } else void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></div>
+    {mode === "broadcast" && historyContext ? <section ref={broadcastRef} tabIndex={-1} className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
+      <div className="message-inbox-toolbar"><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} busy={conversationBusy} /><ScanNotice scan={scan} onRetry={() => { if (savedRunId.current && (!scan.data || scan.data.run.state === "running")) { scanController.current?.abort(); const controller = new AbortController(); scanController.current = controller; void pollScanStatus(savedRunId.current, controller, historyContext?.identity); } else void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></div>
       <div className="message-inbox-split">
         <aside className="message-inbox-list" aria-label="Conversation list">
           {/* Counts reflect the loaded history, including pages already available
               while the rest of the seven-day window is loading. */}
-          <nav className="message-inbox-filters" aria-label="Conversation filters">{FILTERS.map(option => <button key={option.id} type="button" className={filter === option.id ? "is-active" : ""} aria-current={filter === option.id ? "page" : undefined} onClick={() => setFilter(option.id)}>{option.label}<span title={!inbox.complete ? "History is still loading" : undefined}>{!inbox.complete && !items.length ? "—" : counts[option.id]}</span></button>)}</nav>
+          <nav className="message-inbox-filters" aria-label="Conversation filters">{FILTERS.map(option => <button key={option.id} type="button" className={filter === option.id ? "is-active" : ""} aria-pressed={filter === option.id} onClick={() => setFilter(option.id)}>{option.label}<span title={!inbox.complete ? "History is still loading" : undefined}>{!inbox.complete && !items.length ? "—" : counts[option.id]}</span></button>)}</nav>
           {visibleItems.length === 0 && <div className="message-list-empty"><MessageSquare size={20} aria-hidden="true" /><strong>{inbox.loading ? "Loading recent conversations…" : inbox.error ? "History is incomplete" : !inbox.complete ? "Connect to load recent conversations" : filter === "all" ? "No conversations in the last 7 days" : "No conversations in this view"}</strong><p>{inbox.error ? "Retry before treating this inbox as empty." : "Older conversations are available below. You can also search for an operator."}</p></div>}
-          <div className="message-conversation-list">{visibleItems.map(item => <ConversationRow key={item.scanKey} item={item} target={item.licenseId ? targets.get(item.licenseId) : undefined} selected={selected?.id === item.licenseId && selected?.conversationId === item.conversationId} onSelect={openConversation} />)}</div>
+          <div className="message-conversation-list">{visibleItems.map(item => <ConversationRow key={item.scanKey} item={item} target={item.licenseId ? targets.get(item.licenseId) : undefined} busy={conversationBusy} selected={selected?.id === item.licenseId && selected?.conversationId === item.conversationId} onSelect={openConversation} />)}</div>
           {inbox.complete && inbox.hasOlder && <Button size="sm" variant="outline" disabled={inbox.loading} onClick={() => void inbox.loadOlder()}>{inbox.loading ? "Loading…" : "Load older conversations"}</Button>}
           {inbox.complete && !inbox.hasOlder && <p className="message-coverage-note">All available history loaded.</p>}
-          {scan.status === "idle" && licenses?.licenses?.length ? <details className="message-browse-disclosure"><summary>Browse leased operators</summary><div><p>Search for an operator to open their conversation.</p>{licenses.licenses.filter(license => license.isLeased === true).slice(0, 12).map(license => <button key={license.id} type="button" className="message-search-result" onClick={() => openConversation(undefined, license)}><span><strong>{license.alias || "Unnamed operator"}</strong><small>{compactId(license.id)}</small></span><ChevronRight size={15} aria-hidden="true" /></button>)}{targetPagination}</div></details> : null}
+          {scan.status === "idle" && licenses?.licenses?.length ? <details className="message-browse-disclosure"><summary>Browse leased operators</summary><div><p>Search for an operator to open their conversation.</p>{licenses.licenses.filter(license => license.isLeased === true).slice(0, 12).map(license => <button key={license.id} type="button" className="message-search-result" disabled={conversationBusy} onClick={() => openConversation(undefined, license)}><span><strong>{license.alias || "Unnamed operator"}</strong><small>{compactId(license.id)}</small></span><ChevronRight size={15} aria-hidden="true" /></button>)}{targetPagination}</div></details> : null}
         </aside>
         <section className={`message-conversation-panel ${selected ? "has-selection" : ""}`} aria-label={selected ? "Selected conversation" : "Conversation workspace"}>
           {!selectedTarget && <div className="message-conversation-placeholder"><MessageSquare size={24} aria-hidden="true" /><h3>Select a conversation</h3><p>Choose someone from the inbox to read and reply.</p></div>}

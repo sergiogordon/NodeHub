@@ -1,0 +1,18 @@
+{
+  "dependency": "f02939e817f898262c93e77f65815685a335d255",
+  "reviewedIntegratedSource": "1e4cf44d53db6d9938092a82507d3ca32fec6046",
+  "command": "NODE_USE_ENV_PROXY=1 npm run verify",
+  "exitCode": 0,
+  "bffUnitRenderTests": 1474,
+  "scriptTests": 131,
+  "browser": {
+    "messages": 128,
+    "messagesFocused": 16,
+    "community": 47,
+    "licenses": 104,
+    "insights": 6
+  },
+  "independentReview": "Astra Medium: no remaining findings after integration; 67 targeted tests passed",
+  "ci": "Intentionally skipped using [skip ci]; not a CI pass",
+  "deployment": "Not performed"
+}

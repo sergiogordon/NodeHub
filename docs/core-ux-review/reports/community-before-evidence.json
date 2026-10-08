@@ -1,0 +1,41 @@
+{
+  "source": "32f5b2f baseline product source",
+  "synthetic": true,
+  "liveProviderCalls": false,
+  "widths": [
+    375,
+    768,
+    1280,
+    1440
+  ],
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "views": [
+    "review queue",
+    "settings"
+  ],
+  "additionalState": "503 initial load at375px",
+  "checks": 47,
+  "pageErrors": [],
+  "screenshots": [
+    "community-settings-375.png",
+    "community-dark-375.png",
+    "community-settings-dark-375.png",
+    "community-375.png",
+    "community-settings-768.png",
+    "community-dark-768.png",
+    "community-settings-dark-768.png",
+    "community-768.png",
+    "community-settings-1280.png",
+    "community-dark-1280.png",
+    "community-settings-dark-1280.png",
+    "community-1280.png",
+    "community-settings-1440.png",
+    "community-dark-1440.png",
+    "community-settings-dark-1440.png",
+    "community-1440.png",
+    "community-error-375.png"
+  ]
+}

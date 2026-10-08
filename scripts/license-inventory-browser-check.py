@@ -638,6 +638,38 @@ def verify_reward_share_views(page, width, report, state, errors):
     })
 
 
+def verify_scroll_filter_continuity(page, width, report):
+    table = page.get_by_role("table", name="License inventory table")
+    search = page.get_by_role("searchbox", name="Search all licenses by alias, ID, node, or device")
+    set_search(page, "")
+    page.get_by_role("group", name="Filter licenses by status").get_by_role("button", name="All", exact=False).click()
+    expect(table).to_have_attribute("aria-rowcount", "5006")
+    selected = table.locator('.license-row input[type="checkbox"]').first
+    selected.check()
+    for query in ["Orbit", "Harbor", "Orbit"]:
+        table.evaluate("el => { el.scrollTop = el.scrollHeight - el.clientHeight; }")
+        page.wait_for_function("Number(document.querySelector('.license-row')?.getAttribute('aria-rowindex')) > 100")
+        search.fill(query)
+        expect(table).to_have_attribute("aria-rowcount", "1002")
+        page.wait_for_function("document.querySelector('.license-table-wrap').scrollTop === 0")
+        expect(table.locator('.license-row').first).to_have_attribute("aria-rowindex", "2")
+        expect(search).to_be_focused()
+        expect(page.locator(".license-bulk-summary")).to_contain_text("1 selected")
+    search.fill("no-license-matches-this-query")
+    expect(table).to_have_attribute("aria-rowcount", "1")
+    expect(page.get_by_text("No returned licenses match these filters.", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Clear license filters", exact=True).click()
+    expect(table).to_have_attribute("aria-rowcount", "5006")
+    expect(table.locator('.license-row input[type="checkbox"]').first).to_be_checked()
+    table.evaluate("el => { el.scrollTop = el.scrollHeight - el.clientHeight; }")
+    page.wait_for_function("Number(document.querySelector('.license-row')?.getAttribute('aria-rowindex')) > 100")
+    page.get_by_role("combobox", name="Sort licenses", exact=True).select_option("alias")
+    page.wait_for_function("document.querySelector('.license-table-wrap').scrollTop === 0")
+    expect(table.locator('.license-row').first).to_have_attribute("aria-rowindex", "2")
+    page.get_by_role("button", name="Clear license selection", exact=True).click()
+    report["checks"].append({"scenario": "cold", "width": width, "name": "deep scroll search and sort reset, repeated filters retain focus and hidden selection, empty results recover", "ok": True})
+
+
 def run_cold(browser, width, report):
     context, page, state, errors = open_scenario(browser, width, "cold")
     # The partial answer names the rows it already holds, not an account-wide
@@ -700,6 +732,8 @@ def run_cold(browser, width, report):
     )
     check_layout("cold", width, report, complete, complete["overflowPx"] <= 1)
     page.screenshot(path=str(OUT / f"cold-{width}.png"), full_page=False)
+
+    verify_scroll_filter_continuity(page, width, report)
 
     warm_alias = measure_search(page, alias_for(4999), "1 of")
     report["checks"].append(
@@ -813,7 +847,7 @@ def run_refresh(browser, width, report):
 def main():
     report = {"baseUrl": BASE, "scope": "licenses" if LICENSE_INVENTORY_ONLY else "licenses-and-shared-index", "widths": WIDTHS, "runs": [], "checks": []}
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE") or None)
         try:
             for width in WIDTHS:
                 run_cold(browser, width, report)

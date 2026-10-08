@@ -79,17 +79,20 @@ export type LicenseInventorySnapshotStatus = {
   refreshing: boolean;
 };
 
-function useInventoryVirtualWindow(viewport: RefObject<HTMLDivElement | null>, count: number, enabled: boolean) {
-  const [scrollTop, setScrollTop] = useState(0);
+function useInventoryVirtualWindow(viewport: RefObject<HTMLDivElement | null>, count: number, enabled: boolean, viewKey: string) {
+  const [scroll, setScroll] = useState({ viewKey, top: 0 });
+  const scrollTop = scroll.viewKey === viewKey ? scroll.top : 0;
   const [viewportHeight, setViewportHeight] = useState(640);
   useEffect(() => {
     const element = viewport.current;
-    if (!enabled || !element) {
-      setScrollTop(0);
-      return;
-    }
+    if (!element) return;
+    // A new query or ordering starts at its first match, without moving the
+    // page or stealing focus from the control the operator is using.
+    element.scrollTop = 0;
+    setScroll({ viewKey, top: 0 });
+    if (!enabled) return;
     const measure = () => setViewportHeight(Math.max(320, element.clientHeight || 640));
-    const onScroll = () => setScrollTop(element.scrollTop);
+    const onScroll = () => setScroll({ viewKey, top: element.scrollTop });
     measure();
     element.addEventListener("scroll", onScroll, { passive: true });
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
@@ -98,11 +101,11 @@ function useInventoryVirtualWindow(viewport: RefObject<HTMLDivElement | null>, c
       element.removeEventListener("scroll", onScroll);
       observer?.disconnect();
     };
-  }, [enabled, viewport]);
+  }, [enabled, viewport, viewKey]);
   if (!enabled) return { start: 0, end: count, virtualized: false };
   // The sticky header is about 38px tall and sits above the fixed-height rows.
   const contentTop = Math.max(0, scrollTop - 38);
-  const start = Math.max(0, Math.floor(contentTop / LICENSE_VIRTUAL_ROW_HEIGHT) - LICENSE_VIRTUAL_OVERSCAN);
+  const start = Math.min(Math.max(0, count - 1), Math.max(0, Math.floor(contentTop / LICENSE_VIRTUAL_ROW_HEIGHT) - LICENSE_VIRTUAL_OVERSCAN));
   const end = Math.min(count, Math.ceil((contentTop + viewportHeight) / LICENSE_VIRTUAL_ROW_HEIGHT) + LICENSE_VIRTUAL_OVERSCAN);
   return { start, end, virtualized: true };
 }
@@ -282,7 +285,7 @@ const LicenseRow = memo(function LicenseRow({ license, rowIndex, performance, se
   return <div className={`license-grid license-row${selected ? " is-selected" : ""}${focused ? " is-focused" : ""}`} role="row" aria-rowindex={rowIndex} onContextMenu={event => { event.preventDefault(); onMenu(license, event); }} onKeyDown={event => { if (isContextMenuKey(event)) { event.preventDefault(); onMenu(license, event); } }}>
     <div className="license-cell license-select-cell" role="cell"><input type="checkbox" checked={selected} onChange={event => onToggle(license, { shift: (event.nativeEvent as MouseEvent).shiftKey === true })} aria-label={`Select ${label}`} /></div>
     <div className="license-cell license-identity-cell" role="cell">
-      <button type="button" className="license-identity-button min-h-11" onClick={() => onFocus(license)} aria-label={"Focus license " + label} aria-pressed={focused} title={maskedId}><span className="license-name">{label}</span><span className="license-subline">{maskedId}</span></button>
+      <button type="button" className="license-identity-button min-h-11" onClick={() => onFocus(license)} aria-label={"Focus license " + label} aria-pressed={focused} title={maskedId}><span className="license-name" title={label}>{label}</span><span className="license-subline">{maskedId}</span></button>
     </div>
     <div className="license-cell" role="cell"><Badge variant={statusTone(stage)}>{stage}</Badge><span className="license-cell-note">{assignment} · {leaseState}</span>{license.flagReason ? <span className="license-cell-note">{license.flagReason}</span> : null}</div>
     <div className="license-cell license-number-cell" role="cell"><span className={uptime == null ? "license-unavailable" : "license-number"}>{formatUptime(uptime)}</span><span className="license-cell-note">{checkin ? `Check-in ${checkin}` : "Check-in not reported"}</span></div>
@@ -435,14 +438,17 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
   const focusedLicense = focusedLicenseId ? inventoryById.get(focusedLicenseId) : undefined;
   const focusedPerformance = focusedLicense ? performanceByLicense.get(focusedLicense.id) : undefined;
   const activeFilters = Number(Boolean(query.trim())) + Number(statusFilter !== "all");
-  const allVisibleSelected = visibleInventory.length > 0 && visibleInventory.every(row => selectedIds.has(row.id));
-  const someVisibleSelected = visibleInventory.some(row => selectedIds.has(row.id));
+  const visibleSelectedCount = visibleInventory.reduce((total, row) => total + Number(selectedIds.has(row.id)), 0);
+  const hiddenSelectedCount = selectedIds.size - visibleSelectedCount;
+  const allVisibleSelected = visibleInventory.length > 0 && visibleSelectedCount === visibleInventory.length;
+  const someVisibleSelected = visibleSelectedCount > 0;
   const catalogReady = snapshotData !== null && phase !== "building" && phase !== "unavailable";
   // Identity rows are useful immediately, but reporting/health facets are not
   // trustworthy until the detailed list replacement has landed.
   const catalogFactsReady = catalogReady && !detailsPending && snapshotData?.delivery !== "prefix";
   const virtualized = visibleInventory.length > LICENSE_VIRTUALIZATION_THRESHOLD;
-  const virtualWindow = useInventoryVirtualWindow(tableViewport, visibleInventory.length, virtualized);
+  const inventoryViewKey = JSON.stringify([identity, normalizedQuery, statusFilter, sortBy, sortDirection, rewardWindow, rewardShareView]);
+  const virtualWindow = useInventoryVirtualWindow(tableViewport, visibleInventory.length, virtualized, inventoryViewKey);
   const mountedInventory = visibleInventory.slice(virtualWindow.start, virtualWindow.end);
 
   useEffect(() => {
@@ -697,7 +703,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
       <Button variant="ghost" size="icon" onClick={onRefreshInventory} disabled={rebuilding} aria-busy={rebuilding ? true : undefined} aria-label={rebuilding ? "Rebuilding the inventory snapshot" : "Refresh inventory"} title={rebuilding ? "The account catalog is still rebuilding; this unlocks when the walk finishes" : "Rebuild the cached account inventory snapshot"}><RefreshCw size={16} aria-hidden="true" className={rebuilding ? "animate-spin" : undefined} /></Button><Button variant="ghost" size="icon" onClick={exportCsv} disabled={visibleInventory.length === 0} aria-label="Export CSV" title="Export the filtered rows as CSV"><Download size={16} aria-hidden="true" /></Button></div></CardHeader>
       <CardContent>
         <div className="license-rail" role="search" aria-label="License inventory filters">
-        <div className="license-filter-bar"><label className="license-search-field"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input aria-label="Search all licenses by alias, ID, node, or device" name="license-search" autoComplete="off" type="search" placeholder={searchPlaceholder} value={query} onChange={event => updateQuery(event.target.value)} /><Search className="license-search-icon" size={16} aria-hidden="true" /></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => updateSort(event.target.value as LicenseSortKey)}><option value="rewards">Highest {rewardSortName(rewardWindow, rewardShareView)}</option><option value="alias">License</option><option value="status">Status</option><option value="uptime">Highest uptime</option><option value="leaseEnd">Lease ending soon</option></select></label><label className="inline-flex min-h-10 items-center gap-2 text-xs text-[var(--text-muted)]"><input type="checkbox" checked={masked} onChange={event => setMasked(event.target.checked)} aria-label="Mask license IDs" />Mask IDs</label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear <X size={14} aria-hidden="true" /></Button>}</div>
+        <div className="license-filter-bar"><label className="license-search-field"><span className="sr-only">Search all licenses by alias, ID, node, or device</span><Input aria-label="Search all licenses by alias, ID, node, or device" name="license-search" autoComplete="off" type="search" placeholder={searchPlaceholder} value={query} onChange={event => updateQuery(event.target.value)} /><Search className="license-search-icon" size={16} aria-hidden="true" /></label><label className="license-sort-field"><span>Sort</span><select aria-label="Sort licenses" className="ui-select" value={sortBy} onChange={event => updateSort(event.target.value as LicenseSortKey)}><option value="rewards">Highest {rewardSortName(rewardWindow, rewardShareView)}</option><option value="alias">License</option><option value="status">Status</option><option value="uptime">Highest uptime</option><option value="leaseEnd">Lease ending soon</option></select></label><label className="inline-flex min-h-10 items-center gap-2 text-xs text-[var(--text-muted)]"><input type="checkbox" checked={masked} onChange={event => setMasked(event.target.checked)} aria-label="Mask license IDs" />Mask IDs</label>{activeFilters > 0 && <Button variant="ghost" size="sm" onClick={clearFilters} aria-label="Clear license filters">Clear <X size={14} aria-hidden="true" /></Button>}</div>
         <div className="license-chip-row" role="group" aria-label="Filter licenses by status">{chipCounts.map(([key, label, value]) => <FilterChip key={key} active={statusFilter === key} label={label} count={value} disabled={detailsPending && key !== "all"} pending={detailsPending && key !== "all"} onClick={() => changeStatusFilter(key)} />)}</div>
         <div className="license-rail-row license-rail-secondary">
           <div className="license-window-tabs" role="group" aria-label="Reward window"><button type="button" aria-pressed={rewardWindow === "24h"} onClick={() => changeRewardWindow("24h")}>24H</button><button type="button" aria-pressed={rewardWindow === "7d"} onClick={() => changeRewardWindow("7d")}>7D</button><button type="button" aria-pressed={rewardWindow === "30d"} onClick={() => changeRewardWindow("30d")}>30D</button><button type="button" aria-pressed={rewardWindow === "all"} onClick={() => changeRewardWindow("all")}>All</button></div>
@@ -705,7 +711,7 @@ export function LicenseInventory({ snapshot, snapshotStatus, scan, performance =
           <span className="license-view-label">{rewardShareView === "uno" ? "UNO · provider reported" : "ULO values estimated · total = UNO + ULO"}</span>
         </div>
         </div>
-      {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching</span><Button variant="ghost" size="sm" onClick={() => updateSelected(new Set())}>Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Open License Pass with these licenses ready to configure in the durable dispenser pool." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Add to pool</Button><LicenseActionsToolbar items={selectionItems} busy={evaluateBusy} onSelect={action => runLicenseAction(action, selectedRows)} /></div></div>}
+      {selectedIds.size > 0 && <div className="license-bulk-bar" role="group" aria-label="Selected license actions"><div className="license-bulk-summary"><strong>{selectedIds.size.toLocaleString()} selected</strong><span className="panel-note">{visibleInventory.length.toLocaleString()} of {inventory.length.toLocaleString()} matching{hiddenSelectedCount > 0 ? ` · ${hiddenSelectedCount.toLocaleString()} selected outside these filters` : ""}</span><Button variant="ghost" size="sm" onClick={() => updateSelected(new Set())} aria-label="Clear license selection">Clear</Button></div><div className="license-bulk-actions"><Button className="license-action-button license-action-primary" variant="default" size="sm" disabled={!onPrepareDistribution} title="Open License Pass with these licenses ready to configure in the durable dispenser pool." onClick={() => onPrepareDistribution?.(Array.from(selectedIds))}><PackageOpen size={14} aria-hidden="true" />Add to pool</Button><LicenseActionsToolbar items={selectionItems} busy={evaluateBusy} onSelect={action => runLicenseAction(action, selectedRows)} /></div></div>}
       {actionNotice && <LicenseActionNotice tone={actionNotice.tone}>{actionNotice.text}</LicenseActionNotice>}
       {evaluation && <div className="license-action-result" role="status" aria-label="Holder evaluation results">
         <p className="panel-note">Holder evaluation · {formatTimestampUtc(evaluation.checkedAt)}</p>

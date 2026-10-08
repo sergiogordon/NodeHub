@@ -131,7 +131,7 @@
   .message-context-line > button { align-self: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .messages-workspace *, .messages-workspace *::before, .messages-workspace *::after { scroll-behavior: auto; transition: none; }
+  .messages-workspace *, .messages-workspace *::before, .messages-workspace *::after { scroll-behavior: auto; transition: none; animation: none; }
 }
 
 /* PR16 support-inbox surface. The older message primitives remain available to
@@ -243,4 +243,24 @@
 }
 @media (max-width: 420px) {
   .message-inbox-summary { gap: .55rem .9rem; }
+}
+
+/* Search results occupy their own row so a populated search never compresses
+   the query field or the clear control on narrow screens. */
+.message-inbox-search { flex-wrap: wrap; min-width: 0; }
+.message-inbox-search > .message-search-field { min-width: 0; }
+.message-inbox-search > .message-search-results { flex-basis: 100%; min-width: 0; }
+.message-inbox-search > button { flex-shrink: 0; }
+.message-coverage-note { flex-wrap: wrap; overflow-wrap: anywhere; }
+.message-conversation-header > div { min-width: 0; }
+.message-conversation-header h3 { overflow-wrap: anywhere; }
+.message-conversation-header > button { flex-shrink: 0; }
+.message-conversation-row-title > .status-badge { flex-shrink: 0; }
+.message-conversation-row:disabled, .message-search-result:disabled { cursor: not-allowed; color: var(--text-subtle); }
+.message-tools > summary:focus-visible, .message-conversation-header h3:focus-visible,
+.message-broadcast-mode:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 767px) {
+  .messages-workspace .message-conversation-panel { border-left: 0; padding-inline: 0; }
+  .message-inbox-filters button { min-height: var(--message-touch-target, 2.75rem); }
+  .message-tools > summary { min-height: var(--message-touch-target, 2.75rem); display: flex; align-items: center; }
 }

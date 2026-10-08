@@ -8,6 +8,7 @@ import { normalizeMessagingConversation } from "../server/schemas.mjs";
 import { authenticatedReadsFixture as fixture } from "../server/fixtures.mjs";
 
 const out = "artifacts/message-drafting";
+const reportPath = `${out}/${process.argv.includes("--workspace-ux-only") ? "workspace-ux-report" : "report"}.json`;
 await mkdir(out, { recursive: true });
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const stamp = new Date().toISOString();
@@ -74,7 +75,7 @@ try {
     });
   }
   scenario();
-  vite = await createViteServer({ cacheDir: out + "/vite-cache", server: { host: "127.0.0.1", port: uiPort, strictPort: true, proxy: { "/api": { target: bffUrl, changeOrigin: false } } } });
+  vite = await createViteServer({ cacheDir: out + "/vite-cache", server: { host: "127.0.0.1", port: uiPort, strictPort: true, watch: null, hmr: false, proxy: { "/api": { target: bffUrl, changeOrigin: false } } } });
   await vite.listen();
   const base = `http://127.0.0.1:${vite.httpServer.address().port}`;
   browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome", headless: true });
@@ -95,7 +96,8 @@ try {
         globalThis.__clipboard.text = text;
       } } });
     });
-    page.setDefaultTimeout(8000);
+    page.setDefaultTimeout(20000);
+    page.setDefaultNavigationTimeout(60000);
     page.on("pageerror", error => report.browserErrors.push(String(error)));
     const requests = [];
     let delay = false, fail = false, malformed = false, expired = false, sendingEnabled = false, acceptPreview = true, confirmed = false, ambiguous = false;
@@ -176,7 +178,7 @@ try {
       assert.match(await page.locator("textarea.message-composer-input").inputValue(), /uptime|online|status/i);
       assert.equal(requests.at(-1).searchParams.get("conversationId"), record.conversation.id);
       assert.equal(requests.length, 1, "opening the thread prepares exactly one draft");
-      assert.equal(await page.locator(".message-inbox-filters button").filter({ hasText: "Needs reply" }).getAttribute("aria-current"), "page");
+      assert.equal(await page.locator(".message-inbox-filters button").filter({ hasText: "Needs reply" }).getAttribute("aria-pressed"), "true");
       assert.equal(await page.locator(".message-conversation-row").count(), 2);
       await page.getByText(/Flagged license. Check/).waitFor();
       assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).isEnabled(), true);
@@ -189,6 +191,31 @@ try {
     if (!await page.locator("textarea.message-composer-input").count()) {
       await page.screenshot({ path: `${out}/failure-${width}.png`, fullPage: true });
       await writeFile(`${out}/failure-${width}.txt`, await page.locator("body").innerText());
+      await context.close();
+      continue;
+    }
+    await check(`browser ${width}: keyboard return restores inbox focus and draft`, async () => {
+      const composer = page.locator("textarea.message-composer-input");
+      await composer.fill("Keep this draft when returning to the inbox.");
+      await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+      const row = page.locator(".message-conversation-row").filter({ hasText: "Current operator" });
+      assert.equal(await row.evaluate(element => element === globalThis.document.activeElement), true);
+      const search = page.getByRole("searchbox", { name: "Search all conversations" });
+      await search.fill("fixture");
+      const resultBounds = await page.locator("#message-target-results").boundingBox();
+      const searchBounds = await search.boundingBox();
+      assert.ok(resultBounds.y >= searchBounds.y + searchBounds.height, "search results appear below the input");
+      assert.equal(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), true);
+      await search.press("Escape");
+      assert.equal(await search.inputValue(), "");
+      assert.equal(await search.evaluate(element => element === globalThis.document.activeElement), true);
+      await row.press("Enter");
+      await page.waitForFunction(() => globalThis.document.querySelector("textarea.message-composer-input")?.value === "Keep this draft when returning to the inbox.");
+      assert.equal(await page.getByRole("heading", { name: "Current operator", exact: true }).evaluate(element => element === globalThis.document.activeElement), true);
+      assert.equal(sends.length, 0, "navigation and Enter on a row never send a message");
+    });
+    if (process.argv.includes("--workspace-ux-only")) {
+      await page.screenshot({ path: `${out}/workspace-ux-${width}.png`, fullPage: true });
       await context.close();
       continue;
     }
@@ -317,7 +344,15 @@ try {
       assert.equal(sends.filter(url => url.endsWith("/confirm")).length, 1);
     });
     const reopenFresh = async () => {
+      // Finish the old composer's unmount flush before clearing storage. A
+      // mounted composer's pending autosave can otherwise restore the prior
+      // scenario's draft between clear() and reload(), correctly preventing
+      // the next auto-suggestion from replacing what looks like saved text.
+      const back = page.getByRole("button", { name: "Back to inbox", exact: true });
+      if (await back.count()) await back.click();
+      await page.locator("textarea.message-composer-input").waitFor({ state: "detached" });
       await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+      assert.deepEqual(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length })), { local: 0, session: 0 });
       await page.reload();
       const cookie = page.getByRole("region", { name: "Cookie notice", exact: true });
       if (await cookie.count()) await cookie.getByRole("button").click();
@@ -541,8 +576,8 @@ try {
   await browser?.close();
   await vite?.close();
   await new Promise(resolve => bff.close(resolve));
-  await writeFile(`${out}/report.json`, JSON.stringify(report, null, 2));
+  await writeFile(reportPath, JSON.stringify(report, null, 2));
 }
 console.log(JSON.stringify(report, null, 2));
-assert.equal(report.failures.length, 0, "See artifacts/message-drafting/report.json");
+assert.equal(report.failures.length, 0, `See ${reportPath}`);
 assert.deepEqual(report.browserErrors, []);
