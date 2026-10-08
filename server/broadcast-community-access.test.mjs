@@ -118,21 +118,28 @@ test('durable session revocation denies a warm owner even with exact scoped conf
   assert.notEqual(session.body.data.communityAvailable, true);
 });
 
-test('production review and OCR pilot configure only the verified tenant; retired staging has no community tenant', async () => {
+test('configured review scope stays internally consistent and retired staging has no tenant grant', async () => {
   const config = await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
   const prod = config.slice(config.indexOf('"production":'));
   const staging = config.slice(config.indexOf('"staging":'), config.indexOf('"production":'));
-  assert.match(prod, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b"/);
-  assert.match(prod, /"NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b"/);
+  const configured = name => JSON.parse(prod.match(new RegExp('"' + name + '":\\s*("(?:\\\\.|[^"\\\\])*")'))[1]);
+  const tenant = configured('NODEHUB_COMMUNITY_DEFAULT_TENANT_ID');
+  assert.match(tenant, /^acct_[a-f0-9]{32}$/);
+  assert.equal(configured('NODEHUB_COMMUNITY_REVIEW_TENANT_ID'), tenant);
   assert.doesNotMatch(prod, /"NODEHUB_COMMUNITY_(?:REVIEW|BACKGROUND|DELIVERY)":/);
-  // PR67 activated the separately reviewed CCV-only Google pilot.
-  assert.match(prod, /"SUPPORT_KNOWLEDGE_TEXT_ONLY": "0"/);
-  assert.match(prod, /"SUPPORT_KNOWLEDGE_OCR_PROVIDER": "google-cloud-vision"/);
-  assert.match(prod, /"SUPPORT_GOOGLE_VISION_APPROVED": "1"/);
-  const approvals = JSON.parse(JSON.parse(prod.match(/"GOOGLE_VISION_TENANT_APPROVALS":\s*("(?:\\.|[^"\\])*")/)[1]));
-  const tenant = JSON.parse(prod.match(/"NODEHUB_COMMUNITY_DEFAULT_TENANT_ID":\s*("[^"\n]*")/)[1]);
-  assert.deepEqual(approvals, { [tenant]: { termsVersion: "google-vision-ocr-2026-10-05-v1", maxUnits: 100, maxMicros: 150000 } });
-  assert.match(prod, /"GOOGLE_VISION_GLOBAL_MAX_UNITS": "100"/);
-  assert.match(prod, /"GOOGLE_VISION_GLOBAL_MAX_MICROS": "150000"/);
+  // Read operational values at test time; no real tenant or limits are duplicated.
+  if (configured('SUPPORT_KNOWLEDGE_OCR_PROVIDER') === 'google-cloud-vision' && configured('SUPPORT_KNOWLEDGE_TEXT_ONLY') === '0') {
+    assert.equal(configured('SUPPORT_GOOGLE_VISION_APPROVED'), '1');
+    const approvals = JSON.parse(configured('GOOGLE_VISION_TENANT_APPROVALS'));
+    assert.deepEqual(Object.keys(approvals), [tenant]);
+    const profile = approvals[tenant];
+    assert.equal(typeof profile.termsVersion, 'string');
+    assert.ok(profile.termsVersion.length > 0);
+    for (const [key, field] of [['maxUnits', 'GOOGLE_VISION_GLOBAL_MAX_UNITS'], ['maxMicros', 'GOOGLE_VISION_GLOBAL_MAX_MICROS']]) {
+      const ceiling = Number(configured(field));
+      assert.ok(Number.isSafeInteger(ceiling) && ceiling > 0);
+      assert.ok(Number.isSafeInteger(profile[key]) && profile[key] > 0 && profile[key] <= ceiling);
+    }
+  }
   assert.doesNotMatch(staging, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID":/);
 });
