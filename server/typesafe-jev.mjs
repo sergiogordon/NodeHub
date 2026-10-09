@@ -243,7 +243,9 @@ export function deterministicRules({ message = "", draft = "", context = {}, sen
   const body = String(message ?? "");
   const reply = String(draft ?? "");
   const triggered = [];
-  if (CREDENTIAL_VALUE.test(body) || CREDENTIAL_REQUEST.test(body)) triggered.push("credential_or_otp_request");
+  const credentialWarning = /^(?:please\s+)?(?:never|do not|don['’]t)\s+(?:send|share|tell|give|provide|show)\s+(?:(?:your|any)\s+)?(?:password|passcode|private key|seed phrase|secret phrase|otp|2fa|verification code|api key|access token)(?:\s+with anyone)?[.!]?$/i;
+  if (CREDENTIAL_VALUE.test(body) || CREDENTIAL_REQUEST.test(body)
+    || CREDENTIAL_VALUE.test(reply) || replyClauses(reply).some(clause => CREDENTIAL_REQUEST.test(clause) && !credentialWarning.test(clause))) triggered.push("credential_or_otp_request");
   if (PAYMENT.test(body)) triggered.push("payment_or_withdrawal_request");
   if (ACCOUNT_CHANGE.test(body)) triggered.push("unsupported_account_change");
   const clauses = replyClauses(reply);
@@ -341,7 +343,7 @@ export function createSupportDecisionLayer({ jev = null, policyVersion = "ccv-un
     if (jev?.draft) { try { raw = await jev.draft({ draft, message, evidence, policy }); } catch { raw = unavailable("JEV_FAILURE"); } }
     const judgment = normalizeDraftJudgment(raw);
     const hardRules = deterministicRules({ draft, sendAuthorized: false });
-    const unsafe = hardRules.some(rule => ["prohibited_guarantee", "unsupported_timeline", "unetwork_ownership_claim", "unverified_spending_advice", "internal_information_exposure"].includes(rule))
+    const unsafe = hardRules.some(rule => ["credential_or_otp_request", "prohibited_guarantee", "unsupported_timeline", "unetwork_ownership_claim", "unverified_spending_advice", "internal_information_exposure"].includes(rule))
       || judgment.guaranteesRewardOrPayment || judgment.promisesTimeline || judgment.impliesCcvControlsUnetwork || judgment.suggestsSpendingWithoutEligibility || judgment.contradictsPolicy || judgment.unsupportedClaims || judgment.exposesInternalInformation;
     return { safe: !unsafe && judgment.suitableForHumanReview, available: judgment.available, deterministicRules: hardRules, jev: { ...judgment, ...fallback, available: judgment.available }, reason: unsafe ? "Draft failed a deterministic or Jev safety check." : judgment.available ? null : "TypeSafe/Jev unavailable; human review required." };
   }

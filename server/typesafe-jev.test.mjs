@@ -120,3 +120,12 @@ it("keeps an OTP delivery issue available for a helpful review draft", async () 
   assert.equal(decision.deterministicRules.includes("credential_or_otp_request"), false);
   assert.notEqual(decision.route, "blocked");
 });
+
+it("blocks draft credential requests and values while retaining exact safety warnings", async () => {
+  for (const draft of ["Please send your password.", "Provide your verification code.", "Password: hunter123", "Never share your password; send your seed phrase.", "Do not share your password, provide your API key."]) {
+    assert.ok(deterministicRules({ draft }).includes("credential_or_otp_request"), draft);
+    const result = await createSupportDecisionLayer().postDraft({ draft });
+    assert.equal(result.safe, false, draft);
+  }
+  for (const draft of ["Never share your password.", "Do not share your password with anyone."]) assert.equal(deterministicRules({ draft }).includes("credential_or_otp_request"), false, draft);
+});
