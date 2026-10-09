@@ -18,3 +18,16 @@ test('community audience enforces four-candidate completeness and drops foreign 
   assert.deepEqual(await requestCommunityAudience(null,undefined,reply({...page,token:'secret'})),page);
   await assert.rejects(requestCommunityAudience(null,undefined,reply({...page,checked:2})),{code:'COMMUNITY_RESULT_INVALID'});
 });
+
+test('tone policy responses stay bounded; unsafe timing and unsupported tone are rejected', async () => {
+  for (const tone of ['neutral','warm','concise']) {
+    const result=await requestCommunity(undefined,undefined,reply({...value,policy:{...COMMUNITY_DEFAULTS,tone}}));
+    assert.equal(result.policy.tone,tone);
+  }
+  for (const change of [{tone:'sales'},{tone:'__proto__'},{followupDays:6},{secondPauseDays:29}]) {
+    await assert.rejects(requestCommunity(undefined,undefined,reply({...value,policy:{...COMMUNITY_DEFAULTS,...change}})),{code:'COMMUNITY_RESULT_INVALID'});
+  }
+  const {tone:ignored,...oldPolicy}=COMMUNITY_DEFAULTS;
+  assert.equal(ignored,'neutral');
+  assert.equal((await requestCommunity(undefined,undefined,reply({...value,policy:oldPolicy}))).policy.tone,'neutral');
+});

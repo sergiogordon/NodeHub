@@ -14,7 +14,7 @@ import { createWalletSessions } from './wallet-session.mjs';
 import { createDurableLicenseMessaging } from './durable-license-messaging.mjs';
 import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
 import { readMigrationSql } from './storage/migration-fixtures.mjs';
-import { COMMUNITY_TEMPLATES } from './broadcast-community-policy.mjs';
+import { COMMUNITY_TEMPLATES, COMMUNITY_TONES } from './broadcast-community-policy.mjs';
 
 const NOW=Date.parse('2026-10-07T12:00:00Z'),hash=v=>createHash('sha256').update(v).digest('hex');
 const failure=code=>Object.assign(new Error(code),{code,status:409});
@@ -56,7 +56,7 @@ async function harness(t,{decorateStore,tenantKnowledge=false}={}) {
     readOwnedMessagingTarget:target,readMessagingConversation:conversation,sendQueue:async m=>state.queue.push(m),
     request:async(path,options)=>{
       assert.equal(path,'/functions/v1/messaging_send_message');assert.equal(options.method,'POST');assert.equal(options.accessToken,'synthetic-access');
-      assert.equal(Object.keys(options.body).sort().join(','),'body,leaseId');assert.ok(Object.values(COMMUNITY_TEMPLATES).includes(options.body.body));state.sends++;
+      assert.equal(Object.keys(options.body).sort().join(','),'body,leaseId');assert.ok(Object.values(COMMUNITY_TONES).some(templates=>Object.values(templates).includes(options.body.body)));state.sends++;
       const licenseId=options.body.leaseId.slice('lease-'.length);
       const message={id:'sent-'+state.sends,conversationId:'thread-'+licenseId,senderUserId:session.subjectId,body:options.body.body,sentAt:new Date(state.now).toISOString(),readAt:null};
       if(state.mode!=='no-change')state.messages.set(licenseId,[...(state.messages.get(licenseId)??[]),message]);
@@ -230,4 +230,23 @@ test('two durable brokers cannot use a cached delivery session after another iso
   const preview=await messaging.preview({}, {licenseId:'license-broker',page:1,body:COMMUNITY_TEMPLATES.welcome});
   await assert.rejects(messaging.confirm({}, {confirmationId:preview.confirmationId}),{code:'PROVIDER_SESSION_UNAVAILABLE'});
   assert.equal(sends,0);assert.equal((await db.prepare('SELECT state FROM messaging_outbox').first()).state,'rejected');
+});
+
+
+test('finite dormant campaign sends the exact reviewed tone once and never accepts changed tone', async t => {
+  const h=await harness(t);
+  const controls=await h.community().controls(h.session);
+  await h.community().command(h.session,{action:'settings',revision:controls.revision,policy:{...controls.policy,tone:'concise'}});
+  const job=await h.prepare();assert.equal(job.body,COMMUNITY_TONES.concise.welcome);
+  await h.activate([job]);
+  assert.equal((await h.delivery(false).process(h.work(job))).state,'disabled');assert.equal(h.state.sends,0);
+  assert.equal((await h.delivery().process(h.work(job))).delivery,'verified');
+  assert.equal(h.state.messages.get('license-a')[0].body,job.body);
+  await h.delivery().process(h.work(job));assert.equal(h.state.sends,1);
+  const second=await harness(t);
+  const approved=await second.prepare();await second.activate([approved]);
+  const saved=await second.community().controls(second.session);
+  await second.community().command(second.session,{action:'settings',revision:saved.revision,policy:{...saved.policy,tone:'warm'}});
+  assert.equal((await second.delivery().process(second.work(approved))).delivery,'suppressed');
+  assert.equal(second.state.sends,0);
 });

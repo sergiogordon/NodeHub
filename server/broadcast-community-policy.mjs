@@ -5,7 +5,21 @@ export const COMMUNITY_TEMPLATES = Object.freeze({
   check_in: 'How is your node setup going? If anything is getting in the way, you can reply here for help.',
   useful_followup: 'If you still need help with your node, reply here with what you are seeing. I will leave you some space after this check-in.',
 });
-export const COMMUNITY_DEFAULTS = Object.freeze({ enabled: false, paused: false, timezone: 'UTC', weekdays: [1, 3, 5], quietStart: '22:00', quietEnd: '08:00',
+export const COMMUNITY_TONES = Object.freeze({
+  neutral: COMMUNITY_TEMPLATES,
+  warm: Object.freeze({
+    welcome: 'Welcome! I am glad you are here. If you need help setting up your node, reply here and we can work through it together.',
+    check_in: 'I hope your node setup is going well. If anything is getting in the way, reply here and I will help you work through it.',
+    useful_followup: 'If you still need a hand with your node, reply here with what you are seeing. I will give you space after this check-in.',
+  }),
+  concise: Object.freeze({
+    welcome: 'Welcome! Need help setting up your node? Reply here with your question.',
+    check_in: 'Need help with your node setup? Reply here with what is getting in the way.',
+    useful_followup: 'Still need help with your node? Reply here with what you are seeing. I will pause check-ins after this message.',
+  }),
+});
+export const communityTemplates = policy => COMMUNITY_TONES[policy.tone ?? 'neutral'];
+export const COMMUNITY_DEFAULTS = Object.freeze({ tone: 'neutral', enabled: false, paused: false, timezone: 'UTC', weekdays: [1, 3, 5], quietStart: '22:00', quietEnd: '08:00',
   cadenceDays: 7, followupDays: 7, secondPauseDays: 30, sharedCooldownHours: 72, perRecipientWeek: 1,
   dailyLimit: 5, cumulativeLimit: 20, inferenceDailyMicroUsd: 0, inferenceCumulativeMicroUsd: 0, knowledgeVersion: COMMUNITY_KNOWLEDGE_VERSION });
 export const communityFailure = (code, status = 400) => Object.assign(new Error(code), { code, status });
@@ -13,16 +27,23 @@ export const communityId = value => typeof value === 'string' && /^[A-Za-z0-9_-]
 const integer = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
 const TIME = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 export function validateCommunityPolicy(raw) {
+  // Older clients may omit tone; extra fields still fail closed.
+  if (raw && !Array.isArray(raw) && !Object.hasOwn(raw, 'tone')) raw = {...raw, tone:'neutral'};
   if (!raw || Array.isArray(raw) || Object.keys(raw).sort().join(',') !== Object.keys(COMMUNITY_DEFAULTS).sort().join(',')
-    || typeof raw.enabled !== 'boolean' || typeof raw.paused !== 'boolean' || typeof raw.timezone !== 'string' || raw.timezone.length > 80
+    || typeof raw.tone !== 'string' || !Object.hasOwn(COMMUNITY_TONES, raw.tone) || typeof raw.enabled !== 'boolean' || typeof raw.paused !== 'boolean' || typeof raw.timezone !== 'string' || raw.timezone.length > 80
     || !Array.isArray(raw.weekdays) || !raw.weekdays.length || raw.weekdays.length > 7 || new Set(raw.weekdays).size !== raw.weekdays.length || raw.weekdays.some(v => !integer(v, 0, 6))
     || !TIME.test(raw.quietStart) || !TIME.test(raw.quietEnd) || raw.quietStart === raw.quietEnd
-    || !integer(raw.cadenceDays, 1, 90) || !integer(raw.followupDays, 1, 90) || !integer(raw.secondPauseDays, 7, 365)
+    || !integer(raw.cadenceDays, 1, 90) || !integer(raw.followupDays, 7, 90) || !integer(raw.secondPauseDays, 30, 365)
     || !integer(raw.sharedCooldownHours, 24, 720) || !integer(raw.perRecipientWeek, 1, 3) || !integer(raw.dailyLimit, 1, 25) || !integer(raw.cumulativeLimit, 1, 100)
     || !integer(raw.inferenceDailyMicroUsd, 0, 1_000_000) || !integer(raw.inferenceCumulativeMicroUsd, 0, 10_000_000)
     || raw.knowledgeVersion !== COMMUNITY_KNOWLEDGE_VERSION) throw communityFailure('COMMUNITY_POLICY_INVALID');
   try { new Intl.DateTimeFormat('en-US', { timeZone: raw.timezone }).format(0); } catch { throw communityFailure('COMMUNITY_TIMEZONE_INVALID'); }
   return structuredClone(raw);
+}
+// Clamp old saved timing without mutating storage or authorizing outreach.
+export function effectiveCommunityPolicy(raw) {
+  return validateCommunityPolicy({...raw, tone:raw.tone ?? 'neutral',
+    followupDays:Math.max(7, raw.followupDays), secondPauseDays:Math.max(30, raw.secondPauseDays)});
 }
 export function communityLocalTime(now, timezone) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map(p => [p.type, p.value]));
@@ -63,10 +84,10 @@ export function communityEligibility({ policy, contact = {}, messages, supportOp
   if (lastOutgoing && (!lastIncoming || lastOutgoing.at >= lastIncoming.at)) {
     const streak = messages.filter(m => m.isMine && (!lastIncoming || m.at > lastIncoming.at)).length;
     if (streak >= 2 || contact.followupAfter === lastOutgoing.id) {
-      const until = lastOutgoing.at + policy.secondPauseDays * DAY;
+      const until = lastOutgoing.at + Math.max(30, Number.isSafeInteger(policy.secondPauseDays) ? policy.secondPauseDays : 30) * DAY;
       return suppress(now < until ? 'SECOND_NONRESPONSE_PAUSE' : 'WAITING_FOR_REPLY', until > now ? until : null);
     }
-    const until = lastOutgoing.at + policy.followupDays * DAY;
+    const until = lastOutgoing.at + Math.max(7, Number.isSafeInteger(policy.followupDays) ? policy.followupDays : 7) * DAY;
     if (now < until) return suppress('FIRST_NONRESPONSE_COOLDOWN', until);
     return { state: 'review', category: 'useful_followup', reason: 'ONE_USEFUL_FOLLOWUP', nextEligibleAt: null };
   }

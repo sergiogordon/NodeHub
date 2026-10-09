@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { COMMUNITY_DEFAULTS, COMMUNITY_TEMPLATES, COMMUNITY_KNOWLEDGE_VERSION, communityEligibility, communityFailure, communityId, communityLocalTime, communityStopRequested, validateCommunityPolicy } from './broadcast-community-policy.mjs';
+import { COMMUNITY_DEFAULTS, communityTemplates, effectiveCommunityPolicy, COMMUNITY_KNOWLEDGE_VERSION, communityEligibility, communityFailure, communityId, communityLocalTime, communityStopRequested, validateCommunityPolicy } from './broadcast-community-policy.mjs';
 import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -25,7 +25,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
   async function policyFor(session) {
     const tenant = owner(session);
     const record = await store.loadRecord(tenant, 'policy', 'owner');
-    return { ...record, value: record.value ?? { ...COMMUNITY_DEFAULTS, enabled: tenant === defaultEnabledTenantId } };
+    return { ...record, value: effectiveCommunityPolicy(record.value ?? { ...COMMUNITY_DEFAULTS, enabled: tenant === defaultEnabledTenantId }) };
   }
   async function status(session) {
     const policy = await policyFor(session);
@@ -42,7 +42,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
     if (expired) jobs = await store.list(session.tenantId);
     const metrics = await store.metrics(session.tenantId);
     return { revision: policy.revision, policy: policy.value, jobs: jobs.map(publicJob), metrics, unreadReviews: metrics.review ?? 0,
-      liveDispatchEnabled: false, mode: 'human_review', killSwitch, templates: COMMUNITY_TEMPLATES };
+      liveDispatchEnabled: false, mode: 'human_review', killSwitch, templates: communityTemplates(policy.value) };
   }
   async function settings(session, body) {
     exact(body, ['action', 'revision', 'policy']);
@@ -108,7 +108,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
     const job = { jobId: inputHash, inputHash, recipientHash: snap.recipientHash, policyRevision: policy.revision, contactRevision: snap.contact.revision,
       licenseId: snap.target.licenseId, leaseId: snap.target.leaseId, conversationId: snap.target.conversationId, alias: snap.target.alias?.slice(0, 120) ?? null,
       ...decision, nextEligibleAt: decision.nextEligibleAt ? new Date(decision.nextEligibleAt).toISOString() : null,
-      body: decision.category ? COMMUNITY_TEMPLATES[decision.category] : null, knowledgeVersion: COMMUNITY_KNOWLEDGE_VERSION, knowledgeEvidence,
+      body: decision.category ? communityTemplates(policy.value)[decision.category] : null, knowledgeVersion: COMMUNITY_KNOWLEDGE_VERSION, knowledgeEvidence,
       observedAt: new Date(snap.observedAt).toISOString(), messagesHash: hash(snap.messages), dayKey };
     assertSession();
     return publicJob(await store.putJob(session.tenantId, job, policy.value));
@@ -133,7 +133,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
       const decision = decisionFor(snap, policy.value);
       const knowledgeGuard = await knowledge.assertCurrent(session,job.value.knowledgeEvidence);
       if (policy.revision !== job.value.policyRevision || snap.contact.revision !== job.value.contactRevision || snap.recipientHash !== job.value.recipientHash
-        || snap.target.leaseId !== job.value.leaseId || snap.target.conversationId !== job.value.conversationId || hash(snap.messages) !== job.value.messagesHash || decision.state !== 'review' || decision.category !== job.value.category) throw communityFailure('COMMUNITY_RECHECK_REQUIRED', 409);
+        || snap.target.leaseId !== job.value.leaseId || snap.target.conversationId !== job.value.conversationId || hash(snap.messages) !== job.value.messagesHash || decision.state !== 'review' || decision.category !== job.value.category || job.value.body !== communityTemplates(policy.value)[decision.category]) throw communityFailure('COMMUNITY_RECHECK_REQUIRED', 409);
       assertSession();
       return publicJob(await store.transition(job, 'approved', { bindCurrent: true, knowledgeGuard }));
     } catch (error) {
@@ -143,6 +143,17 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
       await store.transition(job, 'suppressed');
       throw error;
     }
+  }
+  async function muteCommand(session, body) {
+    exact(body, ['action', 'contactId', 'muted']);
+    owner(session);
+    if (!/^[a-f0-9]{64}$/.test(body.contactId ?? '') || typeof body.muted !== 'boolean') throw communityFailure('COMMUNITY_CONTACT_INVALID');
+    const record = await store.loadRecord(session.tenantId, 'contact', body.contactId);
+    if (!record.value) throw communityFailure('COMMUNITY_CONTACT_NOT_FOUND', 404);
+    if (!body.muted && record.value.stopRequested) throw communityFailure('COMMUNITY_UNSUBSCRIBE_ACTIVE', 409);
+    // Mute/resume cannot clear the independently recorded support hold.
+    await store.saveRecord(session.tenantId, 'contact', body.contactId, record.revision, {...record.value, muted:body.muted});
+    return status(session);
   }
   async function contactCommand(session, body) {
     exact(body, ['action', 'contactId', 'muted', 'supportHold']);
@@ -158,6 +169,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
     if (body?.action === 'settings') return settings(session, body);
     if (body?.action === 'preview') return preview(session, body, options);
     if (body?.action === 'review') return review(session, body, options);
+    if (body?.action === 'mute') return muteCommand(session, body);
     if (body?.action === 'contact') return contactCommand(session, body);
     throw communityFailure('COMMUNITY_REQUEST_INVALID');
   }
@@ -183,7 +195,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
       snap.contact = {...snap.contact,value:{...snap.contact.value,lastContactAt:job.value.delivery.priorContactAt}};
     } else if (snap.contact.revision !== job.value.contactRevision) throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
     const decision = decisionFor(snap,policy.value);
-    if (policy.revision !== job.value.policyRevision || snap.recipientHash !== job.value.recipientHash || snap.target.leaseId !== job.value.leaseId || snap.target.conversationId !== job.value.conversationId || hash(snap.messages) !== job.value.messagesHash || decision.state !== 'review' || decision.category !== job.value.category || job.value.body !== COMMUNITY_TEMPLATES[decision.category]) throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
+    if (policy.revision !== job.value.policyRevision || snap.recipientHash !== job.value.recipientHash || snap.target.leaseId !== job.value.leaseId || snap.target.conversationId !== job.value.conversationId || hash(snap.messages) !== job.value.messagesHash || decision.state !== 'review' || decision.category !== job.value.category || job.value.body !== communityTemplates(policy.value)[decision.category]) throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
     const knowledgeGuard = await knowledge.assertCurrent(session,job.value.knowledgeEvidence);
     return {...snap,policyValue:policy.value,knowledgeGuard};
   }
