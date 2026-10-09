@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createOwnerBetaSessionProof } from './owner-beta-session-proof.mjs';
+import { createOwnerCommunitySessionProof } from './owner-community-session-proof.mjs';
 import { assertOwnerBetaTesting } from './owner-beta-testing.mjs';
 import { createProviderHttp } from './provider-http.mjs';
 import { betaReadOnlyFetch,assertBetaSafety } from './beta-policy.mjs';
@@ -26,7 +26,7 @@ export function createCommunityBetaContext({env,now=Date.now,fetchImpl=fetch,acc
   assertBetaSafety(env);
   const db=typeof env.DB.withSession==='function'?env.DB.withSession('first-primary'):env.DB;
   const request=createProviderHttp({fetchImpl:betaReadOnlyFetch(fetchImpl),redactTransportErrors:true});
-  const proofs=dependencies?.proofs??createOwnerBetaSessionProof({db,requestUser:request,now});
+  const proofs=dependencies?.proofs??createOwnerCommunitySessionProof({db,requestUser:request,now});
   const proof=await proofs.authorizeCommunity(credentials,owner);
   const testing=await assertOwnerBetaTesting(db,proof.betaAccountId,null,now);
   const session={tenantId:proof.betaAccountId,subjectId:owner.subjectId,walletAddress:owner.walletAddress,accessToken:credentials.accessToken};

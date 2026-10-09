@@ -1,5 +1,5 @@
 --- a/server/owner-beta-application-worker.mjs
 +++ b/server/owner-beta-application-worker.mjs
 @@ -1 +1,2 @@
-+export { OwnerCommunityContext } from './broadcast-community-rpc-workers.mjs';
++export { OwnerCommunityContext } from './broadcast-community-context-worker.mjs';
  import { WorkerEntrypoint } from 'cloudflare:workers';

@@ -1,8 +1,9 @@
-import { createOwnerBetaCanonicalStores } from './owner-beta-canonical-store.mjs';
-import { createOwnerBetaSessionProof } from './owner-beta-session-proof.mjs';
+import { createCommunityCanonicalStores } from './broadcast-community-canonical-store.mjs';
+import { createOwnerCommunitySessionProof } from './owner-community-session-proof.mjs';
 import { createProviderHttp } from './provider-http.mjs';
 import { betaReadOnlyFetch } from './beta-policy.mjs';
 import { createLunaSettings } from './support-ai-settings.mjs';
+import { createGuideService } from './luna-guides.mjs';
 import { createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1CommunityGenerationBudget } from './storage/d1-community-generation-budget.mjs';
 import { createCommunityResponsesProvider } from './broadcast-community-responses.mjs';
@@ -19,13 +20,14 @@ export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl
   if(!exact(raw,['jobId','revision','idempotencyKey'])||!/^[a-f0-9]{64}$/.test(raw.jobId??'')||typeof raw.revision!=='string'||typeof raw.idempotencyKey!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(raw.idempotencyKey))throw communityFailure('COMMUNITY_GENERATION_INVALID');
   if(env.NODEHUB_RELEASE_CHANNEL==='beta'||env.NODEHUB_RELEASE_CHANNEL==='retired-staging')throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);
   const db=typeof env.DB.withSession==='function'?env.DB.withSession('first-primary'):env.DB;
-  const stores=dependencies?.stores??createOwnerBetaCanonicalStores({db,storageKey:env.NODEHUB_STORAGE_KEY,now});
+  const stores=dependencies?.stores??createCommunityCanonicalStores({db,storageKey:env.NODEHUB_STORAGE_KEY,now});
   const owner=await stores.resolveOwner();
-  const proofs=dependencies?.proofs??createOwnerBetaSessionProof({db:env.BETA_PROOF_DB,requestUser:createProviderHttp({fetchImpl:betaReadOnlyFetch(fetchImpl),redactTransportErrors:true}),now});
+  const proofs=dependencies?.proofs??createOwnerCommunitySessionProof({db:env.BETA_PROOF_DB,requestUser:createProviderHttp({fetchImpl:betaReadOnlyFetch(fetchImpl),redactTransportErrors:true}),now});
   const proof=await proofs.authorizeCommunity(credentials,owner);
   const settings=dependencies?.settings??createLunaSettings({store:stores.settingsStore,assertOwner:()=>{},now});
   const runtime=await settings.runtime(owner);
-  const knowledge=dependencies?.knowledge??createKnowledgeService({store:stores.knowledgeStore,assertOwner:()=>{},now,textOnly:true});
+  const guides=dependencies?.knowledge?null:createGuideService({store:stores.guideStore,assertOwner:()=>{},now,textOnly:true});
+  const knowledge=dependencies?.knowledge??createKnowledgeService({store:stores.knowledgeStore,assertOwner:()=>{},now,textOnly:true,readGuidePolicies:(s,r)=>guides.policies(s,r)});
   const snapshot=await knowledge.snapshot(owner),knowledgeGuard=await knowledge.assertSnapshot(owner,snapshot);
   let ticket;
   const current=async()=>{
