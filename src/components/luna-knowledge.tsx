@@ -88,6 +88,7 @@ const errorText = (cause: unknown) => {
   return (
     (
       {
+        OWNER_BETA_PAUSED: "Beta testing is paused. Start a manual test session in Settings before extracting a visual file. Your published knowledge is kept.",
         ACCOUNT_GOOGLE_ACCEPTANCE_REQUIRED: "Review Privacy choices to allow Google OCR under the current terms. No new OCR transfer was authorized.",
         ACCOUNT_ACCEPTANCE_UNAVAILABLE: "Privacy acceptance could not be checked. Retry when NodeHub is available; OCR is blocked.",
         KNOWLEDGE_CHANGED:
