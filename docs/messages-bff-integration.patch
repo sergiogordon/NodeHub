@@ -1,0 +1,59 @@
+--- a/server/bff.mjs
++++ b/server/bff.mjs
+@@ -70,6 +70,8 @@
+ import { createOpenAIResponsesProvider, createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
+ import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
+ import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
++import { MESSAGE_DRAFT_BATCH_ROUTE } from "./message-draft-batch.mjs";
++import { createMessageDraftBatchApi, messageDraftBatchAvailable } from "./message-draft-batch-api.mjs";
+ import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
+ import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
+ import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
+@@ -1557,6 +1559,19 @@
+       : liveData.readMessagingConversation(session, target),
+   };
+   const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
++  const messageDraftBatch = createMessageDraftBatchApi({
++    db: d1DatabaseFromEnv(env), storageKey: d1DatabaseFromEnv(env) ? requireStorageKey(env) : null,
++    ownerBeta, supportRuns, liveData,
++    available: session => messageDraftBatchAvailable(env, ownerBeta, session),
++    beforeDraft: async (session, item) => {
++      if (communityAccess.allows(session)) {
++        const target = await liveData.readOwnedMessagingTarget(session, { licenseId: item.licenseId, conversationId: item.conversationId });
++        await broadcastCommunity.recordContact(session, target, { supportHold: true });
++      }
++    },
++    assertSession: session => walletSessions.assertCurrentTenantSession(session.tenantId, session),
++    assertDrafting: async session => { if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503); },
++  });
+   const authorizeSupportDelivery = async input => {
+     const run = await authorizeLunaDelivery(input, { runs: supportRuns, settings: lunaSettings, enabled: supportAssistEnabled, selfService: selfServiceLuna });
+     const knowledgeGuard = await lunaKnowledge.assertSnapshot(input.session, run.provenance?.knowledgeSnapshot);
+@@ -2371,6 +2379,27 @@
+       return;
+     }
+ 
++    if (url.pathname === MESSAGE_DRAFT_BATCH_ROUTE) {
++      try {
++        if (fixtureRequest || runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
++        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
++        const session = await walletSessions.requireSession(sessionContext);
++        authorizeAccount(session, "account.read");
++        let data;
++        if (req.method === "GET") data = await messageDraftBatch.read(session, url.searchParams);
++        else {
++          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
++          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
++          if (url.search) throw new ProviderError("MESSAGE_BATCH_QUERY_INVALID", 400);
++          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
++          data = await messageDraftBatch.command(session, await readJsonBody(req, 32 * 1024));
++        }
++        walletSessions.assertCurrentSession(sessionContext, session);
++        json(res, 200, { version: 1, ok: true, route: MESSAGE_DRAFT_BATCH_ROUTE, state: "ok", data }, requestId, allowedOrigin);
++      } catch (error) { json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_BATCH_REQUEST_FAILED"), requestId, allowedOrigin); }
++      return;
++    }
++
+     if (MESSAGE_SCAN_ROUTES.has(url.pathname)) {
+       try {
+         const isStatus = url.pathname === MESSAGE_SCAN_STATUS_ROUTE;

@@ -1,0 +1,15 @@
+.message-batch { --message-batch-column-width: 18rem; display: grid; gap: var(--message-gap); min-width: 0; }
+.message-batch h3 { color: var(--text-strong); }
+.message-batch p { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--message-note-size); line-height: var(--message-reading-line); }
+.message-batch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--message-small-gap); }
+.message-batch-actions label { display: flex; align-items: center; gap: var(--message-small-gap); }
+.message-batch-actions p { flex: 1; }
+.message-batch-actions select { width: auto; }
+.message-batch-list { display: grid; gap: var(--message-small-gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--message-batch-column-width)), 1fr)); }
+.message-batch-list .message-search-result { border-bottom: 1px solid var(--border-soft); min-width: 0; width: 100%; }
+.message-batch-list button[aria-pressed='true'] { background: var(--surface-inset); border-color: var(--border-strong); }
+.message-batch-list small { white-space: normal; overflow-wrap: anywhere; }
+.message-batch-review { display: grid; gap: var(--message-gap); border-top: 1px solid var(--border); padding-top: var(--message-gap); min-width: 0; }
+
+.message-batch .message-workspace-header { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--message-gap); }
+.message-batch .message-workspace-header > div { flex: 1; min-width: 0; }

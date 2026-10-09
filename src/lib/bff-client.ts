@@ -1528,7 +1528,7 @@ export function recordSupportRunCopy(runId: string, signal?: AbortSignal, fetche
 /** Called only by the composer's explicit Send action. Generation never reviews
  * or sends. Capture the edited text once, retain server preview/confirmation
  * binding, and never retry a potentially dispatched confirmation. */
-export async function sendReviewedLicenseMessage(input: { licenseId: string; page: number; body: string; expectedDraftScope: string | null; expectedLatestMessageId: string | null; supportRun?: SupportRun | null }, options: { signal?: AbortSignal; fetcher?: typeof fetch; onDispatch?: () => void } = {}) {
+export async function sendReviewedLicenseMessage(input: { licenseId: string; page: number; body: string; expectedDraftScope: string | null; expectedLatestMessageId: string | null; supportRun?: SupportRun | null; requireApproved?: boolean }, options: { signal?: AbortSignal; fetcher?: typeof fetch; onDispatch?: () => void } = {}) {
   const { licenseId, page, supportRun, expectedDraftScope, expectedLatestMessageId } = input;
   const body = input.body.trim();
   const { signal, fetcher, onDispatch } = options;
@@ -1536,7 +1536,9 @@ export async function sendReviewedLicenseMessage(input: { licenseId: string; pag
   if (!expectedDraftScope) throw new LicenseMessagingError("MESSAGING_TARGET_CHANGED", 409);
   if (supportRun?.availability === "generated") {
     if (supportRun.licenseId !== licenseId || supportRun.deliveryPermission !== "manual_send") throw new LicenseMessagingError("SUPPORT_RUN_DELIVERY_INVALID", 409);
-    await submitSupportRunFeedback(supportRun.runId, body === supportRun.customerDraft?.trim() ? "approved_unchanged" : "approved_edited", body, signal, fetcher);
+    if (input.requireApproved) {
+      if (!supportRun.approvedAt || supportRun.finalReply !== body || supportRun.decision === "rejected") throw new LicenseMessagingError("SUPPORT_RUN_REVIEW_REQUIRED", 409);
+    } else await submitSupportRunFeedback(supportRun.runId, body === supportRun.customerDraft?.trim() ? "approved_unchanged" : "approved_edited", body, signal, fetcher);
     signal?.throwIfAborted();
   }
   const preview = await previewLicenseMessage(licenseId, page, body, signal, fetcher, supportRun?.availability === "generated" ? supportRun.runId : undefined);
