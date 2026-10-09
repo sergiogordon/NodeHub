@@ -19,7 +19,7 @@ import { createD1SupportAISettingsStore } from './storage/d1-support-ai-settings
 import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { createCommunityCanonicalStores,OWNER_BETA_ACCOUNT_ID } from './broadcast-community-canonical-store.mjs';
 import { randomUUID } from 'node:crypto';
-async function harness(t,{messages=[]}={}) {
+async function harness(t,{messages=[{id:"recent-ack",senderUserId:"mock-ulo",body:"Thanks",sentAt:new Date(NOW-86400000).toISOString()}]}={}) {
   const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());
   const session={tenantId:'acct_'+ '22'.repeat(16),subjectId:'mock-owner'};
   const state={now:NOW,calls:[],messages,published:'published-1',support:false,allowed:true,hook:null};
@@ -43,6 +43,8 @@ async function harness(t,{messages=[]}={}) {
   const provider={generate:async packet=>{state.calls.push({phase:'generate',packet});await state.hook?.('generate');return state.output??draft;},
     review:async packet=>{state.calls.push({phase:'review',packet});await state.hook?.('review');return {approved:true,toneAccepted:true,bodyHash:hash(packet.draft.customerDraft)};}};
   const drafting=createCommunityDrafting({store,community,knowledge,budget,provider,assertOwner:owner,accepted:true,now:()=>state.now});
+  const controls=await community.controls(session);
+  await community.command(session,{action:'settings',revision:controls.revision,policy:{...controls.policy,cadenceDays:1}});
   const preview=await community.command(session,{action:'preview',licenseId:'mock-license'});
   const input={jobId:preview.jobId,revision:preview.revision,idempotencyKey:'attempt-one'};
   return {db,session,state,store,knowledge,community,runStore,budget,drafting,preview,input};
@@ -78,7 +80,7 @@ test('two-D1 runtime generates from beta-loaded sources, reserves canonical ledg
  assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,1);
  assert.equal((await h.db.prepare('SELECT count(*) AS n FROM support_runs').first()).n,0);
  assert.equal((await h.db.prepare('SELECT state FROM owner_beta_community_tickets').first()).state,'completed');
- assert.deepEqual(h.state.calls[0].packet.transcript,[]);assert.equal(h.state.calls[0].request.store,false);
+ assert.deepEqual(h.state.calls[0].packet.transcript.map(m=>m.id),["recent-ack"]);assert.equal(h.state.calls[0].request.store,false);
  const approved=await h.community.command(h.session,{action:'review',jobId:result.jobId,revision:result.revision,decision:'approve'});assert.equal(approved.state,'approved');
  await assert.rejects(h.api.generate(h.credentials,{...h.input,revision:result.revision,idempotencyKey:'other'}));assert.equal(h.state.calls.length,2);
 });
@@ -129,7 +131,7 @@ for(const change of ['session','consent','testing'])test(`${change} at final SQL
 });
 
 for(const support of [false,true])test(`default beta provider reads include transient bearer and persisted support=${support} is observed`,async t=>{
- const h=await runtimeHarness(t),record={conversation:{id:'mock-thread',licenseId:'mock-license',leaseId:'mock-lease',unoUserId:h.owner.subjectId,uloUserId:'mock-ulo',unoBlockedAt:null,uloBlockedAt:null,createdAt:new Date(NOW-86400000).toISOString(),updatedAt:new Date(NOW-86400000).toISOString()},userRole:'uno',myOptIn:true,theirOptIn:true,isArchived:false,hasMore:false,messages:[]};let reads=0;
+ const h=await runtimeHarness(t),record={conversation:{id:'mock-thread',licenseId:'mock-license',leaseId:'mock-lease',unoUserId:h.owner.subjectId,uloUserId:'mock-ulo',unoBlockedAt:null,uloBlockedAt:null,createdAt:new Date(NOW-86400000).toISOString(),updatedAt:new Date(NOW-86400000).toISOString()},userRole:'uno',myOptIn:true,theirOptIn:true,isArchived:false,hasMore:false,messages:h.state.messages};let reads=0;
  const fetchImpl=async(url,init)=>{reads++;assert.equal(init.headers.authorization,'Bearer synthetic-only');const path=new URL(url).pathname;
   if(path.endsWith('licenses_get_all_ids'))return Response.json([{id:'mock-license',alias:'Synthetic',isBound:true,isLeased:true,attested:null}]);
   if(path.endsWith('licenses_get_licenses'))return Response.json([{id:'mock-license',ownerWalletAddress:h.owner.walletAddress,isLeased:true,leaseUserId:'mock-ulo',flagged:false}]);
@@ -152,7 +154,7 @@ test('default production owner/key/knowledge/SQL budget adapters execute against
  await h.canonical.prepare('INSERT INTO organizations(id,account_id,name,created_at) VALUES(?,?,?,?)').bind(org,h.owner.tenantId,'Synthetic',stamp).run();
  await h.canonical.prepare("INSERT INTO organization_members(organization_id,account_id,subject_id,wallet_address,role,created_at) VALUES(?,?,?,?,'owner',?)").bind(org,h.owner.tenantId,h.owner.subjectId,h.owner.walletAddress,stamp).run();
  const settings=createD1SupportAISettingsStore({db:h.canonical,storageKey:'cd'.repeat(32)});
- await settings.save(h.owner.tenantId,h.owner.subjectId,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'synthetic-key',termsVersion:LUNA_TERMS.version});
+ await settings.save(h.owner.tenantId,h.owner.subjectId,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'synthetic-key',termsVersion:"luna-self-service-2026-10-09-v2"});
  const adapter=createCommunityCanonicalStores({db:h.canonical,storageKey:'cd'.repeat(32),now:()=>NOW});assert.equal(adapter.runStore,undefined);assert.equal(adapter.settingsStore.save,undefined);assert.equal(adapter.knowledgeStore.save,undefined);
  const api=createCommunityProductionApi({env:{DB:h.canonical,NODEHUB_STORAGE_KEY:'cd'.repeat(32),OWNER_COMMUNITY_GENERATION:'1'},context:h.context,accepted:true,now:()=>NOW,dependencies:{proofs:h.proofs,provider:h.provider}});
  const result=await api.generate(h.credentials,h.input);assert.equal(result.state,'review');assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,1);

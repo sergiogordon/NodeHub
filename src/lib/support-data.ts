@@ -1,4 +1,4 @@
-export type SupportWindow = { hours: 48; startAt: string; endAt: string };
+export type SupportWindow = { hours: 48 | 72; startAt: string; endAt: string };
 export type SupportFact<T> = { state: "available" | "unknown"; value: T | null; reason?: string; source?: string; scope?: string; readAt?: string; observedAt?: string | null };
 export type SupportDailyRow = { date: string; uptime: number | null; rewardMicros: string; allocationCount: number; recordedTaskBuckets: string[] };
 export type SupportWithdrawal = { amountMicros: string; requestedAt: string; completedAt: string | null; failedAt: string | null; status: "completed" | "failed" | "pending" };
@@ -14,7 +14,7 @@ const time = (value: unknown): value is string => typeof value === "string" && v
 const amount = (value: unknown) => typeof value === "string" && /^-?\d{1,128}$/.test(value);
 const code = (value: unknown) => typeof value === "string" && /^[A-Z_]{1,96}$/.test(value);
 export function validSupportWindow(value: unknown): value is SupportWindow {
-  return record(value) && value.hours === 48 && time(value.startAt) && time(value.endAt) && Date.parse(value.endAt) - Date.parse(value.startAt) === 48 * 3600000;
+  return record(value) && (value.hours === 48 || value.hours === 72) && time(value.startAt) && time(value.endAt) && Date.parse(value.endAt) - Date.parse(value.startAt) === value.hours * 3600000;
 }
 
 function fact(value: unknown, scope: string, validate: (value: unknown) => boolean) {

@@ -9,7 +9,7 @@ const messages = [
   { id: "m2", senderUserId: "ulo-1", sentAt: "2026-09-29T10:01:00.000Z", body: "Why are my rewards low?" },
 ];
 
-function harness({ rows = messages, conversationId = "conversation-1", leaseId = "lease-1", uloUserId = "ulo-1", eligible = true, manualSendEnabled = false, onPrepare = () => {}, clock = () => Date.parse("2026-09-29T11:00:00.000Z"), onTarget = () => {} } = {}) {
+function harness({ rows = messages, conversationId = "conversation-1", leaseId = "lease-1", uloUserId = "ulo-1", eligible = true, manualSendEnabled = false, contextHours = 48, onPrepare = () => {}, clock = () => Date.parse("2026-09-29T11:00:00.000Z"), onTarget = () => {} } = {}) {
   const store = createInMemorySupportBrainStore();
   const calls = [];
   const target = { licenseId: "license-1", conversationId, leaseId, eligibility: { isEligible: eligible, uloUserId: "ulo-1" } };
@@ -19,7 +19,7 @@ function harness({ rows = messages, conversationId = "conversation-1", leaseId =
     await onPrepare({ target, conversation });
     return { state: "hold", draft: "I can help with that.\n\nRegards", summary: "Low rewards", decision: { route: "review", reason: "Jev unavailable" }, provenance: { draftId: "draft-1", provider: "openai-responses", modelVersion: "gpt-6-luna", policyVersionIds: ["low-rewards:ccv-2026-09-29"], evidenceIds: [] } };
   } };
-  const service = createSupportRuns({ store, brain, loadTarget: async () => { onTarget({ target, conversation }); return target; }, loadConversation: async () => conversation, manualSendEnabled, now: clock });
+  const service = createSupportRuns({ store, brain, loadTarget: async () => { onTarget({ target, conversation }); return target; }, loadConversation: async () => conversation, manualSendEnabled, contextHours, now: clock });
   return { service, calls, store, target, conversation };
 }
 
@@ -217,4 +217,17 @@ test("reviewed delivery rechecks eligibility, opt-in, archive and blocks", async
     await assert.rejects(h.service.authorizeDelivery({ session, runId: run.runId, licenseId: "license-1", body: run.customerDraft }), /SUPPORT_RUN_DELIVERY_INVALID/);
     assert.equal((await h.store.getRun("ccv", run.runId)).verifiedSentAt, null);
   }
+});
+
+for (const change of ['late-arrival','body-edit','window-expiry']) test(`72h draft reuse rejects ${change} despite unchanged newest ID`, async () => {
+  let now = Date.parse('2026-10-02T10:01:00Z');
+  const h=harness({contextHours:72,clock:()=>now,manualSendEnabled:true});
+  const run=await h.service.create({session,licenseId:'license-1',conversationId:'conversation-1',idempotencyKey:'context-digest'});
+  assert.equal(run.availability,'generated');assert.equal(run.historyWindow.hours,72);
+  if(change==='late-arrival')h.conversation.messages.push({id:'late',senderUserId:'ulo-1',sentAt:'2026-09-30T10:00:00Z',body:'Another recent diagnostic detail'});
+  if(change==='body-edit')h.conversation.messages[1].body='Changed actual question';
+  if(change==='window-expiry')now+=1;
+  await assert.rejects(h.service.feedback({session,runId:run.runId,decision:'approved_unchanged',finalReply:run.customerDraft}),{code:'SUPPORT_RUN_STALE_INPUT'});
+  await assert.rejects(h.service.create({session,licenseId:"license-1",conversationId:"conversation-1",idempotencyKey:"context-digest"}),{code:"SUPPORT_RUN_STALE_INPUT"});
+  assert.equal(h.calls.length,1);
 });

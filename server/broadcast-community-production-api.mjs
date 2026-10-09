@@ -2,7 +2,7 @@ import { createCommunityCanonicalStores } from './broadcast-community-canonical-
 import { createOwnerCommunitySessionProof } from './owner-community-session-proof.mjs';
 import { createProviderHttp } from './provider-http.mjs';
 import { betaReadOnlyFetch } from './beta-policy.mjs';
-import { createLunaSettings } from './support-ai-settings.mjs';
+import { createLunaSettings, LUNA_CONTEXT_72H_TERMS_VERSION } from './support-ai-settings.mjs';
 import { createGuideService } from './luna-guides.mjs';
 import { createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1CommunityGenerationBudget } from './storage/d1-community-generation-budget.mjs';
@@ -24,7 +24,7 @@ export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl
   const owner=await stores.resolveOwner();
   const proofs=dependencies?.proofs??createOwnerCommunitySessionProof({db:env.BETA_PROOF_DB,requestUser:createProviderHttp({fetchImpl:betaReadOnlyFetch(fetchImpl),redactTransportErrors:true}),now});
   const proof=await proofs.authorizeCommunity(credentials,owner);
-  const settings=dependencies?.settings??createLunaSettings({store:stores.settingsStore,assertOwner:()=>{},now});
+  const settings=dependencies?.settings??createLunaSettings({store:stores.settingsStore,assertOwner:()=>{},now,requiredTermsVersion:LUNA_CONTEXT_72H_TERMS_VERSION});
   const runtime=await settings.runtime(owner);
   const guides=dependencies?.knowledge?null:createGuideService({store:stores.guideStore,assertOwner:()=>{},now,textOnly:true});
   const knowledge=dependencies?.knowledge??createKnowledgeService({store:stores.knowledgeStore,assertOwner:()=>{},now,textOnly:true,readGuidePolicies:(s,r)=>guides.policies(s,r)});

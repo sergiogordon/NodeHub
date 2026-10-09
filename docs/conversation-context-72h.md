@@ -1,0 +1,15 @@
+# Rolling conversation context — staged, not activated
+
+The private owner beta Messages path requests an explicit 72-hour UTC window. The public support helper/service default remains 48 hours and public Luna settings/disclosure remain version `luna-self-service-2026-10-02-v1`. Legacy 48-hour terminal diagnostics remain readable; old public drafts retain their existing approval/copy semantics. New 72-hour runs bind the full selected conversation digest, not merely its newest ID. Late arrival, edited body, rolling cutoff expiry, and changed participant/lease invalidate reuse, approval, copy and delivery. Private model transport checks that fresh digest before each provider operation, including token counting and tone review. Idempotent create cannot replay a stale generated draft.
+
+Community uses only actual messages in the inclusive rolling 72-hour interval for model transcript and published-knowledge retrieval. Empty recent context blocks inference with `COMMUNITY_RECENT_ACTIVITY_REQUIRED`; it does not revive old context or fabricate an inbound. Existing deterministic preview templates remain available under their existing safety guards. Complete bounded conversation history still controls STOP, mute, support suppression, nonresponse streaks, 7/30-day timing, and contact cooldown. Selected digest is bound across generation phases, beta ticket checks, review and delivery; policy/tone/template and knowledge revisions keep their existing fences.
+
+No general cache or recipient message-template architecture is implemented. No records are deleted, no published knowledge is trimmed, and no migrations/dependencies/flags/grants/providers/budgets are changed.
+
+## Consent and release blocker
+
+The proposed required private generation scope is `luna-self-service-2026-10-09-v2`. Private Messages and Community generation fail closed against existing v1 canonical consent before reservation/provider calls. `createLunaSettings.requiredTermsVersion` is scoped; its default remains v1. Status reports private generation unavailable for the old receipt. Beta shows a factual pending-consent notice; public enable remains v1. Historical reads select the stored run's original scope.
+
+There is deliberately no v2 acceptance/enable path in this package. Writing v2 over the canonical v1 receipt would disable the unchanged production public v1 runtime. The release owner must review coordinated compatible consent/paired production activation before any 72-hour provider disclosure. Do not deploy and infer authorization from current v1 settings, and do not manually rewrite the receipt. A future enable path requires explicitly reviewed scope and truthful disclosure, with original keys/budgets/settings preserved.
+
+Paired production assembly must retain its public graph defaults and canonical v1 semantics while adding only the reviewed private graph changes. Inspect shared `support-context-window`, `support-runs`, and `support-ai-settings` dependencies and verify legacy public 48-hour behavior plus the private v2 fail-closed gate. No live activation has occurred in this worktree.

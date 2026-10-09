@@ -1,3 +1,4 @@
+import { communityGenerationContext } from './community-context-window.mjs';
 import { createHash } from 'node:crypto';
 import { createOwnerCommunitySessionProof } from './owner-community-session-proof.mjs';
 import { assertOwnerBetaTesting } from './owner-beta-testing.mjs';
@@ -49,20 +50,22 @@ export function createCommunityBetaContext({env,now=Date.now,fetchImpl=fetch,acc
   if(!ticket||ticket.row.state!=='claimed'||ticket.row.expires_at<=now()||ticket.value.sessionId!==c.proof.sessionId||ticket.value.sessionUpdatedAt!==c.proof.sessionUpdatedAt||ticket.value.acceptanceRevision!==c.proof.acceptanceRevision||ticket.value.testingRevision!==c.testing.revision)throw communityFailure('COMMUNITY_GENERATION_TICKET_CHANGED',409);
   const job=await c.store.loadJob(c.session.tenantId,ticket.row.job_id);
   if(job?.row.revision!==ticket.value.jobRevision)throw communityFailure('COMMUNITY_STATE_CHANGED',409);
-  await c.community.draftingCheck(c.session,job);await c.knowledge.assertCurrent(c.session,job.value.knowledgeEvidence);await c.current();
+  const snap=await c.community.draftingCheck(c.session,job);
+  if(hash(communityGenerationContext(snap.messages,now()).messages)!==ticket.value.contextHash)throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
+  await c.knowledge.assertCurrent(c.session,job.value.knowledgeEvidence);await c.current();
   return {...c,ticket,job};
  }
  async function claim(credentials,owner,raw) {
   if(!exact(raw,['jobId','revision','idempotencyKey'])||!/^[a-f0-9]{64}$/.test(raw.jobId??'')||typeof raw.idempotencyKey!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(raw.idempotencyKey))throw communityFailure('COMMUNITY_GENERATION_INVALID');
   const c=await access(credentials,owner);let job=await c.store.loadJob(c.session.tenantId,raw.jobId);
   if(!job?.value||job.row.revision!==raw.revision||job.value.generation)throw communityFailure('COMMUNITY_STATE_CHANGED',409);
-  const snap=await c.community.draftingCheck(c.session,job),knowledge=await c.knowledge.draftingContext(c.session,snap.messages,job.value.knowledgeEvidence);
-  const packet={purpose:'community_generation',category:job.value.category,tone:snap.policyValue.tone,policies:knowledge.policies,
-   transcript:snap.messages.map(m=>({id:m.id,body:m.body,isMine:m.isMine,at:m.at})),activity:{source:'conversation',deviceState:'unknown',rewardState:'unknown'}};
+  const snap=await c.community.draftingCheck(c.session,job),recent=communityGenerationContext(snap.messages,now()).messages,knowledge=await c.knowledge.draftingContext(c.session,recent,job.value.knowledgeEvidence);
+  const packet={purpose:'community_generation',contextHours:72,category:job.value.category,tone:snap.policyValue.tone,policies:knowledge.policies,
+   transcript:recent.map(m=>({id:m.id,body:m.body,isMine:m.isMine,at:m.at})),activity:{source:'conversation',deviceState:'unknown',rewardState:'unknown'}};
   if(new TextEncoder().encode(JSON.stringify(packet)).byteLength>64000)throw communityFailure('COMMUNITY_GENERATION_INPUT_TOO_LARGE',409);
   job=await c.store.claimReview(job);
   const ticket=await c.tickets.claim(c.session.tenantId,job,{sessionId:c.proof.sessionId,sessionUpdatedAt:c.proof.sessionUpdatedAt,acceptanceRevision:c.proof.acceptanceRevision,
-   testingRevision:c.testing.revision,jobRevision:job.row.revision,requestedKey:raw.idempotencyKey,packet},c.fence);
+   testingRevision:c.testing.revision,jobRevision:job.row.revision,requestedKey:raw.idempotencyKey,contextHash:hash(recent),packet},c.fence);
   await checked(credentials,owner,ticket.row.ticket_id);
   return {ticketId:ticket.row.ticket_id,packet,betaAccountId:c.session.tenantId,job:{row:{tenant_id:owner.tenantId,job_id:job.row.job_id,revision:job.row.revision,policy_revision:job.row.policy_revision,contact_revision:job.row.contact_revision},value:{conversationId:job.value.conversationId,licenseId:job.value.licenseId,messagesHash:job.value.messagesHash,knowledgeEvidence:job.value.knowledgeEvidence}},proof:{sessionId:c.proof.sessionId,sessionUpdatedAt:c.proof.sessionUpdatedAt,acceptanceRevision:c.proof.acceptanceRevision,testingRevision:c.testing.revision}};
  }
@@ -71,7 +74,7 @@ export function createCommunityBetaContext({env,now=Date.now,fetchImpl=fetch,acc
   const c=await checked(credentials,owner,id),packet=c.ticket.value.packet;
   if(!exact(result,['draft','review','reservationId'])||!validateCommunityGeneratedDraft(result.draft,packet)||!exact(result.review,['approved','toneAccepted','bodyHash'])||result.review.approved!==true||result.review.toneAccepted!==true||result.review.bodyHash!==hash(result.draft.customerDraft)||!/^[a-f0-9-]{36}$/.test(result.reservationId))throw communityFailure('COMMUNITY_GENERATION_UNSAFE',409);
   const guard=await c.knowledge.assertCurrent(c.session,c.job.value.knowledgeEvidence);
-  c.job.value={...c.job.value,body:result.draft.customerDraft,generation:{purpose:'community_generation',state:'reviewed',reservationId:result.reservationId,bodyHash:hash(result.draft.customerDraft),tone:packet.tone,policyRevision:c.job.row.policy_revision,messagesHash:c.job.value.messagesHash,snapshotId:c.job.value.knowledgeEvidence.snapshotId}};
+  c.job.value={...c.job.value,body:result.draft.customerDraft,generation:{purpose:'community_generation',state:'reviewed',reservationId:result.reservationId,bodyHash:hash(result.draft.customerDraft),contextHours:72,contextHash:c.ticket.value.contextHash,tone:packet.tone,policyRevision:c.job.row.policy_revision,messagesHash:c.job.value.messagesHash,snapshotId:c.job.value.knowledgeEvidence.snapshotId}};
   const landed=await c.store.transition(c.job,'review',{bindCurrent:true,knowledgeGuard:guard,communityContextFence:c.fence});
   await c.tickets.finish(c.ticket,'completed',{jobRevision:landed.row.revision,reservationId:result.reservationId});await c.current();
   return (await c.community.status(c.session)).jobs.find(j=>j.jobId===landed.row.job_id);

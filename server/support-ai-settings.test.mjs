@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
-import { createLunaSettings, LUNA_TERMS, parseLunaSettingsCommand, verifyLunaModelAccess } from "./support-ai-settings.mjs";
+import { createLunaSettings, LUNA_TERMS, LUNA_CONTEXT_72H_TERMS_VERSION, parseLunaSettingsCommand, verifyLunaModelAccess } from "./support-ai-settings.mjs";
 
 const KEY = "sk-" + "synthetic-key-only-for-tests";
 const SESSION = { tenantId: "acct_settings_one", subjectId: "owner-one" };
@@ -112,4 +112,14 @@ test("owner assertion and missing durable storage stop all credential operations
   const h = await harness(t, { assertOwner: () => { throw Object.assign(new Error("LUNA_OWNER_REQUIRED"), { code: "LUNA_OWNER_REQUIRED", status: 403 }); } });
   await assert.rejects(h.save(), { code: "LUNA_OWNER_REQUIRED" }); assert.equal(h.calls.length, 0);
   await assert.rejects(createLunaSettings().command(SESSION, { action: "save_key", revision: null, apiKey: KEY }), { code: "LUNA_STORAGE_UNAVAILABLE" });
+});
+
+test('private72h requires new consent without mutating or disabling public48h receipt', async t => {
+ const h=await harness(t);const saved=await h.save();await h.service.command(SESSION,enable(saved.revision));
+ const before=await h.store.load(SESSION.tenantId,SESSION.subjectId);
+ const scoped=createLunaSettings({store:h.store,now,requiredTermsVersion:LUNA_CONTEXT_72H_TERMS_VERSION});
+ await assert.rejects(scoped.runtime(SESSION),{code:'SUPPORT_ASSIST_DISABLED'});
+ assert.deepEqual(await h.store.load(SESSION.tenantId,SESSION.subjectId),before);
+ assert.equal((await h.service.runtime(SESSION)).termsVersion,LUNA_TERMS.version);
+ assert.throws(()=>parseLunaSettingsCommand({...enable(before.revision),termsVersion:LUNA_CONTEXT_72H_TERMS_VERSION}),{code:'LUNA_CONSENT_REQUIRED'});
 });

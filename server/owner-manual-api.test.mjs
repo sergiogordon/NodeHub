@@ -16,7 +16,7 @@ import { createD1SupportBrainStore } from './storage/d1-support-brain-store.mjs'
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
 import { createKnowledgeService } from './luna-knowledge.mjs';
-import { LUNA_TERMS } from './support-ai-settings.mjs';
+import { LUNA_CONTEXT_72H_TERMS_VERSION } from './support-ai-settings.mjs';
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
 
 // Entirely synthetic identities, bearer, credential and upstream responses.
@@ -60,7 +60,7 @@ async function harness(t, { resumed = true } = {}) {
   betaSessions.persist(); await betaSessions.flush();
   await receipt(betaDb, stamp);
   const settingsStore = createD1SupportAISettingsStore({ db: canonicalDb, storageKey: CANONICAL_KEY });
-  let settings = { revision: randomUUID(), updatedAt: stamp, enabled: true, apiKey: MODEL_KEY, termsVersion: LUNA_TERMS.version, accessVerifiedAt: stamp, consentAcceptedAt: stamp };
+  let settings = { revision: randomUUID(), updatedAt: stamp, enabled: true, apiKey: MODEL_KEY, termsVersion: LUNA_CONTEXT_72H_TERMS_VERSION, accessVerifiedAt: stamp, consentAcceptedAt: stamp };
   await settingsStore.save(OWNER.tenantId, OWNER.subjectId, null, settings);
   const canonicalKnowledge = createKnowledgeService({ store: createD1KnowledgeStore({ db: canonicalDb, storageKey: CANONICAL_KEY }), now, textOnly: true, assertOwner: s => assert.equal(s.tenantId, OWNER.tenantId) });
   const betaKnowledge = createKnowledgeService({ store: createD1KnowledgeStore({ db: betaDb, storageKey: BETA_KEY }), now, textOnly: true, assertOwner: s => assert.equal(s.tenantId, BETA_ID) });
@@ -96,7 +96,7 @@ async function harness(t, { resumed = true } = {}) {
       case 'get_lease_id_by_license': return Response.json({ leaseCode: 'local-lease', startAt: '2026-09-01T00:00:00Z', endAt: '2027-09-01T00:00:00Z', sharePercentage: 37, minUptimePercentage: 60 });
       case 'messaging_conversation_get_for_lease': return Response.json(conversation());
       case 'messaging_contact_eligibility_get': return Response.json([{ activeLeaseId: 'local-lease', conversationId: 'local-conversation', isEligible: true, reason: 'OK', unoUserId: OWNER.subjectId, uloUserId: 'local-customer', unoOptedIn: true, uloOptedIn: true }]);
-      case 'messaging_conversation_get': return Response.json({ conversation: conversation(), userRole: 'uno', myOptIn: true, theirOptIn: true, isArchived: false, hasMore: false, messages: [{ id: state.messageId, conversationId: 'local-conversation', senderUserId: 'local-customer', body: 'How can I check my connection?', sentAt: new Date(state.now - 1000).toISOString(), readAt: null }] });
+      case 'messaging_conversation_get': return Response.json({ conversation: conversation(), userRole: 'uno', myOptIn: true, theirOptIn: true, isArchived: false, hasMore: false, messages: [{ id: state.messageId, conversationId: 'local-conversation', senderUserId: 'local-customer', body: 'How can I check my connection?', sentAt: new Date(state.messageSentAt ?? state.now - 1000).toISOString(), readAt: null }] });
       case 'statistics_license_daily': case 'rewards_get_withdrawals': return Response.json([]);
       case 'kyc_get_status': return Response.json({ status: 'unknown', isVerified: false });
       default: assert.fail('No synthetic provider contract for ' + route);
@@ -558,4 +558,20 @@ test('community purpose reservations count toward native limits but cannot enter
   assert.equal((await h.canonicalDb.prepare('SELECT payload FROM support_runs WHERE run_id=?').bind(reserved.reservationId).first()).payload, untouched);
   assert.equal(await h.count(), 1);
   assert.equal(h.state.modelPackets.length, 0);
+});
+
+test('72h private consent guard rejects current48h receipt before reservation or provider',async t=>{
+ const h=await harness(t);await h.settings({termsVersion:'luna-self-service-2026-10-02-v1'});
+ await assert.rejects(h.api().create(credentials,input('v1-scope-rejected')),{code:'SUPPORT_ASSIST_DISABLED'});
+ assert.equal(await h.count(),0);assert.equal(h.state.calls.filter(c=>c.route==='responses'||c.route==='input_tokens').length,0);
+ assert.equal((await h.api().status(credentials)).enabled,false);
+});
+test('72h private context cutoff between draft and tone blocks all later provider calls',async t=>{
+ const h=await harness(t);h.state.messageSentAt=TIME-72*3600000;
+ h.state.onFetch=async({route,body})=>{if(route==='responses'&&JSON.parse(body.input).phase==='draft')h.state.now+=1;};
+ const result=await h.api().create(credentials,input('phase-context-expiry'));
+ assert.equal(result.availability,'unavailable');assert.equal(result.customerDraft,null);
+ assert.equal(h.state.calls.filter(c=>c.route==='responses').length,1);
+ assert.equal(h.state.calls.filter(c=>c.route==='input_tokens').length,1);
+ assert.equal(await h.count(),1);
 });

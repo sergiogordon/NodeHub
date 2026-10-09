@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { SUPPORT_PILOT, supportPilotForTenant } from "./support-pilot-budget.mjs";
 
+export const LUNA_CONTEXT_72H_TERMS_VERSION = "luna-self-service-2026-10-09-v2";
+
 export const LUNA_SETTINGS_ROUTE = "/api/settings/luna";
 export const LUNA_TERMS = Object.freeze({
   version: "luna-self-service-2026-10-02-v1", provider: "OpenAI", model: "gpt-6-luna",
@@ -58,7 +60,7 @@ export async function verifyLunaModelAccess(apiKey, fetchImpl = fetch) {
   } finally { clearTimeout(timer); }
 }
 
-export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, assertOwner = () => {} } = {}) {
+export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, assertOwner = () => {}, requiredTermsVersion = LUNA_TERMS.version } = {}) {
   const stamp = () => new Date(now()).toISOString();
   function owner(session) {
     assertOwner(session);
@@ -71,7 +73,7 @@ export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, a
     const ids = owner(session);
     const policy = supportPilotForTenant(ids[0]);
     const [record, used] = await Promise.all([store.load(...ids), store.reservedRuns(ids[0])]);
-    return { revision: record?.revision ?? null, keyConfigured: Boolean(record?.apiKey), enabled: record?.enabled === true && record?.termsVersion === LUNA_TERMS.version && ratesCurrent(),
+    return { revision: record?.revision ?? null, keyConfigured: Boolean(record?.apiKey), enabled: record?.enabled === true && record?.termsVersion === requiredTermsVersion && ratesCurrent(),
       accessVerifiedAt: record?.accessVerifiedAt ?? null, consentAcceptedAt: record?.consentAcceptedAt ?? null,
       pricingCurrent: ratesCurrent(), usedRuns: used, remainingRuns: Math.max(0, policy.maxRuns - used), terms: { ...LUNA_TERMS, maxRuns: policy.maxRuns, totalReservationUsd: policy.maxRuns * policy.reservedMicroUsdPerRun / 1_000_000 } };
   }
@@ -99,7 +101,7 @@ export function createLunaSettings({ store, fetchImpl = fetch, now = Date.now, a
   }
   async function runtime(session, expectedRevision = null) {
     const ids = owner(session), record = await store.load(...ids);
-    if (!record?.enabled || !record.apiKey || record.termsVersion !== LUNA_TERMS.version) throw failure("SUPPORT_ASSIST_DISABLED", 503);
+    if (!record?.enabled || !record.apiKey || record.termsVersion !== requiredTermsVersion) throw failure("SUPPORT_ASSIST_DISABLED", 503);
     if (!ratesCurrent()) throw failure("LUNA_PRICING_REVIEW_REQUIRED", 503);
     if (expectedRevision && record.revision !== expectedRevision) throw failure("LUNA_SETTINGS_CHANGED", 409);
     return record;

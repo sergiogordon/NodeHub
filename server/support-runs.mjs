@@ -67,16 +67,18 @@ export function supportConversationScope(parts) {
   return `threadref-${createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 40)}`;
 }
 
+const contextHash = messages => createHash("sha256").update(JSON.stringify(messages.map(m => [m.id,m.sentAt,m.isMine,m.body]))).digest("hex");
+
 function publicRun(run) {
   if (run?.purpose === 'community_generation' || run?.scopeId?.startsWith('community-budget-')) throw failure('SUPPORT_RUN_NOT_FOUND',404);
-  const { tenantId: _tenantId, subjectId: _subjectId, participantId: _participantId, leaseId: _leaseId, conversationId: _conversationId, idempotencyKey: _idempotencyKey, ...publicFields } = run;
+  const { tenantId: _tenantId, subjectId: _subjectId, participantId: _participantId, leaseId: _leaseId, conversationId: _conversationId, idempotencyKey: _idempotencyKey, conversationContextHash: _contextHash, ...publicFields } = run;
   return structuredClone({ ...publicFields, conversationRef: run.scopeId });
 }
 
-export function createSupportRuns({ store, brain, loadTarget, loadConversation, loadSupportData = null, now = Date.now, manualSendEnabled = false, maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
+export function createSupportRuns({ store, brain, loadTarget, loadConversation, loadSupportData = null, now = Date.now, manualSendEnabled = false, maxDailyRuns = SUPPORT_PILOT.maxRuns, contextHours = 48 } = {}) {
   if (!store || typeof store.saveRun !== "function" || typeof store.completeRun !== "function" || typeof store.claimRun !== "function" || typeof store.getRun !== "function" || typeof store.findRunByIdempotency !== "function"
     || !brain || typeof brain.prepare !== "function" || typeof loadTarget !== "function" || typeof loadConversation !== "function"
-    || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > SUPPORT_PILOT.maxRuns) {
+    || ![48,72].includes(contextHours) || !Number.isSafeInteger(maxDailyRuns) || maxDailyRuns < 1 || maxDailyRuns > SUPPORT_PILOT.maxRuns) {
     throw new Error("SUPPORT_RUN_DEPENDENCY_INVALID");
   }
 
@@ -99,7 +101,9 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     const record = await loadConversation(session, target);
     const bound = boundMessages(session, target, run.conversationId, record);
     if (target.leaseId !== run.leaseId || bound.participantId !== run.participantId) throw failure("SUPPORT_RUN_BINDING_INVALID", 409);
-    return { target, record, bound };
+    let contextCurrent=contextHours===48 && !run.conversationContextHash;
+    try { contextCurrent=contextCurrent || run.conversationContextHash === contextHash(selectSupportWindow(bound.ordered,{window:supportContextWindow(clock(), contextHours),hasMore:record.hasMore??null}).messages); } catch { /* Invalid/incomplete current context never authorizes reuse. */ }
+    return { target, record, bound, contextCurrent };
   }
 
   async function create({ session, ...raw }, { assertSession = () => {} } = {}) {
@@ -116,12 +120,12 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     const scope = supportConversationScope([tenantId, session.subjectId, participantId, input.licenseId, target.leaseId, input.conversationId]);
     const prior = await store.findRunByIdempotency(tenantId, scope, input.idempotencyKey);
     if (prior) {
-      if (prior.latestMessageId !== (newest?.id ?? null)) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
+      if (prior.latestMessageId !== (newest?.id ?? null) || prior.availability === "generated" && !(await authorized(session,prior)).contextCurrent) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
       return publicRun(await recover(prior));
     }
     const parent = input.parentRunId ? await store.getRun(tenantId, input.parentRunId) : null;
     if (input.parentRunId && (!parent || parent.scopeId !== scope)) throw failure("SUPPORT_RUN_PARENT_INVALID", 409);
-    const historyWindow = supportContextWindow(now);
+    const historyWindow = supportContextWindow(now,contextHours);
     let windowMessages;
     try { windowMessages = selectSupportWindow(ordered, { window: historyWindow, hasMore: record.hasMore ?? null }).messages; }
     catch (error) { throw failure(error.message, 409); }
@@ -132,7 +136,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       tenantId, subjectId: session.subjectId, participantId, licenseId: input.licenseId, leaseId: target.leaseId,
       conversationId: input.conversationId, scopeId: scope, runId: randomUUID(), idempotencyKey: input.idempotencyKey,
       parentRunId: parent?.runId ?? null, latestMessageId: newest?.id ?? null, unansweredMessageIds: unanswered.map(message => message.id),
-      historyWindow, historyPartial: false,
+      historyWindow, historyPartial: false, conversationContextHash:contextHash(windowMessages),
       availability: "unavailable", reviewReasons: [], deliveryPermission: "prohibited", customerDraft: null,
       summary: "Reply preparation is in progress.", provenance: null, reason: "RUN_IN_PROGRESS",
       approvedAt: null, copiedAt: null, verifiedSentAt: null, decision: null, finalReply: null, createdAt: stamp, updatedAt: stamp,
@@ -161,6 +165,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
             tenantId, threadId: scope, conversationId: input.conversationId, licenseId: input.licenseId,
             participantIdentity: participantId, messages: windowMessages, unansweredMessageIds: unanswered.map(message => message.id),
             historyWindow, historyPartial: runBase.historyPartial,
+            assertContextCurrent: async () => { assertSession(); if (!(await authorized(session,runBase)).contextCurrent) throw failure("SUPPORT_RUN_STALE_INPUT",409); },
             guidance: input.guidance ?? null, evidence: target.supportEvidence ?? {}, supportData: dataView,
           }, { session, assertSession });
         } catch (error) {
@@ -170,7 +175,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       // A long model call can outlive a reply, lease change or permission change.
       const current = await authorized(session, runBase);
       assertSession();
-      if (current.bound.ordered.at(-1)?.id !== newest?.id) {
+      if (!current.contextCurrent || current.bound.ordered.at(-1)?.id !== newest?.id) {
         result = null; reason = "SUPPORT_RUN_STALE_INPUT";
       } else if (conversationRestricted(current.target, current.record, { allowHistorical: true })) {
         result = null; reason ??= "SUPPORT_RUN_STALE_INPUT";
@@ -190,7 +195,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       const run = {
         ...runBase,
         availability, reviewReasons, deliveryPermission, customerDraft, dataView: reason === "SUPPORT_RUN_STALE_INPUT" ? null : dataView,
-        summary: result?.summary ?? (acknowledgementOnly && !reason ? "The latest messages acknowledge operator guidance; no reply is needed." : unanswered.length ? "Draft unavailable" : "No unanswered ULO message in the last 48 hours"),
+        summary: result?.summary ?? (acknowledgementOnly && !reason ? "The latest messages acknowledge operator guidance; no reply is needed." : unanswered.length ? "Draft unavailable" : `No unanswered ULO message in the last ${contextHours} hours`),
         provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : availability === "no_reply" ? unanswered.length ? "NO_REPLY_NEEDED" : "NO_UNANSWERED_MESSAGE_IN_WINDOW" : null),
         settingsRevision: result?.settingsRevision ?? null,
       };
@@ -223,9 +228,9 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     return publicRun(updated);
   }
 
-  function assertCopyPermission(run, { target, record, bound }) {
+  function assertCopyPermission(run, { target, record, bound, contextCurrent }) {
     if (conversationRestricted(target, record) || run.deliveryPermission === "prohibited") throw failure("SUPPORT_RUN_CONVERSATION_RESTRICTED", 409);
-    if (run.availability !== "generated" || bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
+    if (run.availability !== "generated" || !contextCurrent || bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_STALE_INPUT", 409);
   }
 
   async function feedback({ session, runId, decision, finalReply = null }) {
@@ -243,9 +248,9 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
   async function authorizeDelivery({ session, runId, licenseId, body }) {
     const run = await store.getRun(session?.tenantId ?? session?.subjectId, runId);
     if (!run) throw failure("SUPPORT_RUN_NOT_FOUND", 404);
-    const { target, record, bound } = await authorized(session, run);
+    const { target, record, bound, contextCurrent } = await authorized(session, run);
     if (conversationRestricted(target, record)
-      || run.licenseId !== licenseId || run.deliveryPermission !== "manual_send" || run.approvedAt === null
+      || !contextCurrent || run.licenseId !== licenseId || run.deliveryPermission !== "manual_send" || run.approvedAt === null
       || run.finalReply !== body || bound.ordered.at(-1)?.id !== run.latestMessageId) throw failure("SUPPORT_RUN_DELIVERY_INVALID", 409);
     return run;
   }

@@ -11,7 +11,7 @@ import { readMigrationSql } from './storage/migration-fixtures.mjs';
 import { createD1SupportAISettingsStore } from './storage/d1-support-ai-settings.mjs';
 import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
-import { LUNA_TERMS } from './support-ai-settings.mjs';
+import { LUNA_CONTEXT_72H_TERMS_VERSION } from './support-ai-settings.mjs';
 import { OWNER_BETA_ACCOUNT_ID } from './owner-manual-canonical-store.mjs';
 
 test('production wrapper retains the exact default handler and six private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
@@ -89,7 +89,7 @@ test('enabled production wrapper uses two real local D1 bindings and private sna
   const revision=randomUUID(),values=[beta,subject,revision,ACCOUNT_DISCLOSURE.termsVersion,ACCOUNT_DISCLOSURE.privacyVersion,ACCOUNT_DISCLOSURE.googleVersion,'declined',stamp,stamp,'accept_terms'];
   await proof.prepare('INSERT INTO account_acceptance(account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at,action,mutation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(...values,randomUUID()).run();
   await proof.prepare('INSERT INTO account_acceptance_events(account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,recorded_at,action,id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(...values,randomUUID()).run();
-  await createD1SupportAISettingsStore({db:canonical,storageKey:key}).save(OWNER_BETA_ACCOUNT_ID,subject,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'sk-synthetic-local-only',termsVersion:LUNA_TERMS.version,accessVerifiedAt:stamp,consentAcceptedAt:stamp});
+  await createD1SupportAISettingsStore({db:canonical,storageKey:key}).save(OWNER_BETA_ACCOUNT_ID,subject,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'sk-synthetic-local-only',termsVersion:LUNA_CONTEXT_72H_TERMS_VERSION,accessVerifiedAt:stamp,consentAcceptedAt:stamp});
   const reply=await(await mf.dispatchFetch('https://local.test/status')).json();
   assert.equal(reply.ok,true,JSON.stringify(reply));assert.equal(reply.data.enabled,true);assert.equal(reply.data.keyConfigured,true);assert.equal(reply.data.schedulerConnected,false);assert.equal(reply.data.usedRuns,0);assert.deepEqual(reply.data.testing,{paused:true,revision:null,expiresAt:null});assert.equal(reply.data.privateBetaKnowledgeRevision,'synthetic-beta-revision');
   assert.ok(calls.length>0);assert.doesNotMatch(JSON.stringify(reply),/sk-synthetic|synthetic-private-bearer|storageKey|accessToken|stack|cause/);

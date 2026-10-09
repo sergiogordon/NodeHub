@@ -2,7 +2,7 @@ import { readOwnerBetaTesting, assertOwnerBetaTesting } from './owner-beta-testi
 import { OWNER_MANUAL_KEY_PREFIX } from './owner-manual-run-boundary.mjs';
 import { createOwnerManualCanonicalStores } from './owner-manual-canonical-store.mjs';
 import { createOwnerBetaSessionProof } from './owner-manual-session-proof.mjs';
-import { createLunaSettings } from './support-ai-settings.mjs';
+import { createLunaSettings, LUNA_CONTEXT_72H_TERMS_VERSION } from './support-ai-settings.mjs';
 import { createKnowledgeService, retrieveKnowledge } from './luna-knowledge.mjs';
 import { createSupportRuns, parseSupportRunCreate, supportConversationScope } from './support-runs.mjs';
 import { createSupportBrain } from './support-brain.mjs';
@@ -45,8 +45,8 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
     const session = { ...owner, accessToken: credentials.accessToken };
     const ownerCheck = s => { if (s.tenantId !== owner.tenantId || s.subjectId !== owner.subjectId || s.walletAddress !== owner.walletAddress) throw fail('OWNER_BETA_OWNER_REQUIRED', 403); };
     stores = createOwnerManualCanonicalStores({ db: canonicalDb, storageKey, now, betaAccountId: proof.betaAccountId, guard: storeGuard });
-    if (runId) await stores.runStore.getRun(owner.tenantId, runId);
-    settings = createLunaSettings({ store: stores.settingsStore, now, assertOwner: ownerCheck });
+    const existingRun = runId ? await stores.runStore.getRun(owner.tenantId, runId) : null;
+    settings = createLunaSettings({ store: stores.settingsStore, now, assertOwner: ownerCheck, ...(!existingRun || existingRun.historyWindow?.hours===72 ? {requiredTermsVersion:LUNA_CONTEXT_72H_TERMS_VERSION} : {}) });
     const guides = createGuideService({ store: stores.guideStore, assertOwner: ownerCheck, now, textOnly: true });
     const knowledge = createKnowledgeService({ store: stores.knowledgeStore, assertOwner: ownerCheck, now, textOnly: true, readGuidePolicies: (s, refs) => guides.policies(s, refs) });
     current = async () => { await stores.assertOwner(session); await proofService.assertCurrent(proof, owner); };
@@ -76,7 +76,7 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
       const runtime = await settings.runtime(session);
       const canonical = await knowledge.snapshot(session), beta = await privateSnapshot();
       const guard = async () => {
-        await current(); await settings.runtime(session, runtime.revision); await knowledge.assertSnapshot(session, canonical);
+        await current(); await input.assertContextCurrent?.(); await settings.runtime(session, runtime.revision); await knowledge.assertSnapshot(session, canonical);
         const latest = await privateSnapshot();
         if (latest.snapshotId !== beta.snapshotId || latest.sharedRevisionId !== beta.sharedRevisionId || latest.tenantRevisionId !== beta.tenantRevisionId) throw fail('KNOWLEDGE_CHANGED', 409);
       };
@@ -106,7 +106,7 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
       if (key === 'getRun' || key === 'findRunByIdempotency') await validateResult(result);
       return result;
     }]));
-    const runs = createSupportRuns({ store: guardedStore, brain, now, maxDailyRuns: 10, manualSendEnabled: false,
+    const runs = createSupportRuns({ store: guardedStore, brain, now, contextHours:72, maxDailyRuns: 10, manualSendEnabled: false,
       loadTarget: async (s, selection) => { await current(); const t = await live.readOwnedMessagingTarget(s, selection); return { ...t, supportEvidence: supportBrainEvidenceForTarget(t) }; },
       loadConversation: async (s, target) => { await current(); return live.readMessagingConversation(s, target); },
       loadSupportData: async (s, target, window) => { await current(); return live.readOwnedSupportData(s, target, window); } });

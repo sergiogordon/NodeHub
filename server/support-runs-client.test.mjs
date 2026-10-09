@@ -43,12 +43,12 @@ test("expired sessions and cancelled requests cannot become draft data", async (
   assert.equal(calls, 0);
 });
 
-test("client validates the authoritative 48h window and rejects mis-scoped or malformed provider facts", async () => {
-  const historyWindow = { hours: 48, startAt: "2026-09-30T10:00:00Z", endAt: stamp };
+test("client validates the authoritative 72h window and rejects mis-scoped or malformed provider facts", async () => {
+  const historyWindow = { hours: 72, startAt: "2026-09-29T10:00:00Z", endAt: stamp };
   const fact = (value, scope) => ({ state: "available", value, scope, source: "synthetic-provider", readAt: stamp, observedAt: null });
   const unknown = { state: "unknown", value: null, reason: "NOT_EXPOSED_FOR_ULO" };
   const dataView = { version: 1, conversationWindow: historyWindow,
-    dailyLicense: { ...fact([{ date: "2026-10-01", uptime: 0.9, rewardMicros: "1200000", allocationCount: 2, recordedTaskBuckets: ["Synthetic"] }], "authenticated_uno_license_view"), measurementWindow: { startDate: "2026-09-30", endDate: "2026-10-02", timezone: "UTC", granularity: "calendar_day", currentDayMayBePartial: true } },
+    dailyLicense: { ...fact([{ date: "2026-10-01", uptime: 0.9, rewardMicros: "1200000", allocationCount: 2, recordedTaskBuckets: ["Synthetic"] }], "authenticated_uno_license_view"), measurementWindow: { startDate: "2026-09-29", endDate: "2026-10-02", timezone: "UTC", granularity: "calendar_day", currentDayMayBePartial: true } },
     ownerAccount: { kyc: fact({ status: "verified", isVerified: true, isBlocked: false, updatedAt: stamp, verifiedAt: null }, "uno_owner_account"), withdrawals: { ...fact([], "uno_owner_account"), historyPartial: false } },
     ulo: { earnings: unknown, kyc: unknown, withdrawals: unknown, taskInventory: unknown } };
   const result = await createSupportRun(input, undefined, response({ ...run, historyWindow, dataView }));

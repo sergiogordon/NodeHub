@@ -44,6 +44,7 @@ export function OwnerBetaLunaStatus({ onUnauthorized = noop }: { onUnauthorized?
     {status && <>
       <div className="space-y-3 border-b border-[var(--border-soft)] pb-4">
         <h4 className="font-semibold">Manual beta testing</h4>
+        <p className="panel-note">New beta replies and Community generation use only the last 72 hours of conversation. Renewed matching consent and coordinated activation are required; existing 48-hour account consent does not authorize this scope. Published knowledge and older contact safety history are retained.</p>
         <p className="text-sm" role="status">{status.testing.paused ? "Beta drafting is paused." : `Testing enabled until ${new Date(status.testing.expiresAt!).toLocaleString()}. Refresh to check the current state.`}</p>
         <Button variant="outline" size="sm" disabled={loading || changing} onClick={() => void change(!status.testing.paused)}>{changing ? "Updating…" : status.testing.paused ? "Start 1-hour test session" : "Pause beta drafting"}</Button>
         <p className="panel-note">Pausing blocks new drafts and further model calls. A request already sent to the provider cannot be recalled. Existing reservations remain counted; saved drafts and settings are retained. Production scheduling continues unchanged.</p>
