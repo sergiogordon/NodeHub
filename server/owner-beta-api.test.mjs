@@ -1,0 +1,291 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createOwnerBetaApi } from './owner-beta-api.mjs';
+import { createOwnerBetaContext } from './owner-beta-context.mjs';
+import { createOwnerBetaCanonicalStores, OWNER_BETA_ACCOUNT_ID } from './owner-beta-canonical-store.mjs';
+import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
+import { readMigrationSql } from './storage/migration-fixtures.mjs';
+import { createD1SupportAISettingsStore } from './storage/d1-support-ai-settings.mjs';
+import { createD1SupportBrainStore } from './storage/d1-support-brain-store.mjs';
+import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
+import { createKnowledgeService } from './luna-knowledge.mjs';
+import { LUNA_TERMS } from './support-ai-settings.mjs';
+import { ACCOUNT_DISCLOSURE } from '../src/lib/account-disclosure.mjs';
+
+// Entirely synthetic identities, bearer, credential and upstream responses.
+// Two native databases retain their own encryption keys; no network is used.
+const OWNER = Object.freeze({ tenantId: OWNER_BETA_ACCOUNT_ID, subjectId: 'local-broker-owner', walletAddress: '0x' + '12'.repeat(20) });
+const BETA_ID = 'acct_' + '22'.repeat(16), SESSION_ID = 's'.repeat(43);
+const CANONICAL_KEY = 'ab'.repeat(32), BETA_KEY = 'cd'.repeat(32);
+const BEARER = 'synthetic-transient-beta-bearer-only', MODEL_KEY = 'sk-local-synthetic-model-key-only';
+const TIME = Date.parse('2026-10-09T12:00:00.000Z');
+const credentials = Object.freeze({ sessionId: SESSION_ID, accessToken: BEARER });
+const input = (key = 'local-native-one') => ({ licenseId: 'local-license', conversationId: 'local-conversation', expectedLatestMessageId: 'local-question', idempotencyKey: key });
+const identity = () => { const sub = 'web3:ethereum:' + OWNER.walletAddress; return { id: OWNER.subjectId, identities: [{ id: sub, user_id: OWNER.subjectId, provider: 'web3', identity_data: { sub } }] }; };
+
+async function receipt(db, stamp, { action = 'accept_terms', decision = 'declined', retain = false } = {}) {
+  if (!retain) await db.prepare('DELETE FROM account_acceptance_events').run();
+  await db.prepare('DELETE FROM account_acceptance').run();
+  const revision = randomUUID();
+  const values = [BETA_ID, OWNER.subjectId, revision, ACCOUNT_DISCLOSURE.termsVersion, ACCOUNT_DISCLOSURE.privacyVersion, ACCOUNT_DISCLOSURE.googleVersion, decision, stamp, stamp, action];
+  await db.prepare('INSERT INTO account_acceptance(account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at,action,mutation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(...values, randomUUID()).run();
+  await db.prepare('INSERT INTO account_acceptance_events(account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,recorded_at,action,id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(...values, randomUUID()).run();
+}
+async function publish(service, session, text, key) {
+  const status = await service.status(session);
+  const draft = await service.command(session, { action: 'save', revision: status.revision, text });
+  return service.command(session, { action: 'publish', revision: draft.revision, draftId: draft.draft.id, reviewed: true, reviewedIssues: draft.draft.issues, idempotencyKey: key });
+}
+async function harness(t) {
+  const canonicalDb = createSqliteD1(), betaDb = createSqliteD1();
+  for (const db of [canonicalDb, betaDb]) db.exec(readMigrationSql());
+  t.after(() => { canonicalDb.close(); betaDb.close(); });
+  const state = { now: TIME, calls: [], modelPackets: [], tone: true, modelMode: 'safe', onFetch: null, conversationSubject: OWNER.subjectId, licenseWallet: OWNER.walletAddress, messageId: 'local-question' };
+  const now = () => state.now, stamp = new Date(TIME - 1000).toISOString();
+  for (const [db, id] of [[canonicalDb, OWNER.tenantId], [betaDb, BETA_ID]]) await db.prepare("INSERT INTO accounts(id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES(?,?,?,'pilot',?,?)").bind(id, OWNER.subjectId, OWNER.walletAddress, stamp, stamp).run();
+  const org = 'org_' + '33'.repeat(16);
+  await canonicalDb.prepare('INSERT INTO organizations(id,account_id,name,created_at) VALUES(?,?,?,?)').bind(org, OWNER.tenantId, 'Synthetic owner', stamp).run();
+  await canonicalDb.prepare("INSERT INTO organization_members(organization_id,account_id,subject_id,wallet_address,role,created_at) VALUES(?,?,?,?,'owner',?)").bind(org, OWNER.tenantId, OWNER.subjectId, OWNER.walletAddress, stamp).run();
+  await betaDb.prepare('INSERT INTO sessions(id,account_id,unetwork_subject,wallet_address,chain_id,origin,encrypted_access_token,encrypted_refresh_token,access_expires_at,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').bind(SESSION_ID, BETA_ID, OWNER.subjectId, OWNER.walletAddress, 1, 'https://beta.unetworknodes.io', 'opaque-beta-access-never-decrypted-by-broker', 'opaque-beta-refresh-never-decrypted-by-broker', TIME + 3600000, TIME + 7200000, stamp, stamp).run();
+  await receipt(betaDb, stamp);
+  const settingsStore = createD1SupportAISettingsStore({ db: canonicalDb, storageKey: CANONICAL_KEY });
+  let settings = { revision: randomUUID(), updatedAt: stamp, enabled: true, apiKey: MODEL_KEY, termsVersion: LUNA_TERMS.version, accessVerifiedAt: stamp, consentAcceptedAt: stamp };
+  await settingsStore.save(OWNER.tenantId, OWNER.subjectId, null, settings);
+  const canonicalKnowledge = createKnowledgeService({ store: createD1KnowledgeStore({ db: canonicalDb, storageKey: CANONICAL_KEY }), now, textOnly: true, assertOwner: s => assert.equal(s.tenantId, OWNER.tenantId) });
+  const betaKnowledge = createKnowledgeService({ store: createD1KnowledgeStore({ db: betaDb, storageKey: BETA_KEY }), now, textOnly: true, assertOwner: s => assert.equal(s.tenantId, BETA_ID) });
+  await publish(canonicalKnowledge, OWNER, 'Restart the app and check your connection.', 'local-canonical-publish');
+  await publish(betaKnowledge, { ...OWNER, tenantId: BETA_ID }, 'Check your connection and restart the app.', 'local-beta-publish');
+  const conversation = () => ({ id: 'local-conversation', licenseId: 'local-license', leaseId: 'local-lease', unoUserId: state.conversationSubject, uloUserId: 'local-customer', unoBlockedAt: null, uloBlockedAt: null, createdAt: stamp, updatedAt: stamp });
+  const fetchImpl = async (url, options = {}) => {
+    const parsed = new URL(url), route = parsed.pathname.split('/').at(-1);
+    assert.equal(options.redirect, 'manual');
+    assert.ok(['api.unityedge.io', 'api.openai.com'].includes(parsed.hostname), 'Unexpected egress is denied by test transport');
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    state.calls.push({ url: String(url), method: options.method, route, body });
+    if (state.onFetch) await state.onFetch({ route, body, options });
+    if (parsed.hostname === 'api.openai.com') {
+      assert.equal(options.method, 'POST'); assert.equal(options.headers.authorization, 'Bearer ' + MODEL_KEY);
+      assert.ok(['/v1/responses/input_tokens', '/v1/responses'].includes(parsed.pathname));
+      if (route === 'input_tokens') return Response.json({ input_tokens: 16000 });
+      assert.equal(body.model, 'gpt-6-luna'); assert.equal(body.store, false); assert.equal(body.tools, undefined);
+      const packet = JSON.parse(body.input); state.modelPackets.push(packet);
+      const policy = packet.policies.find(p => p.policyId.startsWith('tenant-beta-'));
+      assert.ok(policy, 'Real isolated beta knowledge participates in grounded policy retrieval');
+      const unsafe = state.modelMode === 'unsafe' || state.modelMode === 'unsafe-final' && packet.phase === 'tone_review';
+      const draft = unsafe ? 'Please send your password.' : state.modelMode === 'ungrounded' ? 'Your payment will arrive tomorrow.' : policy.content;
+      const output = { replyNeeded: true, intent: 'general', issueSummary: 'Local connection question', customerDraft: draft, escalationRecommended: false, escalationReason: null, missingFacts: [], usedPolicyIds: [policy.policyId], claimSupport: [{ claim: draft, sourceIds: [policy.policyId] }], toneCheck: { enthusiastic: state.tone, sympathetic: true, naturalSpokenEnglish: true, personableCare: true, revised: false } };
+      return Response.json({ status: 'completed', usage: { input_tokens: 16000, output_tokens: 100 }, output: [{ type: 'message', content: [{ type: 'output_text', text: state.modelMode === 'malformed' ? 'not-json' : JSON.stringify(output) }] }] });
+    }
+    assert.equal(options.headers.authorization, 'Bearer ' + BEARER);
+    if (route === 'user') { assert.equal(options.method, 'GET'); return state.userRedirect ? new Response(null, { status: 302, headers: { location: 'https://forbidden.invalid/' } }) : Response.json(state.user ?? identity()); }
+    assert.equal(options.method, 'POST');
+    switch (route) {
+      case 'licenses_get_all_ids': return Response.json([{ id: 'local-license', alias: 'Local node', isBound: true, isLeased: true, attested: null }]);
+      case 'licenses_get_licenses': return Response.json([{ id: 'local-license', alias: 'Local node', ownerWalletAddress: state.licenseWallet, isLeased: true, leaseUserId: 'local-customer', flagged: false, isOnline: true, uptime: 0.98 }]);
+      case 'get_lease_id_by_license': return Response.json({ leaseCode: 'local-lease', startAt: '2026-09-01T00:00:00Z', endAt: '2027-09-01T00:00:00Z', sharePercentage: 37, minUptimePercentage: 60 });
+      case 'messaging_conversation_get_for_lease': return Response.json(conversation());
+      case 'messaging_contact_eligibility_get': return Response.json([{ activeLeaseId: 'local-lease', conversationId: 'local-conversation', isEligible: true, reason: 'OK', unoUserId: OWNER.subjectId, uloUserId: 'local-customer', unoOptedIn: true, uloOptedIn: true }]);
+      case 'messaging_conversation_get': return Response.json({ conversation: conversation(), userRole: 'uno', myOptIn: true, theirOptIn: true, isArchived: false, hasMore: false, messages: [{ id: state.messageId, conversationId: 'local-conversation', senderUserId: 'local-customer', body: 'How can I check my connection?', sentAt: new Date(state.now - 1000).toISOString(), readAt: null }] });
+      case 'statistics_license_daily': case 'rewards_get_withdrawals': return Response.json([]);
+      case 'kyc_get_status': return Response.json({ status: 'unknown', isVerified: false });
+      default: assert.fail('No synthetic provider contract for ' + route);
+    }
+  };
+  const context = createOwnerBetaContext({ env: {
+    DB: betaDb, NODEHUB_STORAGE_KEY: BETA_KEY, NODEHUB_RELEASE_CHANNEL: 'beta', NODE_ENV: 'production', BFF_MODE: 'live',
+    NODEHUB_DEPLOYMENT: 'cloudflare-workers', UNETWORK_ALLOWED_ORIGINS: 'https://beta.unetworknodes.io',
+    UNETWORK_LIVE_MUTATIONS: '0', UNETWORK_LIVE_MESSAGING: '0', NODEHUB_REVIEWED_MESSAGING: '0', NODEHUB_ACCOUNT_SETTINGS_ENABLED: '0',
+    NODEHUB_PUBLIC_DEMO: '0', SUPPORT_ASSIST_SELF_SERVICE: '0', SUPPORT_KNOWLEDGE_TEXT_ONLY: '1', NODEHUB_COMMUNITY_BACKGROUND: '0', NODEHUB_LICENSE_PASS_ISSUING: '0',
+  }, fetchImpl, now });
+  const api = () => createOwnerBetaApi({ canonicalDb, betaDb, storageKey: CANONICAL_KEY, knowledgeCapability: context, fetchImpl, now });
+  const stores = createOwnerBetaCanonicalStores({ db: canonicalDb, storageKey: CANONICAL_KEY, now });
+  return { api, canonicalDb, betaDb, state, stores, canonicalKnowledge, betaKnowledge, production: createD1SupportBrainStore({ db: canonicalDb, storageKey: CANONICAL_KEY }), async settings(patch = {}) { const previous = settings.revision; settings = { ...settings, ...patch, revision: randomUUID() }; await settingsStore.save(OWNER.tenantId, OWNER.subjectId, previous, settings); }, count: async () => (await stores.counts()).total };
+}
+
+test('native two-database broker status is token-free and current Terms authorize Google-declined access', async t => {
+  const h = await harness(t), status = await h.api().status(credentials);
+  assert.equal(status.enabled, true); assert.equal(status.keyConfigured, true); assert.equal(status.usedRuns, 0); assert.equal(status.remainingRuns, 50);
+  assert.equal(status.terms.maxRuns, 50); assert.equal(status.terms.maxDailyRuns, 10); assert.equal(status.schedulerConnected, false);
+  assert.ok(status.canonicalKnowledgeRevision); assert.ok(status.privateBetaKnowledgeRevision);
+  assert.doesNotMatch(JSON.stringify(status), /synthetic-transient|sk-local|ciphertext|accessToken|storageKey/);
+  assert.ok(h.state.calls.every(c => c.route === 'user'));
+  await receipt(h.betaDb, new Date(TIME - 1000).toISOString(), { action: 'revoke_google', decision: 'revoked', retain: true });
+  assert.equal((await h.api().status(credentials)).enabled, true);
+});
+
+test('real native target/conversation plus encrypted policies produce copy-only reviewed draft; replay and restart never reserve twice', async t => {
+  const h = await harness(t), run = await h.api().create(credentials, input());
+  assert.equal(run.availability, 'generated', JSON.stringify(run)); assert.equal(run.deliveryPermission, 'copy_only'); assert.match(run.customerDraft, /connection/);
+  assert.equal(run.reason, null); assert.equal(run.verifiedSentAt, null); assert.ok(run.reviewReasons.includes('operator_review'));
+  assert.equal(run.pilotBudget.maxRuns, 50); assert.equal(run.pilotBudget.reservationMicroUsd, 100000); assert.equal(run.pilotBudget.settlement, 'reserved_no_refund');
+  assert.ok(run.provenance.knowledgeSnapshot); assert.ok(run.provenance.betaKnowledgeSnapshot);
+  assert.equal(h.state.modelPackets.length, 2); assert.ok(h.state.modelPackets.every(p => p.transcript.some(m => m.body === 'How can I check my connection?')));
+  const replay = await h.api().create(credentials, input()); assert.equal(replay.runId, run.runId); assert.equal(h.state.modelPackets.length, 2); assert.equal(await h.count(), 1);
+  const native = await h.production.getRun(OWNER.tenantId, run.runId); assert.equal(native.customerDraft, run.customerDraft); assert.equal(native.deliveryPermission, 'copy_only');
+  assert.equal((await h.api().get(credentials, run.runId)).customerDraft, run.customerDraft);
+  const approved = await h.api().feedback(credentials, run.runId, { decision: 'approved_unchanged', finalReply: run.customerDraft });
+  assert.equal(approved.deliveryPermission, 'copy_only'); assert.equal(approved.finalReply, run.customerDraft);
+  assert.ok((await h.api().copied(credentials, run.runId)).copiedAt);
+  assert.equal(await h.count(), 1);
+  for (const db of [h.canonicalDb, h.betaDb]) {
+    const rows = await db.prepare('SELECT payload FROM luna_knowledge').all(); assert.doesNotMatch(JSON.stringify(rows), /Restart the app|Check your connection/);
+  }
+  assert.doesNotMatch(JSON.stringify(await h.canonicalDb.prepare('SELECT payload FROM support_ai_settings UNION ALL SELECT payload FROM support_runs').all()), /sk-local|Check your connection|synthetic-transient/);
+  assert.equal((await h.betaDb.prepare('SELECT COUNT(*) AS n FROM support_runs').first()).n, 0);
+});
+
+test('safe grounded final tone failure remains usable with honest owner review warning', async t => {
+  const h = await harness(t); h.state.tone = false;
+  const run = await h.api().create(credentials, input());
+  assert.equal(run.availability, 'generated'); assert.ok(run.customerDraft); assert.equal(run.deliveryPermission, 'copy_only');
+  assert.ok(run.reviewReasons.includes('tone_review_required')); assert.equal(run.provenance.toneCheck.enthusiastic, false);
+  assert.equal(h.state.modelPackets.length, 2); assert.equal(await h.count(), 1);
+});
+
+for (const mode of ['malformed', 'unsafe', 'unsafe-final', 'ungrounded']) test(`native ${mode} model response is blocked and its reservation is never refunded`, async t => {
+  const h = await harness(t); h.state.modelMode = mode;
+  const failed = await h.api().create(credentials, input());
+  assert.equal(failed.availability, 'unavailable'); assert.equal(failed.customerDraft, null); assert.equal(failed.deliveryPermission, 'prohibited'); assert.ok(failed.reason);
+  const calls = h.state.modelPackets.length; h.state.modelMode = 'safe';
+  assert.equal((await h.api().create(credentials, input())).runId, failed.runId); assert.equal(h.state.modelPackets.length, calls); assert.equal(await h.count(), 1);
+});
+
+test('malformed RPC and caller-supplied identity or unsigned receipt never reserve or reach model transport', async t => {
+  const h = await harness(t);
+  for (const value of [null, [], {}, { ...credentials, tenantId: OWNER.tenantId }, { ...credentials, accepted: true }, { ...credentials, sessionId: 's'.repeat(42) }]) await assert.rejects(h.api().status(value));
+  for (const body of [null, [], {}, { ...input(), session: OWNER }, { ...input(), tenantId: OWNER.tenantId }, { ...input(), deliveryPermission: 'manual_send' }]) await assert.rejects(async () => h.api().create(credentials, body), e => e.code === 'SUPPORT_RUN_REQUEST_INVALID');
+  assert.equal(await h.count(), 0); assert.equal(h.state.modelPackets.length, 0);
+});
+
+test('foreign conversation, license owner and stale selected message are rejected before reservation', async t => {
+  const h = await harness(t);
+  h.state.conversationSubject = 'foreign-owner'; await assert.rejects(h.api().create(credentials, input()), e => e.code === 'UPSTREAM_SUBJECT_MISMATCH');
+  h.state.conversationSubject = OWNER.subjectId; h.state.licenseWallet = '0x' + '34'.repeat(20); await assert.rejects(h.api().create(credentials, input()), e => e.code === 'UPSTREAM_SUBJECT_MISMATCH');
+  h.state.licenseWallet = OWNER.walletAddress; await assert.rejects(h.api().create(credentials, { ...input(), expectedLatestMessageId: 'obsolete-message' }), e => e.code === 'SUPPORT_RUN_STALE_INPUT');
+  assert.equal(await h.count(), 0); assert.equal(h.state.modelPackets.length, 0);
+});
+
+test('missing affirmative Terms ledger, revoked beta session and canonical owner membership block dispatch', async t => {
+  const h = await harness(t);
+  await h.betaDb.prepare('DELETE FROM account_acceptance_events').run();
+  await assert.rejects(h.api().create(credentials, input()), e => e.code === 'OWNER_BETA_ACCEPTANCE_REQUIRED');
+  await receipt(h.betaDb, new Date(TIME - 1000).toISOString()); await h.betaDb.prepare('DELETE FROM sessions').run();
+  await assert.rejects(h.api().create(credentials, input()), e => e.code === 'OWNER_BETA_SESSION_REQUIRED');
+  await h.canonicalDb.prepare("UPDATE organization_members SET role='admin'").run();
+  await assert.rejects(h.api().status(credentials), e => e.code === 'OWNER_BETA_OWNER_REQUIRED');
+  assert.equal((await h.canonicalDb.prepare('SELECT COUNT(*) AS n FROM support_runs').first()).n, 0); assert.equal(h.state.modelPackets.length, 0);
+});
+
+for (const kind of ['settings', 'canonical-knowledge', 'beta-knowledge', 'latest-message']) test(`${kind} revision change during draft discards stale result without refund`, async t => {
+  const h = await harness(t); let changed = false;
+  h.state.onFetch = async ({ route }) => {
+    if (route !== 'responses' || changed) return; changed = true;
+    if (kind === 'settings') await h.settings();
+    if (kind === 'canonical-knowledge') await publish(h.canonicalKnowledge, OWNER, 'Restart the app and check the connection again.', 'canonical-revision');
+    if (kind === 'beta-knowledge') await publish(h.betaKnowledge, { ...OWNER, tenantId: BETA_ID }, 'Check your connection again and restart the app.', 'beta-revision');
+    if (kind === 'latest-message') h.state.messageId = 'later-question';
+  };
+  const run = await h.api().create(credentials, input());
+  assert.equal(run.customerDraft, null); assert.equal(run.deliveryPermission, 'prohibited'); assert.equal(run.availability, 'unavailable');
+  assert.equal(run.reason, kind === 'settings' ? 'LUNA_SETTINGS_CHANGED' : kind === 'latest-message' ? 'SUPPORT_RUN_STALE_INPUT' : 'KNOWLEDGE_CHANGED');
+  assert.equal(await h.count(), 1);
+});
+
+test('session revocation during model completion refuses result and retains canonical reservation', async t => {
+  const h = await harness(t); let changed = false;
+  h.state.onFetch = async ({ route }) => { if (route === 'responses' && !changed) { changed = true; await h.betaDb.prepare('DELETE FROM sessions').run(); } };
+  await assert.rejects(h.api().create(credentials, input()), e => e.code === 'OWNER_BETA_SESSION_REQUIRED');
+  assert.equal(await h.count(), 1); assert.equal(h.state.modelPackets.length, 1);
+  const stored = await h.canonicalDb.prepare('SELECT run_id FROM support_runs').first();
+  const native = await h.production.getRun(OWNER.tenantId, stored.run_id); assert.equal(native.customerDraft, null); assert.equal(native.deliveryPermission, 'prohibited');
+});
+
+test('a fresh acceptance mutation during model completion invalidates the pinned RPC without refund or fake backfill', async t => {
+  const h = await harness(t); let changed = false;
+  h.state.onFetch = async ({ route }) => { if (route === 'responses' && !changed) { changed = true; await receipt(h.betaDb, new Date(TIME - 500).toISOString(), { action: 'revoke_google', decision: 'revoked', retain: true }); } };
+  await assert.rejects(h.api().create(credentials, input()), e => e.code === 'OWNER_BETA_PROOF_CHANGED');
+  assert.equal(await h.count(), 1); assert.equal(h.state.modelPackets.length, 1);
+  h.state.onFetch = null;
+  assert.equal((await h.api().status(credentials)).enabled, true, 'Fresh native authorization respects retained Terms after OCR withdrawal');
+  assert.equal((await h.betaDb.prepare('SELECT COUNT(*) AS n FROM account_acceptance_events').first()).n, 2);
+});
+
+test('provider actual subject and authenticated web3 wallet override caller metadata and cannot authorize a foreign identity', async t => {
+  const h = await harness(t);
+  for (const user of [{ id: 'foreign-subject', identities: identity().identities }, { id: OWNER.subjectId, identities: [], user_metadata: { walletAddress: OWNER.walletAddress } }]) {
+    h.state.user = user;
+    await assert.rejects(h.api().create(credentials, input()), e => e.code === 'OWNER_BETA_IDENTITY_UNVERIFIED');
+  }
+  assert.equal(await h.count(), 0); assert.equal(h.state.modelPackets.length, 0);
+});
+
+const historical = (suffix, when) => ({ ...OWNER, runId: 'local-history-' + suffix, scopeId: 'local-scope-' + suffix, idempotencyKey: 'local-key-' + suffix, conversationId: 'local-conversation', licenseId: 'local-license', reason: 'RUN_IN_PROGRESS', availability: 'unavailable', deliveryPermission: 'prohibited', customerDraft: null, createdAt: new Date(when).toISOString(), updatedAt: new Date(when).toISOString(), leaseExpiresAt: new Date(when + 300000).toISOString() });
+test('production and beta share the single ten-per-UTC-day reservation limit with no failure refund', async t => {
+  const h = await harness(t);
+  for (let i = 0; i < 9; i++) await h.production.claimRun(historical('daily-' + i, TIME));
+  h.state.modelMode = 'malformed'; await h.api().create(credentials, input());
+  assert.equal(await h.count(), 10); assert.equal((await h.api().status(credentials)).remainingRuns, 40);
+  const calls = h.state.modelPackets.length;
+  await assert.rejects(h.api().create(credentials, input('daily-over')), e => e.code === 'SUPPORT_RUN_DAILY_LIMIT' && e.status === 429);
+  assert.equal(await h.count(), 10); assert.equal(h.state.modelPackets.length, calls);
+});
+
+test('forty-nine original native reservations leave exactly one cumulative beta reservation across new API runtimes', async t => {
+  const h = await harness(t);
+  for (let i = 0; i < 49; i++) await h.production.claimRun(historical('lifetime-' + i, TIME - (Math.floor(i / 10) + 1) * 86400000));
+  assert.equal((await h.api().status(credentials)).remainingRuns, 1);
+  const last = await h.api().create(credentials, input()); assert.equal(last.availability, 'generated');
+  const calls = h.state.modelPackets.length;
+  assert.equal((await h.api().create(credentials, input())).runId, last.runId);
+  await assert.rejects(h.api().create(credentials, input('lifetime-over')), e => e.code === 'SUPPORT_RUN_PILOT_LIMIT' && e.status === 429);
+  assert.equal(await h.count(), 50); assert.equal(h.state.modelPackets.length, calls); assert.equal((await h.api().status(credentials)).remainingRuns, 0);
+});
+
+test('disabled native setting remains readable but denies model dispatch without changing its credential or budget', async t => {
+  const h = await harness(t); await h.settings({ enabled: false });
+  const status = await h.api().status(credentials); assert.equal(status.enabled, false); assert.equal(status.keyConfigured, true);
+  await assert.rejects(h.api().create(credentials, input()), e => e.code === 'SUPPORT_ASSIST_DISABLED');
+  assert.equal(await h.count(), 0); assert.equal(h.state.modelPackets.length, 0);
+});
+
+test('review/copy cannot promote to send and stale conversation invalidates review without spending again', async t => {
+  const h = await harness(t), run = await h.api().create(credentials, input());
+  for (const body of [{ decision: 'approved_unchanged', finalReply: run.customerDraft, verifiedSentAt: new Date(TIME).toISOString() }, { decision: 'approved_unchanged', finalReply: run.customerDraft, deliveryPermission: 'manual_send' }]) await assert.rejects(h.api().feedback(credentials, run.runId, body), e => e.code === 'SUPPORT_RUN_FEEDBACK_INVALID');
+  await h.api().feedback(credentials, run.runId, { decision: 'approved_unchanged', finalReply: run.customerDraft });
+  h.state.messageId = 'new-unanswered-message';
+  await assert.rejects(h.api().feedback(credentials, run.runId, { decision: 'approved_unchanged', finalReply: run.customerDraft }), e => e.code === 'SUPPORT_RUN_STALE_INPUT');
+  await assert.rejects(h.api().copied(credentials, run.runId), e => e.code === 'SUPPORT_RUN_STALE_INPUT');
+  assert.equal(await h.count(), 1); assert.equal(h.state.modelPackets.length, 2);
+  assert.equal(h.api().send, undefined); assert.equal(h.api().verifiedSent, undefined);
+});
+
+test('provider redirects are refused and transport errors never expose transient credentials in errors or logs', async t => {
+  const h = await harness(t), logs = [];
+  t.mock.method(console, 'error', (...args) => logs.push(args));
+  h.state.onFetch = ({ route }) => { if (route === 'user') throw Object.assign(Error(BEARER + ' ' + MODEL_KEY), { cause: Error(BEARER) }); };
+  await assert.rejects(h.api().status(credentials), error => error.code === 'OWNER_BETA_IDENTITY_UNVERIFIED' && !String(error).includes(BEARER));
+  assert.doesNotMatch(JSON.stringify(logs), /synthetic-transient|sk-local/);
+  h.state.onFetch = null; h.state.userRedirect = true;
+  await assert.rejects(h.api().status(credentials), e => e.code === 'OWNER_BETA_IDENTITY_UNVERIFIED');
+  assert.ok(h.state.calls.every(c => c.url === 'https://api.unityedge.io/auth/v1/user'));
+  assert.equal(await h.count(), 0); assert.equal(h.state.modelPackets.length, 0);
+});
+
+for (const phase of ['claim', 'complete']) test(`last encrypted ${phase} envelope cannot bypass a newly changed settings revision`, async t => {
+  const h = await harness(t); let changed = false;
+  const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+  t.mock.method(crypto.subtle, 'encrypt', async (...args) => {
+    const encrypted = await encrypt(...args);
+    const plaintext = new TextDecoder().decode(args[2]);
+    const target = phase === 'claim' ? plaintext.includes('"reason":"RUN_IN_PROGRESS"') : plaintext.includes('"availability":"generated"');
+    if (!changed && target && plaintext.includes('"runId"')) { changed = true; await h.settings({ enabled: phase !== 'claim' }); }
+    return encrypted;
+  });
+  await assert.rejects(h.api().create(credentials, input()), e => ['SUPPORT_ASSIST_DISABLED', 'LUNA_SETTINGS_CHANGED'].includes(e.code));
+  assert.equal(changed, true); assert.equal(await h.count(), phase === 'claim' ? 0 : 1);
+  if (phase === 'complete') {
+    const row = await h.canonicalDb.prepare('SELECT run_id FROM support_runs').first();
+    const run = await h.production.getRun(OWNER.tenantId, row.run_id); assert.equal(run.customerDraft, null); assert.equal(run.deliveryPermission, 'prohibited');
+  }
+});
