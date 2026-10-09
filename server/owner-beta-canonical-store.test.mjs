@@ -8,6 +8,8 @@ import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
 import { createD1KnowledgeStore } from "./storage/d1-luna-knowledge.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
+import { createD1GuideStore } from "./storage/d1-luna-guides.mjs";
+import { createGuideService } from "./luna-guides.mjs";
 
 const KEY = "ab".repeat(32), SUBJECT = "canonical-ccv-owner", WALLET = "0x" + "a".repeat(40);
 const TIME = Date.parse("2026-10-09T12:00:00.000Z");
@@ -161,4 +163,26 @@ test("lost claim/completion acknowledgements retain canonical reservations and r
   await assert.rejects(uncertain.runStore.completeRun({...candidate,reason:"SUPPORT_RUN_INTERRUPTED"}),e=>e.code==="STORAGE_ACK_UNCERTAIN");
   assert.equal((await store.runStore.completeRun({...candidate,reason:null,customerDraft:"Must not resurrect."})).reason,"SUPPORT_RUN_INTERRUPTED");
   assert.equal((await store.counts()).total,1);
+});
+
+test("read-only canonical guides preserve original encrypted reviewed page/section policies without generic store capability", async t => {
+  const {db,store}=await harness(t);
+  const original=createD1GuideStore({db,storageKey:KEY});
+  const assertOwner=value=>assert.deepEqual(value,session);
+  const guides=createGuideService({store:original,assertOwner,knowledgeSnapshot:async()=>({snapshotId:"reviewed-base"}),textOnly:true,now:()=>TIME});
+  let job=await guides.upload(session,{name:"canonical-owner-guide.txt",mime:"text/plain",file:Buffer.from("Owner reviewed connection guide: restart the application and check the connection.").toString("base64"),idempotencyKey:"canonical-guide-upload"});
+  job=await guides.step(session,job.id);
+  for(let page=1;page<=job.pageCount;page++)job=await guides.action(session,{action:"review",jobId:job.id,revision:job.revision,page,idempotencyKey:`canonical-review-page-${page}`});
+  const ref=await guides.manifest(session,{jobId:job.id,jobRevision:job.revision,reviewed:true,reviewedIssues:[...new Set(job.pageRefs.flatMap(page=>page.issues))]});
+  const readOnly=createGuideService({store:store.guideStore,assertOwner,knowledgeSnapshot:async()=>({snapshotId:"reviewed-base"}),textOnly:true,now:()=>TIME});
+  assert.deepEqual(await readOnly.policies(session,[ref]),await guides.policies(session,[ref]));
+  assert.deepEqual(await store.guideStore.load(TENANT,job.id),job);
+  assert.deepEqual(await store.guideStore.page(TENANT,job.pageRefs[0].revision),await original.page(TENANT,job.pageRefs[0].revision));
+  for(const name of ["list","save","create","file","putFile","claim","dispatch","budget","purgeExpired"])assert.equal(store.guideStore[name],undefined);
+  await assert.rejects(store.guideStore.sections("foreign",job.pageRefs),e=>e.status===403);
+  await assert.rejects(store.guideStore.sections(TENANT,[{revision:job.pageRefs[0].revision,sectionCount:9999}]),e=>e.status===400);
+  const missing=[{...job.pageRefs[0],sectionCount:job.pageRefs[0].sectionCount+1}];
+  await assert.rejects(store.guideStore.sections(TENANT,missing),e=>e.code==="GUIDE_SECTION_MISSING");
+  await db.prepare("UPDATE accounts SET status='suspended' WHERE id=?").bind(TENANT).run();
+  await assert.rejects(store.guideStore.load(TENANT,job.id),e=>e.status===403);
 });

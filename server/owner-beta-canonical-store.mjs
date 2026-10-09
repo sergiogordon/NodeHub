@@ -1,5 +1,6 @@
 import { parseStorageKey, deriveStorageKey, sealString, openString } from "./storage/cloudflare-crypto.mjs";
 import { pilotReservation, supportPilotForTenant } from "./support-pilot-budget.mjs";
+import { createD1GuideStore } from "./storage/d1-luna-guides.mjs";
 
 export const OWNER_BETA_ACCOUNT_ID = "acct_0a61587b405e4210b9fce96dbf3b498b";
 const OWNER = `'${OWNER_BETA_ACCOUNT_ID}'`;
@@ -84,6 +85,39 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
       const value = parsed(text, "KNOWLEDGE_STORAGE_INVALID");
       if (value.revision !== row.revision) throw fail("KNOWLEDGE_STORAGE_INVALID");
       return value;
+    },
+  });
+  // Reuse the guide envelope format without exposing the generic adapter's
+  // list, file, budget, write, lease or dispatch capabilities. Its only reachable
+  // SQL is one of these three owner-guarded parameterized reads.
+  const guideLoadSQL = "SELECT revision,payload FROM luna_guide_jobs WHERE tenant_id=? AND id=?";
+  const guidePageSQL = "SELECT payload FROM luna_guide_pages WHERE tenant_id=? AND revision=?";
+  const guideSectionsSQL = /^SELECT page_revision,ordinal,payload FROM luna_guide_sections WHERE tenant_id=\? AND page_revision IN \(\?(?:,\?){0,39}\) ORDER BY page_revision,ordinal$/;
+  const guideDB = {
+    prepare(sql) {
+      if (sql !== guideLoadSQL && sql !== guidePageSQL && !guideSectionsSQL.test(sql)) throw fail("OWNER_BETA_READ_ONLY",403);
+      const guarded = sql.includes(" ORDER BY ") ? sql.replace(" ORDER BY ", ` AND ${GUARD} ORDER BY `) : sql + ` AND ${GUARD}`;
+      const statement = db.prepare(guarded);
+      return { bind: (tenantId,...values) => { tenant(tenantId); return statement.bind(tenantId,...values); } };
+    },
+    batch() { throw fail("OWNER_BETA_READ_ONLY",403); },
+  };
+  const guideReader = createD1GuideStore({db:guideDB,storageKey});
+  const guideStore = Object.freeze({
+    async load(tenantId,jobId) {
+      tenant(tenantId);await resolveOwner();
+      if (!id(jobId)) throw fail("GUIDE_COMMAND_INVALID",400);
+      return guideReader.load(tenantId,jobId);
+    },
+    async page(tenantId,revision) {
+      tenant(tenantId);await resolveOwner();
+      if (!id(revision)) throw fail("GUIDE_COMMAND_INVALID",400);
+      return guideReader.page(tenantId,revision);
+    },
+    async sections(tenantId,refs) {
+      tenant(tenantId);await resolveOwner();
+      if (!Array.isArray(refs)||refs.length>300||refs.some(ref=>!id(ref?.revision)||!Number.isSafeInteger(ref.sectionCount)||ref.sectionCount<0||ref.sectionCount>100)) throw fail("GUIDE_COMMAND_INVALID",400);
+      return guideReader.sections(tenantId,refs);
     },
   });
   async function opened(row) {
@@ -175,5 +209,5 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
       return opened(await readRun(value.runId));
     },
   });
-  return Object.freeze({ resolveOwner, assertOwner, settingsStore, knowledgeStore, runStore, counts });
+  return Object.freeze({ resolveOwner, assertOwner, settingsStore, knowledgeStore, guideStore, runStore, counts });
 }
