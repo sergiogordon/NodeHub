@@ -1,3 +1,4 @@
+import { assertOwnerBetaContextForSession } from './owner-beta-context-consent.mjs';
 import { createOwnerBetaOCRClient } from './owner-beta-ocr-client.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
 import { ACCOUNT_ACCEPTANCE_ROUTE, createAccountAcceptance } from './account-acceptance.mjs';
@@ -64,7 +65,7 @@ import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from
 import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportConversationScope } from "./support-runs.mjs";
 import { supportBrainEvidenceForTarget } from './support-target-evidence.mjs';
 export { supportBrainEvidenceForTarget } from './support-target-evidence.mjs';
-import { createOwnerBetaBffClient, OWNER_BETA_STATUS_ROUTE, OWNER_BETA_SCHEDULE_ROUTE, OWNER_BETA_TESTING_ROUTE } from './owner-beta-bff-client.mjs';
+import { createOwnerBetaBffClient, OWNER_BETA_STATUS_ROUTE, OWNER_BETA_SCHEDULE_ROUTE, OWNER_BETA_TESTING_ROUTE, OWNER_BETA_CONTEXT_CONSENT_ROUTE } from './owner-beta-bff-client.mjs';
 import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
@@ -1480,6 +1481,12 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const broadcastCommunity = createBroadcastCommunity({
     store: communityStore,
+    generationContextHours: env.OWNER_BETA_CONTEXT_72H_ENABLED==='1'?72:null,
+    generationConsent: async(session,generation)=>{
+      if(!isRestrictedRelease(env)||env.NODEHUB_RELEASE_CHANNEL!=='beta'||env.OWNER_BETA_CONTEXT_72H_ENABLED!=='1')throw new ProviderError('OWNER_BETA_CONTEXT_NOT_ACTIVATED',409);
+      await flushStorage();const {id}=walletSessions.tenantSessionProof(session.tenantId,session);
+      await assertOwnerBetaContextForSession(env.DB,session,id,generation);
+    },
     knowledge: createCommunityKnowledge({ service: lunaKnowledge, retrieve: retrieveKnowledge }),
     defaultEnabledTenantId: env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID ?? null,
     killSwitch: env.NODEHUB_COMMUNITY_KILL_SWITCH === '1',
@@ -2477,6 +2484,20 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === OWNER_BETA_CONTEXT_CONSENT_ROUTE) {
+      try {
+        if (!ownerBeta.available || !ownerBeta.contextConsentAvailable) throw new ProviderError('OWNER_BETA_CONTEXT_NOT_ACTIVATED',409);
+        if (req.method !== 'POST' || url.search) throw new ProviderError('METHOD_NOT_ALLOWED',405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers['sec-fetch-site'] === 'cross-site') throw new ProviderError('AUTH_ORIGIN_REQUIRED',403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED',415);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session,'account.read');
+        const data = await ownerBeta.setContextConsent(session,await readJsonBody(req,4096));
+        walletSessions.assertCurrentSession(sessionContext,session);
+        json(res,200,{version:1,route:OWNER_BETA_CONTEXT_CONSENT_ROUTE,state:'ok',data},requestId,allowedOrigin);
+      } catch(error) { json(res,error.status??502,errorBody(error.code??'OWNER_BETA_CONTEXT_CONSENT_UNAVAILABLE'),requestId,allowedOrigin); }
+      return;
+    }
     if (url.pathname === OWNER_BETA_TESTING_ROUTE) {
       try {
         if (!ownerBeta.available) throw new ProviderError('OWNER_BETA_NOT_CONNECTED', 503);

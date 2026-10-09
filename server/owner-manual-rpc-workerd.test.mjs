@@ -11,7 +11,7 @@ import { readMigrationSql } from './storage/migration-fixtures.mjs';
 import { createD1SupportAISettingsStore } from './storage/d1-support-ai-settings.mjs';
 import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
-import { LUNA_CONTEXT_72H_TERMS_VERSION } from './support-ai-settings.mjs';
+import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { OWNER_BETA_ACCOUNT_ID } from './owner-manual-canonical-store.mjs';
 
 test('production wrapper retains the exact default handler and six private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
@@ -62,7 +62,7 @@ async function migrate(db, sql) {
 }
 
 test('enabled production wrapper uses two real local D1 bindings and private snapshot RPC; status never invokes inference and logout revokes it', {timeout:60000}, async t => {
-  const key='ab'.repeat(32),betaKey='cd'.repeat(32),subject='synthetic-owner',wallet='0x'+'12'.repeat(20),beta='acct_'+'22'.repeat(16),handle='s'.repeat(43);
+  const key='ab'.repeat(32),betaKey='cd'.repeat(32),subject='synthetic-owner',wallet='0x'+'12'.repeat(20),beta='acct_16cf963c3e7d43ec9c9fb174de9b232c',handle='s'.repeat(43);
   const token='synthetic-private-bearer',now=Date.now(),stamp=new Date(now-1000).toISOString(),org='org_'+'33'.repeat(16),calls=[];
   const built=await build({entryPoints:[fileURLToPath(new URL('./owner-manual-production-worker.mjs',import.meta.url))],bundle:true,write:false,format:'esm',platform:'node',external:['node:*','cloudflare:workers']});
   const syntheticIdentity=request=>{
@@ -89,9 +89,9 @@ test('enabled production wrapper uses two real local D1 bindings and private sna
   const revision=randomUUID(),values=[beta,subject,revision,ACCOUNT_DISCLOSURE.termsVersion,ACCOUNT_DISCLOSURE.privacyVersion,ACCOUNT_DISCLOSURE.googleVersion,'declined',stamp,stamp,'accept_terms'];
   await proof.prepare('INSERT INTO account_acceptance(account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at,action,mutation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(...values,randomUUID()).run();
   await proof.prepare('INSERT INTO account_acceptance_events(account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,recorded_at,action,id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(...values,randomUUID()).run();
-  await createD1SupportAISettingsStore({db:canonical,storageKey:key}).save(OWNER_BETA_ACCOUNT_ID,subject,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'sk-synthetic-local-only',termsVersion:LUNA_CONTEXT_72H_TERMS_VERSION,accessVerifiedAt:stamp,consentAcceptedAt:stamp});
+  await createD1SupportAISettingsStore({db:canonical,storageKey:key}).save(OWNER_BETA_ACCOUNT_ID,subject,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'sk-synthetic-local-only',termsVersion:LUNA_TERMS.version,accessVerifiedAt:stamp,consentAcceptedAt:stamp});
   const reply=await(await mf.dispatchFetch('https://local.test/status')).json();
-  assert.equal(reply.ok,true,JSON.stringify(reply));assert.equal(reply.data.enabled,true);assert.equal(reply.data.keyConfigured,true);assert.equal(reply.data.schedulerConnected,false);assert.equal(reply.data.usedRuns,0);assert.deepEqual(reply.data.testing,{paused:true,revision:null,expiresAt:null});assert.equal(reply.data.privateBetaKnowledgeRevision,'synthetic-beta-revision');
+  assert.equal(reply.ok,true,JSON.stringify(reply));assert.equal(reply.data.enabled,false);assert.equal(reply.data.contextConsent.available,false);assert.equal(reply.data.keyConfigured,true);assert.equal(reply.data.schedulerConnected,false);assert.equal(reply.data.usedRuns,0);assert.deepEqual(reply.data.testing,{paused:true,revision:null,expiresAt:null});assert.equal(reply.data.privateBetaKnowledgeRevision,'synthetic-beta-revision');
   assert.ok(calls.length>0);assert.doesNotMatch(JSON.stringify(reply),/sk-synthetic|synthetic-private-bearer|storageKey|accessToken|stack|cause/);
   assert.equal((await canonical.prepare('SELECT COUNT(*) AS n FROM support_runs').first()).n,0);
   await proof.prepare('DELETE FROM sessions').run();

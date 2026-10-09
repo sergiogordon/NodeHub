@@ -5,7 +5,8 @@ import { createSupportRun as browserCreateSupportRun } from '../src/lib/bff-clie
 import { supportConversationScope } from './support-runs.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
+import { parseStorageKey, deriveStorageKey, sealString } from './storage/cloudflare-crypto.mjs';
 import { createOwnerManualApi } from './owner-manual-api.mjs';
 import { ownerBetaRpcReply, ownerBetaRpcCall } from './owner-beta-rpc.mjs';
 import { createOwnerManualCanonicalStores, OWNER_BETA_ACCOUNT_ID } from './owner-manual-canonical-store.mjs';
@@ -16,13 +17,15 @@ import { createD1SupportBrainStore } from './storage/d1-support-brain-store.mjs'
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
 import { createKnowledgeService } from './luna-knowledge.mjs';
-import { LUNA_CONTEXT_72H_TERMS_VERSION } from './support-ai-settings.mjs';
+import { BETA_CONTEXT_ACCOUNT_ID, BETA_CONTEXT_DISCLOSURE, BETA_CONTEXT_DISCLOSURE_HASH, changeOwnerBetaContextConsent, finalizeOwnerBetaContext } from './owner-beta-context-consent.mjs';
+import { readFileSync } from 'node:fs';
+import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
 
 // Entirely synthetic identities, bearer, credential and upstream responses.
 // Two native databases retain their own encryption keys; no network is used.
 const OWNER = Object.freeze({ tenantId: OWNER_BETA_ACCOUNT_ID, subjectId: 'local-broker-owner', walletAddress: '0x' + '12'.repeat(20) });
-const BETA_ID = 'acct_' + '22'.repeat(16), SESSION_ID = 's'.repeat(43);
+const BETA_ID = BETA_CONTEXT_ACCOUNT_ID, SESSION_ID = 's'.repeat(43);
 const CANONICAL_KEY = 'ab'.repeat(32), BETA_KEY = 'cd'.repeat(32);
 const BEARER = 'synthetic-transient-beta-bearer-only', MODEL_KEY = 'sk-local-synthetic-model-key-only';
 const TIME = Date.parse('2026-10-09T12:00:00.000Z');
@@ -46,6 +49,7 @@ async function publish(service, session, text, key) {
 async function harness(t, { resumed = true } = {}) {
   const canonicalDb = createSqliteD1(), betaDb = createSqliteD1();
   for (const db of [canonicalDb, betaDb]) db.exec(readMigrationSql());
+  betaDb.exec(readFileSync(new URL('../owner-beta-migrations/beta/0034_owner_beta_context_consent.sql',import.meta.url),'utf8'));
   t.after(() => { canonicalDb.close(); betaDb.close(); });
   const state = { now: TIME, calls: [], modelPackets: [], tone: true, modelMode: 'safe', onFetch: null, conversationSubject: OWNER.subjectId, licenseWallet: OWNER.walletAddress, messageId: 'local-question' };
   const now = () => state.now, stamp = new Date(TIME - 1000).toISOString();
@@ -60,7 +64,7 @@ async function harness(t, { resumed = true } = {}) {
   betaSessions.persist(); await betaSessions.flush();
   await receipt(betaDb, stamp);
   const settingsStore = createD1SupportAISettingsStore({ db: canonicalDb, storageKey: CANONICAL_KEY });
-  let settings = { revision: randomUUID(), updatedAt: stamp, enabled: true, apiKey: MODEL_KEY, termsVersion: LUNA_CONTEXT_72H_TERMS_VERSION, accessVerifiedAt: stamp, consentAcceptedAt: stamp };
+  let settings = { revision: randomUUID(), updatedAt: stamp, enabled: true, apiKey: MODEL_KEY, termsVersion: LUNA_TERMS.version, accessVerifiedAt: stamp, consentAcceptedAt: stamp };
   await settingsStore.save(OWNER.tenantId, OWNER.subjectId, null, settings);
   const canonicalKnowledge = createKnowledgeService({ store: createD1KnowledgeStore({ db: canonicalDb, storageKey: CANONICAL_KEY }), now, textOnly: true, assertOwner: s => assert.equal(s.tenantId, OWNER.tenantId) });
   const betaKnowledge = createKnowledgeService({ store: createD1KnowledgeStore({ db: betaDb, storageKey: BETA_KEY }), now, textOnly: true, assertOwner: s => assert.equal(s.tenantId, BETA_ID) });
@@ -103,7 +107,8 @@ async function harness(t, { resumed = true } = {}) {
     }
   };
   const proofs = createOwnerBetaSessionProof({ db: betaDb, requestUser: createProviderHttp({ fetchImpl }), now });
-  const control = async body => { const proof = await proofs.authorize(credentials, OWNER); const row = await betaDb.prepare('SELECT updated_at FROM sessions WHERE id=?').bind(proof.sessionId).first(); return changeOwnerBetaTesting(betaDb, { ...proof, sessionUpdatedAt: row.updated_at }, body, now); };
+  const control = async body => { const proof = await proofs.authorize(credentials, OWNER); const row = await betaDb.prepare('SELECT updated_at FROM sessions WHERE id=?').bind(proof.sessionId).first(); const pinned={...proof,sessionUpdatedAt:row.updated_at};return body?.action==='context_consent'?changeOwnerBetaContextConsent(betaDb,pinned,body,now):body?.action==='context_finalize'?finalizeOwnerBetaContext(betaDb,pinned,body,now):changeOwnerBetaTesting(betaDb,pinned,body,now); };
+  await control({action:'context_consent',decision:'accept',expectedRevision:null,mutationId:randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH});
   if (resumed) await control({ paused: false, expectedRevision: null, mutationId: randomUUID() });
   const context = { setTesting: (_credentials, _owner, body) => control(body), snapshot: () => betaKnowledge.snapshot({ ...OWNER, tenantId: BETA_ID }) };
   const api = () => createOwnerManualApi({ canonicalDb, betaDb, storageKey: CANONICAL_KEY, knowledgeCapability: context, fetchImpl, now });
@@ -119,7 +124,7 @@ test('native two-database broker status is token-free and current Terms authoriz
   assert.doesNotMatch(JSON.stringify(status), /synthetic-transient|sk-local|ciphertext|accessToken|storageKey/);
   assert.ok(h.state.calls.every(c => c.route === 'user'));
   await receipt(h.betaDb, new Date(TIME - 1000).toISOString(), { action: 'revoke_google', decision: 'revoked', retain: true });
-  assert.equal((await h.api().status(credentials)).enabled, true);
+  assert.equal((await h.api().status(credentials)).enabled, false, 'A changed base acceptance revision needs fresh separate beta scope');
 });
 
 test('real native target/conversation plus encrypted policies produce copy-only reviewed draft; replay and restart never reserve twice', async t => {
@@ -217,7 +222,7 @@ test('a fresh acceptance mutation during model completion invalidates the pinned
   await assert.rejects(h.api().create(credentials, input()), e => e.code === 'OWNER_BETA_PROOF_CHANGED');
   assert.equal(await h.count(), 1); assert.equal(h.state.modelPackets.length, 1);
   h.state.onFetch = null;
-  assert.equal((await h.api().status(credentials)).enabled, true, 'Fresh native authorization respects retained Terms after OCR withdrawal');
+  assert.equal((await h.api().status(credentials)).enabled, false, 'Base Terms remain valid but a changed acceptance revision requires fresh separate72 scope');
   assert.equal((await h.betaDb.prepare('SELECT COUNT(*) AS n FROM account_acceptance_events').first()).n, 2);
 });
 
@@ -560,9 +565,9 @@ test('community purpose reservations count toward native limits but cannot enter
   assert.equal(h.state.modelPackets.length, 0);
 });
 
-test('72h private consent guard rejects current48h receipt before reservation or provider',async t=>{
- const h=await harness(t);await h.settings({termsVersion:'luna-self-service-2026-10-02-v1'});
- await assert.rejects(h.api().create(credentials,input('v1-scope-rejected')),{code:'SUPPORT_ASSIST_DISABLED'});
+test('72h private consent guard rejects revoked separate receipt before reservation or provider',async t=>{
+ const h=await harness(t);const status=await h.api().status(credentials);await h.control({action:'context_consent',decision:'revoke',expectedRevision:status.contextConsent.revision,mutationId:randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH});
+ await assert.rejects(h.api().create(credentials,input('v1-scope-rejected')),{code:'OWNER_BETA_CONTEXT_CONSENT_REQUIRED'});
  assert.equal(await h.count(),0);assert.equal(h.state.calls.filter(c=>c.route==='responses'||c.route==='input_tokens').length,0);
  assert.equal((await h.api().status(credentials)).enabled,false);
 });
@@ -574,4 +579,54 @@ test('72h private context cutoff between draft and tone blocks all later provide
  assert.equal(h.state.calls.filter(c=>c.route==='responses').length,1);
  assert.equal(h.state.calls.filter(c=>c.route==='input_tokens').length,1);
  assert.equal(await h.count(),1);
+});
+
+const scopeCommand=(decision,revision)=>({action:'context_consent',decision,expectedRevision:revision,mutationId:randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH});
+test('72h saved draft remains reviewable after finalization expiry while consent/context are current',async t=>{
+ const h=await harness(t);h.state.messageSentAt=TIME-1000;
+ const run=await h.api().create(credentials,input('late-review'));h.state.now+=31000;
+ const saved=await h.api().feedback(credentials,run.runId,{decision:'approved_unchanged',finalReply:run.customerDraft});assert.equal(saved.customerDraft,run.customerDraft);assert.ok(saved.approvedAt);
+ assert.ok((await h.api().copied(credentials,run.runId)).copiedAt);assert.equal(await h.count(),1);
+});
+test('revocation redacts saved72 output and renewed receipt cannot resurrect old draft',async t=>{
+ const h=await harness(t),run=await h.api().create(credentials,input('withdraw-completed'));
+ const status=await h.api().status(credentials),revoked=await h.control(scopeCommand('revoke',status.contextConsent.revision));
+ const view=await h.api().get(credentials,run.runId);assert.equal(view.customerDraft,null);assert.equal(view.deliveryPermission,'prohibited');assert.equal(view.reason,'OWNER_BETA_CONTEXT_CONSENT_CHANGED');
+ await assert.rejects(h.api().feedback(credentials,run.runId,{decision:'approved_unchanged',finalReply:run.customerDraft}));
+ await h.control(scopeCommand('accept',revoked.revision));assert.equal((await h.api().get(credentials,run.runId)).customerDraft,null);
+ assert.equal(await h.count(),1);assert.equal(h.state.calls.filter(c=>c.route==='responses').length,2);
+});
+test('receipt withdrawal after beta finalization but before canonical completed write returns no draft',async t=>{
+ const h=await harness(t),encrypt=crypto.subtle.encrypt.bind(crypto.subtle);let withdrawn=false;
+ t.mock.method(crypto.subtle,'encrypt',async(...args)=>{const encrypted=await encrypt(...args),plain=new TextDecoder().decode(args[2]);
+  if(!withdrawn&&plain.includes('"availability":"generated"')&&plain.includes('"runId"')){withdrawn=true;const status=await h.api().status(credentials);await h.control(scopeCommand('revoke',status.contextConsent.revision));}
+  return encrypted;
+ });
+ await assert.rejects(h.api().create(credentials,input('withdraw-final-sql')));
+ assert.equal(withdrawn,true);assert.equal(await h.count(),1);
+ const finalizations=await h.betaDb.prepare('SELECT count(*) AS n FROM owner_beta_context_finalizations').first();assert.equal(finalizations.n,1);
+ const row=await h.canonicalDb.prepare('SELECT run_id FROM support_runs').first(),saved=await h.stores.runStore.getRun(OWNER.tenantId,row.run_id);assert.notEqual(saved.availability,'generated');assert.equal(saved.customerDraft,null);
+});
+
+test('private72 generation preserves older persisted support tickets and holds without transmitting their bodies',async t=>{
+ const h=await harness(t),stamp=new Date(TIME-80*3600000).toISOString();
+ for(const [db,tenant] of [[h.canonicalDb,OWNER.tenantId],[h.betaDb,BETA_ID]])await db.prepare('INSERT INTO support_thread_contexts(tenant_id,thread_id,conversation_id,recent_messages,durable_summary,unresolved_issue,support_ticket_number,updated_at) VALUES(?,?,?,?,?,?,?,?)').bind(tenant,'older-safety','local-conversation',JSON.stringify([{body:'OLD SAFETY BODY DO NOT DISCLOSE',sentAt:stamp}]),JSON.stringify({summary:'OLDER OPEN ISSUE'}),'unresolved','TICKET-OLD',stamp).run();
+ const before=await Promise.all([h.canonicalDb,h.betaDb].map(db=>db.prepare('SELECT * FROM support_thread_contexts').all()));
+ const run=await h.api().create(credentials,input('safety-retained'));assert.equal(run.availability,'generated');
+ assert.deepEqual(await Promise.all([h.canonicalDb,h.betaDb].map(db=>db.prepare('SELECT * FROM support_thread_contexts').all())),before);
+ assert.doesNotMatch(JSON.stringify(h.state.modelPackets),/OLD SAFETY BODY|OLDER OPEN ISSUE|TICKET-OLD/);
+});
+
+test('historical private48 successful draft retains original read approval copy scope; newcreate remains72',async t=>{
+ const h=await harness(t),run=await h.api().create(credentials,input('legacy48'));
+ const stored=await h.stores.runStore.getRun(OWNER.tenantId,run.runId);
+ const row=await h.canonicalDb.prepare('SELECT * FROM support_runs WHERE run_id=?').bind(run.runId).first();
+ const historical={...stored,historyWindow:{hours:48,startAt:new Date(TIME-48*3600000).toISOString(),endAt:new Date(TIME).toISOString()},conversationContextHash:null,contextConsent:null};
+ // Seed a genuine encrypted historical fixture; runtime metadata mutation is intentionally forbidden.
+ const identity=JSON.stringify([row.tenant_id,row.run_id,row.scope_id,row.idempotency_key,row.conversation_id,row.license_id,row.created_at,row.updated_at]);
+ const payload=await sealString(await deriveStorageKey(parseStorageKey(CANONICAL_KEY),'support-runs'),JSON.stringify(historical),'support-run:'+createHash('sha256').update(identity).digest('hex'));
+ await h.canonicalDb.prepare('UPDATE support_runs SET payload=? WHERE run_id=?').bind(payload,run.runId).run();
+ const old=await h.api().get(credentials,run.runId);assert.equal(old.historyWindow.hours,48);assert.equal(old.customerDraft,run.customerDraft);
+ const approved=await h.api().feedback(credentials,run.runId,{decision:'approved_unchanged',finalReply:run.customerDraft});assert.ok(approved.approvedAt);assert.ok((await h.api().copied(credentials,run.runId)).copiedAt);
+ await assert.rejects(h.api().create(credentials,input('legacy48')),{code:'SUPPORT_RUN_STALE_INPUT'});assert.equal(h.state.modelPackets.length,2);
 });

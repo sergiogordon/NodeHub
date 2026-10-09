@@ -1,8 +1,10 @@
+import { readOwnerBetaContextConsent, assertOwnerBetaContextConsent, assertOwnerBetaContextFinalization } from './owner-beta-context-consent.mjs';
+import { createHash } from 'node:crypto';
 import { readOwnerBetaTesting, assertOwnerBetaTesting } from './owner-beta-testing.mjs';
 import { OWNER_MANUAL_KEY_PREFIX } from './owner-manual-run-boundary.mjs';
 import { createOwnerManualCanonicalStores } from './owner-manual-canonical-store.mjs';
 import { createOwnerBetaSessionProof } from './owner-manual-session-proof.mjs';
-import { createLunaSettings, LUNA_CONTEXT_72H_TERMS_VERSION } from './support-ai-settings.mjs';
+import { createLunaSettings } from './support-ai-settings.mjs';
 import { createKnowledgeService, retrieveKnowledge } from './luna-knowledge.mjs';
 import { createSupportRuns, parseSupportRunCreate, supportConversationScope } from './support-runs.mjs';
 import { createSupportBrain } from './support-brain.mjs';
@@ -40,15 +42,22 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
     } });
     const owner = await stores.resolveOwner();
     const proof = await proofService.authorize(credentials, owner);
+    const contextConsent = drafting ? await assertOwnerBetaContextConsent(betaDb,proof,null,now) : null;
     const testing = drafting ? await assertOwnerBetaTesting(betaDb, proof.betaAccountId, null, now) : null;
     const dispatchGuard = async () => { if (drafting) await assertOwnerBetaTesting(betaDb, proof.betaAccountId, testing.revision, now); };
     const session = { ...owner, accessToken: credentials.accessToken };
     const ownerCheck = s => { if (s.tenantId !== owner.tenantId || s.subjectId !== owner.subjectId || s.walletAddress !== owner.walletAddress) throw fail('OWNER_BETA_OWNER_REQUIRED', 403); };
     stores = createOwnerManualCanonicalStores({ db: canonicalDb, storageKey, now, betaAccountId: proof.betaAccountId, guard: storeGuard });
-    const existingRun = runId ? await stores.runStore.getRun(owner.tenantId, runId) : null;
-    settings = createLunaSettings({ store: stores.settingsStore, now, assertOwner: ownerCheck, ...(!existingRun || existingRun.historyWindow?.hours===72 ? {requiredTermsVersion:LUNA_CONTEXT_72H_TERMS_VERSION} : {}) });
+    const originalRun = runId ? await stores.runStore.getRun(owner.tenantId,runId) : null;
+    settings = createLunaSettings({ store: stores.settingsStore, now, assertOwner: ownerCheck });
     const guides = createGuideService({ store: stores.guideStore, assertOwner: ownerCheck, now, textOnly: true });
     const knowledge = createKnowledgeService({ store: stores.knowledgeStore, assertOwner: ownerCheck, now, textOnly: true, readGuidePolicies: (s, refs) => guides.policies(s, refs) });
+    const consentCurrent = async value => {
+      if (value?.historyWindow?.hours === 72 && value?.availability === 'generated') {
+        if (!value.contextConsent?.revision || value.contextConsent.acceptanceRevision !== proof.acceptanceRevision) throw fail('OWNER_BETA_CONTEXT_CONSENT_CHANGED',409);
+        await assertOwnerBetaContextConsent(betaDb,proof,value.contextConsent.revision,now);
+      }
+    };
     current = async () => { await stores.assertOwner(session); await proofService.assertCurrent(proof, owner); };
     const privateSnapshot = async () => {
       if (!knowledgeCapability?.snapshot) throw fail('OWNER_BETA_KNOWLEDGE_NOT_CONNECTED');
@@ -59,10 +68,11 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
     };
     validateResult = async result => {
       await current();
+      await consentCurrent(result);
       if (result?.runId && result.settingsRevision) await settings.runtime(session, result.settingsRevision);
       else if (result?.settingsRevision) {
         const freshStatus = await settings.status(session);
-        if (freshStatus.revision !== result.settingsRevision || freshStatus.enabled !== result.enabled || freshStatus.keyConfigured !== result.keyConfigured) throw fail('LUNA_SETTINGS_CHANGED', 409);
+        if (freshStatus.revision !== result.settingsRevision || (freshStatus.enabled && (result.contextConsent ? (await readOwnerBetaContextConsent(betaDb,proof,now,{allowUnavailable:true})).accepted : true)) !== result.enabled || freshStatus.keyConfigured !== result.keyConfigured) throw fail('LUNA_SETTINGS_CHANGED', 409);
       }
       if (result?.provenance?.knowledgeSnapshot) await knowledge.assertSnapshot(session, result.provenance.knowledgeSnapshot);
       if (result?.provenance?.betaKnowledgeSnapshot) {
@@ -76,7 +86,7 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
       const runtime = await settings.runtime(session);
       const canonical = await knowledge.snapshot(session), beta = await privateSnapshot();
       const guard = async () => {
-        await current(); await input.assertContextCurrent?.(); await settings.runtime(session, runtime.revision); await knowledge.assertSnapshot(session, canonical);
+        await current(); await assertOwnerBetaContextConsent(betaDb,proof,contextConsent.revision,now); await input.assertContextCurrent?.(); await settings.runtime(session, runtime.revision); await knowledge.assertSnapshot(session, canonical);
         const latest = await privateSnapshot();
         if (latest.snapshotId !== beta.snapshotId || latest.sharedRevisionId !== beta.sharedRevisionId || latest.tenantRevisionId !== beta.tenantRevisionId) throw fail('KNOWLEDGE_CHANGED', 409);
       };
@@ -90,23 +100,31 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
       const result = await createSupportBrain({ now, decisionLayer: createSupportDecisionLayer(), exampleRetrievalEnabled: false, groundedModelContext: true,
         draftProvider: createOpenAIResponsesProvider({ apiKey: runtime.apiKey, fetchImpl: providerFetch }), policyPack: policies }).prepare(input);
       await guard();
-      return { ...result, settingsRevision: runtime.revision, provenance: { ...result.provenance,
+      return { ...result, contextConsent:{revision:contextConsent.revision,acceptanceRevision:proof.acceptanceRevision,disclosureVersion:contextConsent.disclosure.version,disclosureHash:contextConsent.disclosure.hash}, settingsRevision: runtime.revision, provenance: { ...result.provenance,
         knowledgeSnapshot: { snapshotId: canonical.snapshotId, sharedRevisionId: canonical.sharedRevisionId, tenantRevisionId: canonical.tenantRevisionId },
         betaKnowledgeSnapshot: { snapshotId: beta.snapshotId, sharedRevisionId: beta.sharedRevisionId, tenantRevisionId: beta.tenantRevisionId } } };
     } };
     const guardedStore = Object.fromEntries(Object.entries(stores.runStore).map(([key, fn]) => [key, async (...args) => {
       await current();
-      if (key === 'claimRun') await settings.runtime(session);
+      if (key === 'claimRun') { await settings.runtime(session); await assertOwnerBetaContextConsent(betaDb,proof,contextConsent.revision,now); }
       if (key === 'completeRun' || key === 'saveRun') {
         const value = args[0];
         await validateResult(value);
-        durableGuard = () => validateResult(value);
+        if (key==='completeRun' && value.historyWindow?.hours===72 && value.availability==='generated') {
+          const finalBody={action:'context_finalize',runId:value.runId,expectedRevision:value.contextConsent.revision,contextHash:value.conversationContextHash,knowledgeHash:createHash('sha256').update(JSON.stringify([value.provenance?.knowledgeSnapshot,value.provenance?.betaKnowledgeSnapshot])).digest('hex')};
+          if(typeof knowledgeCapability?.setTesting!=='function')throw fail('OWNER_BETA_CONTEXT_FINALIZATION_UNAVAILABLE',503);
+          await knowledgeCapability.setTesting(credentials,owner,finalBody);
+          durableGuard=async()=>{await validateResult(value);await assertOwnerBetaContextFinalization(betaDb,proof,finalBody,now);};
+        } else durableGuard = () => validateResult(value);
       }
-      const result = await fn(...args);
-      if (key === 'getRun' || key === 'findRunByIdempotency') await validateResult(result);
+      let result = await fn(...args);
+      if ((key==='getRun'||key==='findRunByIdempotency') && result?.historyWindow?.hours===72 && result?.availability==='generated') {
+        try { await consentCurrent(result); } catch { result={...result,customerDraft:null,finalReply:null,approvedAt:null,copiedAt:null,availability:'unavailable',deliveryPermission:'prohibited',reason:'OWNER_BETA_CONTEXT_CONSENT_CHANGED',summary:'The 72-hour beta consent is no longer current. This saved draft cannot be reused.'}; }
+      }
+      if (key === 'getRun' || key === 'findRunByIdempotency' || key==='saveRun' || key==='completeRun') await validateResult(result);
       return result;
     }]));
-    const runs = createSupportRuns({ store: guardedStore, brain, now, contextHours:72, maxDailyRuns: 10, manualSendEnabled: false,
+    const runs = createSupportRuns({ store: guardedStore, brain, now, contextHours:originalRun?.historyWindow?.hours===48?48:72, maxDailyRuns: 10, manualSendEnabled: false,
       loadTarget: async (s, selection) => { await current(); const t = await live.readOwnedMessagingTarget(s, selection); return { ...t, supportEvidence: supportBrainEvidenceForTarget(t) }; },
       loadConversation: async (s, target) => { await current(); return live.readMessagingConversation(s, target); },
       loadSupportData: async (s, target, window) => { await current(); return live.readOwnedSupportData(s, target, window); } });
@@ -125,9 +143,10 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
   }
   return Object.freeze({
     status: credentials => operation(credentials, async c => {
+      const contextConsent=await readOwnerBetaContextConsent(betaDb,c.proof,now,{allowUnavailable:true});
       const testing = await readOwnerBetaTesting(betaDb, c.proof.betaAccountId, now);
       const status = await c.settings.status(c.session), canonical = await c.knowledge.snapshot(c.session), beta = await c.privateSnapshot();
-      return { testing, enabled: status.enabled, keyConfigured: status.keyConfigured, usedRuns: status.usedRuns, remainingRuns: status.remainingRuns, terms: { ...status.terms, maxDailyRuns: 10 },
+      return { testing, contextConsent, enabled: status.enabled && contextConsent.accepted, keyConfigured: status.keyConfigured, usedRuns: status.usedRuns, remainingRuns: status.remainingRuns, terms: { ...status.terms, maxDailyRuns: 10 },
         settingsRevision: status.revision, canonicalKnowledgeRevision: canonical.tenantRevisionId, privateBetaKnowledgeRevision: beta.tenantRevisionId, schedulerConnected: false };
     }),
     setTesting: (credentials, body) => operation(credentials, async c => {

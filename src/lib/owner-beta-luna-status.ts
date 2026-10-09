@@ -1,6 +1,9 @@
 const ROUTE = "/api/owner-beta/status";
 export type OwnerBetaTesting = { paused: boolean; revision: string | null; expiresAt: string | null };
+export type OwnerBetaContextConsent = { available:boolean; accepted:boolean; decision:"accepted"|"revoked"|null; revision:string|null; acceptedAt:string|null;
+  disclosure:{version:string;hash:string;contextHours:72;purposes:string[];text:string} };
 export type OwnerBetaLunaStatus = {
+  contextConsent:OwnerBetaContextConsent|null;
   testing: OwnerBetaTesting;
   enabled: boolean; keyConfigured: boolean; usedRuns: number; remainingRuns: number;
   terms: { maxRuns: number; maxDailyRuns: number; reservedUsdPerRun: number; totalReservationUsd: number };
@@ -43,6 +46,7 @@ export async function readOwnerBetaLunaStatus(signal?: AbortSignal, fetcher: typ
   try { body = await response.json(); } catch { throw new OwnerBetaStatusError(502); }
   if (!record(body) || body.version !== 1 || body.route !== ROUTE || body.state !== "ok" || !record(body.data)) throw new OwnerBetaStatusError(502);
   const value = body.data, terms = value.terms;
+  const contextConsent = value.contextConsent === undefined ? null : parseContextConsent(value.contextConsent);
   if (!testingState(value.testing) || typeof value.enabled !== "boolean" || typeof value.keyConfigured !== "boolean" || typeof value.schedulerConnected !== "boolean"
     || !count(value.usedRuns) || !count(value.remainingRuns) || !record(terms)
     || !count(terms.maxRuns) || terms.maxRuns < 1 || !count(terms.maxDailyRuns) || terms.maxDailyRuns < 1 || terms.maxDailyRuns > terms.maxRuns
@@ -51,8 +55,24 @@ export async function readOwnerBetaLunaStatus(signal?: AbortSignal, fetcher: typ
     || Math.abs(terms.maxRuns * terms.reservedUsdPerRun - terms.totalReservationUsd) > 0.000001
     || value.remainingRuns !== Math.max(0, terms.maxRuns - value.usedRuns)
     || !revision(value.settingsRevision) || !revision(value.canonicalKnowledgeRevision) || !revision(value.privateBetaKnowledgeRevision)) throw new OwnerBetaStatusError(502);
-  return { testing: { paused: value.testing.paused, revision: value.testing.revision, expiresAt: value.testing.expiresAt }, enabled: value.enabled, keyConfigured: value.keyConfigured, usedRuns: value.usedRuns, remainingRuns: value.remainingRuns,
+  return { contextConsent, testing: { paused: value.testing.paused, revision: value.testing.revision, expiresAt: value.testing.expiresAt }, enabled: value.enabled, keyConfigured: value.keyConfigured, usedRuns: value.usedRuns, remainingRuns: value.remainingRuns,
     schedulerConnected: value.schedulerConnected, settingsRevision: value.settingsRevision, canonicalKnowledgeRevision: value.canonicalKnowledgeRevision,
     privateBetaKnowledgeRevision: value.privateBetaKnowledgeRevision,
     terms: { maxRuns: terms.maxRuns, maxDailyRuns: terms.maxDailyRuns, reservedUsdPerRun: terms.reservedUsdPerRun, totalReservationUsd: terms.totalReservationUsd } };
+}
+
+export function parseContextConsent(value:unknown):OwnerBetaContextConsent {
+ if(!record(value)||typeof value.available!=='boolean'||typeof value.accepted!=='boolean'||!['accepted','revoked',null].includes(value.decision as never)||!revision(value.revision)||value.revision!==null&&!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value.revision)||value.acceptedAt!==null&&(typeof value.acceptedAt!=='string'||!Number.isFinite(Date.parse(value.acceptedAt)))||!record(value.disclosure))throw new OwnerBetaStatusError(502);
+ const d=value.disclosure;
+ if(typeof d.version!=='string'||!/^nodehub-beta-conversation-72h-[A-Za-z0-9-]{1,64}$/.test(d.version)||typeof d.hash!=='string'||!/^[a-f0-9]{64}$/.test(d.hash)||d.contextHours!==72||!Array.isArray(d.purposes)||d.purposes.join(',')!=='support_reply,community_generation'||typeof d.text!=='string'||!d.text||d.text.length>6000||value.accepted&&(!value.available||value.decision!=='accepted'||value.revision===null||value.acceptedAt===null))throw new OwnerBetaStatusError(502);
+ return {available:value.available,accepted:value.accepted,decision:value.decision as OwnerBetaContextConsent['decision'],revision:value.revision,acceptedAt:value.acceptedAt as string|null,disclosure:{version:d.version,hash:d.hash,contextHours:72,purposes:['support_reply','community_generation'],text:d.text}};
+}
+export async function changeOwnerBetaContextConsent(decision:'accept'|'revoke',consent:OwnerBetaContextConsent,mutationId:string,fetcher:typeof fetch=fetch):Promise<OwnerBetaContextConsent>{
+ const route='/api/owner-beta/context-consent';
+ if(!['accept','revoke'].includes(decision)||!consent.available||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(mutationId))throw new OwnerBetaStatusError(400);
+ const response=await fetcher(route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000),headers:{accept:'application/json','content-type':'application/json'},body:JSON.stringify({decision,expectedRevision:consent.revision,mutationId,disclosureVersion:consent.disclosure.version,disclosureHash:consent.disclosure.hash})});
+ if(!response.ok)throw new OwnerBetaStatusError(response.status);
+ let body;try{body=await response.json();}catch{throw new OwnerBetaStatusError(502);}
+ if(body?.version!==1||body?.route!==route||body?.state!=='ok')throw new OwnerBetaStatusError(502);
+ return parseContextConsent(body.data);
 }

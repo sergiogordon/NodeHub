@@ -1,3 +1,4 @@
+import { assertOwnerBetaContextConsent, ownerBetaContextConsentFence } from './owner-beta-context-consent.mjs';
 import { communityGenerationContext } from './community-context-window.mjs';
 import { createHash } from 'node:crypto';
 import { createOwnerCommunitySessionProof } from './owner-community-session-proof.mjs';
@@ -22,32 +23,36 @@ const exact=(v,k)=>v&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===[...k
  * here, never accepted from the browser or production caller. */
 export function createCommunityBetaContext({env,now=Date.now,fetchImpl=fetch,accepted=COMMUNITY_GENERATION_ACCEPTED,dependencies}={}) {
  async function access(credentials,owner) {
-  if(!accepted||env.OWNER_COMMUNITY_GENERATION!=='1')throw communityFailure('COMMUNITY_GENERATION_NOT_ACTIVATED',409);
+  if(!accepted||env.OWNER_COMMUNITY_GENERATION!=='1'||env.OWNER_BETA_CONTEXT_72H_ENABLED!=='1')throw communityFailure('COMMUNITY_GENERATION_NOT_ACTIVATED',409);
   if(env.NODEHUB_RELEASE_CHANNEL!=='beta')throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);
   assertBetaSafety(env);
   const db=typeof env.DB.withSession==='function'?env.DB.withSession('first-primary'):env.DB;
   const request=createProviderHttp({fetchImpl:betaReadOnlyFetch(fetchImpl),redactTransportErrors:true});
   const proofs=dependencies?.proofs??createOwnerCommunitySessionProof({db,requestUser:request,now});
   const proof=await proofs.authorizeCommunity(credentials,owner);
+  const consentProof={...owner,...proof};
+  const contextConsent=await assertOwnerBetaContextConsent(db,consentProof,null,now);
   const testing=await assertOwnerBetaTesting(db,proof.betaAccountId,null,now);
   const session={tenantId:proof.betaAccountId,subjectId:owner.subjectId,walletAddress:owner.walletAddress,accessToken:credentials.accessToken};
-  const current=async()=>{await proofs.assertCurrentCommunity(proof,owner);await assertOwnerBetaTesting(db,proof.betaAccountId,testing.revision,now);};
+  const current=async()=>{await proofs.assertCurrentCommunity(proof,owner);await assertOwnerBetaContextConsent(db,consentProof,contextConsent.revision,now);await assertOwnerBetaTesting(db,proof.betaAccountId,testing.revision,now);};
   const assertOwner=s=>{if(s.tenantId!==session.tenantId||s.subjectId!==session.subjectId)throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);};
   const store=dependencies?.store??createD1BroadcastCommunityStore({db,storageKey:env.NODEHUB_STORAGE_KEY,now});
   const guides=createGuideService({store:createD1GuideStore({db,storageKey:env.NODEHUB_STORAGE_KEY}),assertOwner,now,textOnly:true});
   const service=createKnowledgeService({store:createD1KnowledgeStore({db,storageKey:env.NODEHUB_STORAGE_KEY}),assertOwner,now,textOnly:true,readGuidePolicies:(s,r)=>guides.policies(s,r)});
   const knowledge=dependencies?.knowledge??createCommunityKnowledge({service,retrieve:retrieveKnowledge});
   const live=createLiveData({request});
-  const community=dependencies?.community??createBroadcastCommunity({store,knowledge,assertOwner,now,defaultEnabledTenantId:session.tenantId,
+  const community=dependencies?.community??createBroadcastCommunity({store,knowledge,assertOwner,now,generationConsent:async(_session,generation)=>{if(generation.contextConsentRevision!==contextConsent.revision||generation.contextConsentAcceptanceRevision!==proof.acceptanceRevision)throw communityFailure("OWNER_BETA_CONTEXT_CONSENT_CHANGED",409);await current();},defaultEnabledTenantId:session.tenantId,
    loadTarget:live.readOwnedMessagingTarget,loadConversation:live.readMessagingConversation,
    loadSupportState:createCommunitySupportState({db})});
   const tickets=createD1CommunityTickets({db,storageKey:env.NODEHUB_STORAGE_KEY,now});
   const fence={sql:"EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id JOIN account_acceptance c ON c.account_id=s.account_id AND c.subject_id=s.unetwork_subject JOIN owner_beta_testing t ON t.beta_account_id=s.account_id WHERE s.id=? AND s.account_id=? AND s.unetwork_subject=? AND lower(s.wallet_address)=? AND s.origin='https://beta.unetworknodes.io' AND s.updated_at=? AND s.expires_at>? AND s.access_expires_at>? AND a.status='active' AND a.unetwork_subject=s.unetwork_subject AND a.wallet_address=lower(s.wallet_address) AND c.revision=? AND t.revision=? AND t.enabled=1 AND t.expires_at>?)",bindings:[proof.sessionId,session.tenantId,owner.subjectId,owner.walletAddress,proof.sessionUpdatedAt,now(),now()+30000,proof.acceptanceRevision,testing.revision,now()]};
-  return {proof,testing,session,current,store,knowledge,community,tickets,fence};
+  const consentFence=ownerBetaContextConsentFence(consentProof,contextConsent.revision,now);
+  const completeFence={sql:`${fence.sql} AND ${consentFence.sql}`,bindings:[...fence.bindings,...consentFence.bindings]};
+  return {proof,testing,contextConsent,session,current,store,knowledge,community,tickets,fence:completeFence};
  }
  async function checked(credentials,owner,ticketId) {
   const c=await access(credentials,owner),ticket=await c.tickets.load(c.session.tenantId,ticketId);
-  if(!ticket||ticket.row.state!=='claimed'||ticket.row.expires_at<=now()||ticket.value.sessionId!==c.proof.sessionId||ticket.value.sessionUpdatedAt!==c.proof.sessionUpdatedAt||ticket.value.acceptanceRevision!==c.proof.acceptanceRevision||ticket.value.testingRevision!==c.testing.revision)throw communityFailure('COMMUNITY_GENERATION_TICKET_CHANGED',409);
+  if(!ticket||ticket.row.state!=='claimed'||ticket.row.expires_at<=now()||ticket.value.sessionId!==c.proof.sessionId||ticket.value.sessionUpdatedAt!==c.proof.sessionUpdatedAt||ticket.value.acceptanceRevision!==c.proof.acceptanceRevision||ticket.value.testingRevision!==c.testing.revision||ticket.value.contextConsentRevision!==c.contextConsent.revision)throw communityFailure('COMMUNITY_GENERATION_TICKET_CHANGED',409);
   const job=await c.store.loadJob(c.session.tenantId,ticket.row.job_id);
   if(job?.row.revision!==ticket.value.jobRevision)throw communityFailure('COMMUNITY_STATE_CHANGED',409);
   const snap=await c.community.draftingCheck(c.session,job);
@@ -65,7 +70,7 @@ export function createCommunityBetaContext({env,now=Date.now,fetchImpl=fetch,acc
   if(new TextEncoder().encode(JSON.stringify(packet)).byteLength>64000)throw communityFailure('COMMUNITY_GENERATION_INPUT_TOO_LARGE',409);
   job=await c.store.claimReview(job);
   const ticket=await c.tickets.claim(c.session.tenantId,job,{sessionId:c.proof.sessionId,sessionUpdatedAt:c.proof.sessionUpdatedAt,acceptanceRevision:c.proof.acceptanceRevision,
-   testingRevision:c.testing.revision,jobRevision:job.row.revision,requestedKey:raw.idempotencyKey,contextHash:hash(recent),packet},c.fence);
+   testingRevision:c.testing.revision,contextConsentRevision:c.contextConsent.revision,jobRevision:job.row.revision,requestedKey:raw.idempotencyKey,contextHash:hash(recent),packet},c.fence);
   await checked(credentials,owner,ticket.row.ticket_id);
   return {ticketId:ticket.row.ticket_id,packet,betaAccountId:c.session.tenantId,job:{row:{tenant_id:owner.tenantId,job_id:job.row.job_id,revision:job.row.revision,policy_revision:job.row.policy_revision,contact_revision:job.row.contact_revision},value:{conversationId:job.value.conversationId,licenseId:job.value.licenseId,messagesHash:job.value.messagesHash,knowledgeEvidence:job.value.knowledgeEvidence}},proof:{sessionId:c.proof.sessionId,sessionUpdatedAt:c.proof.sessionUpdatedAt,acceptanceRevision:c.proof.acceptanceRevision,testingRevision:c.testing.revision}};
  }
@@ -74,7 +79,7 @@ export function createCommunityBetaContext({env,now=Date.now,fetchImpl=fetch,acc
   const c=await checked(credentials,owner,id),packet=c.ticket.value.packet;
   if(!exact(result,['draft','review','reservationId'])||!validateCommunityGeneratedDraft(result.draft,packet)||!exact(result.review,['approved','toneAccepted','bodyHash'])||result.review.approved!==true||result.review.toneAccepted!==true||result.review.bodyHash!==hash(result.draft.customerDraft)||!/^[a-f0-9-]{36}$/.test(result.reservationId))throw communityFailure('COMMUNITY_GENERATION_UNSAFE',409);
   const guard=await c.knowledge.assertCurrent(c.session,c.job.value.knowledgeEvidence);
-  c.job.value={...c.job.value,body:result.draft.customerDraft,generation:{purpose:'community_generation',state:'reviewed',reservationId:result.reservationId,bodyHash:hash(result.draft.customerDraft),contextHours:72,contextHash:c.ticket.value.contextHash,tone:packet.tone,policyRevision:c.job.row.policy_revision,messagesHash:c.job.value.messagesHash,snapshotId:c.job.value.knowledgeEvidence.snapshotId}};
+  c.job.value={...c.job.value,body:result.draft.customerDraft,generation:{purpose:'community_generation',state:'reviewed',contextConsentRevision:c.contextConsent.revision,contextConsentAcceptanceRevision:c.proof.acceptanceRevision,reservationId:result.reservationId,bodyHash:hash(result.draft.customerDraft),contextHours:72,contextHash:c.ticket.value.contextHash,tone:packet.tone,policyRevision:c.job.row.policy_revision,messagesHash:c.job.value.messagesHash,snapshotId:c.job.value.knowledgeEvidence.snapshotId}};
   const landed=await c.store.transition(c.job,'review',{bindCurrent:true,knowledgeGuard:guard,communityContextFence:c.fence});
   await c.tickets.finish(c.ticket,'completed',{jobRevision:landed.row.revision,reservationId:result.reservationId});await c.current();
   return (await c.community.status(c.session)).jobs.find(j=>j.jobId===landed.row.job_id);

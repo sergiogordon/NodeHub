@@ -21,7 +21,7 @@ const publicJob = record => ({ jobId: record.row.job_id, revision: record.row.re
 
 /** Extension of Broadcasts. Structurally no request/send/model dependency:
  * owner review cannot become standing permission or bypass the mass-send gate. */
-export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadConversation, loadSupportState, audience, knowledge = createCommunityKnowledge(), defaultEnabledTenantId = null, killSwitch = false, now = Date.now }) {
+export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadConversation, loadSupportState, audience, generationConsent = null, generationContextHours = 72, knowledge = createCommunityKnowledge(), defaultEnabledTenantId = null, killSwitch = false, now = Date.now }) {
   function owner(session) {
     assertOwner(session);
     if (!store) throw communityFailure('COMMUNITY_STORAGE_UNAVAILABLE', 503);
@@ -31,6 +31,15 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
     const tenant = owner(session);
     const record = await store.loadRecord(tenant, 'policy', 'owner');
     return { ...record, value: effectiveCommunityPolicy(record.value ?? { ...COMMUNITY_DEFAULTS, enabled: tenant === defaultEnabledTenantId }) };
+  }
+  async function assertGenerationConsent(session,job){
+    if(job?.value?.generation?.contextHours!==72)return;
+    if(typeof generationConsent!=='function')throw communityFailure('OWNER_BETA_CONTEXT_CONSENT_REQUIRED',403);
+    await generationConsent(session,job.value.generation);
+  }
+  async function scopedPublicJob(session,job){
+    try{await assertGenerationConsent(session,job);return publicJob(job);}
+    catch{return {...publicJob({...job,value:{...job.value,body:null}}),state:'suppressed',reason:'OWNER_BETA_CONTEXT_CONSENT_CHANGED'};}
   }
   async function status(session) {
     const policy = await policyFor(session);
@@ -46,7 +55,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
     // Approval and dispatch still perform their own fresh authorization/CAS.
     if (expired) jobs = await store.list(session.tenantId);
     const metrics = await store.metrics(session.tenantId);
-    return { revision: policy.revision, policy: policy.value, jobs: jobs.map(publicJob), metrics, unreadReviews: metrics.review ?? 0,
+    return { revision: policy.revision, policy: policy.value, jobs: await Promise.all(jobs.map(job=>scopedPublicJob(session,job))), metrics, unreadReviews: metrics.review ?? 0,
       liveDispatchEnabled: false, mode: 'human_review', killSwitch, templates: communityTemplates(policy.value) };
   }
   async function settings(session, body) {
@@ -96,7 +105,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
         && record.myOptIn === true && record.theirOptIn === true && record.isArchived === false && !c.unoBlockedAt && !c.uloBlockedAt && target.status?.flagged === false,
       pending: ignorePending ? { ...pending, pending: false } : pending, historyComplete: record.messages.length < 100 && record.hasMore === false };
   }
-  const generationCurrent = (job,snap) => !job.value.generation || job.value.generation.contextHours===72 && job.value.generation.contextHash===hash(communityGenerationContext(snap.messages,now()).messages);
+  const generationCurrent = (job,snap) => !job.value.generation || job.value.generation.contextHours!==72 || job.value.generation.contextHash===hash(communityGenerationContext(snap.messages,now()).messages);
   const decisionFor = (snapshot, policy) => killSwitch ? { state: 'suppressed', reason: 'KILL_SWITCH', category: null, nextEligibleAt: null }
     : communityEligibility({ ...snapshot, contact: { ...snapshot.contact.value, ...snapshot.pending }, policy, now: now(), enrolledAt: Date.parse(snapshot.target.leaseStartAt) });
   async function preview(session, body, { assertSession = () => {} } = {}) {
@@ -104,7 +113,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
     const policy = await policyFor(session);
     const snap = await snapshot(session, body.licenseId);
     const decision = decisionFor(snap, policy.value);
-    const knowledgeEvidence = await knowledge.resolve(session,communityGenerationContext(snap.messages,now(),{required:false}).messages);
+    const knowledgeEvidence = await knowledge.resolve(session,generationContextHours===72?communityGenerationContext(snap.messages,now(),{required:false}).messages:snap.messages);
     // Ignore this job's own pending barrier when calculating replay identity;
     // changes in eligibility/time windows still produce a fresh review check.
     const baseDecision = decisionFor({ ...snap, pending: { ...snap.pending, pending: false } }, policy.value);
@@ -117,7 +126,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
       body: decision.category ? communityTemplates(policy.value)[decision.category] : null, knowledgeVersion: COMMUNITY_KNOWLEDGE_VERSION, knowledgeEvidence,
       observedAt: new Date(snap.observedAt).toISOString(), messagesHash: hash(snap.messages), dayKey };
     assertSession();
-    return publicJob(await store.putJob(session.tenantId, job, policy.value));
+    return scopedPublicJob(session,await store.putJob(session.tenantId,job,policy.value));
   }
   async function review(session, body, { assertSession = () => {} } = {}) {
     exact(body, ['action', 'jobId', 'revision', 'decision']);
@@ -126,12 +135,13 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
     let job = await store.loadJob(session.tenantId, body.jobId);
     if (!job || !job.value) throw communityFailure('COMMUNITY_JOB_NOT_FOUND', 404);
     if (job.row.revision !== body.revision || job.row.state !== 'review') throw communityFailure('COMMUNITY_STATE_CHANGED', 409);
-    if (body.decision === 'reject') { assertSession(); return publicJob(await store.transition(job, 'rejected')); }
+    if (body.decision === 'reject') { assertSession(); return scopedPublicJob(session,await store.transition(job,'rejected')); }
     if (job.row.created_at < now() - 24 * 3600000) {
       job.value = { ...job.value, reason: 'REVIEW_EXPIRED', body: null };
       await store.transition(job, 'suppressed');
       throw communityFailure('COMMUNITY_REVIEW_EXPIRED', 409);
     }
+    await assertGenerationConsent(session,job);
     job = await store.claimReview(job);
     try {
       const policy = await policyFor(session);
@@ -141,7 +151,8 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
       if (policy.revision !== job.value.policyRevision || snap.contact.revision !== job.value.contactRevision || snap.recipientHash !== job.value.recipientHash
         || snap.target.leaseId !== job.value.leaseId || snap.target.conversationId !== job.value.conversationId || hash(snap.messages) !== job.value.messagesHash || decision.state !== 'review' || decision.category !== job.value.category || !approvedBody(job,policy.value) || !generationCurrent(job,snap)) throw communityFailure('COMMUNITY_RECHECK_REQUIRED', 409);
       assertSession();
-      return publicJob(await store.transition(job, 'approved', { bindCurrent: true, knowledgeGuard }));
+      const landed=await store.transition(job,'approved',{bindCurrent:true,knowledgeGuard});
+      await assertGenerationConsent(session,landed);return publicJob(landed);
     } catch (error) {
       // Failed/stale review releases the recipient barrier; approval never
       // follows a timeout, mute, changed policy or new conversation activity.
@@ -204,6 +215,7 @@ export function createBroadcastCommunity({ store, assertOwner, loadTarget, loadC
   async function deliveryCheck(session,job,{claimedContactRevision=null}={}) {
     const policy = await policyFor(session);
     if (!job?.value || job.row.tenant_id !== session.tenantId || !['approved','dispatching'].includes(job.row.state) || job.row.created_at < now()-24*3600000) throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
+    await assertGenerationConsent(session,job);
     const snap = await snapshot(session,job.value.licenseId,{ignorePending:true});
     if (claimedContactRevision) {
       if (snap.contact.revision !== claimedContactRevision || snap.contact.value.deliveryJobId !== job.row.job_id || snap.contact.value.deliveryLeaseUntil <= now()) throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);

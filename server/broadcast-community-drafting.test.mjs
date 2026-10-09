@@ -23,7 +23,7 @@ async function harness(t,{messages=[{id:"recent-ack",senderUserId:"mock-ulo",bod
     owner(s);if(p.snapshotId!==state.published)throw Object.assign(new Error(),{code:'COMMUNITY_KNOWLEDGE_CHANGED'});
     return {tenantId:s.tenantId,revision:null};
   }},retrieve:s=>s.policies});
-  const community=createBroadcastCommunity({store,knowledge,assertOwner:owner,now:()=>state.now,defaultEnabledTenantId:session.tenantId,
+  const community=createBroadcastCommunity({store,knowledge,assertOwner:owner,generationConsent:async()=>{},now:()=>state.now,defaultEnabledTenantId:session.tenantId,
     loadTarget:async(s,{licenseId})=>({licenseId,leaseId:'mock-lease',conversationId:'mock-thread',leaseStartAt:new Date(NOW-86400000).toISOString(),
       eligibility:{uloUserId:'mock-ulo',isEligible:state.allowed,unoOptedIn:true,uloOptedIn:state.allowed},status:{flagged:false}}),
     loadConversation:async()=>({conversation:{id:'mock-thread',licenseId:'mock-license',leaseId:'mock-lease',unoUserId:session.subjectId,uloUserId:'mock-ulo'},

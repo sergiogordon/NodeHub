@@ -1,8 +1,9 @@
 import { createCommunityCanonicalStores } from './broadcast-community-canonical-store.mjs';
 import { createOwnerCommunitySessionProof } from './owner-community-session-proof.mjs';
-import { createProviderHttp } from './provider-http.mjs';
+import { createProviderHttp } from './owner-manual-provider-http.mjs';
 import { betaReadOnlyFetch } from './beta-policy.mjs';
-import { createLunaSettings, LUNA_CONTEXT_72H_TERMS_VERSION } from './support-ai-settings.mjs';
+import { assertOwnerBetaContextConsent } from './owner-beta-context-consent.mjs';
+import { createLunaSettings } from './support-ai-settings.mjs';
 import { createGuideService } from './luna-guides.mjs';
 import { createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1CommunityGenerationBudget } from './storage/d1-community-generation-budget.mjs';
@@ -16,7 +17,7 @@ const exact=(v,k)=>v&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===[...k
  * are read only here; beta packets arrive only from narrow server callbacks. */
 export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl=fetch,accepted=COMMUNITY_GENERATION_ACCEPTED,dependencies}={}) {
  async function generate(credentials,raw) {
-  if(!accepted||env.OWNER_COMMUNITY_GENERATION!=='1')throw communityFailure('COMMUNITY_GENERATION_NOT_ACTIVATED',409);
+  if(!accepted||env.OWNER_COMMUNITY_GENERATION!=='1'||env.OWNER_BETA_CONTEXT_72H_ENABLED!=='1')throw communityFailure('COMMUNITY_GENERATION_NOT_ACTIVATED',409);
   if(!exact(raw,['jobId','revision','idempotencyKey'])||!/^[a-f0-9]{64}$/.test(raw.jobId??'')||typeof raw.revision!=='string'||typeof raw.idempotencyKey!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(raw.idempotencyKey))throw communityFailure('COMMUNITY_GENERATION_INVALID');
   if(env.NODEHUB_RELEASE_CHANNEL==='beta'||env.NODEHUB_RELEASE_CHANNEL==='retired-staging')throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);
   const db=typeof env.DB.withSession==='function'?env.DB.withSession('first-primary'):env.DB;
@@ -24,14 +25,15 @@ export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl
   const owner=await stores.resolveOwner();
   const proofs=dependencies?.proofs??createOwnerCommunitySessionProof({db:env.BETA_PROOF_DB,requestUser:createProviderHttp({fetchImpl:betaReadOnlyFetch(fetchImpl),redactTransportErrors:true}),now});
   const proof=await proofs.authorizeCommunity(credentials,owner);
-  const settings=dependencies?.settings??createLunaSettings({store:stores.settingsStore,assertOwner:()=>{},now,requiredTermsVersion:LUNA_CONTEXT_72H_TERMS_VERSION});
+  const contextConsent=await assertOwnerBetaContextConsent(env.BETA_PROOF_DB,{...owner,...proof},null,now);
+  const settings=dependencies?.settings??createLunaSettings({store:stores.settingsStore,assertOwner:()=>{},now});
   const runtime=await settings.runtime(owner);
   const guides=dependencies?.knowledge?null:createGuideService({store:stores.guideStore,assertOwner:()=>{},now,textOnly:true});
   const knowledge=dependencies?.knowledge??createKnowledgeService({store:stores.knowledgeStore,assertOwner:()=>{},now,textOnly:true,readGuidePolicies:(s,r)=>guides.policies(s,r)});
   const snapshot=await knowledge.snapshot(owner),knowledgeGuard=await knowledge.assertSnapshot(owner,snapshot);
   let ticket;
   const current=async()=>{
-   await stores.assertOwner(owner);await proofs.assertCurrentCommunity(proof,owner);await settings.runtime(owner,runtime.revision);await knowledge.assertSnapshot(owner,snapshot);
+   await stores.assertOwner(owner);await proofs.assertCurrentCommunity(proof,owner);await assertOwnerBetaContextConsent(env.BETA_PROOF_DB,{...owner,...proof},contextConsent.revision,now);await settings.runtime(owner,runtime.revision);await knowledge.assertSnapshot(owner,snapshot);
    if(ticket)await context.assertTicket(credentials,owner,ticket.ticketId);
   };
   try {
@@ -51,7 +53,7 @@ export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl
    if(!exact(review,['approved','toneAccepted','bodyHash'])||review.approved!==true||review.toneAccepted!==true||review.bodyHash!==hash(draft.customerDraft))throw communityFailure('COMMUNITY_GENERATION_REVIEW_FAILED',409);
    await current();const result=await context.complete(credentials,owner,ticket.ticketId,{draft,review,reservationId:reservation.reservationId});await currentAfterCompletion();return result;
   }catch(error){if(ticket)try{await context.fail(credentials,owner,ticket.ticketId);}catch{/* Conservative receipt remains claimed/uncertain. No resend or refund. */}throw error;}
-  async function currentAfterCompletion(){await stores.assertOwner(owner);await proofs.assertCurrentCommunity(proof,owner);await settings.runtime(owner,runtime.revision);await knowledge.assertSnapshot(owner,snapshot);}
+  async function currentAfterCompletion(){await stores.assertOwner(owner);await proofs.assertCurrentCommunity(proof,owner);await assertOwnerBetaContextConsent(env.BETA_PROOF_DB,{...owner,...proof},contextConsent.revision,now);await settings.runtime(owner,runtime.revision);await knowledge.assertSnapshot(owner,snapshot);}
  }
  return Object.freeze({generate});
 }

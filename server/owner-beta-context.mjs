@@ -1,3 +1,4 @@
+import { changeOwnerBetaContextConsent, finalizeOwnerBetaContext } from './owner-beta-context-consent.mjs';
 import { changeOwnerBetaTesting } from './owner-beta-testing.mjs';
 import { createOwnerBetaSessionProof } from './owner-beta-session-proof.mjs';
 import { createProviderHttp, ProviderError } from './provider-http.mjs';
@@ -121,6 +122,10 @@ export function createOwnerBetaContext({ env, fetchImpl = fetch, now = Date.now 
     fixedOwner(canonicalOwner);
     const proof = await proofs.authorize(credentials, canonicalOwner);
     await proofs.assertCurrent(proof, canonicalOwner);
+    if (body?.action === 'context_consent' || body?.action === 'context_finalize') {
+      if (env.OWNER_BETA_CONTEXT_72H_ENABLED !== '1') throw new ProviderError('OWNER_BETA_CONTEXT_NOT_ACTIVATED',409);
+      return body.action === 'context_consent' ? changeOwnerBetaContextConsent(env.DB,proof,body,now) : finalizeOwnerBetaContext(env.DB,proof,body,now);
+    }
     return changeOwnerBetaTesting(env.DB, proof, body, now);
   }
   return Object.freeze({ snapshot, scheduleStatus, setSchedule, tick, setTesting });

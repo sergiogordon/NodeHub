@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { BETA_CONTEXT_ACCOUNT_ID, BETA_CONTEXT_DISCLOSURE, BETA_CONTEXT_DISCLOSURE_HASH } from './owner-beta-context-consent.mjs';
 import assert from 'node:assert/strict';
 import { createOwnerBetaContext } from './owner-beta-context.mjs';
 import { OWNER_BETA_CANONICAL_ACCOUNT as OWNER } from './owner-beta-scheduler.mjs';
@@ -6,7 +8,7 @@ import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
 import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
 import { readMigrations } from './storage/migration-fixtures.mjs';
 import { ACCOUNT_DISCLOSURE as TERMS } from '../src/lib/account-disclosure.mjs';
-const START=Date.parse('2026-10-09T13:00:00.000Z'), BETA='acct_'+'b'.repeat(32), ORG='org_'+'b'.repeat(32);
+const START=Date.parse('2026-10-09T13:00:00.000Z'), BETA=BETA_CONTEXT_ACCOUNT_ID, ORG='org_'+'b'.repeat(32);
 const HANDLE='s'.repeat(43), TOKEN='local-stub-transient-bearer-only', WALLET='0x'+'1'.repeat(40), SUBJECT='owner-subject';
 const OWNER_SCOPE={tenantId:OWNER,subjectId:SUBJECT,walletAddress:WALLET,chainId:1};
 async function harness(t){
@@ -145,4 +147,17 @@ test('manual testing toggle authenticates fixed owner and genuine beta proof, st
   assert.equal(h.state.rpc.length,0);
   await h.db.prepare('DELETE FROM sessions').run();
   await assert.rejects(h.context().setTesting(credentials,OWNER_SCOPE,{paused:true,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()}),{code:'OWNER_BETA_SESSION_REQUIRED'});
+});
+
+
+test('tagged separate consent requires flag, authenticates owner, and never starts existing testing',async t=>{
+ const h=await harness(t),credentials={sessionId:HANDLE,accessToken:TOKEN};
+ const body={action:'context_consent',decision:'accept',expectedRevision:null,mutationId:crypto.randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH};
+ await assert.rejects(h.context().setTesting(credentials,OWNER_SCOPE,body),{code:'OWNER_BETA_CONTEXT_NOT_ACTIVATED'});
+ h.db.exec(readFileSync(new URL('../owner-beta-migrations/beta/0034_owner_beta_context_consent.sql',import.meta.url),'utf8'));h.env.OWNER_BETA_CONTEXT_72H_ENABLED='1';
+ const accepted=await h.context().setTesting(credentials,OWNER_SCOPE,body);assert.equal(accepted.accepted,true);
+ assert.equal(await h.db.prepare('SELECT * FROM owner_beta_testing').first(),null);
+ await assert.rejects(h.context().setTesting(credentials,OWNER_SCOPE,{...body,decision:'send'}),{code:'OWNER_BETA_CONTEXT_CONSENT_INVALID'});
+ const revoked=await h.context().setTesting(credentials,OWNER_SCOPE,{...body,decision:'revoke',expectedRevision:accepted.revision,mutationId:crypto.randomUUID()});assert.equal(revoked.accepted,false);
+ assert.equal((await h.db.prepare('SELECT count(*) n FROM owner_beta_context_consent_events').first()).n,2);assert.equal(await h.db.prepare('SELECT * FROM owner_beta_testing').first(),null);
 });

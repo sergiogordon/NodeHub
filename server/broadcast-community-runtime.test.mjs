@@ -1,3 +1,5 @@
+import { BETA_CONTEXT_ACCOUNT_ID, BETA_CONTEXT_DISCLOSURE, BETA_CONTEXT_DISCLOSURE_HASH, changeOwnerBetaContextConsent, assertOwnerBetaContextConsent } from './owner-beta-context-consent.mjs';
+import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -12,6 +14,7 @@ import { readMigrationSql,readMigrations } from './storage/migration-fixtures.mj
 const NOW=Date.parse('2026-10-09T12:00:00Z'), hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const KEY='ab'.repeat(32), text='Restart the app and check your connection.';
 import { createCommunityBetaContext } from './broadcast-community-beta-context.mjs';
+import { createCommunityBetaContext as createLegacyCommunityBetaContext } from './owner-community-legacy-beta-context.mjs';
 import { createCommunityProductionApi } from './broadcast-community-production-api.mjs';
 import { createCommunityResponsesProvider } from './broadcast-community-responses.mjs';
 import { readFileSync } from 'node:fs';
@@ -21,7 +24,7 @@ import { createCommunityCanonicalStores,OWNER_BETA_ACCOUNT_ID } from './broadcas
 import { randomUUID } from 'node:crypto';
 async function harness(t,{messages=[{id:"recent-ack",senderUserId:"mock-ulo",body:"Thanks",sentAt:new Date(NOW-86400000).toISOString()}]}={}) {
   const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());
-  const session={tenantId:'acct_'+ '22'.repeat(16),subjectId:'mock-owner'};
+  const session={tenantId:BETA_CONTEXT_ACCOUNT_ID,subjectId:'mock-owner'};
   const state={now:NOW,calls:[],messages,published:'published-1',support:false,allowed:true,hook:null};
   const store=createD1BroadcastCommunityStore({db,storageKey:KEY,now:()=>state.now});
   const owner=s=>{if(s.tenantId!==session.tenantId || s.subjectId!==session.subjectId)throw Object.assign(new Error(),{code:'COMMUNITY_OWNER_REQUIRED'});};
@@ -31,7 +34,7 @@ async function harness(t,{messages=[{id:"recent-ack",senderUserId:"mock-ulo",bod
     owner(s);if(p.snapshotId!==state.published)throw Object.assign(new Error(),{code:'COMMUNITY_KNOWLEDGE_CHANGED'});
     return {tenantId:s.tenantId,revision:null};
   }},retrieve:s=>s.policies});
-  const community=createBroadcastCommunity({store,knowledge,assertOwner:owner,now:()=>state.now,defaultEnabledTenantId:session.tenantId,
+  const community=createBroadcastCommunity({store,knowledge,assertOwner:owner,generationConsent:async(_session,generation)=>{if(generation.contextConsentRevision)await assertOwnerBetaContextConsent(db,state.contextProof,generation.contextConsentRevision,()=>state.now);},now:()=>state.now,defaultEnabledTenantId:session.tenantId,
     loadTarget:async(s,{licenseId})=>({licenseId,leaseId:'mock-lease',conversationId:'mock-thread',leaseStartAt:new Date(NOW-86400000).toISOString(),
       eligibility:{uloUserId:'mock-ulo',isEligible:state.allowed,unoOptedIn:true,uloOptedIn:state.allowed},status:{flagged:false}}),
     loadConversation:async()=>({conversation:{id:'mock-thread',licenseId:'mock-license',leaseId:'mock-lease',unoUserId:session.subjectId,uloUserId:'mock-ulo'},
@@ -53,12 +56,18 @@ async function harness(t,{messages=[{id:"recent-ack",senderUserId:"mock-ulo",bod
 async function runtimeHarness(t){
  const h=await harness(t),owner={...h.session,tenantId:OWNER_BETA_ACCOUNT_ID,walletAddress:'0x'+'12'.repeat(20)},stamp=new Date(NOW-1000).toISOString();
  h.db.exec(readFileSync(new URL('../owner-beta-migrations/beta/0032_owner_beta_community_tickets.sql',import.meta.url),'utf8'));
+ h.db.exec(readFileSync(new URL('../owner-beta-migrations/beta/0034_owner_beta_context_consent.sql',import.meta.url),'utf8'));
  const proof={...owner,betaAccountId:h.session.tenantId,sessionId:'s'.repeat(43),sessionUpdatedAt:stamp,acceptanceRevision:randomUUID()};
+ h.state.contextProof=proof;
  await h.db.prepare('INSERT INTO accounts(id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES(?,?,?,?,?,?)').bind(h.session.tenantId,owner.subjectId,owner.walletAddress,'pilot',stamp,stamp).run();
  await h.db.prepare('INSERT INTO sessions(id,account_id,unetwork_subject,wallet_address,chain_id,origin,encrypted_access_token,encrypted_refresh_token,access_expires_at,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').bind(proof.sessionId,h.session.tenantId,owner.subjectId,owner.walletAddress,1,'https://beta.unetworknodes.io','unused','unused',NOW+600000,NOW+600000,stamp,stamp).run();
- await h.db.prepare('INSERT INTO account_acceptance(account_id,subject_id,revision,mutation_id,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at,action) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(h.session.tenantId,owner.subjectId,proof.acceptanceRevision,randomUUID(),'test','test','test','declined',stamp,stamp,'accept_terms').run();
+ await h.db.prepare('INSERT INTO account_acceptance(account_id,subject_id,revision,mutation_id,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at,action) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(h.session.tenantId,owner.subjectId,proof.acceptanceRevision,randomUUID(),ACCOUNT_DISCLOSURE.termsVersion,ACCOUNT_DISCLOSURE.privacyVersion,ACCOUNT_DISCLOSURE.googleVersion,'declined',stamp,stamp,'accept_terms').run();
+ await h.db.prepare("INSERT INTO organizations(id,account_id,name,created_at) VALUES('org_cccccccccccccccccccccccccccccccc',?,'Synthetic owner',?)").bind(h.session.tenantId,stamp).run();
+ await h.db.prepare("INSERT INTO organization_members(organization_id,account_id,subject_id,wallet_address,role,created_at) VALUES('org_cccccccccccccccccccccccccccccccc',?,?,?,'owner',?)").bind(h.session.tenantId,owner.subjectId,owner.walletAddress,stamp).run();
+ await h.db.prepare("INSERT INTO account_acceptance_events(id,account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,recorded_at,action) VALUES(?,?,?,?,?,?,?,'declined',?,?,'accept_terms')").bind(randomUUID(),h.session.tenantId,owner.subjectId,proof.acceptanceRevision,ACCOUNT_DISCLOSURE.termsVersion,ACCOUNT_DISCLOSURE.privacyVersion,ACCOUNT_DISCLOSURE.googleVersion,stamp,stamp).run();
+ await changeOwnerBetaContextConsent(h.db,proof,{action:'context_consent',decision:'accept',expectedRevision:null,mutationId:randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH},()=>h.state.now);
  await h.db.prepare('INSERT INTO owner_beta_testing(beta_account_id,enabled,revision,mutation_id,expires_at,updated_at) VALUES(?,?,?,?,?,?)').bind(h.session.tenantId,1,randomUUID(),randomUUID(),NOW+600000,NOW).run();
- const env={DB:h.db,NODEHUB_STORAGE_KEY:KEY,OWNER_COMMUNITY_GENERATION:'1',NODEHUB_RELEASE_CHANNEL:'beta',NODE_ENV:'production',BFF_MODE:'live',NODEHUB_DEPLOYMENT:'cloudflare-workers',UNETWORK_ALLOWED_ORIGINS:'https://beta.unetworknodes.io',UNETWORK_LIVE_MUTATIONS:'0',UNETWORK_LIVE_MESSAGING:'0',NODEHUB_REVIEWED_MESSAGING:'0',NODEHUB_ACCOUNT_SETTINGS_ENABLED:'0',NODEHUB_PUBLIC_DEMO:'0',SUPPORT_ASSIST_SELF_SERVICE:'0',SUPPORT_KNOWLEDGE_TEXT_ONLY:'1',NODEHUB_COMMUNITY_BACKGROUND:'0',NODEHUB_LICENSE_PASS_ISSUING:'0'};
+ const env={DB:h.db,NODEHUB_STORAGE_KEY:KEY,OWNER_COMMUNITY_GENERATION:'1',OWNER_BETA_CONTEXT_72H_ENABLED:'1',NODEHUB_RELEASE_CHANNEL:'beta',NODE_ENV:'production',BFF_MODE:'live',NODEHUB_DEPLOYMENT:'cloudflare-workers',UNETWORK_ALLOWED_ORIGINS:'https://beta.unetworknodes.io',UNETWORK_LIVE_MUTATIONS:'0',UNETWORK_LIVE_MESSAGING:'0',NODEHUB_REVIEWED_MESSAGING:'0',NODEHUB_ACCOUNT_SETTINGS_ENABLED:'0',NODEHUB_PUBLIC_DEMO:'0',SUPPORT_ASSIST_SELF_SERVICE:'0',SUPPORT_KNOWLEDGE_TEXT_ONLY:'1',NODEHUB_COMMUNITY_BACKGROUND:'0',NODEHUB_LICENSE_PASS_ISSUING:'0'};
  const proofs={authorizeCommunity:async()=>{if(h.state.revoked)throw Object.assign(new Error(),{code:'OWNER_BETA_SESSION_REQUIRED'});return proof;},assertCurrentCommunity:async()=>{if(h.state.revoked)throw Object.assign(new Error(),{code:'OWNER_BETA_SESSION_REQUIRED'});}};
  const context=createCommunityBetaContext({env,accepted:true,now:()=>h.state.now,dependencies:{proofs,store:h.store,community:h.community,knowledge:h.knowledge}});
  const canonical=createSqliteD1();canonical.exec(readMigrations().filter(m=>m.name.slice(0,4)<='0024').map(m=>m.sql).join('\n'));t.after(()=>canonical.close());
@@ -71,7 +80,7 @@ async function runtimeHarness(t){
   const output=phase==='generate'?(h.state.output??{customerDraft:text,usedPolicyIds:['setup'],claimSupport:[{claim:text,sourceIds:['setup']}] }):{approved:true,toneAccepted:true,bodyHash:hash(packet.draft.customerDraft)};
   return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(output)}]}]});
  }});
- const api=createCommunityProductionApi({env:{DB:canonical,OWNER_COMMUNITY_GENERATION:'1'},context,accepted:true,now:()=>h.state.now,dependencies:{proofs,settings,budget,provider,stores:{resolveOwner:async()=>owner,assertOwner:async()=>{}},knowledge:{snapshot:async()=>({snapshotId:'canonical-1'}),assertSnapshot:async()=>{if(h.state.canonicalChanged)throw Object.assign(new Error(),{code:'COMMUNITY_KNOWLEDGE_CHANGED'});return {revision:null};}}}});
+ const api=createCommunityProductionApi({env:{DB:canonical,BETA_PROOF_DB:h.db,OWNER_COMMUNITY_GENERATION:'1',OWNER_BETA_CONTEXT_72H_ENABLED:'1'},context,accepted:true,now:()=>h.state.now,dependencies:{proofs,settings,budget,provider,stores:{resolveOwner:async()=>owner,assertOwner:async()=>{}},knowledge:{snapshot:async()=>({snapshotId:'canonical-1'}),assertSnapshot:async()=>{if(h.state.canonicalChanged)throw Object.assign(new Error(),{code:'COMMUNITY_KNOWLEDGE_CHANGED'});return {revision:null};}}}});
  return {...h,owner,env,proofs,context,api,canonical,provider,credentials:{sessionId:proof.sessionId,accessToken:'synthetic-only'}};
 }
 test('two-D1 runtime generates from beta-loaded sources, reserves canonical ledger, returns owner review and no send',async t=>{
@@ -110,8 +119,8 @@ test('browser packets cannot replace activity, knowledge, identity or provider p
  h.state.allowed=false;await assert.rejects(h.api.generate(h.credentials,h.input));assert.equal(h.state.calls.length,0);assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,0);
 });
 test('source/config gates deny before private state or credential access',async()=>{
- await assert.rejects(createCommunityProductionApi({env:{OWNER_COMMUNITY_GENERATION:'1'},accepted:false}).generate({},{}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
- await assert.rejects(createCommunityBetaContext({env:{OWNER_COMMUNITY_GENERATION:'1'},accepted:false}).claim({}, {}, {jobId:'a'.repeat(64),revision:'mock',idempotencyKey:'mock'}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
+ await assert.rejects(createCommunityProductionApi({env:{OWNER_COMMUNITY_GENERATION:'1',OWNER_BETA_CONTEXT_72H_ENABLED:'1'},accepted:false}).generate({},{}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
+ await assert.rejects(createCommunityBetaContext({env:{OWNER_COMMUNITY_GENERATION:'1',OWNER_BETA_CONTEXT_72H_ENABLED:'1'},accepted:false}).claim({}, {}, {jobId:'a'.repeat(64),revision:'mock',idempotencyKey:'mock'}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
 });
 test('model output stream is bounded, refusal/incomplete/redirect rejected with no retries',async()=>{
  for(const response of [new Response('x'.repeat(32001)),Response.json({status:'incomplete'}),Response.json({status:'completed',output:[{type:'message',content:[{type:'refusal'}]}]}),new Response('',{status:302})]){
@@ -154,11 +163,35 @@ test('default production owner/key/knowledge/SQL budget adapters execute against
  await h.canonical.prepare('INSERT INTO organizations(id,account_id,name,created_at) VALUES(?,?,?,?)').bind(org,h.owner.tenantId,'Synthetic',stamp).run();
  await h.canonical.prepare("INSERT INTO organization_members(organization_id,account_id,subject_id,wallet_address,role,created_at) VALUES(?,?,?,?,'owner',?)").bind(org,h.owner.tenantId,h.owner.subjectId,h.owner.walletAddress,stamp).run();
  const settings=createD1SupportAISettingsStore({db:h.canonical,storageKey:'cd'.repeat(32)});
- await settings.save(h.owner.tenantId,h.owner.subjectId,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'synthetic-key',termsVersion:"luna-self-service-2026-10-09-v2"});
+ await settings.save(h.owner.tenantId,h.owner.subjectId,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'synthetic-key',termsVersion:LUNA_TERMS.version});
  const adapter=createCommunityCanonicalStores({db:h.canonical,storageKey:'cd'.repeat(32),now:()=>NOW});assert.equal(adapter.runStore,undefined);assert.equal(adapter.settingsStore.save,undefined);assert.equal(adapter.knowledgeStore.save,undefined);
- const api=createCommunityProductionApi({env:{DB:h.canonical,NODEHUB_STORAGE_KEY:'cd'.repeat(32),OWNER_COMMUNITY_GENERATION:'1'},context:h.context,accepted:true,now:()=>NOW,dependencies:{proofs:h.proofs,provider:h.provider}});
+ const api=createCommunityProductionApi({env:{DB:h.canonical,BETA_PROOF_DB:h.db,NODEHUB_STORAGE_KEY:'cd'.repeat(32),OWNER_COMMUNITY_GENERATION:'1',OWNER_BETA_CONTEXT_72H_ENABLED:'1'},context:h.context,accepted:true,now:()=>NOW,dependencies:{proofs:h.proofs,provider:h.provider}});
  const result=await api.generate(h.credentials,h.input);assert.equal(result.state,'review');assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,1);
  const tables=(await h.canonical.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).results.map(r=>r.name);
  for(const absent of ['account_acceptance','account_acceptance_events','owner_beta_testing','owner_beta_executor_cutovers','owner_beta_community_tickets'])assert.equal(tables.includes(absent),false);
  await h.canonical.prepare("UPDATE organization_members SET role='admin'").run();await assert.rejects(adapter.resolveOwner(),{code:'OWNER_BETA_OWNER_REQUIRED'});
+});
+
+test('Community revoke hides status and same-preview replay, blocks review and renewed old draft reuse',async t=>{
+ const h=await runtimeHarness(t),result=await h.api.generate(h.credentials,h.input),proof=h.state.contextProof;
+ const before=await h.db.prepare('SELECT revision FROM owner_beta_context_consent').first();
+ const revoked=await changeOwnerBetaContextConsent(h.db,proof,{action:'context_consent',decision:'revoke',expectedRevision:before.revision,mutationId:randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH},()=>h.state.now);
+ const state=await h.community.status(h.session);assert.equal(state.jobs.find(j=>j.jobId===result.jobId).body,null);
+ const replay=await h.community.command(h.session,{action:'preview',licenseId:'mock-license'});assert.equal(replay.body,null);
+ await assert.rejects(h.community.command(h.session,{action:'review',jobId:result.jobId,revision:result.revision,decision:'approve'}));
+ await changeOwnerBetaContextConsent(h.db,proof,{action:'context_consent',decision:'accept',expectedRevision:revoked.revision,mutationId:randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH},()=>h.state.now);
+ assert.equal((await h.community.status(h.session)).jobs.find(j=>j.jobId===result.jobId).body,null);assert.equal(h.state.calls.length,2);
+});
+
+
+test('flag0 legacy Community callback works without0034 and old generated jobs remain reviewable',async t=>{
+ const h=await runtimeHarness(t);h.env.OWNER_BETA_CONTEXT_72H_ENABLED='0';
+ h.db.exec('DROP TABLE owner_beta_context_finalizations; DROP TABLE owner_beta_context_consent; DROP TABLE owner_beta_context_consent_events;');
+ const legacy=createLegacyCommunityBetaContext({env:h.env,accepted:true,now:()=>h.state.now,dependencies:{proofs:h.proofs,store:h.store,community:h.community,knowledge:h.knowledge}});
+ const ticket=await legacy.claim(h.credentials,h.owner,h.input);assert.equal(ticket.packet.contextHours,undefined);
+ const draft={customerDraft:text,usedPolicyIds:['setup'],claimSupport:[{claim:text,sourceIds:['setup']}]};
+ const job=await legacy.complete(h.credentials,h.owner,ticket.ticketId,{draft,review:{approved:true,toneAccepted:true,bodyHash:hash(text)},reservationId:randomUUID()});
+ assert.equal(job.body,text);
+ const approved=await h.community.command(h.session,{action:'review',jobId:job.jobId,revision:job.revision,decision:'approve'});assert.equal(approved.state,'approved');assert.equal(approved.body,text);
+ assert.equal(h.state.calls.length,0,'compatibility callback never dispatches model calls');
 });

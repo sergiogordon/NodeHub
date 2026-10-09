@@ -101,7 +101,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
     const record = await loadConversation(session, target);
     const bound = boundMessages(session, target, run.conversationId, record);
     if (target.leaseId !== run.leaseId || bound.participantId !== run.participantId) throw failure("SUPPORT_RUN_BINDING_INVALID", 409);
-    let contextCurrent=contextHours===48 && !run.conversationContextHash;
+    let contextCurrent=contextHours===48;
     try { contextCurrent=contextCurrent || run.conversationContextHash === contextHash(selectSupportWindow(bound.ordered,{window:supportContextWindow(clock(), contextHours),hasMore:record.hasMore??null}).messages); } catch { /* Invalid/incomplete current context never authorizes reuse. */ }
     return { target, record, bound, contextCurrent };
   }
@@ -136,7 +136,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
       tenantId, subjectId: session.subjectId, participantId, licenseId: input.licenseId, leaseId: target.leaseId,
       conversationId: input.conversationId, scopeId: scope, runId: randomUUID(), idempotencyKey: input.idempotencyKey,
       parentRunId: parent?.runId ?? null, latestMessageId: newest?.id ?? null, unansweredMessageIds: unanswered.map(message => message.id),
-      historyWindow, historyPartial: false, conversationContextHash:contextHash(windowMessages),
+      historyWindow, historyPartial: false, conversationContextHash:contextHours===72?contextHash(windowMessages):null,
       availability: "unavailable", reviewReasons: [], deliveryPermission: "prohibited", customerDraft: null,
       summary: "Reply preparation is in progress.", provenance: null, reason: "RUN_IN_PROGRESS",
       approvedAt: null, copiedAt: null, verifiedSentAt: null, decision: null, finalReply: null, createdAt: stamp, updatedAt: stamp,
@@ -197,7 +197,7 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
         availability, reviewReasons, deliveryPermission, customerDraft, dataView: reason === "SUPPORT_RUN_STALE_INPUT" ? null : dataView,
         summary: result?.summary ?? (acknowledgementOnly && !reason ? "The latest messages acknowledge operator guidance; no reply is needed." : unanswered.length ? "Draft unavailable" : `No unanswered ULO message in the last ${contextHours} hours`),
         provenance: result?.provenance ?? null, reason: reason ?? (availability === "unavailable" ? result?.errorCode ?? result?.decision?.reason ?? "DRAFT_UNAVAILABLE" : availability === "no_reply" ? unanswered.length ? "NO_REPLY_NEEDED" : "NO_UNANSWERED_MESSAGE_IN_WINDOW" : null),
-        settingsRevision: result?.settingsRevision ?? null,
+        settingsRevision: result?.settingsRevision ?? null, contextConsent:result?.contextConsent ?? null,
       };
       if (clock() >= Date.parse(runBase.leaseExpiresAt)) return publicRun(await store.completeRun(interrupted(runBase)));
       return publicRun(await store.completeRun(run));
