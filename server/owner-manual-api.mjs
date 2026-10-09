@@ -1,3 +1,4 @@
+import { readOwnerBetaTesting, assertOwnerBetaTesting } from './owner-beta-testing.mjs';
 import { OWNER_MANUAL_KEY_PREFIX } from './owner-manual-run-boundary.mjs';
 import { createOwnerManualCanonicalStores } from './owner-manual-canonical-store.mjs';
 import { createOwnerBetaSessionProof } from './owner-beta-session-proof.mjs';
@@ -25,12 +26,12 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
   const readFetch = betaReadOnlyFetch(safeFetch);
   const request = createProviderHttp({ redactTransportErrors: true, fetchImpl: readFetch });
   const proofService = createOwnerBetaSessionProof({ db: betaDb, requestUser: createProviderHttp({ redactTransportErrors: true, fetchImpl: readFetch, maxBytes: 65536 }), now });
-  async function operation(credentials, command, { runId = null } = {}) {
+  async function operation(credentials, command, { runId = null, drafting = false } = {}) {
     let current, durableGuard = async () => {}, settings, validateResult;
     const storeGuard = async ({ operation: writeOperation } = {}) => {
       if (!current) throw fail('OWNER_BETA_PROOF_REQUIRED', 403);
       await current();
-      if (writeOperation === 'claim') await settings.runtime(session);
+      if (writeOperation === 'claim') { await settings.runtime(session); await dispatchGuard(); }
       await durableGuard();
     };
     let stores = createOwnerManualCanonicalStores({ db: canonicalDb, storageKey, now, guard: async () => {
@@ -39,6 +40,8 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
     } });
     const owner = await stores.resolveOwner();
     const proof = await proofService.authorize(credentials, owner);
+    const testing = drafting ? await assertOwnerBetaTesting(betaDb, proof.betaAccountId, null, now) : null;
+    const dispatchGuard = async () => { if (drafting) await assertOwnerBetaTesting(betaDb, proof.betaAccountId, testing.revision, now); };
     const session = { ...owner, accessToken: credentials.accessToken };
     const ownerCheck = s => { if (s.tenantId !== owner.tenantId || s.subjectId !== owner.subjectId || s.walletAddress !== owner.walletAddress) throw fail('OWNER_BETA_OWNER_REQUIRED', 403); };
     stores = createOwnerManualCanonicalStores({ db: canonicalDb, storageKey, now, betaAccountId: proof.betaAccountId, guard: storeGuard });
@@ -82,7 +85,7 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
       const policies = retrieveKnowledge({ ...canonical, policies: [...canonical.policies, ...betaPolicies] }, input.messages);
       const providerFetch = async (url, init) => {
         if (!modelUrls.has(String(url)) || init?.method !== 'POST' || init?.redirect !== 'manual') throw fail('OWNER_BETA_MODEL_OPERATION_DENIED', 403);
-        await guard(); return safeFetch(url, init);
+        await guard(); await dispatchGuard(); return safeFetch(url, init);
       };
       const result = await createSupportBrain({ now, decisionLayer: createSupportDecisionLayer(), exampleRetrievalEnabled: false, groundedModelContext: true,
         draftProvider: createOpenAIResponsesProvider({ apiKey: runtime.apiKey, fetchImpl: providerFetch }), policyPack: policies }).prepare(input);
@@ -122,9 +125,15 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
   }
   return Object.freeze({
     status: credentials => operation(credentials, async c => {
+      const testing = await readOwnerBetaTesting(betaDb, c.proof.betaAccountId, now);
       const status = await c.settings.status(c.session), canonical = await c.knowledge.snapshot(c.session), beta = await c.privateSnapshot();
-      return { enabled: status.enabled, keyConfigured: status.keyConfigured, usedRuns: status.usedRuns, remainingRuns: status.remainingRuns, terms: { ...status.terms, maxDailyRuns: 10 },
+      return { testing, enabled: status.enabled, keyConfigured: status.keyConfigured, usedRuns: status.usedRuns, remainingRuns: status.remainingRuns, terms: { ...status.terms, maxDailyRuns: 10 },
         settingsRevision: status.revision, canonicalKnowledgeRevision: canonical.tenantRevisionId, privateBetaKnowledgeRevision: beta.tenantRevisionId, schedulerConnected: false };
+    }),
+    setTesting: (credentials, body) => operation(credentials, async c => {
+      if (typeof knowledgeCapability?.setTesting !== 'function') throw fail('OWNER_BETA_TESTING_UNAVAILABLE');
+      await c.current();
+      return knowledgeCapability.setTesting(credentials, c.owner, body);
     }),
     create: (credentials, body) => {
       parseSupportRunCreate(body);
@@ -134,7 +143,7 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
         const bytes = new TextEncoder().encode(JSON.stringify([c.proof.betaAccountId, body.idempotencyKey]));
         const hashed = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), value => value.toString(16).padStart(2,'0')).join('');
         return c.runs.create({ ...body, idempotencyKey: OWNER_MANUAL_KEY_PREFIX + hashed, session: c.session });
-      });
+      }, { drafting: true });
     },
     get: (credentials, runId) => operation(credentials, c => c.runs.get({ session: c.session, runId }), { runId }),
     feedback: (credentials, runId, body) => operation(credentials, c => {
