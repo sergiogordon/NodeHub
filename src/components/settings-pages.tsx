@@ -9,6 +9,7 @@ import { Button } from "./ui/button";
 import "./settings-pages.css";
 
 const Replies = lazy(() => import("./luna-settings").then(module => ({ default: module.LunaSettings })));
+const OwnerReplies = lazy(() => import('./owner-beta-luna-status').then(module => ({ default: module.OwnerBetaLunaStatus })));
 const Knowledge = lazy(() => import("./luna-knowledge").then(module => ({ default: module.LunaKnowledge })));
 const Automation = lazy(() => import("./automation-workspace").then(module => ({ default: module.AutomationWorkspace })));
 
@@ -56,7 +57,7 @@ export function SettingsPages({ session, identity, theme, onToggleTheme, accent,
           <AccentColorSettings value={accent} onChange={onAccentColorChange} onReset={onAccentColorReset} />
         </> : section === "account" ? <><AccountPlanSummary session={session} /><a className="settings-related-link" href="#/security">Review account security →</a></>
           : section === "lease-preferences" ? leasePreferences
-            : section === "suggested-replies" ? available ? <Replies demo={session.demo === true} onUnauthorized={onUnauthorized} /> : <p className="state-callout p-4" role="status">{privateBeta ? "AI suggested replies are not connected in this private beta. Your existing Luna settings and allowance remain in production." : "AI suggested replies are unavailable for this account. Contact your administrator for access."}</p>
+            : section === "suggested-replies" ? privateBeta && session.demo !== true ? <OwnerReplies key={identity} onUnauthorized={onUnauthorized} /> : available ? <Replies demo={session.demo === true} onUnauthorized={onUnauthorized} /> : <p className="state-callout p-4" role="status">AI suggested replies are unavailable for this account. Contact your administrator for access.</p>
               : section === "support-knowledge" ? knowledgeAvailable ? <Knowledge demo={session.demo === true} privateBeta={privateBeta} /> : <p className="state-callout p-4" role="status">Support knowledge is unavailable for this account. Contact your administrator for access.</p>
                 : <><Automation identity={identity} demo={session.demo === true} />{session.communityAvailable && <p className="panel-note mt-4">Community cadence and quiet hours are in <a className="underline" href="#/community-manager">Community Manager</a>.</p>}</>}
       </Suspense>

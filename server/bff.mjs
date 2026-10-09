@@ -60,6 +60,9 @@ import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate 
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
 import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from "./support-data.mjs";
 import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportConversationScope } from "./support-runs.mjs";
+import { supportBrainEvidenceForTarget } from './support-target-evidence.mjs';
+export { supportBrainEvidenceForTarget } from './support-target-evidence.mjs';
+import { createOwnerBetaBffClient, OWNER_BETA_STATUS_ROUTE, OWNER_BETA_SCHEDULE_ROUTE } from './owner-beta-bff-client.mjs';
 import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
@@ -518,34 +521,6 @@ function fixtureMessagingPreview(body, fixture = authenticatedFixture) {
   };
 }
 
-export function supportBrainEvidenceForTarget(target) {
-  const status = target?.status ?? {};
-  const eligibility = target?.eligibility ?? {};
-  return {
-    leaseState: status.isLeased === true ? "leased" : status.isLeased === false ? "not_leased" : undefined,
-    boundState: status.isBound === true ? "bound" : status.isBound === false ? "unbound" : undefined,
-    attestationState: status.attested === true ? "attested" : status.attested === false ? "not_attested" : undefined,
-    deviceState: status.deviceName ?? undefined,
-      // The current inventory projection supplies no uptime period. Do not
-      // turn that unwindowed value into a customer-facing measurement.
-      uptime: typeof status.uptime === "number" && target?.uptimeWindow ? status.uptime : undefined,
-      uptimeWindow: target?.uptimeWindow ?? undefined,
-      observedAt: target?.sourceObservedAt ?? null,
-      readAt: target?.readObservedAt ?? null,
-    lastCheckIn: status.lastCheckIn ?? undefined,
-    rewardWindows: target?.rewardWindows ?? undefined,
-    pendingRewards: target?.pendingRewards ?? undefined,
-    taskState: target?.taskState ?? undefined,
-    withdrawalStatus: target?.withdrawalStatus ?? undefined,
-    withdrawalReference: target?.withdrawalReference ?? undefined,
-    offerEligibility: target?.offerEligibility ?? undefined,
-      accountState: eligibility.isEligible === true ? "messaging_eligible" : eligibility.reason ?? "unknown",
-      onlineState: typeof status.isOnline === "boolean" ? status.isOnline : undefined,
-      providerFlag: typeof status.flagged === "boolean" ? status.flagged : undefined,
-      leaseWindow: target?.leaseStartAt && target?.leaseEndAt ? { startAt: target.leaseStartAt, endAt: target.leaseEndAt } : undefined,
-    leaseEndAt: target?.leaseEndAt ?? undefined,
-  };
-}
 
 function supportBrainThreadInput(session, target, conversation, { threadId = null, evidence = null } = {}) {
   const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
@@ -1520,8 +1495,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
     sendQueue:typeof env.AUTOMATION_QUEUE?.send==='function'?message=>env.AUTOMATION_QUEUE.send(message):null,
   });
-  const supportAssistEnabled = async session => selfServiceLuna ? lunaSettings.enabled(session)
-    : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  const ownerBeta = createOwnerBetaBffClient({ env, walletSessions, flushStorage });
+  const supportAssistEnabled = async session => {
+    if (ownerBeta.available) {
+      try { return (await ownerBeta.status(session)).enabled; }
+      catch { return false; } // Status failure disables inference; account reads remain usable.
+    }
+    return selfServiceLuna ? lunaSettings.enabled(session) : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  };
   const supportConsent = env.SUPPORT_ASSIST_DATA_CONSENT === "approved";
   const supportBudgetApproved = env.SUPPORT_ASSIST_BUDGET_APPROVED === "1";
   // Each native run rebuilds its authoritative window and discards intermediate
@@ -2450,6 +2431,35 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === OWNER_BETA_SCHEDULE_ROUTE) {
+      try {
+        if (!ownerBeta.available) throw new ProviderError('OWNER_BETA_NOT_CONNECTED', 503);
+        if (!['GET', 'POST'].includes(req.method) || url.search) throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+        if (!hostOrigin || requestOrigin && requestOrigin !== hostOrigin || req.headers['sec-fetch-site'] === 'cross-site' || req.method === 'POST' && requestOrigin !== hostOrigin) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        let data;
+        if (req.method === 'POST') {
+          if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
+          data = await ownerBeta.setSchedule(session, await readJsonBody(req, 4096));
+        } else data = await ownerBeta.scheduleStatus(session);
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, route: OWNER_BETA_SCHEDULE_ROUTE, state: 'ok', data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 502, errorBody(error.code ?? 'OWNER_BETA_SCHEDULE_UNAVAILABLE'), requestId, allowedOrigin); }
+      return;
+    }
+    if (url.pathname === OWNER_BETA_STATUS_ROUTE) {
+      try {
+        if (req.method !== 'GET' || url.search) throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+        if (!hostOrigin || requestOrigin && requestOrigin !== hostOrigin || req.headers['sec-fetch-site'] === 'cross-site') throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        const data = await ownerBeta.status(session);
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, route: OWNER_BETA_STATUS_ROUTE, state: 'ok', data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 502, errorBody(error.code ?? 'OWNER_BETA_STATUS_UNAVAILABLE'), requestId, allowedOrigin); }
+      return;
+    }
     const supportRunMatch = url.pathname === SUPPORT_RUNS_ROUTE ? [null, null] : url.pathname.match(/^\/api\/licenses\/messaging\/support-brain\/runs\/([A-Za-z0-9_-]{1,160})(?:\/(feedback|copied))?$/);
     if (supportRunMatch) {
       try {
@@ -2464,7 +2474,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           authorizeAccount(session, "account.read");
           if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
         }
-        const service = fixtureRequest ? fixtureSupportRuns : supportRuns;
+        const service = fixtureRequest ? fixtureSupportRuns : ownerBeta.available ? ownerBeta.service : supportRuns;
         let data;
         if (supportRunMatch[1] === null) {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
