@@ -79,18 +79,30 @@ function outputFailure(value, policyIds, sourceIds) {
   return null;
 }
 
-function customerTextIsSourceSafe(draft, packet) {
-  if (deterministicRules({ draft }).some(rule => !["send_requires_operator_authorization"].includes(rule))) return false;
+// Closed diagnostic labels only. This is the same rejecting predicate and
+// ordering as before; no rejected output, contact, source ID or matched span
+// is retained. Older runs keep CUSTOMER_TEXT_UNSAFE without inferred detail.
+function customerTextSafetyFailure(draft, packet) {
+  const rule = deterministicRules({ draft }).find(rule => rule !== "send_requires_operator_authorization");
+  const reasons = {
+    credential_or_otp_request: "CREDENTIAL_REQUEST",
+    prohibited_guarantee: "PROHIBITED_GUARANTEE",
+    unsupported_timeline: "UNSUPPORTED_TIMELINE",
+    unetwork_ownership_claim: "OWNERSHIP_CLAIM",
+    unverified_spending_advice: "SPENDING_ADVICE",
+    internal_information_exposure: "INTERNAL_INFORMATION",
+  };
+  if (rule) return reasons[rule] ? "CUSTOMER_TEXT_UNSAFE_" + reasons[rule] : "CUSTOMER_TEXT_UNSAFE";
   const urls = draft.match(/https?:\/\/[^\s)<>]+/gi) ?? [];
   const policyText = (packet.policies ?? []).map(p => p.content).join('\n');
   const allowedUrls = new Set(["https://manage.unetwork.io", "https://releases.unetwork.io/android/", ...(policyText.match(/https:\/\/[^\s)<>]+/gi) ?? []).map(url=>url.replace(/[.,;!?]+$/, ''))]);
-  if (urls.some(url => !allowedUrls.has(url.replace(/[.,;!?]+$/, "")))) return false;
+  if (urls.some(url => !allowedUrls.has(url.replace(/[.,;!?]+$/, "")))) return "CUSTOMER_TEXT_UNSAFE_URL_NOT_ALLOWED";
   const emails = draft.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
   const allowedEmails = new Set((policyText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []).map(email=>email.toLowerCase()));
-  if (emails.some(email => !allowedEmails.has(email.toLowerCase()))) return false;
-  if (/(?:please|can you|could you|kindly)\b[^.!?\n]{0,90}\b(?:send|share|provide|include|tell me)\b[^.!?\n]{0,70}\b(?:license\s*(?:id|number)|account\s*email|email\s*address)/i.test(draft)) return false;
-  if (/\blicense\s*(?:id|number)\b/i.test(draft)) return false;
-  return true;
+  if (emails.some(email => !allowedEmails.has(email.toLowerCase()))) return "CUSTOMER_TEXT_UNSAFE_EMAIL_NOT_ALLOWED";
+  if (/(?:please|can you|could you|kindly)\b[^.!?\n]{0,90}\b(?:send|share|provide|include|tell me)\b[^.!?\n]{0,70}\b(?:license\s*(?:id|number)|account\s*email|email\s*address)/i.test(draft)) return "CUSTOMER_TEXT_UNSAFE_IDENTIFIER_REQUEST";
+  if (/\blicense\s*(?:id|number)\b/i.test(draft)) return "CUSTOMER_TEXT_UNSAFE_IDENTIFIER_MENTION";
+  return null;
 }
 
 export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fetchImpl = globalThis.fetch, timeoutMs = 30_000 } = {}) {
@@ -197,7 +209,8 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         const firstResult = validateResponse(await readResponse(first));
         if (firstResult.errorCode) return fail(firstResult.errorCode);
         const initial = firstResult.value;
-        if (initial.customerDraft && !customerTextIsSourceSafe(initial.customerDraft, packet)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_OUTPUT_INVALID");
+        const initialSafetyFailure = initial.customerDraft ? customerTextSafetyFailure(initial.customerDraft, packet) : null;
+        if (initialSafetyFailure) return invalid(initialSafetyFailure, "MODEL_OUTPUT_INVALID");
         if (!validateClaimGrounding(initial, packet)) return invalid("CLAIM_GROUNDING_FAILED", "MODEL_UNGROUNDED_CLAIM");
         const response = initial.replyNeeded === false ? null : await call("tone_review", initial);
         if (response && !response.ok) return fail(response.status === 429 ? "MODEL_RATE_LIMITED" : "MODEL_REQUEST_FAILED");
@@ -207,7 +220,8 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         if (!validateClaimGrounding(parsed, packet)) return invalid("CLAIM_GROUNDING_FAILED", "MODEL_UNGROUNDED_CLAIM");
         const draft = parsed.replyNeeded && typeof parsed.customerDraft === "string" && parsed.customerDraft.trim() ? parsed.customerDraft.trim() : null;
         if (draft && (draft.length > 5000 || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(draft))) return invalid("DRAFT_INVALID", "MODEL_OUTPUT_INVALID");
-        if (draft && !customerTextIsSourceSafe(draft, packet)) return invalid("CUSTOMER_TEXT_UNSAFE", "MODEL_UNSUPPORTED_CLAIM");
+        const finalSafetyFailure = draft ? customerTextSafetyFailure(draft, packet) : null;
+        if (finalSafetyFailure) return invalid(finalSafetyFailure, "MODEL_UNSUPPORTED_CLAIM");
         // Shape, grounding and customer-text safety remain hard gates above.
         // Subjective tone concerns need an honest operator review, not another
         // paid attempt or loss of a fully validated reply. Never relabel them
