@@ -21,7 +21,8 @@ export async function assertOwnerBetaCanonicalCutover({ canonicalDb, expectedSou
   if (!Number.isSafeInteger(instant) || instant < 0 || instant > 4_102_358_400_000) fail("OWNER_BETA_TIME_INVALID", 500);
   let row;
   try {
-    row = await canonicalDb.prepare(`SELECT c.*,a.status AS account_status,
+    const currentDb = typeof canonicalDb.withSession === 'function' ? canonicalDb.withSession('first-primary') : canonicalDb;
+    row = await currentDb.prepare(`SELECT c.*,a.status AS account_status,
       EXISTS(SELECT 1 FROM organization_members m WHERE m.account_id=a.id AND m.subject_id=a.unetwork_subject AND m.wallet_address=a.wallet_address AND m.role='owner') AS is_owner,
       EXISTS(SELECT 1 FROM automation_preferences p WHERE p.tenant_id=c.account_id AND p.message_triage_enabled=0) AS legacy_disabled,
       EXISTS(SELECT 1 FROM automation_work_items w WHERE w.tenant_id=c.account_id AND w.kind='message_triage' AND w.state IN ('queued','running','retry','paused')) AS work_live,
@@ -66,7 +67,7 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
     if (requireConsent) {
       if (!receipt || receipt.terms_version !== ACCOUNT_DISCLOSURE.termsVersion || receipt.privacy_version !== ACCOUNT_DISCLOSURE.privacyVersion
         || receipt.google_version !== ACCOUNT_DISCLOSURE.googleVersion || !receipt.accepted_at || !UUID.test(receipt.revision)) fail("OWNER_BETA_TERMS_REQUIRED", 403);
-      const affirmative = await first("SELECT id FROM account_acceptance_events WHERE account_id=? AND subject_id=? AND terms_version=? AND privacy_version=? AND action='accept_terms' AND accepted_at=? LIMIT 1", betaAccountId, proof.subjectId, ACCOUNT_DISCLOSURE.termsVersion, ACCOUNT_DISCLOSURE.privacyVersion, receipt.accepted_at);
+      const affirmative = await first("SELECT id FROM account_acceptance_events WHERE account_id=? AND subject_id=? AND terms_version=? AND privacy_version=? AND google_version=? AND action IN ('accept_terms','accept_google') AND recorded_at<=? LIMIT 1", betaAccountId, proof.subjectId, ACCOUNT_DISCLOSURE.termsVersion, ACCOUNT_DISCLOSURE.privacyVersion, ACCOUNT_DISCLOSURE.googleVersion, receipt.updated_at);
       if (!affirmative) fail("OWNER_BETA_TERMS_REQUIRED", 403);
     }
     return { proof, receipt };
