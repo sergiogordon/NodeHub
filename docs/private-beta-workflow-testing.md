@@ -1,5 +1,13 @@
 # Private beta workflow testing
 
+> Superseded: the runtime simulation APIs and workspace navigation described
+> below have been removed from the real beta repair. This document records the
+> earlier, rejected simulation approach. It is not an instruction for the
+> current beta. Current beta uses native account workspaces; unavailable paid
+> replies and automation are explicitly reported as disconnected. See
+> [the real owner capability plan](real-beta-owner-capability.md) for the
+> remaining canonical credential, allowance and scheduling work.
+
 These three workflows use fixed synthetic data and an encrypted, account-scoped
 `beta_workflow_tests` record. They are available only to the authenticated account
 owner in the private beta deployment. Production has no test route or enabled UI.
