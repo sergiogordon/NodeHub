@@ -1,3 +1,4 @@
+import { isOwnerManualRun, assertProductionRun } from '../owner-manual-run-boundary.mjs';
 /**
  * D1 persistence for the support brain.
  *
@@ -35,7 +36,7 @@ const DRAFT_UPSERT = `INSERT INTO support_drafts (tenant_id, draft_id, thread_id
   ON CONFLICT(tenant_id, draft_id) DO UPDATE SET thread_id = excluded.thread_id, input_message_id = excluded.input_message_id, intent = excluded.intent, summary = excluded.summary, draft = excluded.draft, confidence = excluded.confidence, escalation_recommendation = excluded.escalation_recommendation, missing_facts = excluded.missing_facts, cited_policy_ids = excluded.cited_policy_ids, cited_evidence_ids = excluded.cited_evidence_ids, retrieved_example_ids = excluded.retrieved_example_ids, provider = excluded.provider, model_version = excluded.model_version, generated_at = excluded.generated_at, classification = excluded.classification, state = excluded.state, original_draft = excluded.original_draft, final_reply = excluded.final_reply, decision = excluded.decision, safety_decision = excluded.safety_decision, updated_at = excluded.updated_at`;
 const RUN_UPSERT = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT(tenant_id, run_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`;
+  ON CONFLICT(tenant_id, run_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at WHERE support_runs.idempotency_key NOT LIKE 'owner-manual-v1:%'`;
 const RUN_CLAIM = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
   SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
   WHERE (SELECT COUNT(*) FROM support_runs WHERE tenant_id = ? AND created_at >= ? AND created_at < ?) < ?
@@ -236,7 +237,7 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
           for (const row of contexts) memory.upsertContext(contextFromRow(row));
           for (const row of examples) memory.upsertExample(exampleFromRow(row));
           for (const row of drafts) memory.saveDraft(draftFromRow(row));
-          for (const run of openedRuns) memory.saveRun(run);
+          for (const run of openedRuns) if (!isOwnerManualRun(run)) memory.saveRun(run);
           hydrated = true;
         })().catch(error => { hydration = null; throw error; });
       }
@@ -257,16 +258,17 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
     async getRun(tenantId, runId) {
       if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
       const cached = memory.getRun(tenantId, runId);
-      if (cached && pending.some(entry => entry.sql === RUN_UPSERT && entry.params[0] === tenantId && entry.params[1] === runId)) return cached;
+      if (cached && pending.some(entry => entry.sql === RUN_UPSERT && entry.params[0] === tenantId && entry.params[1] === runId)) return assertProductionRun(cached);
       const row = await db.prepare(RUN_BY_ID).bind(tenantId, runId).first();
-      return row ? runFromRow(row) : null;
+      return row ? assertProductionRun(await runFromRow(row)) : null;
     },
     async findRunByIdempotency(tenantId, scopeId, idempotencyKey) {
       if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
       const row = await db.prepare(RUN_BY_KEY).bind(tenantId, scopeId, idempotencyKey).first();
-      return row ? runFromRow(row) : null;
+      return row ? assertProductionRun(await runFromRow(row)) : null;
     },
     async claimRun(value, { maxDailyRuns = SUPPORT_PILOT.maxRuns } = {}) {
+      assertProductionRun(value);
       if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
       const start = value.createdAt.slice(0, 10) + "T00:00:00.000Z";
       const end = new Date(Date.parse(start) + 86_400_000).toISOString();
@@ -277,15 +279,16 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
         const code = total?.count >= supportPilotForTenant(value.tenantId).maxRuns ? "SUPPORT_RUN_PILOT_LIMIT" : "SUPPORT_RUN_DAILY_LIMIT";
         throw Object.assign(new Error(code), { code, status: 429 });
       }
-      const claimed = await runFromRow(row);
+      const claimed = assertProductionRun(await runFromRow(row));
       memory.saveRun(claimed);
       return claimed;
     },
     async completeRun(value) {
+      assertProductionRun(value);
       if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED");
       const row = await db.prepare(RUN_BY_ID).bind(value.tenantId, value.runId).first();
       if (!row) throw new Error("SUPPORT_RUN_NOT_FOUND");
-      const current = await runFromRow(row);
+      const current = assertProductionRun(await runFromRow(row));
       if (current.reason !== "RUN_IN_PROGRESS") return current;
       if (["scopeId", "idempotencyKey", "conversationId", "licenseId", "createdAt"].some(key => value[key] !== current[key])) throw new Error("SUPPORT_RUN_BINDING_INVALID");
       const params = await sealRunParams(runParams(value));
@@ -296,7 +299,7 @@ export function createD1SupportBrainStore({ db, storageKey, maxRows = 100_000, r
       memory.saveRun(completed);
       return completed;
     },
-    saveRun(value) { if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED"); const params = runParams(value); const result = memory.saveRun(value); queue(RUN_UPSERT, params); return result; },
+    saveRun(value) { assertProductionRun(value); if (!runsEnabled) throw new Error("SUPPORT_ASSIST_DISABLED"); const params = runParams(value); const result = memory.saveRun(value); queue(RUN_UPSERT, params); return result; },
   };
   return store;
 }
