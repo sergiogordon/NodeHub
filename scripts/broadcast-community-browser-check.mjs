@@ -117,7 +117,7 @@ try{
       await page.getByRole('button',{name:'Switch to light theme',exact:true}).click();await page.getByRole('button',{name:'Switch to dark theme',exact:true}).waitFor();
     });
     await check(`${width}: Broadcasts has no embedded Community Manager controls`,async()=>{
-      await navigate(page,'Messages',width);await page.getByText('More actions',{exact:true}).click();await page.getByRole('button',{name:'New broadcast',exact:true}).click();await page.getByRole('heading',{name:'Broadcast to ULOs',exact:true}).waitFor();assert.equal(await page.getByRole('region',{name:'Community Manager workspace'}).count(),0);
+      await navigate(page,'Messages',width);await page.getByRole('button',{name:'New broadcast',exact:true}).click();await page.getByRole('heading',{name:'Broadcast to ULOs',exact:true}).waitFor();assert.equal(await page.getByRole('region',{name:'Community Manager workspace'}).count(),0);
     });
     await check(`${width}: direct route, reload and browser back restore standalone page`,async()=>{
       await navigate(page,'Community Manager',width);await section.getByText('Review queue and recent checks',{exact:true}).waitFor();await page.reload();await section.getByText('Review queue and recent checks',{exact:true}).waitFor();

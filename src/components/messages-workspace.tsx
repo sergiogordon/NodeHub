@@ -169,7 +169,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
   const openerRef = useRef<HTMLElement | null>(null);
   const returnToInbox = useRef(false);
   const broadcastRef = useRef<HTMLElement>(null);
-  const broadcastTriggerRef = useRef<HTMLDetailsElement>(null);
+  const broadcastTriggerRef = useRef<HTMLButtonElement>(null);
   const previousMode = useRef(mode);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedIdentity = useRef(historyContext?.identity);
@@ -280,7 +280,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
   }, [historyContext?.identity, pollScanStatus]);
   useLayoutEffect(() => {
     if (mode === "broadcast") broadcastRef.current?.focus();
-    else if (previousMode.current === "broadcast") broadcastTriggerRef.current?.querySelector("summary")?.focus();
+    else if (previousMode.current === "broadcast") broadcastTriggerRef.current?.focus();
     else if (selected) headingRef.current?.focus();
     else if (returnToInbox.current) {
       returnToInbox.current = false;
@@ -350,23 +350,24 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
     ?? replyQueue.slice(0, Math.max(queueIndex, 0)).find(item => item.conversationId !== selected?.conversationId || item.licenseId !== selected?.id);
 
   return <div className="messages-workspace" role="region" aria-label="Support inbox" data-message-mode={mode} data-message-selected={selected ? "true" : "false"}>
-    <header className="message-inbox-header">
-      <div><h2>Messages</h2></div>
-      <div className="message-inbox-header-actions">
-        <Button size="sm" variant="outline" disabled={!historyContext || inbox.loading || conversationBusy} onClick={() => void inbox.refresh()}><RefreshCw size={15} aria-hidden="true" />Refresh</Button>
-        {communityAvailable && communityReviews !== null && communityReviews > 0 && <Button asChild size="sm" variant="outline"><a href="#/community-manager">Community Manager reviews ({communityReviews})</a></Button>}
-        {mode !== "batch" && <details ref={broadcastTriggerRef} className="message-tools"><summary>More actions</summary><div>
-          {batchAvailable && <Button size="sm" variant="ghost" onClick={() => setMode("batch")} disabled={!historyContext || conversationBusy}><MessageSquare size={15} aria-hidden="true" />Draft and review unread</Button>}
-          <Button size="sm" variant="ghost" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}>{scan.status === "loading" ? "Scanning…" : "Prepare all drafts"}</Button>
-          {historyContext && <Button size="sm" variant="ghost" disabled={conversationBusy} onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={15} aria-hidden="true" />{mode === "broadcast" ? "Back to messages" : "New broadcast"}</Button>}
-        </div></details>}
-      </div>
-    </header>
+    <header className="message-inbox-header"><h2>Messages</h2></header>
     <p className="message-coverage-note" role="status">{inbox.loading ? `Loading ${inbox.loadingOlder ? "older history" : "the last 7 days"}… ${inbox.items.length} conversations available.` : inbox.complete ? `Last 7 days loaded · ${inbox.items.length} ${inbox.items.length === 1 ? "conversation" : "conversations"}${inbox.olderLoaded ? " including older history" : ""}` : "Recent conversations load automatically when connected."}</p>
     {inbox.error && <div className="message-inline-error" role="alert"><span>{inbox.error}</span><Button size="sm" variant="outline" onClick={() => void (inbox.complete ? inbox.loadOlder() : inbox.refresh())}>Retry history</Button></div>}
     {accountError && <div className="message-inline-error" role="status"><span>Account summary is unavailable; the conversation workspace can still be used.</span>{onRetryAccount && <Button size="sm" variant="outline" onClick={onRetryAccount}><RefreshCw size={14} aria-hidden="true" />Retry summary</Button>}</div>}
+    <div className="message-inbox-toolbar">
+      {mode === "inbox" && <><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} busy={conversationBusy} /><ScanNotice scan={scan} onRetry={() => { if (savedRunId.current && (!scan.data || scan.data.run.state === "running")) { scanController.current?.abort(); const controller = new AbortController(); scanController.current = controller; void pollScanStatus(savedRunId.current, controller, historyContext?.identity); } else void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></>}
+      <div className="license-action-toolbar message-action-toolbar" role="group" aria-label="Messages actions">
+        <button type="button" className="license-action-toolbar-item" disabled={!historyContext || inbox.loading || conversationBusy} onClick={() => void inbox.refresh()}><RefreshCw size={14} aria-hidden="true" />Refresh</button>
+        {communityAvailable && communityReviews !== null && communityReviews > 0 && <a className="license-action-toolbar-item" href="#/community-manager">Community Manager reviews ({communityReviews})</a>}
+        {mode !== "batch" && <>
+          {batchAvailable && <button type="button" className="license-action-toolbar-item" onClick={() => setMode("batch")} disabled={!historyContext || conversationBusy}><MessageSquare size={14} aria-hidden="true" />Draft and review unread</button>}
+          <button type="button" className="license-action-toolbar-item" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}>{scan.status === "loading" ? "Scanning…" : "Prepare all drafts"}</button>
+          {historyContext && <button ref={broadcastTriggerRef} type="button" className="license-action-toolbar-item" disabled={conversationBusy} onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={14} aria-hidden="true" />{mode === "broadcast" ? "Back to messages" : "New broadcast"}</button>}
+        </>}
+      </div>
+    </div>
     {mode === "batch" && historyContext ? <MessageDraftBatch key={historyContext.identity} history={historyContext} onClose={() => setMode("inbox")} onSent={() => void inbox.refresh()} /> : mode === "broadcast" && historyContext ? <section ref={broadcastRef} tabIndex={-1} className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
-      <div className="message-inbox-toolbar"><SearchPanel search={{ query, page, retry, onQuery: setQuery, onPage: setPage, onRetry: () => setRetry(value => value + 1) }} selectedId={selected?.id ?? null} onSelect={openConversation} historyContext={historyContext} focusOnMount={focusSearch} busy={conversationBusy} /><ScanNotice scan={scan} onRetry={() => { if (savedRunId.current && (!scan.data || scan.data.run.state === "running")) { scanController.current?.abort(); const controller = new AbortController(); scanController.current = controller; void pollScanStatus(savedRunId.current, controller, historyContext?.identity); } else void scanMessages(); }} onRetryFailed={() => { void retryFailed(); }} /></div>
+
       <div className="message-inbox-split">
         <aside className="message-inbox-list" aria-label="Conversation list">
           {/* Counts reflect the loaded history, including pages already available

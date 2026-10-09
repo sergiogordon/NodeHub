@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ACCOUNT_DISCLOSURE } from "../lib/account-disclosure.mjs";
 import { Button } from "./ui/button";
+import "./account-acceptance.css";
 
 type Acceptance = typeof ACCOUNT_DISCLOSURE & { scope: string; revision: string | null; current: boolean; googleAccepted: boolean; decision: string | null; acceptedAt: string | null };
 async function request(body?: unknown, signal?: AbortSignal): Promise<Acceptance> {
@@ -15,6 +16,12 @@ async function request(body?: unknown, signal?: AbortSignal): Promise<Acceptance
  * All permission comes from the backend. No consent is kept in local storage. */
 export function AccountAcceptance({ children, demo = false, onUnauthorized }: { children: ReactNode; demo?: boolean; onUnauthorized: () => void }) {
   const [status, setStatus] = useState<Acceptance | null>(null), [editing, setEditing] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const panel = useRef<HTMLElement>(null), trigger = useRef<HTMLElement>(null), wasEditing = useRef(false);
+  useEffect(() => {
+    if (editing) panel.current?.focus();
+    else if (wasEditing.current) trigger.current?.querySelector("button")?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
   const mounted = useRef(false), operation = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const mutating = useRef(false);
@@ -53,8 +60,8 @@ export function AccountAcceptance({ children, demo = false, onUnauthorized }: { 
   }
   if (demo) return children;
   return <>
-    <div className="mb-4 flex justify-end"><Button size="sm" variant="ghost" onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Terms and privacy</Button></div>
-    {editing && <section className="border border-[var(--border)] rounded-lg bg-[var(--surface)] p-5 sm:p-7 space-y-4 mb-5" aria-labelledby="account-privacy-title">
+    {children}
+    {editing && <section ref={panel} tabIndex={-1} className="border border-[var(--border)] rounded-lg bg-[var(--surface)] p-5 sm:p-7 space-y-4 mt-5" aria-labelledby="account-privacy-title">
       <h2 id="account-privacy-title" className="text-xl font-semibold">NodeHub terms and privacy</h2>
       <p className="text-sm leading-6">Review the current terms and privacy policy before accepting them. Acceptance is saved for this account and signed-in user. Signing in does not accept them, and acceptance does not grant wallet access, provider credentials or spending approval.</p>
       <p className="text-sm"><a className="underline" href="/terms" target="_blank" rel="noreferrer">Terms &amp; conditions</a>{" · "}<a className="underline" href="/privacy#google-ocr" target="_blank" rel="noreferrer">Privacy policy</a></p>
@@ -77,6 +84,6 @@ export function AccountAcceptance({ children, demo = false, onUnauthorized }: { 
           : <Button variant="outline" disabled={busy} onClick={() => void choose("accept_google")}>Restore Google OCR permission</Button>}
       </details>}
     </section>}
-    {children}
+    <footer ref={trigger} className="account-privacy-footer"><Button size="sm" variant="ghost" onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Terms and privacy</Button></footer>
   </>;
 }

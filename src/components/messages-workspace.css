@@ -165,7 +165,7 @@
 .message-inbox-header h2 { color: var(--text-strong); font-size: 1.35rem; font-weight: 650; letter-spacing: -.02em; }
 .message-inbox-kicker { color: var(--accent-strong); font-size: .6875rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .message-inbox-subtitle { max-width: 52rem; margin-top: .35rem; color: var(--text-muted); font-size: .8125rem; line-height: 1.5; }
-.message-inbox-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+
 .message-inbox-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: .75rem 1.4rem; border-bottom: 1px solid var(--border-soft); padding: .8rem 0; color: var(--text-muted); font-size: .75rem; }
 .message-inbox-summary strong { margin-right: .25rem; color: var(--text-strong); font-family: var(--font-mono); font-size: .875rem; }
 .message-summary-boundary { margin-left: auto; color: var(--text-subtle); }
@@ -232,7 +232,7 @@
 }
 @media (max-width: 767px) {
   .message-inbox-header { flex-direction: column; }
-  .message-inbox-header-actions { justify-content: flex-start; }
+
   .message-summary-boundary { flex-basis: 100%; margin-left: 0; }
   .message-inbox-split { display: block; }
   .message-conversation-panel { display: none; min-height: 0; margin-top: .75rem; }
@@ -263,4 +263,10 @@
   .messages-workspace .message-conversation-panel { border-left: 0; padding-inline: 0; }
   .message-inbox-filters button { min-height: var(--message-touch-target, 2.75rem); }
   .message-tools > summary { min-height: var(--message-touch-target, 2.75rem); display: flex; align-items: center; }
+}
+
+/* Reuse the Licenses action controls directly above the conversation list. */
+.message-action-toolbar { min-width: 0; }
+@media (max-width: 767px) {
+  .message-action-toolbar .license-action-toolbar-item { min-height: var(--message-touch-target, 2.75rem); white-space: normal; }
 }
