@@ -1,3 +1,6 @@
+import { readOwnerBetaTesting, changeOwnerBetaTesting } from './owner-beta-testing.mjs';
+import { createOwnerBetaSessionProof } from './owner-beta-session-proof.mjs';
+import { createProviderHttp } from './owner-manual-provider-http.mjs';
 import { readFileSync } from 'node:fs';
 import { createSupportRun as browserCreateSupportRun } from '../src/lib/bff-client.ts';
 import { supportConversationScope } from './support-runs.mjs';
@@ -41,10 +44,11 @@ async function publish(service, session, text, key) {
   const draft = await service.command(session, { action: 'save', revision: status.revision, text });
   return service.command(session, { action: 'publish', revision: draft.revision, draftId: draft.draft.id, reviewed: true, reviewedIssues: draft.draft.issues, idempotencyKey: key });
 }
-async function harness(t) {
+async function harness(t, { resumed = true } = {}) {
   const canonicalDb = createSqliteD1(), betaDb = createSqliteD1();
   for (const db of [canonicalDb, betaDb]) db.exec(readMigrationSql());
   betaDb.exec(readFileSync(new URL('./test-fixtures/owner-manual-beta-proof.sql',import.meta.url),'utf8'));
+  betaDb.exec(readFileSync(new URL('./test-fixtures/owner-beta-testing.sql',import.meta.url),'utf8'));
   t.after(() => { canonicalDb.close(); betaDb.close(); });
   const state = { now: TIME, calls: [], modelPackets: [], tone: true, modelMode: 'safe', onFetch: null, conversationSubject: OWNER.subjectId, licenseWallet: OWNER.walletAddress, messageId: 'local-question' };
   const now = () => state.now, stamp = new Date(TIME - 1000).toISOString();
@@ -101,10 +105,13 @@ async function harness(t) {
       default: assert.fail('No synthetic provider contract for ' + route);
     }
   };
-  const context = { snapshot: () => betaKnowledge.snapshot({ ...OWNER, tenantId: BETA_ID }) };
+  const proofs = createOwnerBetaSessionProof({ db: betaDb, requestUser: createProviderHttp({ fetchImpl }), now });
+  const control = async body => { const proof = await proofs.authorize(credentials, OWNER); const row = await betaDb.prepare('SELECT updated_at FROM sessions WHERE id=?').bind(proof.sessionId).first(); return changeOwnerBetaTesting(betaDb, { ...proof, sessionUpdatedAt: row.updated_at }, body, now); };
+  if (resumed) await control({ paused: false, expectedRevision: null, mutationId: randomUUID() });
+  const context = { setTesting: (_credentials, _owner, body) => control(body), snapshot: () => betaKnowledge.snapshot({ ...OWNER, tenantId: BETA_ID }) };
   const api = () => createOwnerManualApi({ canonicalDb, betaDb, storageKey: CANONICAL_KEY, knowledgeCapability: context, fetchImpl, now });
   const stores = createOwnerManualCanonicalStores({ db: canonicalDb, storageKey: CANONICAL_KEY, now, betaAccountId: BETA_ID });
-  return { api, canonicalDb, betaDb, state, stores, canonicalKnowledge, betaKnowledge, production: createD1SupportBrainStore({ db: canonicalDb, storageKey: CANONICAL_KEY }), async settings(patch = {}) { const previous = settings.revision; settings = { ...settings, ...patch, revision: randomUUID() }; await settingsStore.save(OWNER.tenantId, OWNER.subjectId, previous, settings); }, count: async () => (await stores.counts()).total };
+  return { api, control, canonicalDb, betaDb, state, stores, canonicalKnowledge, betaKnowledge, production: createD1SupportBrainStore({ db: canonicalDb, storageKey: CANONICAL_KEY }), async settings(patch = {}) { const previous = settings.revision; settings = { ...settings, ...patch, revision: randomUUID() }; await settingsStore.save(OWNER.tenantId, OWNER.subjectId, previous, settings); }, count: async () => (await stores.counts()).total };
 }
 
 test('native two-database broker status is token-free and current Terms authorize Google-declined access', async t => {
@@ -388,4 +395,145 @@ test('simultaneous production and beta claims share the final cumulative slot at
   assert.equal(outcomes.filter(r=>r.status==='fulfilled').length,1);
   assert.equal(outcomes.find(r=>r.status==='rejected').reason.code,'SUPPORT_RUN_PILOT_LIMIT');
   assert.equal(await h.count(),50); assert.ok(h.state.modelPackets.length<=2);
+});
+
+const toggle = async (h, paused) => h.api().setTesting(credentials, { paused, expectedRevision: (await readOwnerBetaTesting(h.betaDb, BETA_ID, () => h.state.now)).revision, mutationId: randomUUID() });
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+
+test('beta defaults paused, missing schema fails closed, malformed commands never change settings or spend', async t => {
+  const h = await harness(t, { resumed: false });
+  assert.deepEqual((await h.api().status(credentials)).testing, { paused: true, revision: null, expiresAt: null });
+  await assert.rejects(h.api().create(credentials, input()), { code: 'OWNER_BETA_PAUSED' });
+  for (const body of [null, {}, { paused: false, expectedRevision: null, mutationId: randomUUID(), tenantId: OWNER.tenantId }, { paused: false, expectedRevision: null, mutationId: 'invalid' }]) await assert.rejects(h.api().setTesting(credentials, body), { code: 'OWNER_BETA_TESTING_INVALID' });
+  assert.equal(await h.count(), 0); assert.equal(h.state.modelPackets.length, 0);
+  await h.betaDb.prepare('DROP TABLE owner_beta_testing').run();
+  await assert.rejects(h.api().create(credentials, input()), { code: 'OWNER_BETA_TESTING_UNAVAILABLE' });
+  assert.equal(await h.count(), 0);
+});
+
+test('resume expires exactly after one hour without scheduler and pause preserves generated draft and settings', async t => {
+  const h = await harness(t, { resumed: false }), before = await h.canonicalDb.prepare('SELECT * FROM support_ai_settings').all();
+  const resumed = await toggle(h, false);
+  assert.equal(resumed.paused, false); assert.equal(Date.parse(resumed.expiresAt), TIME + 3600000);
+  const run = await h.api().create(credentials, input());
+  await toggle(h, true);
+  await assert.rejects(h.api().create(credentials, input('second')), { code: 'OWNER_BETA_PAUSED' });
+  assert.equal((await h.api().get(credentials, run.runId)).customerDraft, run.customerDraft);
+  assert.deepEqual(await h.canonicalDb.prepare('SELECT * FROM support_ai_settings').all(), before);
+  assert.equal(await h.count(), 1);
+  await toggle(h, false); h.state.now += 3600000;
+  assert.equal((await readOwnerBetaTesting(h.betaDb, BETA_ID, () => h.state.now)).paused, true);
+  // Renew the synthetic session deadline so only the testing expiry denies work.
+  await h.betaDb.prepare('UPDATE sessions SET access_expires_at=?,expires_at=? WHERE id=?').bind(h.state.now + 3600000, h.state.now + 7200000, SESSION_ID).run();
+  await assert.rejects(h.api().create(credentials, input('expired')), { code: 'OWNER_BETA_PAUSED' });
+  assert.equal(await h.count(), 1);
+});
+
+test('concurrent resume versus pause has one SQL winner; exact mutation replay never extends expiry', async t => {
+  const h = await harness(t, { resumed: false }), first = { paused: false, expectedRevision: null, mutationId: randomUUID() };
+  const results = await Promise.allSettled([h.api().setTesting(credentials, first), h.api().setTesting(credentials, { ...first, paused: true, mutationId: randomUUID() })]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(results.find(r => r.status === 'rejected').reason.code, 'OWNER_BETA_TESTING_CHANGED');
+  const current = await readOwnerBetaTesting(h.betaDb, BETA_ID, () => h.state.now);
+  if (!current.paused) { h.state.now += 1000; assert.deepEqual(await h.api().setTesting(credentials, first), current); }
+  const command = { paused: false, expectedRevision: current.revision, mutationId: randomUUID() };
+  const replies = await Promise.all(Array.from({ length: 8 }, () => h.api().setTesting(credentials, command)));
+  assert.ok(replies.every(r => r.revision === replies[0].revision));
+  await assert.rejects(h.api().setTesting(credentials, { ...command, paused: true }), { code: 'OWNER_BETA_MUTATION_CONFLICT' });
+  assert.equal(await h.count(), 0);
+});
+
+test('non-owner, revoked session and revocation in the final SQL fence cannot resume beta', async t => {
+  const h = await harness(t, { resumed: false });
+  h.state.user = { ...identity(), id: 'foreign-subject' };
+  await assert.rejects(toggle(h, false), { code: 'OWNER_BETA_IDENTITY_UNVERIFIED' }); h.state.user = undefined;
+  const proofs = createOwnerBetaSessionProof({ db: h.betaDb, requestUser: createProviderHttp({ fetchImpl: async () => Response.json(identity()) }), now: () => h.state.now });
+  const proof = await proofs.authorize(credentials, OWNER), row = await h.betaDb.prepare('SELECT updated_at FROM sessions WHERE id=?').bind(SESSION_ID).first();
+  await h.betaDb.prepare('DELETE FROM sessions WHERE id=?').bind(SESSION_ID).run();
+  await assert.rejects(changeOwnerBetaTesting(h.betaDb, { ...proof, sessionUpdatedAt: row.updated_at }, { paused: false, expectedRevision: null, mutationId: randomUUID() }, () => h.state.now), { code: 'OWNER_BETA_TESTING_CHANGED' });
+  assert.equal((await readOwnerBetaTesting(h.betaDb, BETA_ID, () => h.state.now)).paused, true);
+  await assert.rejects(toggle(h, false), { code: 'OWNER_BETA_SESSION_REQUIRED' });
+});
+
+test('pause during submitted draft prevents tone dispatch and retains terminal failure reservation', async t => {
+  const h = await harness(t), entered = deferred(), release = deferred();
+  let held = false;
+  h.state.onFetch = async ({ route, body }) => { if (route === 'responses' && JSON.parse(body.input).phase === 'draft' && !held) { held = true; entered.resolve(); await release.promise; } };
+  const pending = h.api().create(credentials, input('pause-during-model'));
+  await entered.promise; assert.equal(await h.count(), 1);
+  await toggle(h, true); release.resolve();
+  const result = await pending;
+  assert.equal(result.availability, 'unavailable'); assert.equal(result.customerDraft, null);
+  assert.equal(h.state.calls.filter(c => c.route === 'responses').length, 1);
+  assert.equal(await h.count(), 1); assert.notEqual(result.reason, 'RUN_IN_PROGRESS');
+  assert.equal((await h.api().get(credentials, result.runId)).availability, 'unavailable');
+});
+
+test('pause and resume cannot revive an older draft authorization; no false refund', async t => {
+  const h = await harness(t), entered = deferred(), release = deferred(); let held = false;
+  h.state.onFetch = async ({ route, body }) => { if (route === 'responses' && JSON.parse(body.input).phase === 'draft' && !held) { held = true; entered.resolve(); await release.promise; } };
+  const pending = h.api().create(credentials, input('old-revision')); await entered.promise;
+  await toggle(h, true); await toggle(h, false); release.resolve();
+  assert.equal((await pending).availability, 'unavailable'); assert.equal(await h.count(), 1);
+  assert.equal(h.state.calls.filter(c => c.route === 'responses').length, 1);
+});
+
+test('already-submitted final tone request can finish safely after pause; saved draft stays readable', async t => {
+  const h = await harness(t), entered = deferred(), release = deferred();
+  h.state.onFetch = async ({ route, body }) => { if (route === 'responses' && JSON.parse(body.input).phase === 'tone_review') { entered.resolve(); await release.promise; } };
+  const pending = h.api().create(credentials, input('finish-tone')); await entered.promise;
+  await toggle(h, true); release.resolve();
+  const result = await pending; assert.equal(result.availability, 'generated'); assert.ok(result.customerDraft);
+  assert.equal(await h.count(), 1); assert.equal(h.state.modelPackets.length, 2);
+  assert.equal((await h.api().get(credentials, result.runId)).customerDraft, result.customerDraft);
+});
+
+for (const mode of ['slow-success', 'failed-provider']) test(`local contention: ${mode} beta wait permits production durable reads/writes and concurrent status`, async t => {
+  const h = await harness(t), entered = deferred(), release = deferred(); let held = false;
+  h.state.onFetch = async ({ route }) => { if (route === 'responses' && !held) { held = true; entered.resolve(); await release.promise; if (mode === 'failed-provider') return Response.json({ error: { message: 'synthetic failure' } }, { status: 500 }); } };
+  const pending = h.api().create(credentials, input(mode)); await entered.promise;
+  const start = performance.now();
+  const production = productionRow({ createdAt: new Date(TIME).toISOString(), updatedAt: new Date(TIME).toISOString() });
+  await h.production.claimRun(production, { maxDailyRuns: 10 });
+  for (let n = 0; n < 25; n++) { h.production.saveRun({ ...production, summary: 'production-update-' + n }); await h.production.flush(); assert.equal((await h.production.getRun(OWNER.tenantId, production.runId)).summary, 'production-update-' + n); }
+  assert.equal((await h.api().status(credentials)).enabled, true);
+  const elapsed = performance.now() - start; assert.ok(elapsed < 5000, `Local production-like work took ${elapsed} ms`);
+  release.resolve(); const result = await pending;
+  assert.equal(result.availability, mode === 'slow-success' ? 'generated' : 'unavailable');
+  assert.equal(await h.count(), 2); assert.equal((await h.production.getRun(OWNER.tenantId, production.runId)).summary, 'production-update-24');
+  t.diagnostic(JSON.stringify({ mode, productionLikeUpdates: 25, localElapsedMs: elapsed, limitation: 'Native SQLite/Node synthetic evidence; not Cloudflare production throughput' }));
+});
+
+test('ten duplicate creates coalesce one reservation and model chain while separate requests can overlap', async t => {
+  const h = await harness(t), entered = deferred(), release = deferred(); let held = false;
+  h.state.onFetch = async ({ route }) => { if (route === 'responses' && !held) { held = true; entered.resolve(); await release.promise; } };
+  const winner = h.api().create(credentials, input('coalesced')); await entered.promise;
+  const replies = await Promise.all(Array.from({ length: 10 }, () => h.api().create(credentials, input('coalesced'))));
+  assert.ok(replies.every(r => r.runId === replies[0].runId)); assert.equal(await h.count(), 1);
+  release.resolve(); assert.equal((await winner).runId, replies[0].runId); assert.equal(h.state.modelPackets.length, 2);
+  const enteredTwo = deferred(), releaseTwo = deferred(); let active = 0, peak = 0;
+  h.state.onFetch = async ({ route, body }) => { if (route === 'responses' && JSON.parse(body.input).phase === 'draft') { active++; peak = Math.max(peak, active); if (active === 2) enteredTwo.resolve(); await releaseTwo.promise; active--; } };
+  const distinct = [h.api().create(credentials, input('distinct-one')), h.api().create(credentials, input('distinct-two'))];
+  await enteredTwo.promise; assert.equal(peak, 2); releaseTwo.resolve();
+  assert.ok((await Promise.all(distinct)).every(r => r.availability === 'generated')); assert.equal(await h.count(), 3);
+  t.diagnostic('Distinct beta drafts can overlap; pause is admission/revocation control, not a distributed concurrency limiter.');
+});
+
+test('real 30-second provider timeout leaves reservation terminal while production-like IO continues', { timeout: 45000 }, async t => {
+  const h = await harness(t), entered = deferred();
+  h.state.onFetch = async ({ route, options }) => {
+    if (route !== 'responses') return;
+    entered.resolve();
+    await new Promise((_, reject) => { if (options.signal.aborted) reject(new DOMException('Synthetic abort', 'AbortError')); else options.signal.addEventListener('abort', () => reject(new DOMException('Synthetic abort', 'AbortError')), { once: true }); });
+  };
+  const start = performance.now(), pending = h.api().create(credentials, input('actual-timeout'));
+  await entered.promise;
+  const prod = productionRow(); h.production.saveRun(prod); await h.production.flush();
+  assert.equal((await h.production.getRun(OWNER.tenantId, prod.runId)).customerDraft, prod.customerDraft);
+  assert.equal((await h.api().status(credentials)).enabled, true);
+  const result = await pending, elapsed = performance.now() - start;
+  assert.ok(elapsed >= 29000 && elapsed < 40000, String(elapsed));
+  assert.equal(result.availability, 'unavailable'); assert.equal(result.customerDraft, null); assert.notEqual(result.reason, 'RUN_IN_PROGRESS');
+  assert.equal(await h.count(), 2); assert.equal((await h.production.getRun(OWNER.tenantId, prod.runId)).customerDraft, prod.customerDraft);
+  t.diagnostic(JSON.stringify({ actualProviderDeadlineMs: elapsed, modelDispatches: h.state.calls.filter(c => c.route === 'responses').length, actualNetworkCalls: 0 }));
 });

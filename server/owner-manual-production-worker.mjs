@@ -22,12 +22,14 @@ function manualApi(env) {
     storageKey: env.NODEHUB_STORAGE_KEY,
     knowledgeCapability: {
       snapshot: (...args) => ownerBetaRpcCall(env.OWNER_MANUAL_BETA_CONTEXT, 'snapshot', ...args),
+      setTesting: (...args) => ownerBetaRpcCall(env.OWNER_MANUAL_BETA_CONTEXT, 'setTesting', ...args),
     },
   });
 }
 const invoke = (env, method, ...args) => ownerBetaRpcReply(() => manualApi(env)[method](...args));
 
 export class OwnerManualDraftApi extends WorkerEntrypoint {
+  setTesting(credentials, body) { return invoke(this.env, 'setTesting', credentials, body); }
   status(credentials) { return invoke(this.env, 'status', credentials); }
   create(credentials, body) { return invoke(this.env, 'create', credentials, body); }
   get(credentials, runId) { return invoke(this.env, 'get', credentials, runId); }
