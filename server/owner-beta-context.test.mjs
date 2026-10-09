@@ -106,3 +106,28 @@ test('structured RPC rejection preserves safe native gate code without result fa
   const result=await h.context().tick(OWNER_SCOPE);assert.equal(result.state,'paused');assert.equal(result.errorCode,'OWNER_BETA_CUTOVER_CHANGED');
   assert.equal((await h.db.prepare('SELECT results FROM owner_beta_schedule_slots').first()).results,'[]');
 });
+test('broker scheduledTime is preserved across due-hour boundary and stale events are rejected',async t=>{
+  const h=await harness(t);h.state.unread=false;await h.enable();
+  h.state.now=START+61*60000;
+  const result=await h.context().tick(OWNER_SCOPE,{scheduledTime:START+59*60000});assert.equal(result.state,'completed');
+  await assert.rejects(h.context().tick(OWNER_SCOPE,{scheduledTime:START}),{code:'OWNER_BETA_TICK_INVALID'});
+});
+test('missing or outdated Terms permits genuine schedule status and opt-out metadata only',async t=>{
+  for(const kind of ['missing','outdated']){
+    const h=await harness(t);const enabled=await h.enable();h.state.rpc=[];
+    if(kind==='missing')await h.db.prepare('DELETE FROM account_acceptance').run();else await h.db.prepare("UPDATE account_acceptance SET terms_version='old'").run();
+    const status=await h.context().scheduleStatus({sessionId:HANDLE,accessToken:TOKEN},OWNER_SCOPE);
+    assert.equal(status.enabled,true);assert.equal(status.executionAvailable,false);assert.equal(status.executionGateCode,'OWNER_BETA_TERMS_REQUIRED');
+    const disabled=await h.context().setSchedule({sessionId:HANDLE,accessToken:TOKEN},OWNER_SCOPE,{enabled:false,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()});
+    assert.equal(disabled.enabled,false);assert.equal(disabled.executionAvailable,false);assert.equal(disabled.executionGateCode,'OWNER_BETA_TERMS_REQUIRED');
+    assert.equal((await h.db.prepare('SELECT enabled FROM owner_beta_schedules').first()).enabled,0);assert.equal(h.state.rpc.length,0);
+    await assert.rejects(h.context().setSchedule({sessionId:HANDLE,accessToken:TOKEN},OWNER_SCOPE,{enabled:true,expectedRevision:disabled.revision,mutationId:crypto.randomUUID()}),{code:'OWNER_BETA_ACCEPTANCE_REQUIRED'});
+    await assert.rejects(h.context().snapshot({sessionId:HANDLE,accessToken:TOKEN},OWNER_SCOPE),{code:'OWNER_BETA_ACCEPTANCE_REQUIRED'});
+    assert.equal((await h.db.prepare('SELECT count(*) n FROM support_runs').first()).n,0);
+  }
+});
+test('identity-only opt-out still rejects logged-out or foreign provider identity',async t=>{
+  const h=await harness(t);const enabled=await h.enable();await h.db.prepare('DELETE FROM account_acceptance').run();await h.db.prepare('DELETE FROM sessions').run();
+  await assert.rejects(h.context().setSchedule({sessionId:HANDLE,accessToken:TOKEN},OWNER_SCOPE,{enabled:false,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()}),{code:'OWNER_BETA_SESSION_REQUIRED'});
+  assert.equal((await h.db.prepare('SELECT enabled FROM owner_beta_schedules').first()).enabled,1);
+});

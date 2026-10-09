@@ -43,6 +43,14 @@ const SELECT = `SELECT s.id AS session_id, s.account_id AS beta_account_id,
   ORDER BY affirmed.recorded_at DESC, affirmed.id DESC LIMIT 1)
  WHERE s.id=? LIMIT 1`;
 
+// Identity-only schedule metadata access never reads receipt/audit state. Its
+// private receipt purpose cannot be upgraded to native execution authority.
+const IDENTITY_SELECT = `SELECT s.id AS session_id, s.account_id AS beta_account_id,
+ s.unetwork_subject AS session_subject, s.wallet_address AS session_wallet,
+ s.chain_id, s.origin, s.access_expires_at, s.expires_at, s.updated_at AS session_updated_at,
+ a.unetwork_subject AS owner_subject, a.wallet_address AS owner_wallet, a.status AS account_status
+ FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.id=? LIMIT 1`;
+
 function canonical(owner) {
   if (!object(owner) || typeof owner.tenantId !== 'string' || !ACCOUNT_ID.test(owner.tenantId)
     || typeof owner.subjectId !== 'string' || !SUBJECT_ID.test(owner.subjectId)
@@ -52,7 +60,7 @@ function canonical(owner) {
     ...(owner.chainId === undefined ? {} : { chainId: owner.chainId }) };
 }
 
-function validate(row, owner, nowMs) {
+function validate(row, owner, nowMs, requireConsent = true) {
   if (!Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > Number.MAX_SAFE_INTEGER - CLOCK_MARGIN_MS) throw fail('OWNER_BETA_CLOCK_INVALID', 503);
   if (!row || !SESSION_ID.test(row.session_id ?? '') || !ACCOUNT_ID.test(row.beta_account_id ?? '')
     || row.origin !== BETA_ORIGIN || row.account_status !== 'active'
@@ -64,6 +72,7 @@ function validate(row, owner, nowMs) {
     || !Number.isSafeInteger(row.access_expires_at) || row.access_expires_at <= nowMs + CLOCK_MARGIN_MS
     || !Number.isSafeInteger(row.expires_at) || row.expires_at <= nowMs + CLOCK_MARGIN_MS
     || !date(row.session_updated_at) || Date.parse(row.session_updated_at) > nowMs) throw fail('OWNER_BETA_SESSION_REQUIRED');
+  if (!requireConsent) return row;
   if (!REVISION.test(row.revision ?? '')
     || row.terms_version !== ACCOUNT_DISCLOSURE.termsVersion
     || row.privacy_version !== ACCOUNT_DISCLOSURE.privacyVersion
@@ -109,17 +118,17 @@ function pin(row) {
 export function createOwnerBetaSessionProof({ db, requestUser, now = Date.now } = {}) {
   if (!db?.prepare || typeof requestUser !== 'function' || typeof now !== 'function') throw fail('OWNER_BETA_PROOF_UNAVAILABLE', 503);
   const issued = new WeakMap();
-  async function read(sessionId, owner) {
+  async function read(sessionId, owner, purpose = 'native') {
     let row;
     try {
       // Every read starts at primary, rather than carrying a replica bookmark
       // between RPC/dispatch/completion. Native SQLite has no Sessions API.
       // https://developers.cloudflare.com/d1/worker-api/d1-database/#withsession
       const currentDb = typeof db.withSession === 'function' ? db.withSession('first-primary') : db;
-      row = await currentDb.prepare(SELECT).bind(sessionId).first();
+      row = await currentDb.prepare(purpose === 'identity' ? IDENTITY_SELECT : SELECT).bind(sessionId).first();
     }
     catch { throw fail('OWNER_BETA_PROOF_UNAVAILABLE', 503); }
-    return validate(row, owner, now());
+    return validate(row, owner, now(), purpose === 'native');
   }
   async function provider(token, owner) {
     const controller = new AbortController();
@@ -141,36 +150,42 @@ export function createOwnerBetaSessionProof({ db, requestUser, now = Date.now } 
       throw fail('OWNER_BETA_IDENTITY_UNVERIFIED');
     } finally { clearTimeout(timer); }
   }
-  async function authorize(credentials, canonicalOwner) {
+  async function authorizeForPurpose(credentials, canonicalOwner, purpose) {
     if (!object(credentials) || Object.keys(credentials).sort().join(',') !== 'accessToken,sessionId'
       || typeof credentials.sessionId !== 'string' || !SESSION_ID.test(credentials.sessionId) || typeof credentials.accessToken !== 'string'
       || !/^[\x21-\x7E]{16,8192}$/.test(credentials.accessToken)) throw fail('OWNER_BETA_CREDENTIALS_INVALID');
     const owner = canonical(canonicalOwner);
-    const initial = await read(credentials.sessionId, owner);
+    const initial = await read(credentials.sessionId, owner, purpose);
     await provider(credentials.accessToken, owner);
-    const current = await read(credentials.sessionId, owner);
+    const current = await read(credentials.sessionId, owner, purpose);
     if (pin(current) !== pin(initial)) throw fail('OWNER_BETA_PROOF_CHANGED', 409);
     const proof = Object.freeze({ ...owner, chainId: current.chain_id,
       betaAccountId: current.beta_account_id, sessionId: current.session_id,
-      acceptanceRevision: current.revision });
-    issued.set(proof, { owner, pin: pin(current), token: credentials.accessToken });
+      ...(purpose === 'native' ? { acceptanceRevision: current.revision } : {}) });
+    issued.set(proof, { owner, pin: pin(current), token: credentials.accessToken, purpose });
     return proof;
   }
-  async function assertCurrent(proof, canonicalOwner, options = {}) {
+  async function assertForPurpose(proof, canonicalOwner, options, purpose) {
     const receipt = object(proof) ? issued.get(proof) : null;
     if (!receipt) throw fail('OWNER_BETA_PROOF_REQUIRED');
+    if (receipt.purpose !== purpose) throw fail('OWNER_BETA_PROOF_PURPOSE_INVALID', 403);
     if (!object(options) || Object.keys(options).some(key => key !== 'verifyProvider')
       || (options.verifyProvider !== undefined && typeof options.verifyProvider !== 'boolean')) throw fail('OWNER_BETA_PROOF_OPTIONS_INVALID', 400);
     const owner = canonical(canonicalOwner);
     if (JSON.stringify(owner) !== JSON.stringify(receipt.owner)) throw fail('OWNER_BETA_OWNER_CHANGED', 409);
-    const initial = await read(proof.sessionId, owner);
+    const initial = await read(proof.sessionId, owner, purpose);
     if (pin(initial) !== receipt.pin) throw fail('OWNER_BETA_PROOF_CHANGED', 409);
     if (options.verifyProvider !== false) {
       await provider(receipt.token, owner);
-      const current = await read(proof.sessionId, owner);
+      const current = await read(proof.sessionId, owner, purpose);
       if (pin(current) !== receipt.pin) throw fail('OWNER_BETA_PROOF_CHANGED', 409);
     }
     return proof;
   }
-  return Object.freeze({ authorize, assertCurrent });
+  return Object.freeze({
+    authorize: (credentials, owner) => authorizeForPurpose(credentials, owner, 'native'),
+    assertCurrent: (proof, owner, options = {}) => assertForPurpose(proof, owner, options, 'native'),
+    authorizeIdentity: (credentials, owner) => authorizeForPurpose(credentials, owner, 'identity'),
+    assertCurrentIdentity: (proof, owner, options = {}) => assertForPurpose(proof, owner, options, 'identity'),
+  });
 }

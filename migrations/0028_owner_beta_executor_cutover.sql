@@ -66,9 +66,13 @@ BEGIN SELECT RAISE(ABORT,'OWNER_BETA_EXECUTOR_ACTIVE'); END;
 CREATE TRIGGER owner_beta_legacy_preference_update BEFORE UPDATE ON automation_preferences
 WHEN NEW.message_triage_enabled=1 AND EXISTS(SELECT 1 FROM owner_beta_executor_cutovers WHERE account_id=NEW.tenant_id AND state='active')
 BEGIN SELECT RAISE(ABORT,'OWNER_BETA_EXECUTOR_ACTIVE'); END;
-CREATE TRIGGER owner_beta_legacy_run_insert BEFORE INSERT ON automation_runs
+-- The unchanged dispatcher iterates a previously read tenant list without a
+-- per-owner catch. Record the real denied stale dispatch as terminal BEFORE
+-- its createRun reread, so it skips work and continues to other owners.
+CREATE TRIGGER owner_beta_legacy_run_insert AFTER INSERT ON automation_runs
 WHEN NEW.kind='message_triage' AND EXISTS(SELECT 1 FROM owner_beta_executor_cutovers WHERE account_id=NEW.tenant_id AND state='active')
-BEGIN SELECT RAISE(ABORT,'OWNER_BETA_EXECUTOR_ACTIVE'); END;
+BEGIN UPDATE automation_runs SET state='failed',error_code='OWNER_BETA_EXECUTOR_ACTIVE',finished_at=NEW.updated_at
+  WHERE tenant_id=NEW.tenant_id AND run_id=NEW.run_id; END;
 CREATE TRIGGER owner_beta_legacy_run_update BEFORE UPDATE ON automation_runs
 WHEN NEW.kind='message_triage' AND NEW.state IN ('queued','running') AND EXISTS(SELECT 1 FROM owner_beta_executor_cutovers WHERE account_id=NEW.tenant_id AND state='active')
 BEGIN SELECT RAISE(ABORT,'OWNER_BETA_EXECUTOR_ACTIVE'); END;

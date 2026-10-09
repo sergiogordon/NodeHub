@@ -225,3 +225,29 @@ test('missing schema and database errors fail closed without reading/decrypting 
   const broken = createOwnerBetaSessionProof({ db: { prepare() { throw Error(accessToken); } }, requestUser: async () => identity() });
   await rejects(broken.authorize(credentials, owner), 'OWNER_BETA_PROOF_UNAVAILABLE');
 });
+test('identity-only receipts cannot escalate to native authority or be forged across purpose/instance',async()=>{
+  const identityProof=await proofService.authorizeIdentity(credentials,owner);
+  assert.equal(identityProof.acceptanceRevision,undefined);assert.doesNotMatch(JSON.stringify(identityProof),/token|purpose|consent|storage/i);
+  await rejects(proofService.assertCurrent(identityProof,owner,{verifyProvider:false}),'OWNER_BETA_PROOF_PURPOSE_INVALID');
+  assert.equal(await proofService.assertCurrentIdentity(identityProof,owner),identityProof);
+  const nativeProof=await proofService.authorize(credentials,owner);
+  await rejects(proofService.assertCurrentIdentity(nativeProof,owner),'OWNER_BETA_PROOF_PURPOSE_INVALID');
+  await rejects(proofService.assertCurrentIdentity({...identityProof},owner),'OWNER_BETA_PROOF_REQUIRED');
+  await rejects(createOwnerBetaSessionProof({db,requestUser:async()=>user,now:()=>instant}).assertCurrentIdentity(identityProof,owner),'OWNER_BETA_PROOF_REQUIRED');
+});
+test('identity metadata permission survives missing Terms but retains all durable/provider revocation guards',async()=>{
+  await db.prepare('DELETE FROM account_acceptance').run();await db.prepare('DELETE FROM account_acceptance_events').run();
+  const proof=await proofService.authorizeIdentity(credentials,owner);assert.equal(await proofService.assertCurrentIdentity(proof,owner),proof);
+  await rejects(proofService.authorize(credentials,owner),'OWNER_BETA_ACCEPTANCE_REQUIRED');
+  user={...user,id:'foreign-owner'};await rejects(proofService.assertCurrentIdentity(proof,owner),'OWNER_BETA_IDENTITY_UNVERIFIED');user=identity();
+  await db.prepare('DELETE FROM sessions').run();await rejects(proofService.assertCurrentIdentity(proof,owner,{verifyProvider:false}),'OWNER_BETA_SESSION_REQUIRED');
+});
+test('identity-only authorization applies exact beta origin, expiry, account and strict credential shape',async()=>{
+  await rejects(proofService.authorizeIdentity({...credentials,purpose:'native'},owner),'OWNER_BETA_CREDENTIALS_INVALID');
+  const proof=await proofService.authorizeIdentity(credentials,owner);
+  for(const [sql,value] of [['UPDATE sessions SET origin=?','https://manage.unetworknodes.io'],['UPDATE sessions SET access_expires_at=?',instant+30000],['UPDATE accounts SET status=?','suspended']]){
+    const table=sql.includes('accounts')?'accounts':'sessions',field=sql.match(/SET (\w+)/)[1],old=(await db.prepare('SELECT * FROM '+table).first())[field];
+    await db.prepare(sql).bind(value).run();await rejects(proofService.assertCurrentIdentity(proof,owner,{verifyProvider:false}),'OWNER_BETA_SESSION_REQUIRED');await db.prepare(sql).bind(old).run();
+  }
+  assert.ok(queries.filter(sql=>!sql.includes('account_acceptance')).length>0);
+});

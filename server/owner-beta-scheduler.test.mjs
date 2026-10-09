@@ -4,6 +4,8 @@ import { createOwnerBetaScheduler, assertOwnerBetaCanonicalCutover, OWNER_BETA_C
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrations } from "./storage/migration-fixtures.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
+import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
+import { createRewardReviewService } from "./reward-review-service.mjs";
 import { createSupportRuns } from "./support-runs.mjs";
 import { ACCOUNT_DISCLOSURE as TERMS } from "../src/lib/account-disclosure.mjs";
 
@@ -131,9 +133,11 @@ test("active owner trigger blocks stale legacy inserts/re-enable; other owners a
   const h=await harness(t);const stamp=new Date(START).toISOString();
   await assert.rejects(h.canonical.prepare("UPDATE automation_preferences SET message_triage_enabled=1 WHERE tenant_id=?").bind(OWNER).run(),/OWNER_BETA_EXECUTOR_ACTIVE/);
   const insert=(tenant,kind,key)=>h.canonical.prepare("INSERT INTO automation_runs(tenant_id,run_id,kind,schedule_key,state,started_by,started_at,updated_at) VALUES (?,?,?,?,'queued','owner',?,?)").bind(tenant,key,kind,key,stamp,stamp).run();
-  await assert.rejects(insert(OWNER,"message_triage","stale-slot"),/OWNER_BETA_EXECUTOR_ACTIVE/);
+  await insert(OWNER,"message_triage","stale-slot");
+  const denied=await h.canonical.prepare("SELECT state,error_code FROM automation_runs WHERE tenant_id=?").bind(OWNER).first();
+  assert.deepEqual({...denied},{state:"failed",error_code:"OWNER_BETA_EXECUTOR_ACTIVE"});
   await insert(OTHER,"message_triage","other-slot");await insert(OWNER,"reward_review","reward-slot");
-  assert.equal((await h.canonical.prepare("SELECT count(*) n FROM automation_runs").first()).n,2);
+  assert.equal((await h.canonical.prepare("SELECT count(*) n FROM automation_runs").first()).n,3);
 });
 test("stopping cutover keeps legacy opt-in disabled, preserves audit and does not resume work",async t=>{
   const h=await harness(t);await h.canonical.prepare("UPDATE owner_beta_executor_cutovers SET state='stopped',updated_at=?").bind(new Date(START+1000).toISOString()).run();
@@ -195,4 +199,34 @@ test("malformed stored cursor work is preserved for review with no replacement e
   await h.db.prepare("UPDATE owner_beta_schedule_slots SET pending_candidates='invalid-json'").run();
   assert.equal((await h.scheduler().tick()).errorCode,"OWNER_BETA_SLOT_METADATA_INVALID");
   assert.equal((await h.db.prepare("SELECT pending_candidates FROM owner_beta_schedule_slots").first()).pending_candidates,"invalid-json");assert.equal(h.state.models,0);
+});
+
+test("unchanged production stale tenant snapshot denies fixed owner and continues to the next owner",async t=>{
+  const h=await harness(t,{active:false});const stamp=new Date(START).toISOString();
+  await h.canonical.prepare("UPDATE automation_preferences SET message_triage_enabled=1 WHERE tenant_id=?").bind(OWNER).run();
+  await h.canonical.prepare("INSERT INTO automation_preferences(tenant_id,reward_review_enabled,message_triage_enabled,uptime_threshold_basis_pts,reward_threshold_micros,updated_at) VALUES (?,0,1,9000,'10000',?)").bind(OTHER,stamp).run();
+  const durable=createD1RewardReviewStore({db:h.canonical,now:()=>h.state.now});let snapshots=0,models=0;const queued=[];
+  const store={...durable,async listEnabledTenants(input){
+    const snapshot=await durable.listEnabledTenants(input);
+    if(input.kind==='message_triage'&&++snapshots===1){assert.deepEqual(snapshot,[OWNER,OTHER]);await h.canonical.prepare("UPDATE automation_preferences SET message_triage_enabled=0 WHERE tenant_id=?").bind(OWNER).run();await h.activate();}
+    return snapshot;
+  }};
+  const service=createRewardReviewService({store,now:()=>h.state.now,semanticsVerified:false,sendQueue:async message=>queued.push(message),messageScan:{start(){models++;throw new Error('Unexpected old paid execution');}},requireTenantSession:async()=>{throw new Error('Unexpected provider session read');},authorizeAccount:()=>{},readLicenseIdentities:async()=>[],readLicenseDailyHistory:async()=>[]});
+  const result=await service.dispatchDueWorkFromCron({scheduledTime:START});assert.equal(result.created,1);assert.equal(queued.length,1);assert.equal(models,0);
+  const denied=await h.canonical.prepare("SELECT * FROM automation_runs WHERE tenant_id=?").bind(OWNER).first();assert.equal(denied.state,'failed');assert.equal(denied.error_code,'OWNER_BETA_EXECUTOR_ACTIVE');assert.equal(denied.source_run_id,null);
+  assert.equal((await h.canonical.prepare("SELECT count(*) n FROM automation_work_items WHERE tenant_id=?").bind(OWNER).first()).n,0);
+  const other=await durable.getWork({workId:queued[0].workId});assert.equal(other.tenantId,OTHER);assert.equal(other.state,'queued');
+  assert.equal((await h.canonical.prepare('SELECT count(*) n FROM support_runs').first()).n,0);
+});
+test('already executing unchanged legacy message work prevents cutover until its real completion',async t=>{
+  const h=await harness(t,{active:false});const store=createD1RewardReviewStore({db:h.canonical,now:()=>h.state.now});let finish,started;
+  const inModel=new Promise(resolve=>{started=resolve;}),completion=new Promise(resolve=>{finish=resolve;});let models=0;
+  const service=createRewardReviewService({store,now:()=>h.state.now,semanticsVerified:false,sendQueue:async()=>{},messageScan:{start(){models++;started();return {result:completion};}},requireTenantSession:async tenantId=>({tenantId,subjectId:SUBJECT}),authorizeAccount:()=>{},readLicenseIdentities:async()=>[],readLicenseDailyHistory:async()=>[]});
+  const run=await service.manualRun({tenantId:OWNER,kind:'message_triage',subjectId:SUBJECT});const work=(await store.listWorkForTenant({tenantId:OWNER}))[0];
+  const execution=service.processWork(work.workId);await inModel;
+  assert.equal((await store.getWork({workId:work.workId})).state,'running');assert.equal(models,1);
+  await assert.rejects(h.activate(),/OWNER_BETA_LEGACY_NOT_DRAINED/);assert.equal((await h.canonical.prepare('SELECT count(*) n FROM owner_beta_executor_cutovers').first()).n,0);
+  finish({run:{runId:'real-test-source',state:'completed',failureCount:0,errorCode:null},nextCursor:null});await execution;
+  assert.equal((await store.getRun({tenantId:OWNER,runId:run.runId})).state,'completed');await h.activate();
+  assert.equal((await h.canonical.prepare('SELECT state FROM owner_beta_executor_cutovers').first()).state,'active');assert.equal(models,1);
 });

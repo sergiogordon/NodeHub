@@ -34,7 +34,7 @@ export function createOwnerBetaContext({ env, fetchImpl = fetch, now = Date.now 
   }
   // A fresh store per read avoids returning a cached bearer after logout or
   // token replacement. The existing beta key never leaves this boundary.
-  async function current(handle, owner, supplied = null) {
+  async function current(handle, owner, supplied = null, identityOnly = false) {
     fixedOwner(owner);
     if (supplied && (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)
       || Object.keys(supplied).sort().join(',') !== 'accessToken,sessionId')) throw new ProviderError('OWNER_BETA_CREDENTIALS_INVALID', 401);
@@ -45,15 +45,15 @@ export function createOwnerBetaContext({ env, fetchImpl = fetch, now = Date.now 
       || session.walletAddress.toLowerCase() !== owner.walletAddress || session.accessExpires <= now() + 30_000 || session.expires <= now() + 30_000
       || supplied && (supplied.sessionId !== handle || supplied.accessToken !== session.accessToken)) throw new ProviderError('OWNER_BETA_SESSION_REQUIRED', 401);
     const credentials = { sessionId: handle, accessToken: session.accessToken };
-    const proof = await proofs.authorize(credentials, owner);
+    const proof = await (identityOnly ? proofs.authorizeIdentity : proofs.authorize)(credentials, owner);
     if (proof.betaAccountId !== session.tenantId) throw new ProviderError('OWNER_BETA_SESSION_REQUIRED', 401);
     return { proof, session, credentials };
   }
-  async function scheduler(handle, owner, supplied = null) {
-    const initial = await current(handle, owner, supplied);
+  async function scheduler(handle, owner, supplied = null, identityOnly = false) {
+    const initial = await current(handle, owner, supplied, identityOnly);
     const issued = new WeakMap();
     const checked = async () => {
-      const value = await current(handle, owner, supplied);
+      const value = await current(handle, owner, supplied, identityOnly);
       if (value.proof.betaAccountId !== initial.proof.betaAccountId) throw new ProviderError('OWNER_BETA_SESSION_REQUIRED', 401);
       const proof = Object.freeze({ id: handle, betaAccountId: value.proof.betaAccountId, subjectId: owner.subjectId, walletAddress: owner.walletAddress, origin: value.session.origin });
       issued.set(proof, value); return proof;
@@ -61,7 +61,7 @@ export function createOwnerBetaContext({ env, fetchImpl = fetch, now = Date.now 
     const get = async proof => {
       const value = issued.get(proof);
       if (!value) throw new ProviderError('OWNER_BETA_PROOF_REQUIRED', 401);
-      await proofs.assertCurrent(value.proof, owner, { verifyProvider: false });
+      await (identityOnly ? proofs.assertCurrentIdentity : proofs.assertCurrent)(value.proof, owner, { verifyProvider: false });
       return value;
     };
     const live = createLiveData({ request });
@@ -100,18 +100,21 @@ export function createOwnerBetaContext({ env, fetchImpl = fetch, now = Date.now 
     });
   }
   async function scheduleStatus(credentials, canonicalOwner) {
-    return (await scheduler(credentials?.sessionId, canonicalOwner, credentials)).status();
+    return (await scheduler(credentials?.sessionId, canonicalOwner, credentials, true)).status();
   }
   async function setSchedule(credentials, canonicalOwner, body) {
-    return (await scheduler(credentials?.sessionId, canonicalOwner, credentials)).setSchedule(body);
+    const service = await scheduler(credentials?.sessionId, canonicalOwner, credentials, body?.enabled === false);
+    await service.setSchedule(body);
+    // Mutations and reads share the public verified capability shape.
+    return service.status();
   }
-  async function tick(canonicalOwner) {
+  async function tick(canonicalOwner, event = {}) {
     fixedOwner(canonicalOwner);
     const db = typeof env.DB.withSession === 'function' ? env.DB.withSession('first-primary') : env.DB;
     const rows = (await db.prepare("SELECT session_id FROM owner_beta_schedules WHERE canonical_account_id=? AND subject_id=? AND enabled=1 LIMIT 2").bind(canonicalOwner.tenantId, canonicalOwner.subjectId).all()).results;
     if (!rows?.length) return { state: 'disabled', processed: 0 };
     if (rows.length !== 1) throw new ProviderError('OWNER_BETA_SCHEDULE_AMBIGUOUS', 409);
-    return (await scheduler(rows[0].session_id, canonicalOwner)).tick();
+    return (await scheduler(rows[0].session_id, canonicalOwner)).tick(event);
   }
   return Object.freeze({ snapshot, scheduleStatus, setSchedule, tick });
 }
