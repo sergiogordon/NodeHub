@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createOwnerBetaApi } from './owner-beta-api.mjs';
 import { createOwnerBetaContext } from './owner-beta-context.mjs';
+import { ownerBetaRpcReply, ownerBetaRpcCall } from './owner-beta-rpc.mjs';
 import { createOwnerBetaCanonicalStores, OWNER_BETA_ACCOUNT_ID } from './owner-beta-canonical-store.mjs';
 import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
 import { readMigrationSql } from './storage/migration-fixtures.mjs';
@@ -288,4 +289,24 @@ for (const phase of ['claim', 'complete']) test(`last encrypted ${phase} envelop
     const row = await h.canonicalDb.prepare('SELECT run_id FROM support_runs').first();
     const run = await h.production.getRun(OWNER.tenantId, row.run_id); assert.equal(run.customerDraft, null); assert.equal(run.deliveryPermission, 'prohibited');
   }
+});
+
+test('structured private RPC preserves native success and safe rejection without serializing Error or bearer details', async t => {
+  const h = await harness(t);
+  const binding = {
+    status: value => ownerBetaRpcReply(() => h.api().status(value)),
+    create: (value, body) => ownerBetaRpcReply(() => h.api().create(value, body)),
+  };
+  const run = await ownerBetaRpcCall(binding, 'create', credentials, input());
+  assert.equal(run.availability, 'generated'); assert.equal(run.deliveryPermission, 'copy_only');
+  const invalid = await binding.create(credentials, { ...input(), session: OWNER });
+  assert.deepEqual(invalid, { ok: false, error: { code: 'SUPPORT_RUN_REQUEST_INVALID', status: 400 } });
+  await assert.rejects(ownerBetaRpcCall(binding, 'create', credentials, { ...input(), session: OWNER }), e => e.code === 'SUPPORT_RUN_REQUEST_INVALID' && e.status === 400);
+  const unsafe = Object.assign(Error(BEARER + ' ' + MODEL_KEY), { code: BEARER, status: 200, cause: Error(MODEL_KEY), secret: BEARER });
+  const reply = await ownerBetaRpcReply(() => { throw unsafe; });
+  assert.deepEqual(reply, { ok: false, error: { code: 'OWNER_BETA_OPERATION_FAILED', status: 503 } });
+  assert.doesNotMatch(JSON.stringify([run, invalid, reply]), /synthetic-transient|sk-local|"stack"|"cause"/);
+  await assert.rejects(ownerBetaRpcCall({ status() { throw unsafe; } }, 'status'), e => e.code === 'OWNER_BETA_RPC_UNAVAILABLE' && !String(e).includes(BEARER));
+  for (const malformed of [null, {}, { ok: true }, { ok: true, data: run, secret: BEARER }, { ok: false, error: { code: 'SAFE_CODE', status: 409, message: BEARER } }, { ok: false, error: { code: 'bad\ncode', status: 409 } }]) await assert.rejects(ownerBetaRpcCall({ status: async () => malformed }, 'status'), e => e.code === 'OWNER_BETA_RPC_INVALID');
+  assert.equal(await h.count(), 1); assert.equal(h.state.modelPackets.length, 2);
 });
