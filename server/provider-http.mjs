@@ -46,7 +46,7 @@ export function assertProviderPath(path) {
   if (query && /[%\\/#]/.test(query)) throw new ProviderError("PROVIDER_PATH_INVALID", 500);
 }
 
-export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024 } = {}) {
+export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBytes = 4 * 1024 * 1024, redactTransportErrors = false } = {}) {
   return async function request(path, { method = "GET", body, accessToken, bridge = false, headers: extraHeaders = {} } = {}) {
     assertProviderPath(path);
     // Never forward an auth bearer to the distinct bridge service.
@@ -90,7 +90,8 @@ export function createProviderHttp({ fetchImpl = fetch, timeoutMs = 10000, maxBy
       if (["TimeoutError", "AbortError"].includes(error?.name)) throw new ProviderError("PROVIDER_TIMEOUT", 504);
       // The transport error is the only clue when an outbound call fails, and
       // the codes are generic enough that the cause has to be visible somewhere.
-      console.error("provider_fetch_failed", { path, name: error?.name, message: error?.message, cause: error?.cause?.code ?? error?.cause?.message });
+      if (redactTransportErrors) console.error("provider_fetch_failed", { path, code: "PROVIDER_NETWORK_ERROR" });
+      else console.error("provider_fetch_failed", { path, name: error?.name, message: error?.message, cause: error?.cause?.code ?? error?.cause?.message });
       throw new ProviderError("PROVIDER_NETWORK_ERROR");
     }
   };

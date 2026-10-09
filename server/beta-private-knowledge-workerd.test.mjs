@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { readMigrations } from "./storage/migration-fixtures.mjs";
+import { readD1MigrationStatements } from "./storage/migration-fixtures.mjs";
 
 test("private beta owner imports real text/Markdown, reviews and publishes encrypted D1 knowledge without enabling providers", { timeout: 60000 }, async t => {
   const account = privateKeyToAccount(generatePrivateKey());
@@ -45,7 +45,8 @@ test("private beta owner imports real text/Markdown, reviews and publishes encry
   const worker = new Miniflare(convertV4MiniflareOptions(options));
   t.after(async () => { await worker.dispose(); await rm(persisted, { recursive: true, force: true }); });
   let db = await worker.getD1Database("DB");
-  for (const migration of readMigrations()) for (const sql of migration.sql.replace(/^[ \t]*--.*$/gm, "").split(";").map(value => value.trim()).filter(Boolean)) await db.prepare(sql).run();
+  // Canonical executor cutover triggers are never installed in isolated beta.
+  for (const sql of readD1MigrationStatements({excludePrefixes:['0028_']})) await db.prepare(sql).run();
   let cookie = "";
   const call = async (path, body, anonymous = false) => {
     const response = await worker.dispatchFetch("https://beta.unetworknodes.io" + path, { method: body === undefined ? "GET" : "POST",

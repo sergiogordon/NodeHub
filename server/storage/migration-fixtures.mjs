@@ -14,6 +14,7 @@
  * `readMigrationSql()` returns the same files joined into the single
  * multi-statement string `db.exec()` takes.
  */
+import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 
 const MIGRATIONS_DIR = new URL("../../migrations/", import.meta.url);
@@ -30,4 +31,25 @@ export function readMigrations() {
 /** The same migrations as one multi-statement SQL string, in filename order. */
 export function readMigrationSql() {
   return readMigrations().map((migration) => migration.sql).join("\n");
+}
+
+/** Let actual SQLite find complete statements, including trigger BEGIN/END and
+ * quoted semicolons. D1 prepare() needs one complete statement, not text split
+ * at every semicolon. The scratch database also fails closed on bad migrations. */
+export function readD1MigrationStatements({ excludePrefixes = [] } = {}) {
+  const scratch = new DatabaseSync(':memory:');
+  const output = [];
+  try {
+    for (const migration of readMigrations().filter(m => !excludePrefixes.some(prefix => m.name.startsWith(prefix)))) {
+      let start = 0, lastError;
+      for (let i = 0; i < migration.sql.length; i++) {
+        if (migration.sql[i] !== ';') continue;
+        const candidate = migration.sql.slice(start, i + 1);
+        try { scratch.prepare(candidate); } catch (error) { lastError = error; continue; }
+        scratch.exec(candidate); output.push(candidate); start = i + 1; lastError = null;
+      }
+      if (migration.sql.slice(start).replace(/--[^\n]*/g, '').trim()) throw lastError ?? Error('MIGRATION_SQL_INCOMPLETE');
+    }
+    return output;
+  } finally { scratch.close(); }
 }

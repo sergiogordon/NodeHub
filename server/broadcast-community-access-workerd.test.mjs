@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { readMigrations } from './storage/migration-fixtures.mjs';
+import { readD1MigrationStatements } from './storage/migration-fixtures.mjs';
 
 test('exact review scope reaches the real authenticated BFF and D1 in workerd, with no egress', { timeout: 60000 }, async t => {
   const account = privateKeyToAccount(generatePrivateKey());
@@ -60,7 +60,7 @@ test('exact review scope reaches the real authenticated BFF and D1 in workerd, w
     outboundService: () => assert.fail('No external network allowed in workerd acceptance') }));
   t.after(() => runtime.dispose());
   const db = await runtime.getD1Database('DB');
-  for (const migration of readMigrations()) for (const sql of migration.sql.replace(/^[ \t]*--.*$/gm, '').split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(sql).run();
+  for (const sql of readD1MigrationStatements()) await db.prepare(sql).run();
   let cookie = '';
   const call = async (path, body, scope, global = '0') => {
     const response = await runtime.dispatchFetch('https://local-review.invalid' + path, { method: body === undefined ? 'GET' : 'POST',

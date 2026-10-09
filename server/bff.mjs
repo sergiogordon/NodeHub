@@ -1495,7 +1495,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
     sendQueue:typeof env.AUTOMATION_QUEUE?.send==='function'?message=>env.AUTOMATION_QUEUE.send(message):null,
   });
-  const ownerBeta = createOwnerBetaBffClient({ env, walletSessions, flushStorage });
+  const ownerBeta = createOwnerBetaBffClient({ env, walletSessions, flushStorage: () => flushStorage() });
   const supportAssistEnabled = async session => {
     if (ownerBeta.available) {
       try { return (await ownerBeta.status(session)).enabled; }

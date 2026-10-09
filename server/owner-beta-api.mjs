@@ -2,7 +2,7 @@ import { createOwnerBetaCanonicalStores } from './owner-beta-canonical-store.mjs
 import { createOwnerBetaSessionProof } from './owner-beta-session-proof.mjs';
 import { createLunaSettings } from './support-ai-settings.mjs';
 import { createKnowledgeService, retrieveKnowledge } from './luna-knowledge.mjs';
-import { createSupportRuns, parseSupportRunCreate } from './support-runs.mjs';
+import { createSupportRuns, parseSupportRunCreate, supportConversationScope } from './support-runs.mjs';
 import { createSupportBrain } from './support-brain.mjs';
 import { createSupportDecisionLayer } from './typesafe-jev.mjs';
 import { createOpenAIResponsesProvider } from './support-providers/openai-responses.mjs';
@@ -23,9 +23,21 @@ const shape = (body, keys) => body && typeof body === 'object' && !Array.isArray
 export function createOwnerBetaApi({ canonicalDb, betaDb, storageKey, knowledgeCapability, fetchImpl = fetch, now = Date.now, releaseSha, manifestSha256 } = {}) {
   const safeFetch = ownerBetaSafeFetch(fetchImpl);
   const readFetch = betaReadOnlyFetch(safeFetch);
-  const request = createProviderHttp({ fetchImpl: readFetch });
-  const proofService = createOwnerBetaSessionProof({ db: betaDb, requestUser: createProviderHttp({ fetchImpl: readFetch, maxBytes: 65536 }), now });
+  const request = createProviderHttp({ redactTransportErrors: true, fetchImpl: readFetch });
+  const proofService = createOwnerBetaSessionProof({ db: betaDb, requestUser: createProviderHttp({ redactTransportErrors: true, fetchImpl: readFetch, maxBytes: 65536 }), now });
   const cutover = expectedRevision => assertOwnerBetaCanonicalCutover({ canonicalDb, expectedSourceSha: releaseSha, expectedManifestDigest: manifestSha256, expectedRevision, now });
+  async function scheduleMetadata(credentials, method, body) {
+    // This narrowly separate path can read/disable metadata after Terms change.
+    // It never constructs a brain, provider, native run store command or budget.
+    const stores = createOwnerBetaCanonicalStores({ db: canonicalDb, storageKey, now });
+    const owner = await stores.resolveOwner();
+    const proof = await proofService.authorizeIdentity(credentials, owner);
+    const check = async () => { await stores.assertOwner(owner); await proofService.assertCurrentIdentity(proof, owner); };
+    await check();
+    if (typeof knowledgeCapability?.[method] !== 'function') throw fail('OWNER_BETA_SCHEDULER_NOT_CONNECTED');
+    const result = method === 'setSchedule' ? await knowledgeCapability.setSchedule(credentials, owner, body) : await knowledgeCapability.scheduleStatus(credentials, owner);
+    await check(); return result;
+  }
   async function operation(credentials, command, { scheduledRevision = null, runId = null } = {}) {
     let current, durableGuard = async () => {}, settings, validateResult;
     const storeGuard = async ({ operation: writeOperation } = {}) => {
@@ -121,6 +133,13 @@ export function createOwnerBetaApi({ canonicalDb, betaDb, storageKey, knowledgeC
     const result = await command({ session, settings, knowledge, privateSnapshot, runs, current, owner, proof, cutover, schedulerAuthority });
     await current();
     await validateResult(result);
+    if (result?.runId) {
+      const stored = await guardedStore.getRun(owner.tenantId, result.runId);
+      if (!stored) throw fail('SUPPORT_RUN_NOT_FOUND', 404);
+      const betaRef = supportConversationScope([proof.betaAccountId, stored.subjectId, stored.participantId, stored.licenseId, stored.leaseId, stored.conversationId]);
+      const { ownerBetaCapability: _capability, ownerBetaSchedulerAuthority: _authority, ...publicResult } = result;
+      return { ...publicResult, scopeId: betaRef, conversationRef: betaRef };
+    }
     return result;
   }
   return Object.freeze({
@@ -140,11 +159,8 @@ export function createOwnerBetaApi({ canonicalDb, betaDb, storageKey, knowledgeC
       return c.runs.feedback({ ...body, session: c.session, runId });
     }, { runId }),
     copied: (credentials, runId) => operation(credentials, c => c.runs.copied({ session: c.session, runId }), { runId }),
-    scheduleStatus: credentials => operation(credentials, c => {
-      if (typeof knowledgeCapability?.scheduleStatus !== 'function') throw fail('OWNER_BETA_SCHEDULER_NOT_CONNECTED');
-      return knowledgeCapability.scheduleStatus(credentials, c.owner);
-    }),
-    setSchedule: (credentials, body) => operation(credentials, c => {
+    scheduleStatus: credentials => scheduleMetadata(credentials, 'scheduleStatus'),
+    setSchedule: (credentials, body) => body?.enabled === false ? scheduleMetadata(credentials, 'setSchedule', body) : operation(credentials, c => {
       if (typeof knowledgeCapability?.setSchedule !== 'function') throw fail('OWNER_BETA_SCHEDULER_NOT_CONNECTED');
       return knowledgeCapability.setSchedule(credentials, c.owner, body);
     }),

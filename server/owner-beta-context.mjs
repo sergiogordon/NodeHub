@@ -17,8 +17,8 @@ export function createOwnerBetaContext({ env, fetchImpl = fetch, now = Date.now 
   assertBetaSafety(env);
   if (env.NODEHUB_RELEASE_CHANNEL !== 'beta') throw new ProviderError('OWNER_BETA_CONTEXT_UNAVAILABLE', 503);
   const safeFetch = betaReadOnlyFetch(ownerBetaSafeFetch(fetchImpl));
-  const request = createProviderHttp({ fetchImpl: safeFetch });
-  const proofs = createOwnerBetaSessionProof({ db: env.DB, requestUser: createProviderHttp({ fetchImpl: safeFetch, maxBytes: 65536 }), now });
+  const request = createProviderHttp({ redactTransportErrors: true, fetchImpl: safeFetch });
+  const proofs = createOwnerBetaSessionProof({ db: env.DB, requestUser: createProviderHttp({ redactTransportErrors: true, fetchImpl: safeFetch, maxBytes: 65536 }), now });
   async function snapshot(credentials, canonicalOwner) {
     const proof = await proofs.authorize(credentials, canonicalOwner);
     const session = { tenantId: proof.betaAccountId, subjectId: canonicalOwner.subjectId, walletAddress: canonicalOwner.walletAddress };

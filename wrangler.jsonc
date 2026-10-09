@@ -59,6 +59,8 @@
     // Beta is denied until the owner confirms exact IPs and its own D1.
     // Never bind production data/secrets; staging remains a retired deny-all shape.
     "beta": {
+      "main": "server/owner-beta-application-worker.mjs",
+      "services": [{ "binding": "OWNER_BETA_API", "service": "nodehub-owner-beta-api", "entrypoint": "OwnerBetaApi" }],
       "name": "nodehub-beta",
       "workers_dev": false,
       "preview_urls": false,

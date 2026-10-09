@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { readMigrations } from './storage/migration-fixtures.mjs';
+import { readD1MigrationStatements } from './storage/migration-fixtures.mjs';
 import { COMMUNITY_TEMPLATES } from './broadcast-community-policy.mjs';
 
 // Real workerd + disposable D1; every external destination is forbidden.
@@ -134,7 +134,7 @@ test('community delivery and final session/contact fence use real workerd D1 and
       return new Response('Synthetic loss after commit',{status:502});
     }}));
   t.after(()=>runtime.dispose());const db=await runtime.getD1Database('DB');
-  for(const migration of readMigrations())for(const sql of migration.sql.replace(/^[ \t]*--.*$/gm,'').split(';').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
+  for (const sql of readD1MigrationStatements()) await db.prepare(sql).run();
   const wallet='0x'+'bc'.repeat(20),stamp=new Date(now).toISOString();
   await db.prepare("INSERT INTO accounts (id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES (?,'synthetic-uno',?,'free',?,?)").bind(tenant,wallet,stamp,stamp).run();
   await db.prepare("INSERT INTO sessions (id,account_id,unetwork_subject,wallet_address,chain_id,origin,encrypted_access_token,encrypted_refresh_token,access_expires_at,expires_at,created_at,updated_at) VALUES (?,?,'synthetic-uno',?,1,'http://localhost:5173','synthetic-encrypted','synthetic-encrypted',?,?,?,?)").bind(handle,tenant,wallet,now+3600000,now+3600000,stamp,stamp).run();

@@ -1,3 +1,6 @@
+import { createSupportRun as browserCreateSupportRun } from '../src/lib/bff-client.ts';
+import { createOwnerBetaBffClient } from './owner-beta-bff-client.mjs';
+import { supportConversationScope } from './support-runs.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -69,7 +72,7 @@ async function harness(t) {
     assert.ok(['api.unityedge.io', 'api.openai.com'].includes(parsed.hostname), 'Unexpected egress is denied by test transport');
     const body = options.body ? JSON.parse(options.body) : undefined;
     state.calls.push({ url: String(url), method: options.method, route, body });
-    if (state.onFetch) await state.onFetch({ route, body, options });
+    if (state.onFetch) { const override = await state.onFetch({ route, body, options }); if (override instanceof Response) return override; }
     if (parsed.hostname === 'api.openai.com') {
       assert.equal(options.method, 'POST'); assert.equal(options.headers.authorization, 'Bearer ' + MODEL_KEY);
       assert.ok(['/v1/responses/input_tokens', '/v1/responses'].includes(parsed.pathname));
@@ -316,4 +319,54 @@ test('structured private RPC preserves native success and safe rejection without
   await assert.rejects(ownerBetaRpcCall({ status() { throw unsafe; } }, 'status'), e => e.code === 'OWNER_BETA_RPC_UNAVAILABLE' && !String(e).includes(BEARER));
   for (const malformed of [null, {}, { ok: true }, { ok: true, data: run, secret: BEARER }, { ok: false, error: { code: 'SAFE_CODE', status: 409, message: BEARER } }, { ok: false, error: { code: 'bad\ncode', status: 409 } }]) await assert.rejects(ownerBetaRpcCall({ status: async () => malformed }, 'status'), e => e.code === 'OWNER_BETA_RPC_INVALID');
   assert.equal(await h.count(), 1); assert.equal(h.state.modelPackets.length, 2);
+});
+
+test('response stream errors cannot log credential-bearing transport causes', async t => {
+  const h = await harness(t), logs = [];
+  t.mock.method(console, 'error', (...args) => logs.push(args));
+  h.state.onFetch = ({ route }) => route === 'user' ? new Response(new ReadableStream({ start(controller) { controller.error(Error(BEARER + ' ' + MODEL_KEY)); } })) : undefined;
+  await assert.rejects(h.api().status(credentials), error => error.code === 'OWNER_BETA_IDENTITY_UNVERIFIED');
+  assert.doesNotMatch(JSON.stringify(logs), /synthetic-transient|sk-local/);
+  assert.equal(await h.count(), 0); assert.equal(h.state.modelPackets.length, 0);
+});
+
+test('real browser selection fence accepts private RPC draft in beta scope while canonical ledger scope stays unchanged', async t => {
+  const h = await harness(t);
+  const betaRef = supportConversationScope([BETA_ID, OWNER.subjectId, 'local-customer', 'local-license', 'local-lease', 'local-conversation']);
+  const client = createOwnerBetaBffClient({ env: { NODEHUB_RELEASE_CHANNEL: 'beta', UNETWORK_ALLOWED_ORIGINS: 'https://beta.unetworknodes.io', OWNER_BETA_API: {
+    status: (...args) => ownerBetaRpcReply(() => h.api().status(...args)), create: (...args) => ownerBetaRpcReply(() => h.api().create(...args)),
+    get: (...args) => ownerBetaRpcReply(() => h.api().get(...args)), feedback: (...args) => ownerBetaRpcReply(() => h.api().feedback(...args)), copied: (...args) => ownerBetaRpcReply(() => h.api().copied(...args)),
+  } }, walletSessions: { tenantSessionProof: () => ({ id: SESSION_ID }) }, flushStorage: async () => {} });
+  const session = { ...OWNER, tenantId: BETA_ID, origin: 'https://beta.unetworknodes.io', accessToken: BEARER };
+  const selected = { ...input(), conversationId: betaRef };
+  const run = await browserCreateSupportRun(selected, undefined, async (url, options) => {
+    assert.equal(url, '/api/licenses/messaging/support-brain/runs'); assert.equal(options.method, 'POST');
+    // The BFF's existing fresh target resolution verifies the beta threadref,
+    // then crosses RPC with only the actual provider conversation identifier.
+    const data = await client.service.create({ ...JSON.parse(options.body), conversationId: 'local-conversation', session });
+    return Response.json({ version: 1, ok: true, state: 'ok', data });
+  });
+  assert.equal(run.availability, 'generated'); assert.equal(run.conversationRef, betaRef); assert.equal(run.scopeId, betaRef); assert.equal(run.deliveryPermission, 'copy_only');
+  const stored = await h.stores.runStore.getRun(OWNER.tenantId, run.runId);
+  assert.notEqual(stored.scopeId, betaRef); assert.equal(stored.tenantId, OWNER.tenantId);
+  assert.equal((await client.service.get({ session, runId: run.runId })).conversationRef, betaRef);
+  assert.equal((await client.service.feedback({ session, runId: run.runId, decision: 'approved_unchanged', finalReply: run.customerDraft })).conversationRef, betaRef);
+  assert.equal((await client.service.copied({ session, runId: run.runId })).conversationRef, betaRef);
+  await assert.rejects(browserCreateSupportRun(selected, undefined, async () => Response.json({ version: 1, ok: true, data: { ...run, conversationRef: stored.scopeId } })), e => e.code === 'SUPPORT_RUN_RESULT_INVALID');
+  assert.equal(await h.count(), 1); assert.equal(h.state.modelPackets.length, 2);
+});
+
+test('metadata-only read and disable remain available after Terms loss, without native authority or new spend', async t => {
+  const h = await harness(t), revision = randomUUID(), mutationId = randomUUID();
+  const accepted = await h.betaDb.prepare('SELECT revision FROM account_acceptance WHERE account_id=? AND subject_id=?').bind(BETA_ID, OWNER.subjectId).first();
+  await h.betaDb.prepare("INSERT INTO owner_beta_schedules(beta_account_id,canonical_account_id,subject_id,session_id,origin,enabled,revision,previous_revision,mutation_id,acceptance_revision,cutover_revision,updated_at) VALUES(?,?,?,?,?,1,?,NULL,?,?,?,?)")
+    .bind(BETA_ID,OWNER.tenantId,OWNER.subjectId,SESSION_ID,'https://beta.unetworknodes.io',revision,mutationId,accepted.revision,randomUUID(),new Date(TIME).toISOString()).run();
+  await h.betaDb.prepare('DELETE FROM account_acceptance WHERE account_id=?').bind(BETA_ID).run();
+  const before = await h.api().scheduleStatus(credentials);
+  assert.equal(before.enabled, true); assert.equal(before.executionAvailable, false); assert.equal(before.nextMessageRun, null);
+  const disabled = await h.api().setSchedule(credentials, {enabled:false,expectedRevision:revision,mutationId:randomUUID()});
+  assert.equal(disabled.enabled, false); assert.equal(disabled.executionAvailable, false); assert.equal((await h.api().scheduleStatus(credentials)).enabled, false);
+  await assert.rejects(h.api().setSchedule(credentials,{enabled:true,expectedRevision:disabled.revision,mutationId:randomUUID()}), e=>e.code==='OWNER_BETA_ACCEPTANCE_REQUIRED');
+  await assert.rejects(h.api().create(credentials,input()), e=>e.code==='OWNER_BETA_ACCEPTANCE_REQUIRED');
+  assert.equal(await h.count(),0); assert.equal(h.state.modelPackets.length,0); assert.ok(h.state.calls.every(c=>c.route==='user'));
 });
