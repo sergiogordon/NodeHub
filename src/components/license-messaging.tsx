@@ -41,6 +41,9 @@ function shortLicenseId(value: string) {
 function supportFailureText(code: string) {
   const reasons: Record<string, string> = {
     SUPPORT_RUN_PILOT_LIMIT: "The approved AI suggested replies pilot has reached its total run limit. Your text is kept. Continue editing manually; an administrator must review any extension.",
+    OWNER_BETA_PAUSED: "Beta drafting is paused. Start a test session in Settings to generate a reply. Your text is kept.",
+    OWNER_BETA_TESTING_CHANGED: "The beta testing session changed during drafting. Your text is kept. Refresh the testing state in Settings before trying again.",
+    OWNER_BETA_TESTING_UNAVAILABLE: "Beta testing permission could not be verified. Your text is kept; drafting is blocked until the testing state is available.",
     SUPPORT_RUN_DAILY_LIMIT: "Today's AI suggested replies run limit has been reached. Your text is kept. Continue editing manually or try on another day.",
     SUPPORT_WINDOW_INCOMPLETE: "The provider's latest 100 messages do not cover the full last 48 hours. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",
     SUPPORT_WINDOW_TOO_LARGE: "The last 48 hours exceed the safe message limit. Your text is kept. Review the complete conversation in Unetwork and continue editing manually.",

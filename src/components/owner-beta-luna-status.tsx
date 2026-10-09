@@ -1,6 +1,5 @@
-import { OwnerBetaLunaSchedule } from "./owner-beta-luna-schedule";
 import { useEffect, useRef, useState } from "react";
-import { OwnerBetaStatusError, readOwnerBetaLunaStatus, type OwnerBetaLunaStatus as Status } from "../lib/owner-beta-luna-status";
+import { OwnerBetaStatusError, readOwnerBetaLunaStatus, changeOwnerBetaTesting, type OwnerBetaLunaStatus as Status } from "../lib/owner-beta-luna-status";
 import { Button } from "./ui/button";
 
 const usd = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value);
@@ -23,14 +22,32 @@ export function OwnerBetaLunaStatus({ onUnauthorized = noop }: { onUnauthorized?
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [refresh]);
+  const [changing, setChanging] = useState(false), [controlError, setControlError] = useState(false);
+  const change = async (paused: boolean) => {
+    if (!status || changing) return;
+    setChanging(true); setControlError(false);
+    try {
+      const testing = await changeOwnerBetaTesting(paused, status.testing.revision, crypto.randomUUID());
+      setStatus(current => current ? { ...current, testing } : null);
+    } catch (cause) {
+      setControlError(true); setRefresh(value => value + 1);
+      if (cause instanceof OwnerBetaStatusError && cause.status === 401) unauthorized.current();
+    } finally { setChanging(false); }
+  };
   return <section className="space-y-4" aria-labelledby="owner-beta-luna-title" aria-busy={loading}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0"><h3 id="owner-beta-luna-title" className="font-semibold">Shared reply allowance</h3><p className="panel-note mt-1">Owner beta uses your existing account settings and cumulative reply reservations.</p></div>
-      <Button variant="outline" size="sm" disabled={loading} onClick={() => setRefresh(value => value + 1)}>Refresh status</Button>
+      <Button variant="outline" size="sm" disabled={loading || changing} onClick={() => setRefresh(value => value + 1)}>Refresh status</Button>
     </div>
     {loading && <p className="panel-note" role="status">Checking account reply status…</p>}
     {error && <p className="state-callout p-4 text-sm" role="alert">Account reply status could not be verified. Refresh to check the key, allowance and knowledge connection.</p>}
     {status && <>
+      <div className="space-y-3 border-b border-[var(--border-soft)] pb-4">
+        <h4 className="font-semibold">Manual beta testing</h4>
+        <p className="text-sm" role="status">{status.testing.paused ? "Beta drafting is paused." : `Testing enabled until ${new Date(status.testing.expiresAt!).toLocaleString()}. Refresh to check the current state.`}</p>
+        <Button variant="outline" size="sm" disabled={loading || changing} onClick={() => void change(!status.testing.paused)}>{changing ? "Updating…" : status.testing.paused ? "Start 1-hour test session" : "Pause beta drafting"}</Button>
+        <p className="panel-note">Pausing blocks new drafts and further model calls. A request already sent to the provider cannot be recalled. Existing reservations remain counted; saved drafts and settings are retained. Production scheduling continues unchanged.</p>
+      </div>
       <dl className="grid gap-4 text-sm sm:grid-cols-2">
         <div><dt className="panel-note">Suggested replies</dt><dd className="mt-1 font-medium">{status.enabled ? "Enabled in account settings" : "Disabled in account settings"}</dd></div>
         <div><dt className="panel-note">Existing key</dt><dd className="mt-1 font-medium">{status.keyConfigured ? "Configured" : "Not configured"}</dd></div>
@@ -46,6 +63,6 @@ export function OwnerBetaLunaStatus({ onUnauthorized = noop }: { onUnauthorized?
         {([["Account settings", status.settingsRevision], ["Account knowledge", status.canonicalKnowledgeRevision], ["Private beta knowledge", status.privateBetaKnowledgeRevision]] as const).map(([label, value]) => <div key={label}><dt className="panel-note">{label}</dt><dd className="break-all">{value ?? "No revision reported"}</dd></div>)}
       </dl></details>
     </>}
-    <OwnerBetaLunaSchedule onUnauthorized={onUnauthorized} />
+    {controlError && <p className="state-callout p-4 text-sm" role="alert">The change could not be confirmed. Check the refreshed state before trying again.</p>}
   </section>;
 }

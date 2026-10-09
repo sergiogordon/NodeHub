@@ -33,7 +33,7 @@ const rejects = async (task, code) => assert.rejects(task, error => error.code =
 
 test('authorizes independently resolved canonical owner with exact durable beta session and audited current consent', async () => {
   const proof = await proofService.authorize(credentials, owner);
-  assert.deepEqual(proof, { ...owner, betaAccountId: betaId, sessionId, acceptanceRevision: (await db.prepare('SELECT revision FROM account_acceptance').first()).revision });
+  assert.deepEqual(proof, { ...owner, betaAccountId: betaId, sessionId, sessionUpdatedAt: (await db.prepare('SELECT updated_at FROM sessions WHERE id=?').bind(sessionId).first()).updated_at, acceptanceRevision: (await db.prepare('SELECT revision FROM account_acceptance').first()).revision });
   assert.ok(Object.isFrozen(proof)); assert.equal(calls.length, 1);
   assert.equal(calls[0].path, '/auth/v1/user'); assert.equal(calls[0].method, 'GET'); assert.equal(calls[0].token, accessToken);
   assert.equal(await proofService.assertCurrent(proof, owner), proof); assert.equal(calls.length, 2);

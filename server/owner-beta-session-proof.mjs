@@ -160,7 +160,7 @@ export function createOwnerBetaSessionProof({ db, requestUser, now = Date.now } 
     const current = await read(credentials.sessionId, owner, purpose);
     if (pin(current) !== pin(initial)) throw fail('OWNER_BETA_PROOF_CHANGED', 409);
     const proof = Object.freeze({ ...owner, chainId: current.chain_id,
-      betaAccountId: current.beta_account_id, sessionId: current.session_id,
+      betaAccountId: current.beta_account_id, sessionId: current.session_id, sessionUpdatedAt: current.session_updated_at,
       ...(purpose === 'native' ? { acceptanceRevision: current.revision } : {}) });
     issued.set(proof, { owner, pin: pin(current), token: credentials.accessToken, purpose });
     return proof;

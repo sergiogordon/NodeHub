@@ -1,3 +1,4 @@
+import { changeOwnerBetaTesting } from './owner-beta-testing.mjs';
 import { createOwnerBetaSessionProof } from './owner-beta-session-proof.mjs';
 import { createProviderHttp, ProviderError } from './provider-http.mjs';
 import { betaReadOnlyFetch, assertBetaSafety } from './beta-policy.mjs';
@@ -116,5 +117,11 @@ export function createOwnerBetaContext({ env, fetchImpl = fetch, now = Date.now 
     if (rows.length !== 1) throw new ProviderError('OWNER_BETA_SCHEDULE_AMBIGUOUS', 409);
     return (await scheduler(rows[0].session_id, canonicalOwner)).tick(event);
   }
-  return Object.freeze({ snapshot, scheduleStatus, setSchedule, tick });
+  async function setTesting(credentials, canonicalOwner, body) {
+    fixedOwner(canonicalOwner);
+    const proof = await proofs.authorize(credentials, canonicalOwner);
+    await proofs.assertCurrent(proof, canonicalOwner);
+    return changeOwnerBetaTesting(env.DB, proof, body, now);
+  }
+  return Object.freeze({ snapshot, scheduleStatus, setSchedule, tick, setTesting });
 }

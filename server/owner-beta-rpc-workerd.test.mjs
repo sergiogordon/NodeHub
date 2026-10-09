@@ -8,7 +8,7 @@ import ts from 'typescript';
 
 const surfaces = [
   ['owner-beta-api-worker.mjs', 'OwnerBetaApi', ['status','create','get','feedback','copied','scheduleStatus','setSchedule','assertSchedulerAuthority','createScheduledNativeRun']],
-  ['owner-beta-application-worker.mjs', 'OwnerBetaContext', ['scheduleStatus','setSchedule','tick','snapshot']],
+  ['owner-beta-application-worker.mjs', 'OwnerBetaContext', ['setTesting','scheduleStatus','setSchedule','tick','snapshot']],
 ];
 test('named private RPC exposes only the reviewed methods; workerd preserves deny envelopes and HTTP deny-all', { timeout: 60000 }, async t => {
   const root = fileURLToPath(new URL('../', import.meta.url));

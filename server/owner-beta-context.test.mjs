@@ -10,7 +10,7 @@ const START=Date.parse('2026-10-09T13:00:00.000Z'), BETA='acct_'+'b'.repeat(32),
 const HANDLE='s'.repeat(43), TOKEN='local-stub-transient-bearer-only', WALLET='0x'+'1'.repeat(40), SUBJECT='owner-subject';
 const OWNER_SCOPE={tenantId:OWNER,subjectId:SUBJECT,walletAddress:WALLET,chainId:1};
 async function harness(t){
-  const db=createSqliteD1();t.after(()=>db.close());for(const m of readMigrations())if(Number(m.name.slice(0,4))<=27||m.name.startsWith('0029'))db.exec(m.sql);
+  const db=createSqliteD1();t.after(()=>db.close());for(const m of readMigrations())if(Number(m.name.slice(0,4))<=27||m.name.startsWith('0029')||m.name.startsWith('0030'))db.exec(m.sql);
   const stamp=new Date(START-1000).toISOString();
   await db.prepare("INSERT INTO accounts(id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES (?,?,?,'free',?,?)").bind(BETA,SUBJECT,WALLET,stamp,stamp).run();
   await db.prepare("INSERT INTO organizations(id,account_id,name,created_at) VALUES (?,?,'Local owner fixture',?)").bind(ORG,BETA,stamp).run();
@@ -46,7 +46,7 @@ async function harness(t){
   return {db,state,env,context,enable};
 }
 test('private context surface is bounded and opt-in stores handle without token or public handle leakage',async t=>{
-  const h=await harness(t);assert.deepEqual(Object.keys(h.context()).sort(),['scheduleStatus','setSchedule','snapshot','tick']);
+  const h=await harness(t);assert.deepEqual(Object.keys(h.context()).sort(),['scheduleStatus','setSchedule','setTesting','snapshot','tick']);
   assert.deepEqual(await h.context().tick(OWNER_SCOPE),{state:'disabled',processed:0});assert.equal(h.state.calls.length,0);
   const enabled=await h.enable();assert.equal(enabled.enabled,true);assert.doesNotMatch(JSON.stringify(enabled),new RegExp(TOKEN+'|'+HANDLE));
   const row=await h.db.prepare('SELECT * FROM owner_beta_schedules').first();assert.equal(row.session_id,HANDLE);assert.doesNotMatch(JSON.stringify(row),/local-stub-transient|refreshToken|storageKey/);
@@ -130,4 +130,19 @@ test('identity-only opt-out still rejects logged-out or foreign provider identit
   const h=await harness(t);const enabled=await h.enable();await h.db.prepare('DELETE FROM account_acceptance').run();await h.db.prepare('DELETE FROM sessions').run();
   await assert.rejects(h.context().setSchedule({sessionId:HANDLE,accessToken:TOKEN},OWNER_SCOPE,{enabled:false,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()}),{code:'OWNER_BETA_SESSION_REQUIRED'});
   assert.equal((await h.db.prepare('SELECT enabled FROM owner_beta_schedules').first()).enabled,1);
+});
+
+
+test('manual testing toggle authenticates fixed owner and genuine beta proof, stores only control metadata',async t=>{
+  const h=await harness(t),credentials={sessionId:HANDLE,accessToken:TOKEN};
+  const command={paused:false,expectedRevision:null,mutationId:crypto.randomUUID()};
+  await assert.rejects(h.context().setTesting(credentials,{...OWNER_SCOPE,tenantId:'acct_'+'c'.repeat(32)},command),{code:'OWNER_BETA_OWNER_REQUIRED'});
+  const enabled=await h.context().setTesting(credentials,OWNER_SCOPE,command);
+  assert.equal(enabled.paused,false);assert.equal(Date.parse(enabled.expiresAt),START+3600000);
+  assert.doesNotMatch(JSON.stringify(await h.db.prepare('SELECT * FROM owner_beta_testing').first()),/local-stub|refresh|session_id|access_token/);
+  assert.equal((await h.db.prepare('SELECT count(*) n FROM owner_beta_schedules').first()).n,0);
+  assert.equal((await h.db.prepare('SELECT count(*) n FROM support_runs').first()).n,0);
+  assert.equal(h.state.rpc.length,0);
+  await h.db.prepare('DELETE FROM sessions').run();
+  await assert.rejects(h.context().setTesting(credentials,OWNER_SCOPE,{paused:true,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()}),{code:'OWNER_BETA_SESSION_REQUIRED'});
 });

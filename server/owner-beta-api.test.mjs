@@ -333,7 +333,8 @@ test('response stream errors cannot log credential-bearing transport causes', as
 test('real browser selection fence accepts private RPC draft in beta scope while canonical ledger scope stays unchanged', async t => {
   const h = await harness(t);
   const betaRef = supportConversationScope([BETA_ID, OWNER.subjectId, 'local-customer', 'local-license', 'local-lease', 'local-conversation']);
-  const client = createOwnerBetaBffClient({ env: { NODEHUB_RELEASE_CHANNEL: 'beta', UNETWORK_ALLOWED_ORIGINS: 'https://beta.unetworknodes.io', OWNER_BETA_API: {
+  await h.betaDb.prepare('INSERT INTO owner_beta_testing VALUES(?,1,?,NULL,?,?,?)').bind(BETA_ID,randomUUID(),randomUUID(),Date.now()+3600000,Date.now()).run();
+  const client = createOwnerBetaBffClient({ env: { DB:h.betaDb,NODEHUB_RELEASE_CHANNEL: 'beta', UNETWORK_ALLOWED_ORIGINS: 'https://beta.unetworknodes.io', OWNER_BETA_API: {
     status: (...args) => ownerBetaRpcReply(() => h.api().status(...args)), create: (...args) => ownerBetaRpcReply(() => h.api().create(...args)),
     get: (...args) => ownerBetaRpcReply(() => h.api().get(...args)), feedback: (...args) => ownerBetaRpcReply(() => h.api().feedback(...args)), copied: (...args) => ownerBetaRpcReply(() => h.api().copied(...args)),
   } }, walletSessions: { tenantSessionProof: () => ({ id: SESSION_ID }) }, flushStorage: async () => {} });
