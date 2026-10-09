@@ -20,6 +20,9 @@ export function createOwnerBetaOCRClient({ env, walletSessions, flushStorage = a
   return Object.freeze({
     profile: async s => ownerBetaRpcCall(env.OWNER_BETA_OCR, 'profile', await credentials(s)),
     authorize: async (s, consent) => {
+      // Reject a paused visual import before creating a queued job or invoking
+      // the private provider capability; native text imports remain local.
+      await assertOwnerBetaTesting(env.DB, s.tenantId, null, now);
       await ownerBetaRpcCall(env.OWNER_BETA_OCR, 'authorize', await credentials(s), consentOf(consent));
       return { acceptance: await acceptance.requireGoogle(s) };
     },
