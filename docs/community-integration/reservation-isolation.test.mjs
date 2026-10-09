@@ -12,7 +12,7 @@ test('patched normal store neither reads, hydrates, recovers nor overwrites purp
  await store.claimRun(normal);
  const budget=createD1CommunityGenerationBudget({db,storageKey:'ab'.repeat(32),now:()=>Date.parse(stamp),assertCanonicalOwner:async()=>{},
  reservationFence:async()=>({sql:'EXISTS(SELECT 1 FROM support_runs WHERE tenant_id=? AND run_id=?)',bindings:[session.tenantId,'reply-one']})});
- const job={row:{job_id:'a'.repeat(64),revision:'job-revision',policy_revision:null,contact_revision:null},value:{conversationId:'thread',licenseId:'license',messagesHash:'message-hash',knowledgeEvidence:{snapshotId:'knowledge'}}};
+ const job={row:{tenant_id:session.tenantId,job_id:'a'.repeat(64),revision:'job-revision',policy_revision:null,contact_revision:null},value:{conversationId:'thread',licenseId:'license',messagesHash:'message-hash',knowledgeEvidence:{snapshotId:'knowledge'}}};
  const reserved=await budget.reserve(session,job,'mock-request');
  const raw=await db.prepare('SELECT * FROM support_runs WHERE run_id=?').bind(reserved.reservationId).first();
  assert.equal(await store.getRun(session.tenantId,reserved.reservationId),null);
@@ -20,7 +20,7 @@ test('patched normal store neither reads, hydrates, recovers nor overwrites purp
  await store.hydrate();
  await assert.rejects(store.claimRun({...normal,purpose:'community_generation',scopeId:raw.scope_id,runId:'forged'}));
  await assert.rejects(store.completeRun({...normal,scopeId:raw.scope_id,runId:reserved.reservationId}));
- await assert.rejects(store.saveRun({...normal,scopeId:raw.scope_id,runId:reserved.reservationId}));
+ assert.throws(()=>store.saveRun({...normal,scopeId:raw.scope_id,runId:reserved.reservationId}));
  // A forged ordinary scope with the reservation's run ID cannot UPSERT its ciphertext.
  await store.saveRun({...normal,scopeId:'forged-support-scope',runId:reserved.reservationId});await store.flush();
  assert.equal((await db.prepare('SELECT payload FROM support_runs WHERE run_id=?').bind(reserved.reservationId).first()).payload,raw.payload);

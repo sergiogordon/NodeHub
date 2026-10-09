@@ -19,15 +19,16 @@ function validDraft(result,packet) {
   for (const claim of result.claimSupport) {
     if (!exact(claim,['claim','sourceIds']) || typeof claim.claim!=='string' || !claim.claim || claim.claim.length>1200
       || !Array.isArray(claim.sourceIds) || !claim.sourceIds.length || claim.sourceIds.length>12
-      || claim.sourceIds.some(id=>!packet.policies.some(p=>p.policyId===id) && !packet.transcript.some(m=>m.id===id))) return false;
+      || claim.sourceIds.some(id=>!packet.policies.some(p=>p.policyId===id))) return false;
   }
   // Citation IDs alone cannot ground invented claims. This initial dormant
   // contract permits only exact supplied substantive excerpts.
   const normalize=s=>s.toLowerCase().replace(/\s+/g,' ').trim();
   if (result.claimSupport.some(c=>!c.sourceIds.some(id=>{
-    const source=packet.policies.find(p=>p.policyId===id)?.content ?? packet.transcript.find(m=>m.id===id)?.body;
+    const source=packet.policies.find(p=>p.policyId===id)?.content;
     return source && normalize(source).includes(normalize(c.claim));
   }))) return false;
+  if (/\b(?:your|the)\s+(?:device|node|reward balance|rewards?|task status)\b[^.!?\n]{0,80}\b(?:is|are|was|were|has|have|earned|received|online|offline|running)\b/i.test(result.customerDraft)) return false;
   if (deterministicRules({draft:result.customerDraft}).some(r=>r!=='send_requires_operator_authorization')
     || /https?:\/\/|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|\blicense\s*(?:id|number)\b/i.test(result.customerDraft)) return false;
   return validateClaimGrounding(result,packet);

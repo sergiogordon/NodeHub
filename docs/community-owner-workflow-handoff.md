@@ -93,7 +93,7 @@ files have not been edited by this workstream.
 
 Generation and independent tone/content review permit at most two guarded model
 operations per reservation. Every substantive output span needs exact supplied
-source excerpts and known citation IDs; fabricated facts, unknown device/reward
+published-policy excerpts and known policy citation IDs; historical conversation statements cannot establish current device, reward or task status. fabricated facts, unknown device/reward
 status, unsupported sources, credential requests, links/contact identifiers and
 prompt-injection language fail closed. This initial conservative contract does
 not accept unrestricted paraphrases. Fresh ownership/session, activity, support,

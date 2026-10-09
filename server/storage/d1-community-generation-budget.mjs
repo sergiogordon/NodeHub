@@ -13,6 +13,7 @@ export function createD1CommunityGenerationBudget({db,storageKey,assertCanonical
   const key=deriveStorageKey(parseStorageKey(storageKey),'community-generation-reservations-v1');
   return Object.freeze({async reserve(session,job,requestedKey) {
     await assertCanonicalOwner(session);
+    if (job?.row?.tenant_id!==session.tenantId || !/^[a-f0-9]{64}$/.test(job.row.job_id??'') || !job.value?.knowledgeEvidence || typeof requestedKey!=='string' || requestedKey.length>160) throw communityFailure('COMMUNITY_BUDGET_BINDING_INVALID',409);
     const fence=await reservationFence(session,job);
     if (!fence || typeof fence.sql!=='string' || !fence.sql.startsWith('EXISTS(') || /;/.test(fence.sql) || !Array.isArray(fence.bindings)) throw communityFailure('COMMUNITY_BUDGET_FENCE_REQUIRED',503);
     const stamp=new Date(now()).toISOString(),runId=randomUUID(),scope='community-budget-'+job.row.job_id,idempotency='community-generation-v1';
