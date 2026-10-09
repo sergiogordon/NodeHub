@@ -1,8 +1,7 @@
 import { LoaderCircle, RefreshCw, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BffClientError, getAccountStatus, saveAccountSettings, type AccountLeaseSettings, type AccountStatus, type WalletSettings } from "../lib/bff-client";
-import { DEFAULT_ACCENT } from "../lib/theme";
-import { AccentColorSettings } from "./accent-color-settings";
+import { useSettingsDirty } from "../lib/settings-navigation";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Switch } from "./ui/switch";
@@ -30,7 +29,7 @@ function errorMessage(cause: unknown) {
   return "The save could not be confirmed. Refresh preferences before trying again.";
 }
 
-export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAccentColorChange = () => {}, onAccentColorReset = () => {}, onSaved = () => {}, onUnauthorized = () => {} }: { data: AccountStatus; missing: string[]; accent?: string; onAccentColorChange?: (value: string) => void; onAccentColorReset?: () => void; onSaved?: () => void; onUnauthorized?: () => void }) {
+export function SettingsWorkspace({ data, missing, onSaved = () => {}, onUnauthorized = () => {} }: { data: AccountStatus; missing: string[]; onSaved?: () => void; onUnauthorized?: () => void }) {
   const wallet = data.wallet;
   const [observedWallet, setObservedWallet] = useState(wallet);
   const current = useMemo(() => draftFromSettings(observedWallet), [observedWallet?.licenseLeaseDefaultSharePercentage, observedWallet?.licenseLeaseDefaultDurationMonths, observedWallet?.licenseLeaseDefaultMinUptimePercentage, observedWallet?.licenseMarketplaceOn]);
@@ -39,6 +38,7 @@ export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAc
   const [notice, setNotice] = useState<string | null>(null), [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false), request = useRef<AbortController | null>(null);
   const dirty = Boolean(current && draft && !same(current, draft));
+  useSettingsDirty(dirty, busy);
   // Track operator edits against the values they saw, before a fresh read
   // changes the baseline. A new baseline alone must not create a dirty draft.
   const dirtyRef = useRef(false);
@@ -79,22 +79,21 @@ export function SettingsWorkspace({ data, missing, accent = DEFAULT_ACCENT, onAc
     finally { busyRef.current = false; if (!controller.signal.aborted) setBusy(false); }
   }
   return <div className="space-y-5">
-    <AccentColorSettings value={accent} onChange={onAccentColorChange} onReset={onAccentColorReset} />
     <Card className="settings-workspace">
       <CardHeader className="settings-workspace-header">
-        <div><div className="flex flex-wrap items-center gap-2"><CardTitle>Lease preferences</CardTitle><Badge variant="muted">Account defaults</Badge></div><p className="panel-note mt-1">Set the account defaults used for new leases. Review the changes, then save them to your Unetwork account.</p></div>
+        <div><div className="flex flex-wrap items-center gap-2"><CardTitle>Lease preferences</CardTitle><Badge variant="muted">Account defaults</Badge></div><p className="panel-note mt-1">Defaults for new leases. Review changes before saving.</p></div>
         <SlidersHorizontal size={18} className="text-[var(--text-subtle)]" aria-hidden="true" />
       </CardHeader>
       <CardContent>
         {error && <p className="state-callout mb-4 p-4 text-sm" role="alert">{error}</p>}
         {notice && <p className="state-callout mb-4 p-4 text-sm" role="status">{notice}</p>}
         {!current ? <div className="state-callout p-4 text-sm"><strong>Lease preferences are temporarily unavailable.</strong><p className="mt-1 text-[var(--text-muted)]">Unetwork did not return all four valid preferences. Refresh to load the account values.</p></div> : <div className="settings-workspace-grid">
-          <div className="settings-current-panel">
+          <details className="settings-current-panel"><summary className="cursor-pointer text-sm font-medium">Current account values</summary>
             <div className="mb-3 flex items-center justify-between gap-3"><div><p className="metric-label">Current values</p><p className="panel-note mt-1">Observed from the authenticated account</p></div><Badge variant="success">{writable ? "Account values" : "Read-only source"}</Badge></div>
             <dl className="settings-facts">{([
               ["Owner share (UNO)", `${current.share}%`], ["Default duration", `${current.duration} months`], ["Minimum uptime", `${current.minUptime}%`], ["Marketplace", current.marketplace ? "Enabled" : "Disabled"],
             ] as Array<[string, string]>).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-          </div>
+          </details>
           {draft && <div className="settings-editor-panel">
             <div className="mb-3 flex items-center justify-between gap-3"><div><p className="metric-label">Edit preferences</p><p className="panel-note mt-1">{writable ? "Changes are saved after your review" : data.source === "synthetic-fixture" ? "Connect your Unetwork account to save preferences" : "Saving is not enabled on this deployment"}</p></div><Badge variant={dirty ? "warning" : "muted"}>{dirty ? "Unsaved changes" : "No changes"}</Badge></div>
             <fieldset className="settings-preference-form" disabled={busy || requiresRefresh || !writable}><legend className="sr-only">Account lease preferences</legend>

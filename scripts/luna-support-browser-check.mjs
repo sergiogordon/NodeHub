@@ -153,7 +153,7 @@ try {
       await page.getByText("The provider flagged this license.", { exact: false }).waitFor();
       const facts = page.getByText("Provider support facts", { exact: true });
       await facts.click();
-      await page.getByText("These owner-account values are excluded from Luna input.", { exact: false }).waitFor();
+      await page.getByText("These owner-account values are excluded from AI suggested replies input.", { exact: false }).waitFor();
       await page.getByText("ULO account", { exact: false }).waitFor();
       assert.match(await page.locator("body").innerText(), /recorded rewards.*reward units/);
       assert.match(await page.locator("body").innerText(), /open task inventory are unknown/);
@@ -214,10 +214,10 @@ try {
       const composer = page.locator("textarea.message-composer-input"), originalText = await composer.inputValue();
       for (const next of ["interrupted", "ungrounded"]) {
         mode = next; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
-        await page.getByText(next === "interrupted" ? "Reply preparation was interrupted." : "Luna could not verify the sources", { exact: false }).waitFor();
+        await page.getByText(next === "interrupted" ? "Reply preparation was interrupted." : "AI suggested replies could not verify the sources", { exact: false }).waitFor();
         assert.equal(await composer.inputValue(), originalText); assert.equal(confirmRequests, 0);
         if (next === "ungrounded") {
-          await page.getByText("Luna diagnostics", { exact: true }).click();
+          await page.getByText("AI suggested replies diagnostics", { exact: true }).click();
           await page.getByText("Phase: tone_review · Validation: CLAIM_GROUNDING_FAILED", { exact: false }).waitFor();
           assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE RAW OUTPUT/);
         }
@@ -238,14 +238,14 @@ try {
         body.data.provenance = { usage: { calls: [{ phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null, output: "PRIVATE RAW OUTPUT MUST NOT APPEAR" }] } };
         await route.fulfill({ response, json: body });
       });
-      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await page.getByText("AI suggested replies diagnostics", { exact: true }).click();
       await page.getByLabel("Existing run ID", { exact: true }).fill(runId);
       await page.getByRole("button", { name: "Read diagnostics", exact: true }).click();
       await page.getByText("Phase: draft · Validation: SOURCE_IDS_INVALID", { exact: false }).waitFor();
       assert.equal(calls, before); assert.equal(await composer.inputValue(), text);
       assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE RAW OUTPUT/);
       await page.screenshot({ path: `${out}/diagnostics-${width}.png`, fullPage: true });
-      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await page.getByText("AI suggested replies diagnostics", { exact: true }).click();
     });
     await check(`${width}: approved review permits only actual clipboard-failure manual fallback`, async () => {
       const reviews = feedbackRequests, receipts = copyRequests; await page.evaluate(() => { globalThis.__clipboardFailure = true; });
@@ -354,7 +354,7 @@ try {
       mode = "pilot-limit";
       const originalText = await page.locator("textarea.message-composer-input").inputValue();
       await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).click();
-      await page.getByText("The approved Luna pilot has reached its total run limit.", { exact: false }).waitFor();
+      await page.getByText("The approved AI suggested replies pilot has reached its total run limit.", { exact: false }).waitFor();
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), originalText);
       assert.equal(confirmRequests, 2);
       await page.screenshot({ path: `${out}/pilot-limit-${width}.png`, fullPage: true });
@@ -377,11 +377,11 @@ try {
         body.data.provenance = { usage: { calls: [{ phase: "draft", validationFailure: "SOURCE_IDS_INVALID", responseStatus: "completed", incompleteReason: null }] } };
         await route.fulfill({ response, json: body });
       });
-      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await page.getByText("AI suggested replies diagnostics", { exact: true }).click();
       await page.getByLabel("Existing run ID", { exact: true }).fill(runId);
       await page.getByRole("button", { name: "Read diagnostics", exact: true }).click(); await started;
       await back(); await open("Other operator"); releaseRead();
-      await page.getByText("Luna diagnostics", { exact: true }).click();
+      await page.getByText("AI suggested replies diagnostics", { exact: true }).click();
       assert.equal(await page.getByText("Phase: draft · Validation: SOURCE_IDS_INVALID", { exact: false }).count(), 0);
       assert.equal(await page.getByLabel("Existing run ID", { exact: true }).inputValue(), "");
       assert.equal(calls, before);

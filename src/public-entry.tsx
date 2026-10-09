@@ -64,6 +64,7 @@ function PublicHome() {
 }
 
 export function PublicEntry() {
+  const privateBeta = window.location.hostname === "beta.unetworknodes.io";
   const [publicRoute, setPublicRoute] = useState<PublicRoute>(() => publicRouteForPathname(window.location.pathname));
   const [workspace, setWorkspace] = useState(() => isWorkspaceHash(window.location.hash));
   // The home path owns this metadata whether it draws the landing page or the
@@ -86,7 +87,7 @@ export function PublicEntry() {
   if (publicRoute === "privacy") content = <LegalPage documentId="privacy" />;
   else if (publicRoute === "terms") content = <LegalPage documentId="terms" />;
   else if (publicRoute === "not-found") content = <NotFoundPage />;
-  else content = workspace
+  else content = workspace || privateBeta
     ? <WorkspaceBoundary><Suspense fallback={<main className="p-6" aria-busy="true"><p role="status">Opening NodeHub…</p></main>}><Workspace /></Suspense></WorkspaceBoundary>
     : <PublicHome />;
   return <><CookieConsentBanner />{content}</>;

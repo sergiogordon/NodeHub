@@ -1,3 +1,4 @@
+import { createAccountAcceptance } from "../account-acceptance.mjs";
 import { createD1GoogleOCRStore } from "../storage/d1-google-ocr.mjs";
 export const GOOGLE_OCR_TERMS = Object.freeze({
   provider: "google-cloud-vision",
@@ -36,9 +37,14 @@ export function createGoogleVision({
   env,
   fetchImpl = fetch,
   now = Date.now,
+  sessionProof = () => { throw fail("SIGN_IN_REQUIRED", 401); },
+  reservationStore,
+  accountAcceptance,
+  beforeProvider = async () => {},
 } = {}) {
+  const acceptance = accountAcceptance ?? createAccountAcceptance({ db: env.DB, now });
   const project = env.GOOGLE_VISION_PROJECT_ID;
-  const store = env.DB ? createD1GoogleOCRStore({ db: env.DB }) : null;
+  const store = reservationStore ?? (env.DB ? createD1GoogleOCRStore({ db: env.DB }) : null);
   let approvals = {};
   try {
     approvals = JSON.parse(env.GOOGLE_VISION_TENANT_APPROVALS ?? "{}");
@@ -94,7 +100,10 @@ export function createGoogleVision({
     const usage = approved
       ? await store.usage(project, session.tenantId)
       : { units: 0, reservedMicros: 0 };
+    let googleAccepted = false;
+    try { await acceptance.requireGoogle(session); googleAccepted = true; } catch { /* fail closed without hiding local imports */ }
     return {
+      googleAccepted,
       provider: GOOGLE_OCR_TERMS.provider,
       termsVersion: GOOGLE_OCR_TERMS.version,
       configurationId: approved
@@ -113,13 +122,12 @@ export function createGoogleVision({
     const tenant = limits(session);
     credential();
     if (
-      consent?.consent !== true ||
-      consent.ocrProvider !== GOOGLE_OCR_TERMS.provider ||
+      consent?.ocrProvider !== GOOGLE_OCR_TERMS.provider ||
       consent.ocrTermsVersion !== GOOGLE_OCR_TERMS.version ||
       consent.ocrConfigurationId !== (await profile(session)).configurationId
     )
       throw fail("GOOGLE_OCR_CONSENT_REQUIRED", 403);
-    return tenant;
+    return { ...tenant, acceptance: await acceptance.requireGoogle(session) };
   };
   const token = async (signal) => {
     const c = credential(),
@@ -212,7 +220,7 @@ export function createGoogleVision({
     });
     const bearer = await token(signal);
     await assertSession();
-    await authorize(session, consent);
+    const approval = await authorize(session, consent);
     await onDispatch();
     const guard = await assertSession();
     await store.dispatch(
@@ -223,6 +231,8 @@ export function createGoogleVision({
         guide,
         id: guard?.id,
         revision: guard?.revision,
+        acceptance: approval.acceptance,
+        sessionId: sessionProof(session).id,
       },
       {
         globalUnits: Number(env.GOOGLE_VISION_GLOBAL_MAX_UNITS),
@@ -242,6 +252,8 @@ export function createGoogleVision({
             image: { content: image },
             features: [{ type: "DOCUMENT_TEXT_DETECTION" }],
           };
+    if (signal?.aborted) throw fail("GOOGLE_OCR_CANCELLED", 409);
+    await beforeProvider({ guard, acceptance: approval.acceptance, attemptId });
     const value = await json(
       await fetchImpl(
         `https://vision.googleapis.com/v1/${pdf ? "files" : "images"}:annotate`,
@@ -309,6 +321,7 @@ export function createGoogleVision({
         model: "DOCUMENT_TEXT_DETECTION",
         units,
         reservedMicros: units * GOOGLE_OCR_TERMS.rateMicros,
+        accountAcceptance: approval.acceptance,
       },
     };
   };

@@ -60,3 +60,18 @@
 @media (prefers-reduced-motion: reduce) {
   .community-view { animation: none; }
 }
+
+.community-tone {
+  width: 100%;
+  min-height: var(--community-touch-target);
+  padding: var(--community-field-gap) var(--community-gap);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+}
+.community-tone:focus-visible {
+  outline: var(--community-focus-width) solid var(--focus);
+  outline-offset: var(--community-focus-offset);
+}

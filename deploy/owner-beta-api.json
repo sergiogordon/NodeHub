@@ -1,0 +1,45 @@
+{
+  "name": "nodehub-owner-beta-api",
+  "main": "../server/owner-beta-api-worker.mjs",
+  "compatibility_date": "2026-09-14",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "observability": {
+    "enabled": true
+  },
+  "limits": {
+    "subrequests": 1000
+  },
+  "triggers": {
+    "crons": []
+  },
+  "vars": {
+    "OWNER_BETA_SOURCE_SHA": "",
+    "OWNER_BETA_MANIFEST_SHA256": ""
+  },
+  "d1_databases": [
+    {
+      "binding": "CANONICAL_DB",
+      "database_name": "nodehub-production",
+      "database_id": "a271f28f-f14a-4ad4-996a-5da42b46418f",
+      "migrations_dir": "../owner-beta-migrations/canonical"
+    },
+    {
+      "binding": "BETA_PROOF_DB",
+      "database_name": "nodehub-staging",
+      "database_id": "167f457a-fded-49a3-94ab-2d5b00b95869",
+      "migrations_dir": "../owner-beta-migrations/beta"
+    }
+  ],
+  "services": [
+    {
+      "binding": "BETA_CONTEXT",
+      "service": "nodehub-staging",
+      "entrypoint": "OwnerBetaContext"
+    }
+  ]
+}

@@ -9,6 +9,7 @@ export type OCRProfile = {
   reservedMicros: number;
   maxMicros: number;
   unitMicros: number;
+  googleAccepted?: boolean;
 };
 export function ocrConsentFields(profile?: OCRProfile | null) {
   return profile
@@ -22,22 +23,18 @@ export function ocrConsentFields(profile?: OCRProfile | null) {
 export function GoogleOCRConsent({ profile }: { profile: OCRProfile }) {
   return (
     <span>
-      I authorize this private image or selected PDF pages to be sent to Google
-      Cloud Vision project {profile.project ?? "pending approval"} for text
-      detection. Google says online images are processed in memory without disk
-      persistence, with temporary request metadata logs and no model training. I
-      accept the separately approved cumulative limits: {profile.maxUnits} pages
-      and ${(profile.maxMicros / 1000000).toFixed(2)}. Reservations count each
-      submitted page at $0.0015 even if free credits apply; uncertain attempts
-      consume reservations. This does not authorize OpenAI processing.{" "}
+      {profile.googleAccepted ? "Your current terms and privacy acceptance covers the disclosed Google Cloud Vision processing for requested private-image and selected-page extraction." : "Review current Terms and privacy before requesting visual extraction. An earlier Google OCR decline or withdrawal remains in effect until explicitly restored."}{" "}
+      Native PDF text is extracted within NodeHub without Google. Approved cumulative limits: {profile.maxUnits} pages
+      and ${(profile.maxMicros / 1000000).toFixed(2)}; uncertain attempts consume reservations.{" "}
       <a
         className="underline"
         href="https://cloud.google.com/vision/docs/data-usage"
         target="_blank"
         rel="noreferrer"
       >
-        Google data terms
+        Google data handling
       </a>
+      {" "}<button type="button" className="underline" onClick={() => window.dispatchEvent(new Event("nodehub-privacy-choices"))}>Terms and privacy</button>
     </span>
   );
 }

@@ -298,6 +298,9 @@ export type AutomationRun = {
   sourceRunId?: string | null;
 };
 export type AutomationStatus = {
+  executionAvailable: boolean;
+  executionContext: "account" | "isolated-beta";
+  executionGateCode: "BETA_AUTOMATION_NOT_CONNECTED" | null;
   preferences: AutomationPreferences;
   providerSemanticsVerified: boolean;
   providerGateCode: string | null;
@@ -781,7 +784,19 @@ async function automationRequest<T>(path: string, method: "GET" | "POST", body?:
 }
 
 export function getAutomationStatus(fetcher?: typeof fetch, signal?: AbortSignal) {
-  return automationRequest<AutomationStatus>("/api/automation/status", "GET", undefined, fetcher, signal);
+  return automationRequest<AutomationStatus>("/api/automation/status", "GET", undefined, fetcher, signal).then(parseAutomationStatus);
+}
+
+export function parseAutomationStatus(value: AutomationStatus): AutomationStatus {
+  if (!value || typeof value.executionAvailable !== "boolean"
+    || !["account", "isolated-beta"].includes(value.executionContext)
+    || (value.executionContext === "isolated-beta"
+      ? value.executionAvailable !== false || value.executionGateCode !== "BETA_AUTOMATION_NOT_CONNECTED" || value.nextRewardRun !== null || value.nextMessageRun !== null
+      : value.executionAvailable !== true || value.executionGateCode !== null)
+    || !value.preferences || !Array.isArray(value.recentRuns)
+    || !["connected", "reconnect_required"].includes(value.connectionStatus)
+    || typeof value.providerSemanticsVerified !== "boolean") throw new BffClientError("AUTOMATION_RESULT_INVALID", 502);
+  return value;
 }
 
 export function saveAutomationPreferences(value: Omit<AutomationPreferences, "tenantId" | "updatedAt">, fetcher?: typeof fetch, signal?: AbortSignal) {
@@ -799,7 +814,7 @@ export function retryAutomationRun(runId: string, fetcher?: typeof fetch, signal
 export function getRewardReviewDashboard(fetcher?: typeof fetch, signal?: AbortSignal) {
   return automationRequest<RewardReviewDashboard>("/api/reward-review", "GET", undefined, fetcher, signal).then(result => {
     if (!result || !result.status || !Array.isArray(result.cases) || !Array.isArray(result.drafts) || result.cases.length >= 5000 || result.drafts.length >= 200) throw new BffClientError("REWARD_REVIEW_INCOMPLETE", 503);
-    return result;
+    return { ...result, status: parseAutomationStatus(result.status) };
   });
 }
 
@@ -1513,7 +1528,7 @@ export function recordSupportRunCopy(runId: string, signal?: AbortSignal, fetche
 /** Called only by the composer's explicit Send action. Generation never reviews
  * or sends. Capture the edited text once, retain server preview/confirmation
  * binding, and never retry a potentially dispatched confirmation. */
-export async function sendReviewedLicenseMessage(input: { licenseId: string; page: number; body: string; expectedDraftScope: string | null; expectedLatestMessageId: string | null; supportRun?: SupportRun | null }, options: { signal?: AbortSignal; fetcher?: typeof fetch; onDispatch?: () => void } = {}) {
+export async function sendReviewedLicenseMessage(input: { licenseId: string; page: number; body: string; expectedDraftScope: string | null; expectedLatestMessageId: string | null; supportRun?: SupportRun | null; requireApproved?: boolean }, options: { signal?: AbortSignal; fetcher?: typeof fetch; onDispatch?: () => void } = {}) {
   const { licenseId, page, supportRun, expectedDraftScope, expectedLatestMessageId } = input;
   const body = input.body.trim();
   const { signal, fetcher, onDispatch } = options;
@@ -1521,7 +1536,9 @@ export async function sendReviewedLicenseMessage(input: { licenseId: string; pag
   if (!expectedDraftScope) throw new LicenseMessagingError("MESSAGING_TARGET_CHANGED", 409);
   if (supportRun?.availability === "generated") {
     if (supportRun.licenseId !== licenseId || supportRun.deliveryPermission !== "manual_send") throw new LicenseMessagingError("SUPPORT_RUN_DELIVERY_INVALID", 409);
-    await submitSupportRunFeedback(supportRun.runId, body === supportRun.customerDraft?.trim() ? "approved_unchanged" : "approved_edited", body, signal, fetcher);
+    if (input.requireApproved) {
+      if (!supportRun.approvedAt || supportRun.finalReply !== body || supportRun.decision === "rejected") throw new LicenseMessagingError("SUPPORT_RUN_REVIEW_REQUIRED", 409);
+    } else await submitSupportRunFeedback(supportRun.runId, body === supportRun.customerDraft?.trim() ? "approved_unchanged" : "approved_edited", body, signal, fetcher);
     signal?.throwIfAborted();
   }
   const preview = await previewLicenseMessage(licenseId, page, body, signal, fetcher, supportRun?.availability === "generated" ? supportRun.runId : undefined);

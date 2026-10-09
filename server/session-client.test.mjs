@@ -20,3 +20,20 @@ test("session transport failures are not misrepresented as confirmed sign-out", 
     assert.equal((await getAccountSession()).authenticated, false);
   } finally { globalThis.fetch = original; }
 });
+
+test("knowledge availability accepts only booleans and older production sessions remain compatible", async () => {
+  const original = globalThis.fetch;
+  const session = { authenticated: true, source: "unetwork", walletAddress: `0x${"1".repeat(40)}`, chainId: 1, expiresAt: null, lunaSettingsAvailable: false };
+  try {
+    for (const supportKnowledgeAvailable of [true, false]) {
+      globalThis.fetch = async () => Response.json({ data: { ...session, supportKnowledgeAvailable } });
+      assert.equal((await getAccountSession()).supportKnowledgeAvailable, supportKnowledgeAvailable);
+    }
+    for (const supportKnowledgeAvailable of [null, 1, "true", {}, []]) {
+      globalThis.fetch = async () => Response.json({ data: { ...session, supportKnowledgeAvailable } });
+      await assert.rejects(getAccountSession(), { code: "AUTH_INVALID_RESPONSE" });
+    }
+    globalThis.fetch = async () => Response.json({ data: session });
+    assert.equal((await getAccountSession()).supportKnowledgeAvailable, undefined);
+  } finally { globalThis.fetch = original; }
+});

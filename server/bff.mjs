@@ -1,4 +1,6 @@
+import { createOwnerBetaOCRClient } from './owner-beta-ocr-client.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
+import { ACCOUNT_ACCEPTANCE_ROUTE, createAccountAcceptance } from './account-acceptance.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
 import { MESSAGE_INBOX_ROUTE, parseInboxQuery, readInboxPage, fixtureInboxPage } from './message-inbox.mjs';
 import { ACCOUNT_SETTINGS_COMMAND, ACCOUNT_SETTINGS_ROUTE, createAccountSettings } from "./account-settings.mjs";
@@ -53,11 +55,16 @@ import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery } from "
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
+import { createRewardEmailTransport } from "./reward-email.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
+import { isRestrictedRelease } from "./beta-policy.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
 import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from "./support-data.mjs";
 import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportConversationScope } from "./support-runs.mjs";
+import { supportBrainEvidenceForTarget } from './support-target-evidence.mjs';
+export { supportBrainEvidenceForTarget } from './support-target-evidence.mjs';
+import { createOwnerBetaBffClient, OWNER_BETA_STATUS_ROUTE, OWNER_BETA_SCHEDULE_ROUTE, OWNER_BETA_TESTING_ROUTE } from './owner-beta-bff-client.mjs';
 import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
@@ -65,6 +72,8 @@ import { createGuideService } from './luna-guides.mjs';
 import { createOpenAIResponsesProvider, createUnavailableSupportProvider } from "./support-providers/openai-responses.mjs";
 import { createSyntheticSupportProvider } from "./support-providers/synthetic.mjs";
 import { createSupportDecisionLayer, createTypeSafeJevClient } from "./typesafe-jev.mjs";
+import { MESSAGE_DRAFT_BATCH_ROUTE } from "./message-draft-batch.mjs";
+import { createMessageDraftBatchApi, messageDraftBatchAvailable } from "./message-draft-batch-api.mjs";
 import { MESSAGE_SCAN_RETRY_ROUTE, MESSAGE_SCAN_ROUTE, MESSAGE_SCAN_ROUTES, MESSAGE_SCAN_STATUS_ROUTE, createMessageScanService, createMessageScanStore, parseMessageScanStatusQuery } from "./message-scan.mjs";
 import { BILLING_WEBHOOK_ROUTE, createBillingWebhookBoundary } from "./billing-boundary.mjs";
 import { createStripeSignatureVerifier } from "./stripe-signature.mjs";
@@ -74,6 +83,7 @@ import { communityReviewAccess } from './broadcast-community-access.mjs';
 import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
 import { COMMUNITY_BACKGROUND_ACCEPTED, createBroadcastCommunityPlanner } from './broadcast-community-planner.mjs';
 import { COMMUNITY_DELIVERY_ACCEPTED, createCommunityDelivery } from './broadcast-community-delivery.mjs';
+import { createCommunityBffClient } from './broadcast-community-bff-client.mjs';
 import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
@@ -516,34 +526,6 @@ function fixtureMessagingPreview(body, fixture = authenticatedFixture) {
   };
 }
 
-export function supportBrainEvidenceForTarget(target) {
-  const status = target?.status ?? {};
-  const eligibility = target?.eligibility ?? {};
-  return {
-    leaseState: status.isLeased === true ? "leased" : status.isLeased === false ? "not_leased" : undefined,
-    boundState: status.isBound === true ? "bound" : status.isBound === false ? "unbound" : undefined,
-    attestationState: status.attested === true ? "attested" : status.attested === false ? "not_attested" : undefined,
-    deviceState: status.deviceName ?? undefined,
-      // The current inventory projection supplies no uptime period. Do not
-      // turn that unwindowed value into a customer-facing measurement.
-      uptime: typeof status.uptime === "number" && target?.uptimeWindow ? status.uptime : undefined,
-      uptimeWindow: target?.uptimeWindow ?? undefined,
-      observedAt: target?.sourceObservedAt ?? null,
-      readAt: target?.readObservedAt ?? null,
-    lastCheckIn: status.lastCheckIn ?? undefined,
-    rewardWindows: target?.rewardWindows ?? undefined,
-    pendingRewards: target?.pendingRewards ?? undefined,
-    taskState: target?.taskState ?? undefined,
-    withdrawalStatus: target?.withdrawalStatus ?? undefined,
-    withdrawalReference: target?.withdrawalReference ?? undefined,
-    offerEligibility: target?.offerEligibility ?? undefined,
-      accountState: eligibility.isEligible === true ? "messaging_eligible" : eligibility.reason ?? "unknown",
-      onlineState: typeof status.isOnline === "boolean" ? status.isOnline : undefined,
-      providerFlag: typeof status.flagged === "boolean" ? status.flagged : undefined,
-      leaseWindow: target?.leaseStartAt && target?.leaseEndAt ? { startAt: target.leaseStartAt, endAt: target.leaseEndAt } : undefined,
-    leaseEndAt: target?.leaseEndAt ?? undefined,
-  };
-}
 
 function supportBrainThreadInput(session, target, conversation, { threadId = null, evidence = null } = {}) {
   const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
@@ -1461,6 +1443,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       if (tenant.owner.subjectId !== session.subjectId || tenant.owner.walletAddress !== session.walletAddress.toLowerCase()) throw new ProviderError("LUNA_OWNER_REQUIRED", 403);
     },
   });
+  const accountAcceptance = createAccountAcceptance({ db: env.DB });
   const knowledgeStore = env.DB ? createD1KnowledgeStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const guideStore = env.DB ? createD1GuideStore({db:env.DB,storageKey:requireStorageKey(env)}) : null;
   // Cloudflare stays text-only even if the rollout variable is omitted.
@@ -1468,8 +1451,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const knowledgeTextOnly = env.SUPPORT_KNOWLEDGE_TEXT_ONLY === "1" ||
     (env.NODEHUB_DEPLOYMENT === "cloudflare-workers" && env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== "0");
   let lunaGuides;
-  const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch}) : null;
-  const googleEnabled = Boolean(googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
+  const betaOCR = !knowledgeTextOnly && isRestrictedRelease(env) && env.OWNER_BETA_OCR_ENABLED === '1'
+    ? createOwnerBetaOCRClient({ env, walletSessions, flushStorage: () => flushStorage() }) : null;
+  const googleOCR = betaOCR ?? ( !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch, sessionProof: session => walletSessions.tenantSessionProof(session.tenantId, session)}) : null);
+  const googleEnabled = Boolean(betaOCR || googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
   const lunaKnowledge = createKnowledgeService({
     textOnly: knowledgeTextOnly,
     guideManifest: (session,body)=>lunaGuides.manifest(session,body),
@@ -1517,8 +1502,15 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
     sendQueue:typeof env.AUTOMATION_QUEUE?.send==='function'?message=>env.AUTOMATION_QUEUE.send(message):null,
   });
-  const supportAssistEnabled = async session => selfServiceLuna ? lunaSettings.enabled(session)
-    : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  const ownerCommunity = createCommunityBffClient({env,walletSessions,flushStorage:()=>flushStorage()});
+  const ownerBeta = createOwnerBetaBffClient({ env, walletSessions, flushStorage: () => flushStorage() });
+  const supportAssistEnabled = async session => {
+    if (ownerBeta.available) {
+      try { return (await ownerBeta.status(session)).enabled; }
+      catch { return false; } // Status failure disables inference; account reads remain usable.
+    }
+    return selfServiceLuna ? lunaSettings.enabled(session) : env.SUPPORT_ASSIST_ENABLED === "1" && supportAssistTenant === (session.tenantId ?? session.subjectId);
+  };
   const supportConsent = env.SUPPORT_ASSIST_DATA_CONSENT === "approved";
   const supportBudgetApproved = env.SUPPORT_ASSIST_BUDGET_APPROVED === "1";
   // Each native run rebuilds its authoritative window and discards intermediate
@@ -1573,6 +1565,19 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       : liveData.readMessagingConversation(session, target),
   };
   const supportRuns = createSupportRuns({ ...runDependencies, brain: supportRunBrain });
+  const messageDraftBatch = createMessageDraftBatchApi({
+    db: d1DatabaseFromEnv(env), storageKey: d1DatabaseFromEnv(env) ? requireStorageKey(env) : null,
+    ownerBeta, supportRuns, liveData,
+    available: session => messageDraftBatchAvailable(env, ownerBeta, session),
+    beforeDraft: async (session, item) => {
+      if (communityAccess.allows(session)) {
+        const target = await liveData.readOwnedMessagingTarget(session, { licenseId: item.licenseId, conversationId: item.conversationId });
+        await broadcastCommunity.recordContact(session, target, { supportHold: true });
+      }
+    },
+    assertSession: session => walletSessions.assertCurrentTenantSession(session.tenantId, session),
+    assertDrafting: async session => { if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503); },
+  });
   const authorizeSupportDelivery = async input => {
     const run = await authorizeLunaDelivery(input, { runs: supportRuns, settings: lunaSettings, enabled: supportAssistEnabled, selfService: selfServiceLuna });
     const knowledgeGuard = await lunaKnowledge.assertSnapshot(input.session, run.provenance?.knowledgeSnapshot);
@@ -1836,15 +1841,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
               try {
                 walletSessions.assertCurrentSession(sessionContext, expected);
                 const tenant = tenantDirectory.resolveSession(expected);
-                const lunaSettingsAvailable = selfServiceLuna && Boolean(env.DB) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
+                const supportKnowledgeAvailable = Boolean(env.DB) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
+                const lunaSettingsAvailable = selfServiceLuna && supportKnowledgeAvailable;
                 const communityAvailable = communityAccess.allows(expected) && tenant.owner.subjectId === expected.subjectId && tenant.owner.walletAddress === expected.walletAddress.toLowerCase();
-                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
+                json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, accountAcceptanceAvailable: Boolean(env.DB), lunaSettingsAvailable, supportKnowledgeAvailable, communityAvailable }, sources: [{ id: "auth.user", state: "ok" }] }, requestId, allowedOrigin);
               } catch (error) {
                 json(res, error.status ?? 502, errorBody(error.code ?? "AUTH_FAILED"), requestId, allowedOrigin);
               }
             };
           }
-          json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, lunaSettingsAvailable: false }, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: "/api/session", state: "ok", data: { ...session, accountAcceptanceAvailable: Boolean(env.DB), lunaSettingsAvailable: false, supportKnowledgeAvailable: false }, sources: [{ id: "auth.user", state: session.authenticated ? "ok" : "unavailable" }] }, requestId, allowedOrigin);
         } else {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
@@ -1854,7 +1860,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId, rememberDevice: body.rememberDevice });
           else if (url.pathname === "/api/auth/verify") {
             result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
-            if (result.accountId) {
+            if (result.accountId && !isRestrictedRelease(env)) {
               try {
                 // Automation preferences and work reference the tenant row.
                 // Commit the just-provisioned account and session before the
@@ -2127,12 +2133,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           data = await broadcastCommunity.readAudience(session, sessionContext, url.searchParams.get('cursor'));
         } else {
           if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID', 400);
-          if (req.method === 'GET') data = await broadcastCommunity.status(session);
+          if (req.method === 'GET') data = {...await broadcastCommunity.status(session),generationAvailable:ownerCommunity.available};
           else if (req.method === 'POST') {
             if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
             const body = await readJsonBody(req, 8192);
             await flushStorage();
-            data = await broadcastCommunity.command(session, body, { assertSession: () => walletSessions.assertCurrentSession(sessionContext, session) });
+            if(body?.action==='generate'){
+              assertCommunityOwner(session);
+              if(Object.keys(body).sort().join(',')!=='action,idempotencyKey,jobId,revision')throw new ProviderError('COMMUNITY_GENERATION_INVALID',400);
+              const {jobId,revision,idempotencyKey}=body;data=await ownerCommunity.generate(session,{jobId,revision,idempotencyKey});
+            }else data = await broadcastCommunity.command(session, body, { assertSession: () => walletSessions.assertCurrentSession(sessionContext, session) });
           } else throw new ProviderError('METHOD_NOT_ALLOWED', 405);
         }
         walletSessions.assertCurrentSession(sessionContext, session);
@@ -2140,6 +2150,28 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       } catch (error) {
         json(res, error.status ?? 503, errorBody(error.code ?? 'COMMUNITY_STORAGE_UNAVAILABLE'), requestId, allowedOrigin);
       }
+      return;
+    }
+
+    if (url.pathname === ACCOUNT_ACCEPTANCE_ROUTE) {
+      try {
+        if (runtimeConfig.mode !== 'live' || fixtureRequest) throw new ProviderError('LIVE_MODE_REQUIRED', 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers['sec-fetch-site'] === 'cross-site' || (req.method !== 'GET' && requestOrigin !== hostOrigin)) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        if (url.search || !['GET', 'POST'].includes(req.method)) throw new ProviderError('ACCOUNT_ACCEPTANCE_INVALID', 400);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        const assertSession = () => { walletSessions.assertCurrentSession(sessionContext, session); authorizeAccount(session, 'account.read'); return walletSessions.tenantSessionProof(session.tenantId, session); };
+        let data;
+        if (req.method === 'POST') {
+          if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
+          const body = await readJsonBody(req, 4096);
+          await flushStorage();
+          assertSession();
+          data = await accountAcceptance.command(session, body, { assertSession });
+        } else data = await accountAcceptance.status(session);
+        assertSession();
+        json(res, 200, { version: 1, ok: true, data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 503, errorBody(error.code ?? 'ACCOUNT_ACCEPTANCE_UNAVAILABLE'), requestId, allowedOrigin); }
       return;
     }
 
@@ -2262,6 +2294,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site" || (req.method !== "GET" && requestOrigin !== hostOrigin)) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        const isolatedBeta = isRestrictedRelease(env);
+        if (isolatedBeta && req.method === "POST" && [AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_RETRY_ROUTE].includes(url.pathname)) {
+          // No session refresh, preference write, run row or queue publish may
+          // precede this gate. This deployment has no connected scheduler.
+          throw new ProviderError("BETA_AUTOMATION_NOT_CONNECTED", 409);
+        }
+        const withExecution = status => ({ ...status,
+          executionAvailable: !isolatedBeta,
+          executionContext: isolatedBeta ? "isolated-beta" : "account",
+          executionGateCode: isolatedBeta ? "BETA_AUTOMATION_NOT_CONNECTED" : null,
+          ...(isolatedBeta ? { nextRewardRun: null, nextMessageRun: null } : {}),
+        });
         const session = await walletSessions.requireSession(sessionContext);
         authorizeAccount(session, "account.read");
         const tenantId = session.tenantId ?? session.subjectId;
@@ -2273,11 +2317,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         };
         if (url.pathname === AUTOMATION_STATUS_ROUTE) {
           if (req.method !== "GET" || url.search) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.runStatus({ tenantId }) }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: withExecution(await rewardAutomation.runStatus({ tenantId })) }, requestId, allowedOrigin);
         } else if (url.pathname === AUTOMATION_PREFERENCES_ROUTE) {
           if (req.method === "GET" && !url.search) {
             const [preferences, status] = await Promise.all([rewardAutomation.getPreferences(tenantId), rewardAutomation.runStatus({ tenantId })]);
-            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { preferences, status } }, requestId, allowedOrigin);
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { preferences, status: withExecution(status) } }, requestId, allowedOrigin);
           } else if (req.method === "POST" && !url.search) {
             const value = await rewardAutomation.updatePreferences({ tenantId, value: await readBody() });
             json(res, 200, { version: 1, route: url.pathname, state: "ok", data: value }, requestId, allowedOrigin);
@@ -2301,7 +2345,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             rewardAutomation.listCases({ tenantId }),
             rewardAutomation.listDrafts({ tenantId, reportingDate }),
           ]);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { status, cases, drafts } }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { status: withExecution(status), cases, drafts, emailDelivery: createRewardEmailTransport().readiness } }, requestId, allowedOrigin);
         } else if (rewardCaseMatch) {
           const caseId = rewardCaseMatch[1];
           if (req.method === "GET" && !url.search) {
@@ -2349,6 +2393,27 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       } catch (error) {
         json(res, error.status ?? 502, errorBody(error.code ?? "AUTOMATION_REQUEST_FAILED"), requestId, allowedOrigin);
       }
+      return;
+    }
+
+    if (url.pathname === MESSAGE_DRAFT_BATCH_ROUTE) {
+      try {
+        if (fixtureRequest || runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
+        if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, "account.read");
+        let data;
+        if (req.method === "GET") data = await messageDraftBatch.read(session, url.searchParams);
+        else {
+          if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+          if (url.search) throw new ProviderError("MESSAGE_BATCH_QUERY_INVALID", 400);
+          if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+          data = await messageDraftBatch.command(session, await readJsonBody(req, 32 * 1024));
+        }
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, ok: true, route: MESSAGE_DRAFT_BATCH_ROUTE, state: "ok", data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 502, errorBody(error.code ?? "MESSAGE_BATCH_REQUEST_FAILED"), requestId, allowedOrigin); }
       return;
     }
 
@@ -2412,6 +2477,49 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
+    if (url.pathname === OWNER_BETA_TESTING_ROUTE) {
+      try {
+        if (!ownerBeta.available) throw new ProviderError('OWNER_BETA_NOT_CONNECTED', 503);
+        if (req.method !== 'POST' || url.search) throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+        if (!hostOrigin || requestOrigin !== hostOrigin || req.headers['sec-fetch-site'] === 'cross-site') throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        const data = await ownerBeta.setTesting(session, await readJsonBody(req, 4096));
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, route: OWNER_BETA_TESTING_ROUTE, state: 'ok', data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 502, errorBody(error.code ?? 'OWNER_BETA_TESTING_UNAVAILABLE'), requestId, allowedOrigin); }
+      return;
+    }
+    if (url.pathname === OWNER_BETA_SCHEDULE_ROUTE) {
+      try {
+        if (!ownerBeta.available) throw new ProviderError('OWNER_BETA_NOT_CONNECTED', 503);
+        if (!['GET', 'POST'].includes(req.method) || url.search) throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+        if (!hostOrigin || requestOrigin && requestOrigin !== hostOrigin || req.headers['sec-fetch-site'] === 'cross-site' || req.method === 'POST' && requestOrigin !== hostOrigin) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        let data;
+        if (req.method === 'POST') {
+          if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
+          data = await ownerBeta.setSchedule(session, await readJsonBody(req, 4096));
+        } else data = await ownerBeta.scheduleStatus(session);
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, route: OWNER_BETA_SCHEDULE_ROUTE, state: 'ok', data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 502, errorBody(error.code ?? 'OWNER_BETA_SCHEDULE_UNAVAILABLE'), requestId, allowedOrigin); }
+      return;
+    }
+    if (url.pathname === OWNER_BETA_STATUS_ROUTE) {
+      try {
+        if (req.method !== 'GET' || url.search) throw new ProviderError('METHOD_NOT_ALLOWED', 405);
+        if (!hostOrigin || requestOrigin && requestOrigin !== hostOrigin || req.headers['sec-fetch-site'] === 'cross-site') throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
+        const session = await walletSessions.requireSession(sessionContext);
+        authorizeAccount(session, 'account.read');
+        const data = await ownerBeta.status(session);
+        walletSessions.assertCurrentSession(sessionContext, session);
+        json(res, 200, { version: 1, route: OWNER_BETA_STATUS_ROUTE, state: 'ok', data }, requestId, allowedOrigin);
+      } catch (error) { json(res, error.status ?? 502, errorBody(error.code ?? 'OWNER_BETA_STATUS_UNAVAILABLE'), requestId, allowedOrigin); }
+      return;
+    }
     const supportRunMatch = url.pathname === SUPPORT_RUNS_ROUTE ? [null, null] : url.pathname.match(/^\/api\/licenses\/messaging\/support-brain\/runs\/([A-Za-z0-9_-]{1,160})(?:\/(feedback|copied))?$/);
     if (supportRunMatch) {
       try {
@@ -2424,9 +2532,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           : await walletSessions.requireSession(sessionContext);
         if (!fixtureRequest) {
           authorizeAccount(session, "account.read");
+          if (ownerBeta.available && supportRunMatch[1] === null) await ownerBeta.assertDrafting(session);
           if (!await supportAssistEnabled(session)) throw new ProviderError("SUPPORT_ASSIST_DISABLED", 503);
         }
-        const service = fixtureRequest ? fixtureSupportRuns : supportRuns;
+        const service = fixtureRequest ? fixtureSupportRuns : ownerBeta.available ? ownerBeta.service : supportRuns;
         let data;
         if (supportRunMatch[1] === null) {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);

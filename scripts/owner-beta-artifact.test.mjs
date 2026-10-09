@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {sealRelease,readConfig} from './release-artifact.mjs';
+import {ownerBetaArtifactConfigs} from './owner-beta-artifact.mjs';
+test('immutable owner beta config pins isolated resources, selective migrations and zero default cron; tampering or broad grants fail closed',t=>{
+ const root=mkdtempSync(join(tmpdir(),'owner-beta-artifact-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ for(const path of ['dist','worker','broker'])mkdirSync(join(root,path));
+ writeFileSync(join(root,'dist/index.html'),'local');writeFileSync(join(root,'worker/cloudflare-worker.js'),'export default {}');writeFileSync(join(root,'broker/owner-beta-api-worker.js'),'export default {}');
+ writeFileSync(join(root,'deployment.json'),JSON.stringify(readConfig()));writeFileSync(join(root,'broker-deployment.json'),readFileSync('deploy/owner-beta-api.json'));
+ const sha='a'.repeat(40),digest=sealRelease(root,sha),options={root,sha,digest,allowedIps:['203.0.113.7']};
+ const {app,broker}=ownerBetaArtifactConfigs(options);assert.equal(app.name,'nodehub-staging');assert.deepEqual(app.services,[]);assert.equal(ownerBetaArtifactConfigs({...options,connectBroker:true}).app.services.length,1);assert.equal(broker.name,'nodehub-owner-beta-api');assert.deepEqual(app.triggers.crons,[]);assert.deepEqual(broker.triggers.crons,[]);
+ assert.equal(app.vars.OWNER_BETA_MANIFEST_SHA256,digest);assert.equal(broker.vars.OWNER_BETA_SOURCE_SHA,sha);assert.equal(app.no_bundle,true);assert.equal(broker.no_bundle,true);
+ assert.match(broker.d1_databases[0].migrations_dir,/migrations\/canonical$/);assert.match(app.d1_databases[0].migrations_dir,/migrations\/beta$/);
+ assert.deepEqual(ownerBetaArtifactConfigs({...options,activateCron:true,connectBroker:true}).broker.triggers.crons,['*/15 * * * *']);
+ assert.throws(()=>ownerBetaArtifactConfigs({...options,sha:'b'.repeat(40)}),/SHA_MISMATCH/);assert.throws(()=>ownerBetaArtifactConfigs({...options,allowedIps:['203.0.113.7/24']}),/EXACT_IPS_REQUIRED/);
+ writeFileSync(join(root,'broker/owner-beta-api-worker.js'),'tampered');assert.throws(()=>ownerBetaArtifactConfigs(options),/CONTENT_MISMATCH/);
+ writeFileSync(join(root,'broker/owner-beta-api-worker.js'),'export default {}');const altered=JSON.parse(readFileSync(join(root,'broker-deployment.json')));altered.workers_dev=true;writeFileSync(join(root,'broker-deployment.json'),JSON.stringify(altered));const next=sealRelease(root,sha);
+ assert.throws(()=>ownerBetaArtifactConfigs({...options,digest:next}),/CAPABILITY_SCOPE_INVALID/);
+});

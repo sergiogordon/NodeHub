@@ -1,3 +1,4 @@
+import { betaOCRFence } from '../owner-beta-ocr-store.mjs';
 import {
   parseStorageKey,
   deriveStorageKey,
@@ -40,7 +41,8 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
         throw fail("KNOWLEDGE_STORAGE_INVALID");
       return value;
     },
-    async save(tenant, previous, value, { guideGuard } = {}) {
+    async save(tenant, previous, value, { guideGuard, ocrGuard } = {}) {
+      const fence = ocrGuard ? betaOCRFence(tenant, ocrGuard, previous) : null;
       const content = JSON.stringify(value);
       if (new TextEncoder().encode(content).length > 1400000)
         throw fail("KNOWLEDGE_STORAGE_LIMIT", 429);
@@ -76,6 +78,7 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
                   (guideGuard
                     ? "EXISTS(SELECT 1 FROM luna_guide_jobs WHERE tenant_id=? AND id=? AND revision=?)"
                     : "1") +
+                  (fence ? " AND " + fence.sql : "") +
                   " ON CONFLICT(tenant_id) DO NOTHING",
               )
               .bind(
@@ -87,6 +90,7 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
                 ...(guideGuard
                   ? [tenant, guideGuard.id, guideGuard.revision]
                   : []),
+                ...(fence?.values ?? []),
               )
               .run()
           : await db
@@ -94,7 +98,7 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
                 "UPDATE luna_knowledge SET revision = ?,payload = ?,updated_at = ?,purge_due_at = ? WHERE tenant_id = ? AND revision = ?" +
                   (guideGuard
                     ? " AND EXISTS(SELECT 1 FROM luna_guide_jobs WHERE tenant_id=? AND id=? AND revision=?)"
-                    : ""),
+                    : "") + (fence ? " AND " + fence.sql : ""),
               )
               .bind(
                 value.revision,
@@ -106,6 +110,7 @@ export function createD1KnowledgeStore({ db, storageKey } = {}) {
                 ...(guideGuard
                   ? [tenant, guideGuard.id, guideGuard.revision]
                   : []),
+                ...(fence?.values ?? []),
               )
               .run();
       if (result?.success === false || result?.meta?.changes !== 1)

@@ -1,115 +1,191 @@
 name: Deploy
-
-# Publishing is a push to `main` rather than a step someone has to remember.
-# The artifact that reaches an origin is the commit CI already verified, and it
-# reaches production only after the staging origin has answered the same
-# wallet-signed acceptance the runbook uses.
-#
-# Staging first is not ceremony: the migration record describes a transport
-# defect that survived a deploy because a bogus-signature 400 was read as proof
-# the sign-in exchange worked. Only a real signed exchange against a deployed
-# origin catches that, and `npm run verify` cannot.
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
-# Every sibling workflow narrows this, and this job holds a Cloudflare token:
-# repo lifecycle scripts (npm ci, the test suite) run in the same job, so the
-# token's blast radius is whatever the job can reach.
 permissions:
   contents: read
-
-# Never overlap two publishes, and never cancel one mid-upload: an interrupted
-# deploy can leave the previous version serving a revision nobody chose.
 concurrency:
   group: deploy-cloudflare
   cancel-in-progress: false
-
 jobs:
-  staging:
+  prepare:
+    if: github.ref == 'refs/heads/main' && vars.NODEHUB_BETA_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      digest: ${{ steps.seal.outputs.digest }}
+      artifact_name: ${{ steps.seal.outputs.artifact_name }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          # Never leave a token in .git/config for the code under test to read.
           persist-credentials: false
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, pinned 2026-09-14
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
           cache: npm
-
       - run: npm ci
-
-      # The same gate .github/workflows/verify.yml runs on the pull request, and
-      # the step that produces `dist/` for the `ASSETS` binding. A commit that
-      # cannot pass this never reaches an origin, staging included.
-      - run: npm run verify
+      - run: npm run verify && npm run test:beta
       - run: npm audit --omit=dev --audit-level=high
+      # Build exactly once, without credentials. No rebuilding at promotion.
+      - run: npx wrangler deploy --env production --dry-run --outdir .release/worker
+      - id: seal
+        run: |
+          node scripts/release-artifact.mjs seal
+          printf 'artifact_name=nodehub-release-%s-%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.seal.outputs.artifact_name }}
+          path: .release/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Deploy staging
+  beta:
+    needs: prepare
+    # Only an operator runner with the currently approved egress can reach beta.
+    # No GitHub IP ranges or service-token exceptions are added to the IP gate.
+    runs-on: [self-hosted, nodehub-beta]
+    timeout-minutes: 25
+    environment:
+      name: beta
+      url: https://beta.unetworknodes.io
+    env:
+      RELEASE_DIGEST: ${{ needs.prepare.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: .release/
+      - name: Verify artifact and isolated beta configuration
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          NODEHUB_BETA_ALLOWED_IPS: ${{ vars.NODEHUB_BETA_ALLOWED_IPS }}
+          NODEHUB_BETA_D1_ID: ${{ vars.NODEHUB_BETA_D1_ID }}
+          NODEHUB_BETA_D1_NAME: ${{ vars.NODEHUB_BETA_D1_NAME }}
+          NODEHUB_BETA_WORKER_NAME: ${{ vars.NODEHUB_BETA_WORKER_NAME || 'nodehub-beta' }}
+          NODEHUB_BETA_QUEUE_NAME: ${{ vars.NODEHUB_BETA_QUEUE_NAME || 'nodehub-beta-automation' }}
+        run: node scripts/release-artifact.mjs config .release beta
+      - name: Upload the immutable beta artifact and verify retained secret names
+        id: beta-upload
+        env:
+          NODEHUB_BETA_WORKER_NAME: ${{ vars.NODEHUB_BETA_WORKER_NAME }}
+          NODEHUB_BETA_QUEUE_NAME: ${{ vars.NODEHUB_BETA_QUEUE_NAME }}
+          NODEHUB_BETA_ALLOWED_IPS: ${{ vars.NODEHUB_BETA_ALLOWED_IPS }}
+          NODEHUB_BETA_D1_ID: ${{ vars.NODEHUB_BETA_D1_ID }}
+          NODEHUB_BETA_D1_NAME: ${{ vars.NODEHUB_BETA_D1_NAME }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BETA_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --env staging --message "${GITHUB_SHA}"
-
-      # A real secp256k1 sign-in against the deployed staging origin, with a
-      # throwaway key. It provisions a staging tenant on purpose; that is the
-      # point of running it somewhere other than production.
-      - name: Wallet-signed acceptance against staging
+        run: node scripts/release-upload.mjs .release release-beta.json beta
+      - name: Deploy the verified beta version
         env:
-          ACCEPT_BASE_URL: https://staging.unetworknodes.io
-          ACCEPT_AUTOMATION: "1"
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BETA_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_VERSION_ID: ${{ steps.beta-upload.outputs.version_id }}
+        run: npx wrangler versions deploy "${RELEASE_VERSION_ID}@100" --config release-beta.json --yes
+      - name: Beta security and read-only smoke acceptance
+        env:
+          NODEHUB_BETA_ALTERNATE_ORIGINS: ${{ vars.NODEHUB_BETA_ALTERNATE_ORIGINS }}
+          NODEHUB_WORKERS_SUBDOMAIN: ${{ vars.NODEHUB_WORKERS_SUBDOMAIN }}
+          NODEHUB_BETA_LEGACY_VERSION_ID: ${{ vars.NODEHUB_BETA_LEGACY_VERSION_ID }}
+          NODEHUB_BETA_CURRENT_VERSION_ID: ${{ steps.beta-upload.outputs.version_id }}
+          NODEHUB_BETA_WORKER_NAME: ${{ vars.NODEHUB_BETA_WORKER_NAME || 'nodehub-beta' }}
+        run: npm run cf:beta:accept
+      # Future deployment acceptance uses a fresh empty wallet. The beta
+      # transport denies provider writes/spend; no automation is requested.
+      - name: Wallet-signed session and durable-data acceptance on beta
+        env:
+          ACCEPT_BASE_URL: https://beta.unetworknodes.io
+          ACCEPT_STATE_FILE: ${{ runner.temp }}/nodehub-beta-session.json
         run: npm run cf:accept
+      - name: Verify session continuity in a separate request process
+        env:
+          ACCEPT_BASE_URL: https://beta.unetworknodes.io
+          ACCEPT_STATE_FILE: ${{ runner.temp }}/nodehub-beta-session.json
+          ACCEPT_RESUME: '1'
+        run: npm run cf:accept
+      - name: Remove synthetic session material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/nodehub-beta-session.json"
+      - name: Record exact human acceptance prompt
+        run: |
+          printf 'Sergio: after testing beta, approve production with this exact comment:\n\naccept-beta %s %s\n' "$GITHUB_SHA" "$RELEASE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+  beta-denial:
+    needs: beta
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: beta
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Prove outside-IP denial with spoofed proxy headers
+        env:
+          NODEHUB_BETA_ALLOWED_IPS: ${{ vars.NODEHUB_BETA_ALLOWED_IPS }}
+        run: node scripts/beta-acceptance.mjs denial
 
   production:
-    needs: staging
+    needs: [prepare, beta, beta-denial]
+    if: vars.NODEHUB_PRODUCTION_PROMOTION_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # Publishing on a push to `main` is the requirement, so this environment
-    # deliberately carries no required reviewers: an approval step here would
-    # restore the manual deploy this workflow exists to remove. The name is
-    # declared so every publish leaves a deployment record, and so protection
-    # rules can be added later without restructuring the workflow.
-    environment: production
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    # Required reviewer Sergio; prevent-self-review OFF. A missing external gate
+    # or an approval without the exact SHA/digest fails the executable gate.
+    # Agents must never submit Sergio's human acceptance on his behalf.
+    environment:
+      name: production
+      url: https://beta.unetworknodes.io/?release=${{ github.sha }}
+    env:
+      RELEASE_DIGEST: ${{ needs.prepare.outputs.digest }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, pinned 2026-09-14
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, pinned 2026-09-14
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
           cache: npm
-
       - run: npm ci
-
-      # Rebuilt rather than carried across as an artifact, so the upload comes
-      # from the commit rather than from a file that travelled between jobs.
-      - run: npm run build
-
-      # Reached only when staging answered a real signature. A failure here
-      # leaves the previous production version serving, which is the correct
-      # outcome: an unverified build is not an improvement.
-      - name: Deploy production
+      - name: Verify recorded human beta acceptance
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          NODEHUB_PRODUCTION_PROMOTION_ENABLED: ${{ vars.NODEHUB_PRODUCTION_PROMOTION_ENABLED }}
+        run: node scripts/beta-promotion-gate.mjs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: .release/
+      - run: node scripts/release-artifact.mjs config .release production
+      # Re-run synthetic regressions after acceptance, without rebuilding.
+      - run: npm test && npm run test:beta
+      - name: Upload exactly the accepted artifact and verify retained secret names
+        id: production-upload
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --env production --message "${GITHUB_SHA}"
-
-      # A successful upload only proves Cloudflare accepted the version. It
-      # cannot see a missing binding, a bad route or an asset-routing
-      # regression, all of which serve a broken site from a green run. This
-      # reads the production origin back, read-only, and fails the publish when
-      # the customer-facing origin does not answer.
-      - name: Smoke the production origin
+        run: node scripts/release-upload.mjs .release release-production.json production
+      - name: Promote the verified production version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_VERSION_ID: ${{ steps.production-upload.outputs.version_id }}
+        run: npx wrangler versions deploy "${RELEASE_VERSION_ID}@100" --config release-production.json --yes
+      - name: Read-only production smoke
         env:
           SMOKE_BASE_URL: https://manage.unetworknodes.io
         run: npm run cf:smoke
-
-      # D1 migrations are deliberately not applied here. A schema change is a
-      # data decision, not a build artifact, and the runbook applies it as its
-      # own reviewed step:
-      #   npx wrangler d1 migrations apply nodehub-production --remote --env production
+      # D1 migrations and provider credentials remain separately reviewed.

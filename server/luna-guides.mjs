@@ -141,6 +141,9 @@ export function createGuideService({
     )
       throw fail("GUIDE_KEY_REUSED", 409);
     if (existing?.state !== "uploading" && existing) return existing;
+    const profile = ocrProfile ? await ocrProfile(s) : null;
+    const google = profile?.provider === "google-cloud-vision" && body.ocrProvider === profile.provider;
+    const approval = google && profile.googleAccepted ? await authorizeVisual(s, body) : null;
     const snapshot = await knowledgeSnapshot(s);
     const job = existing ?? {
       id,
@@ -159,12 +162,13 @@ export function createGuideService({
       pageRefs: [],
       batches: [],
       totalChars: 0,
-      consent: body.consent === true,
+      consent: google ? Boolean(approval) : body.consent === true,
       ocrProvider: body.ocrProvider ?? "openai",
       ocrTermsVersion: body.ocrTermsVersion ?? null,
       ocrConfigurationId: body.ocrConfigurationId ?? null,
       consentActor: s.subjectId,
-      consentAt: body.consent === true ? stamp(now) : null,
+      consentAt: approval?.acceptance?.acceptedAt ?? (body.consent === true && !google ? stamp(now) : null),
+      ...(approval?.acceptance ? { accountAcceptance: approval.acceptance } : {}),
       operations: [],
     };
     if (!existing) {
@@ -222,17 +226,19 @@ export function createGuideService({
           reason: "explicit retry of uncertain charged batch",
         };
       }
-      if (body.consent === true) {
+      const profile = ocrProfile ? await ocrProfile(s) : null;
+      if (body.consent === true || (profile?.googleAccepted && body.ocrProvider === "google-cloud-vision")) {
         if (body.ocrProvider && body.ocrProvider !== job.ocrProvider)
           throw fail("KNOWLEDGE_PROVIDER_CHANGED", 409);
-        if (ocrProfile) await authorizeVisual(s, body);
+        const approval = ocrProfile ? await authorizeVisual(s, body) : null;
         job.consent = true;
         job.ocrProvider = body.ocrProvider ?? job.ocrProvider;
         job.ocrTermsVersion = body.ocrTermsVersion ?? job.ocrTermsVersion;
         job.ocrConfigurationId =
           body.ocrConfigurationId ?? job.ocrConfigurationId;
         job.consentActor = s.subjectId;
-        job.consentAt = stamp(now);
+        job.consentAt = approval?.acceptance?.acceptedAt ?? stamp(now);
+        if (approval?.acceptance) job.accountAcceptance = approval.acceptance;
       }
       if (job.state !== "ready") job.state = "queued";
       job.error = null;
@@ -348,12 +354,13 @@ export function createGuideService({
     const current = async () => {
       await assertSession();
       const latest = await load(s, id);
-      if (latest.state !== "running" || latest.lease !== lease)
+      if (latest.state !== "running" || latest.lease !== lease || now() >= Date.parse(latest.leaseExpiresAt))
         throw fail("GUIDE_CANCELLED", 409);
       return latest;
     };
     let timer;
     const controller = new AbortController();
+    const extractionDeadline = now() + 30000;
     timer = setTimeout(() => controller.abort(), 30000);
     try {
       const base64 = await store.file(s.tenantId, id),
@@ -496,6 +503,7 @@ export function createGuideService({
           pageCount: visualIndexes.length,
           guide: true,
           signal: controller.signal,
+          deadline: extractionDeadline,
           onDispatch,
           attemptId: `${id}:${job.pending.attemptId ?? job.pending.attempt}`,
           consent: {
@@ -579,10 +587,10 @@ export function createGuideService({
       job.pending = null;
       job.error = null;
       job.state = job.completedPages === job.pageCount ? "ready" : "queued";
-      return save(s, job.revision, job, { pages });
+      return save(s, job.revision, job, { pages, ocrGuard: extracted?.betaOCRProof });
     } catch (error) {
       const latest = await load(s, id);
-      if (latest.state !== "running" || latest.lease !== lease) return latest;
+      if (latest.state !== "running" || latest.lease !== lease || now() >= Date.parse(latest.leaseExpiresAt)) return latest;
       latest.state =
         latest.pending?.phase === "dispatched"
           ? "uncertain"

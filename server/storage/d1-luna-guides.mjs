@@ -1,3 +1,4 @@
+import { betaOCRFence } from '../owner-beta-ocr-store.mjs';
 import { randomUUID } from "node:crypto";
 import {
   parseStorageKey,
@@ -148,7 +149,8 @@ export function createD1GuideStore({ db, storageKey } = {}) {
       }
       return data;
     },
-    async save(tenant, old, next, { pages = [], reservation = 0 } = {}) {
+    async save(tenant, old, next, { pages = [], reservation = 0, ocrGuard } = {}) {
+      const fence = ocrGuard ? betaOCRFence(tenant, ocrGuard, old) : null;
       if (reservation && reservation !== 10) throw fail("GUIDE_BUDGET_INVALID");
       await prepare(
         "INSERT INTO luna_guide_budget(tenant_id,reserved_cents) VALUES(?,0) ON CONFLICT DO NOTHING",
@@ -174,6 +176,7 @@ export function createD1GuideStore({ db, storageKey } = {}) {
     AND COALESCE((SELECT SUM(page_count) FROM luna_guide_jobs WHERE tenant_id=? AND id<>?),0)+?<=300
     AND COALESCE((SELECT SUM(source_bytes) FROM luna_guide_pages WHERE tenant_id=?),0)+?<=16777216
     AND COALESCE((SELECT SUM(source_bytes) FROM luna_guide_sections WHERE tenant_id=?),0)+?<=16777216
+    ${fence ? "AND " + fence.sql : ""}
     RETURNING id`,
           next.revision,
           payload,
@@ -191,6 +194,7 @@ export function createD1GuideStore({ db, storageKey } = {}) {
           pageBytes,
           tenant,
           sectionBytes,
+          ...(fence?.values ?? []),
         ),
       ];
       if (reservation)

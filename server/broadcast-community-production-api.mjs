@@ -1,0 +1,57 @@
+import { createCommunityCanonicalStores } from './broadcast-community-canonical-store.mjs';
+import { createOwnerCommunitySessionProof } from './owner-community-session-proof.mjs';
+import { createProviderHttp } from './provider-http.mjs';
+import { betaReadOnlyFetch } from './beta-policy.mjs';
+import { createLunaSettings } from './support-ai-settings.mjs';
+import { createGuideService } from './luna-guides.mjs';
+import { createKnowledgeService } from './luna-knowledge.mjs';
+import { createD1CommunityGenerationBudget } from './storage/d1-community-generation-budget.mjs';
+import { createCommunityResponsesProvider } from './broadcast-community-responses.mjs';
+import { COMMUNITY_GENERATION_ACCEPTED,validateCommunityGeneratedDraft } from './broadcast-community-drafting.mjs';
+import { communityFailure } from './broadcast-community-policy.mjs';
+import { createHash } from 'node:crypto';
+const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const exact=(v,k)=>v&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===[...k].sort().join(',');
+/** In-place production RPC, not a broker or new executor. Canonical credentials
+ * are read only here; beta packets arrive only from narrow server callbacks. */
+export function createCommunityProductionApi({env,context,now=Date.now,fetchImpl=fetch,accepted=COMMUNITY_GENERATION_ACCEPTED,dependencies}={}) {
+ async function generate(credentials,raw) {
+  if(!accepted||env.OWNER_COMMUNITY_GENERATION!=='1')throw communityFailure('COMMUNITY_GENERATION_NOT_ACTIVATED',409);
+  if(!exact(raw,['jobId','revision','idempotencyKey'])||!/^[a-f0-9]{64}$/.test(raw.jobId??'')||typeof raw.revision!=='string'||typeof raw.idempotencyKey!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(raw.idempotencyKey))throw communityFailure('COMMUNITY_GENERATION_INVALID');
+  if(env.NODEHUB_RELEASE_CHANNEL==='beta'||env.NODEHUB_RELEASE_CHANNEL==='retired-staging')throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);
+  const db=typeof env.DB.withSession==='function'?env.DB.withSession('first-primary'):env.DB;
+  const stores=dependencies?.stores??createCommunityCanonicalStores({db,storageKey:env.NODEHUB_STORAGE_KEY,now});
+  const owner=await stores.resolveOwner();
+  const proofs=dependencies?.proofs??createOwnerCommunitySessionProof({db:env.BETA_PROOF_DB,requestUser:createProviderHttp({fetchImpl:betaReadOnlyFetch(fetchImpl),redactTransportErrors:true}),now});
+  const proof=await proofs.authorizeCommunity(credentials,owner);
+  const settings=dependencies?.settings??createLunaSettings({store:stores.settingsStore,assertOwner:()=>{},now});
+  const runtime=await settings.runtime(owner);
+  const guides=dependencies?.knowledge?null:createGuideService({store:stores.guideStore,assertOwner:()=>{},now,textOnly:true});
+  const knowledge=dependencies?.knowledge??createKnowledgeService({store:stores.knowledgeStore,assertOwner:()=>{},now,textOnly:true,readGuidePolicies:(s,r)=>guides.policies(s,r)});
+  const snapshot=await knowledge.snapshot(owner),knowledgeGuard=await knowledge.assertSnapshot(owner,snapshot);
+  let ticket;
+  const current=async()=>{
+   await stores.assertOwner(owner);await proofs.assertCurrentCommunity(proof,owner);await settings.runtime(owner,runtime.revision);await knowledge.assertSnapshot(owner,snapshot);
+   if(ticket)await context.assertTicket(credentials,owner,ticket.ticketId);
+  };
+  try {
+   await current();ticket=await context.claim(credentials,owner,raw);
+   if(!exact(ticket,['ticketId','packet','betaAccountId','job','proof'])||!/^[a-f0-9-]{36}$/.test(ticket.ticketId)||ticket.betaAccountId!==proof.betaAccountId||ticket.proof.sessionId!==proof.sessionId||ticket.proof.sessionUpdatedAt!==proof.sessionUpdatedAt||ticket.proof.acceptanceRevision!==proof.acceptanceRevision||ticket.job.row.job_id!==raw.jobId||ticket.job.row.tenant_id!==owner.tenantId||ticket.packet.purpose!=='community_generation')throw communityFailure('COMMUNITY_GENERATION_TICKET_CHANGED',409);
+   await current();
+   const budget=dependencies?.budget??createD1CommunityGenerationBudget({db,storageKey:env.NODEHUB_STORAGE_KEY,now,assertCanonicalOwner:async s=>{await stores.assertOwner(s);await current();},
+    reservationFence:async()=>({sql:"EXISTS(SELECT 1 FROM accounts a JOIN organizations o ON o.account_id=a.id JOIN organization_members m ON m.organization_id=o.id AND m.account_id=a.id WHERE a.id=? AND a.status='active' AND a.unetwork_subject=? AND m.subject_id=a.unetwork_subject AND m.wallet_address=a.wallet_address AND m.role='owner' AND EXISTS(SELECT 1 FROM support_ai_settings WHERE tenant_id=a.id AND subject_id=a.unetwork_subject AND revision=?) AND (SELECT revision FROM luna_knowledge WHERE tenant_id=a.id) IS ?)",bindings:[owner.tenantId,owner.subjectId,runtime.revision,knowledgeGuard.revision]})});
+   // Canonical ledger INSERT is the spend linearization point. Beta ticket
+   // already exists and is unique per job. No rollback or cross-D1 atomic claim
+   // is asserted: uncertain reserve/dispatch stays counted and never retries.
+   const reservation=await budget.reserve(owner,ticket.job,raw.idempotencyKey);await current();
+   const provider=dependencies?.provider??createCommunityResponsesProvider({apiKey:runtime.apiKey,fetchImpl,beforeCall:current});
+   const draft=await provider.generate(structuredClone(ticket.packet));
+   if(!validateCommunityGeneratedDraft(draft,ticket.packet))throw communityFailure('COMMUNITY_GENERATION_UNSAFE',409);
+   await current();const review=await provider.review(structuredClone({...ticket.packet,draft}));
+   if(!exact(review,['approved','toneAccepted','bodyHash'])||review.approved!==true||review.toneAccepted!==true||review.bodyHash!==hash(draft.customerDraft))throw communityFailure('COMMUNITY_GENERATION_REVIEW_FAILED',409);
+   await current();const result=await context.complete(credentials,owner,ticket.ticketId,{draft,review,reservationId:reservation.reservationId});await currentAfterCompletion();return result;
+  }catch(error){if(ticket)try{await context.fail(credentials,owner,ticket.ticketId);}catch{/* Conservative receipt remains claimed/uncertain. No resend or refund. */}throw error;}
+  async function currentAfterCompletion(){await stores.assertOwner(owner);await proofs.assertCurrentCommunity(proof,owner);await settings.runtime(owner,runtime.revision);await knowledge.assertSnapshot(owner,snapshot);}
+ }
+ return Object.freeze({generate});
+}

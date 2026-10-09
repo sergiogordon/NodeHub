@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { RewardEmailReadiness } from "./reward-email-readiness";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Clipboard, Download, RefreshCw, Save, X } from "lucide-react";
 import {
   getRewardReviewCase,
@@ -288,6 +289,7 @@ export function RewardReviewWorkspace({ identity = "anonymous", demo = false }: 
     </section>
     <section className="reward-review-draft-layout">
       <div className="reward-review-draft-editor">
+        <RewardEmailReadiness />
         <div className="reward-review-section-heading"><div><h3>Grouped support email draft</h3><p className="panel-note">Review and edit the draft before using it. Copying or downloading does not mark it sent.</p></div>{selectedDraft?.evidenceStale && <span className="reward-stale-marker">New evidence available</span>}</div>
         {selectedDraft ? <>
           {selectedDraft.state === "marked_sent" && <p className="reward-review-notice" role="status">Marked sent by you on {formatTimestampUtc(selectedDraft.markedSentAt)} UTC. NodeHub did not send the email.</p>}
