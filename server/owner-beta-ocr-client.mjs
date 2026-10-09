@@ -23,18 +23,19 @@ export function createOwnerBetaOCRClient({ env, walletSessions, flushStorage = a
       await ownerBetaRpcCall(env.OWNER_BETA_OCR, 'authorize', await credentials(s), consentOf(consent));
       return { acceptance: await acceptance.requireGoogle(s) };
     },
-    extract: async ({ session, image, mime, pageCount, consent, attemptId, guide = false, signal,
+    extract: async ({ session, image, mime, pageCount, consent, attemptId, guide = false, signal, deadline,
       assertSession, onDispatch = async () => {} }) => {
       if (typeof assertSession !== 'function' || typeof image !== 'string' || image.length > 2796204
         || typeof attemptId !== 'string' || attemptId.length > 150) fail('OWNER_BETA_OCR_INPUT_INVALID', 400);
       const check = async () => { if (signal?.aborted) fail('GOOGLE_OCR_CANCELLED', 409); return assertSession(); };
+      if (!Number.isSafeInteger(deadline) || deadline <= now() || deadline > now()+30000) fail('OWNER_BETA_OCR_LEASE_CHANGED', 409);
       await check();
       const creds = await credentials(session), accepted = await acceptance.requireGoogle(session);
       const testing = await assertOwnerBetaTesting(env.DB, session.tenantId, null, now);
       // The beta job records uncertainty before issuing a persistent remote call.
       await onDispatch();
       const job = await check();
-      if (!job?.id || !job.revision || !Number.isFinite(Date.parse(job.expiresAt)) || Date.parse(job.expiresAt) <= now()) fail('OWNER_BETA_OCR_LEASE_CHANGED', 409);
+      if (!job?.id || !job.revision || !Number.isFinite(Date.parse(job.expiresAt)) || Date.parse(job.expiresAt) <= now() || !Number.isFinite(Date.parse(job.leaseExpiresAt)) || Date.parse(job.leaseExpiresAt) <= now() || deadline <= now()) fail('OWNER_BETA_OCR_LEASE_CHANGED', 409);
       await flushStorage();
       const digest = await ocrDigest(image), units = mime === 'application/pdf' ? pageCount : 1;
       const attempt = await ocrDigest(JSON.stringify([session.tenantId,guide ? 'guide' : 'knowledge',job.id,job.revision,attemptId,digest,mime,units,consent?.ocrConfigurationId]));
@@ -45,7 +46,7 @@ export function createOwnerBetaOCRClient({ env, walletSessions, flushStorage = a
       const r = await receipts.prepare({ id: receiptId, beta_account_id: session.tenantId, kind: guide ? 'guide' : 'knowledge',
         job_id: job.id, job_revision: job.revision, attempt_id: attempt, input_digest: digest, mime, units,
         session_id: creds.sessionId, session_updated_at: durable.updated_at, subject_id: durable.unetwork_subject, wallet_address: durable.wallet_address.toLowerCase(), chain_id: durable.chain_id, acceptance_revision: accepted.revision, testing_revision: testing.revision,
-        configuration_id: consent.ocrConfigurationId, expires_at: Math.min(now()+60000, Date.parse(job.expiresAt)) });
+        configuration_id: consent.ocrConfigurationId, expires_at: Math.min(now()+25000, deadline, Date.parse(job.leaseExpiresAt), Date.parse(job.expiresAt)) });
       await check();
       const result = await ownerBetaRpcCall(env.OWNER_BETA_OCR, 'extract', creds,
         { receiptId: r.id, image, mime, pageCount: units, consent: consentOf(consent) });

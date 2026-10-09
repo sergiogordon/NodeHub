@@ -83,22 +83,22 @@ export function createBetaOCRReceiptStore({ db, now = Date.now } = {}) {
 
 // This path does not modify direct production OCR's job/lease/session SQL.
 // The only canonical writes are irreversible reservations, phase and audit.
-export function createCanonicalBetaOCRLedger({ db, current } = {}) {
+export function createCanonicalBetaOCRLedger({ db, current, owner } = {}) {
   const store = createD1GoogleOCRStore({ db });
   return { usage: store.usage, reserve: store.reserve, complete: store.complete,
     async dispatch(project, tenant, attempt, guard, caps) {
       await current();
-      if (tenant !== OWNER_CANONICAL_OCR_ACCOUNT || !attempt.startsWith('owner-beta-ocr:')) fail('OWNER_BETA_OCR_OWNER_REQUIRED', 403);
+      if (tenant !== OWNER_CANONICAL_OCR_ACCOUNT || !attempt.startsWith('owner-beta-ocr:') || guard.acceptance?.actor !== owner?.subjectId) fail('OWNER_BETA_OCR_OWNER_REQUIRED', 403);
       const audit = JSON.stringify({ ...guard.acceptance, betaAccountId: OWNER_BETA_OCR_ACCOUNT, receiptId: guard.id });
       const result = await db.prepare(`UPDATE luna_ocr_reservations SET phase='dispatched',dispatch_acceptance_json=?
         WHERE project_id=? AND tenant_id=? AND attempt_id=? AND phase='reserved'
         AND EXISTS(SELECT 1 FROM accounts a JOIN organizations o ON o.account_id=a.id JOIN organization_members m ON m.account_id=a.id AND m.organization_id=o.id
-          WHERE a.id=? AND a.status='active' AND m.role='owner' AND m.subject_id=a.unetwork_subject AND m.wallet_address=a.wallet_address)
+          WHERE a.id=? AND a.unetwork_subject=? AND a.wallet_address=? AND a.status='active' AND m.role='owner' AND m.subject_id=a.unetwork_subject AND m.wallet_address=a.wallet_address)
         AND (SELECT coalesce(sum(units),0) FROM luna_ocr_reservations WHERE project_id=?)<=?
         AND (SELECT coalesce(sum(reserved_micros),0) FROM luna_ocr_reservations WHERE project_id=?)<=?
         AND (SELECT coalesce(sum(units),0) FROM luna_ocr_reservations WHERE project_id=? AND tenant_id=?)<=?
         AND (SELECT coalesce(sum(reserved_micros),0) FROM luna_ocr_reservations WHERE project_id=? AND tenant_id=?)<=?`)
-        .bind(audit,project,tenant,attempt,tenant,project,caps.globalUnits,project,caps.globalMicros,
+        .bind(audit,project,tenant,attempt,tenant,owner.subjectId,owner.walletAddress,project,caps.globalUnits,project,caps.globalMicros,
           project,tenant,caps.tenantUnits,project,tenant,caps.tenantMicros).run();
       if (result.meta?.changes !== 1) fail('OCR_ATTEMPT_UNCERTAIN');
       // No refunds if the beta fence fails next. A dispatched attempt is spent.

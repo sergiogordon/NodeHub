@@ -93,3 +93,12 @@ test('cancellation after authorization is in flight, discards returned text and 
   assert.equal((await h.canonical.prepare('SELECT phase,units FROM luna_ocr_reservations').first()).phase,'dispatched');
   assert.equal((await h.beta.prepare('SELECT revision FROM luna_knowledge').first()).revision,'cancelled-new-revision');
 });
+test('canonical CAS itself pins authenticated owner across a coherent account membership transfer',async t=>{
+  const h=await betaOCRHarness(t),p=await h.prepare(),real=h.canonical.prepare;
+  h.env.DB={prepare(sql){const st=real(sql);return {bind(...v){const bound=st.bind(...v);return {...bound,run:async()=>{
+    if(sql.startsWith("UPDATE luna_ocr_reservations SET phase='dispatched'"))h.canonical.exec("UPDATE accounts SET unetwork_subject='new-owner',wallet_address='0x"+'34'.repeat(20)+"'; UPDATE organization_members SET subject_id='new-owner',wallet_address='0x"+'34'.repeat(20)+"'");
+    return bound.run();
+  }};}};}};
+  await denied(h.api().extract(h.credentials,p.body));assert.equal(h.calls.length,0);
+  assert.equal((await h.canonical.prepare('SELECT phase FROM luna_ocr_reservations').first()).phase,'reserved');
+});

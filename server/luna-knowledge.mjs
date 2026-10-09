@@ -946,6 +946,7 @@ export function createKnowledgeService({
     await persist(s, value.revision, value);
     let result, error;
     const controller = new AbortController();
+    const extractionDeadline = now() + 30000;
     let timer;
     try {
       const ocr = ocrProfile ? await ocrProfile(s) : null;
@@ -970,12 +971,14 @@ export function createKnowledgeService({
                 const latest = aggregate.jobs.find((j) => j.id === id);
                 if (latest?.state !== "running" || latest.lease !== lease)
                   throw fail("KNOWLEDGE_JOB_CANCELLED", 409);
-                return { id, revision: aggregate.revision, expiresAt: latest.expiresAt };
+                if (now() >= Date.parse(latest.leaseExpiresAt)) throw fail("KNOWLEDGE_JOB_CANCELLED", 409);
+                return { id, revision: aggregate.revision, expiresAt: latest.expiresAt, leaseExpiresAt: latest.leaseExpiresAt };
               },
               image: job.image,
               mime: job.mime,
               pageCount: job.pageCount,
               signal: controller.signal,
+              deadline: extractionDeadline,
               maxOutputChars: 12000,
               reservationUsd: 0.1,
               attemptId: `${id}:${lease}`,

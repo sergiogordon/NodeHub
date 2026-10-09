@@ -31,7 +31,7 @@ export async function betaOCRHarness(t) {
     SUPPORT_KNOWLEDGE_OCR_PROVIDER:GOOGLE_OCR_TERMS.provider,SUPPORT_GOOGLE_VISION_APPROVED:'1',GOOGLE_VISION_PROJECT_ID:'gen-lang-client-0699133718',GOOGLE_VISION_GLOBAL_MAX_UNITS:'100',GOOGLE_VISION_GLOBAL_MAX_MICROS:'150000',
     GOOGLE_VISION_TENANT_APPROVALS:JSON.stringify({[CANON]:{termsVersion:GOOGLE_OCR_TERMS.version,maxUnits:100,maxMicros:150000}}),
     GOOGLE_VISION_SERVICE_ACCOUNT_JSON:JSON.stringify({type:'service_account',project_id:'gen-lang-client-0699133718',client_email:'ocr@gen-lang-client-0699133718.iam.gserviceaccount.com',private_key_id:'synthetic-only',private_key:'-----BEGIN PRIVATE KEY-----\n'+Buffer.from(await crypto.subtle.exportKey('pkcs8',key.privateKey)).toString('base64')+'\n-----END PRIVATE KEY-----'}) };
-  const h={canonical,beta,env,instant,at,subject,wallet,sessionId,acceptanceRevision,testingRevision,calls:[],credentials:{sessionId,accessToken:'synthetic-transient-beta-token'}};
+  const h={canonical,beta,env,instant,clock:instant,at,subject,wallet,sessionId,acceptanceRevision,testingRevision,calls:[],credentials:{sessionId,accessToken:'synthetic-transient-beta-token'}};
   h.fetchImpl=async(url,init)=>{
     const u=new URL(url);
     if(u.pathname==='/auth/v1/user')return Response.json({id:subject,identities:[{id:'web3:ethereum:'+wallet,user_id:subject,provider:'web3',identity_data:{sub:'web3:ethereum:'+wallet}}]});
@@ -44,7 +44,7 @@ export async function betaOCRHarness(t) {
     const req=h.calls.at(-1).requests[0];
     return Response.json({responses:req.pages ? [{responses:req.pages.map(page=>({context:{pageNumber:page},fullTextAnnotation:{text:'Synthetic visual text '+page}}))}] : [{fullTextAnnotation:{text:'Synthetic image text'}}]});
   };
-  h.api=()=>createOwnerBetaOCRApi({env,fetchImpl:h.fetchImpl,now:()=>instant});
+  h.api=()=>createOwnerBetaOCRApi({env,fetchImpl:h.fetchImpl,now:()=>h.clock});
   h.prepare=async({mime='image/png',units=1,image='c3ludGhldGlj',kind='knowledge',id=randomUUID()}={})=>{
     const revision=randomUUID();
     if(kind==='knowledge')await beta.prepare('INSERT INTO luna_knowledge(tenant_id,revision,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET revision=excluded.revision').bind(BETA,revision,'[]',at).run();

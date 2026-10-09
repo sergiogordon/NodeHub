@@ -38,3 +38,18 @@ test('beta image/native/scanned/mixed pipelines keep originals and reviewed draf
   assert.equal((await knowledge.status(session)).active,null);
   assert.equal(h.calls.length,5); //2images +2scanned in one batch +2mixed visual batches
 });
+test('delayed private RPC cannot dispatch after original operation deadline or running lease expiry',async t=>{
+  for(const [leaseMs,deadlineMs,delay] of [[10000,30000,10001],[45000,8000,8001],[45000,30000,25001]]) {
+    const h=await betaOCRHarness(t),p=await h.prepare({mime:'application/pdf',kind:'guide'});
+    const session={tenantId:BETA,subjectId:h.subject,walletAddress:h.wallet,origin:'https://beta.unetworknodes.io',accessToken:h.credentials.accessToken};
+    const binding={extract:(credentials,body)=>{h.clock=h.instant+delay;return ownerBetaRpcReply(()=>h.api().extract(credentials,body));}};
+    const client=createOwnerBetaOCRClient({env:{DB:h.beta,OWNER_BETA_OCR_ENABLED:'1',NODEHUB_RELEASE_CHANNEL:'beta',UNETWORK_ALLOWED_ORIGINS:session.origin,OWNER_BETA_OCR:binding},now:()=>h.clock,
+      walletSessions:{tenantSessionProof:()=>({id:h.sessionId})}});
+    await assert.rejects(client.extract({session,image:p.body.image,mime:'application/pdf',pageCount:1,consent:p.body.consent,attemptId:randomUUID(),guide:true,deadline:h.instant+deadlineMs,
+      assertSession:async()=>({id:p.r.job_id,revision:p.r.job_revision,expiresAt:new Date(h.instant+600000).toISOString(),leaseExpiresAt:new Date(h.instant+leaseMs).toISOString()})}),e=>typeof e.code==='string');
+    assert.equal(h.calls.length,0);
+    const rows=(await h.beta.prepare('SELECT expires_at FROM owner_beta_ocr_receipts WHERE id<>?').bind(p.r.id).all()).results;
+    assert.equal(rows.length,1);assert.equal(rows[0].expires_at,h.instant+Math.min(25000,leaseMs,deadlineMs));
+    assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM luna_ocr_reservations').first()).n,0);
+  }
+});

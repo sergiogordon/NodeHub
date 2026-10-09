@@ -59,7 +59,7 @@ export function createOwnerBetaOCRApi({ env, fetchImpl = fetch, now = Date.now }
         || init?.method !== 'POST' || init?.redirect !== 'manual') fail('OWNER_BETA_OCR_TRANSPORT_DENIED');
       return safeFetch(url, init);
     };
-    const google = createGoogleVision({ env, now, fetchImpl: providerFetch, reservationStore: createCanonicalBetaOCRLedger({ db: primaryOCR(env.DB), current }),
+    const google = createGoogleVision({ env, now, fetchImpl: providerFetch, reservationStore: createCanonicalBetaOCRLedger({ db: primaryOCR(env.DB), current, owner: canonical }),
       accountAcceptance: { requireGoogle: async () => { await current(); return acceptance.requireGoogle(betaSession); } },
       sessionProof: () => ({ id: proof.sessionId }),
       beforeProvider: async () => {

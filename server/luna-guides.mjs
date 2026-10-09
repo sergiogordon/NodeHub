@@ -354,12 +354,13 @@ export function createGuideService({
     const current = async () => {
       await assertSession();
       const latest = await load(s, id);
-      if (latest.state !== "running" || latest.lease !== lease)
+      if (latest.state !== "running" || latest.lease !== lease || now() >= Date.parse(latest.leaseExpiresAt))
         throw fail("GUIDE_CANCELLED", 409);
       return latest;
     };
     let timer;
     const controller = new AbortController();
+    const extractionDeadline = now() + 30000;
     timer = setTimeout(() => controller.abort(), 30000);
     try {
       const base64 = await store.file(s.tenantId, id),
@@ -502,6 +503,7 @@ export function createGuideService({
           pageCount: visualIndexes.length,
           guide: true,
           signal: controller.signal,
+          deadline: extractionDeadline,
           onDispatch,
           attemptId: `${id}:${job.pending.attemptId ?? job.pending.attempt}`,
           consent: {
@@ -588,7 +590,7 @@ export function createGuideService({
       return save(s, job.revision, job, { pages, ocrGuard: extracted?.betaOCRProof });
     } catch (error) {
       const latest = await load(s, id);
-      if (latest.state !== "running" || latest.lease !== lease) return latest;
+      if (latest.state !== "running" || latest.lease !== lease || now() >= Date.parse(latest.leaseExpiresAt)) return latest;
       latest.state =
         latest.pending?.phase === "dispatched"
           ? "uncertain"
