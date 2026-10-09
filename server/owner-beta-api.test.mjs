@@ -47,10 +47,12 @@ async function harness(t) {
   const now = () => state.now, stamp = new Date(TIME - 1000).toISOString();
   for (const [db, id] of [[canonicalDb, OWNER.tenantId], [betaDb, BETA_ID]]) await db.prepare("INSERT INTO accounts(id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES(?,?,?,'pilot',?,?)").bind(id, OWNER.subjectId, OWNER.walletAddress, stamp, stamp).run();
   const org = 'org_' + '33'.repeat(16);
-  await canonicalDb.prepare('INSERT INTO organizations(id,account_id,name,created_at) VALUES(?,?,?,?)').bind(org, OWNER.tenantId, 'Synthetic owner', stamp).run();
-  await canonicalDb.prepare("INSERT INTO organization_members(organization_id,account_id,subject_id,wallet_address,role,created_at) VALUES(?,?,?,?,'owner',?)").bind(org, OWNER.tenantId, OWNER.subjectId, OWNER.walletAddress, stamp).run();
+  for (const [db, id] of [[canonicalDb, OWNER.tenantId], [betaDb, BETA_ID]]) {
+    await db.prepare('INSERT INTO organizations(id,account_id,name,created_at) VALUES(?,?,?,?)').bind(org, id, 'Synthetic owner', stamp).run();
+    await db.prepare("INSERT INTO organization_members(organization_id,account_id,subject_id,wallet_address,role,created_at) VALUES(?,?,?,?,'owner',?)").bind(org, id, OWNER.subjectId, OWNER.walletAddress, stamp).run();
+  }
   const betaSessions = createD1WalletSessionStore({ db: betaDb, storageKey: BETA_KEY, now });
-  betaSessions.sessions.set(SESSION_ID, { tenantId: BETA_ID, subjectId: OWNER.subjectId, walletAddress: OWNER.walletAddress, chainId: 1, origin: 'https://beta.unetworknodes.io', accessToken: BEARER, refreshToken: 'synthetic-beta-refresh-only', accessExpires: TIME + 3600000, expires: TIME + 7200000 });
+  betaSessions.sessions.set(SESSION_ID, { tenantId: BETA_ID, organizationId: org, subjectId: OWNER.subjectId, walletAddress: OWNER.walletAddress, chainId: 1, origin: 'https://beta.unetworknodes.io', accessToken: BEARER, refreshToken: 'synthetic-beta-refresh-only', accessExpires: TIME + 3600000, expires: TIME + 7200000 });
   betaSessions.persist(); await betaSessions.flush();
   await receipt(betaDb, stamp);
   const settingsStore = createD1SupportAISettingsStore({ db: canonicalDb, storageKey: CANONICAL_KEY });
