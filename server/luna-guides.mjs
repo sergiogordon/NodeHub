@@ -585,7 +585,7 @@ export function createGuideService({
       job.pending = null;
       job.error = null;
       job.state = job.completedPages === job.pageCount ? "ready" : "queued";
-      return save(s, job.revision, job, { pages });
+      return save(s, job.revision, job, { pages, ocrGuard: extracted?.betaOCRProof });
     } catch (error) {
       const latest = await load(s, id);
       if (latest.state !== "running" || latest.lease !== lease) return latest;

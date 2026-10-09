@@ -970,7 +970,7 @@ export function createKnowledgeService({
                 const latest = aggregate.jobs.find((j) => j.id === id);
                 if (latest?.state !== "running" || latest.lease !== lease)
                   throw fail("KNOWLEDGE_JOB_CANCELLED", 409);
-                return { revision: aggregate.revision };
+                return { id, revision: aggregate.revision, expiresAt: latest.expiresAt };
               },
               image: job.image,
               mime: job.mime,
@@ -1069,7 +1069,7 @@ export function createKnowledgeService({
       }
       await assertSession();
       try {
-        await persist(s, value.revision, value);
+        await persist(s, value.revision, value, { ocrGuard: result?.betaOCRProof });
         return;
       } catch (e) {
         if (e.code !== "KNOWLEDGE_CHANGED" || attempt === 2) throw e;

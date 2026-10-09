@@ -128,7 +128,9 @@ export function createOwnerBetaSessionProof({ db, requestUser, now = Date.now } 
       row = await currentDb.prepare(purpose === 'identity' ? IDENTITY_SELECT : SELECT).bind(sessionId).first();
     }
     catch { throw fail('OWNER_BETA_PROOF_UNAVAILABLE', 503); }
-    return validate(row, owner, now(), purpose === 'native');
+    const validated = validate(row, owner, now(), purpose !== 'identity');
+    if (purpose === 'ocr' && validated.google_decision !== 'accepted') throw fail('ACCOUNT_GOOGLE_ACCEPTANCE_REQUIRED', 403);
+    return validated;
   }
   async function provider(token, owner) {
     const controller = new AbortController();
@@ -161,7 +163,7 @@ export function createOwnerBetaSessionProof({ db, requestUser, now = Date.now } 
     if (pin(current) !== pin(initial)) throw fail('OWNER_BETA_PROOF_CHANGED', 409);
     const proof = Object.freeze({ ...owner, chainId: current.chain_id,
       betaAccountId: current.beta_account_id, sessionId: current.session_id, sessionUpdatedAt: current.session_updated_at,
-      ...(purpose === 'native' ? { acceptanceRevision: current.revision } : {}) });
+      ...(purpose !== 'identity' ? { acceptanceRevision: current.revision } : {}) });
     issued.set(proof, { owner, pin: pin(current), token: credentials.accessToken, purpose });
     return proof;
   }
@@ -185,6 +187,8 @@ export function createOwnerBetaSessionProof({ db, requestUser, now = Date.now } 
   return Object.freeze({
     authorize: (credentials, owner) => authorizeForPurpose(credentials, owner, 'native'),
     assertCurrent: (proof, owner, options = {}) => assertForPurpose(proof, owner, options, 'native'),
+    authorizeOCR: (credentials, owner) => authorizeForPurpose(credentials, owner, 'ocr'),
+    assertCurrentOCR: (proof, owner, options = {}) => assertForPurpose(proof, owner, options, 'ocr'),
     authorizeIdentity: (credentials, owner) => authorizeForPurpose(credentials, owner, 'identity'),
     assertCurrentIdentity: (proof, owner, options = {}) => assertForPurpose(proof, owner, options, 'identity'),
   });

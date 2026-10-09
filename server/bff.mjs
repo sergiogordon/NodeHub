@@ -1,3 +1,4 @@
+import { createOwnerBetaOCRClient } from './owner-beta-ocr-client.mjs';
 import { createKnowledgeExtractor } from './support-providers/knowledge-extraction.mjs';
 import { ACCOUNT_ACCEPTANCE_ROUTE, createAccountAcceptance } from './account-acceptance.mjs';
 import { createGoogleVision } from './support-providers/google-vision.mjs';
@@ -1447,8 +1448,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const knowledgeTextOnly = env.SUPPORT_KNOWLEDGE_TEXT_ONLY === "1" ||
     (env.NODEHUB_DEPLOYMENT === "cloudflare-workers" && env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== "0");
   let lunaGuides;
-  const googleOCR = !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch, sessionProof: session => walletSessions.tenantSessionProof(session.tenantId, session)}) : null;
-  const googleEnabled = Boolean(googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
+  const betaOCR = !knowledgeTextOnly && isRestrictedRelease(env) && env.OWNER_BETA_OCR_ENABLED === '1'
+    ? createOwnerBetaOCRClient({ env, walletSessions, flushStorage: () => flushStorage() }) : null;
+  const googleOCR = betaOCR ?? ( !knowledgeTextOnly && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER && env.SUPPORT_KNOWLEDGE_OCR_PROVIDER !== 'openai' ? createGoogleVision({env,fetchImpl:upstreamFetch, sessionProof: session => walletSessions.tenantSessionProof(session.tenantId, session)}) : null);
+  const googleEnabled = Boolean(betaOCR || googleOCR && selfServiceLuna && env.SUPPORT_GOOGLE_VISION_APPROVED === '1');
   const lunaKnowledge = createKnowledgeService({
     textOnly: knowledgeTextOnly,
     guideManifest: (session,body)=>lunaGuides.manifest(session,body),

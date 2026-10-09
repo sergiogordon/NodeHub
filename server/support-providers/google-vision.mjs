@@ -38,10 +38,13 @@ export function createGoogleVision({
   fetchImpl = fetch,
   now = Date.now,
   sessionProof = () => { throw fail("SIGN_IN_REQUIRED", 401); },
+  reservationStore,
+  accountAcceptance,
+  beforeProvider = async () => {},
 } = {}) {
-  const acceptance = createAccountAcceptance({ db: env.DB, now });
+  const acceptance = accountAcceptance ?? createAccountAcceptance({ db: env.DB, now });
   const project = env.GOOGLE_VISION_PROJECT_ID;
-  const store = env.DB ? createD1GoogleOCRStore({ db: env.DB }) : null;
+  const store = reservationStore ?? (env.DB ? createD1GoogleOCRStore({ db: env.DB }) : null);
   let approvals = {};
   try {
     approvals = JSON.parse(env.GOOGLE_VISION_TENANT_APPROVALS ?? "{}");
@@ -249,6 +252,8 @@ export function createGoogleVision({
             image: { content: image },
             features: [{ type: "DOCUMENT_TEXT_DETECTION" }],
           };
+    if (signal?.aborted) throw fail("GOOGLE_OCR_CANCELLED", 409);
+    await beforeProvider({ guard, acceptance: approval.acceptance, attemptId });
     const value = await json(
       await fetchImpl(
         `https://vision.googleapis.com/v1/${pdf ? "files" : "images"}:annotate`,
