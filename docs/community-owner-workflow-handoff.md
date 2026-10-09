@@ -101,7 +101,7 @@ STOP/mute/contact, policy and published knowledge are rechecked before each
 operation and before the result lands. The generated body hash and its input
 identity are checked again by owner QA and the dormant delivery processor.
 
-`COMMUNITY_GENERATION_ACCEPTED=false`. Private runtime/provider wiring and a disabled UI action now exist as an exact offline implementation. Named integration patches in `docs/community-integration` add the BFF route. A dedicated `owner-community-session-proof.mjs` pins current beta consent independently and leaves shared owner-manual/OCR proof untouched. No config binding, credential copy, grant, deployment, model call or customer send occurred.
+`COMMUNITY_GENERATION_ACCEPTED=true` in this prospective manual-generation acceptance source. Environment flags and private bindings remain absent in the current deployment and require exact approval; the UI stays unavailable until they are installed. Background and customer delivery source acceptance remain false. Named integration patches in `docs/community-integration` add the BFF route. A dedicated `owner-community-session-proof.mjs` pins current beta consent independently and leaves shared owner-manual/OCR proof untouched. No config binding, credential copy, grant, deployment, model call or customer send occurred.
 
 ### Exact inactive runtime package
 

@@ -3,8 +3,8 @@ import { communityFailure, communityId } from './broadcast-community-policy.mjs'
 import { deterministicRules } from './typesafe-jev.mjs';
 import { validateClaimGrounding } from './support-claim-grounding.mjs';
 
-// Source gate remains false: private RPC/provider wiring exists offline only.
-export const COMMUNITY_GENERATION_ACCEPTED = false;
+// Prospective manual source acceptance; scoped runtime flags/private grants still gate all calls.
+export const COMMUNITY_GENERATION_ACCEPTED = true;
 export const COMMUNITY_GENERATION_CONTRACT = Object.freeze({purpose:'community_generation',maxCalls:2,maxRequestBytes:64000,maxBodyChars:1200,liveAccepted:false});
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const exact = (v,keys) => v && !Array.isArray(v) && Object.keys(v).sort().join(',') === [...keys].sort().join(',');

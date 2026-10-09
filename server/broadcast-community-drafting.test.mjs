@@ -39,9 +39,9 @@ async function harness(t,{messages=[]}={}) {
   const input={jobId:preview.jobId,revision:preview.revision,idempotencyKey:'attempt-one'};
   return {db,session,state,store,community,runStore,budget,drafting,preview,input};
 }
-test('manual generation is dormant by default and cannot reserve or call a provider',async()=>{
-  assert.equal(COMMUNITY_GENERATION_ACCEPTED,false);
-  await assert.rejects(createCommunityDrafting().create({},{}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
+test('explicit source denial cannot reserve or call a provider',async()=>{
+  assert.equal(COMMUNITY_GENERATION_ACCEPTED,true);
+  await assert.rejects(createCommunityDrafting({accepted:false}).create({},{}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
 });
 test('eligible actual conversation plus published knowledge produces review-only draft with shared canonical reservation',async t=>{
   const h=await harness(t),result=await h.drafting.create(h.session,h.input);

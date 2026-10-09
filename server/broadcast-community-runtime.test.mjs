@@ -108,8 +108,8 @@ test('browser packets cannot replace activity, knowledge, identity or provider p
  h.state.allowed=false;await assert.rejects(h.api.generate(h.credentials,h.input));assert.equal(h.state.calls.length,0);assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,0);
 });
 test('source/config gates deny before private state or credential access',async()=>{
- await assert.rejects(createCommunityProductionApi({env:{OWNER_COMMUNITY_GENERATION:'1'}}).generate({},{}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
- await assert.rejects(createCommunityBetaContext({env:{OWNER_COMMUNITY_GENERATION:'1'}}).claim({}, {}, {jobId:'a'.repeat(64),revision:'mock',idempotencyKey:'mock'}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
+ await assert.rejects(createCommunityProductionApi({env:{OWNER_COMMUNITY_GENERATION:'1'},accepted:false}).generate({},{}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
+ await assert.rejects(createCommunityBetaContext({env:{OWNER_COMMUNITY_GENERATION:'1'},accepted:false}).claim({}, {}, {jobId:'a'.repeat(64),revision:'mock',idempotencyKey:'mock'}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
 });
 test('model output stream is bounded, refusal/incomplete/redirect rejected with no retries',async()=>{
  for(const response of [new Response('x'.repeat(32001)),Response.json({status:'incomplete'}),Response.json({status:'completed',output:[{type:'message',content:[{type:'refusal'}]}]}),new Response('',{status:302})]){
