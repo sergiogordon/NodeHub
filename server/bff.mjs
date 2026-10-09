@@ -55,6 +55,7 @@ import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
+import { isRestrictedRelease } from "./beta-policy.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
 import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from "./support-data.mjs";
@@ -2287,6 +2288,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         if (runtimeConfig.mode !== "live" || fixtureRequest) throw new ProviderError("LIVE_MODE_REQUIRED", 503);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site" || (req.method !== "GET" && requestOrigin !== hostOrigin)) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
+        const isolatedBeta = isRestrictedRelease(env);
+        if (isolatedBeta && req.method === "POST" && [AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_RETRY_ROUTE].includes(url.pathname)) {
+          // No session refresh, preference write, run row or queue publish may
+          // precede this gate. This deployment has no connected scheduler.
+          throw new ProviderError("BETA_AUTOMATION_NOT_CONNECTED", 409);
+        }
+        const withExecution = status => ({ ...status,
+          executionAvailable: !isolatedBeta,
+          executionContext: isolatedBeta ? "isolated-beta" : "account",
+          executionGateCode: isolatedBeta ? "BETA_AUTOMATION_NOT_CONNECTED" : null,
+          ...(isolatedBeta ? { nextRewardRun: null, nextMessageRun: null } : {}),
+        });
         const session = await walletSessions.requireSession(sessionContext);
         authorizeAccount(session, "account.read");
         const tenantId = session.tenantId ?? session.subjectId;
@@ -2298,11 +2311,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         };
         if (url.pathname === AUTOMATION_STATUS_ROUTE) {
           if (req.method !== "GET" || url.search) throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: await rewardAutomation.runStatus({ tenantId }) }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: withExecution(await rewardAutomation.runStatus({ tenantId })) }, requestId, allowedOrigin);
         } else if (url.pathname === AUTOMATION_PREFERENCES_ROUTE) {
           if (req.method === "GET" && !url.search) {
             const [preferences, status] = await Promise.all([rewardAutomation.getPreferences(tenantId), rewardAutomation.runStatus({ tenantId })]);
-            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { preferences, status } }, requestId, allowedOrigin);
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { preferences, status: withExecution(status) } }, requestId, allowedOrigin);
           } else if (req.method === "POST" && !url.search) {
             const value = await rewardAutomation.updatePreferences({ tenantId, value: await readBody() });
             json(res, 200, { version: 1, route: url.pathname, state: "ok", data: value }, requestId, allowedOrigin);
@@ -2326,7 +2339,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             rewardAutomation.listCases({ tenantId }),
             rewardAutomation.listDrafts({ tenantId, reportingDate }),
           ]);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { status, cases, drafts } }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { status: withExecution(status), cases, drafts } }, requestId, allowedOrigin);
         } else if (rewardCaseMatch) {
           const caseId = rewardCaseMatch[1];
           if (req.method === "GET" && !url.search) {

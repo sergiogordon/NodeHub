@@ -135,11 +135,12 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
   }, [demo, identity, refresh]);
 
   const currentDraft = draft ?? (status ? draftFromPreferences(status.preferences) : null);
+  const executionAvailable = status?.executionAvailable === true;
   const uptimeBasisPoints = useMemo(() => parseUptimeBasisPoints(currentDraft?.uptimePercent ?? ""), [currentDraft?.uptimePercent]);
   const rewardMicros = useMemo(() => parseRewardMicros(currentDraft?.rewardUsd ?? ""), [currentDraft?.rewardUsd]);
 
   const updateDraft = (patch: Partial<PreferencesDraft>) => {
-    if (!currentDraft) return;
+    if (!currentDraft || !executionAvailable) return;
     setDraft({ ...currentDraft, ...patch });
     dirtyRef.current = true;
     setDirty(true);
@@ -147,7 +148,7 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
   };
 
   const save = async () => {
-    if (!currentDraft || uptimeBasisPoints === null || rewardMicros === null) return;
+    if (!currentDraft || !executionAvailable || uptimeBasisPoints === null || rewardMicros === null) return;
     setBusy(true); setError(null); setNotice(null);
     try {
       const preferences = await saveAutomationPreferences({
@@ -185,7 +186,7 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
   };
 
   const runNow = async (kind: "reward_review" | "message_triage") => {
-    if (!status || status.connectionStatus !== "connected" || kind === "reward_review" && !status.providerSemanticsVerified) return;
+    if (!status || !executionAvailable || status.connectionStatus !== "connected" || kind === "reward_review" && !status.providerSemanticsVerified) return;
     setBusy(true); setError(null); setNotice(null);
     try {
       await startAutomationRun(kind);
@@ -199,7 +200,7 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
   };
 
   const retry = async (run: AutomationRun) => {
-    if (!status || !canRetry(run, status)) return;
+    if (!status || !executionAvailable || !canRetry(run, status)) return;
     setBusy(true); setError(null); setNotice(null);
     try {
       await retryAutomationRun(run.runId);
@@ -221,6 +222,7 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
   if (demo) return <Card className="automation-workspace">
     <CardHeader className="automation-workspace-heading"><div><CardTitle>Scheduled automation</CardTitle><p className="panel-note mt-1">Account opt-ins and run status for the authenticated provider connection.</p></div></CardHeader>
     <CardContent className="automation-workspace-content">
+      {status?.executionContext === "isolated-beta" && <div className="automation-callout automation-callout-warning" role="status"><AlertCircle size={16} aria-hidden="true" /><span><strong>Private beta scheduling is not connected.</strong> These are the stored preferences and history for this isolated beta account. Beta has no active scheduler or queue consumer. Preference changes, runs and retries are unavailable. Signing in here does not reconnect production automation.</span></div>}
       <div className="automation-callout automation-callout-warning" role="note"><AlertCircle size={16} aria-hidden="true" /><span><strong>Connect a live Unetwork account to configure automation.</strong> Demo data is synthetic; it does not create schedules, read provider license history, or scan an inbox.</span></div>
     </CardContent>
   </Card>;
@@ -239,23 +241,23 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
         {loading && !currentDraft ? <p className="automation-empty" role="status">Loading automation settings…</p> : currentDraft ? <>
           <label className="automation-toggle-row">
             <span><strong>Daily reward review</strong><small>Previous full UTC day at 8 AM Central. Qualifies only above the uptime threshold and below the exact owner-earnings minimum.</small></span>
-            <Switch checked={currentDraft.rewardReviewEnabled} onChange={event => updateDraft({ rewardReviewEnabled: event.target.checked })} aria-label="Enable daily reward review" disabled={busy || providerPaused && !currentDraft.rewardReviewEnabled} />
+            <Switch checked={currentDraft.rewardReviewEnabled} onChange={event => updateDraft({ rewardReviewEnabled: event.target.checked })} aria-label="Enable daily reward review" disabled={busy || !executionAvailable || providerPaused && !currentDraft.rewardReviewEnabled} />
           </label>
           <div className="automation-threshold-grid">
-            <label className="automation-field"><span>Uptime threshold (%)</span><Input inputMode="decimal" value={currentDraft.uptimePercent} onChange={event => updateDraft({ uptimePercent: event.target.value })} aria-invalid={uptimeBasisPoints === null} aria-describedby="automation-uptime-help" disabled={busy} /><small id="automation-uptime-help">Strictly greater than this value; up to two decimal places.</small></label>
-            <label className="automation-field"><span>Owner earnings minimum (USD)</span><Input inputMode="decimal" value={currentDraft.rewardUsd} onChange={event => updateDraft({ rewardUsd: event.target.value })} aria-invalid={rewardMicros === null} aria-describedby="automation-reward-help" disabled={busy} /><small id="automation-reward-help">Strictly less than this exact amount; up to six decimal places.</small></label>
+            <label className="automation-field"><span>Uptime threshold (%)</span><Input inputMode="decimal" value={currentDraft.uptimePercent} onChange={event => updateDraft({ uptimePercent: event.target.value })} aria-invalid={uptimeBasisPoints === null} aria-describedby="automation-uptime-help" disabled={busy || !executionAvailable} /><small id="automation-uptime-help">Strictly greater than this value; up to two decimal places.</small></label>
+            <label className="automation-field"><span>Owner earnings minimum (USD)</span><Input inputMode="decimal" value={currentDraft.rewardUsd} onChange={event => updateDraft({ rewardUsd: event.target.value })} aria-invalid={rewardMicros === null} aria-describedby="automation-reward-help" disabled={busy || !executionAvailable} /><small id="automation-reward-help">Strictly less than this exact amount; up to six decimal places.</small></label>
           </div>
           <label className="automation-toggle-row">
             <span><strong>Twice-daily NodeHub Messages triage</strong><small>Runs at 8 AM and 8 PM Central. Uses existing discovery, deduplication, and draft rules; no message is sent.</small></span>
-            <Switch checked={currentDraft.messageTriageEnabled} onChange={event => updateDraft({ messageTriageEnabled: event.target.checked })} aria-label="Enable twice-daily NodeHub Messages triage" disabled={busy} />
+            <Switch checked={currentDraft.messageTriageEnabled} onChange={event => updateDraft({ messageTriageEnabled: event.target.checked })} aria-label="Enable twice-daily NodeHub Messages triage" disabled={busy || !executionAvailable} />
           </label>
           <div className="automation-schedule-grid" aria-label="Next scheduled runs">
-            <div><Clock3 size={15} aria-hidden="true" /><span><strong>Next reward review</strong><small>{!currentDraft.rewardReviewEnabled ? "Disabled" : providerPaused ? "Paused pending provider verification" : centralTime(status?.nextRewardRun)}</small></span></div>
-            <div><Clock3 size={15} aria-hidden="true" /><span><strong>Next message triage</strong><small>{!currentDraft.messageTriageEnabled ? "Disabled" : centralTime(status?.nextMessageRun)}</small></span></div>
+            <div><Clock3 size={15} aria-hidden="true" /><span><strong>Next reward review</strong><small>{!executionAvailable ? "Beta scheduling not connected" : !currentDraft.rewardReviewEnabled ? "Disabled" : providerPaused ? "Paused pending provider verification" : centralTime(status?.nextRewardRun)}</small></span></div>
+            <div><Clock3 size={15} aria-hidden="true" /><span><strong>Next message triage</strong><small>{!executionAvailable ? "Beta scheduling not connected" : !currentDraft.messageTriageEnabled ? "Disabled" : centralTime(status?.nextMessageRun)}</small></span></div>
           </div>
           <div className="automation-preference-actions">
             {dirty && <Button variant="ghost" size="sm" onClick={discard} disabled={busy}><RotateCcw size={14} aria-hidden="true" />Discard changes</Button>}
-            <Button size="sm" onClick={() => void save()} disabled={!dirty || !valid || busy}><Save size={14} aria-hidden="true" />Save preferences</Button>
+            <Button size="sm" onClick={() => void save()} disabled={!dirty || !valid || busy || !executionAvailable}><Save size={14} aria-hidden="true" />Save preferences</Button>
           </div>
           {!valid && <p className="automation-validation" role="alert">Enter an uptime from 0 to 100 with at most two decimals and a nonnegative USD amount with at most six decimals.</p>}
         </> : <p className="automation-empty">Automation settings are unavailable.</p>}
@@ -264,8 +266,8 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
       <section className="automation-run-status" aria-labelledby="automation-run-status-heading">
         <div className="automation-section-heading"><div><h3 id="automation-run-status-heading">Run status</h3><p className="panel-note">Last successful run and current coverage are shown separately from queued work.</p></div>
           <div className="automation-run-now-actions">
-            <Button size="sm" variant="outline" onClick={() => void runNow("reward_review")} disabled={busy || loading || !status || disconnected || providerPaused}>Run reward review</Button>
-            <Button size="sm" variant="outline" onClick={() => void runNow("message_triage")} disabled={busy || loading || !status || disconnected}>Run message triage</Button>
+            <Button size="sm" variant="outline" onClick={() => void runNow("reward_review")} disabled={busy || loading || !executionAvailable || disconnected || providerPaused}>Run reward review</Button>
+            <Button size="sm" variant="outline" onClick={() => void runNow("message_triage")} disabled={busy || loading || !executionAvailable || disconnected}>Run message triage</Button>
           </div>
         </div>
         <div className="automation-last-success">
@@ -279,13 +281,13 @@ export function AutomationWorkspace({ identity = "anonymous", demo = false }: { 
             <strong role="cell">{run.kind === "reward_review" ? "Reward review" : "Message triage"}</strong>
             <span role="cell">{centralTime(run.startedAt)}</span>
             <span className="automation-run-result" role="cell"><span data-state={run.state}>{runLabel(run.state)}</span><small>{runSummary(run)}</small></span>
-            <span role="cell">{status && canRetry(run, status) && <Button size="sm" variant="outline" onClick={() => void retry(run)} disabled={busy}><RotateCcw size={13} aria-hidden="true" />Retry</Button>}</span>
+            <span role="cell">{status && canRetry(run, status) && <Button size="sm" variant="outline" onClick={() => void retry(run)} disabled={busy || !executionAvailable}><RotateCcw size={13} aria-hidden="true" />Retry</Button>}</span>
           </div>)}
         </div> : <p className="automation-empty">{loading ? "Loading run history…" : "No automation runs have been recorded."}</p>}
         {lastSuccessful && <p className="automation-last-success-note"><Check size={14} aria-hidden="true" />Successful runs completed without an authorization or provider-read failure.</p>}
       </section>
 
-      <p className="automation-boundary-note">Unread inbox catch-up runs once on sign-in; unfinished work resumes after sign-in. Missed reward review checks cover at most the previous seven UTC dates. Older gaps remain unverified and are not treated as zero.</p>
+      <p className="automation-boundary-note">{status?.executionContext === "isolated-beta" ? "Beta does not start scheduled work or sign-in catch-up. Stored history is not a claim of production account coverage." : "Unread inbox catch-up runs once on sign-in; unfinished work resumes after sign-in. Missed reward review checks cover at most the previous seven UTC dates. Older gaps remain unverified and are not treated as zero."}</p>
       {notice && <p className="automation-notice" role="status">{notice}</p>}
       {error && <p className="state-callout" role="alert">{error}</p>}
     </CardContent>
