@@ -1,3 +1,4 @@
+import { OwnerBetaLunaSchedule } from "./owner-beta-luna-schedule";
 import { useEffect, useRef, useState } from "react";
 import { OwnerBetaStatusError, readOwnerBetaLunaStatus, type OwnerBetaLunaStatus as Status } from "../lib/owner-beta-luna-status";
 import { Button } from "./ui/button";
@@ -45,5 +46,6 @@ export function OwnerBetaLunaStatus({ onUnauthorized = noop }: { onUnauthorized?
         {([["Account settings", status.settingsRevision], ["Account knowledge", status.canonicalKnowledgeRevision], ["Private beta knowledge", status.privateBetaKnowledgeRevision]] as const).map(([label, value]) => <div key={label}><dt className="panel-note">{label}</dt><dd className="break-all">{value ?? "No revision reported"}</dd></div>)}
       </dl></details>
     </>}
+    <OwnerBetaLunaSchedule onUnauthorized={onUnauthorized} />
   </section>;
 }
