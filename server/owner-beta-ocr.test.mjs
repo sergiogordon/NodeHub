@@ -121,3 +121,19 @@ test('canonical CAS itself pins authenticated owner across a coherent account me
   assert.equal((await h.canonical.prepare('SELECT phase,completed_units FROM luna_ocr_reservations').first()).phase,'completed');
   assert.deepEqual(await schema(),before);
 });
+
+test('private identity transport redacts credential/content-bearing response stream errors',async t=>{
+  const h=await betaOCRHarness(t),p=await h.prepare(),logs=[];
+  const previous=console.error; console.error=(...args)=>logs.push(args);
+  try {
+    const original=h.fetchImpl;
+    h.fetchImpl=(url,init)=>String(url).includes('/auth/v1/user')
+      ? Promise.resolve(new Response(new ReadableStream({start(controller){controller.error(new Error('synthetic-transient-beta-token PRIVATE USER CONTENT',{cause:new Error('synthetic-oauth')}));}}),{status:200}))
+      : original(url,init);
+    await denied(h.api().extract(h.credentials,p.body));
+    assert.equal(logs.length,1);
+    assert.doesNotMatch(JSON.stringify(logs),/synthetic-transient|PRIVATE USER|synthetic-oauth|cause|stack/);
+    assert.equal(h.calls.length,0);
+    assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM luna_ocr_reservations').first()).n,0);
+  } finally {console.error=previous;}
+});

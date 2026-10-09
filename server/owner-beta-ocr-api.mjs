@@ -2,7 +2,7 @@ import { createGoogleVision } from './owner-beta-ocr-google-vision.mjs';
 import { createOwnerBetaSessionProof } from './owner-beta-ocr-session-proof.mjs';
 import { createAccountAcceptance } from './owner-beta-ocr-account-acceptance.mjs';
 import { assertOwnerBetaTesting } from './owner-beta-testing.mjs';
-import { createProviderHttp, ProviderError } from './provider-http.mjs';
+import { createProviderHttp, ProviderError } from './owner-beta-ocr-provider-http.mjs';
 import { betaReadOnlyFetch } from './beta-policy.mjs';
 import { ownerBetaSafeFetch } from './owner-beta-safe-fetch.mjs';
 import { createBetaOCRReceiptStore, createCanonicalBetaOCRLedger, OWNER_CANONICAL_OCR_ACCOUNT,
