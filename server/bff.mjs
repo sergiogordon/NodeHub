@@ -54,6 +54,7 @@ import { LUNA_SETTINGS_ROUTE, createLunaSettings, authorizeLunaDelivery } from "
 import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
+import { createRewardEmailTransport } from "./reward-email.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
 import { isRestrictedRelease } from "./beta-policy.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
@@ -2320,7 +2321,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             rewardAutomation.listCases({ tenantId }),
             rewardAutomation.listDrafts({ tenantId, reportingDate }),
           ]);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { status: withExecution(status), cases, drafts } }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data: { status: withExecution(status), cases, drafts, emailDelivery: createRewardEmailTransport().readiness } }, requestId, allowedOrigin);
         } else if (rewardCaseMatch) {
           const caseId = rewardCaseMatch[1];
           if (req.method === "GET" && !url.search) {
