@@ -1,0 +1,85 @@
+--- a/server/storage/d1-support-brain-store.mjs
++++ b/server/storage/d1-support-brain-store.mjs
+@@ -15,9 +15,9 @@
+ const EXAMPLE_SELECT = "SELECT tenant_id, example_id, intent, issue_shape, customer_tone, escalation_state, source_conversation_id, approved_reply, ai_edited, edit_distance, policy_version, sent_at, created_at FROM support_reply_examples ORDER BY tenant_id, created_at DESC";
+ const DRAFT_SELECT = "SELECT tenant_id, draft_id, thread_id, input_message_id, intent, summary, draft, confidence, escalation_recommendation, missing_facts, cited_policy_ids, cited_evidence_ids, retrieved_example_ids, provider, model_version, generated_at, classification, state, original_draft, final_reply, decision, safety_decision, updated_at FROM support_drafts ORDER BY tenant_id, updated_at DESC";
+ const RUN_COLUMNS = "tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at";
+-const RUN_SELECT = `SELECT ${RUN_COLUMNS} FROM support_runs ORDER BY tenant_id, updated_at DESC`;
+-const RUN_BY_ID = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND run_id = ?`;
+-const RUN_BY_KEY = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND scope_id = ? AND idempotency_key = ?`;
++const RUN_SELECT = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE scope_id NOT LIKE 'community-budget-%' ORDER BY tenant_id, updated_at DESC`;
++const RUN_BY_ID = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND run_id = ? AND scope_id NOT LIKE 'community-budget-%'`;
++const RUN_BY_KEY = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND scope_id = ? AND idempotency_key = ? AND scope_id NOT LIKE 'community-budget-%'`;
+ const RUN_COUNT = "SELECT COUNT(*) AS count FROM support_runs WHERE tenant_id = ?";
+ const RUN_COMPLETE = "UPDATE support_runs SET payload = ?, updated_at = ? WHERE tenant_id = ? AND run_id = ? AND payload = ?";
+ 
+@@ -35,7 +35,7 @@
+   ON CONFLICT(tenant_id, draft_id) DO UPDATE SET thread_id = excluded.thread_id, input_message_id = excluded.input_message_id, intent = excluded.intent, summary = excluded.summary, draft = excluded.draft, confidence = excluded.confidence, escalation_recommendation = excluded.escalation_recommendation, missing_facts = excluded.missing_facts, cited_policy_ids = excluded.cited_policy_ids, cited_evidence_ids = excluded.cited_evidence_ids, retrieved_example_ids = excluded.retrieved_example_ids, provider = excluded.provider, model_version = excluded.model_version, generated_at = excluded.generated_at, classification = excluded.classification, state = excluded.state, original_draft = excluded.original_draft, final_reply = excluded.final_reply, decision = excluded.decision, safety_decision = excluded.safety_decision, updated_at = excluded.updated_at`;
+ const RUN_UPSERT = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+-  ON CONFLICT(tenant_id, run_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`;
++  ON CONFLICT(tenant_id, run_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at WHERE support_runs.scope_id NOT LIKE 'community-budget-%'`;
+ const RUN_CLAIM = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
+   SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+   WHERE (SELECT COUNT(*) FROM support_runs WHERE tenant_id = ? AND created_at >= ? AND created_at < ?) < ?
+@@ -156,6 +156,7 @@
+ }
+ 
+ function runParams(value) {
++  if (value?.purpose === 'community_generation' || value?.scopeId?.startsWith('community-budget-')) throw new Error('SUPPORT_RUN_NOT_FOUND');
+   const payload = JSON.stringify(value);
+   // Match the shared envelope's UTF-8 limit before mutating memory or its queue.
+   if (typeof payload !== "string" || new TextEncoder().encode(payload).byteLength > 64 * 1024) throw new Error("SUPPORT_RUN_STORAGE_CAPACITY");
+--- a/server/support-runs.mjs
++++ b/server/support-runs.mjs
+@@ -68,6 +68,7 @@
+ }
+ 
+ function publicRun(run) {
++  if (run?.purpose === 'community_generation' || run?.scopeId?.startsWith('community-budget-')) throw failure('SUPPORT_RUN_NOT_FOUND',404);
+   const { tenantId: _tenantId, subjectId: _subjectId, participantId: _participantId, leaseId: _leaseId, conversationId: _conversationId, idempotencyKey: _idempotencyKey, ...publicFields } = run;
+   return structuredClone({ ...publicFields, conversationRef: run.scopeId });
+ }
+@@ -82,12 +83,14 @@
+   const clock = () => typeof now === "function" ? now() : now;
+   const interrupted = run => ({ ...run, availability: "unavailable", reason: "SUPPORT_RUN_INTERRUPTED", summary: "Reply preparation was interrupted. Review the conversation manually; retrying this reserved run will not make another model call.", customerDraft: null, dataView: null, provenance: null, reviewReasons: [], deliveryPermission: "prohibited", updatedAt: new Date(clock()).toISOString() });
+   async function recover(run) {
++    if (run?.purpose === 'community_generation' || run?.scopeId?.startsWith('community-budget-')) throw failure('SUPPORT_RUN_NOT_FOUND',404);
+     const expiresAt = Date.parse(run.leaseExpiresAt ?? "") || Date.parse(run.createdAt) + SUPPORT_RUN_LEASE_MS;
+     if (run.reason === "RUN_IN_PROGRESS" && clock() >= expiresAt) return store.completeRun(interrupted(run));
+     return run;
+   }
+ 
+   async function authorized(session, run) {
++    if (run?.purpose === 'community_generation' || run?.scopeId?.startsWith('community-budget-')) throw failure('SUPPORT_RUN_NOT_FOUND',404);
+     if (!session?.tenantId && !session?.subjectId || run.tenantId !== (session.tenantId ?? session.subjectId) || run.subjectId !== session.subjectId) {
+       throw failure("SUPPORT_RUN_NOT_FOUND", 404);
+     }
+--- a/server/owner-beta-canonical-store.mjs
++++ b/server/owner-beta-canonical-store.mjs
+@@ -158,7 +158,7 @@
+   async function readRun(runId) {
+     if (!id(runId)) throw fail("SUPPORT_RUN_ID_INVALID", 400);
+     await resolveOwner();
+-    return db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND run_id=? AND ${GUARD}`).bind(runId).first();
++    return db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND run_id=? AND scope_id NOT LIKE 'community-budget-%' AND ${GUARD}`).bind(runId).first();
+   }
+   async function sealed(value) {
+     const row = runRow(value);
+@@ -167,6 +167,7 @@
+     return row;
+   }
+   async function validateRun(value) {
++    if (value?.purpose === 'community_generation' || value?.scopeId?.startsWith('community-budget-')) throw fail('SUPPORT_RUN_NOT_FOUND',404);
+     const owner = await resolveOwner();
+     tenant(value?.tenantId);
+     if (value.subjectId !== owner.subjectId || ![value.runId,value.scopeId,value.idempotencyKey,value.conversationId,value.licenseId].every(id)
+@@ -187,7 +188,7 @@
+     async findRunByIdempotency(tenantId, scopeId, key) {
+       tenant(tenantId); await resolveOwner();
+       if (![scopeId,key].every(id)) throw fail("SUPPORT_RUN_BINDING_INVALID", 400);
+-      return visible(await db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND scope_id=? AND idempotency_key=? AND ${GUARD}`).bind(scopeId,key).first());
++      return visible(await db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND scope_id=? AND idempotency_key=? AND scope_id NOT LIKE 'community-budget-%' AND ${GUARD}`).bind(scopeId,key).first());
+     },
+     async claimRun(value, { maxDailyRuns = 10 } = {}) {
+       await validateRun(value);
