@@ -1,8 +1,10 @@
-export { OwnerCommunityApi } from './broadcast-community-production-worker.mjs';
+export { OwnerCommunityApi } from './owner-context72-community-worker.mjs';
 export { OwnerBetaOCR } from './owner-beta-ocr-worker.mjs';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import productionWorker from './cloudflare-worker.mjs';
 import { createOwnerManualApi } from './owner-manual-api.mjs';
+import { createOwnerManualApi as createOwnerContext72ManualApi } from './owner-context72-owner-manual-api.mjs';
+import { selectOwnerContextFactory } from './owner-context72-production-select.mjs';
 import { ownerBetaRpcCall, ownerBetaRpcReply } from './owner-beta-rpc.mjs';
 import { ProviderError } from './provider-http.mjs';
 
@@ -19,7 +21,7 @@ function manualApi(env) {
     || env.DB === env.BETA_PROOF_DB || typeof env.OWNER_MANUAL_BETA_CONTEXT?.snapshot !== 'function') {
     throw new ProviderError('OWNER_MANUAL_NOT_CONNECTED', 503);
   }
-  return createOwnerManualApi({
+  return selectOwnerContextFactory(env, createOwnerManualApi, createOwnerContext72ManualApi)({
     canonicalDb: env.DB, betaDb: env.BETA_PROOF_DB,
     storageKey: env.NODEHUB_STORAGE_KEY,
     knowledgeCapability: {
