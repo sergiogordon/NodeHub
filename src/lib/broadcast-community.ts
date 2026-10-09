@@ -2,10 +2,11 @@ import { LicenseMessagingError } from './bff-client.ts';
 
 export type CommunityPolicy = { tone: 'neutral' | 'warm' | 'concise'; enabled: boolean; paused: boolean; timezone: string; weekdays: number[]; quietStart: string; quietEnd: string; cadenceDays: number; followupDays: number; secondPauseDays: number; sharedCooldownHours: number; perRecipientWeek: number; dailyLimit: number; cumulativeLimit: number; inferenceDailyMicroUsd: number; inferenceCumulativeMicroUsd: number; knowledgeVersion: string };
 export type CommunityJob = { jobId: string; revision: string; state: string; reason: string; licenseId: string | null; alias: string | null; contactId: string; category: string | null; body: string | null; nextEligibleAt: string | null; createdAt: string; observedAt: string | null; knowledgeVersion: string | null; provenance?: {snapshotId:string;sharedRevisionId:string;tenantRevisionId:string|null;policyIds:string[]}|null; liveDispatchEnabled: false };
-export type CommunityStatus = { revision: string | null; policy: CommunityPolicy; jobs: CommunityJob[]; metrics: Record<string, number>; unreadReviews: number; liveDispatchEnabled: false; mode: 'human_review'; killSwitch: boolean; templates: Record<string, string> };
+export type CommunityStatus = { generationAvailable?: boolean; revision: string | null; policy: CommunityPolicy; jobs: CommunityJob[]; metrics: Record<string, number>; unreadReviews: number; liveDispatchEnabled: false; mode: 'human_review'; killSwitch: boolean; templates: Record<string, string> };
 export type CommunityAudience = { recipients: { licenseId: string; alias: string | null }[]; excluded: { licenseId: string; alias: string | null; reason: string }[]; unresolved: number; nextCursor: string | null; checked: number; total: number };
 export type CommunityCommand = { action: 'settings'; revision: string | null; policy: CommunityPolicy }
   | { action: 'preview'; licenseId: string } | { action: 'review'; jobId: string; revision: string; decision: 'approve' | 'reject' }
+  | { action: 'generate'; jobId: string; revision: string; idempotencyKey: string }
   | { action: 'mute'; contactId: string; muted: boolean }
   | { action: 'contact'; contactId: string; muted: boolean; supportHold: boolean };
 const PATH = '/api/licenses/messaging/broadcast/community';
@@ -32,7 +33,7 @@ function job(value: CommunityJob): CommunityJob {
 }
 function status(value: CommunityStatus): CommunityStatus {
   const p = value?.policy;
-  if (!value || value.liveDispatchEnabled !== false || value.mode !== 'human_review' || typeof value.killSwitch !== 'boolean'
+  if (!value || (value.generationAvailable !== undefined && typeof value.generationAvailable !== 'boolean') || value.liveDispatchEnabled !== false || value.mode !== 'human_review' || typeof value.killSwitch !== 'boolean'
     || !(value.revision === null || revision(value.revision)) || !Array.isArray(value.jobs) || value.jobs.length > 50 || !count(value.unreadReviews)
     || !value.metrics || Object.values(value.metrics).some(v => !count(v)) || !p || typeof p.enabled !== 'boolean' || typeof p.paused !== 'boolean'
     || !['neutral','warm','concise'].includes(p.tone ?? 'neutral') || !text(p.timezone,80) || !Array.isArray(p.weekdays) || p.weekdays.length < 1 || p.weekdays.length > 7 || p.weekdays.some(v => !count(v) || v > 6)
@@ -40,7 +41,7 @@ function status(value: CommunityStatus): CommunityStatus {
     || p.followupDays < 7 || p.followupDays > 90 || p.secondPauseDays < 30 || p.secondPauseDays > 365
     || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.quietStart) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.quietEnd) || p.knowledgeVersion !== 'community-help-v1'
     || !value.templates || Object.keys(value.templates).sort().join(',') !== 'check_in,useful_followup,welcome' || Object.values(value.templates).some(v => !text(v,5000))) throw invalid();
-  return { revision: value.revision, policy: { tone:p.tone ?? 'neutral',enabled:p.enabled,paused:p.paused,timezone:p.timezone,weekdays:[...p.weekdays],quietStart:p.quietStart,quietEnd:p.quietEnd,
+  return { generationAvailable:value.generationAvailable===true, revision: value.revision, policy: { tone:p.tone ?? 'neutral',enabled:p.enabled,paused:p.paused,timezone:p.timezone,weekdays:[...p.weekdays],quietStart:p.quietStart,quietEnd:p.quietEnd,
     cadenceDays:p.cadenceDays,followupDays:p.followupDays,secondPauseDays:p.secondPauseDays,sharedCooldownHours:p.sharedCooldownHours,perRecipientWeek:p.perRecipientWeek,
     dailyLimit:p.dailyLimit,cumulativeLimit:p.cumulativeLimit,inferenceDailyMicroUsd:p.inferenceDailyMicroUsd,inferenceCumulativeMicroUsd:p.inferenceCumulativeMicroUsd,knowledgeVersion:p.knowledgeVersion },
     jobs: value.jobs.map(job), unreadReviews: value.unreadReviews, metrics: { ...value.metrics }, mode: 'human_review', killSwitch: value.killSwitch,
@@ -57,7 +58,7 @@ async function request(path: string, command?: CommunityCommand, signal?: AbortS
 }
 export async function requestCommunity(command?: CommunityCommand, signal?: AbortSignal, fetcher?: typeof fetch): Promise<CommunityStatus | CommunityJob> {
   const value = await request(PATH,command,signal,fetcher);
-  return command?.action === 'review' || command?.action === 'preview' ? job(value) : status(value);
+  return command?.action === 'review' || command?.action === 'preview' || command?.action === 'generate' ? job(value) : status(value);
 }
 export async function requestCommunityAudience(cursor: string | null, signal?: AbortSignal, fetcher?: typeof fetch): Promise<CommunityAudience> {
   const value: CommunityAudience = await request(PATH + '/audience' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),undefined,signal,fetcher);

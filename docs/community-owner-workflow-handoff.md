@@ -101,36 +101,27 @@ STOP/mute/contact, policy and published knowledge are rechecked before each
 operation and before the result lands. The generated body hash and its input
 identity are checked again by owner QA and the dormant delivery processor.
 
-`COMMUNITY_GENERATION_ACCEPTED=false`. No BFF/RPC action, provider HTTP caller,
-credential access or UI Generate action is bound. The active page remains honest
-about its current vetted templates. The offline generation contract is tested
-with synthetic providers only.
+`COMMUNITY_GENERATION_ACCEPTED=false`. Private runtime/provider wiring and a disabled UI action now exist as an exact offline implementation. Named integration patches in `docs/community-integration` add the BFF route and distinct consent-requiring Community proof purpose without overwriting owner-manual/OCR work. No config binding, credential copy, grant, deployment, model call or customer send occurred.
 
-### Exact activation package required — proposal only
+### Exact inactive runtime package
 
-The release owner must approve a reviewed narrow private owner Community entrypoint
-for explicit manual generation of exact eligible jobs. It must authenticate the
-existing beta owner session and map it to the canonical owner, current accepted
-terms/provider-data consent and existing installed credential. It may accept only
-job/revision/request identity; it may not accept arbitrary tenant, prompt,
-provider URL, credential, knowledge or activity.
+Beta BFF `createCommunityBffClient` authenticates the current origin-bound owner session; its only command is `generate` with jobId/revision/idempotencyKey. Production `OwnerCommunityApi` exposes only `generate(credentials, body)`. Its private beta callback binding `OwnerCommunityContext` exposes only `claim`, `assertTicket`, `complete`, `fail`; none accepts a browser activity/prompt/knowledge packet. Beta alone decrypts its jobs and published knowledge and reads the actual owned conversation/provider opt-in. The production installed Luna key stays in the existing canonical settings store. Requests use the fixed Responses origin/model, no retries/tools/redirects, store=false, <=96KB request/32KB response/2200 output tokens per call, two calls maximum. No fabricated inbound support question or native support execution path is used.
 
-Its trusted reservation fence must atomically bind the canonical tenant active
-owner membership, current session/proof, settings/consent revision, published
-canonical knowledge and current scoped manual-activity ticket. For beta-isolated
-jobs, beta activity/knowledge must be revalidated through a scoped private proof
-before each model dispatch; do not pretend asynchronous cross-database checks
-are an atomic canonical transaction. The adapter refuses a missing SQL fence.
-The actual fence and RPC/provider wiring remain an integrator-reviewed package,
-not an environment-flag bypass. Reuse the installed production credential and
-canonical ledger; do not copy secrets or create an independent beta budget.
+Apply beta-only migration0032 for encrypted unique job tickets. Apply separate Community proof, BFF and append-only worker export patches after reconciling the owner's OCR purpose. Apply reservation namespace exclusions with the centrally restored owner-manual isolation fences. Export patches only add named private entrypoints; they do not configure service bindings. Normal native paths may never recover/write/send Community reservations. Keep all source flags and environment/config bindings inactive through combined review.
 
-Approve separately the exact model/project/owner scope, remaining ledger cap,
-maximum two operations, input/output limits, diagnostic retention and the
-manual test jobs before activating inference. A reviewed inference activation
-still grants no customer delivery.
+### Two-D1 protocol and linearization
 
-Delivery activation remains a separate reviewed campaign with exact approved job
-IDs, recipient hashes, categories, daily/cumulative caps, start/expiry within
-24 hours and an owner stop control. The existing source gates must remain false
-until that campaign and runtime acceptance are separately approved and verified.
+1. Fresh canonical owner membership, installed-key consent/settings revision and canonical published knowledge are pinned. The distinct Community proof requires current beta Terms/audit and verified provider wallet identity. Beta manual testing must be unpaused within its existing one-hour window.
+2. Beta server loads and rechecks the eligible job, actual activity, published policy references, STOP/mute/support/shared contact cooldown, and claims the job revision. Its unique encrypted receipt INSERT fences exact session/consent/testing revisions and the claimed job. This is the beta at-most-once generation ticket linearization. The canonical payload is narrowed to required reservation metadata; no beta encrypted payload or token is copied.
+3. Canonical support_runs INSERT is the budget spend linearization and atomically fences active tenant owner/settings/canonical knowledge against the shared daily10/lifetime cap. Every reservation counts with existing support/manual runs. There is no separate allowance or ledger. Beta proof/ticket is checked immediately before and after; asynchronous D1 checks are deliberately not claimed atomic across both databases.
+4. Revalidate both domains around each model call. Beta completion uses exact job revision plus policy/contact/knowledge/session/consent/testing SQL CAS; only a grounded independently reviewed body lands. Canonical state is checked again before returning. Owner QA remains mandatory and grants no send authority.
+
+Lost claim/reservation/dispatch/completion replies, revoked auth, pauses and stale source changes consume any canonical reservation permanently. Unique per-job tickets prohibit retry with another key or after restart; missing/uncertain outcomes fail closed. If auth changes prevent suppression, an encrypted claimed receipt remains as the no-retry barrier. No refund, recovery executor or dual scheduler exists. Distributed revocation cannot recall an already dispatched model call; no new call/result is released after observed changes. This is a conservative accounting protocol, not a distributed transaction.
+
+### Activation acceptance proposal — requires exact release-owner approval
+
+Approve the exact consolidated commit/tree, canonical owner/project and existing credential authority, private entrypoint method allowlist above, beta proof/context binding destinations, published knowledge revisions and explicit eligible job IDs. Review remaining shared daily/lifetime capacity and the two-call fixed envelope; no counter reset. Confirm beta0032 and namespace/private isolation patches with final mock/workerd/browser checks. Then approve a separate narrow manual generation test window; keep planning/delivery source gates false. Environment flags alone cannot activate this package.
+
+Customer delivery is a separate production campaign using the existing single-thread durable outbox only. `prepareActivation` requires exact approved job IDs, recipient hashes, categories, finite daily/cumulative caps<=25, start/expiry<=24h and owner activation revision. It is internal and not exposed by this generation RPC or browser route. Activation reads, fresh STOP/mute/support/contact/session/source checks, SQL reservation/contact leases and final pre-POST fences precede the sole provider POST; ambiguous dispatch does not retry. Existing provider opt-out remains binding regardless of enrolled audience. Release owner must approve exact recipients, bodies, time window/caps and stop control before any activation. Beta mutations remain0, owner-only and manually paused by default. Production scheduling is unchanged; no second executor is introduced.
+
+Offline evidence: generation/eligibility/grounding/delivery adversarial suites plus two distinct SQLite databases and mocked Responses transport. Browser proof and any bounded real validation remain reserved to release owner. Draft PR publication remains blocked because approved local base02eb8d3 is not accessible on the connected GitHub remote; publish/confirm that base first rather than inventing another base.

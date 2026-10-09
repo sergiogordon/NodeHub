@@ -1,0 +1,4 @@
+--- a/server/owner-beta-application-worker.mjs
++++ b/server/owner-beta-application-worker.mjs
+@@ -0,0 +1 @@
++export { OwnerCommunityContext } from './broadcast-community-rpc-workers.mjs';

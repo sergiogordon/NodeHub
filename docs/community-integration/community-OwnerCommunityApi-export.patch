@@ -1,0 +1,4 @@
+--- a/server/owner-manual-production-worker.mjs
++++ b/server/owner-manual-production-worker.mjs
+@@ -0,0 +1 @@
++export { OwnerCommunityApi } from './broadcast-community-rpc-workers.mjs';

@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createCommunityDrafting,COMMUNITY_GENERATION_ACCEPTED } from './broadcast-community-drafting.mjs';
+import { createBroadcastCommunity } from './broadcast-community.mjs';
+import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
+import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
+import { createD1CommunityGenerationBudget } from './storage/d1-community-generation-budget.mjs';
+import { createD1SupportBrainStore } from './storage/d1-support-brain-store.mjs';
+import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
+import { readMigrationSql } from './storage/migration-fixtures.mjs';
+const NOW=Date.parse('2026-10-09T12:00:00Z'), hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const KEY='ab'.repeat(32), text='Restart the app and check your connection.';
+import { createCommunityBetaContext } from './broadcast-community-beta-context.mjs';
+import { createCommunityProductionApi } from './broadcast-community-production-api.mjs';
+import { createCommunityResponsesProvider } from './broadcast-community-responses.mjs';
+import { randomUUID } from 'node:crypto';
+async function harness(t,{messages=[]}={}) {
+  const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());
+  const session={tenantId:'acct_'+ '22'.repeat(16),subjectId:'mock-owner'};
+  const state={now:NOW,calls:[],messages,published:'published-1',support:false,allowed:true,hook:null};
+  const store=createD1BroadcastCommunityStore({db,storageKey:KEY,now:()=>state.now});
+  const owner=s=>{if(s.tenantId!==session.tenantId || s.subjectId!==session.subjectId)throw Object.assign(new Error(),{code:'COMMUNITY_OWNER_REQUIRED'});};
+  const snapshot=()=>({snapshotId:state.published,sharedRevisionId:'shared-1',tenantRevisionId:state.published,
+    policies:[{policyId:'setup',version:state.published,customerSafe:true,content:text}]});
+  const knowledge=createCommunityKnowledge({service:{snapshot:async()=>snapshot(),assertSnapshot:async(s,p)=>{
+    owner(s);if(p.snapshotId!==state.published)throw Object.assign(new Error(),{code:'COMMUNITY_KNOWLEDGE_CHANGED'});
+    return {tenantId:s.tenantId,revision:null};
+  }},retrieve:s=>s.policies});
+  const community=createBroadcastCommunity({store,knowledge,assertOwner:owner,now:()=>state.now,defaultEnabledTenantId:session.tenantId,
+    loadTarget:async(s,{licenseId})=>({licenseId,leaseId:'mock-lease',conversationId:'mock-thread',leaseStartAt:new Date(NOW-86400000).toISOString(),
+      eligibility:{uloUserId:'mock-ulo',isEligible:state.allowed,unoOptedIn:true,uloOptedIn:state.allowed},status:{flagged:false}}),
+    loadConversation:async()=>({conversation:{id:'mock-thread',licenseId:'mock-license',leaseId:'mock-lease',unoUserId:session.subjectId,uloUserId:'mock-ulo'},
+      messages:state.messages,myOptIn:true,theirOptIn:state.allowed,isArchived:false,hasMore:false}),loadSupportState:async()=>state.support});
+  const runStore=createD1SupportBrainStore({db,storageKey:KEY,runsEnabled:true});
+  const budget=createD1CommunityGenerationBudget({db,storageKey:KEY,assertCanonicalOwner:owner,now:()=>state.now,
+    reservationFence:async(s,j)=>({sql:'EXISTS(SELECT 1 FROM community_jobs WHERE tenant_id=? AND job_id=? AND revision=? AND state=?)',bindings:[s.tenantId,j.row.job_id,j.row.revision,'review']})});
+  const draft={customerDraft:text,usedPolicyIds:['setup'],claimSupport:[{claim:text,sourceIds:['setup']}]};
+  const provider={generate:async packet=>{state.calls.push({phase:'generate',packet});await state.hook?.('generate');return state.output??draft;},
+    review:async packet=>{state.calls.push({phase:'review',packet});await state.hook?.('review');return {approved:true,toneAccepted:true,bodyHash:hash(packet.draft.customerDraft)};}};
+  const drafting=createCommunityDrafting({store,community,knowledge,budget,provider,assertOwner:owner,accepted:true,now:()=>state.now});
+  const preview=await community.command(session,{action:'preview',licenseId:'mock-license'});
+  const input={jobId:preview.jobId,revision:preview.revision,idempotencyKey:'attempt-one'};
+  return {db,session,state,store,knowledge,community,runStore,budget,drafting,preview,input};
+}
+
+async function runtimeHarness(t){
+ const h=await harness(t),owner={...h.session,tenantId:'acct_'+ '11'.repeat(16),walletAddress:'0x'+'12'.repeat(20)},stamp=new Date(NOW-1000).toISOString();
+ const proof={...owner,betaAccountId:h.session.tenantId,sessionId:'s'.repeat(43),sessionUpdatedAt:stamp,acceptanceRevision:randomUUID()};
+ await h.db.prepare('INSERT INTO accounts(id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES(?,?,?,?,?,?)').bind(h.session.tenantId,owner.subjectId,owner.walletAddress,'pilot',stamp,stamp).run();
+ await h.db.prepare('INSERT INTO sessions(id,account_id,unetwork_subject,wallet_address,chain_id,origin,encrypted_access_token,encrypted_refresh_token,access_expires_at,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').bind(proof.sessionId,h.session.tenantId,owner.subjectId,owner.walletAddress,1,'https://beta.unetworknodes.io','unused','unused',NOW+600000,NOW+600000,stamp,stamp).run();
+ await h.db.prepare('INSERT INTO account_acceptance(account_id,subject_id,revision,mutation_id,terms_version,privacy_version,google_version,google_decision,accepted_at,updated_at,action) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(h.session.tenantId,owner.subjectId,proof.acceptanceRevision,randomUUID(),'test','test','test','declined',stamp,stamp,'accept_terms').run();
+ await h.db.prepare('INSERT INTO owner_beta_testing(beta_account_id,enabled,revision,mutation_id,expires_at,updated_at) VALUES(?,?,?,?,?,?)').bind(h.session.tenantId,1,randomUUID(),randomUUID(),NOW+600000,NOW).run();
+ const env={DB:h.db,NODEHUB_STORAGE_KEY:KEY,OWNER_COMMUNITY_GENERATION:'1',NODEHUB_RELEASE_CHANNEL:'beta',NODE_ENV:'production',BFF_MODE:'live',NODEHUB_DEPLOYMENT:'cloudflare-workers',UNETWORK_ALLOWED_ORIGINS:'https://beta.unetworknodes.io',UNETWORK_LIVE_MUTATIONS:'0',UNETWORK_LIVE_MESSAGING:'0',NODEHUB_REVIEWED_MESSAGING:'0',NODEHUB_ACCOUNT_SETTINGS_ENABLED:'0',NODEHUB_PUBLIC_DEMO:'0',SUPPORT_ASSIST_SELF_SERVICE:'0',SUPPORT_KNOWLEDGE_TEXT_ONLY:'1',NODEHUB_COMMUNITY_BACKGROUND:'0',NODEHUB_LICENSE_PASS_ISSUING:'0'};
+ const proofs={authorizeCommunity:async()=>{if(h.state.revoked)throw Object.assign(new Error(),{code:'OWNER_BETA_SESSION_REQUIRED'});return proof;},assertCurrentCommunity:async()=>{if(h.state.revoked)throw Object.assign(new Error(),{code:'OWNER_BETA_SESSION_REQUIRED'});}};
+ const context=createCommunityBetaContext({env,accepted:true,now:()=>h.state.now,dependencies:{proofs,store:h.store,community:h.community,knowledge:h.knowledge}});
+ const canonical=createSqliteD1();canonical.exec(readMigrationSql());t.after(()=>canonical.close());
+ const budget=createD1CommunityGenerationBudget({db:canonical,storageKey:'cd'.repeat(32),now:()=>h.state.now,assertCanonicalOwner:async()=>{},reservationFence:async()=>({sql:'EXISTS(SELECT 1)',bindings:[]})});
+ const settings={runtime:async()=>{if(h.state.settingsChanged)throw Object.assign(new Error(),{code:'LUNA_SETTINGS_CHANGED'});return {revision:'settings-1',apiKey:'synthetic-key'};}};
+ const provider=createCommunityResponsesProvider({apiKey:'synthetic-key',beforeCall:async()=>{},fetchImpl:async(url,init)=>{
+  assert.equal(url,'https://api.openai.com/v1/responses');assert.equal(init.redirect,'manual');
+  const req=JSON.parse(init.body),packet=JSON.parse(req.input),phase=req.text.format.name==='community_review'?'review':'generate';
+  h.state.calls.push({phase,packet,request:req});await h.state.hook?.(phase);
+  const output=phase==='generate'?(h.state.output??{customerDraft:text,usedPolicyIds:['setup'],claimSupport:[{claim:text,sourceIds:['setup']}] }):{approved:true,toneAccepted:true,bodyHash:hash(packet.draft.customerDraft)};
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(output)}]}]});
+ }});
+ const api=createCommunityProductionApi({env:{DB:canonical,OWNER_COMMUNITY_GENERATION:'1'},context,accepted:true,now:()=>h.state.now,dependencies:{proofs,settings,budget,provider,stores:{resolveOwner:async()=>owner,assertOwner:async()=>{}},knowledge:{snapshot:async()=>({snapshotId:'canonical-1'}),assertSnapshot:async()=>{if(h.state.canonicalChanged)throw Object.assign(new Error(),{code:'COMMUNITY_KNOWLEDGE_CHANGED'});return {revision:null};}}}});
+ return {...h,owner,context,api,canonical,credentials:{sessionId:proof.sessionId,accessToken:'synthetic-only'}};
+}
+test('two-D1 runtime generates from beta-loaded sources, reserves canonical ledger, returns owner review and no send',async t=>{
+ const h=await runtimeHarness(t),result=await h.api.generate(h.credentials,h.input);
+ assert.equal(result.body,text);assert.equal(result.state,'review');assert.equal(result.liveDispatchEnabled,false);assert.equal(h.state.calls.length,2);
+ assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,1);
+ assert.equal((await h.db.prepare('SELECT count(*) AS n FROM support_runs').first()).n,0);
+ assert.equal((await h.db.prepare('SELECT state FROM owner_beta_community_tickets').first()).state,'completed');
+ assert.deepEqual(h.state.calls[0].packet.transcript,[]);assert.equal(h.state.calls[0].request.store,false);
+ const approved=await h.community.command(h.session,{action:'review',jobId:result.jobId,revision:result.revision,decision:'approve'});assert.equal(approved.state,'approved');
+ await assert.rejects(h.api.generate(h.credentials,{...h.input,revision:result.revision,idempotencyKey:'other'}));assert.equal(h.state.calls.length,2);
+});
+test('concurrent runtime attempts and lost response never dispatch duplicate generation',async t=>{
+ const h=await runtimeHarness(t),results=await Promise.allSettled([h.api.generate(h.credentials,h.input),h.api.generate(h.credentials,{...h.input,idempotencyKey:'another'})]);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(h.state.calls.length,2);assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,1);
+});
+for(const change of ['stop','mute','support','contact','policy','knowledge','paused','revoked','settings','canonical','expired'])test(`${change} between calls suppresses two-D1 result without refund or retry`,async t=>{
+ const h=await runtimeHarness(t);h.state.hook=async phase=>{if(phase!=='generate')return;
+  if(change==='stop')h.state.messages=[{id:'new',senderUserId:'mock-ulo',body:'STOP',sentAt:new Date(NOW-1000).toISOString()}];
+  if(change==='mute')await h.community.command(h.session,{action:'mute',contactId:h.preview.contactId,muted:true});
+  if(change==='contact')await h.community.recordContact(h.session,{licenseId:'mock-license'});
+  if(change==='support')h.state.support=true;
+  if(change==='policy'){const c=await h.community.controls(h.session);await h.community.command(h.session,{action:'settings',revision:c.revision,policy:{...c.policy,tone:'warm'}});}
+  if(change==='knowledge')h.state.published='changed';
+  if(change==='paused')await h.db.prepare('UPDATE owner_beta_testing SET enabled=0').run();
+  if(change==='revoked')h.state.revoked=true;
+  if(change==='settings')h.state.settingsChanged=true;
+  if(change==='canonical')h.state.canonicalChanged=true;
+  if(change==='expired')h.state.now+=61000;
+ };
+ await assert.rejects(h.api.generate(h.credentials,h.input));assert.equal(h.state.calls.length,1);assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,1);
+ await assert.rejects(h.api.generate(h.credentials,h.input));assert.equal(h.state.calls.length,1);
+});
+test('browser packets cannot replace activity, knowledge, identity or provider permission',async t=>{
+ const h=await runtimeHarness(t);for(const extra of [{packet:{}},{owner:{}},{activity:{}},{knowledge:{}},{purpose:'support'}])await assert.rejects(h.api.generate(h.credentials,{...h.input,...extra}),{code:'COMMUNITY_GENERATION_INVALID'});
+ h.state.allowed=false;await assert.rejects(h.api.generate(h.credentials,h.input));assert.equal(h.state.calls.length,0);assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,0);
+});
+test('source/config gates deny before private state or credential access',async()=>{
+ await assert.rejects(createCommunityProductionApi({env:{OWNER_COMMUNITY_GENERATION:'1'}}).generate({},{}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
+ await assert.rejects(createCommunityBetaContext({env:{OWNER_COMMUNITY_GENERATION:'1'}}).claim({}, {}, {jobId:'a'.repeat(64),revision:'mock',idempotencyKey:'mock'}),{code:'COMMUNITY_GENERATION_NOT_ACTIVATED'});
+});
+test('model output stream is bounded, refusal/incomplete/redirect rejected with no retries',async()=>{
+ for(const response of [new Response('x'.repeat(32001)),Response.json({status:'incomplete'}),Response.json({status:'completed',output:[{type:'message',content:[{type:'refusal'}]}]}),new Response('',{status:302})]){
+  let calls=0;const p=createCommunityResponsesProvider({apiKey:'synthetic',fetchImpl:async()=>{calls++;return response;}});
+  await assert.rejects(p.generate({policies:[{policyId:'setup'}]}));assert.equal(calls,1);
+ }
+});
+
+for(const change of ['session','consent','testing'])test(`${change} at final SQL write cannot land a tailored draft`,async t=>{
+ const h=await runtimeHarness(t),transition=h.store.transition;
+ const protectedStore={...h.store,transition:async(...args)=>{if(args[2]?.communityContextFence){await h.db.prepare(change==='session'?"UPDATE sessions SET updated_at=?":change==='consent'?"UPDATE account_acceptance SET revision=?":"UPDATE owner_beta_testing SET revision=?").bind(randomUUID()).run();}return transition(...args);}};
+ // Context's internal stores are not externally writable. Test the same trusted SQL fence on its final transition directly.
+ const job=await h.store.loadJob(h.session.tenantId,h.input.jobId);job.value={...job.value,body:text};
+ const fence={sql:change==='session'?"EXISTS(SELECT 1 FROM sessions WHERE updated_at=?)":change==='consent'?"EXISTS(SELECT 1 FROM account_acceptance WHERE revision=?)":"EXISTS(SELECT 1 FROM owner_beta_testing WHERE revision=?)",bindings:[(await h.db.prepare(change==='session'?'SELECT updated_at AS pin FROM sessions':change==='consent'?'SELECT revision AS pin FROM account_acceptance':'SELECT revision AS pin FROM owner_beta_testing').first()).pin]};
+ await assert.rejects(protectedStore.transition(job,'review',{bindCurrent:true,communityContextFence:fence}),{code:'COMMUNITY_STATE_CHANGED'});
+ assert.notEqual((await h.store.loadJob(h.session.tenantId,h.input.jobId)).value.body,text);
+});

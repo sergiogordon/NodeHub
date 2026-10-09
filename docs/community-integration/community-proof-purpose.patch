@@ -1,0 +1,29 @@
+--- a/server/owner-beta-session-proof.mjs
++++ b/server/owner-beta-session-proof.mjs
+@@ -128,7 +128,7 @@
+       row = await currentDb.prepare(purpose === 'identity' ? IDENTITY_SELECT : SELECT).bind(sessionId).first();
+     }
+     catch { throw fail('OWNER_BETA_PROOF_UNAVAILABLE', 503); }
+-    return validate(row, owner, now(), purpose === 'native');
++    return validate(row, owner, now(), purpose !== 'identity');
+   }
+   async function provider(token, owner) {
+     const controller = new AbortController();
+@@ -161,7 +161,7 @@
+     if (pin(current) !== pin(initial)) throw fail('OWNER_BETA_PROOF_CHANGED', 409);
+     const proof = Object.freeze({ ...owner, chainId: current.chain_id,
+       betaAccountId: current.beta_account_id, sessionId: current.session_id, sessionUpdatedAt: current.session_updated_at,
+-      ...(purpose === 'native' ? { acceptanceRevision: current.revision } : {}) });
++      ...(purpose !== 'identity' ? { acceptanceRevision: current.revision } : {}) });
+     issued.set(proof, { owner, pin: pin(current), token: credentials.accessToken, purpose });
+     return proof;
+   }
+@@ -185,6 +185,8 @@
+   return Object.freeze({
+     authorize: (credentials, owner) => authorizeForPurpose(credentials, owner, 'native'),
+     assertCurrent: (proof, owner, options = {}) => assertForPurpose(proof, owner, options, 'native'),
++    authorizeCommunity: (credentials, owner) => authorizeForPurpose(credentials, owner, 'community'),
++    assertCurrentCommunity: (proof, owner, options = {}) => assertForPurpose(proof, owner, options, 'community'),
+     authorizeIdentity: (credentials, owner) => authorizeForPurpose(credentials, owner, 'identity'),
+     assertCurrentIdentity: (proof, owner, options = {}) => assertForPurpose(proof, owner, options, 'identity'),
+   });
