@@ -10,6 +10,7 @@ import { readMigrationSql } from './storage/migration-fixtures.mjs';
 import { createD1SupportAISettingsStore } from './storage/d1-support-ai-settings.mjs';
 import { createD1SupportBrainStore } from './storage/d1-support-brain-store.mjs';
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
+import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
 import { createKnowledgeService } from './luna-knowledge.mjs';
 import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { ACCOUNT_DISCLOSURE } from '../src/lib/account-disclosure.mjs';
@@ -48,7 +49,9 @@ async function harness(t) {
   const org = 'org_' + '33'.repeat(16);
   await canonicalDb.prepare('INSERT INTO organizations(id,account_id,name,created_at) VALUES(?,?,?,?)').bind(org, OWNER.tenantId, 'Synthetic owner', stamp).run();
   await canonicalDb.prepare("INSERT INTO organization_members(organization_id,account_id,subject_id,wallet_address,role,created_at) VALUES(?,?,?,?,'owner',?)").bind(org, OWNER.tenantId, OWNER.subjectId, OWNER.walletAddress, stamp).run();
-  await betaDb.prepare('INSERT INTO sessions(id,account_id,unetwork_subject,wallet_address,chain_id,origin,encrypted_access_token,encrypted_refresh_token,access_expires_at,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').bind(SESSION_ID, BETA_ID, OWNER.subjectId, OWNER.walletAddress, 1, 'https://beta.unetworknodes.io', 'opaque-beta-access-never-decrypted-by-broker', 'opaque-beta-refresh-never-decrypted-by-broker', TIME + 3600000, TIME + 7200000, stamp, stamp).run();
+  const betaSessions = createD1WalletSessionStore({ db: betaDb, storageKey: BETA_KEY, now });
+  betaSessions.sessions.set(SESSION_ID, { tenantId: BETA_ID, subjectId: OWNER.subjectId, walletAddress: OWNER.walletAddress, chainId: 1, origin: 'https://beta.unetworknodes.io', accessToken: BEARER, refreshToken: 'synthetic-beta-refresh-only', accessExpires: TIME + 3600000, expires: TIME + 7200000 });
+  betaSessions.persist(); await betaSessions.flush();
   await receipt(betaDb, stamp);
   const settingsStore = createD1SupportAISettingsStore({ db: canonicalDb, storageKey: CANONICAL_KEY });
   let settings = { revision: randomUUID(), updatedAt: stamp, enabled: true, apiKey: MODEL_KEY, termsVersion: LUNA_TERMS.version, accessVerifiedAt: stamp, consentAcceptedAt: stamp };
@@ -95,6 +98,7 @@ async function harness(t) {
   };
   const context = createOwnerBetaContext({ env: {
     DB: betaDb, NODEHUB_STORAGE_KEY: BETA_KEY, NODEHUB_RELEASE_CHANNEL: 'beta', NODE_ENV: 'production', BFF_MODE: 'live',
+    OWNER_BETA_SOURCE_SHA: 'a'.repeat(40), OWNER_BETA_MANIFEST_SHA256: 'b'.repeat(64),
     NODEHUB_DEPLOYMENT: 'cloudflare-workers', UNETWORK_ALLOWED_ORIGINS: 'https://beta.unetworknodes.io',
     UNETWORK_LIVE_MUTATIONS: '0', UNETWORK_LIVE_MESSAGING: '0', NODEHUB_REVIEWED_MESSAGING: '0', NODEHUB_ACCOUNT_SETTINGS_ENABLED: '0',
     NODEHUB_PUBLIC_DEMO: '0', SUPPORT_ASSIST_SELF_SERVICE: '0', SUPPORT_KNOWLEDGE_TEXT_ONLY: '1', NODEHUB_COMMUNITY_BACKGROUND: '0', NODEHUB_LICENSE_PASS_ISSUING: '0',
@@ -133,6 +137,7 @@ test('real native target/conversation plus encrypted policies produce copy-only 
     const rows = await db.prepare('SELECT payload FROM luna_knowledge').all(); assert.doesNotMatch(JSON.stringify(rows), /Restart the app|Check your connection/);
   }
   assert.doesNotMatch(JSON.stringify(await h.canonicalDb.prepare('SELECT payload FROM support_ai_settings UNION ALL SELECT payload FROM support_runs').all()), /sk-local|Check your connection|synthetic-transient/);
+  assert.doesNotMatch(JSON.stringify(await h.betaDb.prepare('SELECT encrypted_access_token,encrypted_refresh_token FROM sessions').all()), /synthetic-transient|synthetic-beta-refresh/);
   assert.equal((await h.betaDb.prepare('SELECT COUNT(*) AS n FROM support_runs').first()).n, 0);
 });
 
