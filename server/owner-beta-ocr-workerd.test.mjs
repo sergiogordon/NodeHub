@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { fileURLToPath } from 'node:url';
 import { betaOCRHarness } from './owner-beta-ocr-fixture.mjs';
-import { readD1MigrationStatements } from './storage/migration-fixtures.mjs';
+import { readD1MigrationStatements, readMigrations } from './storage/migration-fixtures.mjs';
 test('real two-D1 workerd RPC keeps secrets/canonical spending in production, fences beta receipt and rejects generic access', {timeout:60000},async t=>{
   const h=await betaOCRHarness(t),p=await h.prepare();
   const root=fileURLToPath(new URL('../',import.meta.url));
@@ -22,9 +22,11 @@ test('real two-D1 workerd RPC keeps secrets/canonical spending in production, fe
   ]}));
   t.after(()=>mf.dispose());
   const canonical=await mf.getD1Database('DB','production'),beta=await mf.getD1Database('DB','beta');
-  const statements=readD1MigrationStatements();
-  for(const db of [canonical,beta])for(const sql of statements)await db.prepare(sql).run();
-  for(const [source,dest] of [[h.canonical,canonical],[h.beta,beta]])for(const table of ['accounts','organizations','organization_members','sessions','account_acceptance','account_acceptance_events','owner_beta_testing','luna_knowledge','owner_beta_ocr_receipts']){
+  for(const [db,limit] of [[canonical,24],[beta,33]]) {
+    const excludePrefixes=readMigrations().filter(m=>Number(m.name.slice(0,4))>limit).map(m=>m.name);
+    for(const sql of readD1MigrationStatements({excludePrefixes}))await db.prepare(sql).run();
+  }
+  for(const [source,dest] of [[h.canonical,canonical],[h.beta,beta]])for(const table of (source===h.canonical ? ['accounts','organizations','organization_members'] : ['accounts','organizations','organization_members','sessions','account_acceptance','account_acceptance_events','owner_beta_testing','luna_knowledge','owner_beta_ocr_receipts'])){
     const rows=(await source.prepare('SELECT * FROM '+table).all()).results;
     for(const row of rows){const cols=Object.keys(row);await dest.prepare(`INSERT INTO ${table}(${cols.join(',')}) VALUES(${cols.map(()=>'?').join(',')})`).bind(...cols.map(c=>row[c])).run();}
   }

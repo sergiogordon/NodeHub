@@ -2,14 +2,15 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
-import { readMigrationSql } from './storage/migration-fixtures.mjs';
+import { readMigrations } from './storage/migration-fixtures.mjs';
 import { ACCOUNT_DISCLOSURE } from '../src/lib/account-disclosure.mjs';
 import { createOwnerBetaOCRApi } from './owner-beta-ocr-api.mjs';
 import { createBetaOCRReceiptStore, OWNER_BETA_OCR_ACCOUNT as BETA, OWNER_CANONICAL_OCR_ACCOUNT as CANON, ocrDigest } from './owner-beta-ocr-store.mjs';
 import { GOOGLE_OCR_TERMS } from './support-providers/google-vision.mjs';
 export async function betaOCRHarness(t) {
   const canonical = createSqliteD1(), beta = createSqliteD1();
-  canonical.exec(readMigrationSql()); beta.exec(readMigrationSql());
+  canonical.exec(readMigrations().filter(m => Number(m.name.slice(0,4)) <= 24).map(m => m.sql).join('\n'));
+  beta.exec(readMigrations().filter(m => Number(m.name.slice(0,4)) <= 33).map(m => m.sql).join('\n'));
   t.after(() => { canonical.close(); beta.close(); });
   const instant = Date.now(), at = new Date(instant-1000).toISOString(), subject = 'synthetic-owner', wallet = '0x'+'12'.repeat(20), sessionId='s'.repeat(43);
   for (const [db, id] of [[canonical,CANON],[beta,BETA]]) {

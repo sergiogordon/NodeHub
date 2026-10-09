@@ -102,3 +102,22 @@ test('canonical CAS itself pins authenticated owner across a coherent account me
   await denied(h.api().extract(h.credentials,p.body));assert.equal(h.calls.length,0);
   assert.equal((await h.canonical.prepare('SELECT phase FROM luna_ocr_reservations').first()).phase,'reserved');
 });
+
+ test('actual canonical 0001–0024 schema forbids hidden consent migrations and supports private OCR without schema writes',async t=>{
+  const h=await betaOCRHarness(t);
+  const schema=async()=> (await h.canonical.prepare("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").all()).results;
+  const before=await schema();
+  const columns=(await h.canonical.prepare('PRAGMA table_info(luna_ocr_reservations)').all()).results.map(r=>r.name);
+  assert.deepEqual(columns,['project_id','tenant_id','attempt_id','input_digest','units','reserved_micros','phase','completed_units','created_at']);
+  assert.equal(before.some(r=>/account_acceptance|owner_beta_testing|owner_beta_ocr_receipts|schedules/.test(r.name)),false);
+  assert.equal((await h.beta.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('account_acceptance','account_acceptance_events','owner_beta_testing','owner_beta_ocr_receipts')").first()).n,4);
+  const prepare=h.canonical.prepare;
+  h.canonical.prepare=sql=>{
+    assert.doesNotMatch(sql,/dispatch_acceptance_json|account_acceptance|owner_beta_testing|owner_beta_ocr_receipts|(?:CREATE|ALTER|DROP)\s/i);
+    return prepare(sql);
+  };
+  const p=await h.prepare();
+  assert.equal((await h.api().extract(h.credentials,p.body)).text,'Synthetic image text');
+  assert.equal((await h.canonical.prepare('SELECT phase,completed_units FROM luna_ocr_reservations').first()).phase,'completed');
+  assert.deepEqual(await schema(),before);
+});
