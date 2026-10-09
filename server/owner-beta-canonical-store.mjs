@@ -158,7 +158,7 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
   async function readRun(runId) {
     if (!id(runId)) throw fail("SUPPORT_RUN_ID_INVALID", 400);
     await resolveOwner();
-    return db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND run_id=? AND ${GUARD}`).bind(runId).first();
+    return db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND run_id=? AND scope_id NOT LIKE 'community-budget-%' AND ${GUARD}`).bind(runId).first();
   }
   async function sealed(value) {
     const row = runRow(value);
@@ -167,6 +167,7 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
     return row;
   }
   async function validateRun(value) {
+    if (value?.purpose === 'community_generation' || value?.scopeId?.startsWith('community-budget-')) throw fail('SUPPORT_RUN_NOT_FOUND',404);
     const owner = await resolveOwner();
     tenant(value?.tenantId);
     if (value.subjectId !== owner.subjectId || ![value.runId,value.scopeId,value.idempotencyKey,value.conversationId,value.licenseId].every(id)
@@ -187,7 +188,7 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
     async findRunByIdempotency(tenantId, scopeId, key) {
       tenant(tenantId); await resolveOwner();
       if (![scopeId,key].every(id)) throw fail("SUPPORT_RUN_BINDING_INVALID", 400);
-      return visible(await db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND scope_id=? AND idempotency_key=? AND ${GUARD}`).bind(scopeId,key).first());
+      return visible(await db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND scope_id=? AND idempotency_key=? AND scope_id NOT LIKE 'community-budget-%' AND ${GUARD}`).bind(scopeId,key).first());
     },
     async claimRun(value, { maxDailyRuns = 10 } = {}) {
       await validateRun(value);

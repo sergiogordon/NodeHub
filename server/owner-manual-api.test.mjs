@@ -534,3 +534,28 @@ test('real 30-second provider timeout leaves reservation terminal while producti
   assert.equal(await h.count(), 2); assert.equal((await h.production.getRun(OWNER.tenantId, prod.runId)).customerDraft, prod.customerDraft);
   t.diagnostic(JSON.stringify({ actualProviderDeadlineMs: elapsed, modelDispatches: h.state.calls.filter(c => c.route === 'responses').length, actualNetworkCalls: 0 }));
 });
+
+test('community purpose reservations count toward native limits but cannot enter any reply capability', async t => {
+  const h = await harness(t);
+  const { createD1CommunityGenerationBudget } = await import('./storage/d1-community-generation-budget.mjs');
+  const budget = createD1CommunityGenerationBudget({ db: h.canonicalDb, storageKey: CANONICAL_KEY, now: () => h.state.now,
+    assertCanonicalOwner: async s => assert.deepEqual(s, OWNER),
+    reservationFence: async () => ({ sql: 'EXISTS(SELECT 1 FROM accounts WHERE id=? AND status=\'active\')', bindings: [OWNER.tenantId] }) });
+  const job = { row: { tenant_id: OWNER.tenantId, job_id: 'a'.repeat(64), revision: 'synthetic-community-revision', policy_revision: null, contact_revision: null },
+    value: { conversationId: 'synthetic-community-thread', licenseId: 'synthetic-community-license', messagesHash: 'synthetic-hash', knowledgeEvidence: { snapshotId: 'synthetic-published-guidance' } } };
+  const reserved = await budget.reserve(OWNER, job, 'synthetic-community-request');
+  const row = await h.canonicalDb.prepare('SELECT * FROM support_runs WHERE run_id=?').bind(reserved.reservationId).first();
+  const untouched = row.payload;
+  assert.equal((await h.api().status(credentials)).usedRuns, 1);
+  assert.equal(await h.production.getRun(OWNER.tenantId, reserved.reservationId), null);
+  assert.equal(await h.stores.runStore.getRun(OWNER.tenantId, reserved.reservationId), null);
+  await assert.rejects(h.api().get(credentials, reserved.reservationId), { code: 'SUPPORT_RUN_NOT_FOUND' });
+  const forged = productionRow({ runId: reserved.reservationId, scopeId: row.scope_id, purpose: 'community_generation' });
+  await assert.rejects(h.stores.runStore.claimRun(forged), { code: 'SUPPORT_RUN_NOT_FOUND' });
+  await assert.rejects(h.stores.runStore.saveRun({ ...forged, purpose: undefined, scopeId: 'forged-native-scope' }), { code: 'SUPPORT_RUN_NOT_FOUND' });
+  h.production.saveRun({ ...forged, purpose: undefined, scopeId: 'forged-production-scope' });
+  await h.production.flush();
+  assert.equal((await h.canonicalDb.prepare('SELECT payload FROM support_runs WHERE run_id=?').bind(reserved.reservationId).first()).payload, untouched);
+  assert.equal(await h.count(), 1);
+  assert.equal(h.state.modelPackets.length, 0);
+});

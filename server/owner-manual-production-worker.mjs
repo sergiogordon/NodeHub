@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+export { OwnerBetaOCR } from './owner-beta-ocr-worker.mjs';
 import productionWorker from './cloudflare-worker.mjs';
 import { createOwnerManualApi } from './owner-manual-api.mjs';
 import { ownerBetaRpcCall, ownerBetaRpcReply } from './owner-beta-rpc.mjs';

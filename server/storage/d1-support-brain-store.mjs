@@ -16,9 +16,9 @@ const CONTEXT_SELECT = "SELECT tenant_id, thread_id, conversation_id, license_id
 const EXAMPLE_SELECT = "SELECT tenant_id, example_id, intent, issue_shape, customer_tone, escalation_state, source_conversation_id, approved_reply, ai_edited, edit_distance, policy_version, sent_at, created_at FROM support_reply_examples ORDER BY tenant_id, created_at DESC";
 const DRAFT_SELECT = "SELECT tenant_id, draft_id, thread_id, input_message_id, intent, summary, draft, confidence, escalation_recommendation, missing_facts, cited_policy_ids, cited_evidence_ids, retrieved_example_ids, provider, model_version, generated_at, classification, state, original_draft, final_reply, decision, safety_decision, updated_at FROM support_drafts ORDER BY tenant_id, updated_at DESC";
 const RUN_COLUMNS = "tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at";
-const RUN_SELECT = `SELECT ${RUN_COLUMNS} FROM support_runs ORDER BY tenant_id, updated_at DESC`;
-const RUN_BY_ID = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND run_id = ?`;
-const RUN_BY_KEY = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND scope_id = ? AND idempotency_key = ?`;
+const RUN_SELECT = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE scope_id NOT LIKE 'community-budget-%' ORDER BY tenant_id, updated_at DESC`;
+const RUN_BY_ID = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND run_id = ? AND scope_id NOT LIKE 'community-budget-%'`;
+const RUN_BY_KEY = `SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id = ? AND scope_id = ? AND idempotency_key = ? AND scope_id NOT LIKE 'community-budget-%'`;
 const RUN_COUNT = "SELECT COUNT(*) AS count FROM support_runs WHERE tenant_id = ?";
 const RUN_COMPLETE = "UPDATE support_runs SET payload = ?, updated_at = ? WHERE tenant_id = ? AND run_id = ? AND payload = ?";
 
@@ -36,7 +36,7 @@ const DRAFT_UPSERT = `INSERT INTO support_drafts (tenant_id, draft_id, thread_id
   ON CONFLICT(tenant_id, draft_id) DO UPDATE SET thread_id = excluded.thread_id, input_message_id = excluded.input_message_id, intent = excluded.intent, summary = excluded.summary, draft = excluded.draft, confidence = excluded.confidence, escalation_recommendation = excluded.escalation_recommendation, missing_facts = excluded.missing_facts, cited_policy_ids = excluded.cited_policy_ids, cited_evidence_ids = excluded.cited_evidence_ids, retrieved_example_ids = excluded.retrieved_example_ids, provider = excluded.provider, model_version = excluded.model_version, generated_at = excluded.generated_at, classification = excluded.classification, state = excluded.state, original_draft = excluded.original_draft, final_reply = excluded.final_reply, decision = excluded.decision, safety_decision = excluded.safety_decision, updated_at = excluded.updated_at`;
 const RUN_UPSERT = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT(tenant_id, run_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at WHERE support_runs.idempotency_key NOT LIKE 'owner-manual-v1:%'`;
+  ON CONFLICT(tenant_id, run_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at WHERE support_runs.idempotency_key NOT LIKE 'owner-manual-v1:%' AND support_runs.scope_id NOT LIKE 'community-budget-%'`;
 const RUN_CLAIM = `INSERT INTO support_runs (tenant_id, run_id, scope_id, idempotency_key, conversation_id, license_id, payload, created_at, updated_at)
   SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
   WHERE (SELECT COUNT(*) FROM support_runs WHERE tenant_id = ? AND created_at >= ? AND created_at < ?) < ?
@@ -157,6 +157,7 @@ function draftParams(value) {
 }
 
 function runParams(value) {
+  if (value?.purpose === 'community_generation' || value?.scopeId?.startsWith('community-budget-')) throw new Error('SUPPORT_RUN_NOT_FOUND');
   const payload = JSON.stringify(value);
   // Match the shared envelope's UTF-8 limit before mutating memory or its queue.
   if (typeof payload !== "string" || new TextEncoder().encode(payload).byteLength > 64 * 1024) throw new Error("SUPPORT_RUN_STORAGE_CAPACITY");
