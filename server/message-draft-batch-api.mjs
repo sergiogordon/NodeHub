@@ -5,7 +5,7 @@ const publicBatch = batch => batch ? { ...batch, lease: batch.lease ? { expiresA
   items: batch.items.map(({ requestKey: _key, ...item }) => item), requestId: undefined, queue: undefined } : null;
 
 export const MESSAGE_DRAFT_BATCH_OWNER = 'acct_16cf963c3e7d43ec9c9fb174de9b232c';
-export const messageDraftBatchAvailable = (env, ownerBeta, session) => env.NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED === '1' && ownerBeta.available === true && session.subjectId === MESSAGE_DRAFT_BATCH_OWNER;
+export const messageDraftBatchAvailable = (env, ownerBeta, session) => env.NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED === '1' && ownerBeta.available === true && session.tenantId === MESSAGE_DRAFT_BATCH_OWNER;
 
 /** BFF integration owns session, origin, JSON and live-mode authorization. */
 export function createMessageDraftBatchApi({ db, storageKey, ownerBeta, supportRuns, liveData, assertSession, assertDrafting, beforeDraft, available = () => false }) {

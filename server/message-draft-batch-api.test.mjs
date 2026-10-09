@@ -14,15 +14,26 @@ test('beta batch calls existing canonical native service and checks paused gate 
 });
 test('default-off readiness never touches missing schema; flag, restricted beta and exact owner all required',async()=>{
   const {messageDraftBatchAvailable,MESSAGE_DRAFT_BATCH_OWNER}=await import('./message-draft-batch-api.mjs');
-  const session={tenantId:'tenant',subjectId:MESSAGE_DRAFT_BATCH_OWNER};
+  const session={tenantId:MESSAGE_DRAFT_BATCH_OWNER,subjectId:'5cdd5a7f-f218-4bf0-bd45-11c7968900f3'};
   const db={prepare(){throw new Error('missing beta schema must not be queried');}};
   const api=createMessageDraftBatchApi({db,storageKey:'unused',ownerBeta:{available:false},liveData:{},supportRuns:{}});
   assert.deepEqual(await api.read(session,new URLSearchParams()),{available:false,batch:null,run:null});
   await assert.rejects(api.command(session,{action:'start',requestId:'click',limit:1}),{code:'MESSAGE_BATCH_UNAVAILABLE'});
-  for(const [env,beta,subject,expected] of [[{},true,MESSAGE_DRAFT_BATCH_OWNER,false],[{NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'},false,MESSAGE_DRAFT_BATCH_OWNER,false],[{NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'},true,'foreign',false],[{NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'},true,MESSAGE_DRAFT_BATCH_OWNER,true]])assert.equal(messageDraftBatchAvailable(env,{available:beta},{subjectId:subject}),expected);
+  for(const [env,beta,current,expected] of [[{},true,session,false],[{NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'},false,session,false],[{NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'},true,{tenantId:'foreign',subjectId:session.subjectId},false],[{NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'},true,{tenantId:'foreign',subjectId:MESSAGE_DRAFT_BATCH_OWNER},false],[{NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'},true,{subjectId:MESSAGE_DRAFT_BATCH_OWNER},false],[{NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'},true,session,true]])assert.equal(messageDraftBatchAvailable(env,{available:beta},current),expected);
 });
 test('enabled beta status remains readable while canonical manual drafting is paused',async()=>{
   const api=createMessageDraftBatchApi({available:()=>true,ownerBeta:{available:true,service:{},assertDrafting:()=>{throw Object.assign(new Error('paused'),{code:'OWNER_BETA_PAUSED',status:423});}},liveData:{},assertSession:()=>{},assertDrafting:()=>{}}),session={tenantId:'tenant',subjectId:'owner'};
   assert.deepEqual(await api.read(session,new URLSearchParams()),{available:true,batch:null,run:null});
   await assert.rejects(api.command(session,{action:'start',requestId:'click',limit:1}),{code:'OWNER_BETA_PAUSED'});
+});
+test('readiness admits the authenticated beta account with its distinct upstream subject, never another tenant',async()=>{
+  const {messageDraftBatchAvailable,MESSAGE_DRAFT_BATCH_OWNER}=await import('./message-draft-batch-api.mjs');
+  const ownerBeta={available:true,service:{}},env={NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED:'1'};
+  let sessionChecks=0;
+  const api=createMessageDraftBatchApi({ownerBeta,liveData:{},assertSession:()=>{sessionChecks++;},assertDrafting:()=>{throw new Error('status must remain readable while paused');},available:s=>messageDraftBatchAvailable(env,ownerBeta,s)});
+  const session={tenantId:MESSAGE_DRAFT_BATCH_OWNER,subjectId:'5cdd5a7f-f218-4bf0-bd45-11c7968900f3'};
+  assert.deepEqual(await api.read(session,new URLSearchParams()),{available:true,batch:null,run:null});
+  assert.equal(sessionChecks,1);
+  assert.deepEqual(await api.read({...session,tenantId:'foreign'},new URLSearchParams()),{available:false,batch:null,run:null});
+  assert.equal(sessionChecks,1);
 });
