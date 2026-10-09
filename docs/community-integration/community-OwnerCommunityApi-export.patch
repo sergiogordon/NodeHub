@@ -1,4 +1,5 @@
 --- a/server/owner-manual-production-worker.mjs
 +++ b/server/owner-manual-production-worker.mjs
-@@ -0,0 +1 @@
+@@ -1 +1,2 @@
 +export { OwnerCommunityApi } from './broadcast-community-rpc-workers.mjs';
+ import { WorkerEntrypoint } from 'cloudflare:workers';

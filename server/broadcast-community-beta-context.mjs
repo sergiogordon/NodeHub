@@ -9,7 +9,7 @@ import { createGuideService } from './luna-guides.mjs';
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
 import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
-import { createD1SupportBrainStore } from './storage/d1-support-brain-store.mjs';
+import { createCommunitySupportState } from './storage/d1-community-support-state.mjs';
 import { createD1CommunityTickets } from './storage/d1-community-tickets.mjs';
 import { createBroadcastCommunity } from './broadcast-community.mjs';
 import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
@@ -29,17 +29,17 @@ export function createCommunityBetaContext({env,now=Date.now,fetchImpl=fetch,acc
   const proofs=dependencies?.proofs??createOwnerBetaSessionProof({db,requestUser:request,now});
   const proof=await proofs.authorizeCommunity(credentials,owner);
   const testing=await assertOwnerBetaTesting(db,proof.betaAccountId,null,now);
-  const session={tenantId:proof.betaAccountId,subjectId:owner.subjectId,walletAddress:owner.walletAddress};
+  const session={tenantId:proof.betaAccountId,subjectId:owner.subjectId,walletAddress:owner.walletAddress,accessToken:credentials.accessToken};
   const current=async()=>{await proofs.assertCurrentCommunity(proof,owner);await assertOwnerBetaTesting(db,proof.betaAccountId,testing.revision,now);};
   const assertOwner=s=>{if(s.tenantId!==session.tenantId||s.subjectId!==session.subjectId)throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);};
   const store=dependencies?.store??createD1BroadcastCommunityStore({db,storageKey:env.NODEHUB_STORAGE_KEY,now});
   const guides=createGuideService({store:createD1GuideStore({db,storageKey:env.NODEHUB_STORAGE_KEY}),assertOwner,now,textOnly:true});
   const service=createKnowledgeService({store:createD1KnowledgeStore({db,storageKey:env.NODEHUB_STORAGE_KEY}),assertOwner,now,textOnly:true,readGuidePolicies:(s,r)=>guides.policies(s,r)});
   const knowledge=dependencies?.knowledge??createCommunityKnowledge({service,retrieve:retrieveKnowledge});
-  const live=createLiveData({request}),support=createD1SupportBrainStore({db,storageKey:env.NODEHUB_STORAGE_KEY});
+  const live=createLiveData({request});
   const community=dependencies?.community??createBroadcastCommunity({store,knowledge,assertOwner,now,defaultEnabledTenantId:session.tenantId,
    loadTarget:live.readOwnedMessagingTarget,loadConversation:live.readMessagingConversation,
-   loadSupportState:async(_s,target,participant)=>(await support.listContexts(session.tenantId)).some(c=>(c.participantIdentity===participant||c.conversationId===target.conversationId)&&(c.unresolvedIssue||c.durableSummary?.unresolvedIssue||c.supportTicketNumber||!['none','not_detected','resolved',undefined,null].includes(c.durableSummary?.escalationStatus)))});
+   loadSupportState:createCommunitySupportState({db})});
   const tickets=createD1CommunityTickets({db,storageKey:env.NODEHUB_STORAGE_KEY,now});
   const fence={sql:"EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id JOIN account_acceptance c ON c.account_id=s.account_id AND c.subject_id=s.unetwork_subject JOIN owner_beta_testing t ON t.beta_account_id=s.account_id WHERE s.id=? AND s.account_id=? AND s.unetwork_subject=? AND lower(s.wallet_address)=? AND s.origin='https://beta.unetworknodes.io' AND s.updated_at=? AND s.expires_at>? AND s.access_expires_at>? AND a.status='active' AND a.unetwork_subject=s.unetwork_subject AND a.wallet_address=lower(s.wallet_address) AND c.revision=? AND t.revision=? AND t.enabled=1 AND t.expires_at>?)",bindings:[proof.sessionId,session.tenantId,owner.subjectId,owner.walletAddress,proof.sessionUpdatedAt,now(),now()+30000,proof.acceptanceRevision,testing.revision,now()]};
   return {proof,testing,session,current,store,knowledge,community,tickets,fence};

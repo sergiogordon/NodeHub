@@ -65,7 +65,7 @@ async function runtimeHarness(t){
   return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(output)}]}]});
  }});
  const api=createCommunityProductionApi({env:{DB:canonical,OWNER_COMMUNITY_GENERATION:'1'},context,accepted:true,now:()=>h.state.now,dependencies:{proofs,settings,budget,provider,stores:{resolveOwner:async()=>owner,assertOwner:async()=>{}},knowledge:{snapshot:async()=>({snapshotId:'canonical-1'}),assertSnapshot:async()=>{if(h.state.canonicalChanged)throw Object.assign(new Error(),{code:'COMMUNITY_KNOWLEDGE_CHANGED'});return {revision:null};}}}});
- return {...h,owner,context,api,canonical,credentials:{sessionId:proof.sessionId,accessToken:'synthetic-only'}};
+ return {...h,owner,env,proofs,context,api,canonical,credentials:{sessionId:proof.sessionId,accessToken:'synthetic-only'}};
 }
 test('two-D1 runtime generates from beta-loaded sources, reserves canonical ledger, returns owner review and no send',async t=>{
  const h=await runtimeHarness(t),result=await h.api.generate(h.credentials,h.input);
@@ -121,4 +121,22 @@ for(const change of ['session','consent','testing'])test(`${change} at final SQL
  const fence={sql:change==='session'?"EXISTS(SELECT 1 FROM sessions WHERE updated_at=?)":change==='consent'?"EXISTS(SELECT 1 FROM account_acceptance WHERE revision=?)":"EXISTS(SELECT 1 FROM owner_beta_testing WHERE revision=?)",bindings:[(await h.db.prepare(change==='session'?'SELECT updated_at AS pin FROM sessions':change==='consent'?'SELECT revision AS pin FROM account_acceptance':'SELECT revision AS pin FROM owner_beta_testing').first()).pin]};
  await assert.rejects(protectedStore.transition(job,'review',{bindCurrent:true,communityContextFence:fence}),{code:'COMMUNITY_STATE_CHANGED'});
  assert.notEqual((await h.store.loadJob(h.session.tenantId,h.input.jobId)).value.body,text);
+});
+
+for(const support of [false,true])test(`default beta provider reads include transient bearer and persisted support=${support} is observed`,async t=>{
+ const h=await runtimeHarness(t),record={conversation:{id:'mock-thread',licenseId:'mock-license',leaseId:'mock-lease',unoUserId:h.owner.subjectId,uloUserId:'mock-ulo',unoBlockedAt:null,uloBlockedAt:null,createdAt:new Date(NOW-86400000).toISOString(),updatedAt:new Date(NOW-86400000).toISOString()},userRole:'uno',myOptIn:true,theirOptIn:true,isArchived:false,hasMore:false,messages:[]};let reads=0;
+ const fetchImpl=async(url,init)=>{reads++;assert.equal(init.headers.authorization,'Bearer synthetic-only');const path=new URL(url).pathname;
+  if(path.endsWith('licenses_get_all_ids'))return Response.json([{id:'mock-license',alias:'Synthetic',isBound:true,isLeased:true,attested:null}]);
+  if(path.endsWith('licenses_get_licenses'))return Response.json([{id:'mock-license',ownerWalletAddress:h.owner.walletAddress,isLeased:true,leaseUserId:'mock-ulo',flagged:false}]);
+  if(path.endsWith('get_lease_id_by_license'))return Response.json({leaseCode:'mock-lease',startAt:new Date(NOW-86400000).toISOString(),endAt:'2027-09-01T00:00:00Z',sharePercentage:45,minUptimePercentage:60});
+  if(path.endsWith('messaging_contact_eligibility_get'))return Response.json([{activeLeaseId:'mock-lease',conversationId:'mock-thread',isEligible:true,reason:'OK',unoUserId:h.owner.subjectId,uloUserId:'mock-ulo',unoOptedIn:true,uloOptedIn:true}]);
+  if(path.endsWith('messaging_conversation_get_for_lease'))return Response.json(record.conversation);
+  if(path.endsWith('messaging_conversation_get'))return Response.json(record);
+  throw new Error('Unexpected mocked route '+path);
+ };
+ if(support)await h.db.prepare('INSERT INTO support_thread_contexts(tenant_id,thread_id,conversation_id,participant_identity,recent_messages,durable_summary,unresolved_issue,updated_at) VALUES(?,?,?,?,?,?,?,?)').bind(h.session.tenantId,'persisted-support','mock-thread','mock-ulo','[]','{}','Connection issue',new Date(NOW).toISOString()).run();
+ const context=createCommunityBetaContext({env:h.env,accepted:true,fetchImpl,now:()=>h.state.now,dependencies:{proofs:h.proofs,knowledge:h.knowledge}});
+ if(support)await assert.rejects(context.claim(h.credentials,h.owner,h.input),{code:'COMMUNITY_RECHECK_REQUIRED'});
+ else {const ticket=await context.claim(h.credentials,h.owner,h.input);assert.equal(ticket.packet.activity.deviceState,'unknown');assert.equal(ticket.job.row.payload,undefined);assert.equal(ticket.job.value.alias,undefined);}
+ assert.ok(reads>0);
 });
