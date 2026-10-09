@@ -1858,7 +1858,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           if (url.pathname === "/api/auth/challenge") result = walletSessions.challenge({ ...sessionContext, address: body.address, chainId: body.chainId, rememberDevice: body.rememberDevice });
           else if (url.pathname === "/api/auth/verify") {
             result = await walletSessions.verify({ ...sessionContext, message: body.message, signature: body.signature });
-            if (result.accountId) {
+            if (result.accountId && !isRestrictedRelease(env)) {
               try {
                 // Automation preferences and work reference the tenant row.
                 // Commit the just-provisioned account and session before the
