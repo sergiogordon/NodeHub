@@ -83,6 +83,7 @@ import { communityReviewAccess } from './broadcast-community-access.mjs';
 import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
 import { COMMUNITY_BACKGROUND_ACCEPTED, createBroadcastCommunityPlanner } from './broadcast-community-planner.mjs';
 import { COMMUNITY_DELIVERY_ACCEPTED, createCommunityDelivery } from './broadcast-community-delivery.mjs';
+import { createCommunityBffClient } from './broadcast-community-bff-client.mjs';
 import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
 
@@ -1501,6 +1502,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
     sendQueue:typeof env.AUTOMATION_QUEUE?.send==='function'?message=>env.AUTOMATION_QUEUE.send(message):null,
   });
+  const ownerCommunity = createCommunityBffClient({env,walletSessions,flushStorage:()=>flushStorage()});
   const ownerBeta = createOwnerBetaBffClient({ env, walletSessions, flushStorage: () => flushStorage() });
   const supportAssistEnabled = async session => {
     if (ownerBeta.available) {
@@ -2131,12 +2133,16 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           data = await broadcastCommunity.readAudience(session, sessionContext, url.searchParams.get('cursor'));
         } else {
           if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID', 400);
-          if (req.method === 'GET') data = await broadcastCommunity.status(session);
+          if (req.method === 'GET') data = {...await broadcastCommunity.status(session),generationAvailable:ownerCommunity.available};
           else if (req.method === 'POST') {
             if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
             const body = await readJsonBody(req, 8192);
             await flushStorage();
-            data = await broadcastCommunity.command(session, body, { assertSession: () => walletSessions.assertCurrentSession(sessionContext, session) });
+            if(body?.action==='generate'){
+              assertCommunityOwner(session);
+              if(Object.keys(body).sort().join(',')!=='action,idempotencyKey,jobId,revision')throw new ProviderError('COMMUNITY_GENERATION_INVALID',400);
+              const {jobId,revision,idempotencyKey}=body;data=await ownerCommunity.generate(session,{jobId,revision,idempotencyKey});
+            }else data = await broadcastCommunity.command(session, body, { assertSession: () => walletSessions.assertCurrentSession(sessionContext, session) });
           } else throw new ProviderError('METHOD_NOT_ALLOWED', 405);
         }
         walletSessions.assertCurrentSession(sessionContext, session);
