@@ -148,7 +148,7 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
     return owner;
   }
   function safe(value) {
-    return { ...value, ownerBetaCapability: MARKER, deliveryPermission: value.deliveryPermission === "prohibited" ? "prohibited" : "copy_only", verifiedSentAt: null };
+    return { ...value, pilotBudget: pilotReservation(OWNER_BETA_ACCOUNT_ID), ownerBetaCapability: MARKER, deliveryPermission: value.deliveryPermission === "prohibited" ? "prohibited" : "copy_only", verifiedSentAt: null };
   }
   function bound(current,value) {
     if (["tenantId","subjectId","runId","scopeId","idempotencyKey","conversationId","licenseId","createdAt","leaseExpiresAt"].some(key => current[key] !== value[key])) throw fail("SUPPORT_RUN_BINDING_INVALID", 409);

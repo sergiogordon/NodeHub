@@ -63,8 +63,9 @@ test("native beta reservation is production-readable, idempotent across isolates
   assert.equal(claimed.pilotBudget.maxRuns,50); assert.equal(claimed.pilotBudget.reservationMicroUsd,100000); assert.equal(claimed.pilotBudget.settlement,"reserved_no_refund");
   const second=createOwnerBetaCanonicalStores({db,storageKey:KEY,now:()=>TIME});
   assert.equal((await second.runStore.claimRun({...candidate,runId:"duplicate-run"})).runId,claimed.runId);
-  const complete=await second.runStore.completeRun({...candidate,reason:null,availability:"generated",deliveryPermission:"manual_send",customerDraft:"Private native reply."});
+  const complete=await second.runStore.completeRun({...candidate,reason:null,availability:"generated",deliveryPermission:"manual_send",customerDraft:"Private native reply.",pilotBudget:{maxRuns:500}});
   assert.equal(complete.deliveryPermission,"copy_only"); assert.equal(complete.verifiedSentAt,null);
+  assert.equal(complete.pilotBudget.maxRuns,50);assert.equal(complete.pilotBudget.reservationMicroUsd,100000);
   const productionRead=await production.getRun(TENANT,candidate.runId);
   assert.equal(productionRead.customerDraft,"Private native reply."); assert.equal(productionRead.deliveryPermission,"copy_only");
   await production.hydrate(); // New envelope must not poison old production hydration.
