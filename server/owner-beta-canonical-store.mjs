@@ -8,6 +8,12 @@ const GUARD = `EXISTS(SELECT 1 FROM accounts a JOIN organizations o ON o.account
 const RUN_TOKEN = Symbol("owner-beta-canonical-run-cas");
 const RUN_COLUMNS = "tenant_id,run_id,scope_id,idempotency_key,conversation_id,license_id,payload,created_at,updated_at";
 const MARKER = "owner-beta-v1";
+function authority(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(key => !["cutoverRevision","sourceSha","manifestSha256"].includes(key))
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.cutoverRevision ?? "")
+    || !/^[0-9a-f]{40}$/.test(value.sourceSha ?? "") || !/^[0-9a-f]{64}$/.test(value.manifestSha256 ?? "")) throw fail("OWNER_BETA_CUTOVER_INVALID",400);
+  return Object.freeze({cutoverRevision:value.cutoverRevision,sourceSha:value.sourceSha,manifestSha256:value.manifestSha256});
+}
 const fail = (code, status = 503) => Object.assign(new Error(code), { code, status });
 const parsed = (text, code) => { try { return JSON.parse(text); } catch { throw fail(code); } };
 const id = value => typeof value === "string" && /^[A-Za-z0-9:_-]{1,160}$/.test(value);
@@ -24,9 +30,13 @@ const runRow = value => ({ tenant_id: value.tenantId, run_id: value.runId, scope
 /** Internal broker adapters only. Never expose these objects or settings.load
  * over RPC: it supplies the existing credential to the credential-owning runtime.
  * There is no generic SQL, hydration, credential write, knowledge write or refund. */
-export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now, guard = async () => {} } = {}) {
+export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now, guard = async () => {}, schedulerAuthority } = {}) {
   if (!db?.prepare) throw fail("OWNER_BETA_STORAGE_UNAVAILABLE");
   if (typeof guard !== "function") throw fail("OWNER_BETA_GUARD_INVALID");
+  const schedule = schedulerAuthority === undefined ? null : authority(schedulerAuthority);
+  const cutoverSQL = `EXISTS(SELECT 1 FROM owner_beta_executor_cutovers WHERE account_id=${OWNER} AND state='active' AND revision=? AND source_sha=? AND manifest_sha256=?)`;
+  const cutoverParams = value => [value.cutoverRevision,value.sourceSha,value.manifestSha256];
+  const cutoverClause = schedule ? ` AND ${cutoverSQL}` : "";
   const rawKey = parseStorageKey(storageKey);
   const settingsKey = deriveStorageKey(rawKey, "support-ai-settings-v1");
   const knowledgeKey = deriveStorageKey(rawKey, "luna-knowledge-v1");
@@ -129,6 +139,22 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
     value[RUN_TOKEN] = row.payload;
     return value;
   }
+  async function activeCutover(value) {
+    const revision=authority(value);
+    return Boolean(await db.prepare(`SELECT id FROM accounts WHERE id=${OWNER} AND ${GUARD} AND ${cutoverSQL}`).bind(...cutoverParams(revision)).first());
+  }
+  async function visible(row) {
+    const value=await opened(row);
+    if (value?.ownerBetaCapability !== MARKER || !value.ownerBetaSchedulerAuthority || await activeCutover(value.ownerBetaSchedulerAuthority)) return value;
+    if (value.reason==="OWNER_BETA_CUTOVER_REVOKED" && value.deliveryPermission==="prohibited") return value;
+    const stopped={...value,availability:"unavailable",reason:"OWNER_BETA_CUTOVER_REVOKED",summary:"Scheduled reply preparation stopped because its approved executor cutover is no longer active. The reservation remains counted.",customerDraft:null,dataView:null,provenance:null,reviewReasons:[],deliveryPermission:"prohibited",decision:null,finalReply:null,approvedAt:null,copiedAt:null,verifiedSentAt:null,updatedAt:stamp()};
+    const next=await sealed(stopped);
+    const result=await db.prepare(`UPDATE support_runs SET payload=?,updated_at=? WHERE tenant_id=${OWNER} AND run_id=? AND payload=? AND ${GUARD} AND NOT ${cutoverSQL}`)
+      .bind(next.payload,next.updated_at,value.runId,row.payload,...cutoverParams(authority(value.ownerBetaSchedulerAuthority))).run();
+    const latest=await opened(await readRun(value.runId));
+    if (result.meta?.changes!==1 && latest?.reason!=="OWNER_BETA_CUTOVER_REVOKED") throw fail("OWNER_BETA_CUTOVER_CHANGED",409);
+    return latest;
+  }
   async function readRun(runId) {
     if (!id(runId)) throw fail("SUPPORT_RUN_ID_INVALID", 400);
     await resolveOwner();
@@ -148,18 +174,20 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
     return owner;
   }
   function safe(value) {
-    return { ...value, pilotBudget: pilotReservation(OWNER_BETA_ACCOUNT_ID), ownerBetaCapability: MARKER, deliveryPermission: value.deliveryPermission === "prohibited" ? "prohibited" : "copy_only", verifiedSentAt: null };
+    const next={...value};delete next.ownerBetaSchedulerAuthority;
+    return { ...next, ...(schedule?{ownerBetaSchedulerAuthority:schedule}:{}), pilotBudget: pilotReservation(OWNER_BETA_ACCOUNT_ID), ownerBetaCapability: MARKER, deliveryPermission: value.deliveryPermission === "prohibited" ? "prohibited" : "copy_only", verifiedSentAt: null };
   }
   function bound(current,value) {
     if (["tenantId","subjectId","runId","scopeId","idempotencyKey","conversationId","licenseId","createdAt","leaseExpiresAt"].some(key => current[key] !== value[key])) throw fail("SUPPORT_RUN_BINDING_INVALID", 409);
     if (current.ownerBetaCapability !== MARKER) throw fail("OWNER_BETA_RUN_REQUIRED", 409);
+    if (JSON.stringify(current.ownerBetaSchedulerAuthority??null)!==JSON.stringify(schedule)) throw fail("OWNER_BETA_CUTOVER_BINDING_INVALID",409);
   }
   const runStore = Object.freeze({
-    async getRun(tenantId, runId) { tenant(tenantId); return opened(await readRun(runId)); },
+    async getRun(tenantId, runId) { tenant(tenantId); return visible(await readRun(runId)); },
     async findRunByIdempotency(tenantId, scopeId, key) {
       tenant(tenantId); await resolveOwner();
       if (![scopeId,key].every(id)) throw fail("SUPPORT_RUN_BINDING_INVALID", 400);
-      return opened(await db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND scope_id=? AND idempotency_key=? AND ${GUARD}`).bind(scopeId,key).first());
+      return visible(await db.prepare(`SELECT ${RUN_COLUMNS} FROM support_runs WHERE tenant_id=${OWNER} AND scope_id=? AND idempotency_key=? AND ${GUARD}`).bind(scopeId,key).first());
     },
     async claimRun(value, { maxDailyRuns = 10 } = {}) {
       await validateRun(value);
@@ -172,9 +200,11 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
       const next = safe({ ...value, pilotBudget: pilotReservation(OWNER_BETA_ACCOUNT_ID) });
       const row = await sealed(next), start = current.slice(0,10)+"T00:00:00.000Z", end = new Date(Date.parse(start)+86400000).toISOString();
       await guard({ operation: "claim", runId: value.runId });
-      await db.prepare(`INSERT INTO support_runs (${RUN_COLUMNS}) SELECT ?,?,?,?,?,?,?,?,? WHERE ${GUARD} AND EXISTS(SELECT 1 FROM accounts WHERE id=${OWNER} AND unetwork_subject=?) AND (SELECT COUNT(*) FROM support_runs WHERE tenant_id=${OWNER} AND created_at>=? AND created_at<?)<? AND (SELECT COUNT(*) FROM support_runs WHERE tenant_id=${OWNER})<50 ON CONFLICT(tenant_id,scope_id,idempotency_key) DO NOTHING`)
-        .bind(row.tenant_id,row.run_id,row.scope_id,row.idempotency_key,row.conversation_id,row.license_id,row.payload,row.created_at,row.updated_at,next.subjectId,start,end,maxDailyRuns).run();
+      await db.prepare(`INSERT INTO support_runs (${RUN_COLUMNS}) SELECT ?,?,?,?,?,?,?,?,? WHERE ${GUARD} AND EXISTS(SELECT 1 FROM accounts WHERE id=${OWNER} AND unetwork_subject=?)${cutoverClause} AND (SELECT COUNT(*) FROM support_runs WHERE tenant_id=${OWNER} AND created_at>=? AND created_at<?)<? AND (SELECT COUNT(*) FROM support_runs WHERE tenant_id=${OWNER})<50 ON CONFLICT(tenant_id,scope_id,idempotency_key) DO NOTHING`)
+        .bind(row.tenant_id,row.run_id,row.scope_id,row.idempotency_key,row.conversation_id,row.license_id,row.payload,row.created_at,row.updated_at,next.subjectId,...(schedule?cutoverParams(schedule):[]),start,end,maxDailyRuns).run();
       const claimed = await runStore.findRunByIdempotency(OWNER_BETA_ACCOUNT_ID,value.scopeId,value.idempotencyKey);
+      if (schedule && (!await activeCutover(schedule) || claimed?.reason==="OWNER_BETA_CUTOVER_REVOKED")) throw fail("OWNER_BETA_CUTOVER_REVOKED",409);
+      if (claimed && JSON.stringify(claimed.ownerBetaSchedulerAuthority??null)!==JSON.stringify(schedule)) throw fail("OWNER_BETA_CUTOVER_BINDING_INVALID",409);
       if (!claimed) { const usage = await counts(); throw fail(usage.total >= 50 ? "SUPPORT_RUN_PILOT_LIMIT" : "SUPPORT_RUN_DAILY_LIMIT", 429); }
       return claimed;
     },
@@ -183,19 +213,20 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
       const row = await readRun(value.runId), current = await opened(row);
       if (!current) throw fail("SUPPORT_RUN_NOT_FOUND",404);
       bound(current,value);
-      if (current.reason !== "RUN_IN_PROGRESS") return current;
+      if (current.reason !== "RUN_IN_PROGRESS") return visible(row);
       if (value.reason === "RUN_IN_PROGRESS") throw fail("SUPPORT_RUN_COMPLETION_INVALID",409);
       const next = safe(value), nextRow = await sealed(next);
       await guard({ operation: "complete", runId: value.runId });
-      await db.prepare(`UPDATE support_runs SET payload=?,updated_at=? WHERE tenant_id=${OWNER} AND run_id=? AND payload=? AND ${GUARD} AND EXISTS(SELECT 1 FROM accounts WHERE id=${OWNER} AND unetwork_subject=?)`)
-        .bind(nextRow.payload,nextRow.updated_at,value.runId,row.payload,value.subjectId).run();
-      return opened(await readRun(value.runId));
+      await db.prepare(`UPDATE support_runs SET payload=?,updated_at=? WHERE tenant_id=${OWNER} AND run_id=? AND payload=? AND ${GUARD} AND EXISTS(SELECT 1 FROM accounts WHERE id=${OWNER} AND unetwork_subject=?)${cutoverClause}`)
+        .bind(nextRow.payload,nextRow.updated_at,value.runId,row.payload,value.subjectId,...(schedule?cutoverParams(schedule):[])).run();
+      return visible(await readRun(value.runId));
     },
     async saveRun(value) {
       await validateRun(value);
       const row = await readRun(value.runId), current = await opened(row);
       if (!current) throw fail("SUPPORT_RUN_NOT_FOUND",404);
       bound(current,value);
+      if (current.reason === "OWNER_BETA_CUTOVER_REVOKED") throw fail("OWNER_BETA_CUTOVER_REVOKED",409);
       if (!value[RUN_TOKEN] || row.payload !== value[RUN_TOKEN] || current.reason === "RUN_IN_PROGRESS") throw fail("SUPPORT_RUN_CHANGED",409);
       const changes = new Set(["decision","finalReply","approvedAt","copiedAt","updatedAt"]);
       if (Object.keys(value).some(key => !changes.has(key) && JSON.stringify(value[key]) !== JSON.stringify(current[key])) || Object.keys(current).some(key => !changes.has(key) && !(key in value))) throw fail("SUPPORT_RUN_BINDING_INVALID",409);
@@ -203,10 +234,12 @@ export function createOwnerBetaCanonicalStores({ db, storageKey, now = Date.now,
         || [value.approvedAt,value.copiedAt].some(date => date !== null && (typeof date !== "string" || !Number.isFinite(Date.parse(date))))) throw fail("SUPPORT_RUN_FEEDBACK_INVALID",400);
       const nextRow = await sealed(safe(value));
       await guard({ operation: "feedback", runId: value.runId });
-      const result = await db.prepare(`UPDATE support_runs SET payload=?,updated_at=? WHERE tenant_id=${OWNER} AND run_id=? AND payload=? AND ${GUARD} AND EXISTS(SELECT 1 FROM accounts WHERE id=${OWNER} AND unetwork_subject=?)`)
-        .bind(nextRow.payload,nextRow.updated_at,value.runId,row.payload,value.subjectId).run();
-      if (result.meta?.changes !== 1) throw fail("SUPPORT_RUN_CHANGED",409);
-      return opened(await readRun(value.runId));
+      const result = await db.prepare(`UPDATE support_runs SET payload=?,updated_at=? WHERE tenant_id=${OWNER} AND run_id=? AND payload=? AND ${GUARD} AND EXISTS(SELECT 1 FROM accounts WHERE id=${OWNER} AND unetwork_subject=?)${cutoverClause}`)
+        .bind(nextRow.payload,nextRow.updated_at,value.runId,row.payload,value.subjectId,...(schedule?cutoverParams(schedule):[])).run();
+      if (result.meta?.changes !== 1) {await visible(await readRun(value.runId));throw fail(schedule&&!await activeCutover(schedule)?"OWNER_BETA_CUTOVER_REVOKED":"SUPPORT_RUN_CHANGED",409);}
+      const saved=await visible(await readRun(value.runId));
+      if (saved?.reason === "OWNER_BETA_CUTOVER_REVOKED") throw fail("OWNER_BETA_CUTOVER_REVOKED",409);
+      return saved;
     },
   });
   return Object.freeze({ resolveOwner, assertOwner, settingsStore, knowledgeStore, guideStore, runStore, counts });

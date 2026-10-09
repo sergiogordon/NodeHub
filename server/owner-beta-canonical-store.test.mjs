@@ -26,6 +26,113 @@ async function harness(t, extra = {}) {
   return { db, store, production: createD1SupportBrainStore({ db,storageKey:KEY }) };
 }
 
+const SCHEDULE = Object.freeze({cutoverRevision:"11111111-1111-4111-8111-111111111111",sourceSha:"a".repeat(40),manifestSha256:"b".repeat(64)});
+async function cutover(db, value = SCHEDULE, state = "active") {
+  // Adapter-only fixture before the separately owned migration lands. Once it
+  // lands readMigrationSql uses its real table/triggers; this remains a no-op.
+  db.exec(`CREATE TABLE IF NOT EXISTS owner_beta_executor_cutovers (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id),revision TEXT NOT NULL CHECK(length(revision)=36),
+    state TEXT NOT NULL CHECK(state IN ('active','stopped')),
+    source_sha TEXT NOT NULL CHECK(length(source_sha)=40 AND source_sha NOT GLOB '*[^0-9a-f]*'),
+    manifest_sha256 TEXT NOT NULL CHECK(length(manifest_sha256)=64 AND manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
+    approval_reference TEXT NOT NULL CHECK(length(approval_reference) BETWEEN 1 AND 200),approved_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+    CHECK(account_id='${TENANT}')) STRICT`);
+  await db.prepare("INSERT INTO automation_preferences(tenant_id,updated_at) VALUES(?,?) ON CONFLICT(tenant_id) DO NOTHING").bind(TENANT,new Date(TIME).toISOString()).run();
+  if (value) await db.prepare("INSERT INTO owner_beta_executor_cutovers(account_id,revision,state,source_sha,manifest_sha256,approval_reference,approved_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision,state=excluded.state,source_sha=excluded.source_sha,manifest_sha256=excluded.manifest_sha256,updated_at=excluded.updated_at")
+    .bind(TENANT,value.cutoverRevision,state,value.sourceSha,value.manifestSha256,"local-test-approval",new Date(TIME).toISOString(),new Date(TIME).toISOString()).run();
+}
+const scheduled = (db,extra={}) => createOwnerBetaCanonicalStores({db,storageKey:KEY,now:()=>TIME,schedulerAuthority:SCHEDULE,...extra});
+const draft = candidate => ({...candidate,reason:null,availability:"generated",deliveryPermission:"copy_only",customerDraft:"Local private scheduled reply.",dataView:{reviewed:true},provenance:{source:"local-test"}});
+
+test("scheduled claim requires exact active cutover and validates authority without affecting manual drafting", async t => {
+  const {db,store}=await harness(t);await cutover(db,null);
+  for (const invalid of [null,{}, {...SCHEDULE,extra:true},{...SCHEDULE,sourceSha:"A".repeat(40)},{...SCHEDULE,cutoverRevision:"bad"},{...SCHEDULE,manifestSha256:"bad"}])
+    assert.throws(()=>scheduled(db,{schedulerAuthority:invalid}),e=>e.code==="OWNER_BETA_CUTOVER_INVALID");
+  const scheduler=scheduled(db);
+  await assert.rejects(scheduler.runStore.claimRun(run("absent")),e=>e.code==="OWNER_BETA_CUTOVER_REVOKED");
+  for (const mismatch of [{...SCHEDULE,cutoverRevision:randomUUID()},{...SCHEDULE,sourceSha:"c".repeat(40)},{...SCHEDULE,manifestSha256:"d".repeat(64)}]) {
+    await cutover(db,mismatch);await assert.rejects(scheduler.runStore.claimRun(run("mismatch")),e=>e.code==="OWNER_BETA_CUTOVER_REVOKED");
+  }
+  await cutover(db,SCHEDULE,"stopped");await assert.rejects(scheduler.runStore.claimRun(run("stopped")),e=>e.code==="OWNER_BETA_CUTOVER_REVOKED");
+  assert.equal((await store.counts()).total,0);
+  const manual=await store.runStore.claimRun(run("manual",TIME,{ownerBetaSchedulerAuthority:SCHEDULE}));
+  assert.equal(manual.ownerBetaSchedulerAuthority,undefined);
+  assert.equal((await store.runStore.completeRun(draft(manual))).deliveryPermission,"copy_only");
+});
+
+test("stop or release revision change during proof guard atomically fences scheduled INSERT", async t => {
+  const {db,store}=await harness(t);await cutover(db);
+  for (const [suffix,change] of [["stop",()=>cutover(db,SCHEDULE,"stopped")],["revision",()=>cutover(db,{...SCHEDULE,cutoverRevision:randomUUID()})]]) {
+    await cutover(db);
+    const scheduler=scheduled(db,{guard:async ({operation})=>{assert.equal(operation,"claim");await change();}});
+    await assert.rejects(scheduler.runStore.claimRun(run(`race-${suffix}`)),e=>e.code==="OWNER_BETA_CUTOVER_REVOKED");
+    assert.equal((await store.counts()).total,0);
+  }
+});
+
+test("scheduled idempotency shares native ledger and manual factories cannot mutate scheduled runs", async t => {
+  const {db,store,production}=await harness(t);await cutover(db);
+  const scheduler=scheduled(db),candidate=run("scheduled-replay"),claimed=await scheduler.runStore.claimRun(candidate);
+  assert.deepEqual(claimed.ownerBetaSchedulerAuthority,SCHEDULE);
+  assert.equal((await scheduled(db).runStore.claimRun({...candidate,runId:"fresh-scheduled-id"})).runId,candidate.runId);
+  await assert.rejects(store.runStore.claimRun({...candidate,runId:"manual-replay"}),e=>e.code==="OWNER_BETA_CUTOVER_BINDING_INVALID");
+  await assert.rejects(store.runStore.completeRun(draft(claimed)),e=>e.code==="OWNER_BETA_CUTOVER_BINDING_INVALID");
+  assert.equal((await production.getRun(TENANT,candidate.runId)).pilotBudget.settlement,"reserved_no_refund");
+  for(let i=0;i<9;i++)await production.claimRun(run(`scheduled-daily-${i}`));
+  await assert.rejects(scheduler.runStore.claimRun(run("scheduled-daily-over")),e=>e.code==="SUPPORT_RUN_DAILY_LIMIT");
+  assert.deepEqual(await store.counts(),{total:10,daily:10});
+});
+
+test("stop during completion discards scheduled result durably and never refunds or resurrects reservation", async t => {
+  const {db,store}=await harness(t);await cutover(db);
+  const candidate=run("completion-stop");await scheduled(db).runStore.claimRun(candidate);
+  const scheduler=scheduled(db,{guard:async ({operation})=>{assert.equal(operation,"complete");await cutover(db,SCHEDULE,"stopped");}});
+  const stopped=await scheduler.runStore.completeRun(draft(candidate));
+  assert.equal(stopped.reason,"OWNER_BETA_CUTOVER_REVOKED");assert.equal(stopped.availability,"unavailable");assert.equal(stopped.deliveryPermission,"prohibited");
+  for(const key of ["customerDraft","dataView","provenance","finalReply","approvedAt","copiedAt","verifiedSentAt"])assert.equal(stopped[key],null);
+  assert.equal((await store.runStore.getRun(TENANT,candidate.runId)).reason,"OWNER_BETA_CUTOVER_REVOKED");
+  await assert.rejects(scheduled(db).runStore.claimRun({...candidate,runId:"stopped-replay"}),e=>e.code==="OWNER_BETA_CUTOVER_REVOKED");
+  await cutover(db);
+  assert.equal((await scheduled(db).runStore.completeRun(draft(candidate))).reason,"OWNER_BETA_CUTOVER_REVOKED");
+  await assert.rejects(scheduled(db).runStore.saveRun({...await scheduled(db).runStore.getRun(TENANT,candidate.runId),decision:"approved_unchanged",finalReply:"Must not revive."}),e=>e.code==="OWNER_BETA_CUTOVER_REVOKED");
+  assert.deepEqual(await store.counts(),{total:1,daily:1});
+});
+
+test("revoking an already approved scheduled draft clears approval on read, including manual readers", async t => {
+  const {db,store,production}=await harness(t);await cutover(db);
+  const unrelated=run("unrelated-production",TIME,{ownerBetaSchedulerAuthority:SCHEDULE});await production.claimRun(unrelated);
+  const scheduler=scheduled(db),candidate=run("approved-stop");await scheduler.runStore.claimRun(candidate);
+  const completed=await scheduler.runStore.completeRun(draft(candidate));
+  await scheduler.runStore.saveRun({...completed,decision:"approved_unchanged",finalReply:completed.customerDraft,approvedAt:new Date(TIME).toISOString(),copiedAt:new Date(TIME).toISOString()});
+  await cutover(db,{...SCHEDULE,sourceSha:"c".repeat(40)});
+  const stopped=await store.runStore.getRun(TENANT,candidate.runId);
+  assert.equal(stopped.reason,"OWNER_BETA_CUTOVER_REVOKED");assert.equal(stopped.deliveryPermission,"prohibited");
+  for(const key of ["customerDraft","decision","finalReply","approvedAt","copiedAt","dataView","provenance"])assert.equal(stopped[key],null);
+  assert.equal((await scheduler.runStore.findRunByIdempotency(TENANT,candidate.scopeId,candidate.idempotencyKey)).reason,"OWNER_BETA_CUTOVER_REVOKED");
+  assert.equal((await store.runStore.getRun(TENANT,unrelated.runId)).reason,"RUN_IN_PROGRESS");
+  assert.equal((await store.counts()).total,2);
+});
+
+test("feedback cutover race fails before SQL and after SQL acknowledgement without returning stale approval", async t => {
+  const {db,store}=await harness(t);await cutover(db);
+  for(const phase of ["guard","ack"]) {
+    await cutover(db);const candidate=run(`feedback-${phase}`),scheduler=scheduled(db);
+    await scheduler.runStore.claimRun(candidate);const ready=await scheduler.runStore.completeRun(draft(candidate));
+    let changed=false;
+    const observed={prepare:sql=>{
+      const statement=db.prepare(sql);
+      return {first:()=>statement.first(),bind:(...values)=>{
+        const bound=statement.bind(...values);return {...bound,run:async()=>{const result=await bound.run();if(!changed&&sql.startsWith("UPDATE support_runs")){changed=true;await cutover(db,SCHEDULE,"stopped");}return result;}};
+      }};
+    }};
+    const writer=phase==="guard"?scheduled(db,{guard:async()=>cutover(db,SCHEDULE,"stopped")}):scheduled(observed);
+    await assert.rejects(writer.runStore.saveRun({...ready,decision:"approved_unchanged",finalReply:ready.customerDraft,approvedAt:new Date(TIME).toISOString()}),e=>e.code==="OWNER_BETA_CUTOVER_REVOKED");
+    const stopped=await store.runStore.getRun(TENANT,candidate.runId);
+    assert.equal(stopped.deliveryPermission,"prohibited");assert.equal(stopped.finalReply,null);assert.equal(stopped.approvedAt,null);
+  }
+  assert.equal((await store.counts()).total,2);
+});
+
 test("existing encrypted credential and private knowledge decode with their original AAD and revision fences", async t => {
   const { db,store } = await harness(t);
   const originalSettings = createD1SupportAISettingsStore({db,storageKey:KEY});
