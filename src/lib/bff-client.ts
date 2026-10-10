@@ -223,6 +223,7 @@ export type MessageScanCoverage = {
   discoveredAt: string | null;
 };
 export type MessageScanRun = {
+  nextCursor?: string | null;
   tenantId: string;
   runId: string;
   startedBy: string;
@@ -706,6 +707,7 @@ function validateMessageScanResult(value: unknown): MessageScanResult {
   const run = value.run;
   const coverage = isRecord(run.coverage) ? run.coverage : null;
   if (typeof run.tenantId !== "string" || typeof run.runId !== "string" || typeof run.startedAt !== "string" || typeof run.updatedAt !== "string" || !["running", "completed", "partial", "failed"].includes(String(run.state)) || !coverage || !["complete", "partial", "unavailable"].includes(String(coverage.state)) || !Number.isSafeInteger(run.candidateCount) || !Number.isSafeInteger(run.processedCount)) throw new BffClientError("MESSAGE_SCAN_RESULT_INVALID", 502);
+  if (run.nextCursor != null && (typeof run.nextCursor !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(run.nextCursor))) throw new BffClientError("MESSAGE_SCAN_RESULT_INVALID", 502);
   for (const item of value.items) {
     if (!isRecord(item) || typeof item.tenantId !== "string" || typeof item.runId !== "string" || typeof item.dedupeKey !== "string" || !["drafts_ready", "needs_you", "waiting"].includes(String(item.state)) || typeof item.summary !== "string" || !Number.isSafeInteger(item.unreadCount)) throw new BffClientError("MESSAGE_SCAN_RESULT_INVALID", 502);
   }
@@ -735,6 +737,10 @@ async function messageScanRequest(path: string, method: "GET" | "POST", body: ob
 
 export function startMessageScan(fetcher?: typeof fetch, signal?: AbortSignal) {
   return messageScanRequest("/api/licenses/messaging/scan", "POST", {}, fetcher, signal);
+}
+
+export function continueMessageScan(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {
+  return messageScanRequest("/api/licenses/messaging/scan", "POST", { runId }, fetcher, signal);
 }
 
 export function getMessageScanStatus(runId: string, fetcher?: typeof fetch, signal?: AbortSignal) {

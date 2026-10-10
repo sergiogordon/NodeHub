@@ -191,6 +191,7 @@ export function createMessageScanStore({ now = Date.now, maxRuns = MESSAGE_SCAN_
       state: "running",
       mode: text(mode, "scan", 32),
       coverage: normalizeCoverage(coverage),
+      nextCursor: null,
       candidateCount: 0,
       processedCount: 0,
       draftCount: 0,
@@ -219,6 +220,12 @@ export function createMessageScanStore({ now = Date.now, maxRuns = MESSAGE_SCAN_
     if (next.coverage !== undefined) next.coverage = normalizeCoverage(next.coverage);
     for (const field of ["candidateCount", "processedCount", "draftCount", "reviewCount", "escalationCount", "noActionCount", "failureCount", "skippedCount"]) if (next[field] !== undefined) next[field] = count(next[field]);
     if (next.state !== undefined && !MESSAGE_SCAN_STATES.includes(next.state)) throw error("MESSAGE_SCAN_STATE_INVALID");
+    if (next.state === "running") {
+      const other = active.get(tenantId);
+      if (other && other !== runId) throw error("MESSAGE_SCAN_ALREADY_RUNNING", 409);
+      active.set(tenantId, runId);
+      next.completedAt = null;
+    }
     Object.assign(record, next, { updatedAt: iso(now) });
     if (TERMINAL.has(record.state)) {
       record.completedAt ??= iso(now);
@@ -380,8 +387,14 @@ export function createMessageScanService({ store = createMessageScanStore(), dis
       audit("message_scan_completed", tenantId, { state: "failed", coverage: "unavailable" });
       throw cause;
     }
-    const filtered = retryFailed ? discovery.candidates : discovery.candidates;
-    store.updateRun({ tenantId, runId: run.runId, patch: { coverage: discovery.coverage, candidateCount: filtered.length } });
+    // A page can consist entirely of archived rows. Its cursor still advances
+    // discovery; zero candidates do not establish an empty inbox.
+    const filtered = discovery.candidates.filter(candidate => !store.listItems({ tenantId, runId: run.runId }).some(item => item.dedupeKey === candidate.dedupeKey));
+    if (discovery.nextCursor && context?.messageCursor && discovery.nextCursor <= context.messageCursor) {
+      store.updateRun({ tenantId, runId: run.runId, patch: { state: "failed", errorCode: "MESSAGE_SCAN_CURSOR_STALLED" } });
+      throw error("MESSAGE_SCAN_CURSOR_STALLED", 502);
+    }
+    store.updateRun({ tenantId, runId: run.runId, patch: { coverage: discovery.coverage, candidateCount: run.candidateCount + filtered.length } });
     audit("message_scan_discovered", tenantId, { state: discovery.coverage.state, quantity: filtered.length });
 
     let next = 0;
@@ -438,15 +451,26 @@ export function createMessageScanService({ store = createMessageScanStore(), dis
       : discovery.coverage.state === "complete" ? "completed"
         : discovery.coverage.state === "partial" || final.processedCount > 0 ? "partial" : "failed";
     const errorCode = discovery.coverage.state === "complete" ? null : code(discovery.coverage.reason, "MESSAGE_SCAN_DISCOVERY_INCOMPLETE");
-    const completed = store.updateRun({ tenantId, runId: run.runId, patch: { state, coverage: discovery.coverage, errorCode } });
+    const completed = store.updateRun({ tenantId, runId: run.runId, patch: { state, coverage: discovery.coverage, errorCode, nextCursor: discovery.nextCursor } });
     audit("message_scan_completed", tenantId, { state });
-    return { run: completed, items: outcomes.filter(Boolean).map(clone), nextCursor: discovery.nextCursor };
+    return { run: completed, items: store.listItems({ tenantId, runId: run.runId }), nextCursor: discovery.nextCursor };
   }
 
   function start({ tenantId, startedBy, mode = "scan", context = null } = {}) {
     const run = store.createRun({ tenantId, startedBy, mode, runId: typeof runId === "function" ? runId() : runId, coverage: { state: "unavailable", reason: "SCAN_IN_PROGRESS" } });
     audit("message_scan_started", tenantId, { state: "running" });
     const result = execute(run, { context }).catch(cause => { throw cause; });
+    return { ...run, result };
+  }
+
+  async function startContinuation({ tenantId, startedBy, runId: previousRunId, context = null } = {}) {
+    const previous = store.readRun({ tenantId, runId: previousRunId });
+    if (previous.mode !== "scan" || previous.startedBy !== startedBy || previous.state === "running" || !previous.nextCursor) throw error("MESSAGE_SCAN_NOT_RESUMABLE", 409);
+    // The client selects a tenant-owned run, never an arbitrary provider cursor.
+    const run = store.claimContinuation
+      ? await store.claimContinuation({ tenantId, runId: previousRunId, cursor: previous.nextCursor })
+      : store.updateRun({ tenantId, runId: previousRunId, patch: { state: "running", errorCode: null } });
+    const result = execute(run, { context: { ...context, messageCursor: previous.nextCursor } });
     return { ...run, result };
   }
 
@@ -474,7 +498,7 @@ export function createMessageScanService({ store = createMessageScanStore(), dis
     return { run, items: store.listItems({ tenantId, runId: scanRunId }) };
   }
 
-  return Object.freeze({ start, scan, startRetry, retry, execute, status, store });
+  return Object.freeze({ start, scan, startContinuation, startRetry, retry, execute, status, store });
 }
 
 export function parseMessageScanStatusQuery(params = new URLSearchParams()) {

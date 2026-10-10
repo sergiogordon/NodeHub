@@ -840,7 +840,7 @@ test("Messages is an inbox-first triage workspace with inspectable evidence and 
   // The inbox has explicit operational filters and a manual account-wide scan;
   // it does not imply that the current provider page is the whole queue.
   assert.doesNotMatch(inbox, /Draft and review unread/);
-  for (const label of ["Needs reply", "Waiting", "All conversations", "Prepare all drafts", "Refresh"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
+  for (const label of ["Needs reply", "Waiting", "All conversations", "Scan unread conversations", "Refresh"]) assert.match(inbox, new RegExp(label.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")));
   assert.match(inbox, /Recent conversations load automatically when connected/);
   assert.doesNotMatch(inbox, /Reply triage queue|Prepare replies for this queue|Current page · max 12|does not scan thousands of licenses/);
   const workspaceSource = readFileSync(new URL("../src/components/messages-workspace.tsx", import.meta.url), "utf8");

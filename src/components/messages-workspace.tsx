@@ -3,7 +3,7 @@ import { requestCommunitySummary } from "../lib/broadcast-community";
 import { useMessageInbox, type InboxItem } from '../lib/message-inbox';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, LoaderCircle, Megaphone, MessageSquare, RefreshCw, Search, X } from "lucide-react";
-import { getMessageScanStatus, startMessageScan, retryMessageScan, type AccountStatus, type LicensesOverview, type MessageAssistItem, type MessageScanResult } from "../lib/bff-client";
+import { getMessageScanStatus, continueMessageScan, startMessageScan, retryMessageScan, type AccountStatus, type LicensesOverview, type MessageAssistItem, type MessageScanResult } from "../lib/bff-client";
 import { formatTimestampUtc } from "../lib/reward-format";
 import type { HistoryContext } from "./license-history";
 import { LicenseMessaging } from "./license-messaging";
@@ -126,15 +126,20 @@ function ConversationRow({ item, target, selected, busy, onSelect }: { item: Sca
 
 function ScanNotice({ scan, onRetry, onRetryFailed }: { scan: ScanState; onRetry: () => void; onRetryFailed?: () => void }) {
   if (scan.status === "idle") return null;
-  if (scan.status === "loading") return <p className="message-coverage-note" role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Preparing account conversation drafts…</p>;
+  if (scan.status === "loading") return <p className="message-coverage-note" role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />Scanning unread conversations…</p>;
   if (scan.status === "error") return <div className="message-inline-error" role="alert"><span>{scan.error ?? "The message scan could not be completed."}</span><Button size="sm" variant="outline" onClick={onRetry}><RefreshCw size={14} aria-hidden="true" />{scan.data?.run.state === "running" ? "Retry status" : "Retry scan"}</Button></div>;
   const run = scan.data?.run;
   if (!run) return null;
-  const coverage = run.coverage.state === "complete" ? "complete account summary" : run.coverage.state === "partial" ? "partial provider coverage" : "account-wide discovery not returned";
-  return <div className="message-coverage-note" role="status"><span>Scan {run.state} · {run.processedCount.toLocaleString()} of {run.candidateCount.toLocaleString()} processed · {coverage}{run.coverage.reason ? ` (${run.coverage.reason})` : ""}</span>{run.failureCount > 0 && onRetryFailed && <Button size="sm" variant="outline" onClick={onRetryFailed}><RefreshCw size={14} aria-hidden="true" />Retry failed ({run.failureCount})</Button>}</div>;
+  const coverage = run.coverage.state === "complete" ? "all unread pages checked" : run.nextCursor ? "more pages remain" : "provider coverage incomplete";
+  const progress = run.candidateCount === 0
+    ? run.coverage.state === "complete" ? "No active unread conversations found" : "No active conversations found yet"
+    : `${run.processedCount.toLocaleString()} conversations checked`;
+  const label = run.nextCursor ? "Continue scan" : "Retry scan";
+  return <div className="message-coverage-note" role="status"><span>{progress} · {coverage}.</span>{run.coverage.state !== "complete" && <Button size="sm" variant="outline" onClick={onRetry}>{label}</Button>}{run.failureCount > 0 && onRetryFailed && <Button size="sm" variant="outline" onClick={onRetryFailed}><RefreshCw size={14} aria-hidden="true" />Retry failed ({run.failureCount})</Button>}</div>;
 }
 
 export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRetryAccount, licenses, licensesMissing = [], licensesLoading: _licensesLoading = false, targetPagination, historyContext, communityAvailable = false }: { communityAvailable?: boolean; data?: AccountStatus | null; missing: string[]; scopeKey?: string; accountError?: string | null; onRetryAccount?: () => void; licenses?: LicensesOverview | null; licensesMissing?: string[]; licensesLoading?: boolean; targetPagination?: ReactNode; historyContext?: HistoryContext }) {
+  const batchEntryRequest = useRef(crypto.randomUUID());
   const [batchAvailable, setBatchAvailable] = useState(false);
   useEffect(() => {
     setBatchAvailable(false);
@@ -223,6 +228,7 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
   }, []);
   const pollScanStatus = useCallback(async (runId: string, controller: AbortController, identity: string | undefined, restoring = false) => {
     let polls = 0;
+    let pages = 0;
     while (!controller.signal.aborted) {
       try {
         const result = await getMessageScanStatus(runId, undefined, controller.signal);
@@ -230,13 +236,24 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
         // A failed discovery from the old manual-only inbox has no reusable
         // results. Do not revive its warning beside successfully loaded history.
         // Active runs and useful saved drafts still resume normally.
-        if (restoring && result.run.state !== "running" && result.run.coverage.state !== "complete" && result.items.length === 0) {
+        if (restoring && !result.run.nextCursor && result.run.state !== "running" && result.run.coverage.state !== "complete" && result.items.length === 0) {
           setScan({ status: "idle", data: null, error: null });
           clearSavedRun();
           return;
         }
         applyScanResult(result, identity);
-        if (result.run.state !== "running") return;
+        if (result.run.state !== "running") {
+          // Each request handles only one provider page. Pause/reload never
+          // starts another page; resuming reauthorizes the current session.
+          if (!restoring && result.run.nextCursor && result.run.state === "partial" && pages++ < 25) {
+            const continued = await continueMessageScan(runId, undefined, controller.signal);
+            if (controller.signal.aborted) return;
+            applyScanResult(continued, identity);
+            polls = 0;
+            continue;
+          }
+          return;
+        }
         polls += 1;
         if (polls >= 60) {
           setScan({ status: "error", data: result, error: "The saved message scan is still running; retry status before treating the inbox as empty." });
@@ -249,13 +266,14 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
       } catch (error) {
         if (!controller.signal.aborted) {
           const status = typeof error === "object" && error !== null && "status" in error ? Number(error.status) : null;
+          if (status === 401) historyContext?.onUnauthorized();
           if (status === 404) clearSavedRun();
           setScan({ status: "error", data: null, error: "The saved message scan status is unavailable; retry status." });
         }
         return;
       }
     }
-  }, [applyScanResult, clearSavedRun]);
+  }, [applyScanResult, clearSavedRun, historyContext?.onUnauthorized]);
 
   useEffect(() => () => scanController.current?.abort(), []);
   useEffect(() => {
@@ -294,11 +312,12 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
   const scanMessages = useCallback(async () => {
     if (!historyContext || scan.status === "loading") return;
     scanController.current?.abort();
-    clearSavedRun();
+    const resumable = scan.data?.run.nextCursor ? scan.data.run.runId : null;
+    if (!resumable) clearSavedRun();
     const controller = new AbortController(); scanController.current = controller;
-    setScan({ status: "loading", data: null, error: null }); setScanAttempt(value => value + 1);
+    setScan({ status: "loading", data: scan.data, error: null }); setScanAttempt(value => value + 1);
     try {
-      const result = await startMessageScan(undefined, controller.signal);
+      const result = resumable ? await continueMessageScan(resumable, undefined, controller.signal) : await startMessageScan(undefined, controller.signal);
       if (controller.signal.aborted) return;
       applyScanResult(result, historyContext.identity);
       savedRunId.current = result.run.runId;
@@ -306,9 +325,10 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
       if (result.run.state === "running") void pollScanStatus(result.run.runId, controller, historyContext.identity);
     } catch (error) {
       if (controller.signal.aborted) return;
-      setScan({ status: "error", data: null, error: error instanceof Error ? error.message : "The message scan could not be completed." });
+      if (typeof error === "object" && error !== null && "status" in error && error.status === 401) historyContext.onUnauthorized();
+      setScan({ status: "error", data: scan.data, error: error instanceof Error ? error.message : "The message scan could not be completed." });
     }
-  }, [applyScanResult, clearSavedRun, historyContext, pollScanStatus, scan.status]);
+  }, [applyScanResult, clearSavedRun, historyContext, pollScanStatus, scan.status, scan.data]);
 
   const retryFailed = useCallback(async () => {
     if (!historyContext || !lastScanRunId || scan.status === "loading") return;
@@ -360,13 +380,15 @@ export function MessagesWorkspace({ data, missing, scopeKey, accountError, onRet
         <button type="button" className="license-action-toolbar-item" disabled={!historyContext || inbox.loading || conversationBusy} onClick={() => void inbox.refresh()}><RefreshCw size={14} aria-hidden="true" />Refresh</button>
         {communityAvailable && communityReviews !== null && communityReviews > 0 && <a className="license-action-toolbar-item" href="#/community-manager">Community Manager reviews ({communityReviews})</a>}
         {mode !== "batch" && <>
-          {batchAvailable && <button type="button" className="license-action-toolbar-item" onClick={() => setMode("batch")} disabled={!historyContext || conversationBusy}><MessageSquare size={14} aria-hidden="true" />Draft and review unread</button>}
-          <button type="button" className="license-action-toolbar-item" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}>{scan.status === "loading" ? "Scanning…" : "Prepare all drafts"}</button>
+          {batchAvailable && <button type="button" className="license-action-toolbar-item" onClick={() => { batchEntryRequest.current = crypto.randomUUID(); setMode("batch"); }} disabled={!historyContext || conversationBusy}><MessageSquare size={14} aria-hidden="true" />Draft and review unread</button>}
+          <button type="button" className="license-action-toolbar-item" onClick={() => void scanMessages()} disabled={!historyContext || scan.status === "loading" || conversationBusy}>{scan.status === "loading" ? "Scanning…" : scan.data?.run.nextCursor ? "Continue scan" : "Scan unread conversations"}</button>
+          {scan.status === "loading" && <button type="button" className="license-action-toolbar-item" onClick={() => { scanController.current?.abort(); setScan(current => ({ ...current, status: "complete" })); }}>Pause after this page</button>}
           {historyContext && <button ref={broadcastTriggerRef} type="button" className="license-action-toolbar-item" disabled={conversationBusy} onClick={() => setMode(mode === "broadcast" ? "inbox" : "broadcast")} aria-pressed={mode === "broadcast"}><Megaphone size={14} aria-hidden="true" />{mode === "broadcast" ? "Back to messages" : "New broadcast"}</button>}
         </>}
       </div>
     </div>
-    {mode === "batch" && historyContext ? <MessageDraftBatch key={historyContext.identity} history={historyContext} onClose={() => setMode("inbox")} onSent={() => void inbox.refresh()} /> : mode === "broadcast" && historyContext ? <section ref={broadcastRef} tabIndex={-1} className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
+    {mode === "inbox" && <p className="message-coverage-note">Scan unread conversations checks the inbox and prepares local policy suggestions.{batchAvailable ? " Draft and review unread creates AI replies for your review, subject to consent and budget. Neither sends messages." : " Review suggestions before replying."}</p>}
+    {mode === "batch" && historyContext ? <MessageDraftBatch key={historyContext.identity} entryRequestId={batchEntryRequest.current} history={historyContext} onClose={() => setMode("inbox")} onSent={() => void inbox.refresh()} /> : mode === "broadcast" && historyContext ? <section ref={broadcastRef} tabIndex={-1} className="message-broadcast-mode" aria-label="New broadcast"><MessageBroadcastPanel key={`${historyContext.identity}:broadcast`} identity={historyContext.identity} revision={historyContext.revision} onUnauthorized={historyContext.onUnauthorized} onClose={() => setMode("inbox")} /></section> : <>
 
       <div className="message-inbox-split">
         <aside className="message-inbox-list" aria-label="Conversation list">

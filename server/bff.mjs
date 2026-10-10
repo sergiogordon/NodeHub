@@ -2435,6 +2435,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       try {
         const isStatus = url.pathname === MESSAGE_SCAN_STATUS_ROUTE;
         const isRetry = url.pathname === MESSAGE_SCAN_RETRY_ROUTE;
+        if (!isStatus && messageScanStore.kind === "d1" && !messageScanStore.continuationAvailable) throw new ProviderError("MESSAGE_SCAN_STORAGE_NOT_READY", 503);
         if (fixtureRequest) {
           if (!demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
           const tenantId = fixtureSession.tenantId ?? fixtureSession.subjectId;
@@ -2449,8 +2450,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             let body = {};
             if (/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) body = await readJsonBody(req, 8 * 1024);
             if (body && typeof body !== "object" || Array.isArray(body)) throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
+            if (Object.keys(body).some(key => key !== "runId") || body.runId !== undefined && typeof body.runId !== "string") throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
             const started = isRetry
               ? messageScan.startRetry({ tenantId, startedBy: fixtureSession.subjectId, runId: body.runId, context: sessionContext })
+              : body.runId ? await messageScan.startContinuation({ tenantId, startedBy: fixtureSession.subjectId, runId: body.runId, context: sessionContext })
               : messageScan.start({ tenantId, startedBy: fixtureSession.subjectId, context: sessionContext });
             const { result: execution, ...run } = started;
             scheduleMessageScanExecution(req, execution);
@@ -2476,9 +2479,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             const body = await readJsonBody(req, 8 * 1024);
             if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
             await messageScanStore.refreshActiveTenant?.({ tenantId });
-            if (isRetry && typeof body.runId === "string") await messageScanStore.refreshRun?.({ tenantId, runId: body.runId });
+            if (typeof body.runId === "string") await messageScanStore.refreshRun?.({ tenantId, runId: body.runId });
+            if (Object.keys(body).some(key => key !== "runId") || body.runId !== undefined && typeof body.runId !== "string") throw new ProviderError("MESSAGE_SCAN_REQUEST_INVALID", 400);
             const started = isRetry
               ? messageScan.startRetry({ tenantId, startedBy: session.subjectId, runId: body.runId, context: sessionContext })
+              : body.runId ? await messageScan.startContinuation({ tenantId, startedBy: session.subjectId, runId: body.runId, context: sessionContext })
               : messageScan.start({ tenantId, startedBy: session.subjectId, context: sessionContext });
             const { result: execution, ...run } = started;
             scheduleMessageScanExecution(req, execution);
