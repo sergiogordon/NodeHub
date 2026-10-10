@@ -52,6 +52,8 @@ function errorText(error: unknown) {
 // precise reason (opt-in required, invalid audience) instead of the generic line.
 function readErrorText(resource: Resource<LicenseBroadcastAudienceData> | null) {
   if (!resource) return "";
+  if (resource.errorCode === "BFF_INVALID_JSON" || resource.errorCode === "BFF_ENVELOPE_INVALID") return "The server returned an unreadable broadcast audience response. Retry audience resolution; if it keeps failing, share the diagnostic code with your NodeHub administrator. Nothing has been sent.";
+  if (!resource.errorCode || resource.errorCode === "MESSAGING_BROADCAST_REQUEST_FAILED" || resource.errorCode === "BFF_READ_FAILED") return "NodeHub could not resolve this account’s broadcast audience. Retry audience resolution; nothing has been sent.";
   return licenseMessagingErrorMessage(resource.errorCode ?? "MESSAGING_BROADCAST_AUDIENCE_INVALID");
 }
 
@@ -99,12 +101,16 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
   // The exact text the server bound to the review, held apart from live state so
   // the confirmation dialog can never show or submit a different message.
   const reviewedText = useRef("");
+  const reviewedAudienceKey = useRef("");
   const confirmDialog = useRef<HTMLDialogElement>(null);
   const confirmCheckbox = useRef<HTMLInputElement>(null);
   const confirmTrigger = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
+  const commandBusy = useRef(false);
   const audienceKey = [identity, audience, revision, attempt].join(":");
+  const activeAudienceKey = useRef(audienceKey);
+  activeAudienceKey.current = audienceKey;
   const current = resource?.identity === audienceKey ? resource : null;
   // Switching audiences drops the previous selection instead of showing it as
   // the new one, so an unread audience is "loading", never a failed read.
@@ -117,7 +123,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
   const recipients = complete ? data?.counts.eligible ?? 0 : 0;
   const sending = busy || send.phase === "sending";
   const message = draft.trim();
-  const canReview = recipients > 0 && message.length > 0 && !sending;
+  const canReview = recipients > 0 && message.length > 0 && !sending && !resolving;
   const exclusions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const entry of data?.exclusions ?? []) counts.set(entry.reason, (counts.get(entry.reason) ?? 0) + entry.count);
@@ -125,6 +131,11 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
   }, [data]);
 
   useEffect(() => startResourceRead(audienceKey, signal => getLicenseBroadcastAudience(audience, undefined, signal), setResource, onUnauthorized), [audienceKey, audience, onUnauthorized]);
+  useEffect(() => {
+    request.current?.abort();
+    commandBusy.current = false;
+    setBusy(false); setConfirmationOpen(false); setPreview(null); setConfirmed(false);
+  }, [audienceKey]);
   useEffect(() => () => request.current?.abort(), []);
   // The native dialog owns the focus trap, the backdrop, and Escape; this only
   // opens it and moves focus onto the confirm control inside.
@@ -151,21 +162,30 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
     setSend({ phase: "idle" });
     setNotice("");
   };
+  const retryAudience = () => {
+    if (resolving || sending) return;
+    // Invalidate a prepared review before replacing its eligibility snapshot.
+    setConfirmationOpen(false); setPreview(null); setConfirmed(false); setNotice("");
+    setAttempt(value => value + 1);
+  };
   const review = async () => {
-    if (!canReview) return;
+    if (!canReview || commandBusy.current) return;
+    commandBusy.current = true;
+    const reviewKey = audienceKey;
     const controller = new AbortController(); request.current = controller;
     setBusy(true); setNotice(""); setPreview(null); setConfirmed(false);
     try {
       const value = await previewLicenseBroadcast(audience, message, controller.signal);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || activeAudienceKey.current !== reviewKey) return;
       reviewedText.current = message;
+      reviewedAudienceKey.current = reviewKey;
       setPreview(value);
       window.requestAnimationFrame(() => reviewHeading.current?.focus({ preventScroll: true }));
     } catch (error) {
-      if (!controller.signal.aborted) { setNotice(errorText(error)); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); }
+      if (!controller.signal.aborted && activeAudienceKey.current === reviewKey) { setNotice(errorText(error)); if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized(); }
     } finally {
-      if (request.current === controller) request.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (request.current === controller) { request.current = null; commandBusy.current = false; }
+      if (!controller.signal.aborted && activeAudienceKey.current === reviewKey) setBusy(false);
     }
   };
   // Escape (the dialog's own cancel event) and Cancel both leave the review and
@@ -179,7 +199,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
     else setPendingFocus("trigger");
   };
   const sendConfirmed = async () => {
-    if (!preview || !confirmed || sending) return;
+    if (!preview || !confirmed || sending || reviewedAudienceKey.current !== activeAudienceKey.current) return;
     const controller = new AbortController(); request.current = controller;
     setBusy(true); setNotice(""); setSend({ phase: "sending" }); setConfirmationOpen(false);
     try {
@@ -204,7 +224,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
     <CardHeader className="message-panel-header">
       <div>
         <CardTitle className="flex items-center gap-2"><Megaphone size={16} aria-hidden="true" />Broadcast to ULOs</CardTitle>
-        <p className="panel-note mt-1">NodeHub selects the licenses on the server from your account. Choose which audience to select, review the resolved list, then review one message.</p>
+        <p className="panel-note mt-1">Choosing an audience automatically resolves eligible licenses on the server for your account. Review the count, then prepare one message.</p>
       </div>
       <div className="message-broadcast-header-actions">
         {data && <Badge variant={complete ? "info" : "warning"}>{complete ? "Audience resolved" : "Audience incomplete"}</Badge>}
@@ -225,7 +245,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
         {!resolving && data && <div className="message-broadcast-count" role="status" aria-live="polite"><AudienceSummary data={data} exclusions={exclusions} /></div>}
         {blocked && <div className="message-broadcast-blocked" role="alert"><AlertTriangle size={16} aria-hidden="true" /><div><p>{readErrorText(current) || "NodeHub could not resolve which licenses qualify for this audience."}</p><p className="message-broadcast-blocked-note">A broadcast cannot be prepared until the server resolves this audience.</p></div></div>}
         <div className="message-broadcast-read-actions">
-          <Button size="sm" variant="outline" disabled={resolving || sending} onClick={() => setAttempt(value => value + 1)}><RefreshCw size={14} aria-hidden="true" />{data ? "Refresh selected licenses" : "Select eligible licenses"}</Button>
+          <Button size="sm" variant="outline" disabled={resolving || sending} onClick={retryAudience}><RefreshCw size={14} aria-hidden="true" />{resolving ? "Resolving audience…" : data ? "Refresh audience" : "Retry audience resolution"}</Button>
           {current?.errorCode && <span className="message-broadcast-code">{current.errorCode}</span>}
         </div>
       </section>
@@ -238,7 +258,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
       </div> : send.phase === "unconfirmed" ? <div className="message-broadcast-outcome is-uncertain" role="alert">
         <div className="message-broadcast-outcome-heading"><AlertTriangle size={17} aria-hidden="true" /><div><h3>Outcome not confirmed</h3><p>The upstream result could not be verified. Do not retry automatically — refresh the account message history and confirm what was delivered.</p></div></div>
         <div className="message-broadcast-read-actions"><Button size="sm" variant="outline" onClick={reset}><RefreshCw size={14} aria-hidden="true" />Start over</Button></div>
-      </div> : preview ? <section className="message-review message-broadcast-review" aria-label="Review broadcast before sending">
+      </div> : preview && reviewedAudienceKey.current === audienceKey ? <section className="message-review message-broadcast-review" aria-label="Review broadcast before sending">
         <div className="message-review-heading"><ShieldCheck size={18} aria-hidden="true" /><div><h3 ref={reviewHeading} tabIndex={-1}>Reviewed broadcast</h3><p>{preview.recipientCount.toLocaleString()} selected {preview.recipientCount === 1 ? "recipient" : "recipients"} are bound to this exact text in a single-use review. No wallet signature or transaction is involved.</p></div></div>
         <blockquote>{reviewedText.current}</blockquote>
         <p className="message-review-meta">{preview.messageLength.toLocaleString()} characters · {LICENSE_BROADCAST_AUDIENCES.find(option => option.id === preview.audience.id)?.label ?? "Selected audience"} · reviewed {preview.counts.excluded.toLocaleString()} excluded · review expires {formatTimestampUtc(preview.expiresAt)} UTC</p>

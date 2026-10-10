@@ -296,6 +296,10 @@ export function createMessagingBroadcast({
       recipients.push({ licenseId: result.licenseId, alias: result.alias });
     }
 
+    // Account reads can outlive logout or a session replacement. Never publish
+    // their recipients or bind a review to a session that is no longer current.
+    if (!communityPage && await currentSession(context) !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+
     const truncated = total > checked.length;
     const coverageState = truncated || unresolved > 0 ? "partial" : "complete";
     const coverageReason = truncated && unresolved > 0 ? "audience_truncated_and_unresolved"

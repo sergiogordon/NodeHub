@@ -1354,6 +1354,10 @@ export function licenseMessagingErrorMessage(code: string) {
     MESSAGING_BROADCAST_QUERY_INVALID: "NodeHub rejected the broadcast selection request. Nothing was sent.",
     MESSAGING_BROADCAST_REQUEST_INVALID: "NodeHub rejected this broadcast request. Refresh the resolved audience and try again.",
     MESSAGING_BROADCAST_SOURCE_INVALID: "NodeHub could not read the license inventory behind this audience. Nothing was sent.",
+    MESSAGING_BROADCAST_REQUEST_FAILED: "NodeHub could not resolve this account’s broadcast audience. Retry audience resolution; nothing has been sent.",
+    BFF_READ_TIMEOUT: "Audience resolution took too long. Retry audience resolution; nothing has been sent.",
+    BFF_READ_FAILED: "The account read could not be completed. Retry; nothing has been sent.",
+    BFF_ACCESS_BLOCKED: "The deployment’s access gate blocked this account read. Retrying cannot resolve an access denial; contact your NodeHub administrator. Nothing has been sent.",
     MESSAGING_BROADCAST_RESULT_INVALID: "NodeHub could not verify the broadcast result. Check the account message history before retrying.",
     APP_ROUTE_NOT_FOUND: "Broadcasting is not available on this NodeHub deployment yet. Nothing was sent.",
     UPSTREAM_SUBJECT_MISMATCH: "Unetwork returned messaging eligibility for a different account. NodeHub stopped this request; nothing was sent.",
@@ -1393,6 +1397,7 @@ export async function readEnvelope<T>(path: string, fetcher: typeof fetch = fetc
       body = await response.json();
     } catch (error) {
       if (controller.signal.aborted) throw error;
+      if (response.status === 403) throw new BffClientError("BFF_ACCESS_BLOCKED", 403);
       throw new BffClientError("BFF_INVALID_JSON", 502);
     }
     if (!body || typeof body !== "object") throw new BffClientError("BFF_ENVELOPE_INVALID", response.status || 502);

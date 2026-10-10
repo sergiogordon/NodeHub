@@ -348,6 +348,28 @@ test("the audience read is rate limited per session", async () => {
   await assert.rejects(envelope(service, BOUND), { code: "MESSAGING_BROADCAST_RATE_LIMITED", status: 429 });
 });
 
+test("audience and preview refuse a session replacement during provider reads", async () => {
+  for (const operation of ["audience", "preview"]) {
+    let active = session;
+    const service = createMessagingBroadcast({
+      sessions: { requireSession: async () => active },
+      readMessagingOptIn: async () => true,
+      readLicenseIdentities: async () => [identity("license-a", "Alpha")],
+      readMessagingEligibility: async () => { active = { ...session }; return [eligible("ulo-1")]; },
+    });
+    await assert.rejects(operation === "audience" ? envelope(service, ALL_ULOS) : service.preview({}, { audience: ALL_ULOS, body: "Fresh review" }), { code: "SIGN_IN_REQUIRED", status: 401 });
+  }
+});
+
+test("preview freshly resolves eligibility after the displayed audience becomes stale", async () => {
+  const eligibility = { "license-a": [eligible("ulo-1")] };
+  const { service } = harness({ identities: [identity("license-a", "Alpha")], eligibility });
+  assert.equal((await envelope(service, ALL_ULOS)).data.counts.eligible, 1);
+  // The harness reads this object live; an old audience must not bypass a new opt-out.
+  eligibility["license-a"] = [ineligible("THEIR_OPT_IN_REQUIRED")];
+  await assert.rejects(service.preview({}, { audience: ALL_ULOS, body: "No stale audience" }), { code: "MESSAGING_BROADCAST_EMPTY_AUDIENCE", status: 409 });
+});
+
 test("fixture mode serves the audience and still refuses to send", async (t) => {
   const { createBffServer } = await import("./bff.mjs");
   const origin = "http://localhost:5173";

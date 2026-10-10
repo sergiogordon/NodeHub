@@ -18,15 +18,17 @@ export function MessageDraftBatch({ history, entryRequestId, onClose, onSent }: 
   const adopt = useCallback((value: DraftBatch | null) => { if (alive.current) setBatch(previous => !value || !previous || value.batchId !== previous.batchId || value.revision >= previous.revision ? value : previous); }, []);
   const selectionEpoch = useRef(0), batchEpoch = useRef(0);
   const selectedRef = useRef(selected); selectedRef.current = selected;
-  const refresh = useCallback(async () => { try { const epoch = batchEpoch.current; const requestedItem = selectedRef.current; const result = await requestDraftBatch(null, requestedItem ?? undefined); if (epoch !== batchEpoch.current) return; if (requestedItem && selectedRef.current === requestedItem && alive.current) setRun(result.run); adopt(result.batch); } catch (e) { report(e); } finally { if (alive.current) setLoading(false); } }, [adopt, report]);
+  const refresh = useCallback(async () => { if (running.current) return; try { const epoch = batchEpoch.current; const requestedItem = selectedRef.current; const result = await requestDraftBatch(null, requestedItem ?? undefined); if (epoch !== batchEpoch.current || !alive.current) return; if (requestedItem && selectedRef.current === requestedItem) setRun(result.run); adopt(result.batch); } catch (e) { report(e); } finally { if (alive.current) setLoading(false); } }, [adopt, report]);
   const entryEpoch = useRef(0);
   useEffect(() => {
     alive.current = true; running.current = true;
     const epoch = ++entryEpoch.current;
+    ++batchEpoch.current; ++selectionEpoch.current; selectedRef.current = null;
+    setSelected(null); setRun(null);
     setBusy(true);
     void enterDraftReview({ requestId: entryRequestId, active: () => alive.current && running.current && entryEpoch.current === epoch,
       onBatch: adopt, onDraft: (item, result) => { selectedRef.current = item.itemId; setSelected(item.itemId); setRun(result.run); },
-    }).catch(report).finally(() => { if (alive.current && entryEpoch.current === epoch) { running.current = false; setBusy(false); setLoading(false); } });
+    }).catch(e => { if (entryEpoch.current === epoch) report(e); }).finally(() => { if (alive.current && entryEpoch.current === epoch) { running.current = false; setBusy(false); setLoading(false); } });
     return () => { alive.current = false; running.current = false; ++entryEpoch.current; if (editTimer.current !== null) window.clearTimeout(editTimer.current); };
   }, [entryRequestId, adopt, report]);
   const flushEdit = async () => {
@@ -69,12 +71,16 @@ export function MessageDraftBatch({ history, entryRequestId, onClose, onSent }: 
   };
   const beginNew = async () => {
     if (running.current || busy || editorBusy) return;
+    const epoch = ++entryEpoch.current;
+    ++batchEpoch.current; ++selectionEpoch.current; selectedRef.current = null;
+    running.current = true; setBusy(true);
     try {
-      await flushEdit(); running.current = true; setBusy(true); setError(''); setSelected(null); setRun(null);
-      await enterDraftReview({ requestId: crypto.randomUUID(), forceNew: true, active: () => alive.current && running.current,
+      await flushEdit(); setError(''); setSelected(null); setRun(null);
+      if (!alive.current || !running.current || entryEpoch.current !== epoch) return;
+      await enterDraftReview({ requestId: crypto.randomUUID(), forceNew: true, active: () => alive.current && running.current && entryEpoch.current === epoch,
         onBatch: adopt, onDraft: (item, result) => { selectedRef.current = item.itemId; setSelected(item.itemId); setRun(result.run); },
       });
-    } catch (e) { report(e); } finally { running.current = false; if (alive.current) setBusy(false); }
+    } catch (e) { if (entryEpoch.current === epoch) report(e); } finally { if (alive.current && entryEpoch.current === epoch) { running.current = false; setBusy(false); } }
   };
   const control = async (action: 'pause' | 'resume' | 'cancel') => {
     if (!batch) return; running.current = false; setError('');
@@ -82,18 +88,18 @@ export function MessageDraftBatch({ history, entryRequestId, onClose, onSent }: 
     catch (e) { report(e); }
   };
   const select = async (item: DraftBatchItem) => {
-    if (editorBusy || busy) return; setError(''); const epoch = ++selectionEpoch.current, requestedBatchEpoch = batchEpoch.current;
-    try { await flushEdit(); const result = await requestDraftBatch(null, item.itemId); if (requestedBatchEpoch !== batchEpoch.current) return; adopt(result.batch); if (alive.current && selectionEpoch.current === epoch) { setSelected(item.itemId); setRun(result.run); } }
+    if (running.current || editorBusy || busy) return; setError(''); const epoch = ++selectionEpoch.current, requestedBatchEpoch = batchEpoch.current;
+    try { await flushEdit(); const result = await requestDraftBatch(null, item.itemId); if (requestedBatchEpoch !== batchEpoch.current) return; adopt(result.batch); if (alive.current && selectionEpoch.current === epoch) { selectedRef.current = item.itemId; setSelected(item.itemId); setRun(result.run); } }
     catch (e) { report(e); }
   };
   const item = batch?.items.find(value => value.itemId === selected);
   const next = batch?.items.slice((batch.items.findIndex(value => value.itemId === selected)) + 1).find(value => value.state === 'generated');
   const skip = async () => {
     if (!batch || !item || editorBusy) return;
-    try { await flushEdit(); const result = await requestDraftBatch({ action: 'skip', batchId: batch.batchId, itemId: item.itemId }); adopt(result.batch); if (next) await select(next); else { setSelected(null); setRun(null); } }
+    try { await flushEdit(); const result = await requestDraftBatch({ action: 'skip', batchId: batch.batchId, itemId: item.itemId }); adopt(result.batch); if (next) await select(next); else { selectedRef.current = null; setSelected(null); setRun(null); } }
     catch (e) { report(e); }
   };
-  const close = async () => { running.current = false; try { await flushEdit(); if (batch?.state === "ready") await requestDraftBatch({ action: "pause", batchId: batch.batchId }); onClose(); } catch (e) { report(e); } };
+  const close = async () => { running.current = false; ++entryEpoch.current; ++batchEpoch.current; ++selectionEpoch.current; try { await flushEdit(); if (batch?.state === "ready") await requestDraftBatch({ action: "pause", batchId: batch.batchId }); onClose(); } catch (e) { if (alive.current) { setBusy(false); setLoading(false); } report(e); } };
   return <section className="message-batch" aria-label="Saved draft review batch" aria-busy={loading}>
     <header className="message-workspace-header"><div><h3>Draft and review unread conversations</h3><p>Saved drafts open first. Missing replies are prepared in batches of four within your consent and allowance. Review each reply before sending.</p></div><Button size="sm" variant="ghost" disabled={editorBusy || saving} onClick={() => void close()}>Back to inbox</Button></header>
     {loading && <p role="status">{batch ? 'Preparing your draft queue… Saved drafts appear as they are ready.' : 'Opening your saved draft queue…'}</p>}
@@ -103,7 +109,7 @@ export function MessageDraftBatch({ history, entryRequestId, onClose, onSent }: 
       <div className="message-batch-actions">
         {['completed', 'cancelled'].includes(batch.state) && <Button size="sm" variant="outline" disabled={busy || editorBusy || saving || Boolean(batch.lease)} onClick={() => void beginNew()}>Draft new unread queue</Button>}
         {!['completed', 'cancelled'].includes(batch.state) && <><Button size="sm" variant="outline" disabled={editorBusy || saving} onClick={() => void control('pause')}>Pause batch</Button><Button size="sm" variant="outline" disabled={busy || editorBusy || saving} onClick={() => void control('resume')}>Resume batch</Button><Button size="sm" variant="outline" disabled={editorBusy || saving} onClick={() => void control('cancel')}>Cancel remaining</Button></>}
-        <Button size="sm" variant="ghost" disabled={editorBusy} onClick={() => void refresh()}>Refresh saved status</Button>
+        <Button size="sm" variant="ghost" disabled={busy || editorBusy} onClick={() => void refresh()}>Refresh saved status</Button>
       </div>
       <p className="panel-note">Cancellation stops the next dispatch. A request already in progress can finish and remains saved. Back stops the next dispatch. Opening this queue reuses saved results.</p>
       <div className="message-batch-list" aria-label="Batch review results">{batch.items.map(value => <button className="message-search-result" type="button" key={value.itemId} disabled={editorBusy || busy || saving} aria-pressed={selected === value.itemId} onClick={() => void select(value)}><span><strong>{value.alias || 'Unnamed operator'}</strong><small>{value.state.replaceAll('_', ' ')}{value.reason ? ` · ${value.reason.replaceAll('_', ' ').toLowerCase()}` : ''}</small></span></button>)}</div>
