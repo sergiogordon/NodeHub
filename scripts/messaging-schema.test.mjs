@@ -8,6 +8,10 @@ test("messaging schema operation accepts only 0019 and cannot apply held or unre
   const baseline = readMigrations().filter(row => row.name !== MESSAGING_MIGRATION).map(row => ({ name: row.name }));
   assert.deepEqual(assertMessagingMigrationInventory(baseline), [MESSAGING_MIGRATION]);
   assert.deepEqual(assertMessagingMigrationInventory([...baseline, { name: MESSAGING_MIGRATION }]), []);
+  // The regular outbox lane discovers every checked-in migration. It must
+  // refuse the production state while 0016 is still pending, even though the
+  // dedicated pass lane applies from a one-file temporary migrations_dir.
+  assert.throws(() => assertMessagingMigrationInventory(baseline.filter(row => row.name !== "0016_license_pass_definitions.sql")), /UNREVIEWED_PENDING/);
   assert.throws(() => assertMessagingMigrationInventory(baseline.slice(1)), /UNREVIEWED_PENDING/);
   assert.throws(() => assertMessagingMigrationInventory(baseline, [...readMigrations(), { name: "0016_held_pr39.sql" }]), /UNREVIEWED_PENDING/);
   assert.throws(() => assertMessagingMigrationInventory([{}]), /INVENTORY_INVALID/);

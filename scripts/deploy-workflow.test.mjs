@@ -5,7 +5,7 @@ import { test } from "node:test";
 // The deploy workflow holds a Cloudflare token that can publish to production,
 // so its security shape is asserted here rather than left to review. These are
 // the properties a later edit is most likely to drop silently.
-const workflow = readFileSync(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const workflow = readFileSync(new URL("../.github/workflows/deploy.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 const [stagingSection, productionSection] = workflow.split(/\n {2}production:\n/);
 const deployCommands = [...workflow.matchAll(/npx wrangler deploy --env (\w+)/g)].map(match => match[1]);
 

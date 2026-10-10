@@ -6,23 +6,27 @@ import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND } from
 const NOW = Date.parse("2026-09-17T00:00:00.000Z");
 const WALLET = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-function harness({ count = 3, readMode = "confirmed", readLeaseCode: readLeaseCodeOverride = null, now = () => NOW, writeGate = () => ({ enabled: true, reason: "ENABLED" }), rateLimit = null } = {}) {
+function harness({ count = 3, readMode = "confirmed", readLeaseCode: readLeaseCodeOverride = null, providerSessionForTenant: providerSessionLookup = null, beforeCreate = async () => {}, now = () => NOW, writeGate = () => ({ enabled: true, reason: "ENABLED" }), rateLimit = null } = {}) {
   const store = createInMemoryLicensePassStore();
   const rows = new Map(Array.from({ length: count }, (_, index) => {
     const id = `license-${index}`;
-    return [id, { id, alias: `License ${index}`, isLeased: false, isBound: false, ownerWalletAddress: WALLET }];
+    return [id, { id, alias: `License ${index}`, isLeased: false, isBound: false, flagged: false, inTransit: false, ownerWalletAddress: WALLET }];
   }));
   const calls = [];
   let leaseVisible = readMode === "confirmed";
   const session = { tenantId: "acct_aaaaaaaa", walletAddress: WALLET, accessToken: "provider-session" };
   const feature = createLicensePass({
     store,
+    env: { NODEHUB_LICENSE_PASS_PILOT_TENANT: "acct_aaaaaaaa" },
     sessions: { requireSession: async () => session, requireTenantSession: async () => session },
-    providerSessionForTenant: async () => session,
+    providerSessionForTenant: providerSessionLookup ?? (async () => session),
     readOwnedLicenses: async (_session, ids) => ids.map(id => rows.get(id)).filter(Boolean),
     request: async path => {
       calls.push(path);
-      if (path.endsWith("licenses_create_license_lease")) leaseVisible = readMode !== "ambiguous";
+      if (path.endsWith("licenses_create_license_lease")) {
+        await beforeCreate(path);
+        leaseVisible = readMode !== "ambiguous";
+      }
     },
     readLeaseCode: readLeaseCodeOverride ?? (async (_session, licenseId) => leaseVisible ? ({ licenseId, leaseCode: "LEASE-CODE-1", startAt: "2026-09-17T00:00:00.000Z", endAt: "2026-10-17T00:00:00.000Z", sharePercentage: 50, minUptimePercentage: 30 }) : null),
     writeGate,
@@ -31,13 +35,20 @@ function harness({ count = 3, readMode = "confirmed", readLeaseCode: readLeaseCo
     now,
     rateLimit,
   });
-  return { feature, store, rows, calls, setLeaseVisible: value => { leaseVisible = value; } };
+  const browserFeature = { ...feature, request: (body, options) => feature.request(body, { origin: "https://partner.example", ...options }) };
+  return { feature: browserFeature, store, rows, calls, setLeaseVisible: value => { leaseVisible = value; } };
 }
 
-async function published(state, ids = ["license-0", "license-1", "license-2"]) {
-  const result = await state.feature.ownerUpdate({}, { action: "publish", name: "Public dispenser" });
-  await state.feature.ownerUpdate({}, { action: "add-pool", licenseIds: ids });
-  return { widgetId: result.data.widget.widgetId, token: result.data.token };
+async function published(state, ids = ["license-0", "license-1", "license-2"], hardLimit = 1000) {
+  let data = (await state.feature.ownerPassUpdate({}, { action: "create", name: "Public dispenser", policy: { hardLimit, allowedOrigins: ["https://partner.example"] } })).data;
+  const update = async (action, body = {}) => {
+    data = (await state.feature.ownerPassUpdate({}, { widgetId: data.widget.widgetId, expectedRevision: data.widget.revision, action, ...body })).data;
+  };
+  await update("publish");
+  const token = data.token;
+  await update("open");
+  await update("add-pool", { licenseIds: ids });
+  return { widgetId: data.widget.widgetId, token };
 }
 
 describe("public license dispenser", () => {
@@ -73,7 +84,7 @@ describe("public license dispenser", () => {
     const publicConfig = await published(state, ["license-0"]);
     const body = { ...publicConfig, requestKey: "request-key-public-aaaaaaaa" };
     const first = await state.feature.request(body, { clientKey: "198.51.100.10" });
-    assert.deepEqual(Object.keys(first.data).sort(), ["issuedAt", "leaseCode", "leaseEndsAt", "minimumUptimePercentage", "uloSharePercentage"].sort());
+    assert.deepEqual(Object.keys(first.data).sort(), ["issuedAt", "leaseCode", "leaseEndsAt", "minimumUptimePercentage", "unoSharePercentage", "uloSharePercentage"].sort());
     assert.equal(first.data.leaseCode, "LEASE-CODE-1");
     assert.equal(JSON.stringify(first).includes("license-0"), false);
     assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
@@ -158,6 +169,38 @@ describe("public license dispenser", () => {
     await assert.rejects(() => state.feature.request({ ...publicConfig, requestKey: "request-key-ambiguous-bbbb" }, { clientKey: "198.51.100.14" }), error => error.code === "LICENSE_PASS_POOL_EMPTY");
   });
 
+  test("an expired in-flight request with remaining lifetime capacity keeps its original key", async () => {
+    let clock = NOW;
+    const state = harness({ count: 3, now: () => clock });
+    const publicConfig = await published(state, ["license-0", "license-1", "license-2"], 2);
+    const body = { ...publicConfig, requestKey: "request-key-expired-flight-aaaa" };
+    const claim = await state.feature.claim(body, { origin: "https://partner.example" });
+    const reservation = await state.store.readReservationById(claim.data.passId);
+    const markerAt = new Date(NOW + 1).toISOString();
+    const markerExpiresAt = new Date(NOW + 2 * 60 * 60 * 1000).toISOString();
+    assert.equal(await state.store.renewReservation({ reservationId: reservation.reservationId, expectedExpiresAt: reservation.expiresAt, expiresAt: markerExpiresAt, updatedAt: markerAt }), true);
+    state.setLeaseVisible(true); // Provider commit occurred before the worker died.
+    clock = Date.parse(markerExpiresAt) + 1;
+
+    await assert.rejects(
+      () => state.feature.request(body, { clientKey: "198.51.100.21" }),
+      error => error.code === "LICENSE_PASS_GENERATION_UNCONFIRMED" && error.status === 502,
+    );
+    assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 0, "same-key retry must not repeat provider create");
+    const activity = await state.feature.ownerActivity({}, { limit: 10 });
+    assert.equal(activity.data.allocations.find(row => row.reservationId === claim.data.passId).state, "ambiguous");
+    assert.equal((await state.store.readReservationById(claim.data.passId)).state, "released");
+    assert.equal((await state.store.countPool("acct_aaaaaaaa", { widgetId: publicConfig.widgetId })).disabled, 1);
+
+    // hardLimit is two: a separate visitor still has one independent admission.
+    // This proves the safe error classification, rather than an exhausted cap,
+    // is what retains the crashed caller's durable idempotency key.
+    const second = await state.feature.request({ ...publicConfig, requestKey: "request-key-new-visitor-bbbb" }, { clientKey: "198.51.100.22" });
+    assert.equal(second.data.leaseCode, "LEASE-CODE-1");
+    assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+    assert.equal((await state.feature.ownerActivity({}, { limit: 10 })).data.reservations.length, 2);
+  });
+
   test("a read-only reconciliation can confirm an ambiguous lease without a second write", async () => {
     const state = harness({ count: 1, readMode: "ambiguous" });
     const publicConfig = await published(state, ["license-0"]);
@@ -168,6 +211,55 @@ describe("public license dispenser", () => {
     const reconciled = await state.feature.ownerReconcile({}, { reservationId: activity.data.allocations[0].reservationId });
     assert.equal(reconciled.data.state, "issued");
     assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+  });
+
+  for (const winnerState of ["in-flight", "assigned"]) test(`a duplicate session-lookup failure preserves the same-key ${winnerState} outcome`, async () => {
+    let lookups = 0;
+    const lookupEntered = deferred();
+    const failLookup = deferred();
+    const createEntered = deferred();
+    const finishCreate = deferred();
+    const state = harness({
+      count: 2,
+      providerSessionForTenant: async () => {
+        if (++lookups === 1) {
+          lookupEntered.resolve();
+          await failLookup.promise;
+          throw new Error("synthetic provider session lookup failure");
+        }
+        return { tenantId: "acct_aaaaaaaa", walletAddress: WALLET, accessToken: "provider-session" };
+      },
+      beforeCreate: async () => { createEntered.resolve(); await finishCreate.promise; },
+    });
+    let delayed;
+    let winner;
+    try {
+      const publicConfig = await published(state, ["license-0", "license-1"], 2);
+      const body = { ...publicConfig, requestKey: "request-key-session-race-aaaa" };
+      delayed = state.feature.request(body, { clientKey: "198.51.100.31" }).then(value => ({ value }), error => ({ error }));
+      await lookupEntered.promise;
+      winner = state.feature.request(body, { clientKey: "198.51.100.32" }).then(value => ({ value }), error => ({ error }));
+      await createEntered.promise;
+      if (winnerState === "assigned") {
+        finishCreate.resolve();
+        assert.equal((await winner).value.data.leaseCode, "LEASE-CODE-1");
+      }
+      failLookup.resolve();
+      const duplicateResult = await delayed;
+      if (winnerState === "in-flight") {
+        assert.equal(duplicateResult.error?.code, "LICENSE_PASS_GENERATION_UNCONFIRMED", "an active same-key issuance must retain its key");
+      } else {
+        assert.equal(duplicateResult.value?.data.leaseCode, "LEASE-CODE-1", "an assigned same-key replay returns the settled code");
+      }
+      assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+      finishCreate.resolve();
+      assert.equal((await winner).value.data.leaseCode, "LEASE-CODE-1");
+      assert.equal((await state.feature.ownerActivity({}, { limit: 10 })).data.reservations.length, 1);
+    } finally {
+      failLookup.resolve();
+      finishCreate.resolve();
+      await Promise.allSettled([delayed, winner].filter(Boolean));
+    }
   });
 
   test("concurrent reconciliations keep a confirmed lease issued", async () => {
@@ -215,3 +307,9 @@ describe("public license dispenser", () => {
     assert.equal(settled.data.reservations[0].state, "assigned");
   });
 });
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}

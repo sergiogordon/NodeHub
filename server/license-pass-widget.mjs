@@ -262,7 +262,7 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
   function deliver(frame) {
     var target = frame.iframe && frame.iframe.contentWindow;
     if (!target || typeof target.postMessage !== "function") return;
-    var payload = { type: CONFIG, token: frame.token };
+    var payload = { type: CONFIG, token: frame.token, relay: true };
     if (frame.widgetId) payload.widgetId = frame.widgetId;
     target.postMessage(payload, base);
   }
@@ -322,11 +322,28 @@ const LICENSE_PASS_WIDGET_SOURCE = `(function () {
     win.addEventListener("message", function (event) {
       if (!event || event.origin !== base || !event.data) return;
       var type = event.data.type;
-      if (type !== HEIGHT && type !== READY) return;
+      if (type !== HEIGHT && type !== READY && type !== "nodehub-license-pass-request") return;
       for (var index = 0; index < registry.frames.length; index++) {
         var frame = registry.frames[index];
         if (!frame.iframe || frame.iframe.contentWindow !== event.source) continue;
-        if (type === HEIGHT) {
+        if (type === "nodehub-license-pass-request") {
+          var key = event.data.requestKey;
+          if (typeof key !== "string" || !/^[A-Za-z0-9_.:-]{16,128}$/.test(key) || frame.busy) return;
+          frame.busy = true;
+          var requestPayload = { token: frame.token, requestKey: key };
+          if (frame.widgetId) requestPayload.widgetId = frame.widgetId;
+          // Fetch on the partner page: the browser sends its actual Origin.
+          // The frame never asserts a parent origin in an untrusted request body.
+          (function (activeFrame, activeKey) {
+            win.fetch(base + "/api/public/license-pass/request", { method: "POST", credentials: "omit", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(requestPayload) })
+              .then(function (response) { return response.json().then(function (body) { return { status: response.status, body: body }; }); })
+              .catch(function () { return { status: 0, body: null }; })
+              .then(function (result) {
+                activeFrame.busy = false;
+                activeFrame.iframe.contentWindow.postMessage({ type: "nodehub-license-pass-result", requestKey: activeKey, result: result }, base);
+              });
+          })(frame, key);
+        } else if (type === HEIGHT) {
           var height = parseInt(event.data.height, 10);
           if (height > 0 && height < 4000 && frame.iframe.style) frame.iframe.style.height = height + "px";
         } else {
@@ -405,8 +422,6 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     var out = "";
     if (filled) {
       for (var index = 0; index < bytes.length; index++) out += (bytes[index] + 256).toString(16).slice(1);
-    } else {
-      out = String(Math.random()).slice(2) + String(Date.now());
     }
     return out.slice(0, 120);
   }
@@ -460,7 +475,7 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     root.appendChild(apps);
   }
 
-  var record = { requestKey: opaqueId(), token: "", widgetId: "", configured: false, busy: false, done: false, stopped: false };
+  var record = { requestKey: opaqueId(), token: "", widgetId: "", configured: false, busy: false, done: false, stopped: false, relay: false, parentOrigin: "", pending: null };
 
   function setStatus(message) {
     status.textContent = message;
@@ -490,7 +505,7 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
     }
     var detail = ["Enter this code in the Unetwork app."];
     if (until) detail.push("active until " + until);
-    if (data.uloSharePercentage !== null && data.uloSharePercentage !== undefined) detail.push("ULO share " + data.uloSharePercentage + "%");
+    if (data.uloSharePercentage !== null && data.uloSharePercentage !== undefined) detail.push("UNO share " + (100 - data.uloSharePercentage) + "% / ULO share " + data.uloSharePercentage + "%");
     setStatus(detail.join(" "));
   }
 
@@ -526,18 +541,27 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
 
   function requestCode() {
     if (record.busy || record.done || record.stopped || !record.configured) return;
+    if (!record.requestKey) { button.disabled = true; setStatus("This browser cannot securely request a lease code."); return; }
     record.busy = true;
     button.disabled = true;
     button.textContent = BUSY_LABEL;
     setStatus("");
     var payload = { token: record.token, requestKey: record.requestKey };
     if (record.widgetId) payload.widgetId = record.widgetId;
-    win.fetch(REQUEST_ROUTE, {
+    var responsePromise;
+    if (record.relay) {
+      responsePromise = new Promise(function (resolve) {
+        record.pending = resolve;
+        win.parent.postMessage({ type: "nodehub-license-pass-request", requestKey: record.requestKey }, record.parentOrigin);
+        win.setTimeout(function () { if (record.pending === resolve) { record.pending = null; resolve({ status: 0, body: null }); } }, 90000);
+      });
+    } else responsePromise = win.fetch(REQUEST_ROUTE, {
       method: "POST",
       credentials: "omit",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(payload)
-    }).then(readBody).then(function (result) {
+    }).then(readBody);
+    responsePromise.then(function (result) {
       var data = result.status === 200 && result.body ? result.body.data : null;
       if (data && typeof data.leaseCode === "string" && data.leaseCode.trim()) {
         assigned(data);
@@ -549,8 +573,16 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
       // unconfirmed response keeps the key so a second click can collect the
       // one code instead of asking U Network for another.
       var name = errorCode(result.body);
+      if (name === "LICENSE_PASS_WRITES_FROZEN") {
+        stop("Pass requests are temporarily paused for maintenance. Try again after maintenance finishes.");
+        return;
+      }
       if (name === "LICENSE_PASS_GENERATION_DISABLED" || (result.status === 503 && !name)) {
         stop("Lease codes are not being issued right now.");
+        return;
+      }
+      if (name === "LICENSE_PASS_LIMIT_REACHED" || name === "LICENSE_PASS_DOMAIN_NOT_ALLOWED" || name === "LICENSE_PASS_PILOT_NOT_ALLOWED" || name === "LICENSE_PASS_POLICY_REQUIRED" || name === "LICENSE_PASS_EXPIRED") {
+        stop("This pass is unavailable for this site. Contact the site owner.");
         return;
       }
       if (name === "LICENSE_PASS_POOL_EMPTY") {
@@ -596,13 +628,23 @@ const LICENSE_PASS_EMBED_SOURCE = `(function () {
   });
 
   win.addEventListener("message", function (event) {
-    if (record.configured || !event || event.source !== win.parent || !event.data || event.data.type !== CONFIG) return;
+    if (!event || event.source !== win.parent || !event.data) return;
+    if (record.relay && event.origin === record.parentOrigin && event.data.type === "nodehub-license-pass-result" && event.data.requestKey === record.requestKey && record.pending) {
+      var resolve = record.pending;
+      record.pending = null;
+      resolve(event.data.result);
+      return;
+    }
+    if (record.configured || event.data.type !== CONFIG) return;
     var token = typeof event.data.token === "string" ? event.data.token : "";
     if (!token) return;
+    if (event.data.relay === true && (typeof event.origin !== "string" || !(event.origin.indexOf("https://") === 0 || event.origin.indexOf("http://") === 0))) return;
+    record.relay = event.data.relay === true;
+    record.parentOrigin = event.origin || "";
     record.configured = true;
     record.token = token;
     record.widgetId = typeof event.data.widgetId === "string" ? event.data.widgetId : "";
-    if (typeof win.fetch !== "function") {
+    if (typeof win.fetch !== "function" || !record.requestKey) {
       button.disabled = true;
       setStatus("This browser cannot request a lease code.");
       return;

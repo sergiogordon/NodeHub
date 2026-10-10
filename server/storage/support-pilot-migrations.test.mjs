@@ -5,7 +5,9 @@ import { createSqliteD1 } from "./d1-sqlite-shim.mjs";
 import { readMigrations } from "./migration-fixtures.mjs";
 import { createD1SupportBrainStore } from "./d1-support-brain-store.mjs";
 
-const reservedPr39 = readFileSync(new URL("../fixtures/reserved-pr39/0016_license_pass_definitions.sql", import.meta.url), "utf8");
+const multipassName = "0016_license_pass_definitions.sql";
+const reservedPr39 = readMigrations().find(item => item.name === multipassName)?.sql
+  ?? readFileSync(new URL("../fixtures/reserved-pr39/0016_license_pass_definitions.sql", import.meta.url), "utf8");
 
 for (const order of ["reserved-0016-then-support-0017", "support-0017-then-later-reserved-0016"]) {
   test(`migration replay preserves existing pass records and support reservations: ${order}`, async () => {
@@ -15,7 +17,7 @@ for (const order of ["reserved-0016-then-support-0017", "support-0017-then-later
       assert.equal(migrations.some(item => item.name === "0016_support_runs.sql"), false);
       const support = migrations.find(item => item.name === "0017_support_runs.sql");
       assert.ok(support);
-      for (const migration of migrations.filter(item => item !== support)) db.exec(migration.sql);
+      for (const migration of migrations.filter(item => item !== support && item.name !== multipassName)) db.exec(migration.sql);
       db.exec(`INSERT INTO license_pass_configs (tenant_id,widget_id,name,terms,state,created_at,updated_at,share_percentage,duration_months,min_uptime_percentage)
         VALUES ('migration-tenant','widget-one','Existing pass','Existing terms','open','2026-10-02T00:00:00.000Z','2026-10-02T00:00:00.000Z',45,2,60);
         INSERT INTO license_pass_pool (tenant_id,entry_id,license_id,lease_state,state,added_at,updated_at)

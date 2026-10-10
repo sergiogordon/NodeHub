@@ -123,7 +123,7 @@ test("requested terms are validated against the observed slider bounds", () => {
   assert.throws(() => resolveLicensePassTerms({ requested: { sharePercentage: 101 } }), /LICENSE_PASS_SHARE_PERCENTAGE_INVALID/);
   assert.throws(() => resolveLicensePassTerms({ requested: { minUptimePercentage: -1 } }), /LICENSE_PASS_MIN_UPTIME_PERCENTAGE_INVALID/);
   assert.throws(() => resolveLicensePassTerms({ requested: { marketplaceOn: "yes" } }), /LICENSE_PASS_MARKETPLACE_INVALID/);
-  // The portal's slider cannot leave a discoverable license below a 50% ULO share.
+  // The provider stores UNO share: a discoverable license cannot fall below 50% UNO.
   assert.throws(() => resolveLicensePassTerms({ requested: { sharePercentage: 45, marketplaceOn: true } }), /LICENSE_PASS_MARKETPLACE_SHARE_INVALID/);
 });
 
