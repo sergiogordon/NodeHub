@@ -6,12 +6,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readMigrations } from "../server/storage/migration-fixtures.mjs";
 import { LICENSE_PASS_WRITE_APPROVED } from "../server/license-pass-provider.mjs";
-import { assertFrozenWorkerVersion, readVerifiedStagingRun } from "./license-pass-release-receipts.mjs";
+import { assertFrozenWorkerVersion, assertReceiptOutputAvailable, writeLocalApplyReceipt, readLocalStagingReceipt } from "./license-pass-release-receipts.mjs";
 
 export const PASS_MIGRATION = "0016_license_pass_definitions.sql";
 export const PASS_MIGRATION_SHA256 = "fbbed7ac8e824d022ce013e2a22b37dc9b117e1d36e9c50e4a8795a08fbc4e5e";
 const TARGETS = Object.freeze({
-  staging: { database: "nodehub-staging", id: "167f457a-fded-49a3-94ab-2d5b00b95869", origin: "https://staging.unetworknodes.io" },
+  staging: { database: "nodehub-staging", id: "167f457a-fded-49a3-94ab-2d5b00b95869", origin: "https://beta.unetworknodes.io" },
   production: { database: "nodehub-production", id: "a271f28f-f14a-4ad4-996a-5da42b46418f", origin: "https://manage.unetworknodes.io" },
 });
 const PASS_TABLES = ["license_pass_configs", "license_pass_pool", "license_pass_reservations", "license_pass_jobs", "license_pass_allocations"];
@@ -22,6 +22,16 @@ export function assertPassMigrationInventory(applied, migrations = readMigration
   const prerequisites = migrations.filter(row => Number(row.name.slice(0, 4)) <= 18 && row.name !== PASS_MIGRATION).map(row => row.name);
   if (prerequisites.some(name => !names.has(name)) || applied.some(row => row.name.startsWith("0016_") && row.name !== PASS_MIGRATION)) throw new Error("PASS_MIGRATION_PREREQUISITE_MISSING");
   return { applied: names.has(PASS_MIGRATION), unrelatedPending: migrations.filter(row => !names.has(row.name) && row.name !== PASS_MIGRATION).map(row => row.name) };
+}
+export function assertPassLedgerPreserved(before, after) {
+  if (!Array.isArray(before) || !Array.isArray(after) || after.length !== before.length + 1
+    || before.some(row => row.name === PASS_MIGRATION)
+    || after.filter(row => row.name === PASS_MIGRATION).length !== 1
+    || before.some(row => {
+      const matches = after.filter(candidate => candidate.name === row.name);
+      return matches.length !== 1 || Object.keys(row).length !== Object.keys(matches[0]).length
+        || Object.keys(row).some(key => row[key] !== matches[0][key]);
+    })) throw new Error("PASS_MIGRATION_LEDGER_CHANGED");
 }
 export function assertPassMigrationDigest(sql) {
   if (hash(sql) !== PASS_MIGRATION_SHA256) throw new Error("PASS_MIGRATION_HASH_MISMATCH");
@@ -92,13 +102,15 @@ export function assertPassSchemaObjects(rows) {
 }
 async function operate(targetName, operation, config) {
   const target = TARGETS[targetName], q = sql => query(config, target.database, sql);
-  const inventory = assertPassMigrationInventory(q("SELECT name FROM d1_migrations ORDER BY id"));
+  const ledgerBefore = q("SELECT * FROM d1_migrations ORDER BY id");
+  const inventory = assertPassMigrationInventory(ledgerBefore);
   checkIntegrity(q);
   const before = capturePassRows(q);
   if (inventory.applied) assertImported(q);
   console.log(JSON.stringify({ target: targetName, database: target.database, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, ...inventory, counts: Object.fromEntries(Object.entries(before).map(([table, value]) => [table, value.count])) }));
   if (operation === "inspect") return;
   assertPassApplyState(inventory.applied);
+  assertReceiptOutputAvailable(process.env.PASS_SCHEMA_RECEIPT_OUTPUT);
   assertPassApplyPrerequisites({ freezeVerifiedAt: process.env.PASS_SCHEMA_FREEZE_VERIFIED_AT, recoveryBookmark: process.env.PASS_SCHEMA_RECOVERY_BOOKMARK });
   const nodeReceipt = jsonResult(readFileSync(new URL("../.wrangler/rollback/receipt.json", import.meta.url), "utf8"));
   if (!/^[0-9a-f]{64}$/.test(process.env.PASS_SCHEMA_NODE_ROLLBACK_SHA256 ?? "") || nodeReceipt.sha256 !== process.env.PASS_SCHEMA_NODE_ROLLBACK_SHA256
@@ -125,20 +137,26 @@ async function operate(targetName, operation, config) {
   if (q("SELECT COUNT(*) AS n FROM license_pass_jobs WHERE status = 'queued'")[0]?.n !== 0
     || q("SELECT COUNT(*) AS n FROM license_pass_allocations WHERE state IN ('reserved','ambiguous')")[0]?.n !== 0) throw new Error("PASS_UNRESOLVED_WORK_REQUIRES_REVIEW");
   if (targetName === "production") {
-    await readVerifiedStagingRun({ runId: process.env.PASS_SCHEMA_STAGING_VERIFIED_RUN_ID, token: process.env.GITHUB_TOKEN, reviewedHead,
+    const stagingReceipt = readLocalStagingReceipt({ path: process.env.PASS_SCHEMA_STAGING_RECEIPT_PATH, sha256: process.env.PASS_SCHEMA_STAGING_RECEIPT_SHA256, reviewedHead: process.env.PASS_SCHEMA_STAGING_REVIEWED_HEAD,
       migration: PASS_MIGRATION, migrationHash: PASS_MIGRATION_SHA256, databaseId: TARGETS.staging.id });
     const stagingConfig = createConfig("staging", process.env.PASS_SCHEMA_TEMP_DIR);
     await operate("staging", "inspect", stagingConfig);
     const staging = TARGETS.staging;
     if (!assertPassMigrationInventory(query(stagingConfig, staging.database, "SELECT name FROM d1_migrations ORDER BY id")).applied) throw new Error("PASS_STAGING_SCHEMA_REQUIRED");
     await assertFreeze(staging);
+    const stagingVersion = jsonResult(wrangler(stagingConfig, ["versions", "view", stagingReceipt.rollbackVersionId, "--name", "nodehub-staging", "--json"], ""));
+    assertFrozenWorkerVersion(stagingVersion, { versionId: stagingReceipt.rollbackVersionId, reviewedHead: process.env.PASS_SCHEMA_STAGING_REVIEWED_HEAD, databaseId: staging.id });
   }
   // Only this exact file exists in this config's migration directory. Wrangler
   // tracks it normally in d1_migrations; there is no manual ledger mutation.
   wrangler(config, ["migrations", "apply", target.database]);
-  if (!assertPassMigrationInventory(q("SELECT name FROM d1_migrations ORDER BY id")).applied) throw new Error("PASS_SCHEMA_LEDGER_MISSING");
+  const ledgerAfter = q("SELECT * FROM d1_migrations ORDER BY id");
+  if (!assertPassMigrationInventory(ledgerAfter).applied) throw new Error("PASS_SCHEMA_LEDGER_MISSING");
+  assertPassLedgerPreserved(ledgerBefore, ledgerAfter);
   assertImported(q); assertPreserved(q, before); checkIntegrity(q); await assertFreeze(target);
-  console.log(JSON.stringify({ target: targetName, databaseId: target.id, reviewedHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, rollbackVersionId: versionId, result: "applied-and-verified", existingPassRowsPreserved: true }));
+  const receipt = { target: targetName, databaseId: target.id, reviewedHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, rollbackVersionId: versionId, result: "applied-and-verified", existingPassRowsPreserved: true, migrationLedgerPreserved: true };
+  const receiptSha256 = writeLocalApplyReceipt(process.env.PASS_SCHEMA_RECEIPT_OUTPUT, receipt);
+  console.log(JSON.stringify({ ...receipt, receiptSha256 }));
 }
 export function assertPassApplyState(alreadyApplied) {
   if (alreadyApplied !== false) throw new Error("PASS_ALREADY_APPLIED_REQUIRES_SUCCESS_RECEIPT_REVIEW");
@@ -165,8 +183,10 @@ export function assertPassSchemaInputShape(env) {
     PASS_SCHEMA_FREEZE_VERIFIED_AT: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/,
     PASS_SCHEMA_RECOVERY_BOOKMARK: /^[A-Za-z0-9:_-]{8,256}$/,
     PASS_SCHEMA_REVIEWED_HEAD: /^[0-9a-f]{40}$/,
+    PASS_SCHEMA_STAGING_REVIEWED_HEAD: /^[0-9a-f]{40}$/,
     PASS_SCHEMA_ROLLBACK_VERSION: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     PASS_SCHEMA_STAGING_VERIFIED_RUN_ID: /^[1-9]\d{0,15}$/,
+    PASS_SCHEMA_STAGING_RECEIPT_SHA256: /^[0-9a-f]{64}$/,
     PASS_SCHEMA_NODE_ROLLBACK_SHA256: /^[0-9a-f]{64}$/,
   };
   // Validate even unused inspection inputs: none can forge a success receipt

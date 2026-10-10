@@ -19,54 +19,10 @@ that already passed its gate in an old isolate.
    blocks production. No owner pool, provider lease, real license, payment or
    additional credentials are required. Confirm both deployed revision receipts
    and the production freeze responses before starting the drain window.
-2. Pin the actual deployed main SHA in the separate `License Pass schema`
-   workflow. Run `operation=inspect` for each target using the existing bounded
-   Cloudflare credentials in Actions. This is read-only. Review prerequisite
-   ledger entries, pass row counts, schema state and integrity. The retained
-   read-only audit summary reports both ledgers through
-   `0024_community_delivery_reservations.sql`, names `0019_messaging_outbox.sql`
-   and `0020_luna_knowledge.sql` through `0024`, and confirms `0016` is absent.
-   Beta's recorded additions are `0025`–`0027` and `0029`–`0034`; `0028` is
-   absent. The summary does not preserve every production ledger row by name;
-   local regression fixtures infer the unlisted canonical prerequisites from
-   the source sequence. The fresh read-only inspect must confirm each row before
-   apply, and the script stops if any prerequisite is missing.
-   The checked-in `migrations/0016_license_pass_definitions.sql` is therefore
-   visible to the ordinary migration inventory. The outbox-only writer correctly
-   refuses while `0016` is pending. The dedicated pass lane writes a temporary
-   `migrations_dir` containing only the pinned `0016` file, so it cannot apply
-   unrelated pending migrations. Never run a bulk apply command.
-   The inspection workflow also builds/uploads a deterministic freeze-aware
-   Node fallback bundle from the pinned source and built assets. Retain that
-   artifact on the rollback host, verify its digest, and use only its frozen
-   launcher with the existing Node environment; it does not start a server here.
-3. Record an exact freeze-aware Worker rollback version for each environment.
-   It must carry the reviewed main SHA in `workers/message`, the frozen plain-text
-   binding and the correct D1 database binding; the schema lane reads and
-   validates that version before apply. Older unfrozen Worker/Node versions are
-   removed from the permitted rollback procedure.
-   Capture a privately reviewed Time Travel bookmark for the exact target at
-   the recorded verified-freeze timestamp. Confirm its backend/retention and
-   recovery use before approving apply. Wait at least ten minutes after that
-   timestamp; no local sleeping or remote operation is part of this task.
-4. Approve `operation=apply`, staging only, for the pinned main SHA, exact SQL
-   below, recorded freeze time, target recovery bookmark, frozen Worker version and
-   retained Node bundle digest. All are revalidated; no rollback is performed. The script rechecks
-   the live freeze, matches the bookmark to that target/time using read-only
-   Time Travel, stops on invalid legacy records/orphans/schema collisions or
-   queued/reserved/ambiguous provider work, and applies only the selected file.
-   It then checks the tracked ledger, imported rows, exact table/index DDL,
-   foreign keys/integrity and byte-preserving digests of all old pass columns.
-   Ciphertext, identities, tokens and raw rows remain in memory and never enter
-   the public receipt. Oversized or failed reads stop before apply.
-5. After the staging schema receipt and current-main compatibility checks pass,
-   approve the same bounded production apply with its own receipt/bookmark.
-   Production requires a verified staging import, active staging freeze and the
-   successful staging **apply** run ID from this exact reviewed source. It reads
-   the completed run/job and the source-bound success receipt through ephemeral
-   GitHub Actions read access. An inspection or failed postflight run cannot pass.
-   An already-applied migration refuses `apply` retries and requires separate
-   receipt/recovery review; rerunning cannot erase a failed preservation baseline.
+2. Follow [local scoped 0016 application](license-pass-local-schema.md) from the existing authorized beta egress. The GitHub workflow is inspect-only; no hosted runner can satisfy beta's exact-IP gate. Pin each target's full reviewed source SHA, retain frozen Worker/Node artifacts and real recovery bookmarks, and observe the ten-minute drain.
+3. Inspect the real ledgers. Preserve production canonical entries through 0024 and beta private additions 0025–0027 and 0029–0034; 0028 was absent in retained evidence. Refresh the actual inventory before apply. Never run a bulk migration command.
+4. Apply only pinned 0016 to beta locally. Keep its exclusive success receipt and printed digest. All old pass columns and existing ledger rows must be preserved; failed postflight or already-applied retries cannot mint a replacement success receipt.
+5. Apply production locally with its own frozen version/bookmark/artifact and the exact beta receipt path, digest and beta source hash. The script rereads beta schema/import/integrity/freeze and validates its recorded frozen Worker metadata. Separate source hashes preserve both deployed code graphs.
 6. Approve the reviewed PR39 final head only after both schema receipts pass.
    Reconcile current main first, retain the freeze in both environments, and
    require exact-head CI plus staging acceptance before production. PR39 remains

@@ -230,7 +230,7 @@ function licenseIndexStoreFromEnv(env) {
  */
 function licensePassStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
-  if (db) return createD1LicensePassStore({ db, storageKey: requireStorageKey(env) });
+  if (db) return createD1LicensePassStore({ db, storageKey: requireStorageKey(env), allowLegacyFrozenReads: licensePassWritesFrozenFromEnv(env) });
   return createInMemoryLicensePassStore();
 }
 
