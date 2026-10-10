@@ -1,6 +1,6 @@
-# Scoped 0016 application from authorized beta egress
+# Scoped 0016 application from the authorized release host
 
-The GitHub schema workflow is **inspect-only**. Its hosted runner cannot reach the beta origin's exact-IP gate. Run the existing scoped schema script locally from the already-authorized beta egress using existing approved Cloudflare credentials. Keep the IP gate and preview restrictions intact. No new runner, allowlist entry or credential route is needed. This procedure succeeds only after both reviewed frozen Worker candidates are actually deployed and their metadata verified.
+The GitHub schema workflow is **inspect-only**. The coordinated release uses the existing authorized Mac and Cloudflare keyring. Run the existing scoped schema script locally from the authorized release host using existing approved Cloudflare credentials. The combined beta release uses the already-approved public network policy; preserve its application authorization and preview restrictions. No new runner or credential route is needed. This procedure succeeds only after both reviewed frozen Worker candidates are actually deployed and their metadata verified.
 
 Use separate clean retained source checkouts for beta and production. Use their exact full source hashes, not current main. Build and retain the freeze-aware Node rollback bundle in each checkout using `node scripts/build-frozen-node-rollback.mjs` after its production asset build. Read the resulting `.wrangler/rollback/receipt.json`; retain that archive and its SHA256. Keep issuance disabled. Use absolute paths for new receipt files; the script refuses existing outputs and writes the receipt exclusively only after every apply/postflight check succeeds.
 

@@ -4,13 +4,15 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BASELINES, frozenConfig, checkLiveBaseline, hash, verifyPackage } from './license-pass-release-package.mjs';
-const base = channel => ({ name: channel === 'production' ? 'nodehub' : 'nodehub-staging', main: `/old/${BASELINES[channel].entry}.js`, assets: { directory: '/old/dist' }, vars: { OWNER_BETA_CONTEXT_72H_ENABLED: '1' }, d1_databases: [{ binding: 'DB', database_id: 'isolated', migrations_dir: '/old/migrations' }], services: [{ binding: 'PRIVATE', service: 'existing' }] });
+const base = channel => ({ name: channel === 'production' ? 'nodehub' : 'nodehub-staging', main: `/old/${BASELINES[channel].entry}.js`, assets: { directory: '/old/dist' }, vars: { OWNER_BETA_CONTEXT_72H_ENABLED: '1', NODEHUB_BETA_ALLOWED_IPS: '192.0.2.1' }, d1_databases: [{ binding: 'DB', database_id: 'isolated', migrations_dir: '/old/migrations' }], services: [{ binding: 'PRIVATE', service: 'existing' }] });
 test('both environment configs preserve private bindings and context consent while freezing License Pass', () => {
   for (const channel of ['production', 'beta']) {
     const input = base(channel), config = frozenConfig(input, channel, { sha: 'a'.repeat(40) });
     assert.deepEqual(config.services, input.services);
     assert.equal(config.vars.OWNER_BETA_CONTEXT_72H_ENABLED, '1');
     assert.equal(config.workers_dev, false);
+    assert.equal(config.vars.NODEHUB_BETA_NETWORK_ACCESS, channel === 'beta' ? 'public' : undefined);
+    assert.equal(config.vars.NODEHUB_BETA_ALLOWED_IPS, channel === 'beta' ? undefined : '192.0.2.1');
     assert.equal(config.vars.NODEHUB_LICENSE_PASS_ISSUING, '0');
     assert.equal(config.vars.NODEHUB_LICENSE_PASS_WRITES_FROZEN, '1');
     assert.equal(config.main, `worker/${BASELINES[channel].entry}.js`);

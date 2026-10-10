@@ -41,6 +41,10 @@ export function frozenConfig(baseline, channel, source) {
   // Both existing dashboard domains have workers.dev disabled. Make the
   // production omission explicit rather than relying on Wrangler defaults.
   config.workers_dev = false;
+  if (channel === 'beta') {
+    config.vars = { ...config.vars, NODEHUB_BETA_NETWORK_ACCESS: 'public' };
+    delete config.vars.NODEHUB_BETA_ALLOWED_IPS;
+  }
   config.assets.directory = 'dist';
   config.vars = { ...config.vars, NODEHUB_RELEASE_SHA: source.sha, NODEHUB_LICENSE_PASS_ISSUING: '0', NODEHUB_LICENSE_PASS_WRITES_FROZEN: '1' };
   // Deployment never applies schema. Remove inherited local-machine migration paths.

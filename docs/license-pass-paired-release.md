@@ -18,7 +18,7 @@ The baseline directory is the retained `context72-release` directory containing 
 node scripts/license-pass-release-package.mjs verify "$PAIR_OUTPUT" "$PAIR_DIGEST"
 ```
 
-`production/deploy.json` preserves production private RPC services, its canonical DB and beta-proof DB, cron, queue and 72-hour flag. `beta/deploy.json` preserves beta service connections, consent graph, exact IP controls, isolated DB, absent cron/consumers and disabled public preview. Both add `NODEHUB_LICENSE_PASS_ISSUING=0` and `NODEHUB_LICENSE_PASS_WRITES_FROZEN=1`. Configuration uses paths relative to each environment's package. Do not use checked-in `wrangler.jsonc` for live publication.
+`production/deploy.json` preserves production private RPC services, its canonical DB and beta-proof DB, cron, queue and 72-hour flag. `beta/deploy.json` preserves beta service connections, consent graph, approved public-network admission, isolated DB, absent cron/consumers and disabled public preview. Both add `NODEHUB_LICENSE_PASS_ISSUING=0` and `NODEHUB_LICENSE_PASS_WRITES_FROZEN=1`. Configuration uses paths relative to each environment's package. Do not use checked-in `wrangler.jsonc` for live publication.
 
 ## Action-time release gate
 
@@ -62,3 +62,13 @@ Keep the Worker message equal to its exact source SHA for the schema rollback re
 Record both upload/deployment IDs, source/tree/digest, live metadata, freeze proofs and schema receipts. Rollback must retain the freeze, compatible 0016 schema and original encryption secret; do not blindly restore an old Worker that resumes legacy writes. Any pilot activation is a separate configuration/code release after approved inventory, asymmetric terms verification, bounded provider issuance and device claim, and CCV database concurrency acceptance.
 
 The current executable schema procedure is [local scoped 0016 application](license-pass-local-schema.md). It supersedes GitHub apply-run instructions: hosted Actions are inspect-only, while beta and production apply from existing authorized beta egress with exclusive digest-bound local receipts.
+
+## Combined Messages beta amendment
+
+The Messages owner confirmed beta-only scope. The combined beta source contains the exact changes from2911b29, ece46fc and3b4fa52; production retains its deployed feature graph and receives no Messages feature promotion. The sealed beta configuration sets NODEHUB_BETA_NETWORK_ACCESS=public and omits NODEHUB_BETA_ALLOWED_IPS, while retaining sign-in, tenant/owner/consent/budget/sending gates and disabled workers.dev. The separate owner already removed the scoped WAF IP clause; re-read that rule and confirm Worker-subrequest and retired-staging blocks remain. This supersedes older exact-IP descriptions; no new network-policy change is requested.
+
+Before combined beta traffic promotion, apply only the reviewed0035_message_scan_continuation.sql to the beta database from an isolated migration directory, retaining pre/post schema, full migration ledger, row counts/content digest and a recovery bookmark. Check next_cursor is the only added column, the SQL hash matches the exact reviewed source, old rows/ledger entries are preserved and new cursor values are null. Do not run the full migration directory or apply0035 to production. This additive column is compatible with the old beta code. If beta0035 is already applied, verify its exact schema and receipt instead of reapplying it. Then deploy the combined frozen beta/production pair, verify freeze and apply scoped0016 using the existing local receipt procedure. Keep beta workflow paused and do no paid model tests or message sends.
+
+Existing sealed pre-composition packages are historical artifacts and must not be uploaded over this combined release. Reseal under new output paths after final tests/review and exact remote source publication. Live License Pass issuance remains off until the real pilot recipient/device and inventory are known.
+
+Use `scripts/message-scan-schema.mjs` from the combined beta checkout for the isolated0035 lane; its exact inputs and receipt procedure are in that checkout’s `docs/message-scan-schema.md`. Do not substitute a broad Wrangler migration command.
