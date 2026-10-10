@@ -74,3 +74,28 @@ test("beta preserves reviewed POST reads and wallet auth but sends nothing for w
   assert.ok(calls.every(call => call.init.redirect === "manual"));
   await assert.rejects(betaReadOnlyFetch(async () => new Response(null, { status: 302 }))("https://api.unityedge.io/auth/v1/user"), /PROVIDER_REDIRECT_BLOCKED/);
 });
+
+
+test("public beta network policy preserves host, Worker and configuration boundaries", async () => {
+  const publicEnv = { ...safe, NODEHUB_BETA_NETWORK_ACCESS: "public", NODEHUB_BETA_ALLOWED_IPS: undefined };
+  for (const ip of [null, "198.51.100.8", "2001:db8::8"]) {
+    for (const path of ["/", "/api/session", "/api/account/status", "/api/licenses/messaging/broadcast/audience"]) {
+      assert.equal(betaRequestGate(request(path, ip), publicEnv), null);
+    }
+  }
+  assert.equal(betaRequestGate(request("/", null, { "cf-worker": "unetworknodes.io" }), publicEnv).status, 403);
+  for (const origin of ["http://beta.unetworknodes.io", "https://staging.unetworknodes.io", "https://preview.example.workers.dev"]) {
+    assert.equal(betaRequestGate(new Request(origin), publicEnv).status, 403);
+  }
+  assert.equal(betaRequestGate(request(), { ...publicEnv, NODEHUB_RELEASE_CHANNEL: undefined }).status, 403);
+  for (const mode of ["", "PUBLIC", " public", "1", true]) {
+    assert.equal(betaRequestGate(request(), { ...safe, NODEHUB_BETA_NETWORK_ACCESS: mode }).status, 503);
+  }
+  for (const key of ["BFF_LOCAL_AUTH", "BFF_DEMO_SESSION", "UNETWORK_LIVE_MUTATIONS", "UNETWORK_LIVE_MESSAGING", "NODEHUB_PUBLIC_DEMO", "NODEHUB_COMMUNITY_BACKGROUND", "SUPPORT_ASSIST_SELF_SERVICE"]) {
+    assert.throws(() => assertBetaSafety({ ...publicEnv, [key]: "1" }), /BETA_UNSAFE/);
+  }
+  await worker.scheduled({}, publicEnv, {});
+  let retry;
+  await worker.queue({ retryAll(value) { retry = value; } }, publicEnv, {});
+  assert.deepEqual(retry, { delaySeconds: 3600 });
+});

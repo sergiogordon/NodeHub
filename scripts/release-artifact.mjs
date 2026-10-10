@@ -43,7 +43,7 @@ export function releaseConfig(config, channel, sha, env = process.env) {
   const result = { ...common, ...shape, main: "worker/cloudflare-worker.js", no_bundle: true,
     assets: { ...shape.assets, directory: "dist" }, vars: { ...shape.vars, NODEHUB_RELEASE_SHA: sha } };
   delete result.$schema;
-  // Resources and exact IPs are action-time inputs, never guessed or copied
+  // Resources and network policy are action-time inputs, never guessed or copied
   // from production. No provider credential is read or serialized here.
   if (channel === "beta") {
     // The release owner may reuse the already isolated staging Worker and its
@@ -58,14 +58,20 @@ export function releaseConfig(config, channel, sha, env = process.env) {
     const id = env.NODEHUB_BETA_D1_ID;
     if (!/^[a-f0-9-]{36}$/.test(id ?? "") || /^0{8}-/.test(id) || config.env.production.d1_databases.some(db => db.database_id === id)
       || config.d1_databases.some(db => db.database_id === id)) throw new Error("BETA_ISOLATED_D1_REQUIRED");
+    const networkAccess = env.NODEHUB_BETA_NETWORK_ACCESS ?? "exact-ip";
+    if (!["exact-ip", "public"].includes(networkAccess)) throw new Error("BETA_NETWORK_ACCESS_INVALID");
     let ips;
-    try { ips = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_EXACT_IPS_REQUIRED"); }
-    if (!Array.isArray(ips) || !ips.length || ips.length > 4 || ips.some(ip => !normalizeExactIp(ip))) throw new Error("BETA_EXACT_IPS_REQUIRED");
+    if (networkAccess === "exact-ip") {
+      try { ips = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_EXACT_IPS_REQUIRED"); }
+      if (!Array.isArray(ips) || !ips.length || ips.length > 4 || ips.some(ip => !normalizeExactIp(ip))) throw new Error("BETA_EXACT_IPS_REQUIRED");
+    }
     result.d1_databases[0].database_id = id;
     const databaseName = env.NODEHUB_BETA_D1_NAME || result.d1_databases[0].database_name;
     if (![config.env.beta.d1_databases[0].database_name, config.env.staging.name].includes(databaseName)) throw new Error("BETA_DATABASE_NAME_INVALID");
     result.d1_databases[0].database_name = databaseName;
-    result.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(ips);
+    result.vars.NODEHUB_BETA_NETWORK_ACCESS = networkAccess;
+    if (networkAccess === "public") delete result.vars.NODEHUB_BETA_ALLOWED_IPS;
+    else result.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(ips);
     assertBetaSafety(result.vars);
   }
   return result;

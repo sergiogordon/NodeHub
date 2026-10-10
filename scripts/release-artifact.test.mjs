@@ -76,3 +76,22 @@ test("beta requires its own D1 and exact IPs; production application configurati
   assert.equal(production.no_bundle, true);
   assert.equal(production.main, beta.main);
 });
+
+
+test("public beta config needs explicit network policy and retains isolated resources and safety flags", () => {
+  const config = readConfig();
+  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_NETWORK_ACCESS: "public" };
+  const publicBeta = releaseConfig(config, "beta", sha, inputs);
+  assert.equal(publicBeta.vars.NODEHUB_BETA_NETWORK_ACCESS, "public");
+  assert.equal(Object.hasOwn(publicBeta.vars, "NODEHUB_BETA_ALLOWED_IPS"), false);
+  const exactBeta = releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_NETWORK_ACCESS: "exact-ip", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' });
+  const expected = structuredClone(exactBeta);
+  expected.vars.NODEHUB_BETA_NETWORK_ACCESS = "public";
+  delete expected.vars.NODEHUB_BETA_ALLOWED_IPS;
+  assert.deepEqual(publicBeta, expected);
+  for (const mode of ["", "PUBLIC", " public", "1", true]) {
+    assert.throws(() => releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_NETWORK_ACCESS: mode }), /NETWORK_ACCESS_INVALID/);
+  }
+  assert.throws(() => releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_D1_ID: config.env.production.d1_databases[0].database_id }), /ISOLATED_D1/);
+  assert.deepEqual(releaseConfig(config, "production", sha, inputs), releaseConfig(config, "production", sha, {}));
+});

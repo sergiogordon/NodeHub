@@ -128,3 +128,31 @@ remove the new durable-consent fence. For that recovery, first disable Google vi
 dispatch through a separately reviewed emergency configuration (native text-only),
 then roll back code while retaining the additive schema. Re-enable only after the
 acceptance-enforcing version is verified. A migration rollback is not required.
+
+
+## October 10 public-network beta amendment
+
+The release owner explicitly requested beta and manage be reachable from every
+network, while retaining application sign-in and owner/tenant authorization.
+For this scoped release, `NODEHUB_BETA_NETWORK_ACCESS=public` replaces the exact-IP
+admission requirement above; unset policy still requires exact IPs, and invalid
+policy fails closed. This flag changes only beta ingress, not beta provider,
+consent, feature, budget, scheduler or send policy. Production is unchanged.
+
+Remove only the beta IP clause from the hostname-scoped Cloudflare block rule.
+Keep beta Worker-subrequest blocking, retired staging blocking, login rate
+limiting, canonical-host checks, disabled workers.dev/previews and cache rules.
+Complete required action-time browser confirmation before saving the edge rule.
+The Worker flag alone cannot bypass a Cloudflare denial.
+
+Validate the public beta with
+`NODEHUB_TEST_BETA=1 NODEHUB_TEST_PUBLIC_BETA=1 node --test server/cloudflare-routes.test.mjs`
+in addition to `npm run verify` and the ordinary exact-IP beta suite. This uses
+synthetic providers and real SQLite migrations to check sign-in, anonymous API
+denials, session persistence and disabled workflow routes from addresses outside
+the legacy fixture allowlist. Before release, independently review the exact new
+tree and reseal the package; the earlier queue/Broadcast package is not this new
+network-policy candidate. Replace outside-IP denial proof with outside-old-IP
+reachability plus anonymous protected-API denial. Continue alternate-host denial,
+authenticated owner checks, paused-state/ledger verification and every other gate.
+This amendment does not authorize production feature promotion or paid draft tests.

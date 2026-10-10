@@ -30,6 +30,10 @@ export function betaRequestGate(request, env) {
   if (!isRestrictedRelease(env)) return null;
   if (env.NODEHUB_RELEASE_CHANNEL !== "beta" || new URL(request.url).origin !== BETA_ORIGIN) return denied(403);
   if (request.headers.has("cf-worker")) return denied(403);
+  // Explicit deployment policy only: public network access still enters the
+  // same authenticated BFF and preserves all beta safety/provider restrictions.
+  if (env.NODEHUB_BETA_NETWORK_ACCESS === "public") return null;
+  if (env.NODEHUB_BETA_NETWORK_ACCESS !== undefined && env.NODEHUB_BETA_NETWORK_ACCESS !== "exact-ip") return denied(503);
   // Never trust X-Forwarded-For, X-Real-IP or a cookie as access authority.
   // CF-Connecting-IP is authoritative only at the Cloudflare ingress; same-zone
   // Worker subrequests must be separately denied by the zone rule/runbook.
