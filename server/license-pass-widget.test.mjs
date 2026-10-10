@@ -1,8 +1,8 @@
 /**
  * Contract tests for the public License Pass embed.
  *
- * The loader runs on a partner page and only frames the dispenser. The frame
- * document is what calls the public request route. Both are locked here so a
+ * The loader runs on a partner page and relays the frame's public request so
+ * the browser supplies the actual partner Origin. Both are locked here so a
  * later edit cannot put the token in the frame URL or spend a second license
  * on a repeated click.
  */
@@ -72,7 +72,7 @@ test("the loader and the frame are dependency-free IIFEs with no HTML injection 
   }
 });
 
-test("the loader frames the dispenser and the frame calls the request route", () => {
+test("the loader preserves the partner Origin by relaying the frame request", () => {
   const loader = licensePassWidgetScript();
   const frame = licensePassEmbedScript();
   assert.ok(loader.includes(LICENSE_PASS_EMBED_PATH));
@@ -80,7 +80,9 @@ test("the loader frames the dispenser and the frame calls the request route", ()
   assert.ok(loader.includes(LICENSE_PASS_WIDGET_ATTRIBUTE));
   assert.ok(loader.includes(LICENSE_PASS_UDASH_TOKEN_ATTRIBUTE));
   assert.ok(loader.includes(LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE));
-  assert.equal(loader.includes("/api/public/license-pass/request"), false);
+  assert.ok(loader.includes("/api/public/license-pass/request"));
+  assert.ok(loader.includes('credentials: "omit"'));
+  assert.ok(frame.includes("nodehub-license-pass-request"));
   assert.ok(frame.includes("/api/public/license-pass/request"));
   assert.ok(frame.includes('credentials: "omit"'));
   assert.equal(occurrences(frame, 'credentials: "omit"'), 1);
@@ -268,6 +270,29 @@ test("the loader accepts the NodeHub placeholder and the legacy widget id attrib
   assert.equal(page.posted[0].data.token, TOKEN);
 });
 
+test("the partner relay checks the frame origin/source and preserves its token and request key", async () => {
+  const page = createLoaderPage({ [LICENSE_PASS_WIDGET_ATTRIBUTE]: WIDGET_ID, [LICENSE_PASS_WIDGET_TOKEN_ATTRIBUTE]: TOKEN });
+  const calls = [];
+  page.windowObject.fetch = async (url, options) => { calls.push({ url, options }); return { status: 200, json: async () => leaseReply().body }; };
+  new Function("window", "document", licensePassWidgetScript())(page.windowObject, page.windowObject.document);
+  const iframe = page.mount.children[0];
+  const data = { type: "nodehub-license-pass-request", requestKey: "synthetic-relay-request-key" };
+  const receive = page.messageHandlers[0];
+  receive({ origin: "https://evil.example", source: iframe.contentWindow, data });
+  receive({ origin: ORIGIN, source: {}, data });
+  assert.equal(calls.length, 0);
+  receive({ origin: ORIGIN, source: iframe.contentWindow, data });
+  receive({ origin: ORIGIN, source: iframe.contentWindow, data });
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${ORIGIN}/api/public/license-pass/request`);
+  assert.equal(calls[0].options.credentials, "omit");
+  assert.deepEqual(JSON.parse(calls[0].options.body), { widgetId: WIDGET_ID, token: TOKEN, requestKey: data.requestKey });
+  assert.equal(page.posted.at(-1).target, ORIGIN);
+  assert.equal(page.posted.at(-1).data.requestKey, data.requestKey);
+  assert.equal(page.posted.at(-1).data.result.body.data.leaseCode, "LEASE-1234-5678");
+});
+
 const EXPECTED_REQUEST_ID = Array.from(
   { length: 16 },
   (unused, index) => (((index * 37 + 11) % 256) + 256).toString(16).slice(1),
@@ -315,6 +340,27 @@ async function flush() {
   for (let tick = 0; tick < 12; tick += 1) await Promise.resolve();
 }
 
+test("the relay frame rejects another parent origin, source, or request key", async () => {
+  const page = createEmbedPage({ respond: () => { throw new Error("the frame must use the parent relay"); } });
+  page.windowObject.setTimeout = () => 1;
+  new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
+  const receive = page.messageHandlers[0];
+  const parentOrigin = "https://partner.example";
+  receive({ source: page.parent, origin: parentOrigin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID, relay: true } });
+  page.root.children[0].click();
+  const data = { type: "nodehub-license-pass-result", requestKey: EXPECTED_REQUEST_ID, result: leaseReply() };
+  receive({ source: {}, origin: parentOrigin, data });
+  receive({ source: page.parent, origin: "https://evil.example", data });
+  receive({ source: page.parent, origin: parentOrigin, data: { ...data, requestKey: "another-synthetic-key" } });
+  await flush();
+  assert.equal(page.requests.length, 0);
+  assert.equal(page.root.children[2].textContent, "");
+  assert.ok(page.parentMessages.some(row => row.type === "nodehub-license-pass-request" && row.requestKey === EXPECTED_REQUEST_ID));
+  receive({ source: page.parent, origin: parentOrigin, data });
+  await flush();
+  assert.equal(page.root.children[2].textContent, "LEASE-1234-5678");
+});
+
 function leaseReply() {
   return {
     status: 200,
@@ -360,6 +406,18 @@ test("the frame requests one lease code and renders only that code", async () =>
   button.click();
   await flush();
   assert.equal(page.requests.length, 1);
+});
+
+test("a browser without secure random keys cannot request a bearer code", async () => {
+  const page = createEmbedPage({ respond: () => leaseReply() });
+  page.windowObject.crypto = null;
+  new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
+  page.messageHandlers[0]({ source: page.parent, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN } });
+  assert.equal(page.root.children[0].disabled, true);
+  page.root.children[0].click();
+  await flush();
+  assert.equal(page.requests.length, 0);
+  assert.equal(licensePassEmbedScript().includes("Math.random"), false);
 });
 
 test("a token-only frame still requests a code, and an empty pool stays a human message", async () => {
@@ -434,4 +492,33 @@ test("an unconfirmed issuance keeps the same request key, and a failed one start
   assert.notEqual(JSON.parse(failed.requests[0].options.body).requestKey, JSON.parse(failed.requests[1].options.body).requestKey);
   assert.equal(failed.root.children[1].textContent, "That request ended before a lease code was issued. Try again.");
   assert.equal(failed.root.children[1].textContent.includes("LEASE-CODE"), false);
+});
+test("maintenance stops token-only and widget-bound embeds without repeated requests", async () => {
+  const reply = { status: 503, body: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } };
+  for (const widgetId of [undefined, WIDGET_ID]) {
+    const page = createEmbedPage({ respond: () => reply });
+    new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
+    const receive = page.messageHandlers[0], origin = "https://partner.example";
+    receive({ source: page.parent, origin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId } });
+    const button = page.root.children[0]; button.click();
+    await flush();
+    assert.equal(button.disabled, true); assert.equal(button.textContent, "Lease code unavailable");
+    assert.match(page.root.children[1].textContent, /temporarily paused for maintenance/);
+    assert.equal(page.root.children[2].textContent, "");
+    button.click(); button.click(); await flush();
+    assert.equal(page.requests.length, 1);
+    assert.equal(JSON.parse(page.requests[0].options.body).widgetId, widgetId);
+  }
+});
+test("maintenance stops partner-relay embeds without repeated requests", async () => {
+  const page = createEmbedPage({ respond: () => { throw new Error("The relay frame must not call fetch"); } });
+  page.windowObject.setTimeout = () => 1;
+  new Function("window", "document", licensePassEmbedScript())(page.windowObject, page.windowObject.document);
+  const receive = page.messageHandlers[0], origin = "https://partner.example";
+  receive({ source: page.parent, origin, data: { type: LICENSE_PASS_EMBED_CONFIG, token: TOKEN, widgetId: WIDGET_ID, relay: true } });
+  const button = page.root.children[0]; button.click();
+  receive({ source: page.parent, origin, data: { type: "nodehub-license-pass-result", requestKey: EXPECTED_REQUEST_ID, result: { status: 503, body: { error: { code: "LICENSE_PASS_WRITES_FROZEN" } } } } });
+  await flush(); assert.equal(button.disabled, true); assert.match(page.root.children[1].textContent, /temporarily paused for maintenance/);
+  button.click(); button.click(); await flush();
+  assert.equal(page.requests.length, 0); assert.equal(page.parentMessages.filter(row => row.type === "nodehub-license-pass-request").length, 1);
 });

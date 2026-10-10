@@ -86,6 +86,8 @@ export const LICENSE_PASS_ELIGIBILITY = Object.freeze({
   AWAITING_CLAIM: "awaiting_claim",
   DEVICE_BOUND: "device_bound",
   STATE_UNKNOWN: "lease_state_unknown",
+  FLAGGED: "flagged",
+  IN_TRANSIT: "in_transit",
 });
 
 /**
@@ -107,6 +109,8 @@ export function evaluateLicensePassEligibility({ licenseId, row, ownerWalletAddr
   };
   if (!row || typeof row !== "object" || Array.isArray(row)) return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.TARGET_MISMATCH, ...detail });
   if (typeof licenseId !== "string" || row.id !== licenseId) return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.TARGET_MISMATCH, ...detail });
+  if (row.flagged === true) return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.FLAGGED, ...detail });
+  if (row.inTransit === true) return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.IN_TRANSIT, ...detail });
   if (typeof ownerWalletAddress === "string" && typeof row.ownerWalletAddress === "string" && row.ownerWalletAddress.toLowerCase() !== ownerWalletAddress.toLowerCase()) {
     return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.NOT_OWNED, ...detail });
   }
@@ -117,6 +121,7 @@ export function evaluateLicensePassEligibility({ licenseId, row, ownerWalletAddr
     [LICENSE_LEASE_STATE.AWAITING_CLAIM]: LICENSE_PASS_ELIGIBILITY.AWAITING_CLAIM,
     [LICENSE_LEASE_STATE.LEASED_DEVICE]: LICENSE_PASS_ELIGIBILITY.DEVICE_BOUND,
   }[detail.leaseState] ?? LICENSE_PASS_ELIGIBILITY.STATE_UNKNOWN;
+  if (reason === LICENSE_PASS_ELIGIBILITY.ELIGIBLE && row.isBound !== false) return Object.freeze({ eligible: false, reason: LICENSE_PASS_ELIGIBILITY.STATE_UNKNOWN, ...detail });
   return Object.freeze({ eligible: reason === LICENSE_PASS_ELIGIBILITY.ELIGIBLE, reason, ...detail });
 }
 
@@ -143,7 +148,8 @@ export const LICENSE_PASS_TERM_BOUNDS = Object.freeze({
 
 /**
  * The portal's share slider clamps to 50 as soon as marketplace visibility is
- * on, so a discoverable license gives the lease operator at least half.
+ * on. sharePercentage is the provider's UNO share, as independently established
+ * by its unoShare split renderer and NodeHub's existing inventory projection.
  */
 export const LICENSE_PASS_MARKETPLACE_MIN_SHARE_PERCENTAGE = 50;
 

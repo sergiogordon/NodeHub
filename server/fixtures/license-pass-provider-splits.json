@@ -1,0 +1,31 @@
+{
+  "evidenceType": "synthetic regression values; not live provider readbacks",
+  "cases": [
+    {
+      "licenseId": "synthetic-0",
+      "expectedUno": 55,
+      "expectedUlo": 45,
+      "providerLease": {
+        "licenseId": "synthetic-0",
+        "leaseCode": "SYNTHETIC-READBACK-UNO-55",
+        "sharePercentage": 55,
+        "minUptimePercentage": 60,
+        "startAt": "2026-10-01T00:00:00.000Z",
+        "endAt": "2026-10-31T00:00:00.000Z"
+      }
+    },
+    {
+      "licenseId": "synthetic-1",
+      "expectedUno": 75,
+      "expectedUlo": 25,
+      "providerLease": {
+        "licenseId": "synthetic-1",
+        "leaseCode": "SYNTHETIC-READBACK-UNO-75",
+        "sharePercentage": 75,
+        "minUptimePercentage": 60,
+        "startAt": "2026-10-01T00:00:00.000Z",
+        "endAt": "2026-10-31T00:00:00.000Z"
+      }
+    }
+  ]
+}
