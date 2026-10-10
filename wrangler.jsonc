@@ -73,6 +73,7 @@
       "vars": {
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
+        "NODEHUB_LICENSE_PASS_WRITES_FROZEN": "1",
         "NODEHUB_RELEASE_CHANNEL": "beta",
         "BFF_MODE": "live",
         "UNETWORK_ALLOWED_ORIGINS": "https://beta.unetworknodes.io",
@@ -145,6 +146,7 @@
       "vars": {
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
+        "NODEHUB_LICENSE_PASS_WRITES_FROZEN": "1",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
         "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",

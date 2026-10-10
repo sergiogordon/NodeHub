@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute } from "node:path";
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { isAbsoluteStorageFilePath, writePrivateFileSync } from "./private-file.mjs";
+import { dirname } from "node:path";
 import { checkEntitlement, DEFAULT_PLAN_ID, getPlanDefinition, publicEntitlements, usagePeriod } from "./entitlements.mjs";
 
 const PERSISTED_VERSION = 1;
@@ -274,7 +275,7 @@ function createDirectory({ tenants = new Map(), bindings = new Map(), subjects =
 }
 
 function validatePath(filePath) {
-  if (typeof filePath !== "string" || !isAbsolute(filePath) || /[\\/]$/.test(filePath)) throw new Error("TENANT_DIRECTORY_STORAGE_PATH_INVALID");
+  if (!isAbsoluteStorageFilePath(filePath)) throw new Error("TENANT_DIRECTORY_STORAGE_PATH_INVALID");
   try { if (!statSync(dirname(filePath)).isDirectory()) throw new Error(); } catch { throw new Error("TENANT_DIRECTORY_STORAGE_PATH_INVALID"); }
 }
 
@@ -327,8 +328,7 @@ function persist(filePath, encryptionKey, tenants, bindings, subjects, billingEv
   if (Buffer.byteLength(envelope, "utf8") > MAX_PERSISTED_BYTES) throw new Error("TENANT_DIRECTORY_STORAGE_TOO_LARGE");
   const temporaryPath = `${filePath}.tmp-${process.pid}-${randomBytes(8).toString("hex")}`;
   try {
-    writeFileSync(temporaryPath, envelope, { encoding: "utf8", mode: 0o600 });
-    chmodSync(temporaryPath, 0o600);
+    writePrivateFileSync(temporaryPath, envelope);
     renameSync(temporaryPath, filePath);
   } catch (error) {
     try { unlinkSync(temporaryPath); } catch { /* best effort */ }

@@ -68,6 +68,7 @@
  * adapter owns no state of its own.
  */
 import { deriveStorageKey, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
+import { normalizePassPolicy, validatedPassTerms } from "../license-pass-policy.mjs";
 
 const INVALID = "LICENSE_PASS_STORAGE_INVALID";
 
@@ -117,8 +118,8 @@ const ALLOCATION_TRANSITIONS = Object.freeze({
  * written with both or with neither.
  */
 const CONFIG_COLUMNS = "tenant_id, widget_id, name, terms, state, token_hash, token_issued_at, share_percentage, duration_months, min_uptime_percentage, marketplace_on, created_at, updated_at";
-const POOL_COLUMNS = "tenant_id, entry_id, license_id, alias, lease_state, state, reservation_id, reserved_until, added_at, updated_at";
-const RESERVATION_COLUMNS = "tenant_id, reservation_id, widget_id, entry_id, license_id, alias, claim_hash, state, lease_code, created_at, expires_at, updated_at";
+const POOL_COLUMNS = "widget_id, tenant_id, entry_id, license_id, alias, lease_state, state, reservation_id, reserved_until, added_at, updated_at";
+const RESERVATION_COLUMNS = "terms_json, tenant_id, reservation_id, widget_id, entry_id, license_id, alias, claim_hash, state, lease_code, created_at, expires_at, updated_at";
 const JOB_COLUMNS = "tenant_id, job_id, reservation_id, kind, status, reason, created_at, updated_at";
 const ALLOCATION_COLUMNS = "tenant_id, reservation_id, state, reason, lease_start_at, lease_end_at, share_percentage, min_uptime_percentage, created_at, updated_at, reconciled_at";
 
@@ -166,7 +167,7 @@ const POOL_COUNT = "SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE
  * repeated add, and its `entry_id` survives, because `excluded.entry_id` is only
  * reached on the refresh and revive paths.
  */
-const POOL_UPSERT = `INSERT INTO license_pass_pool (${POOL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+const POOL_UPSERT = `INSERT INTO license_pass_pool (${POOL_COLUMNS.replace("widget_id, ", "")}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (tenant_id, license_id) DO UPDATE SET
   alias = excluded.alias,
   lease_state = excluded.lease_state,
@@ -191,6 +192,12 @@ WHERE tenant_id = ? AND entry_id = ? AND state = 'available'`;
  * is never handed out, and `ORDER BY added_at, entry_id LIMIT 1` keeps the
  * oldest-first order the `license_pass_pool_allocatable` index is shaped for.
  */
+
+const DEFINITION_CLAIM = `UPDATE license_pass_pool SET state = 'reserved', reservation_id = ?, reserved_until = ?, updated_at = ?
+WHERE tenant_id = ? AND widget_id = ? AND state = 'available' AND lease_state = 'not_leased'
+AND EXISTS (SELECT 1 FROM license_pass_definitions d WHERE d.widget_id = ? AND d.tenant_id = ? AND d.state = 'open' AND (d.pass_expires_at IS NULL OR d.pass_expires_at > ?) AND d.revision = ? AND d.token_hash = ? AND d.hard_limit > (SELECT COUNT(*) FROM license_pass_reservations r WHERE r.widget_id = d.widget_id AND r.tenant_id = d.tenant_id))
+AND entry_id = (SELECT entry_id FROM license_pass_pool WHERE tenant_id = ? AND widget_id = ? AND state = 'available' AND lease_state = 'not_leased' ORDER BY added_at,entry_id LIMIT 1)`;
+
 const POOL_CLAIM = `UPDATE license_pass_pool
 SET state = 'reserved', reservation_id = ?, reserved_until = ?, updated_at = ?
 WHERE tenant_id = ? AND state = 'available' AND lease_state = 'not_leased'
@@ -338,12 +345,12 @@ const RESERVATION_SELECT_BY_CLAIM = `SELECT ${RESERVATION_COLUMNS} FROM license_
 const RESERVATION_SELECT_TENANT = `SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE tenant_id = ? ORDER BY created_at DESC, reservation_id DESC LIMIT ?`;
 // The sweep's candidates. Only a live reservation can expire, so the predicate
 // leads with `state`; the bound is deliberate, see `expireReservations()`.
-const RESERVATION_SELECT_EXPIRED = "SELECT tenant_id, reservation_id, expires_at FROM license_pass_reservations WHERE state = 'reserved' AND expires_at <= ? ORDER BY expires_at, reservation_id LIMIT ?";
-const RESERVATION_INSERT = `INSERT INTO license_pass_reservations (${RESERVATION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const RESERVATION_SELECT_EXPIRED = "SELECT tenant_id, reservation_id, entry_id, created_at, updated_at, expires_at FROM license_pass_reservations WHERE state = 'reserved' AND expires_at <= ? ORDER BY expires_at, reservation_id LIMIT ?";
+const RESERVATION_INSERT = `INSERT INTO license_pass_reservations (${RESERVATION_COLUMNS.replace("terms_json, ", "")}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 // Claim plus reservation/job persistence is one D1 batch. The INSERT ... SELECT
 // statements derive the chosen entry from the row the conditional claim just
 // marked, so a process cannot die between reserving and recording the pass.
-const RESERVATION_INSERT_FROM_CLAIM = `INSERT INTO license_pass_reservations (${RESERVATION_COLUMNS})
+const RESERVATION_INSERT_FROM_CLAIM = `INSERT INTO license_pass_reservations (${RESERVATION_COLUMNS.replace("terms_json, ", "")})
 SELECT tenant_id, ?, ?, entry_id, license_id, alias, ?, 'reserved', NULL, ?, ?, ?
 FROM license_pass_pool
 WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
@@ -365,7 +372,7 @@ WHERE reservation_id = ? AND state = 'reserved' AND expires_at = ? AND expires_a
     AND license_pass_pool.state = 'reserved'
     AND license_pass_pool.reserved_until = ?
     AND license_pass_pool.reserved_until > ?
-)`;
+) RETURNING reservation_id`;
 const RESERVATION_EXPIRE = `UPDATE license_pass_reservations
 SET state = 'expired', lease_code = NULL, updated_at = ?
 WHERE reservation_id = ? AND state = 'reserved' AND expires_at = ? AND expires_at <= ?`;
@@ -416,7 +423,7 @@ WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved' AND EXISTS (
 )`;
 const ALLOCATION_RELEASE = `UPDATE license_pass_allocations
 SET state = 'released', reason = 'RESERVATION_EXPIRED', updated_at = ?, reconciled_at = NULL
-WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'`;
+WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved' AND EXISTS (SELECT 1 FROM license_pass_reservations r WHERE r.reservation_id = license_pass_allocations.reservation_id AND r.state = 'expired')`;
 const ALLOCATION_UPDATE = `UPDATE license_pass_allocations
 SET state = ?, reason = ?, lease_start_at = ?, lease_end_at = ?, share_percentage = ?, min_uptime_percentage = ?, updated_at = ?, reconciled_at = ?
 WHERE tenant_id = ? AND reservation_id = ? AND state = ?`;
@@ -526,6 +533,7 @@ function poolRow(row) {
   return {
     tenantId: assertPattern(row.tenant_id, TENANT_ID),
     entryId: assertPattern(row.entry_id, ENTRY_ID),
+    ...(row.widget_id ? { widgetId: assertPattern(row.widget_id, WIDGET_ID) } : {}),
     licenseId: assertPattern(row.license_id, LICENSE_ID),
     alias: maybeText(row.alias, ALIAS),
     leaseState: assertState(row.lease_state, LEASE_STATES),
@@ -564,6 +572,7 @@ async function reservationRow(row, decryptLeaseCode) {
     claimHash: assertPattern(row.claim_hash, HEX_64),
     state,
     leaseCode,
+    ...(row.terms_json ? { termsSnapshot: validatedPassTerms(JSON.parse(row.terms_json)) } : {}),
     createdAt: stamp(row.created_at),
     expiresAt: stamp(row.expires_at),
     updatedAt: stamp(row.updated_at),
@@ -832,16 +841,66 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return row ? configRow(row) : null;
   }
 
+
+  function definitionRow(row) {
+    return { ...configRow(row), ...normalizePassPolicy({ hardLimit: row.hard_limit, allowedOrigins: JSON.parse(row.allowed_origins), passExpiresAt: row.pass_expires_at }), revision: row.revision, legacy: row.legacy === 1 };
+  }
+  async function listDefinitions(tenantId) {
+    const result = await db.prepare("SELECT * FROM license_pass_definitions WHERE tenant_id = ? ORDER BY legacy DESC, created_at, widget_id").bind(assertPattern(tenantId, TENANT_ID)).all();
+    return rowsOf(result).map(definitionRow);
+  }
+  async function writeDefinition(config, expectedRevision = 0) {
+    const values = configValues(config);
+    const policy = normalizePassPolicy(config);
+    validatedPassTerms(config);
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw invalid();
+    const conflicting = config.tokenHash ? await db.prepare("SELECT widget_id FROM license_pass_configs WHERE token_hash = ? AND widget_id <> ?").bind(config.tokenHash, config.widgetId).first() : null;
+    if (conflicting) throw invalid();
+    const fields = "hard_limit, allowed_origins, pass_expires_at, revision, legacy";
+    const columns = CONFIG_COLUMNS.split(", ");
+    let result;
+    if (expectedRevision === 0) {
+      result = await db.prepare(`INSERT INTO license_pass_definitions (${CONFIG_COLUMNS}, ${fields}) SELECT ${values.map(() => "?").join(",")}, ?,?,?,1,? WHERE (SELECT COUNT(*) FROM license_pass_definitions WHERE tenant_id = ?) < 20`).bind(...values, policy.hardLimit, JSON.stringify(policy.allowedOrigins), policy.passExpiresAt, config.legacy ? 1 : 0, config.tenantId).run();
+    } else {
+      result = await db.prepare(`UPDATE license_pass_definitions SET ${columns.slice(2).map(field => `${field} = ?`).join(",")}, hard_limit = ?, allowed_origins = ?, pass_expires_at = ?, revision = revision + 1 WHERE tenant_id = ? AND widget_id = ? AND revision = ?`).bind(...values.slice(2), policy.hardLimit, JSON.stringify(policy.allowedOrigins), policy.passExpiresAt, config.tenantId, config.widgetId, expectedRevision).run();
+    }
+    return changesOf(result) === 1;
+  }
+  async function countAdmissions(tenantId, widgetId) {
+    const row = await db.prepare("SELECT COUNT(*) AS count FROM license_pass_reservations WHERE tenant_id = ? AND widget_id = ?").bind(assertPattern(tenantId, TENANT_ID), assertPattern(widgetId, WIDGET_ID)).first();
+    return row.count;
+  }
+  async function addDefinitionPool(entries) {
+    const outcomes = [];
+    for (const entry of entries) {
+      const values = poolValues(entry);
+      const widget = assertPattern(entry.widgetId, WIDGET_ID);
+      await db.prepare(`INSERT INTO license_pass_pool (${POOL_COLUMNS}) SELECT ?, ${values.map(() => "?").join(",")} WHERE EXISTS (SELECT 1 FROM license_pass_definitions WHERE tenant_id = ? AND widget_id = ?) ON CONFLICT (tenant_id,license_id) DO UPDATE SET alias = excluded.alias, lease_state = excluded.lease_state, widget_id = excluded.widget_id, state = 'available', updated_at = excluded.updated_at WHERE (license_pass_pool.widget_id = excluded.widget_id OR license_pass_pool.widget_id IS NULL) AND license_pass_pool.state IN ('available','disabled') AND NOT EXISTS (SELECT 1 FROM license_pass_reservations r JOIN license_pass_allocations a ON a.reservation_id = r.reservation_id WHERE r.tenant_id = license_pass_pool.tenant_id AND r.license_id = license_pass_pool.license_id AND a.state IN ('ambiguous','issued'))`).bind(widget, ...values, entry.tenantId, widget).run();
+      const row = await db.prepare("SELECT entry_id,widget_id,state FROM license_pass_pool WHERE tenant_id = ? AND license_id = ?").bind(entry.tenantId, entry.licenseId).first();
+      outcomes.push({ licenseId: entry.licenseId, entryId: row?.entry_id ?? null, outcome: row?.widget_id === widget && row.state === 'available' ? row.entry_id === entry.entryId ? 'inserted' : 'refreshed' : 'conflict' });
+    }
+    return outcomes;
+  }
+
   async function readConfig(tenantId) {
-    return selectConfig(CONFIG_SELECT_ONE, assertPattern(tenantId, TENANT_ID));
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const rows = await listDefinitions(tenant);
+    return rows.find(row => row.legacy) ?? rows[0] ?? selectConfig(CONFIG_SELECT_ONE, tenant);
   }
 
   async function readConfigByWidget(widgetId) {
-    return selectConfig(CONFIG_SELECT_BY_WIDGET, assertPattern(widgetId, WIDGET_ID));
+    const id = assertPattern(widgetId, WIDGET_ID);
+    const row = await db.prepare("SELECT * FROM license_pass_definitions WHERE widget_id = ?").bind(id).first();
+    return row ? definitionRow(row) : selectConfig(CONFIG_SELECT_BY_WIDGET, id);
   }
 
   async function readConfigByTokenHash(tokenHash) {
-    return selectConfig(CONFIG_SELECT_BY_TOKEN, assertPattern(tokenHash, HEX_64));
+    const hash = assertPattern(tokenHash, HEX_64);
+    const row = await db.prepare("SELECT * FROM license_pass_definitions WHERE token_hash = ?").bind(hash).first();
+    if (row) return definitionRow(row);
+    const legacy = await selectConfig(CONFIG_SELECT_BY_TOKEN, hash);
+    if (legacy && await db.prepare("SELECT 1 FROM license_pass_definitions WHERE widget_id = ?").bind(legacy.widgetId).first()) return null;
+    return legacy;
   }
 
   async function writeConfig(config) {
@@ -850,15 +909,15 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return undefined;
   }
 
-  async function listPool(tenantId, { limit } = {}) {
+  async function listPool(tenantId, { limit, widgetId } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    const result = await db.prepare(POOL_SELECT).bind(tenant, assertLimit(limit)).all();
+    const result = widgetId ? await db.prepare(`SELECT ${POOL_COLUMNS} FROM license_pass_pool WHERE tenant_id = ? AND widget_id = ? ORDER BY added_at, entry_id LIMIT ?`).bind(tenant, assertPattern(widgetId, WIDGET_ID), assertLimit(limit)).all() : await db.prepare(POOL_SELECT).bind(tenant, assertLimit(limit)).all();
     return rowsOf(result).map(poolRow);
   }
 
-  async function countPool(tenantId) {
+  async function countPool(tenantId, { widgetId } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    const result = await db.prepare(POOL_COUNT).bind(tenant).all();
+    const result = widgetId ? await db.prepare("SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE tenant_id = ? AND widget_id = ? GROUP BY state").bind(tenant, assertPattern(widgetId, WIDGET_ID)).all() : await db.prepare(POOL_COUNT).bind(tenant).all();
     // Every absent state is a real zero, because the caller sums these.
     const counts = { available: 0, reserved: 0, assigned: 0, disabled: 0, total: 0 };
     for (const row of rowsOf(result)) {
@@ -892,6 +951,7 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
   }
 
   async function addPoolEntries(entries) {
+    if (entries?.length && entries[0].widgetId) return addDefinitionPool(entries);
     if (!Array.isArray(entries)) throw invalid();
     if (entries.length === 0) return [];
     const values = entries.map(poolValues);
@@ -924,7 +984,8 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     });
   }
 
-  async function disablePoolEntry({ tenantId, entryId, updatedAt } = {}) {
+  async function disablePoolEntry({ tenantId, entryId, updatedAt, widgetId } = {}) {
+    if (widgetId) return changesOf(await db.prepare("UPDATE license_pass_pool SET state = 'disabled', widget_id = NULL, updated_at = ? WHERE tenant_id = ? AND entry_id = ? AND widget_id = ? AND state = 'available'").bind(stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(widgetId, WIDGET_ID)).run()) === 1;
     const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID)];
     return changesOf(await db.prepare(POOL_DISABLE).bind(...values).run()) === 1;
   }
@@ -984,10 +1045,13 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     const { tenantId, reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, jobId } = values;
     try {
       await db.batch([
-        db.prepare(POOL_CLAIM).bind(reservationId, expiresAt, updatedAt, tenantId, reservationId, tenantId, reservationId),
+        reservation.policyVersion === 2
+          ? db.prepare(DEFINITION_CLAIM).bind(reservationId, expiresAt, updatedAt, tenantId, widgetId, widgetId, tenantId, updatedAt, reservation.configRevision, reservation.tokenHash, tenantId, widgetId)
+          : db.prepare(POOL_CLAIM).bind(reservationId, expiresAt, updatedAt, tenantId, reservationId, tenantId, reservationId),
         db.prepare(RESERVATION_INSERT_FROM_CLAIM).bind(reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, tenantId, reservationId),
         db.prepare(JOB_INSERT_FROM_CLAIM).bind(jobId, createdAt, updatedAt, tenantId, reservationId),
         db.prepare(ALLOCATION_INSERT_FROM_CLAIM).bind(tenantId, reservationId),
+        db.prepare(`UPDATE license_pass_reservations SET terms_json = (SELECT json_object('sharePercentage',share_percentage,'durationMonths',duration_months,'minUptimePercentage',min_uptime_percentage,'marketplaceOn',json(CASE WHEN marketplace_on THEN 'true' ELSE 'false' END)) FROM license_pass_definitions d WHERE d.widget_id = license_pass_reservations.widget_id AND d.tenant_id = license_pass_reservations.tenant_id) WHERE reservation_id = ?`).bind(reservationId),
       ]);
     } catch (error) {
       // A duplicate claim hash is the one expected constraint conflict. The
@@ -1016,6 +1080,35 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
   async function releasePoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
     const values = [stamp(updatedAt), assertPattern(tenantId, TENANT_ID), assertPattern(entryId, ENTRY_ID), assertPattern(reservationId, RESERVATION_ID)];
     return changesOf(await db.prepare(POOL_RELEASE).bind(...values).run()) === 1;
+  }
+
+  async function releaseUnstartedReservation({ tenantId, entryId, reservationId, reason, updatedAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const entry = assertPattern(entryId, ENTRY_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const settledReason = assertPattern(reason, REASON);
+    const updated = stamp(updatedAt);
+    // The reservation CAS and all cleanup are one transaction. A competing
+    // renew/settlement either wins first, making this a no-op, or observes this
+    // released reservation and cannot start activation. Pool/allocation/job
+    // updates are scoped to that same terminal reservation, never a later hold.
+    const result = await db.batch([
+      db.prepare(`UPDATE license_pass_reservations SET state = 'released', updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved' AND updated_at = created_at
+        AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.reservation_id = license_pass_reservations.reservation_id AND p.state = 'reserved')
+        AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_reservations.tenant_id AND a.reservation_id = license_pass_reservations.reservation_id AND a.state = 'reserved')
+        RETURNING reservation_id`).bind(updated, tenant, entry, id),
+      db.prepare(`UPDATE license_pass_pool SET state = 'available', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+        WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved'
+        AND EXISTS (SELECT 1 FROM license_pass_reservations r WHERE r.tenant_id = license_pass_pool.tenant_id AND r.entry_id = license_pass_pool.entry_id AND r.reservation_id = license_pass_pool.reservation_id AND r.state = 'released' AND r.updated_at = ?)`).bind(updated, tenant, entry, id, updated),
+      db.prepare(`UPDATE license_pass_allocations SET state = 'failed_safe', reason = ?, updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'
+        AND EXISTS (SELECT 1 FROM license_pass_reservations r WHERE r.tenant_id = license_pass_allocations.tenant_id AND r.reservation_id = license_pass_allocations.reservation_id AND r.entry_id = ? AND r.state = 'released' AND r.updated_at = ?)`).bind(settledReason, updated, tenant, id, entry, updated),
+      db.prepare(`UPDATE license_pass_jobs SET status = 'refused', reason = ?, updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND status = 'queued'
+        AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_jobs.tenant_id AND a.reservation_id = license_pass_jobs.reservation_id AND a.state = 'failed_safe' AND a.reason = ? AND a.updated_at = ?)`).bind(settledReason, updated, tenant, id, settledReason, updated),
+    ]);
+    return rowsOf(result[0]).length === 1;
   }
 
   async function assignPoolEntry({ tenantId, entryId, reservationId, updatedAt } = {}) {
@@ -1112,9 +1205,9 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return readOneReservation(row);
   }
 
-  async function listReservations(tenantId, { limit } = {}) {
+  async function listReservations(tenantId, { limit, widgetId } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    const result = await db.prepare(RESERVATION_SELECT_TENANT).bind(tenant, assertLimit(limit)).all();
+    const result = widgetId ? await db.prepare(`SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE tenant_id = ? AND widget_id = ? ORDER BY created_at DESC,reservation_id DESC LIMIT ?`).bind(tenant, assertPattern(widgetId, WIDGET_ID), assertLimit(limit)).all() : await db.prepare(RESERVATION_SELECT_TENANT).bind(tenant, assertLimit(limit)).all();
     return readManyReservations(result);
   }
 
@@ -1158,13 +1251,19 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
       tenantId: assertPattern(row?.tenant_id, TENANT_ID),
       reservationId: assertPattern(row?.reservation_id, RESERVATION_ID),
       expiresAt: stamp(row?.expires_at),
+      inFlight: row.updated_at > row.created_at,
+      entryId: assertPattern(row.entry_id, ENTRY_ID),
     }));
     // Keep each transaction below D1's 1,000-statement batch ceiling while
     // settling reservation, pool, and allocation facts together. The candidate
     // list is bounded to 500 and chunks of 100 keep the per-statement bind lists
     // representative of D1's parameter limits.
     for (const group of chunk(rows, MAX_IN_CLAUSE)) {
-      await db.batch(group.flatMap((row) => [
+      await db.batch(group.flatMap((row) => row.inFlight ? [
+        db.prepare(`UPDATE license_pass_pool SET state = 'disabled', reservation_id = NULL, reserved_until = NULL, updated_at = ? WHERE tenant_id = ? AND entry_id = ? AND reservation_id = ? AND state = 'reserved' AND reserved_until = ? AND reserved_until <= ?`).bind(now, row.tenantId, row.entryId, row.reservationId, row.expiresAt, now),
+        db.prepare(`UPDATE license_pass_reservations SET state = 'released', updated_at = ? WHERE reservation_id = ? AND state = 'reserved' AND expires_at = ? AND expires_at <= ? AND updated_at > created_at`).bind(now, row.reservationId, row.expiresAt, now),
+        db.prepare(`UPDATE license_pass_allocations SET state = 'ambiguous', reason = 'ACTIVATION_STALE', updated_at = ? WHERE reservation_id = ? AND state = 'reserved' AND EXISTS (SELECT 1 FROM license_pass_reservations r WHERE r.reservation_id = license_pass_allocations.reservation_id AND r.state = 'released')`).bind(now, row.reservationId),
+      ] : [
         db.prepare(RESERVATION_EXPIRE).bind(now, row.reservationId, row.expiresAt, now),
         db.prepare(POOL_UNLOCK).bind(now, row.tenantId, row.reservationId, row.expiresAt, now, row.expiresAt),
         db.prepare(ALLOCATION_RELEASE).bind(now, row.tenantId, row.reservationId),
@@ -1183,13 +1282,14 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     const expires = stamp(expiresAt);
     const updated = stamp(updatedAt);
     if (expected <= updated || expires <= updated || expires <= expected) throw invalid();
-    await db.batch([
+    const renewed = await db.batch([
       db.prepare(RESERVATION_RENEW).bind(expires, updated, id, expected, updated, expected, updated),
       // The reservation statement runs first in the transaction. The pool
       // guard therefore observes its new deadline, while the outer predicates
       // still require the old deadline as the compare-and-set value.
       db.prepare(POOL_RENEW).bind(expires, updated, id, expected, updated, expires, updated),
     ]);
+    if (rowsOf(renewed[0]).length !== 1) return false;
     const reservation = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
     const pool = reservation?.tenant_id
       ? await db.prepare(POOL_RESERVATION_READBACK).bind(reservation.tenant_id, id).first()
@@ -1235,9 +1335,9 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return changesOf(await db.prepare(JOB_SETTLE).bind(...values).run()) === 1;
   }
 
-  async function listJobs(tenantId, { limit } = {}) {
+  async function listJobs(tenantId, { limit, widgetId } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    const result = await db.prepare(JOB_LIST).bind(tenant, assertLimit(limit)).all();
+    const result = widgetId ? await db.prepare(`SELECT ${JOB_COLUMNS} FROM license_pass_jobs WHERE tenant_id = ? AND reservation_id IN (SELECT reservation_id FROM license_pass_reservations WHERE tenant_id = ? AND widget_id = ?) ORDER BY created_at DESC,job_id DESC LIMIT ?`).bind(tenant, tenant, assertPattern(widgetId, WIDGET_ID), assertLimit(limit)).all() : await db.prepare(JOB_LIST).bind(tenant, assertLimit(limit)).all();
     return rowsOf(result).map(jobRow);
   }
 
@@ -1247,9 +1347,9 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return row ? allocationRow(row) : null;
   }
 
-  async function listAllocations(tenantId, { limit } = {}) {
+  async function listAllocations(tenantId, { limit, widgetId } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    const result = await db.prepare(ALLOCATION_SELECT_TENANT).bind(tenant, assertLimit(limit)).all();
+    const result = widgetId ? await db.prepare(`SELECT ${ALLOCATION_COLUMNS} FROM license_pass_allocations WHERE tenant_id = ? AND reservation_id IN (SELECT reservation_id FROM license_pass_reservations WHERE tenant_id = ? AND widget_id = ?) ORDER BY created_at DESC,reservation_id DESC LIMIT ?`).bind(tenant, tenant, assertPattern(widgetId, WIDGET_ID), assertLimit(limit)).all() : await db.prepare(ALLOCATION_SELECT_TENANT).bind(tenant, assertLimit(limit)).all();
     return rowsOf(result).map(allocationRow);
   }
 
@@ -1279,6 +1379,10 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
   }
 
   return {
+    listDefinitions,
+    durable: true,
+    writeDefinition,
+    countAdmissions,
     readConfig,
     readConfigByWidget,
     readConfigByTokenHash,
@@ -1290,6 +1394,7 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     reservePoolEntry,
     claimReservation,
     releasePoolEntry,
+    releaseUnstartedReservation,
     assignPoolEntry,
     assignReservation,
     reconcileReservation,
