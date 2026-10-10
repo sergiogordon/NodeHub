@@ -551,3 +551,22 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
     }
   });
 });
+
+it("frozen full-source BFF reads the real pre0016 schema and refuses all pass writes", { skip: sqliteUnavailable }, async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_")).map(row => row.sql).join("\n"));
+    const handler = createBffRequestHandler({ env: { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: ORIGIN, NODEHUB_STORAGE_KEY: STORAGE_KEY, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1", DB: db }, upstreamFetch: upstreamFor(firstAccount.address, "freeze-schema-fixture") });
+    const signed = await signIn(handler, firstAccount); assert.equal(signed.status, 200);
+    const cookie = signed.headers.getSetCookie()[0].split(";")[0];
+    for (const path of ["/api/license-pass/config", "/api/license-pass/passes", "/api/license-pass/activity"]) {
+      const response = await call(handler, path, { headers: { cookie, origin: ORIGIN } });
+      assert.equal(response.status, 200, path + ": " + await response.text());
+    }
+    for (const path of ["/api/license-pass/config", "/api/license-pass/passes", "/api/license-pass/activate", "/api/license-pass/reconcile", "/api/public/license-pass/claim", "/api/public/license-pass/request"]) {
+      const response = await call(handler, path, { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: "{}" });
+      assert.equal(response.status, 503, path); assert.equal((await response.json()).error.code, "LICENSE_PASS_WRITES_FROZEN");
+    }
+    assert.equal((await db.prepare("SELECT name FROM sqlite_master WHERE name='license_pass_definitions'").all()).results.length, 0);
+  } finally { db.close(); }
+});

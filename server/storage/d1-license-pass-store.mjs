@@ -761,8 +761,30 @@ function claimValues(reservation, job) {
   return { tenantId, reservationId, widgetId, claimHash, createdAt, expiresAt, updatedAt, jobId };
 }
 
-export function createD1LicensePassStore({ db, storageKey } = {}) {
+export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenReads = false } = {}) {
   if (!db || typeof db !== "object" || typeof db.prepare !== "function" || typeof db.batch !== "function") throw invalid();
+  // A frozen release must be readable before 0016. Detect the exact absent
+  // additive schema rather than swallowing query errors. Never memoize absence:
+  // the same isolate must see 0016 after the scoped migration completes.
+  async function legacyFrozenSchema() {
+    if (!allowLegacyFrozenReads) return false;
+    const definition = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'license_pass_definitions'").first();
+    const pool = rowsOf(await db.prepare("PRAGMA table_info(license_pass_pool)").all());
+    const reservations = rowsOf(await db.prepare("PRAGMA table_info(license_pass_reservations)").all());
+    if (!pool.length || !reservations.length) throw invalid();
+    const poolMigrated = pool.some(row => row.name === "widget_id");
+    const reservationsMigrated = reservations.some(row => row.name === "terms_json");
+    if (definition && poolMigrated && reservationsMigrated) return false;
+    if (!definition && !poolMigrated && !reservationsMigrated) return true;
+    throw invalid(); // A partial migration is not a legacy schema.
+  }
+  async function readStatement(sql) {
+    if (await legacyFrozenSchema()) {
+      sql = sql.replace("terms_json, ", "NULL AS terms_json, ")
+        .replace("FROM license_pass_pool", "FROM (SELECT p.*, c.widget_id FROM license_pass_pool p LEFT JOIN license_pass_configs c ON c.tenant_id = p.tenant_id)");
+    }
+    return db.prepare(sql);
+  }
   // The Worker Secret is validated here and, when present, feeds exactly one
   // purpose-derived key: the `lease_code` column is the only encrypted value in
   // these four tables. A missing key is not an error at construction, because a
@@ -846,6 +868,8 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     return { ...configRow(row), ...normalizePassPolicy({ hardLimit: row.hard_limit, allowedOrigins: JSON.parse(row.allowed_origins), passExpiresAt: row.pass_expires_at }), revision: row.revision, legacy: row.legacy === 1 };
   }
   async function listDefinitions(tenantId) {
+    assertPattern(tenantId, TENANT_ID);
+    if (await legacyFrozenSchema()) return [];
     const result = await db.prepare("SELECT * FROM license_pass_definitions WHERE tenant_id = ? ORDER BY legacy DESC, created_at, widget_id").bind(assertPattern(tenantId, TENANT_ID)).all();
     return rowsOf(result).map(definitionRow);
   }
@@ -890,12 +914,14 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
 
   async function readConfigByWidget(widgetId) {
     const id = assertPattern(widgetId, WIDGET_ID);
+    if (await legacyFrozenSchema()) return selectConfig(CONFIG_SELECT_BY_WIDGET, id);
     const row = await db.prepare("SELECT * FROM license_pass_definitions WHERE widget_id = ?").bind(id).first();
     return row ? definitionRow(row) : selectConfig(CONFIG_SELECT_BY_WIDGET, id);
   }
 
   async function readConfigByTokenHash(tokenHash) {
     const hash = assertPattern(tokenHash, HEX_64);
+    if (await legacyFrozenSchema()) return selectConfig(CONFIG_SELECT_BY_TOKEN, hash);
     const row = await db.prepare("SELECT * FROM license_pass_definitions WHERE token_hash = ?").bind(hash).first();
     if (row) return definitionRow(row);
     const legacy = await selectConfig(CONFIG_SELECT_BY_TOKEN, hash);
@@ -911,13 +937,13 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
 
   async function listPool(tenantId, { limit, widgetId } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    const result = widgetId ? await db.prepare(`SELECT ${POOL_COLUMNS} FROM license_pass_pool WHERE tenant_id = ? AND widget_id = ? ORDER BY added_at, entry_id LIMIT ?`).bind(tenant, assertPattern(widgetId, WIDGET_ID), assertLimit(limit)).all() : await db.prepare(POOL_SELECT).bind(tenant, assertLimit(limit)).all();
+    const result = widgetId ? await (await readStatement(`SELECT ${POOL_COLUMNS} FROM license_pass_pool WHERE tenant_id = ? AND widget_id = ? ORDER BY added_at, entry_id LIMIT ?`)).bind(tenant, assertPattern(widgetId, WIDGET_ID), assertLimit(limit)).all() : await (await readStatement(POOL_SELECT)).bind(tenant, assertLimit(limit)).all();
     return rowsOf(result).map(poolRow);
   }
 
   async function countPool(tenantId, { widgetId } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    const result = widgetId ? await db.prepare("SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE tenant_id = ? AND widget_id = ? GROUP BY state").bind(tenant, assertPattern(widgetId, WIDGET_ID)).all() : await db.prepare(POOL_COUNT).bind(tenant).all();
+    const result = widgetId ? await (await readStatement("SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE tenant_id = ? AND widget_id = ? GROUP BY state")).bind(tenant, assertPattern(widgetId, WIDGET_ID)).all() : await (await readStatement(POOL_COUNT)).bind(tenant).all();
     // Every absent state is a real zero, because the caller sums these.
     const counts = { available: 0, reserved: 0, assigned: 0, disabled: 0, total: 0 };
     for (const row of rowsOf(result)) {
@@ -1194,20 +1220,20 @@ export function createD1LicensePassStore({ db, storageKey } = {}) {
     // the id is a random 36-character mint the caller received only by claiming,
     // so the id itself is the whole capability.
     const id = assertPattern(reservationId, RESERVATION_ID);
-    const row = await db.prepare(RESERVATION_SELECT_ONE).bind(id).first();
+    const row = await (await readStatement(RESERVATION_SELECT_ONE)).bind(id).first();
     return readOneReservation(row);
   }
 
   async function readReservationByClaim({ widgetId, claimHash } = {}) {
     const widget = assertPattern(widgetId, WIDGET_ID);
     const hash = assertPattern(claimHash, HEX_64);
-    const row = await db.prepare(RESERVATION_SELECT_BY_CLAIM).bind(widget, hash).first();
+    const row = await (await readStatement(RESERVATION_SELECT_BY_CLAIM)).bind(widget, hash).first();
     return readOneReservation(row);
   }
 
   async function listReservations(tenantId, { limit, widgetId } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
-    const result = widgetId ? await db.prepare(`SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE tenant_id = ? AND widget_id = ? ORDER BY created_at DESC,reservation_id DESC LIMIT ?`).bind(tenant, assertPattern(widgetId, WIDGET_ID), assertLimit(limit)).all() : await db.prepare(RESERVATION_SELECT_TENANT).bind(tenant, assertLimit(limit)).all();
+    const result = widgetId ? await (await readStatement(`SELECT ${RESERVATION_COLUMNS} FROM license_pass_reservations WHERE tenant_id = ? AND widget_id = ? ORDER BY created_at DESC,reservation_id DESC LIMIT ?`)).bind(tenant, assertPattern(widgetId, WIDGET_ID), assertLimit(limit)).all() : await (await readStatement(RESERVATION_SELECT_TENANT)).bind(tenant, assertLimit(limit)).all();
     return readManyReservations(result);
   }
 

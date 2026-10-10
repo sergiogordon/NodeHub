@@ -6,38 +6,12 @@ on:
         type: choice
         options: [staging, production]
         required: true
-      operation:
-        type: choice
-        options: [inspect, apply]
-        default: inspect
-        required: true
       expected_head:
-        description: Reviewed full main SHA containing the freeze and exact SQL
+        description: Reviewed full target source SHA for read-only inspection
         type: string
         required: true
-      freeze_verified_at:
-        description: Verified deployed freeze UTC time; apply requires a 10 minute drain
-        type: string
-        required: false
-      recovery_bookmark:
-        description: Privately reviewed target D1 pre-change recovery bookmark
-        type: string
-        required: false
-      rollback_version:
-        description: Exact freeze-aware target Worker version annotated with expected_head
-        type: string
-        required: false
-      staging_verified_run_id:
-        description: Production apply requires the successful staging apply run ID at expected_head
-        type: string
-        required: false
-      node_rollback_sha256:
-        description: Inspect artifact digest; apply only after the frozen Node fallback is retained on the rollback host
-        type: string
-        required: false
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: deploy-cloudflare
   cancel-in-progress: false
@@ -48,14 +22,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: main
+          ref: ${{ inputs.expected_head }}
           persist-credentials: false
-      - name: Pin reviewed main
+      - name: Pin reviewed target source
         env:
           EXPECTED_HEAD: ${{ inputs.expected_head }}
         run: |
           [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
@@ -69,17 +44,12 @@ jobs:
           name: frozen-node-rollback-${{ inputs.expected_head }}
           path: .wrangler/rollback/*
           if-no-files-found: error
-      - name: Inspect or apply only reviewed migration 0016
+      # Apply runs locally from the already-authorized beta egress.
+      - name: Inspect reviewed migration 0016 (read-only)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PASS_SCHEMA_TARGET: ${{ inputs.target }}
-          PASS_SCHEMA_OPERATION: ${{ inputs.operation }}
-          PASS_SCHEMA_FREEZE_VERIFIED_AT: ${{ inputs.freeze_verified_at }}
-          PASS_SCHEMA_RECOVERY_BOOKMARK: ${{ inputs.recovery_bookmark }}
+          PASS_SCHEMA_OPERATION: inspect
           PASS_SCHEMA_REVIEWED_HEAD: ${{ inputs.expected_head }}
-          PASS_SCHEMA_ROLLBACK_VERSION: ${{ inputs.rollback_version }}
-          PASS_SCHEMA_STAGING_VERIFIED_RUN_ID: ${{ inputs.staging_verified_run_id }}
-          GITHUB_TOKEN: ${{ github.token }}
-          PASS_SCHEMA_NODE_ROLLBACK_SHA256: ${{ inputs.node_rollback_sha256 }}
         run: node scripts/license-pass-schema.mjs
