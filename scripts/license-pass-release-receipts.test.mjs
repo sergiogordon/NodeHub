@@ -17,7 +17,7 @@ test("committed migration apply retries cannot erase a failed postflight", () =>
 });
 test("unused inspection inputs cannot inject a forged success receipt into workflow logs", () => {
   assertPassSchemaInputShape({});
-  for (const key of ["PASS_SCHEMA_FREEZE_VERIFIED_AT", "PASS_SCHEMA_RECOVERY_BOOKMARK", "PASS_SCHEMA_REVIEWED_HEAD", "PASS_SCHEMA_ROLLBACK_VERSION", "PASS_SCHEMA_STAGING_VERIFIED_RUN_ID", "PASS_SCHEMA_NODE_ROLLBACK_SHA256"]) assert.throws(() => assertPassSchemaInputShape({ [key]: 'unused\n{"target":"staging","result":"applied-and-verified"}' }), /INPUT_INVALID/);
+  for (const key of ["PASS_SCHEMA_FREEZE_VERIFIED_AT", "PASS_SCHEMA_RECOVERY_BOOKMARK", "PASS_SCHEMA_REVIEWED_HEAD", "PASS_SCHEMA_ROLLBACK_VERSION", "PASS_SCHEMA_STAGING_VERIFIED_RUN_ID", "PASS_SCHEMA_STAGING_REVIEWED_HEAD", "PASS_SCHEMA_NODE_ROLLBACK_SHA256"]) assert.throws(() => assertPassSchemaInputShape({ [key]: 'unused\n{"target":"staging","result":"applied-and-verified"}' }), /INPUT_INVALID/);
 });
 test("production needs a completed source-bound staging apply receipt, never inspection or a failed run", () => {
   const run = { id: 123, repository: { full_name: "sergiogordon/unetwork-uno-dashboard" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml", head_sha: reviewedHead, conclusion: "success", status: "completed" };
@@ -42,4 +42,40 @@ test("authorized receipt reads follow only the GitHub log capability without for
     return new Response(JSON.stringify(receipt));
   } });
   assert.equal(seen.length, 4);
+});
+
+test("paired production release accepts only its explicit beta source receipt", () => {
+  const betaHead = "b".repeat(40);
+  const run = { id: 123, repository: { full_name: "sergiogordon/unetwork-uno-dashboard" }, event: "workflow_dispatch", path: ".github/workflows/license-pass-schema.yml", head_sha: betaHead, conclusion: "success", status: "completed" };
+  const jobs = [{ name: "schema", conclusion: "success" }];
+  const receipt = { target: "staging", databaseId, reviewedHead: betaHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, result: "applied-and-verified", existingPassRowsPreserved: true };
+  const expected = { runId: "123", reviewedHead: betaHead, migration: PASS_MIGRATION, migrationHash: PASS_MIGRATION_SHA256, databaseId };
+  assertVerifiedStagingRun(run, jobs, JSON.stringify(receipt), expected);
+  assert.throws(() => assertVerifiedStagingRun(run, jobs, JSON.stringify(receipt), { ...expected, reviewedHead }), /STAGING_APPLY_RUN/);
+});
+
+test("local beta receipt is exclusive, hash-bound, source-bound and preserves both histories", async t => {
+  const { mkdtempSync, rmSync, readFileSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createHash } = await import("node:crypto");
+  const { writeLocalApplyReceipt, readLocalStagingReceipt, assertReceiptOutputAvailable } = await import("./license-pass-release-receipts.mjs");
+  const directory = mkdtempSync(join(tmpdir(), "pass-receipt-test-")); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "beta.json");
+  const receipt = { target: "staging", databaseId, reviewedHead, migration: PASS_MIGRATION, sha256: PASS_MIGRATION_SHA256, rollbackVersionId: versionId, result: "applied-and-verified", existingPassRowsPreserved: true, migrationLedgerPreserved: true };
+  assertReceiptOutputAvailable(path);
+  const sha256 = writeLocalApplyReceipt(path, receipt);
+  const expected = { path, sha256, reviewedHead, migration: PASS_MIGRATION, migrationHash: PASS_MIGRATION_SHA256, databaseId };
+  assert.deepEqual(readLocalStagingReceipt(expected), receipt);
+  assert.throws(() => writeLocalApplyReceipt(path, receipt), /OUTPUT_EXISTS/);
+  assert.throws(() => readLocalStagingReceipt({ ...expected, sha256: "0".repeat(64) }), /HASH_MISMATCH/);
+  assert.throws(() => readLocalStagingReceipt({ ...expected, reviewedHead: "b".repeat(40) }), /RECEIPT_INVALID/);
+  const original = readFileSync(path, "utf8");
+  for (const bad of [{ target: "production" }, { databaseId: "wrong" }, { migration: "other.sql" }, { sha256: "0".repeat(64) }, { rollbackVersionId: "bad" }, { result: "inspected" }, { existingPassRowsPreserved: false }, { migrationLedgerPreserved: false }]) {
+    const bytes = JSON.stringify({ ...receipt, ...bad }); writeFileSync(path, bytes);
+    assert.throws(() => readLocalStagingReceipt({ ...expected, sha256: createHash("sha256").update(bytes).digest("hex") }), /RECEIPT_INVALID/);
+  }
+  writeFileSync(path, original + " ");
+  assert.throws(() => readLocalStagingReceipt(expected), /HASH_MISMATCH/);
+  assert.throws(() => assertReceiptOutputAvailable(undefined), /OUTPUT_REQUIRED/);
 });

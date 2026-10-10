@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { readMigrations } from "../server/storage/migration-fixtures.mjs";
-import { PASS_MIGRATION, assertPassMigrationInventory, assertPassMigrationDigest, passRowsDigest, assertPassApplyPrerequisites, assertZeroCounts, assertPassSchemaObjects } from "./license-pass-schema.mjs";
+import { PASS_MIGRATION, assertPassLedgerPreserved, assertPassMigrationInventory, assertPassMigrationDigest, passRowsDigest, assertPassApplyPrerequisites, assertZeroCounts, assertPassSchemaObjects } from "./license-pass-schema.mjs";
 import { createSqliteD1 } from "../server/storage/d1-sqlite-shim.mjs";
 import { runLicensePassFreezeAcceptance } from "./license-pass-freeze-acceptance.mjs";
 const migrations = readMigrations();
@@ -36,13 +36,17 @@ test("reconstructed production and beta ledgers leave only 0016 pending in the i
     assert.ok(ledger.includes("0024_community_delivery_reservations.sql"));
     const inventory = assertPassMigrationInventory(ledger.map(name => ({ name })), migrations);
     assert.equal(inventory.applied, false);
-    assert.deepEqual(inventory.unrelatedPending, []);
+    const betaSource = migrations.some(row => row.name === "0025_account_acceptance.sql");
+    const expectedUnrelated = !betaSource ? [] : ledger.length === productionLedger.length
+      ? ["0025_account_acceptance.sql", "0026_beta_workflow_tests.sql", "0027_account_acceptance_action.sql", "0028_owner_beta_executor_cutover.sql", "0029_owner_beta_schedules.sql", "0030_owner_beta_testing.sql", "0031_message_draft_batches.sql", "0033_owner_beta_ocr_receipts.sql"]
+      : ["0028_owner_beta_executor_cutover.sql"];
+    assert.deepEqual(inventory.unrelatedPending, expectedUnrelated, "private pending SQL is reported but never enters the isolated 0016 directory");
     const applied = assertPassMigrationInventory([...ledger, PASS_MIGRATION].map(name => ({ name })), migrations);
     assert.equal(applied.applied, true);
-    assert.deepEqual(applied.unrelatedPending, []);
+    assert.deepEqual(applied.unrelatedPending, expectedUnrelated);
   }
   const unexpected = assertPassMigrationInventory(productionLedger.map(name => ({ name })), migrations.concat({ name: "0035_unreviewed.sql", sql: "-- synthetic" }));
-  assert.deepEqual(unexpected.unrelatedPending, ["0035_unreviewed.sql"]);
+  assert.deepEqual(unexpected.unrelatedPending, [...assertPassMigrationInventory(productionLedger.map(name => ({ name })), migrations).unrelatedPending, "0035_unreviewed.sql"]);
   assert.throws(() => assertPassMigrationInventory(productionLedger.slice(1).map(name => ({ name })), migrations), /PREREQUISITE/);
   assert.throws(() => assertPassMigrationInventory([...productionLedger, { name: "0016_other.sql" }].map(name => typeof name === "string" ? { name } : name), migrations), /PREREQUISITE/);
 });
@@ -81,4 +85,22 @@ test("real SQLite schema must match the pinned table and all four indexes", asyn
   assertPassSchemaObjects(rows);
   assert.throws(() => assertPassSchemaObjects(rows.slice(1)), /OBJECT_MISMATCH/);
   assert.throws(() => assertPassSchemaObjects(rows.map((row, index) => index ? row : { ...row, sql: row.sql.replace("STRICT", "") })), /OBJECT_MISMATCH/);
+});
+
+test("scoped apply preserves every existing ledger row including beta private entries", () => {
+  const before = [...productionLedger, ...betaPrivateLedger].map((name, index) => ({ id: index + 1, name, applied_at: "synthetic-time" }));
+  const after = [...before, { id: before.length + 1, name: PASS_MIGRATION, applied_at: "synthetic-later" }];
+  assertPassLedgerPreserved(before, after);
+  assert.throws(() => assertPassLedgerPreserved(before, after.filter(row => !row.name.startsWith("0034_"))), /LEDGER_CHANGED/);
+  assert.throws(() => assertPassLedgerPreserved(before, after.map((row, index) => index ? row : { ...row, applied_at: "changed" })), /LEDGER_CHANGED/);
+  assert.throws(() => assertPassLedgerPreserved(before, after.concat({ id: 99, name: "0028_unapproved.sql" })), /LEDGER_CHANGED/);
+});
+
+test("hosted schema workflow is inspect-only and local receipt is emitted after postflight", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/license-pass-schema.yml", import.meta.url), "utf8");
+  assert.match(workflow, /PASS_SCHEMA_OPERATION: inspect/);
+  assert.doesNotMatch(workflow, /inputs\.operation|options: \[inspect, apply\]/);
+  const runner = readFileSync(new URL("./license-pass-schema.mjs", import.meta.url), "utf8");
+  assert.ok(runner.indexOf("assertReceiptOutputAvailable(process.env.PASS_SCHEMA_RECEIPT_OUTPUT)") < runner.indexOf('wrangler(config, ["migrations", "apply"'));
+  assert.ok(runner.indexOf("writeLocalApplyReceipt(process.env.PASS_SCHEMA_RECEIPT_OUTPUT") > runner.indexOf("assertImported(q); assertPreserved(q, before); checkIntegrity(q); await assertFreeze(target)"));
 });

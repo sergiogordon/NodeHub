@@ -47,3 +47,5 @@ Rollback retains the additive schema and the pass freeze. A legacy-code rollback
 must not resume legacy config writes. Do not restore the shared database without
 separate approval of the effects on intervening Luna/messages/session writes.
 The activation bundle records the exact preservation checks and recovery limits.
+
+The current executable schema procedure is [local scoped 0016 application](license-pass-local-schema.md). It supersedes GitHub apply-run instructions: hosted Actions are inspect-only, while beta and production apply from existing authorized beta egress with exclusive digest-bound local receipts.
