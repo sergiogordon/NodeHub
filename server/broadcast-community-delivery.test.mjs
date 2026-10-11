@@ -326,3 +326,28 @@ test('reusable copy cannot bypass support, STOP, mute, contact or knowledge race
     assert.equal((await h.delivery().process(h.work(job))).delivery,'suppressed',change);assert.equal(h.state.sends,0,change);
   }
 });
+
+test('disabled control-plane preparation cannot grant delivery even to accepted executor; pause invalidates prior scope',async t=>{
+  const h=await harness(t),job=await h.prepare(),d=h.delivery();
+  const p=await d.control(h.session,{action:'prepare',revision:null,jobIds:[job.jobId],startsAt:h.state.now,expiresAt:h.state.now+3600000,dailyLimit:1,cumulativeLimit:1});
+  assert.equal(p.state,'prepared');assert.equal(p.executorConnected,false);assert.equal(p.liveDispatchEnabled,false);
+  assert.equal((await d.scheduleTenant(h.session)).queued,0);assert.equal((await d.process(h.work(job))).delivery,'suppressed');assert.equal(h.state.sends,0);
+  const record=await h.store().loadRecord(h.session.tenantId,'policy','activation');assert.equal(record.value.enabled,false);
+  assert.equal((await d.control(h.session,{action:'pause',revision:p.revision})).state,'paused');
+  await assert.rejects(d.control(h.session,{action:'pause',revision:p.revision}),e=>e.code==='COMMUNITY_STATE_CHANGED');
+});
+test('preparation fails closed on owner/session revocation at last read and never writes authority',async t=>{
+  for(const kind of ['owner','session']){
+    const h=await harness(t),job=await h.prepare(),d=h.delivery();
+    await assert.rejects(d.control(h.session,{action:'prepare',revision:null,jobIds:[job.jobId],startsAt:h.state.now,expiresAt:h.state.now+3600000,dailyLimit:1,cumulativeLimit:1},{assertSession:()=>{if(kind==='owner')h.state.owner=false;else h.state.active=false;}}));
+    assert.equal((await h.store().loadRecord(h.session.tenantId,'policy','activation')).value,null);assert.equal(h.state.sends,0);
+  }
+});
+
+test('control status never claims legacy enabled scope is deliverable, and HTTP pause suppresses an accepted synthetic executor',async t=>{
+  const h=await harness(t),job=await h.prepare();await h.activate([job]);
+  const status=await h.delivery().controlStatus(h.session);assert.equal(status.state,'executor_authority_unverified');assert.equal(status.executorConnected,false);
+  await h.delivery().control(h.session,{action:'pause',revision:status.revision});
+  assert.equal((await h.delivery().scheduleTenant(h.session)).queued,0);
+  assert.equal((await h.delivery().process(h.work(job))).delivery,'suppressed');assert.equal(h.state.sends,0);
+});

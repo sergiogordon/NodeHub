@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { requestCommunity, requestCommunityAudience } from '../src/lib/broadcast-community.ts';
+import { requestCommunity, requestCommunityAudience, requestCommunityActivation } from '../src/lib/broadcast-community.ts';
 import { COMMUNITY_DEFAULTS, COMMUNITY_TEMPLATES } from './broadcast-community-policy.mjs';
 const value={revision:null,policy:COMMUNITY_DEFAULTS,jobs:[],metrics:{},unreadReviews:0,liveDispatchEnabled:false,mode:'human_review',killSwitch:false,templates:COMMUNITY_TEMPLATES};
 const reply=data=>async()=>Response.json({version:1,ok:true,data});
@@ -38,4 +38,11 @@ test('reusable broadcast client validates bounded wording and preserves explicit
   const result=await requestCommunity({action:'broadcast',revision:null,broadcast},undefined,async(path,options)=>{captured=JSON.parse(options.body);return reply({...value,policy:{...COMMUNITY_DEFAULTS,broadcast:{...broadcast,foreign:'secret'}}})();});
   assert.deepEqual(captured,{action:'broadcast',revision:null,broadcast});assert.deepEqual(result.policy.broadcast,broadcast);
   for(const bad of [{category:'all',template:'Hi'},{category:'welcome',template:'{{secret}}'},{category:'welcome',template:'x'.repeat(1201)}])await assert.rejects(requestCommunity(undefined,undefined,reply({...value,policy:{...COMMUNITY_DEFAULTS,broadcast:bad}})),{code:'COMMUNITY_RESULT_INVALID'});
+});
+
+test('activation parser rejects phantom authority, malformed scopes and duplicates and strips private fields',async()=>{
+  const empty={revision:null,state:'empty',executorConnected:false,liveDispatchEnabled:false,reason:'COMMUNITY_EXECUTOR_NOT_CONNECTED',scope:null};
+  const prepared={...empty,revision:'12345678-1234-1234-1234-123456789abc',state:'prepared',scope:{jobIds:['a'.repeat(64)],startsAt:1,expiresAt:2,dailyLimit:1,cumulativeLimit:1}};
+  assert.deepEqual(await requestCommunityActivation(undefined,undefined,reply({...prepared,subjectId:'private'})),prepared);
+  for(const patch of [{state:'active'},{executorConnected:true},{liveDispatchEnabled:true},{state:'prepared',revision:null,scope:null},{state:'empty'},{scope:{...prepared.scope,jobIds:['a'.repeat(64),'a'.repeat(64)]}},{scope:{...prepared.scope,dailyLimit:26}}]) await assert.rejects(requestCommunityActivation(undefined,undefined,reply({...prepared,...patch})),{code:'COMMUNITY_RESULT_INVALID'});
 });

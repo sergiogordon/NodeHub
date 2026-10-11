@@ -55,7 +55,7 @@ function status(value: CommunityStatus): CommunityStatus {
     jobs: value.jobs.map(job), unreadReviews: value.unreadReviews, metrics: { ...value.metrics }, mode: 'human_review', killSwitch: value.killSwitch,
     liveDispatchEnabled: false, templates: { welcome:value.templates.welcome,check_in:value.templates.check_in,useful_followup:value.templates.useful_followup } };
 }
-async function request(path: string, command?: CommunityCommand, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+async function request(path: string, command?: CommunityCommand | CommunityActivationCommand, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
   const requestSignal = AbortSignal.any([AbortSignal.timeout(45000), ...(signal ? [signal] : [])]); requestSignal.throwIfAborted();
   const response = await fetcher(path, { method: command ? 'POST' : 'GET', credentials:'same-origin', cache:'no-store', signal:requestSignal,
     headers: { accept:'application/json', ...(command ? { 'content-type':'application/json' } : {}) }, ...(command ? { body:JSON.stringify(command) } : {}) });
@@ -84,7 +84,7 @@ export async function requestCommunitySummary(signal?: AbortSignal) {
 }
 export function communityError(error: unknown) {
   const key = error instanceof LicenseMessagingError ? error.code : '';
-  return ({ COMMUNITY_OWNER_REQUIRED:'Only the account owner can manage Community Manager.', COMMUNITY_RECHECK_REQUIRED:'The conversation or controls changed. Refresh and prepare a new preview.',
+  return ({ COMMUNITY_ACTIVATION_INVALID:'Choose approved recipients, caps from 1 to 25, and a window within the next 24 hours.', COMMUNITY_ACTIVATION_REQUIRED:'Prepare an approved recipient scope first.', COMMUNITY_OWNER_REQUIRED:'Only the account owner can manage Community Manager.', COMMUNITY_RECHECK_REQUIRED:'The conversation or controls changed. Refresh and prepare a new preview.',
     COMMUNITY_BROADCAST_INVALID:'Use up to 1,200 characters and only {{license_name}} for personalization (up to four times).',
     COMMUNITY_BROADCAST_APPROVAL_REQUIRED:'Approve reusable wording separately before preparing recipients.',
     COMMUNITY_BROADCAST_REUSE_ONLY:'This preview uses your approved reusable wording. Edit the broadcast to change it.',
@@ -94,4 +94,16 @@ export function communityError(error: unknown) {
     COMMUNITY_BINDING_UNAVAILABLE:'This license has no verified current ULO conversation. No preview was prepared.', SIGN_IN_REQUIRED:'Your session expired. Reconnect to continue.',
     COMMUNITY_POLICY_INVALID:'Choose a supported tone and keep unanswered-message timing at seven days or more and the second pause at thirty days or more.',
     COMMUNITY_RESULT_INVALID:'The response could not be verified. Refresh to inspect the current state.' } as Record<string,string>)[key] ?? 'Community review is unavailable. Refresh to inspect the current state.';
+}
+
+export type CommunityActivation = {revision:string|null;state:'empty'|'prepared'|'paused'|'expired'|'executor_authority_unverified';executorConnected:false;liveDispatchEnabled:false;reason:'COMMUNITY_EXECUTOR_NOT_CONNECTED';scope:null|{jobIds:string[];startsAt:number;expiresAt:number;dailyLimit:number;cumulativeLimit:number}};
+export type CommunityActivationCommand = {action:'pause';revision:string|null}|{action:'prepare';revision:string|null;jobIds:string[];startsAt:number;expiresAt:number;dailyLimit:number;cumulativeLimit:number};
+export async function requestCommunityActivation(command?:CommunityActivationCommand, signal?:AbortSignal, fetcher?:typeof fetch):Promise<CommunityActivation> {
+  const v:CommunityActivation=await request(PATH+'/activation',command,signal,fetcher),s=v?.scope;
+  if(!v || !(v.revision===null || revision(v.revision)) || !['empty','prepared','paused','expired','executor_authority_unverified'].includes(v.state)
+    || v.executorConnected!==false || v.liveDispatchEnabled!==false || v.reason!=='COMMUNITY_EXECUTOR_NOT_CONNECTED'
+    || (v.state==='empty' ? v.revision!==null || s!==null : v.revision===null || s===null)
+    || !(s===null || Array.isArray(s.jobIds) && s.jobIds.length>0 && s.jobIds.length<=25 && s.jobIds.every(hash) && new Set(s.jobIds).size===s.jobIds.length
+      && count(s.startsAt) && count(s.expiresAt) && s.expiresAt>s.startsAt && [s.dailyLimit,s.cumulativeLimit].every(n=>count(n) && n>=1 && n<=25)))throw invalid();
+  return {revision:v.revision,state:v.state,executorConnected:false,liveDispatchEnabled:false,reason:v.reason,scope:s?{jobIds:[...s.jobIds],startsAt:s.startsAt,expiresAt:s.expiresAt,dailyLimit:s.dailyLimit,cumulativeLimit:s.cumulativeLimit}:null};
 }

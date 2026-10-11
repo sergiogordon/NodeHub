@@ -35,7 +35,7 @@ async function scoped(t) {
   return h;
 }
 async function denied(h, status, code) {
-  for (const path of [route, route + '/summary', route + '/audience']) {
+  for (const path of [route, route + '/summary', route + '/audience', route + '/activation']) {
     const r = await h.call(path);
     assert.equal(r.status, status, JSON.stringify(r.body));
     if (code) assert.equal(r.body.error.code, code);

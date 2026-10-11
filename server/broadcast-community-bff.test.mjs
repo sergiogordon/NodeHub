@@ -151,3 +151,35 @@ test('owner approves reusable wording once; restart preserves it and settings ca
   assert.equal((await h.call(route,{action:'broadcast',revision:legacySave.body.data.revision,broadcast,tenantId:'foreign'})).status,400);
   assert.equal(h.state.sends,0);assert.equal(h.state.modelRequests,0);
 });
+
+test('owner finite preparation persists disabled across restart, expires and pauses with CAS; never queues or sends',async t=>{
+  const h=await harness(t),path=route+'/activation';
+  const empty=await h.call(path);assert.equal(empty.status,200);assert.equal(empty.body.data.state,'empty');
+  const preview=await h.call(route,{action:'preview',licenseId:'license-one'});
+  const reviewed=await h.call(route,{action:'review',jobId:preview.body.data.jobId,revision:preview.body.data.revision,decision:'approve'});assert.equal(reviewed.status,200);
+  const now=Date.now(),body={action:'prepare',revision:null,jobIds:[reviewed.body.data.jobId],startsAt:now,expiresAt:now+3600000,dailyLimit:1,cumulativeLimit:1};
+  const prepared=await h.call(path,body);assert.equal(prepared.status,200,JSON.stringify(prepared.body));assert.equal(prepared.body.data.state,'prepared');assert.equal(prepared.body.data.executorConnected,false);assert.equal(prepared.body.data.liveDispatchEnabled,false);
+  h.restart();assert.deepEqual((await h.call(path)).body.data,prepared.body.data);
+  assert.equal((await h.call(path,body)).status,409);
+  const paused=await h.call(path,{action:'pause',revision:prepared.body.data.revision});assert.equal(paused.body.data.state,'paused');
+  t.mock.timers.tick(3600001);assert.equal((await h.call(path)).body.data.state,'expired');
+  assert.equal(h.state.sends,0);assert.equal(h.state.modelRequests,0);
+  await h.automation().scheduled();
+  assert.equal(h.state.sends,0);
+});
+test('activation HTTP denies CSRF, query injection, broadened authority, unapproved or foreign jobs, malformed finite limits and logout',async t=>{
+  const h=await harness(t),path=route+'/activation',body={action:'prepare',revision:null,jobIds:['a'.repeat(64)],startsAt:Date.now(),expiresAt:Date.now()+3600000,dailyLimit:1,cumulativeLimit:1};
+  assert.equal((await h.call(path,body,'https://foreign.example')).status,403);
+  assert.equal((await h.call(path+'?tenantId=foreign')).status,400);
+  for(const patch of [{enabled:true},{tenantId:'foreign'},{action:'activate'},{jobIds:[]},{jobIds:['a'.repeat(64),'a'.repeat(64)]},{dailyLimit:26},{expiresAt:Date.now()+86400001}])assert.equal((await h.call(path,{...body,...patch})).status,400);
+  const p=await h.call(route,{action:'preview',licenseId:'license-one'});assert.equal((await h.call(path,{...body,jobIds:[p.body.data.jobId]})).status,400);
+  await h.state.logout();assert.equal((await h.call(path)).status,401);
+  assert.equal(h.state.sends,0);
+});
+
+test('activation controls remain owner-review gated and runtime/source-off cannot report live dispatch',async t=>{
+  const h=await harness(t,{env:{NODEHUB_COMMUNITY_BACKGROUND:'1',UNETWORK_LIVE_MESSAGING:'1'}});
+  const result=await h.call(route+'/activation');assert.equal(result.status,200);assert.equal(result.body.data.executorConnected,false);assert.equal(result.body.data.liveDispatchEnabled,false);
+  const off=await harness(t,{env:{NODEHUB_COMMUNITY_REVIEW:'0'}});assert.equal((await off.call(route+'/activation')).status,503);
+  assert.equal(h.state.sends,0);assert.equal(off.state.sends,0);
+});

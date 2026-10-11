@@ -2135,14 +2135,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    if (url.pathname === COMMUNITY_ROUTE || url.pathname === COMMUNITY_ROUTE + '/audience' || url.pathname === COMMUNITY_ROUTE + '/summary') {
+    if (url.pathname === COMMUNITY_ROUTE || url.pathname === COMMUNITY_ROUTE + '/audience' || url.pathname === COMMUNITY_ROUTE + '/summary' || url.pathname === COMMUNITY_ROUTE + '/activation') {
       try {
         if (runtimeConfig.mode !== 'live' || fixtureRequest) throw new ProviderError('LIVE_MODE_REQUIRED', 503);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers['sec-fetch-site'] === 'cross-site'
           || (req.method !== 'GET' && requestOrigin !== hostOrigin)) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
         const session = await walletSessions.requireSession(sessionContext);
         let data;
-        if (url.pathname.endsWith('/summary')) {
+        if (url.pathname.endsWith('/activation')) {
+          if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID',400);
+          if(req.method==='GET') data=await communityDelivery.controlStatus(session);
+          else if(req.method==='POST') {
+            if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED',415);
+            const body=await readJsonBody(req,8192);await flushStorage();
+            data=await communityDelivery.control(session,body,{assertSession:()=>walletSessions.assertCurrentSession(sessionContext,session)});
+          } else throw new ProviderError('METHOD_NOT_ALLOWED',405);
+        } else if (url.pathname.endsWith('/summary')) {
           if (req.method !== 'GET') throw new ProviderError('METHOD_NOT_ALLOWED', 405);
           if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID', 400);
           data = await broadcastCommunity.summary(session);

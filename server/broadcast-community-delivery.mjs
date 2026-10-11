@@ -12,7 +12,7 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const hex = v => typeof v==='string' && /^[a-f0-9]{64}$/.test(v);
 const terminal = new Set(['verified','suppressed','rejected']);
 
-/** Internal queue processor only; there is no HTTP delivery/activation route.
+/** Internal queue processor; owner HTTP controls prepare disabled scopes only.
  * All sends use the existing owned single-thread outbox and its at-most-once
  * POST/readback protocol. A mass-send contract is not needed or enabled. */
 export function createCommunityDelivery({store,community,outbox,requireTenantSession,assertTenantSession,assertOwner,
@@ -29,7 +29,7 @@ export function createCommunityDelivery({store,community,outbox,requireTenantSes
   }
   // Preparation is deliberately not exposed by BFF. A later explicitly
   // approved operator activation can use this finite, strict internal API.
-  async function prepareActivation(session,raw,revision=null) {
+  async function prepareActivation(session,raw,revision=null,{assertSession=()=>owner(session)}={}) {
     owner(session);
     const keys=['jobIds','recipientHashes','categories','startsAt','expiresAt','dailyLimit','cumulativeLimit','enabled'];
     if (!raw || Object.keys(raw).sort().join(',')!==keys.sort().join(',') || typeof raw.enabled!=='boolean'
@@ -42,7 +42,42 @@ export function createCommunityDelivery({store,community,outbox,requireTenantSes
       const job=await store.loadJob(session.tenantId,id);
       if (!job?.value || job.row.state!=='approved' || !raw.recipientHashes.includes(job.row.recipient_hash) || !raw.categories.includes(job.value.category)) throw communityFailure('COMMUNITY_ACTIVATION_INVALID');
     }
+    assertSession();owner(session);
     return store.saveRecord(session.tenantId,'policy','activation',revision,{...raw,activationId:randomUUID(),tenantId:session.tenantId,subjectId:session.subjectId});
+  }
+  // Control-plane preparation never grants executor authority. Beta provider
+  // transport remains read-only, even when a finite scope is recorded.
+  async function controlStatus(session) {
+    owner(session);
+    if(!store)throw communityFailure('COMMUNITY_STORAGE_UNAVAILABLE',503);
+    const record=await store.loadRecord(session.tenantId,'policy','activation'),a=record.value;
+    if (a && (a.tenantId!==session.tenantId || a.subjectId!==session.subjectId)) throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);
+    return {revision:record.revision,state:!a?'empty':a.expiresAt<=now()?'expired':a.preparationPaused?'paused':a.enabled?'executor_authority_unverified':'prepared',
+      executorConnected:false,liveDispatchEnabled:false,reason:'COMMUNITY_EXECUTOR_NOT_CONNECTED',
+      scope:a?{jobIds:a.jobIds,startsAt:a.startsAt,expiresAt:a.expiresAt,dailyLimit:a.dailyLimit,cumulativeLimit:a.cumulativeLimit}:null};
+  }
+  async function control(session,body,{assertSession=()=>owner(session)}={}) {
+    owner(session);
+    if(!store)throw communityFailure('COMMUNITY_STORAGE_UNAVAILABLE',503);
+    if (!body || typeof body!=='object' || !['prepare','pause'].includes(body.action)) throw communityFailure('COMMUNITY_ACTIVATION_INVALID');
+    const keys=body.action==='pause'?['action','revision']:['action','revision','jobIds','startsAt','expiresAt','dailyLimit','cumulativeLimit'];
+    if(Object.keys(body).sort().join(',')!==keys.sort().join(',') || !(body.revision===null || typeof body.revision==='string' && /^[a-f0-9-]{36}$/.test(body.revision))) throw communityFailure('COMMUNITY_ACTIVATION_INVALID');
+    const record=await store.loadRecord(session.tenantId,'policy','activation');
+    if(record.revision!==body.revision)throw communityFailure('COMMUNITY_STATE_CHANGED',409);
+    if(record.value && (record.value.subjectId!==session.subjectId || record.value.tenantId!==session.tenantId))throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);
+    if(body.action==='pause') {
+      if(!record.value)throw communityFailure('COMMUNITY_ACTIVATION_REQUIRED',409);
+      assertSession();owner(session);
+      await store.saveRecord(session.tenantId,'policy','activation',body.revision,{...record.value,enabled:false,preparationPaused:true});
+    } else {
+      if(!Array.isArray(body.jobIds) || !body.jobIds.length || body.jobIds.length>25 || !body.jobIds.every(hex) || new Set(body.jobIds).size!==body.jobIds.length)throw communityFailure('COMMUNITY_ACTIVATION_INVALID');
+      const jobs=[];
+      for(const id of body.jobIds){const job=await store.loadJob(session.tenantId,id);if(!job?.value || job.row.state!=='approved')throw communityFailure('COMMUNITY_ACTIVATION_INVALID');jobs.push(job);}
+      assertSession();owner(session);
+      await prepareActivation(session,{enabled:false,jobIds:body.jobIds,recipientHashes:[...new Set(jobs.map(j=>j.row.recipient_hash))],categories:[...new Set(jobs.map(j=>j.value.category))],
+        startsAt:body.startsAt,expiresAt:body.expiresAt,dailyLimit:body.dailyLimit,cumulativeLimit:body.cumulativeLimit},body.revision,{assertSession});
+    }
+    assertSession();return controlStatus(session);
   }
   async function scheduleTenant(session) {
     if (!accepted || !store || !sendQueue) return {queued:0};
@@ -149,5 +184,5 @@ export function createCommunityDelivery({store,community,outbox,requireTenantSes
       await store.transition(current,'suppressed');return {state:'completed',delivery:'suppressed'};
     }
   }
-  return Object.freeze({prepareActivation,scheduleTenant,process});
+  return Object.freeze({prepareActivation,controlStatus,control,scheduleTenant,process});
 }
