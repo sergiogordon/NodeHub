@@ -85,6 +85,32 @@ const messages: Record<string, string> = {
     "Review every page, correct unsafe instructions and split claims, and acknowledge source uncertainties.",
   GUIDE_STORAGE_UNAVAILABLE:
     "Guide storage is unavailable. The guide migration must be released before use.",
+  GUIDE_TEXT_LIMIT:
+    "This guide exceeds 240,000 guidance characters. Split it into smaller labeled sections.",
+  GUIDE_PAGE_TEXT_LIMIT:
+    "A page exceeds the per-page guidance limit. Re-export a simpler page and try again.",
+  GUIDE_BATCH_FILE_LIMIT:
+    "The selected two-page PDF exceeds the 2 MiB visual-batch limit. Re-export a smaller, lower-resolution section; no visual batch was sent.",
+  KNOWLEDGE_PDF_INVALID:
+    "This PDF is malformed. Re-export it from its source application and try again.",
+  KNOWLEDGE_PDF_ENCRYPTED:
+    "Password-protected PDFs are unsupported. Export an unlocked copy you are authorized to use.",
+  KNOWLEDGE_PDF_PAGE_LIMIT:
+    "This PDF exceeds 80 pages. Split it into smaller labeled guides.",
+  KNOWLEDGE_PDF_TEXT_LIMIT:
+    "This PDF exceeds the extracted-character limit. Import shorter labeled sections.",
+  KNOWLEDGE_PDF_RESOURCE_LIMIT:
+    "This PDF exceeds the decoded resource allowance. Re-export a simpler, lower-resolution copy or smaller section.",
+  KNOWLEDGE_PDF_ENCODING_UNSUPPORTED:
+    "This PDF uses an unsupported stream encoding. Re-export a flattened PDF with standard Flate/JPEG compression.",
+  KNOWLEDGE_IMAGE_INVALID:
+    "A guide page image could not be decoded. Re-export the source pages and try again; no visual batch was sent.",
+  KNOWLEDGE_IMAGE_DIMENSIONS:
+    "A guide page image exceeds the supported pixel limits. Re-export smaller page images.",
+  KNOWLEDGE_IMAGE_RESOURCE_LIMIT:
+    "A guide page image needs more decoder memory than the current 64 MiB allowance (JPEG decodes up to about 3.18 megapixels). Re-export a lower-resolution copy; no visual batch was sent.",
+  GUIDE_PROCESSING_UNAVAILABLE:
+    "Guide processing could not finish for this file. Inspect the saved checkpoint; no imported source is published automatically.",
 };
 export function LunaGuides({
   onPublished,
@@ -410,7 +436,8 @@ export function LunaGuides({
           <p role="status" className="text-sm">
             {job.name}: {job.state}. Completed {job.completedPages} of{" "}
             {job.pageCount || "unknown"} pages.{" "}
-            {job.error && "Processing needs attention. "}
+            {job.error &&
+              (messages[job.error] ?? "Processing needs attention. ")}
             {job.state === "approval_required" &&
               "Enable approved visual extraction and consent, then resume."}
             {job.state === "uncertain" &&

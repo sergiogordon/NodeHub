@@ -5,7 +5,7 @@ export const syntheticJPEG = jpeg
 // Synthetic PDF documents generated in memory; no actual user files or guides.
 export function syntheticPDF(
   pages = [{ text: "Restart the app." }, { image: true }],
-  { encrypted = false } = {},
+  { encrypted = false, image } = {},
 ) {
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -29,9 +29,9 @@ export function syntheticPDF(
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     );
     if (page.image) {
-      const binary = Buffer.from(syntheticJPEG, "base64").toString("latin1");
+      const binary = Buffer.from(image?.base64 ?? syntheticJPEG, "base64").toString("latin1");
       objects.push(
-        `<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${binary.length} >>\nstream\n${binary}\nendstream`,
+        `<< /Type /XObject /Subtype /Image /Width ${image?.width ?? 2} /Height ${image?.height ?? 2} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${binary.length} >>\nstream\n${binary}\nendstream`,
       );
     }
   }

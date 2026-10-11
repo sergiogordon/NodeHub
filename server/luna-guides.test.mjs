@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import jpeg from "jpeg-js";
 import { knowledgeHarness } from "./fixtures/knowledge-harness.mjs";
 import { syntheticPDF } from "./fixtures/knowledge-files.mjs";
 import { createGuideService } from "./luna-guides.mjs";
@@ -554,4 +555,50 @@ test("text-first release blocks new and persisted binary work before parsing whi
   const rejectedQuickResume = await h.call(root + "/process", { jobId: quickId });
   assert.equal(rejectedQuickResume.body.error.code, "KNOWLEDGE_TEXT_ONLY");
   assert.equal(h.state.calls.length, 0);
+});
+test("a within-cap guide image reports the decoder resource limit, not a generic processing error", async (t) => {
+  const h = await knowledgeHarness();
+  t.after(() => h.db.close());
+  const store = createD1GuideStore({
+    db: h.db,
+    storageKey: h.env.NODEHUB_STORAGE_KEY,
+  });
+  let extractCalls = 0;
+  const g = createGuideService({
+    store,
+    assertOwner: () => {},
+    knowledgeSnapshot: async () => ({ snapshotId: "shared" }),
+    authorizeVisual: async () => {},
+    extract: async () => {
+      extractCalls++;
+      return {
+        pages: [{ page: 1, text: "Check connection.", uncertain: false }],
+      };
+    },
+  });
+  // 2000x2000 = the documented 4,000,000-pixel per-image guide cap.
+  const side = 2000;
+  const rgba = new Uint8Array(side * side * 4).fill(255);
+  const jpegBytes = Uint8Array.from(
+    jpeg.encode({ width: side, height: side, data: rgba }, 45).data,
+  );
+  assert.ok(jpegBytes.length < 2097152, "stream stays under the 2 MiB guide cap");
+  const file = syntheticPDF([{ image: true }], {
+    image: {
+      base64: Buffer.from(jpegBytes).toString("base64"),
+      width: side,
+      height: side,
+    },
+  });
+  let j = await g.upload(h.session, {
+    mime: "application/pdf",
+    name: "four-megapixel.pdf",
+    file,
+    consent: true,
+    idempotencyKey: randomUUID(),
+  });
+  j = await g.step(h.session, j.id);
+  assert.equal(j.error, "KNOWLEDGE_IMAGE_RESOURCE_LIMIT");
+  assert.equal(j.state, "paused");
+  assert.equal(extractCalls, 0);
 });
