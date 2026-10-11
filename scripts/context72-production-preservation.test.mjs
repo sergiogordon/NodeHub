@@ -6,11 +6,19 @@ import {localGraph} from './context72-production-preservation.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const manifest=JSON.parse(readFileSync(new URL('../docs/context72-production/legacy-source-graphs.json',import.meta.url)));
 const delta=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-reviewed-delta.json',import.meta.url)));
+const manualDelta=JSON.parse(readFileSync(new URL('../docs/context72-production/messages-owner-manual-reviewed-delta.json',import.meta.url)));
+assert.deepEqual(manualDelta.allowedPaths,['server/support-providers/owner-manual-openai-responses.mjs']);
+assert.deepEqual(manualDelta.graphs['server/cloudflare-worker.mjs'],{},'general production runtime must remain unchanged');
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
   for(const [path,change] of Object.entries(delta.graphs[entry])) {
    assert.equal(graph[path]??null,change.before,'delta must bind the unchanged deployed baseline');
+   if(change.after===null) delete expected[path]; else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(manualDelta.graphs[entry])) {
+   assert.ok(manualDelta.allowedPaths.includes(path),'only the reviewed private provider may change');
+   assert.equal(expected[path]??null,change.before,'private delta must bind deployed production0a');
    if(change.after===null) delete expected[path]; else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
