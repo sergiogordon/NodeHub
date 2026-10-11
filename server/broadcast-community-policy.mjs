@@ -1,3 +1,4 @@
+import { validateCommunityBroadcast } from './community-broadcast-template.mjs';
 export const COMMUNITY_ROUTE = '/api/licenses/messaging/broadcast/community';
 export const COMMUNITY_KNOWLEDGE_VERSION = 'community-help-v1';
 export const COMMUNITY_TEMPLATES = Object.freeze({
@@ -19,7 +20,7 @@ export const COMMUNITY_TONES = Object.freeze({
   }),
 });
 export const communityTemplates = policy => COMMUNITY_TONES[policy.tone ?? 'neutral'];
-export const COMMUNITY_DEFAULTS = Object.freeze({ tone: 'neutral', enabled: false, paused: false, timezone: 'UTC', weekdays: [1, 3, 5], quietStart: '22:00', quietEnd: '08:00',
+export const COMMUNITY_DEFAULTS = Object.freeze({ tone: 'neutral', broadcast: null, enabled: false, paused: false, timezone: 'UTC', weekdays: [1, 3, 5], quietStart: '22:00', quietEnd: '08:00',
   cadenceDays: 7, followupDays: 7, secondPauseDays: 30, sharedCooldownHours: 72, perRecipientWeek: 1,
   dailyLimit: 5, cumulativeLimit: 20, inferenceDailyMicroUsd: 0, inferenceCumulativeMicroUsd: 0, knowledgeVersion: COMMUNITY_KNOWLEDGE_VERSION });
 export const communityFailure = (code, status = 400) => Object.assign(new Error(code), { code, status });
@@ -27,7 +28,8 @@ export const communityId = value => typeof value === 'string' && /^[A-Za-z0-9_-]
 const integer = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
 const TIME = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 export function validateCommunityPolicy(raw) {
-  // Older clients may omit tone; extra fields still fail closed.
+  // Older clients may omit newly added controls; extra fields still fail closed.
+  if (raw && !Array.isArray(raw) && !Object.hasOwn(raw, 'broadcast')) raw = {...raw, broadcast:null};
   if (raw && !Array.isArray(raw) && !Object.hasOwn(raw, 'tone')) raw = {...raw, tone:'neutral'};
   if (!raw || Array.isArray(raw) || Object.keys(raw).sort().join(',') !== Object.keys(COMMUNITY_DEFAULTS).sort().join(',')
     || typeof raw.tone !== 'string' || !Object.hasOwn(COMMUNITY_TONES, raw.tone) || typeof raw.enabled !== 'boolean' || typeof raw.paused !== 'boolean' || typeof raw.timezone !== 'string' || raw.timezone.length > 80
@@ -38,7 +40,7 @@ export function validateCommunityPolicy(raw) {
     || !integer(raw.inferenceDailyMicroUsd, 0, 1_000_000) || !integer(raw.inferenceCumulativeMicroUsd, 0, 10_000_000)
     || raw.knowledgeVersion !== COMMUNITY_KNOWLEDGE_VERSION) throw communityFailure('COMMUNITY_POLICY_INVALID');
   try { new Intl.DateTimeFormat('en-US', { timeZone: raw.timezone }).format(0); } catch { throw communityFailure('COMMUNITY_TIMEZONE_INVALID'); }
-  return structuredClone(raw);
+  return {...structuredClone(raw), broadcast:validateCommunityBroadcast(raw.broadcast)};
 }
 // Clamp old saved timing without mutating storage or authorizing outreach.
 export function effectiveCommunityPolicy(raw) {

@@ -282,3 +282,19 @@ test('encrypted but replaced draft text is rejected during owner approval', asyn
   await assert.rejects(h.review({...j,revision:changed.row.revision}),{code:'COMMUNITY_RECHECK_REQUIRED'});
   assert.equal((await h.store().loadJob(h.session.tenantId,j.jobId)).row.state,'suppressed');
 });
+
+
+test('reusable broadcast approval is tenant-private, revision-bound and cannot race settings or another approval',async t=>{
+  const h=harness(t),command={action:'broadcast',revision:null,broadcast:{category:'welcome',template:'Welcome to {{license_name}}.'}};
+  const results=await Promise.allSettled([h.service().command(h.session,command),h.service().command(h.session,{...command,broadcast:{...command.broadcast,template:'Another welcome.'}})]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(results.find(r=>r.status==='rejected').reason.code,'COMMUNITY_STATE_CHANGED');
+  const saved=await h.service().status(h.session);
+  assert.equal((await h.service().status({...h.session,tenantId:'tenant-two'})).policy.broadcast,null);
+  await assert.rejects(h.service().command({...h.session,subjectId:'not-owner'},{...command,revision:saved.revision}),{code:'COMMUNITY_OWNER_REQUIRED'});
+  await assert.rejects(h.service().command({...h.session,tenantId:'tenant-two'},{...command,revision:saved.revision}),{code:'COMMUNITY_STATE_CHANGED'});
+  const preview=await h.preview();assert.equal(preview.reusableBroadcast,true);
+  await h.service().command(h.session,{action:'broadcast',revision:saved.revision,broadcast:null});
+  await assert.rejects(h.review(preview),{code:'COMMUNITY_STATE_CHANGED'});
+  const current=await h.service().status(h.session);assert.equal(current.policy.broadcast,null);
+  assert.equal(current.liveDispatchEnabled,false);
+});

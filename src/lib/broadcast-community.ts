@@ -1,10 +1,12 @@
 import { LicenseMessagingError } from './bff-client.ts';
 
-export type CommunityPolicy = { tone: 'neutral' | 'warm' | 'concise'; enabled: boolean; paused: boolean; timezone: string; weekdays: number[]; quietStart: string; quietEnd: string; cadenceDays: number; followupDays: number; secondPauseDays: number; sharedCooldownHours: number; perRecipientWeek: number; dailyLimit: number; cumulativeLimit: number; inferenceDailyMicroUsd: number; inferenceCumulativeMicroUsd: number; knowledgeVersion: string };
-export type CommunityJob = { jobId: string; revision: string; state: string; reason: string; licenseId: string | null; alias: string | null; contactId: string; category: string | null; body: string | null; nextEligibleAt: string | null; createdAt: string; observedAt: string | null; knowledgeVersion: string | null; provenance?: {snapshotId:string;sharedRevisionId:string;tenantRevisionId:string|null;policyIds:string[]}|null; liveDispatchEnabled: false };
+export type CommunityBroadcast = { category:'welcome'|'check_in'|'useful_followup'; template:string };
+export type CommunityPolicy = { broadcast: CommunityBroadcast | null; tone: 'neutral' | 'warm' | 'concise'; enabled: boolean; paused: boolean; timezone: string; weekdays: number[]; quietStart: string; quietEnd: string; cadenceDays: number; followupDays: number; secondPauseDays: number; sharedCooldownHours: number; perRecipientWeek: number; dailyLimit: number; cumulativeLimit: number; inferenceDailyMicroUsd: number; inferenceCumulativeMicroUsd: number; knowledgeVersion: string };
+export type CommunityJob = { reusableBroadcast?: boolean; jobId: string; revision: string; state: string; reason: string; licenseId: string | null; alias: string | null; contactId: string; category: string | null; body: string | null; nextEligibleAt: string | null; createdAt: string; observedAt: string | null; knowledgeVersion: string | null; provenance?: {snapshotId:string;sharedRevisionId:string;tenantRevisionId:string|null;policyIds:string[]}|null; liveDispatchEnabled: false };
 export type CommunityStatus = { generationAvailable?: boolean; revision: string | null; policy: CommunityPolicy; jobs: CommunityJob[]; metrics: Record<string, number>; unreadReviews: number; liveDispatchEnabled: false; mode: 'human_review'; killSwitch: boolean; templates: Record<string, string> };
 export type CommunityAudience = { recipients: { licenseId: string; alias: string | null }[]; excluded: { licenseId: string; alias: string | null; reason: string }[]; unresolved: number; nextCursor: string | null; checked: number; total: number };
 export type CommunityCommand = { action: 'settings'; revision: string | null; policy: CommunityPolicy }
+  | { action: 'broadcast'; revision: string | null; broadcast: CommunityBroadcast | null }
   | { action: 'preview'; licenseId: string } | { action: 'review'; jobId: string; revision: string; decision: 'approve' | 'reject' }
   | { action: 'generate'; jobId: string; revision: string; idempotencyKey: string }
   | { action: 'mute'; contactId: string; muted: boolean }
@@ -18,16 +20,22 @@ const count = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
 const time = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v));
 const id = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v);
 const text = (v: unknown, limit: number) => typeof v === 'string' && v.length <= limit;
+function broadcast(value: CommunityBroadcast | null | undefined): CommunityBroadcast | null {
+  if (value == null) return null;
+  if (!['welcome','check_in','useful_followup'].includes(value.category) || !text(value.template,1200) || !value.template.trim()
+    || /[{}]/.test(value.template.replaceAll('{{license_name}}','')) || value.template.split('{{license_name}}').length>5) throw invalid();
+  return {category:value.category,template:value.template};
+}
 function job(value: CommunityJob): CommunityJob {
   const p=value?.provenance;
-  if (!value || !hash(value.jobId) || !revision(value.revision) || !hash(value.contactId) || !code(value.reason)
+  if (!value || (value.reusableBroadcast !== undefined && typeof value.reusableBroadcast !== 'boolean') || !hash(value.jobId) || !revision(value.revision) || !hash(value.contactId) || !code(value.reason)
     || !['review','approved','rejected','suppressed','dispatching','unconfirmed','verified'].includes(value.state) || value.liveDispatchEnabled !== false
     || !(value.licenseId === null || id(value.licenseId)) || !(value.alias === null || text(value.alias,120))
     || !(value.body === null || text(value.body,5000)) || !(value.category === null || ['welcome','check_in','useful_followup'].includes(value.category))
     || !time(value.createdAt) || !(value.nextEligibleAt === null || time(value.nextEligibleAt)) || !(value.observedAt === null || time(value.observedAt))
     || !(value.knowledgeVersion === null || value.knowledgeVersion === 'community-help-v1')
     || (p!=null && (!text(p.snapshotId,160) || !text(p.sharedRevisionId,160) || !(p.tenantRevisionId===null || text(p.tenantRevisionId,160)) || !Array.isArray(p.policyIds) || p.policyIds.length>32 || !p.policyIds.every(id)))) throw invalid();
-  return { jobId: value.jobId, revision: value.revision, contactId: value.contactId, state: value.state, reason: value.reason, licenseId: value.licenseId, alias: value.alias,
+  return { reusableBroadcast:value.reusableBroadcast===true, jobId: value.jobId, revision: value.revision, contactId: value.contactId, state: value.state, reason: value.reason, licenseId: value.licenseId, alias: value.alias,
     body: value.body, category: value.category, createdAt: value.createdAt, nextEligibleAt: value.nextEligibleAt, observedAt: value.observedAt, knowledgeVersion: value.knowledgeVersion,
     provenance:p?{snapshotId:p.snapshotId,sharedRevisionId:p.sharedRevisionId,tenantRevisionId:p.tenantRevisionId,policyIds:[...p.policyIds]}:null,liveDispatchEnabled: false };
 }
@@ -41,7 +49,7 @@ function status(value: CommunityStatus): CommunityStatus {
     || p.followupDays < 7 || p.followupDays > 90 || p.secondPauseDays < 30 || p.secondPauseDays > 365
     || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.quietStart) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.quietEnd) || p.knowledgeVersion !== 'community-help-v1'
     || !value.templates || Object.keys(value.templates).sort().join(',') !== 'check_in,useful_followup,welcome' || Object.values(value.templates).some(v => !text(v,5000))) throw invalid();
-  return { generationAvailable:value.generationAvailable===true, revision: value.revision, policy: { tone:p.tone ?? 'neutral',enabled:p.enabled,paused:p.paused,timezone:p.timezone,weekdays:[...p.weekdays],quietStart:p.quietStart,quietEnd:p.quietEnd,
+  return { generationAvailable:value.generationAvailable===true, revision: value.revision, policy: { broadcast:broadcast(p.broadcast),tone:p.tone ?? 'neutral',enabled:p.enabled,paused:p.paused,timezone:p.timezone,weekdays:[...p.weekdays],quietStart:p.quietStart,quietEnd:p.quietEnd,
     cadenceDays:p.cadenceDays,followupDays:p.followupDays,secondPauseDays:p.secondPauseDays,sharedCooldownHours:p.sharedCooldownHours,perRecipientWeek:p.perRecipientWeek,
     dailyLimit:p.dailyLimit,cumulativeLimit:p.cumulativeLimit,inferenceDailyMicroUsd:p.inferenceDailyMicroUsd,inferenceCumulativeMicroUsd:p.inferenceCumulativeMicroUsd,knowledgeVersion:p.knowledgeVersion },
     jobs: value.jobs.map(job), unreadReviews: value.unreadReviews, metrics: { ...value.metrics }, mode: 'human_review', killSwitch: value.killSwitch,
@@ -77,6 +85,9 @@ export async function requestCommunitySummary(signal?: AbortSignal) {
 export function communityError(error: unknown) {
   const key = error instanceof LicenseMessagingError ? error.code : '';
   return ({ COMMUNITY_OWNER_REQUIRED:'Only the account owner can manage Community Manager.', COMMUNITY_RECHECK_REQUIRED:'The conversation or controls changed. Refresh and prepare a new preview.',
+    COMMUNITY_BROADCAST_INVALID:'Use up to 1,200 characters and only {{license_name}} for personalization (up to four times).',
+    COMMUNITY_BROADCAST_APPROVAL_REQUIRED:'Approve reusable wording separately before preparing recipients.',
+    COMMUNITY_BROADCAST_REUSE_ONLY:'This preview uses your approved reusable wording. Edit the broadcast to change it.',
     COMMUNITY_UNSUBSCRIBE_ACTIVE:'This ULO asked to stop messages. Community planning remains muted.',
     COMMUNITY_STATE_CHANGED:'Another request changed this review. Refresh before continuing.', COMMUNITY_REVIEW_EXPIRED:'This review expired. Refresh and prepare a new preview.',
     COMMUNITY_LIMIT_OR_STATE_CHANGED:'A review limit or recipient protection blocked this preview. Refresh to inspect the current state.',

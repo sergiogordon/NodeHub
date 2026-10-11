@@ -53,8 +53,8 @@ async function harness(t,{messages=[{id:"recent-ack",senderUserId:"mock-ulo",bod
   return {db,session,state,store,knowledge,community,runStore,budget,drafting,preview,input};
 }
 
-async function runtimeHarness(t){
- const h=await harness(t),owner={...h.session,tenantId:OWNER_BETA_ACCOUNT_ID,walletAddress:'0x'+'12'.repeat(20)},stamp=new Date(NOW-1000).toISOString();
+async function runtimeHarness(t,options){
+ const h=await harness(t,options),owner={...h.session,tenantId:OWNER_BETA_ACCOUNT_ID,walletAddress:'0x'+'12'.repeat(20)},stamp=new Date(NOW-1000).toISOString();
  h.db.exec(readFileSync(new URL('../owner-beta-migrations/beta/0032_owner_beta_community_tickets.sql',import.meta.url),'utf8'));
  h.db.exec(readFileSync(new URL('../owner-beta-migrations/beta/0034_owner_beta_context_consent.sql',import.meta.url),'utf8'));
  const proof={...owner,betaAccountId:h.session.tenantId,sessionId:'s'.repeat(43),sessionUpdatedAt:stamp,acceptanceRevision:randomUUID()};
@@ -194,4 +194,26 @@ test('flag0 legacy Community callback works without0034 and old generated jobs r
  assert.equal(job.body,text);
  const approved=await h.community.command(h.session,{action:'review',jobId:job.jobId,revision:job.revision,decision:'approve'});assert.equal(approved.state,'approved');assert.equal(approved.body,text);
  assert.equal(h.state.calls.length,0,'compatibility callback never dispatches model calls');
+});
+
+
+test('reusable approved broadcast never consumes a generation ticket, reservation or provider call',async t=>{
+  const h=await runtimeHarness(t);
+  await h.community.command(h.session,{action:'review',jobId:h.preview.jobId,revision:h.preview.revision,decision:'reject'});
+  const current=await h.community.controls(h.session);
+  await h.community.command(h.session,{action:'broadcast',revision:current.revision,broadcast:{category:'check_in',template:'How is {{license_name}} going? Reply here for help.'}});
+  const preview=await h.community.command(h.session,{action:'preview',licenseId:'mock-license'});assert.equal(preview.reusableBroadcast,true);
+  await assert.rejects(h.api.generate(h.credentials,{jobId:preview.jobId,revision:preview.revision,idempotencyKey:'must-not-generate'}),{code:'COMMUNITY_BROADCAST_REUSE_ONLY'});
+  assert.equal(h.state.calls.length,0);assert.equal((await h.canonical.prepare('SELECT count(*) AS n FROM support_runs').first()).n,0);
+});
+
+
+test('eligible generation transmits only the current conversation last72h to both model phases',async t=>{
+  const h=await runtimeHarness(t,{messages:[
+    {id:'old-private',senderUserId:'mock-owner',body:'OLD_PRIVATE_HISTORY_MUST_NOT_TRANSFER',sentAt:new Date(NOW-8*86400000).toISOString()},
+    {id:'recent-ack',senderUserId:'mock-ulo',body:'Thanks',sentAt:new Date(NOW-86400000).toISOString()},
+  ]});
+  assert.equal(h.preview.state,'review');const result=await h.api.generate(h.credentials,h.input);assert.equal(result.state,'review');
+  assert.equal(h.state.calls.length,2);
+  for(const call of h.state.calls){assert.deepEqual(call.packet.transcript.map(m=>m.id),['recent-ack']);assert.doesNotMatch(JSON.stringify(call.request),/OLD_PRIVATE_HISTORY_MUST_NOT_TRANSFER|old-private/);}
 });

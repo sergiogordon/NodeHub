@@ -82,10 +82,19 @@ try{
       await section.getByLabel('Pause community planning',{exact:true}).check();await section.getByRole('button',{name:'Save community controls',exact:true}).click();await section.getByText('Planning paused',{exact:true}).waitFor();
       await section.getByLabel('Pause community planning',{exact:true}).uncheck();await section.getByRole('button',{name:'Save community controls',exact:true}).click();await section.getByText('All enrolled ULOs included',{exact:true}).waitFor();
     });
+    await check(`${width}: reusable broadcast approval and unsaved text survive navigation`,async()=>{
+      await view(page,'Broadcast').click();await section.getByLabel('Reusable message',{exact:true}).fill('Welcome to {{license_name}}! Reply here for setup help.');
+      await view(page,'Recipients').click();assert.equal(await section.getByRole('button',{name:'Check community audience',exact:true}).isDisabled(),true);
+      await section.getByRole('button',{name:'Return to unsaved broadcast',exact:true}).click();
+      assert.equal(await section.getByLabel('Reusable message',{exact:true}).inputValue(),'Welcome to {{license_name}}! Reply here for setup help.');
+      await section.getByRole('button',{name:'Approve reusable broadcast',exact:true}).click();await section.getByText('Reusable broadcast approved.',{exact:false}).waitFor();
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      const broadcastPath=`${out}/community-broadcast-${width}.png`;await page.screenshot({path:broadcastPath,fullPage:true,animations:'disabled'});report.screenshots.push(broadcastPath);
+    });
     await view(page,'Recipients').click();await section.getByRole('button',{name:'Check community audience',exact:true}).click();await section.getByRole('button',{name:'Prepare this community page',exact:true}).waitFor();
     await check(`${width}: separate recipient workflow prepares useful and suppressed checks`,async()=>{
       await section.getByRole('button',{name:'Prepare this community page',exact:true}).click();await section.getByText('Checked 2 community opportunities.',{exact:false}).waitFor();
-      await view(page,'Review queue').click();assert.match(await section.textContent(),/recent enrollment/);assert.match(await section.textContent(),/first nonresponse cooldown/);assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),1);
+      await view(page,'Review queue').click();assert.match(await section.textContent(),/Welcome to Synthetic license-first! Reply here for setup help\./);assert.match(await section.textContent(),/Approved reusable broadcast/);assert.match(await section.textContent(),/recent enrollment/);assert.match(await section.textContent(),/first nonresponse cooldown/);assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),1);
     });
     await check(`${width}: unread Messages alert opens the standalone review queue`,async()=>{
       await navigate(page,'Messages',width);const link=page.getByRole('link',{name:'Community Manager reviews (1)',exact:true});await link.waitFor();assert.equal(await link.getAttribute('href'),'#/community-manager');await link.click();

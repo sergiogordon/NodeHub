@@ -134,3 +134,20 @@ test('real BFF pins tenant publications with support disabled and rejects archiv
   assert.ok(reviewed.status===409 || reviewed.body.data?.state==='suppressed',JSON.stringify(reviewed.body));
   assert.equal(h.state.sends,0);assert.equal(h.state.modelRequests,0);
 });
+
+
+test('owner approves reusable wording once; restart preserves it and settings cannot inject different wording',async t=>{
+  const h=await harness(t),broadcast={category:'welcome',template:'Welcome to {{license_name}}. Reply here for help.'};
+  const initial=await h.call(route),saved=await h.call(route,{action:'broadcast',revision:initial.body.data.revision,broadcast});
+  assert.equal(saved.status,200,JSON.stringify(saved.body));assert.deepEqual(saved.body.data.policy.broadcast,broadcast);
+  h.restart();const current=await h.call(route);assert.deepEqual(current.body.data.policy.broadcast,broadcast);
+  const preview=await h.call(route,{action:'preview',licenseId:'license-one'});
+  assert.equal(preview.body.data.reusableBroadcast,true);assert.equal(preview.body.data.body,'Welcome to Synthetic node. Reply here for help.');
+  assert.equal((await h.call(route,{action:'review',jobId:preview.body.data.jobId,revision:preview.body.data.revision,decision:'approve'})).status,200);
+  assert.equal((await h.call(route,{action:'settings',revision:current.body.data.revision,policy:{...current.body.data.policy,broadcast:{...broadcast,template:'Unapproved replacement'}}})).status,409);
+  const legacyPolicy={...current.body.data.policy};delete legacyPolicy.broadcast;
+  const legacySave=await h.call(route,{action:'settings',revision:current.body.data.revision,policy:legacyPolicy});assert.equal(legacySave.status,200);assert.deepEqual(legacySave.body.data.policy.broadcast,broadcast);
+  assert.equal((await h.call(route,{action:'broadcast',revision:legacySave.body.data.revision,broadcast},'https://foreign.example')).status,403);
+  assert.equal((await h.call(route,{action:'broadcast',revision:legacySave.body.data.revision,broadcast,tenantId:'foreign'})).status,400);
+  assert.equal(h.state.sends,0);assert.equal(h.state.modelRequests,0);
+});

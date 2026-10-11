@@ -31,3 +31,11 @@ test('tone policy responses stay bounded; unsafe timing and unsupported tone are
   assert.equal(ignored,'neutral');
   assert.equal((await requestCommunity(undefined,undefined,reply({...value,policy:oldPolicy}))).policy.tone,'neutral');
 });
+
+
+test('reusable broadcast client validates bounded wording and preserves explicit approval command',async()=>{
+  const broadcast={category:'welcome',template:'Welcome to {{license_name}}.'};let captured;
+  const result=await requestCommunity({action:'broadcast',revision:null,broadcast},undefined,async(path,options)=>{captured=JSON.parse(options.body);return reply({...value,policy:{...COMMUNITY_DEFAULTS,broadcast:{...broadcast,foreign:'secret'}}})();});
+  assert.deepEqual(captured,{action:'broadcast',revision:null,broadcast});assert.deepEqual(result.policy.broadcast,broadcast);
+  for(const bad of [{category:'all',template:'Hi'},{category:'welcome',template:'{{secret}}'},{category:'welcome',template:'x'.repeat(1201)}])await assert.rejects(requestCommunity(undefined,undefined,reply({...value,policy:{...COMMUNITY_DEFAULTS,broadcast:bad}})),{code:'COMMUNITY_RESULT_INVALID'});
+});

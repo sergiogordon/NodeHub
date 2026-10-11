@@ -31,7 +31,7 @@ async function harness(t,{decorateStore,tenantKnowledge=false}={}) {
   const assertOwner=s=>{if(!state.owner || s.tenantId!==session.tenantId || s.subjectId!==session.subjectId)throw failure('COMMUNITY_OWNER_REQUIRED');};
   const requireTenantSession=async tenant=>{if(!state.active || tenant!==session.tenantId)throw failure('PROVIDER_SESSION_UNAVAILABLE');return session;};
   const assertTenantSession=(tenant,s)=>{if(!state.active || tenant!==session.tenantId || s!==session)throw failure('PROVIDER_SESSION_UNAVAILABLE');};
-  const target=async(s,{licenseId})=>({licenseId,alias:'Synthetic '+licenseId,leaseId:state.replacementLease??'lease-'+licenseId,conversationId:'thread-'+licenseId,
+  const target=async(s,{licenseId})=>({licenseId,alias:state.aliases?.[licenseId]??'Synthetic '+licenseId,leaseId:state.replacementLease??'lease-'+licenseId,conversationId:'thread-'+licenseId,
     leaseStartAt:new Date(NOW-86400000).toISOString(),status:{flagged:false},eligibility:{isEligible:!state.restricted,unoUserId:s.subjectId,unoOptedIn:true,uloOptedIn:!state.restricted,uloUserId:'ulo-'+licenseId}});
   const conversation=async(s,target)=>{
     if(state.readFails)throw failure('PROVIDER_NETWORK_ERROR');
@@ -57,7 +57,7 @@ async function harness(t,{decorateStore,tenantKnowledge=false}={}) {
     readOwnedMessagingTarget:target,readMessagingConversation:conversation,sendQueue:async m=>state.queue.push(m),
     request:async(path,options)=>{
       assert.equal(path,'/functions/v1/messaging_send_message');assert.equal(options.method,'POST');assert.equal(options.accessToken,'synthetic-access');
-      assert.equal(Object.keys(options.body).sort().join(','),'body,leaseId');assert.ok(Object.values(COMMUNITY_TONES).some(templates=>Object.values(templates).includes(options.body.body)));state.sends++;
+      assert.equal(Object.keys(options.body).sort().join(','),'body,leaseId');assert.ok(Object.values(COMMUNITY_TONES).some(templates=>Object.values(templates).includes(options.body.body)) || state.expectedBodies?.includes(options.body.body));state.sends++;
       const licenseId=options.body.leaseId.slice('lease-'.length);
       const message={id:'sent-'+state.sends,conversationId:'thread-'+licenseId,senderUserId:session.subjectId,body:options.body.body,sentAt:new Date(state.now).toISOString(),readAt:null};
       if(state.mode!=='no-change')state.messages.set(licenseId,[...(state.messages.get(licenseId)??[]),message]);
@@ -275,4 +275,54 @@ test('finite dormant campaign sends the exact reviewed tone once and never accep
   await second.community().command(second.session,{action:'settings',revision:saved.revision,policy:{...saved.policy,tone:'warm'}});
   assert.equal((await second.delivery().process(second.work(approved))).delivery,'suppressed');
   assert.equal(second.state.sends,0);
+});
+
+
+test('one reusable approval personalizes owned recipients through Broadcasts and the durable outbox',async t=>{
+  const h=await harness(t,{tenantKnowledge:true});h.state.licenseIds=['license-a','license-b'];
+  const template='Welcome to {{license_name}}! Reply here for setup help.';
+  const controls=await h.community().command(h.session,{action:'broadcast',revision:null,broadcast:{category:'welcome',template}});
+  assert.deepEqual(controls.policy.broadcast,{category:'welcome',template});
+  const page=await h.broadcast.communityAudienceForSession(h.session,null);assert.equal(page.recipients.length,2);
+  const jobs=[];
+  for(const recipient of page.recipients){const job=await h.prepare(recipient.licenseId);assert.equal(job.reusableBroadcast,true);jobs.push(job);}
+  assert.deepEqual(jobs.map(j=>j.body).sort(),['Welcome to Synthetic license-a! Reply here for setup help.','Welcome to Synthetic license-b! Reply here for setup help.']);
+  h.state.expectedBodies=jobs.map(j=>j.body);await h.activate(jobs);
+  for(const job of jobs){assert.equal((await h.delivery().process(h.work(job))).delivery,'verified');await h.delivery().process(h.work(job));}
+  assert.equal(h.state.sends,2);
+  assert.equal((await h.store().loadRecord(h.session.tenantId,'policy','owner')).revision,controls.revision,'recipient reuse does not reapprove or rewrite the template');
+  for(const job of jobs)assert.equal((await h.community().command(h.session,{action:'preview',licenseId:job.licenseId})).reason,'SHARED_CONTACT_COOLDOWN');
+  const raw=JSON.stringify((await h.db.prepare('SELECT payload FROM community_records UNION ALL SELECT payload FROM community_jobs').all()).results);
+  assert.doesNotMatch(raw,/Welcome to|license_name|Synthetic license/);
+});
+
+test('reusable broadcast changes, alias changes and last-boundary revocation suppress old approvals',async t=>{
+  for(const change of ['template','remove','alias','late-template']){
+    const h=await harness(t);
+    const saved=await h.community().command(h.session,{action:'broadcast',revision:null,broadcast:{category:'welcome',template:'Welcome to {{license_name}}.'}});
+    const job=await h.prepare();await h.activate([job]);h.state.expectedBodies=[job.body];
+    const update=()=>h.community().command(h.session,{action:'broadcast',revision:saved.revision,broadcast:change==='remove'?null:{category:'welcome',template:'Updated welcome to {{license_name}}.'}});
+    if(change==='alias')h.state.aliases={'license-a':'Renamed node'};
+    else if(change==='late-template')h.state.contactHook=async()=>{h.state.contactHook=null;await update();};
+    else await update();
+    assert.equal((await h.delivery().process(h.work(job))).delivery,'suppressed',change);assert.equal(h.state.sends,0,change);
+  }
+});
+
+
+test('reusable copy cannot bypass support, STOP, mute, contact or knowledge races',async t=>{
+  for(const change of ['support','stop','mute','contact','knowledge']){
+    const h=await harness(t,{tenantKnowledge:true});
+    await h.community().command(h.session,{action:'broadcast',revision:null,broadcast:{category:'welcome',template:'Welcome to {{license_name}}. Reply for help.'}});
+    const job=await h.prepare();await h.activate([job]);h.state.expectedBodies=[job.body];
+    h.state.contactHook=async()=>{
+      h.state.contactHook=null;
+      if(change==='support')h.state.support=true;
+      if(change==='stop')h.state.messages.set('license-a',[{id:'stop',senderUserId:'ulo-license-a',body:'STOP',sentAt:new Date(h.state.now).toISOString()}]);
+      if(change==='mute')await h.community().command(h.session,{action:'mute',contactId:job.contactId,muted:true});
+      if(change==='contact')await h.community().recordContact(h.session,await h.target(h.session,{licenseId:'license-a'}),{supportHold:true});
+      if(change==='knowledge')h.state.published='new-reviewed-guidance';
+    };
+    assert.equal((await h.delivery().process(h.work(job))).delivery,'suppressed',change);assert.equal(h.state.sends,0,change);
+  }
 });
