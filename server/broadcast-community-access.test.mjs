@@ -125,6 +125,24 @@ test('production review and logical defaults configure only the verified tenant;
   assert.match(prod, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b"/);
   assert.match(prod, /"NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b"/);
   assert.doesNotMatch(prod, /"NODEHUB_COMMUNITY_(?:REVIEW|BACKGROUND|DELIVERY)":/);
-  assert.match(prod, /"SUPPORT_KNOWLEDGE_TEXT_ONLY": "1"/);
+  // Reviewed production OCR is Google-only and tenant-scoped; staging stays
+  // text-only and must not inherit any Google Vision configuration.
+  assert.match(prod, /"SUPPORT_KNOWLEDGE_TEXT_ONLY": "0"/);
+  assert.match(prod, /"SUPPORT_KNOWLEDGE_OCR_PROVIDER": "google-cloud-vision"/);
+  assert.match(prod, /"SUPPORT_GOOGLE_VISION_APPROVED": "1"/);
+  assert.match(prod, /"GOOGLE_VISION_PROJECT_ID": "gen-lang-client-0699133718"/);
+  assert.match(prod, /"GOOGLE_VISION_GLOBAL_MAX_UNITS": "100"/);
+  assert.match(prod, /"GOOGLE_VISION_GLOBAL_MAX_MICROS": "150000"/);
+  const approvals = prod.match(/"GOOGLE_VISION_TENANT_APPROVALS": ("(?:\\.|[^"\\])*")/);
+  assert.ok(approvals, 'production pins a tenant approval for the reviewed Google OCR pilot');
+  assert.deepEqual(JSON.parse(JSON.parse(approvals[1])), {
+    'acct_0a61587b405e4210b9fce96dbf3b498b': {
+      termsVersion: 'google-vision-ocr-2026-10-05-v1',
+      maxUnits: 100,
+      maxMicros: 150000,
+    },
+  }, 'only the verified CCV tenant holds the configured Google OCR approval');
   assert.doesNotMatch(staging, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID":/);
+  assert.match(staging, /"SUPPORT_KNOWLEDGE_TEXT_ONLY": "1"/);
+  assert.doesNotMatch(staging, /GOOGLE_VISION_/);
 });
