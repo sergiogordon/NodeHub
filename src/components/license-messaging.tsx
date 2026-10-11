@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileText, LoaderCircle, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
-import { sendReviewedLicenseMessage, createSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, type SupportRun, type LicenseMessage, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
+import { sendReviewedLicenseMessage, createSupportRun, getSupportRun, submitSupportRunFeedback, recordSupportRunCopy, getLicenseMessageAssist, getLicenseMessaging, LicenseMessagingError, licenseMessagingErrorMessage, type SupportRun, type LicenseMessage, type LicenseMessagingData, type MessageAssistEscalation, type MessageAssistEscalationFact, type MessageAssistItem } from "../lib/bff-client";
 import { formatDate, formatTimestampUtc, formatRewards } from "../lib/reward-format";
 import { supportRunAttempts } from "../lib/support-run-attempts";
 import type { SupportDataView } from "../lib/support-data";
-import { acceptMessageDeliveryReceipt, clearMessageDraft, listMessageTemplates, readMessageDraft, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, writeMessageDraft, type MessageTemplate } from "../lib/message-templates";
+import { acceptMessageDeliveryReceipt, listMessageTemplates, readMessageDraftSnapshot, writeMessageDraftSnapshot, messageDraftStorageKey, type DraftProvenance, removeMessageTemplate, renderMessageTemplate, saveMessageTemplate, type MessageTemplate } from "../lib/message-templates";
 import { operatorContextHref } from "../lib/operator-context";
 import { createLicenseRouteRef } from "../lib/navigation";
 import { startResourceRead, type Resource } from "../lib/resource-state";
@@ -249,6 +249,19 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const uncertainAfterRead = useRef<number | null>(null);
   const [draft, setDraft] = useState("");
   const [supportRun, setSupportRun] = useState<SupportRun | null>(null);
+  const [draftProvenance, setDraftProvenance] = useState<DraftProvenance>({ origin: "manual" });
+  const provenanceRef = useRef<DraftProvenance>({ origin: "manual" });
+  const savedRaw = useRef<string | null>(null);
+  const [savedReviewRequired, setSavedReviewRequired] = useState(false);
+  const [localReview, setLocalReview] = useState("");
+  const [restoreError, setRestoreError] = useState("");
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreRetry, setRestoreRetry] = useState(0);
+  const restoredContext = useRef<string | null>(null);
+  const [storageConflict, setStorageConflict] = useState(false);
+  const conflictRef = useRef(false);
+  const setProvenance = useCallback((value: DraftProvenance) => { provenanceRef.current = value; setDraftProvenance(value); }, []);
+  const modelProvenance = (run: SupportRun): DraftProvenance => ({ origin: "model", runId: run.runId, licenseId: run.licenseId, conversationRef: run.conversationRef, latestMessageId: run.latestMessageId });
   const restoredRun = useRef<string | null>(null);
   const notifyDraftReady = useRef(false);
   const suspendDraftNotifications = useRef(false);
@@ -282,6 +295,17 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const readIdentity = [identity, licenseId, conversationId, page, revision].join(":");
   const draftStorageKey = initialSupportRun ? `run/${initialSupportRun.runId}` : conversationId ? `thread/${conversationId}` : licenseId;
   const draftKey = `${identity}:${draftStorageKey}`;
+  const markConflict = useCallback(() => { conflictRef.current = true; setStorageConflict(true); setLocalReview(""); }, []);
+  const storageCurrent = () => {
+    if (conflictRef.current || readMessageDraftSnapshot(identity, draftStorageKey).raw !== savedRaw.current) { markConflict(); return false; }
+    return true;
+  };
+  const persistDraft = useCallback((body: string, provenance: DraftProvenance = provenanceRef.current) => {
+    if (conflictRef.current) return false;
+    const saved = writeMessageDraftSnapshot(identity, draftStorageKey, body, provenance, savedRaw.current);
+    if (!saved.ok) { markConflict(); return false; }
+    savedRaw.current = saved.raw; return true;
+  }, [identity, draftStorageKey, markConflict]);
   const resultRef = useRef<Resource<LicenseMessagingData> | null>(null);
   resultRef.current = result;
   const assistRef = useRef<Resource<MessageAssistItem> | null>(null);
@@ -318,12 +342,40 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     setSupportRun(null); setModelBusy(false); setModelError("");
     setDraftHydratedKey("");
     requestedDraft.current = null;
-    setDraft(readMessageDraft(identity, draftStorageKey));
+    const saved = readMessageDraftSnapshot(identity, draftStorageKey);
+    savedRaw.current = saved.raw; restoredContext.current = null; conflictRef.current = false; setStorageConflict(false);
+    setProvenance(saved.provenance); setSavedReviewRequired(Boolean(saved.body)); setLocalReview(""); setRestoreError(""); setRestoreBusy(false);
+    setDraft(saved.body);
     setDraftHydratedKey(draftKey);
     setTemplates(listMessageTemplates(identity));
     setBusy(false); setUncertain(false); setNotice(""); setMessageQuery(""); setUnreadOnly(false); setDraftStatus("idle"); setAssistRequested(false); setAssistRetry(0); setAssistResult(null); setAssistApplied(false);
     return () => { pending.current?.abort(); pending.current = null; };
-  }, [identity, draftStorageKey, draftKey]);
+  }, [identity, draftStorageKey, draftKey, setProvenance]);
+  useEffect(() => {
+    const key = messageDraftStorageKey(identity, draftStorageKey);
+    const changed = (event: StorageEvent) => { if ((event.key === key || event.key === null) && readMessageDraftSnapshot(identity, draftStorageKey).raw !== savedRaw.current) markConflict(); };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [identity, draftStorageKey, markConflict]);
+  useEffect(() => {
+    if (initialSupportRun || draftProvenance.origin !== "model" || draftHydratedKey !== draftKey || result?.identity !== readIdentity || !result.data || result.loading || result.refreshing || result.error || result.refreshError || storageConflict) return;
+    const recoveryKey = `${draftKey}:${draftProvenance.runId}:${result.readEpoch}:${restoreRetry}`;
+    if (restoredContext.current === recoveryKey) return;
+    const controller = new AbortController(), provenance = draftProvenance;
+    setRestoreBusy(true); setRestoreError(""); setSupportRun(null);
+    void getSupportRun(provenance.runId, undefined, controller.signal).then(run => {
+      if (controller.signal.aborted) return;
+      const latest = result.data?.conversation?.messages.at(-1);
+      if (run.runId !== provenance.runId || run.licenseId !== licenseId || provenance.licenseId !== licenseId || run.conversationRef !== provenance.conversationRef || run.conversationRef !== result.data?.conversationRef || run.latestMessageId !== provenance.latestMessageId || run.latestMessageId !== latest?.id || latest?.isMine || run.availability !== "generated" || run.deliveryPermission === "prohibited") throw new LicenseMessagingError("SUPPORT_RUN_STALE_INPUT", 409);
+      // Cached/server approval never substitutes for review in this restored editor.
+      setSupportRun({ ...run, approvedAt: null }); setAssistApplied(latestDraft.current === run.customerDraft);
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      setRestoreError(errorText(error));
+      if (error instanceof LicenseMessagingError && error.status === 401) onUnauthorized();
+    }).finally(() => { if (!controller.signal.aborted) { restoredContext.current = recoveryKey; setRestoreBusy(false); } });
+    return () => controller.abort();
+  }, [draftProvenance, draftHydratedKey, draftKey, result, readIdentity, licenseId, initialSupportRun, restoreRetry, storageConflict, onUnauthorized]);
   useEffect(() => {
     if (!initialSupportRun || draftHydratedKey !== draftKey || result?.identity !== readIdentity || !result.data || result.loading || result.refreshing || result.error || result.refreshError) return;
     const latest = result.data.conversation?.messages.at(-1);
@@ -338,8 +390,8 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     if (restoredRun.current === initialSupportRun.runId) return;
     restoredRun.current = initialSupportRun.runId;
     notifyDraftReady.current = false; suspendDraftNotifications.current = false;
-    setSupportRun(initialSupportRun); setDraft(readMessageBatchEdit(identity, initialSupportRun.runId) ?? initialDraft ?? initialSupportRun.finalReply ?? initialSupportRun.customerDraft ?? ""); setAssistApplied(true);
-  }, [initialSupportRun, initialDraft, draftHydratedKey, draftKey, result, readIdentity, identity, draftStorageKey]);
+    setProvenance(modelProvenance(initialSupportRun)); setSupportRun({ ...initialSupportRun, approvedAt: null }); setDraft(readMessageBatchEdit(identity, initialSupportRun.runId) ?? initialDraft ?? initialSupportRun.finalReply ?? initialSupportRun.customerDraft ?? ""); setAssistApplied(true);
+  }, [initialSupportRun, initialDraft, draftHydratedKey, draftKey, result, readIdentity, identity, draftStorageKey, setProvenance]);
   useEffect(() => {
     if (suspendDraftNotifications.current || draftHydratedKey !== draftKey || initialSupportRun && restoredRun.current !== initialSupportRun.runId) return;
     if (initialSupportRun && !notifyDraftReady.current) { notifyDraftReady.current = true; return; }
@@ -364,21 +416,21 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   useEffect(() => () => { pending.current?.abort(); modelPending.current?.abort(); }, []);
   useEffect(() => {
     if (draftHydratedKey !== draftKey || busy || uncertain) return;
-    const timer = window.setTimeout(() => { if (writeMessageDraft(identity, draftStorageKey, draft)) setDraftStatus(draft ? "saved" : "idle"); }, 250);
+    const timer = window.setTimeout(() => { if (latestDraft.current === draft && provenanceRef.current === draftProvenance && persistDraft(draft, draftProvenance)) setDraftStatus(draft ? "saved" : "idle"); }, 250);
     return () => window.clearTimeout(timer);
-  }, [draft, draftHydratedKey, draftKey, identity, draftStorageKey, busy, uncertain]);
+  }, [draft, draftHydratedKey, draftKey, busy, uncertain, draftProvenance, persistDraft]);
   // Track the newest hydrated draft per key so leaving a conversation cannot
   // drop text the 250ms debounce has not written yet. Only a hydrated value is
   // ever queued: the previous render's value would otherwise be written back
   // after a verified send clears the draft, resurrecting a sent message.
-  const draftFlush = useRef<{ identity: string; licenseId: string; value: string } | null>(null);
+  const draftFlush = useRef<{ identity: string; licenseId: string; value: string; provenance: DraftProvenance; expectedRaw: string | null } | null>(null);
   useEffect(() => {
-    draftFlush.current = draftHydratedKey === draftKey ? { identity, licenseId: draftStorageKey, value: draft } : null;
-  }, [draft, draftHydratedKey, draftKey, identity, draftStorageKey]);
+    draftFlush.current = draftHydratedKey === draftKey ? { identity, licenseId: draftStorageKey, value: draft, provenance: draftProvenance, expectedRaw: savedRaw.current } : null;
+  }, [draft, draftHydratedKey, draftKey, identity, draftStorageKey, draftProvenance]);
   useEffect(() => () => {
     const queued = draftFlush.current;
     draftFlush.current = null;
-    if (queued) writeMessageDraft(queued.identity, queued.licenseId, queued.value);
+    if (queued && !conflictRef.current) writeMessageDraftSnapshot(queued.identity, queued.licenseId, queued.value, queued.provenance, queued.expectedRaw);
   }, [draftKey]);
 
   useEffect(() => {
@@ -397,10 +449,10 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     processedReceipt.current = key;
     if (!acceptMessageDeliveryReceipt(identity, draftStorageKey, receipt.messageId)) return;
     setUncertain(false);
-    if (draft.trim() === receipt.body) { suspendDraftNotifications.current = true; if (initialSupportRun) clearMessageBatchEdit(identity, initialSupportRun.runId); setDraft(""); clearMessageDraft(identity, draftStorageKey); setSupportRun(null); setAssistApplied(false); }
+    if (draft.trim() === receipt.body) { suspendDraftNotifications.current = true; if (initialSupportRun) clearMessageBatchEdit(identity, initialSupportRun.runId); setDraft(""); persistDraft("", { origin: "manual" }); setProvenance({ origin: "manual" }); setSavedReviewRequired(false); setSupportRun(null); setAssistApplied(false); }
     setNotice(`Message sent and verified with Unetwork at ${formatTimestampUtc(receipt.sentAt)} UTC.`);
     onSent?.();
-  }, [result, readIdentity, draftHydratedKey, draftKey, draft, identity, draftStorageKey, onSent, initialSupportRun]);
+  }, [result, readIdentity, draftHydratedKey, draftKey, draft, identity, draftStorageKey, onSent, initialSupportRun, setProvenance, persistDraft]);
 
   const current = result?.identity === readIdentity ? result : null;
   if (!current || (current.loading && !current.data)) return <Card aria-busy="true"><CardContent className="flex items-center gap-2 p-5 text-sm text-[var(--text-muted)]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />Loading license messaging…</CardContent></Card>;
@@ -412,15 +464,20 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
   const eligible = data.eligibility.isEligible && !conversation?.isArchived && !deliveryUnconfirmed;
   const sendingEnabled = data.sendingEnabled === true && (!supportRun || supportRun.availability !== 'generated' || supportRun.deliveryPermission === "manual_send");
   const preparingReply = modelBusy || !!modelPending.current || !!assistResult?.loading || !!assistResult?.refreshing;
-  const approvedDraft = !supportRun || supportRun.availability !== "generated" ? !initialSupportRun : !!supportRun.approvedAt && supportRun.finalReply === draft.trim() && supportRun.decision !== "rejected";
-  const actionDisabled = busy || preparingReply || !draft.trim() || !eligible || !!current.refreshing || !!current.refreshError;
+  const modelDraft = draftProvenance.origin === "model" || !!initialSupportRun || supportRun?.availability === "generated";
+  const runCurrent = supportRun?.availability === "generated" && supportRun.conversationRef === data.conversationRef && supportRun.latestMessageId === conversation?.messages.at(-1)?.id && !conversation?.messages.at(-1)?.isMine;
+  const localReviewKey = `${readIdentity}:${current.readEpoch}:${draft}`;
+  const approvedDraft = modelDraft ? !!runCurrent && !!supportRun?.approvedAt && supportRun.finalReply === draft.trim() && supportRun.decision !== "rejected"
+    : draftProvenance.origin !== "unresolved" && (!savedReviewRequired || localReview === localReviewKey);
+  const reviewBlocked = storageConflict || restoreBusy || draftProvenance.origin === "unresolved" || modelDraft && !runCurrent;
+  const actionDisabled = busy || preparingReply || reviewBlocked || !draft.trim() || !eligible || !!current.refreshing || !!current.refreshError;
   const archived = conversation?.isArchived === true;
   const displayAlias = licenseAlias?.trim() || data.alias || "this license";
   const refreshConversation = () => { if (busy) return; setRetry(value => value + 1); };
   const templateContext = { alias: displayAlias, licenseId, leaseEnd: formatDate(data.lease.endAt) };
   // A refresh keeps the last draft context on screen while it revalidates.
   const requestModelDraft = async () => {
-    if (busy || modelPending.current || !data.conversationRef) return;
+    if (busy || modelPending.current || !data.conversationRef || !storageCurrent()) return;
     const controller = new AbortController(); modelPending.current = controller;
     const original = draft; const replace = assistApplied;
     const selection = { identity, licenseId, conversationRef: data.conversationRef, latestMessageId: conversation?.messages.at(-1)?.id ?? null };
@@ -433,7 +490,16 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
       if (run.licenseId !== licenseId || run.conversationRef !== data.conversationRef || run.latestMessageId !== conversation?.messages.at(-1)?.id) throw new LicenseMessagingError("SUPPORT_RUN_RESULT_INVALID", 502);
       if (run.reason !== "RUN_IN_PROGRESS") await supportRunAttempts.complete(selection, idempotencyKey);
       if (controller.signal.aborted) return;
-      setSupportRun(run);
+      if (run.customerDraft) {
+        const provenance = modelProvenance(run);
+        const text = latestDraft.current === original && (!original.trim() || replace) ? run.customerDraft : latestDraft.current;
+        if (!persistDraft(text, provenance)) return;
+        // The just-returned run is already verified for this read. Only a
+        // subsequent hydration, refresh or explicit retry needs another GET.
+        restoredContext.current = `${draftKey}:${run.runId}:${current.readEpoch}:${restoreRetry}`;
+        setProvenance(provenance);
+      }
+      setSupportRun({ ...run, approvedAt: null });
       if (run.customerDraft && latestDraft.current === original && (!original.trim() || replace)) { setDraft(run.customerDraft); setAssistApplied(true); setDraftStatus("idle"); }
       else if (run.customerDraft) setNotice("Your edits are kept. Review the suggested alternative above.");
     } catch (error) {
@@ -444,9 +510,9 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     } finally { if (modelPending.current === controller) modelPending.current = null; if (!controller.signal.aborted) setModelBusy(false); }
   };
   const requestAssist = () => { if (busy || modelBusy) return; if (data.replyAssist?.mode === "model") { void requestModelDraft(); return; } requestedDraft.current = draft; replaceGenerated.current = assistApplied; setAssistRequested(true); setAssistRetry(value => value + 1); };
-  const useAssistDraft = (value: string) => { if (busy) return; setDraft(value); setAssistApplied(true); setDraftStatus("idle"); setNotice(""); composerRef.current?.focus(); };
+  const useAssistDraft = (value: string) => { if (busy) return; setSupportRun(previous => previous ? { ...previous, approvedAt: null } : previous); setLocalReview(""); setDraft(value); setAssistApplied(true); setDraftStatus("idle"); setNotice(""); composerRef.current?.focus(); };
   const approveReply = async () => {
-    if (actionDisabled || !supportRun || pending.current) return;
+    if (actionDisabled || !supportRun || pending.current || !storageCurrent()) return;
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("");
     try {
       const reviewed = await submitSupportRunFeedback(supportRun.runId, draft.trim() === supportRun.customerDraft?.trim() ? "approved_unchanged" : "approved_edited", draft.trim(), controller.signal);
@@ -455,7 +521,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     finally { if (pending.current === controller) pending.current = null; if (!controller.signal.aborted) setBusy(false); }
   };
   const copyReply = async () => {
-    if (actionDisabled || !approvedDraft || pending.current || requestedDraft.current !== null) return;
+    if (actionDisabled || !approvedDraft || pending.current || requestedDraft.current !== null || !storageCurrent()) return;
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("Checking the current conversation before copying…");
     let copied = false;
     try {
@@ -465,7 +531,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
       if (supportRun?.availability === 'generated') {
         await submitSupportRunFeedback(supportRun.runId, draft.trim() === supportRun.customerDraft?.trim() ? "approved_unchanged" : "approved_edited", draft.trim(), controller.signal);
       }
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !storageCurrent()) return;
       try {
         await navigator.clipboard.writeText(draft);
       } catch {
@@ -492,7 +558,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     }
   };
   const sendReply = async () => {
-    if (actionDisabled || !approvedDraft || pending.current || requestedDraft.current !== null || !sendingEnabled) return;
+    if (actionDisabled || !approvedDraft || pending.current || requestedDraft.current !== null || !sendingEnabled || !storageCurrent()) return;
     // This Send click is the human confirmation of the visible recipient and
     // edited text. Keep the server's bound preview and durable confirmation;
     // never dispatch from generation, a refresh, or a later model response.
@@ -501,7 +567,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("");
     let dispatchRequested = false;
     try {
-      const value = await sendReviewedLicenseMessage({ licenseId, page, body: text, supportRun, requireApproved: true, expectedDraftScope: data.draftScope, expectedLatestMessageId: conversation?.messages.at(-1)?.id ?? null }, { signal: controller.signal, onDispatch: () => { dispatchRequested = true; } });
+      const value = await sendReviewedLicenseMessage({ licenseId, page, body: text, supportRun, requireApproved: true, expectedDraftScope: data.draftScope, expectedLatestMessageId: conversation?.messages.at(-1)?.id ?? null }, { signal: controller.signal, onDispatch: () => { if (!storageCurrent()) throw new LicenseMessagingError("SUPPORT_RUN_STALE_INPUT", 409); dispatchRequested = true; } });
       if (controller.signal.aborted) return;
       if (value.state === "preview") {
         setResult(previous => previous?.data ? { ...previous, data: { ...previous.data, sendingEnabled: false } } : previous);
@@ -511,7 +577,7 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
         if (latestDraft.current === text) {
           draftFlush.current = null; suspendDraftNotifications.current = true;
           if (initialSupportRun) clearMessageBatchEdit(identity, initialSupportRun.runId);
-          setDraft(""); clearMessageDraft(identity, draftStorageKey);
+          setDraft(""); persistDraft("", { origin: "manual" }); setProvenance({ origin: "manual" }); setSavedReviewRequired(false);
           setSupportRun(null); setAssistApplied(false);
         }
         if (value.messageId) acceptMessageDeliveryReceipt(identity, draftStorageKey, value.messageId);
@@ -556,6 +622,11 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
             {!sendingEnabled && <p className="message-delivery-note">Sending from NodeHub is unavailable. Copy your reply to send it in Unetwork.</p>}
             {sendingEnabled && <p className="panel-note">Check the recipient and edit your reply here. Send delivers this exact text to {displayAlias}.</p>}
             <p className="panel-note">{data.replyAssist?.mode === "model" ? data.replyAssist.provider === "synthetic-support" ? "Synthetic support fixture · no model call" : "AI suggested replies support drafts · human review required" : "NodeHub policy drafts · AI suggested replies are not enabled"}</p>
+            {storageConflict && <p role="alert">Another tab changed this saved draft. Your local text is kept, but approval and delivery are paused. Reopen this conversation to load the saved version.</p>}
+            {restoreBusy && <p role="status">Restoring the saved AI draft for review…</p>}
+            {(restoreError || draftProvenance.origin === "model" && !runCurrent && !restoreBusy) && <div role="alert"><p>Saved AI draft could not be verified. Your text is kept; copying and sending remain locked. {restoreError}</p><Button size="sm" variant="outline" onClick={() => setRestoreRetry(value => value + 1)}>Retry saved draft verification</Button></div>}
+            {!modelDraft && savedReviewRequired && <p role="status">This saved text has no verified AI run attached. Review it against the current conversation and support guidance before approving it. Its original source remains unverified.</p>}
+            {draftProvenance.origin === "unresolved" && <p role="alert">Saved draft provenance is invalid. Your text is kept; copying and sending are locked.</p>}
             {modelError && <p role="alert">{supportFailureText(modelError)}</p>}
             {supportRun && <div className="message-assist-panel" role="status">
               <p>{supportRun.availability === "generated" ? "Suggested reply ready for your review." : supportRun.availability === "no_reply" ? supportRun.reason === "NO_UNANSWERED_MESSAGE_IN_WINDOW" ? `No unanswered message in the last ${supportRun.historyWindow?.hours ?? 48} hours needs a reply.` : "The latest messages do not need a reply. Your text is kept." : "Reply draft unavailable. Review the current conversation before continuing."}</p>
@@ -569,12 +640,12 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
             {data.conversationRef && <SupportRunDiagnostics key={`${identity}:${licenseId}:${data.conversationRef}:${supportRun?.runId ?? ""}`} run={supportRun} licenseId={licenseId} conversationRef={data.conversationRef} />}
             {supportRun?.dataView && <SupportFacts data={supportRun.dataView} />}
             {displayedAssist && <MessageAssistPanel resource={displayedAssist} context={{ alias: displayAlias, licenseId }} draft={draft} onRefresh={requestAssist} onUseDraft={useAssistDraft} />}
-            <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendReply(); else void copyReply(); } }} value={draft} onChange={event => { if (initialSupportRun) writeMessageBatchEdit(identity, initialSupportRun.runId, event.target.value); setDraft(event.target.value); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
+            <textarea ref={composerRef} id={`license-message-${licenseId}`} name={`license-message-${licenseId}`} autoComplete="off" aria-describedby={`license-message-help-${licenseId}`} className="ui-field message-composer-input" maxLength={5000} disabled={busy || uncertain} placeholder="Write your reply…" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (sendingEnabled) void sendReply(); else void copyReply(); } }} value={draft} onChange={event => { if (initialSupportRun) writeMessageBatchEdit(identity, initialSupportRun.runId, event.target.value); persistDraft(event.target.value); setSupportRun(previous => previous ? { ...previous, approvedAt: null } : previous); setDraft(event.target.value); setLocalReview(""); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} />
             <div className="message-composer-footer">
               <p id={`license-message-help-${licenseId}`} className="panel-note">{draftStatus === "saved" ? "Saved · " : ""}{draft.length.toLocaleString()}/5,000</p>
-              <div className="message-batch-actions">{supportRun?.availability === "generated" && <Button size="sm" variant="outline" disabled={actionDisabled || approvedDraft} onClick={() => void approveReply()}>{approvedDraft ? "Approved" : "Approve draft"}</Button>}<Button size="sm" disabled={actionDisabled || !approvedDraft} onClick={() => { if (sendingEnabled) void sendReply(); else void copyReply(); }}>{busy ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : sendingEnabled ? <Send size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{busy ? sendingEnabled ? "Sending and verifying…" : "Copying…" : sendingEnabled ? "Send" : "Copy reply"}</Button></div>
+              <div className="message-batch-actions">{!modelDraft && savedReviewRequired && <Button size="sm" variant="outline" disabled={actionDisabled || approvedDraft} onClick={() => { if (storageCurrent()) setLocalReview(localReviewKey); }}>{approvedDraft ? "Saved text reviewed" : "Approve saved text after review"}</Button>}{supportRun?.availability === "generated" && <Button size="sm" variant="outline" disabled={actionDisabled || approvedDraft} onClick={() => void approveReply()}>{approvedDraft ? "Approved" : "Approve draft"}</Button>}<Button size="sm" disabled={actionDisabled || !approvedDraft} onClick={() => { if (sendingEnabled) void sendReply(); else void copyReply(); }}>{busy ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : sendingEnabled ? <Send size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{busy ? sendingEnabled ? "Sending and verifying…" : "Copying…" : sendingEnabled ? "Send" : "Copy reply"}</Button></div>
             </div>
-            <details className="message-optional-details message-template-disclosure"><summary>Templates</summary><fieldset disabled={busy}><TemplateTools identity={identity} draft={draft} templates={templates} onTemplatesChange={setTemplates} onInsert={template => { if (busy) return; setDraft(renderMessageTemplate(template.body, templateContext)); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} onNotice={setNotice} /></fieldset></details>
+            <details className="message-optional-details message-template-disclosure"><summary>Templates</summary><fieldset disabled={busy}><TemplateTools identity={identity} draft={draft} templates={templates} onTemplatesChange={setTemplates} onInsert={template => { if (busy) return; setSupportRun(previous => previous ? { ...previous, approvedAt: null } : previous); setLocalReview(""); setDraft(renderMessageTemplate(template.body, templateContext)); setAssistApplied(false); setDraftStatus("idle"); setNotice(""); }} onNotice={setNotice} /></fieldset></details>
           </div>}
       {deliveryUnconfirmed && <Button variant="outline" size="sm" disabled={busy} onClick={() => { setNotice(""); setRetry(value => value + 1); }}><CheckCircle2 size={14} aria-hidden="true" />Refresh and check current conversation</Button>}
       {notice && <p role="status" className="rounded-lg border border-[var(--border)] p-3 text-sm leading-5 text-[var(--text-muted)]">{notice}</p>}

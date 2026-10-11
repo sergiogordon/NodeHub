@@ -139,11 +139,11 @@ try {
         await ackPage.screenshot({ path: `${out}/acknowledgment-before-${width}.png`, fullPage: true });
         for (let repeat = 0; repeat < 2; repeat++) {
           const responseReady = ackPage.waitForResponse(response => response.url().endsWith("/support-brain/runs") && response.request().method() === "POST");
-          await ackPage.getByRole("button", { name: "Suggest reply", exact: true }).click();
+          await ackPage.getByRole("button", { name: /^(Suggest reply|Regenerate)$/, exact: true }).click();
           const response = await responseReady, run = (await response.json()).data;
           assert.equal(response.status(), 200);
           await ackPage.getByText("The latest messages do not need a reply. Your text is kept.", { exact: true }).waitFor();
-          await ackPage.getByRole("button", { name: "Suggest reply", exact: true }).waitFor();
+          await ackPage.getByRole("button", { name: /^(Suggest reply|Regenerate)$/, exact: true }).waitFor();
           assert.equal(await ackPage.locator("textarea.message-composer-input").inputValue(), "My owner reply stays editable.");
           assert.equal(run.availability, "no_reply"); assert.equal(run.reason, "NO_REPLY_NEEDED");
           assert.equal(run.customerDraft, null); assert.equal(run.provenance, null);
@@ -169,7 +169,7 @@ try {
     });
     await check(`${width}: explicit suggest, flagged editable follow-up, repeated clicks`, async () => {
       assert.equal(calls, 0, "opening a thread cannot make a model run");
-      const suggest = page.getByRole("button", { name: "Suggest reply", exact: true }); await suggest.click();
+      const suggest = page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/, exact: true }); await suggest.click();
       await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
       const text = await page.locator("textarea.message-composer-input").inputValue(); assert.match(text, /One license is used per device/); assert.doesNotMatch(text, /share.*model|share.*Android/);
       await page.getByText("The provider flagged this license.", { exact: false }).waitFor();
@@ -190,7 +190,7 @@ try {
       await page.screenshot({ path: `${out}/followup-${width}.png`, fullPage: true });
     });
     await check(`${width}: switching threads drops a late result`, async () => {
-      mode = "delay"; gate = new Promise(resolve => { release = resolve; }); await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
+      mode = "delay"; gate = new Promise(resolve => { release = resolve; }); await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/, exact: true }).click();
       await page.getByRole("button", { name: "Preparing reply", exact: false }).waitFor(); await back(); await open("Other operator");
       await page.locator("textarea.message-composer-input").fill("Other thread reply."); mode = "ok"; release();
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "Other thread reply.");
@@ -202,7 +202,7 @@ try {
         await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/ }).waitFor();
         assert.equal(await page.locator("textarea.message-composer-input").inputValue(), "My own reply, edited while preparing.");
       }
-      mode = "ok"; await page.locator("textarea.message-composer-input").fill(""); await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
+      mode = "ok"; await page.locator("textarea.message-composer-input").fill(""); await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/, exact: true }).click();
       await page.waitForFunction(() => document.querySelector("textarea.message-composer-input").value.length > 0);
       await approve();
       await page.getByRole("button", { name: "Copy reply", exact: true }).click();
@@ -214,10 +214,10 @@ try {
       await page.getByText("Reply preparation failed", { exact: false }).waitFor();
       const key = runRequests.at(-1).idempotencyKey, runId = runResponses.at(-1).runId;
       await back(); await page.reload(); await open("Current operator");
-      mode = "in-progress"; await page.getByRole("button", { name: "Suggest reply", exact: true }).click();
+      mode = "in-progress"; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/, exact: true }).click();
       await page.getByText("Your existing reply run has not completed.", { exact: false }).waitFor();
       assert.equal(runRequests.at(-1).idempotencyKey, key); assert.equal(runResponses.at(-1).runId, runId);
-      mode = "ok"; await page.getByRole("button", { name: "Suggest reply", exact: true }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
+      mode = "ok"; await page.getByRole("button", { name: /^(Suggest reply|Regenerate)$/, exact: true }).click(); await page.getByText("Suggested reply ready for your review.", { exact: true }).waitFor();
       assert.equal(runRequests.at(-1).idempotencyKey, key); assert.equal(runResponses.at(-1).runId, runId); assert.equal(confirmRequests, 0);
     });
     await check(`${width}: stale and rejected review never fall back to copying`, async () => {
@@ -246,6 +246,10 @@ try {
           assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE RAW OUTPUT/);
           const beforeCalls = calls, beforeCopies = await page.evaluate(() => globalThis.__clipboardCalls);
           await composer.fill("Manually reviewed synthetic reply using the current conversation.");
+          assert.equal(await page.getByRole("button", { name: "Copy reply", exact: true }).isDisabled(), true, "editing known AI-origin text cannot turn it into unreviewed manual text");
+          await page.getByRole("button", { name: "Retry saved draft verification", exact: true }).click();
+          await page.getByText("Restoring the saved AI draft for review…", { exact: true }).waitFor({ state: "hidden" });
+          await approve();
           await page.getByRole("button", { name: "Copy reply", exact: true }).click();
           await page.getByText("Copied. Paste your reply into Unetwork to send it. Your draft stays here.", { exact: true }).waitFor();
           assert.equal(await page.evaluate(() => globalThis.__copied), "Manually reviewed synthetic reply using the current conversation.");

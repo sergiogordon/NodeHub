@@ -133,23 +133,54 @@ export function renderMessageTemplate(body: string, context: MessageTemplateCont
   return body.replace(/\{\{\s*(alias|licenseId|leaseEnd)\s*\}\}/g, (_match, key: keyof MessageTemplateContext) => context[key]);
 }
 
-export function readMessageDraft(identity: string, licenseId: string, storage?: MessageStorage) {
+export type DraftProvenance = { origin: "manual" | "legacy" | "unresolved" } | {
+  origin: "model"; runId: string; licenseId: string; conversationRef: string; latestMessageId: string | null;
+};
+export type MessageDraftSnapshot = { body: string; provenance: DraftProvenance; raw: string | null };
+export function messageDraftStorageKey(identity: string, thread: string) {
+  return storageKey(DRAFT_STORAGE_PREFIX, `${identity}:${thread}`);
+}
+export function readMessageDraftSnapshot(identity: string, thread: string, storage?: MessageStorage): MessageDraftSnapshot {
+  const empty: MessageDraftSnapshot = { body: "", provenance: { origin: "manual" }, raw: null };
   const source = storageFor(storage);
-  if (!source || !SAFE_ID.test(identity) || !SAFE_ID.test(licenseId)) return "";
+  if (!source || !SAFE_ID.test(identity) || !SAFE_ID.test(thread)) return empty;
   try {
-    const value = source.getItem(storageKey(DRAFT_STORAGE_PREFIX, `${identity}:${licenseId}`));
-    return typeof value === "string" && value.length <= MAX_TEMPLATE_BODY && !CONTROL_CHARACTERS.test(value) ? value : "";
-  } catch { return ""; }
+    const raw = source.getItem(messageDraftStorageKey(identity, thread));
+    if (raw === null) return empty;
+    let value;
+    try { value = JSON.parse(raw); } catch { /* v1 is plain text */ }
+    if (value && typeof value === "object" && value.version === 2) {
+      const body = typeof value.body === "string" && value.body.length <= MAX_TEMPLATE_BODY && !CONTROL_CHARACTERS.test(value.body) ? value.body : "";
+      const p = value.provenance;
+      const model = p?.origin === "model" && [p.runId, p.licenseId, p.conversationRef].every(id => typeof id === "string" && SAFE_ID.test(id)) && (p.latestMessageId === null || typeof p.latestMessageId === "string" && SAFE_ID.test(p.latestMessageId));
+      const provenance: DraftProvenance = model ? { origin: "model", runId: p.runId, licenseId: p.licenseId, conversationRef: p.conversationRef, latestMessageId: p.latestMessageId }
+        : p?.origin === "manual" || p?.origin === "legacy" ? { origin: p.origin } : { origin: "unresolved" };
+      return { body, provenance, raw };
+    }
+    return { body: raw.length <= MAX_TEMPLATE_BODY && !CONTROL_CHARACTERS.test(raw) ? raw : "", provenance: { origin: "legacy" }, raw };
+  } catch { return { ...empty, provenance: { origin: "unresolved" } }; }
+}
+/** Atomic body + provenance, with compare-before-write against other tabs. Never stores approval. */
+export function writeMessageDraftSnapshot(identity: string, thread: string, body: string, provenance: DraftProvenance, expectedRaw: string | null, storage?: MessageStorage): { ok: boolean; raw: string | null } {
+  const source = storageFor(storage);
+  if (!source || !SAFE_ID.test(identity) || !SAFE_ID.test(thread) || body.length > MAX_TEMPLATE_BODY || CONTROL_CHARACTERS.test(body)) return { ok: false, raw: expectedRaw };
+  try {
+    const key = messageDraftStorageKey(identity, thread);
+    if (source.getItem(key) !== expectedRaw) return { ok: false, raw: expectedRaw };
+    // Preserve model origin even for an empty edited draft; clearing the text
+    // cannot turn the next edit into an unreviewed manual draft.
+    const raw = !body && provenance.origin === "manual" ? null : JSON.stringify({ version: 2, body, provenance });
+    if (raw === null) source.removeItem(key); else source.setItem(key, raw);
+    return { ok: true, raw };
+  } catch { return { ok: false, raw: expectedRaw }; }
+}
+export function readMessageDraft(identity: string, licenseId: string, storage?: MessageStorage) {
+  return readMessageDraftSnapshot(identity, licenseId, storage).body;
 }
 
 export function writeMessageDraft(identity: string, licenseId: string, body: string, storage?: MessageStorage) {
-  const source = storageFor(storage);
-  if (!source || !SAFE_ID.test(identity) || !SAFE_ID.test(licenseId) || body.length > MAX_TEMPLATE_BODY || CONTROL_CHARACTERS.test(body)) return false;
-  try {
-    if (!body) source.removeItem(storageKey(DRAFT_STORAGE_PREFIX, `${identity}:${licenseId}`));
-    else source.setItem(storageKey(DRAFT_STORAGE_PREFIX, `${identity}:${licenseId}`), body);
-    return true;
-  } catch { return false; }
+  const saved = readMessageDraftSnapshot(identity, licenseId, storage);
+  return writeMessageDraftSnapshot(identity, licenseId, body, saved.provenance, saved.raw, storage).ok;
 }
 
 export function clearMessageDraft(identity: string, licenseId: string, storage?: MessageStorage) {

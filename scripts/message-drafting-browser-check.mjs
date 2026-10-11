@@ -120,6 +120,13 @@ try {
       }
       return route.continue();
     });
+    const reviewSaved = async () => {
+      const button = page.getByRole("button", { name: "Approve saved text after review", exact: true });
+      if (await button.count()) {
+        await button.click();
+        await page.getByRole("button", { name: "Saved text reviewed", exact: true }).waitFor();
+      }
+    };
     const sends = [];
     page.on("request", request => { if (request.url().includes("/send/")) sends.push(request.url()); });
     // Two synthetic threads for one license exercise local draft isolation.
@@ -280,7 +287,7 @@ try {
       const composer = page.locator("textarea.message-composer-input");
       const exact = "My reviewed reply.\nIt is ready to paste into Unetwork.";
       await composer.fill(exact);
-      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await reviewSaved(); await page.getByRole("button", { name: "Copy reply", exact: true }).click();
       await page.getByText(/Copied. Paste your reply/).waitFor();
       assert.equal(await page.evaluate(() => globalThis.__clipboard.text), exact);
       assert.equal(await composer.inputValue(), exact);
@@ -291,7 +298,7 @@ try {
       await page.getByRole("heading", { name: "Previous operator", exact: true }).waitFor();
       assert.equal(await composer.inputValue(), exact);
       await page.evaluate(() => { globalThis.__clipboard.fail = true; });
-      await page.getByRole("button", { name: "Copy reply", exact: true }).click();
+      await reviewSaved(); await page.getByRole("button", { name: "Copy reply", exact: true }).click();
       await page.getByText(/Clipboard access is unavailable/).waitFor();
       assert.equal(await composer.inputValue(), exact);
       await page.evaluate(() => { globalThis.__clipboard.fail = false; });
@@ -326,7 +333,7 @@ try {
       const before = inboxReads;
       assert.equal(await page.getByRole("region", { name: "Review message before sending" }).count(), 0);
       assert.equal(await page.getByRole("checkbox").count(), 0, "the composer Send button is the confirmation");
-      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await reviewSaved(); await page.getByRole("button", { name: "Send", exact: true }).click();
       await page.getByText(/Message sent and verified/).waitFor();
       assert.equal(await composer.inputValue(), "");
       assert.equal(sends.filter(url => url.endsWith("/confirm")).length, 1);
@@ -337,7 +344,7 @@ try {
       const composer = page.locator("textarea.message-composer-input");
       await composer.fill("Keep this reply when sending is disabled.");
       acceptPreview = false;
-      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await reviewSaved(); await page.getByRole("button", { name: "Send", exact: true }).click();
       await page.getByRole("button", { name: "Copy reply", exact: true }).waitFor();
       assert.equal(await page.getByRole("region", { name: "Review message before sending" }).count(), 0);
       assert.equal(await composer.inputValue(), "Keep this reply when sending is disabled.");
@@ -519,7 +526,7 @@ try {
       await page.getByRole("button", { name: "Send", exact: true }).waitFor();
       assert.equal(await page.locator("textarea.message-composer-input").inputValue(), text);
       ambiguous = true;
-      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await reviewSaved(); await page.getByRole("button", { name: "Send", exact: true }).click();
       await page.getByText(/The upstream result could not be confirmed/).waitFor();
       assert.equal(await page.getByRole("button", { name: "Send reply", exact: true }).count(), 0);
       assert.equal(await page.getByRole("button", { name: "Review reply", exact: true }).count(), 0);
