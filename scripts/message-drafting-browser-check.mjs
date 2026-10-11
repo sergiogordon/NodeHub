@@ -530,15 +530,16 @@ try {
     });
     await check(`browser ${width}: fresh inbox invalidates a stale prepared draft`, async () => {
       ambiguous = false; sendingEnabled = false; scenario();
+      await page.getByRole("button", { name: "Refresh and check current conversation", exact: true }).click();
+      await page.locator("textarea.message-composer-input").waitFor();
       await reopenFresh();
       await page.route("**/api/licenses/messaging/scan", route => route.fulfill({ status: 200, json: { version: 1, ok: true, data: {
         run: { tenantId: "synthetic", runId: "synthetic-run", startedAt: stamp, updatedAt: stamp, state: "completed", coverage: { state: "complete" }, candidateCount: 1, processedCount: 1, failureCount: 0 },
         items: [{ tenantId: "synthetic", runId: "synthetic-run", dedupeKey: record.conversation.id, conversationId: record.conversation.id, licenseId: "fixture-license-1", alias: "Current operator", state: "drafts_ready", summary: "A prepared reply", draft: "Prepared reply", unreadCount: 1, latestActivityAt: stamp, updatedAt: stamp }],
       } } }));
-      await page.locator(".message-tools > summary").click();
-      await page.getByRole("button", { name: "Prepare all drafts", exact: true }).click();
-      await page.getByText(/Scan completed/).waitFor();
+      await page.getByRole("button", { name: "Scan unread conversations", exact: true }).click();
       await page.getByRole("button", { name: "Back to inbox", exact: true }).click();
+      await page.getByText(/1 conversations checked · all unread pages checked/).waitFor();
       await page.locator(".message-conversation-row").filter({ hasText: "Current operator" }).getByText("Draft ready", { exact: true }).waitFor();
       confirmed = true;
       await page.getByRole("button", { name: "Refresh", exact: true }).click();

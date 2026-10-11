@@ -31,8 +31,8 @@ try{
   });
   const check=async(name,task)=>{await task();report.checks.push(`${width}: ${name}`);console.log(`PASS ${width}: ${name}`);};
   await page.goto(base+'/__toolbar');await page.getByRole('button',{name:'Draft and review unread',exact:true}).waitFor();await page.getByText(/Last 7 days loaded/).waitFor();
-  await check('compact actions follow title and immediately precede conversation list; no overflow',async()=>{
-   const result=await page.evaluate(()=>{const title=document.querySelector('.message-inbox-header'),toolbar=document.querySelector('.message-action-toolbar'),list=document.querySelector('.message-inbox-split'),footer=document.querySelector('.account-privacy-footer'),workspace=document.querySelector('.messages-workspace');return{titleAbove:title.getBoundingClientRect().bottom<=toolbar.getBoundingClientRect().top,toolbarAbove:toolbar.getBoundingClientRect().bottom<=list.getBoundingClientRect().top,adjacent:toolbar.parentElement.nextElementSibling===list,footerAfter:!!(workspace.compareDocumentPosition(footer)&Node.DOCUMENT_POSITION_FOLLOWING),overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth};});
+  await check('compact actions and explanation precede conversation list; no overflow',async()=>{
+   const result=await page.evaluate(()=>{const title=document.querySelector('.message-inbox-header'),toolbar=document.querySelector('.message-action-toolbar'),list=document.querySelector('.message-inbox-split'),footer=document.querySelector('.account-privacy-footer'),workspace=document.querySelector('.messages-workspace');return{titleAbove:title.getBoundingClientRect().bottom<=toolbar.getBoundingClientRect().top,toolbarAbove:toolbar.getBoundingClientRect().bottom<=list.getBoundingClientRect().top,adjacent:toolbar.parentElement.nextElementSibling?.matches("p.message-coverage-note") && toolbar.parentElement.nextElementSibling.nextElementSibling===list,footerAfter:!!(workspace.compareDocumentPosition(footer)&Node.DOCUMENT_POSITION_FOLLOWING),overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth};});
    assert.deepEqual(result,{titleAbove:true,toolbarAbove:true,adjacent:true,footerAfter:true,overflow:false});
    await page.screenshot({path:`${out}/toolbar-${width}.png`,fullPage:true});
   });
@@ -51,7 +51,20 @@ try{
    assert.equal(await page.getByRole('link',{name:'Terms & conditions',exact:true}).getAttribute('href'),'/terms');assert.equal(await page.getByRole('link',{name:'Privacy policy',exact:true}).getAttribute('href'),'/privacy#google-ocr');
    await page.getByRole('button',{name:'Close terms and privacy',exact:true}).click();assert.equal(await trigger.evaluate(node=>node===document.activeElement),true);assert.equal(privacyWrites,0);
   });
-  await check('default unavailable gate preserves legacy preparation action',async()=>{available=false;await page.reload();await page.getByText(/Last 7 days loaded/).waitFor();assert.equal(await page.getByRole('button',{name:'Draft and review unread',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Prepare all drafts',exact:true}).isEnabled(),true);assert.equal(liveMutations,0);});
+  await check('incomplete empty scan stays explicit and retry produces a checked draft queue',async()=>{
+   let incomplete=true;
+   await page.route('**/api/licenses/messaging/scan',route=>route.fulfill({json:{version:1,ok:true,data:{
+    run:{tenantId:'synthetic',runId:'scan-toolbar',startedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),state:incomplete?'partial':'completed',coverage:{state:incomplete?'partial':'complete'},candidateCount:incomplete?0:1,processedCount:incomplete?0:1,failureCount:0},items:[]
+   }}}));
+   await page.getByRole('button',{name:'Scan unread conversations',exact:true}).click();
+   await page.getByText('No active conversations found yet · provider coverage incomplete.',{exact:true}).waitFor();
+   assert.doesNotMatch(await page.locator('body').innerText(),/0\/0|all unread pages checked|Scan completed/);
+   assert.equal(await page.getByRole('button',{name:'Retry scan',exact:true}).isEnabled(),true);
+   incomplete=false;await page.getByRole('button',{name:'Retry scan',exact:true}).click();
+   await page.getByText('1 conversations checked · all unread pages checked.',{exact:true}).waitFor();
+   assert.equal(await page.getByRole('button',{name:'Retry scan',exact:true}).count(),0);
+  });
+  await check('default unavailable gate preserves legacy preparation action',async()=>{available=false;await page.reload();await page.getByText(/Last 7 days loaded/).waitFor();assert.equal(await page.getByRole('button',{name:'Draft and review unread',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Scan unread conversations',exact:true}).isEnabled(),true);assert.equal(liveMutations,0);});
   await context.close();
  }
 }catch(error){report.failures.push(String(error));throw error;}

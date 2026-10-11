@@ -459,7 +459,12 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     const controller = new AbortController(); pending.current = controller; setBusy(true); setNotice("Checking the current conversation before copying…");
     let copied = false;
     try {
-      // Approval is a separate human action before copying. Record copy below revalidates the run.
+      // Copy requires the separate human approval above. Revalidate that exact
+      // approved text before clipboard access: knowledge/consent or the thread
+      // can change after approval. The later receipt checks again after copying.
+      if (supportRun?.availability === 'generated') {
+        await submitSupportRunFeedback(supportRun.runId, draft.trim() === supportRun.customerDraft?.trim() ? "approved_unchanged" : "approved_edited", draft.trim(), controller.signal);
+      }
       if (controller.signal.aborted) return;
       try {
         await navigator.clipboard.writeText(draft);
