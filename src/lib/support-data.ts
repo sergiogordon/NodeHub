@@ -27,7 +27,7 @@ export function validSupportData(value: unknown): value is SupportDataView {
   const window = value.conversationWindow;
   const measurement = value.dailyLicense.measurementWindow;
   if (!record(measurement) || measurement.startDate !== window.startAt.slice(0, 10) || measurement.endDate !== window.endAt.slice(0, 10) || measurement.timezone !== "UTC" || measurement.granularity !== "calendar_day" || measurement.currentDayMayBePartial !== true) return false;
-  if (!fact(value.dailyLicense, "authenticated_uno_license_view", rows => Array.isArray(rows) && rows.length <= 3 && rows.every(row => record(row)
+  if (!fact(value.dailyLicense, "authenticated_uno_license_view", rows => Array.isArray(rows) && rows.length <= window.hours / 24 + 1 && new Set(rows.map(row => record(row) ? row.date : null)).size === rows.length && rows.every(row => record(row)
     && typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date) && row.date >= String(measurement.startDate) && row.date <= String(measurement.endDate)
     && (row.uptime === null || typeof row.uptime === "number" && Number.isFinite(row.uptime) && row.uptime >= 0 && row.uptime <= 1)
     && amount(row.rewardMicros) && Number.isSafeInteger(row.allocationCount) && Number(row.allocationCount) >= 0

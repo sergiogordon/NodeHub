@@ -47,3 +47,11 @@ test("customer-text reason codes are a closed vocabulary and old runs remain hon
   const output = supportRunDiagnostics({ usage: { calls: [{ validationFailure: "CUSTOMER_TEXT_UNSAFE_PRIVATE" }] } });
   assert.equal(output[0].validationFailure, "not recorded"); assert.doesNotMatch(JSON.stringify(output), /PRIVATE/);
 });
+
+
+test("phase failure diagnostics expose only new closed labels and never infer old missing receipts", () => {
+  for (const validationFailure of ["TOKEN_COUNT_REQUEST_FAILED", "TOKEN_COUNT_RESPONSE_INVALID", "GENERATION_REQUEST_FAILED", "GENERATION_RESPONSE_INVALID", "TOKEN_COUNT_TIMEOUT", "GENERATION_TIMEOUT", "MODEL_OPERATION_FAILED"]) {
+    assert.equal(supportRunDiagnostics({ usage: { calls: [{ phase: "tone_review", validationFailure }] } })[0].validationFailure, validationFailure);
+  }
+  assert.equal(supportRunDiagnostics({ usage: { calls: [{ phase: "tone_review" }] } })[0].validationFailure, "not recorded");
+});

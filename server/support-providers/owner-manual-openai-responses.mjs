@@ -118,8 +118,15 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
         return fail(code);
       };
       if (JSON.stringify(packet).length + PROTECTED_KNOWLEDGE_RULES.length > 64_000) return fail("MODEL_INPUT_TOO_LARGE");
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let controller, timer, stage, activeReceipt;
+      // Count, guarded dispatch and response-body reads share one deadline per
+      // mandatory phase. A completed draft must not consume tone review's entire
+      // allowance. At most two phases: unchanged calls/tokens/reservation limits.
+      const beginPhase = () => {
+        clearTimeout(timer);
+        controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), timeoutMs);
+      };
       const suppliedPolicyIds = new Set((packet.policies ?? []).map(item => item.policyId));
       const suppliedEvidenceIds = new Set((packet.evidence ?? []).map(item => item.id));
       const suppliedExampleIds = new Set((packet.examples ?? []).map(item => item.exampleId));
@@ -130,6 +137,8 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
       const schema = responseSchema(suppliedPolicyIds,groundedSourceIds);
       try {
         const call = async (phase, initial = null) => {
+          beginPhase();
+          stage = null; activeReceipt = null;
           const input = JSON.stringify({ ...packet, phase, initialDraft: initial });
           if (input.length + PROTECTED_KNOWLEDGE_RULES.length > 64_000) throw Object.assign(new Error("MODEL_INPUT_TOO_LARGE"), { code: "MODEL_INPUT_TOO_LARGE" });
           const request = {
@@ -154,24 +163,34 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
           if (requestBytes > SUPPORT_PILOT.maxRequestBytes) throw Object.assign(new Error("MODEL_INPUT_TOO_LARGE"), { code: "MODEL_INPUT_TOO_LARGE" });
           if (usage.calls.length >= SUPPORT_PILOT.maxModelCallsPerRun) throw Object.assign(new Error("MODEL_CALL_LIMIT"), { code: "MODEL_CALL_LIMIT" });
           const receipt = { phase, requestBytes, inputTokens: null, modelCallStarted: false, usage: null };
-          usage.calls.push(receipt);
+          usage.calls.push(receipt); activeReceipt = receipt;
           // workerd supports manual redirects; each count/generation !ok gate
           // refuses them without forwarding the key or conversation elsewhere.
           const options = { method: "POST", signal: controller.signal, redirect: "manual", headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" } };
           // Count the exact supported input fields, including instructions and
           // structured schema. No generation proceeds on a failed/unknown count.
           const { model: countModel, instructions, input: countInput, reasoning, text } = request;
+          stage = "TOKEN_COUNT_REQUEST_FAILED";
           const counted = await fetchImpl("https://api.openai.com/v1/responses/input_tokens", { ...options, body: JSON.stringify({ model: countModel, instructions, input: countInput, reasoning, text }) });
+          controller.signal.throwIfAborted();
           if (!counted.ok) throw Object.assign(new Error("MODEL_TOKEN_COUNT_UNAVAILABLE"), { code: counted.status === 429 ? "MODEL_RATE_LIMITED" : "MODEL_TOKEN_COUNT_UNAVAILABLE" });
+          stage = "TOKEN_COUNT_RESPONSE_INVALID";
           const tokens = (await counted.json())?.input_tokens;
+          controller.signal.throwIfAborted();
           if (!Number.isSafeInteger(tokens) || tokens < 1) throw Object.assign(new Error("MODEL_TOKEN_COUNT_UNAVAILABLE"), { code: "MODEL_TOKEN_COUNT_UNAVAILABLE" });
           receipt.inputTokens = tokens;
           if (tokens > SUPPORT_PILOT.maxInputTokensPerCall) throw Object.assign(new Error("MODEL_INPUT_TOKEN_LIMIT"), { code: "MODEL_INPUT_TOKEN_LIMIT" });
           receipt.modelCallStarted = true;
-          return fetchImpl("https://api.openai.com/v1/responses", { ...options, body });
+          stage = "GENERATION_REQUEST_FAILED";
+          const response = await fetchImpl("https://api.openai.com/v1/responses", { ...options, body });
+          controller.signal.throwIfAborted();
+          if (!response.ok) receipt.validationFailure = stage;
+          return response;
         };
         const readResponse = async response => {
+          stage = "GENERATION_RESPONSE_INVALID";
           const value = await response.json();
+          controller.signal.throwIfAborted();
           // Capture fixed envelope categories even when an incomplete/failed
           // response has no usage. Unknown spend still stops all later calls.
           const receipt = usage.calls.at(-1);
@@ -239,7 +258,12 @@ export function createOpenAIResponsesProvider({ apiKey, model = "gpt-6-luna", fe
           toneCheck: parsed.toneCheck, knowledgeVersion: SHARED_REVISION, usage,
         };
       } catch (error) {
-        return fail(error?.name === "AbortError" ? "MODEL_TIMEOUT" : typeof error?.code === "string" && error.code.startsWith("MODEL_") ? error.code : "MODEL_UNAVAILABLE");
+        const timedOut = controller?.signal.aborted || ["AbortError", "TimeoutError"].includes(error?.name) || error?.code === "PROVIDER_TIMEOUT";
+        const receipt = activeReceipt;
+        if (receipt && !receipt.validationFailure) receipt.validationFailure = timedOut
+          ? stage?.startsWith("TOKEN_COUNT") ? "TOKEN_COUNT_TIMEOUT" : "GENERATION_TIMEOUT"
+          : stage ?? "MODEL_OPERATION_FAILED";
+        return fail(timedOut ? "MODEL_TIMEOUT" : typeof error?.code === "string" && error.code.startsWith("MODEL_") ? error.code : "MODEL_UNAVAILABLE");
       } finally {
         clearTimeout(timer);
       }
