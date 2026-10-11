@@ -40,6 +40,7 @@ import { MESSAGING_CONFIRM_ROUTE, MESSAGING_IDEMPOTENCY_ACCEPTED, MESSAGING_PREV
 import { createDurableLicenseMessaging, HOSTED_MESSAGING_CONTRACT } from "./durable-license-messaging.mjs";
 import { createD1MessagingOutbox } from "./storage/d1-messaging-outbox.mjs";
 import { MESSAGING_BROADCAST_AUDIENCE_ROUTE, MESSAGING_BROADCAST_CONFIRM_ROUTE, MESSAGING_BROADCAST_PREVIEW_ROUTE, MESSAGING_BROADCAST_ROUTES, createMessagingBroadcast } from "./license-broadcast.mjs";
+import { createD1BroadcastAudienceStore } from './storage/d1-broadcast-audience-store.mjs';
 import { MESSAGE_ASSIST_BATCH_ROUTE, MESSAGE_ASSIST_DRAFT_ROUTE, MESSAGE_ASSIST_ROUTES, createMessageAssist, parseMessageAssistBatchQuery } from "./message-assist.mjs";
 import { assertProductionConfig } from "./production-config.mjs";
 import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTORY_SEARCH_ROUTE, LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
@@ -1409,6 +1410,10 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     readMessagingOptIn: liveData.readMessagingOptIn,
     readLicenseIdentities: liveData.readLicenseIdentities,
     readMessagingEligibility: liveData.readMessagingEligibility,
+    ...(env.NODEHUB_RELEASE_CHANNEL === 'beta' && env.DB ? {
+      audienceStore: createD1BroadcastAudienceStore({ db: env.DB, storageKey: requireStorageKey(env) }),
+      sessionProof: session => walletSessions.tenantSessionProof(session.tenantId, session),
+    } : {}),
   });
   const communityStore = communityReviewEnabled ? createD1BroadcastCommunityStore({ db: env.DB, storageKey: requireStorageKey(env) }) : null;
   const assertCommunityOwner = session => {

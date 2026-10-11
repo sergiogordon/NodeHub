@@ -8,7 +8,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
 const out = 'artifacts/message-draft-batch'; await mkdir(out, { recursive: true });
 const stamp = new Date().toISOString();
 const report = { scope: 'loopback only; real UI/client/batch service; mock native runs; no provider calls or sends', checks: [], failures: [], browserErrors: [] };
-const harnessHtml = '<div id="root" class="messages-workspace"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import {MessageDraftBatch} from "/src/components/message-draft-batch.tsx";import "/src/index.css";import "/src/components/messages-workspace.css";createRoot(document.getElementById("root")).render(React.createElement(MessageDraftBatch,{history:{identity:"local-mock-owner",revision:1,onUnauthorized:()=>{}},onSent:()=>{},onClose:()=>{document.getElementById("root").textContent="Back to inbox"}}));</script>';
+const harnessHtml = '<div id="root" class="messages-workspace"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import {MessageDraftBatch} from "/src/components/message-draft-batch.tsx";import "/src/index.css";import "/src/components/messages-workspace.css";createRoot(document.getElementById("root")).render(React.createElement(MessageDraftBatch,{history:{identity:"local-mock-owner",revision:1,onUnauthorized:()=>{}},entryRequestId:"local-mock-entry",onSent:()=>{},onClose:()=>{document.getElementById("root").textContent="Back to inbox"}}));</script>';
 const vite = await createViteServer({ cacheDir: `${out}/vite-cache`, server: { host: '127.0.0.1', port: 0, strictPort: false }, plugins: [{ name: 'local-batch-harness', configureServer(server) {
   server.middlewares.use('/__message_batch_check', async (_req, res) => { res.setHeader('Content-Type', 'text/html');res.end(await server.transformIndexHtml('/__message_batch_check', harnessHtml)); });
 } }] });
@@ -19,11 +19,11 @@ try {
   for (const width of [375, 768, 1280, 1440]) {
     const context = await browser.newContext({ viewport: { width, height: 1000 } }), page = await context.newPage(); page.setDefaultTimeout(10000);
     page.on('pageerror', e => report.browserErrors.push(String(e)));
-    const session = { tenantId: 'local_tenant', subjectId: 'local_owner' }, runs = new Map(); let generated = 0, feedback = 0, sends = 0, lostSend = false, dispatchGate = null, entered = null, readGate = null, readEntered = null;
+    const session = { tenantId: 'local_tenant', subjectId: 'local_owner' }, runs = new Map(); let generated = 0, feedback = 0, sends = 0, lostSend = false, dispatchGate = null, entered = null, readGate = null, readEntered = null, paused = false;
     const candidates = Array.from({length: 6}, (_, i) => ({ licenseId: `license_${i}`, conversationId: `conversation_${i}`, alias: `Synthetic operator ${i}` }));
     const newest = new Map(candidates.map(row => [row.conversationId, `inbound_${row.conversationId}`]));
     const reference = id => 'threadref-' + (Number(id.split('_').at(-1)) + 1).toString(16).padStart(40, '0');
-    const api = createMessageDraftBatchApi({ available: () => true, ownerBeta: { available: false }, assertSession: () => {}, assertDrafting: () => {},
+    const api = createMessageDraftBatchApi({ available: () => true, ownerBeta: { available: false }, assertSession: () => {}, assertDrafting: () => { if (paused) throw {code:'OWNER_BETA_PAUSED',status:423}; },
       liveData: {
         readUnreadMessagingConversationPage: async (_, { afterId }) => ({ candidates: afterId ? candidates.slice(4) : candidates.slice(0,4), nextCursor: afterId ? null : 'conversation_3' }),
         readOwnedMessagingTarget: async (_, row) => ({ ...row, leaseId: 'lease', eligibility: { isEligible: true, uloUserId: 'customer' } }),
@@ -68,9 +68,9 @@ try {
     const check = async (name, task) => { try { await task(); report.checks.push(`${width}: ${name}`); console.log(`PASS ${width}: ${name}`); } catch(e) { report.failures.push({width,name,error:String(e)}); console.log(`FAIL ${width}: ${name}: ${e}`); throw e; } };
     await page.goto(base+'/__message_batch_check');
     await check('bounded cursor walk and reload do not generate again', async () => {
-      await page.getByLabel('Maximum conversations in batch').selectOption('6');await page.getByRole('button',{name:'Prepare bounded batch'}).click();
-      await page.getByText(/Batch completed/).waitFor();assert.equal(generated,6);
-      await page.reload();await page.getByText(/Batch completed/).waitFor();assert.equal(generated,6);
+      await page.getByText(/Batch completed.*maximum 4/).waitFor();assert.equal(generated,4);
+      await page.locator('textarea.message-composer-input').waitFor();
+      await page.reload();await page.getByText(/Batch completed.*maximum 4/).waitFor();assert.equal(generated,4);
     });
     await check('review edit approval and send are distinct; edit invalidates approval', async () => {
       await page.getByRole('button',{name:/Synthetic operator 0/}).click(); const editor=page.locator('textarea.message-composer-input'); await editor.waitFor();await editor.fill('Edited synthetic reply.');
@@ -97,16 +97,25 @@ try {
     await check('cancel in-flight dispatch retains result and reload never resumes', async () => {
       lostSend=false;await page.reload();await page.getByText(/Batch completed/).waitFor();
       let release;dispatchGate=new Promise(resolve=>{release=resolve});const started=new Promise(resolve=>{entered=resolve});
-      await page.getByLabel('Maximum conversations in batch').selectOption('2');await page.getByRole('button',{name:'Prepare bounded batch'}).click();await started;
+      await page.getByRole('button',{name:'Draft new unread queue',exact:true}).click();await started;
       await page.getByRole('button',{name:'Cancel remaining',exact:true}).click();await page.getByText(/Batch cancelled/).waitFor();release();dispatchGate=null;entered=null;
-      await page.getByRole('button',{name:'Prepare bounded batch'}).waitFor({state:'visible'});await page.waitForFunction(()=>!document.querySelector('button')?.closest('[aria-busy=true]'));
+      await page.getByRole('button',{name:'Draft new unread queue',exact:true}).waitFor({state:'visible'});await page.waitForFunction(()=>!document.querySelector('button')?.closest('[aria-busy=true]'));
       await page.getByRole('button',{name:'Refresh saved status',exact:true}).click();const count=generated;await page.reload();await page.getByText(/Batch cancelled/).waitFor();assert.equal(generated,count);assert.ok((await api.read(session,new URLSearchParams())).batch.items.some(item=>item.runId));
     });
     await check('late old selection cannot replace a new batch', async () => {
       let release;readGate=new Promise(resolve=>{release=resolve});const started=new Promise(resolve=>{readEntered=resolve});
       await page.getByRole('button',{name:/Synthetic operator 0/}).click();await started;
-      await page.getByLabel('Maximum conversations in batch').selectOption('1');await page.getByRole('button',{name:'Prepare bounded batch'}).click();await page.getByText(/Batch completed.*maximum 1/).waitFor();
-      release();await page.waitForResponse(response=>response.url().includes('draft-batch?itemId='));assert.equal(await page.locator('textarea.message-composer-input').count(),0);assert.ok(await page.getByText(/Batch completed.*maximum 1/).isVisible());
+      candidates[0].alias='New queue operator';await page.getByRole('button',{name:'Draft new unread queue',exact:true}).click();await page.getByText(/Batch completed.*maximum 4/).waitFor();
+      await page.getByRole('button',{name:/New queue operator/}).waitFor();
+      const lateResponse=page.waitForResponse(response=>response.url().includes('draft-batch?itemId='));release();await lateResponse;
+      assert.ok(await page.getByRole('button',{name:/New queue operator/}).isVisible());assert.ok(await page.getByText(/Batch completed.*maximum 4/).isVisible());
+    });
+    await check('deliberate beta pause blocks new work without hiding saved drafts or dispatching', async () => {
+      paused=true;const before=generated;
+      await page.getByRole('button',{name:'Draft new unread queue',exact:true}).click();await page.getByRole('alert').waitFor();
+      assert.match(await page.getByRole('alert').innerText(),/paused/);assert.equal(generated,before);
+      await page.reload();await page.locator('textarea.message-composer-input').waitFor();assert.equal(generated,before);
+      assert.equal(sends,1); // The earlier simulated uncertain transport; no live sends exist.
     });
     await context.close();
   }

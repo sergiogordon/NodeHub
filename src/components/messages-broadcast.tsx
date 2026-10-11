@@ -175,7 +175,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
     const controller = new AbortController(); request.current = controller;
     setBusy(true); setNotice(""); setPreview(null); setConfirmed(false);
     try {
-      const value = await previewLicenseBroadcast(audience, message, controller.signal);
+      const value = await previewLicenseBroadcast(audience, message, controller.signal, undefined, data?.resolutionId);
       if (controller.signal.aborted || activeAudienceKey.current !== reviewKey) return;
       reviewedText.current = message;
       reviewedAudienceKey.current = reviewKey;
@@ -265,7 +265,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
         <div className="message-review-actions"><Button disabled={sending} onClick={event => { confirmTrigger.current = event.currentTarget; setConfirmed(false); setConfirmationOpen(true); }}><ShieldCheck size={14} aria-hidden="true" />Continue to final confirmation</Button><Button variant="ghost" disabled={sending} onClick={() => { setPreview(null); setConfirmed(false); }}>Back to editing</Button></div>
         {confirmationOpen && <dialog ref={confirmDialog} aria-label="Confirm broadcast" className="message-confirm-dialog w-[min(620px,92vw)] rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-5 text-[var(--text-muted)] shadow-2xl backdrop:bg-black/60" onCancel={event => { event.preventDefault(); closeConfirmation(true); }} onClose={() => { setConfirmationOpen(false); setConfirmed(false); }}>
           <div className="grid gap-3">
-            <div className="message-review-heading"><ShieldCheck size={18} aria-hidden="true" /><div><h3>Confirm broadcast</h3><p>{preview.recipientCount.toLocaleString()} selected {preview.recipientCount === 1 ? "recipient" : "recipients"} are bound to this exact text. The server re-derived the audience when it bound this review, so the list cannot change under you.</p></div></div>
+            <div className="message-review-heading"><ShieldCheck size={18} aria-hidden="true" /><div><h3>Confirm broadcast</h3><p>{preview.recipientCount.toLocaleString()} selected {preview.recipientCount === 1 ? "recipient" : "recipients"} are bound to this exact text and the completed server audience check. Refresh the audience if its eligibility has changed.</p></div></div>
             <blockquote>{reviewedText.current}</blockquote>
             <p className="message-review-meta">{preview.messageLength.toLocaleString()} characters · {LICENSE_BROADCAST_AUDIENCES.find(option => option.id === preview.audience.id)?.label ?? "Selected audience"} · {preview.counts.excluded.toLocaleString()} excluded · review expires {formatTimestampUtc(preview.expiresAt)} UTC</p>
             {preview.liveAccepted ? <>
@@ -286,7 +286,7 @@ export function MessageBroadcastPanel({ identity, revision, onUnauthorized, onCl
       </div>}
 
       {notice && <p role="alert" className="message-broadcast-notice">{notice}</p>}
-      <p className="message-target-boundary">NodeHub selects the audience from your account on the server and re-derives it when it binds a review. Delivery through this dashboard stays disabled until the provider's mass-send contract is accepted; nothing is scheduled and nothing sends without an accepted command.</p>
+      <p className="message-target-boundary">NodeHub checks eligibility across your account on the server and binds the completed audience check to your exact text. Refresh the audience if eligibility changes. Delivery through this dashboard stays disabled until the provider's mass-send contract is accepted; nothing is scheduled and nothing sends without an accepted command.</p>
     </CardContent>
   </Card>;
 }

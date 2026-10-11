@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { enterDraftReview } from '../lib/message-draft-entry';
 import { requestDraftBatch, type DraftBatch, type DraftBatchItem } from '../lib/message-draft-batch';
-import { LicenseMessagingError, type SupportRun } from '../lib/bff-client';
+import { LicenseMessagingError, licenseMessagingErrorMessage, type SupportRun } from '../lib/bff-client';
 import type { HistoryContext } from './license-history';
 import { LicenseMessaging } from './license-messaging';
 import { Button } from './ui/button';
@@ -14,7 +14,7 @@ export function MessageDraftBatch({ history, entryRequestId, onClose, onSent }: 
   const running = useRef(false), alive = useRef(true), editTimer = useRef<number | null>(null), editTail = useRef<Promise<void>>(Promise.resolve());
   const latestEdit = useRef<{ batchId: string; itemId: string; edit: string } | null>(null);
   const unauthorizedRef = useRef(history.onUnauthorized); unauthorizedRef.current = history.onUnauthorized;
-  const report = useCallback((e: unknown) => { if (!alive.current) return; setError(e instanceof Error ? e.message : 'The saved batch is unavailable. Refresh before continuing.'); if (e instanceof LicenseMessagingError && e.status === 401) unauthorizedRef.current(); }, []);
+  const report = useCallback((e: unknown) => { if (!alive.current) return; setError(e instanceof LicenseMessagingError && e.code === 'OWNER_BETA_PAUSED' ? licenseMessagingErrorMessage(e.code) : e instanceof Error ? e.message : 'The saved batch is unavailable. Refresh before continuing.'); if (e instanceof LicenseMessagingError && e.status === 401) unauthorizedRef.current(); }, []);
   const adopt = useCallback((value: DraftBatch | null) => { if (alive.current) setBatch(previous => !value || !previous || value.batchId !== previous.batchId || value.revision >= previous.revision ? value : previous); }, []);
   const selectionEpoch = useRef(0), batchEpoch = useRef(0);
   const selectedRef = useRef(selected); selectedRef.current = selected;

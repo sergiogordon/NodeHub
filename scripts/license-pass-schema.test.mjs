@@ -38,8 +38,8 @@ test("reconstructed production and beta ledgers leave only 0016 pending in the i
     assert.equal(inventory.applied, false);
     const betaSource = migrations.some(row => row.name === "0025_account_acceptance.sql");
     const expectedUnrelated = !betaSource ? [] : ledger.length === productionLedger.length
-      ? ["0025_account_acceptance.sql", "0026_beta_workflow_tests.sql", "0027_account_acceptance_action.sql", "0028_owner_beta_executor_cutover.sql", "0029_owner_beta_schedules.sql", "0030_owner_beta_testing.sql", "0031_message_draft_batches.sql", "0033_owner_beta_ocr_receipts.sql", "0035_message_scan_continuation.sql"]
-      : ["0028_owner_beta_executor_cutover.sql", "0035_message_scan_continuation.sql"];
+      ? ["0025_account_acceptance.sql", "0026_beta_workflow_tests.sql", "0027_account_acceptance_action.sql", "0028_owner_beta_executor_cutover.sql", "0029_owner_beta_schedules.sql", "0030_owner_beta_testing.sql", "0031_message_draft_batches.sql", "0033_owner_beta_ocr_receipts.sql", "0035_message_scan_continuation.sql", "0036_broadcast_audience_walk.sql"]
+      : ["0028_owner_beta_executor_cutover.sql", "0035_message_scan_continuation.sql", "0036_broadcast_audience_walk.sql"];
     assert.deepEqual(inventory.unrelatedPending, expectedUnrelated, "private pending SQL is reported but never enters the isolated 0016 directory");
     const applied = assertPassMigrationInventory([...ledger, PASS_MIGRATION].map(name => ({ name })), migrations);
     assert.equal(applied.applied, true);

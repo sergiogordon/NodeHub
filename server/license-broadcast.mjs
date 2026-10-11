@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
+import { createBroadcastAudienceWalk } from "./broadcast-audience-walk.mjs";
 import { normalizeMessageBody } from "./license-messaging.mjs";
 
 export const MESSAGING_BROADCAST_AUDIENCE_ROUTE = "/api/licenses/messaging/broadcast/audience";
@@ -54,12 +55,10 @@ export const MESSAGING_BROADCAST_CONTRACT = Object.freeze({
   rateLimitPerMinute: 12,
 });
 
-// One audience read spends two account reads plus one eligibility read per
-// candidate, and every one of those is a Worker subrequest. The recipient bound
-// keeps the request inside the same per-invocation ceiling the license directory
-// and the fleet scan already budget against: an audience bigger than the bound is
-// answered as partial coverage rather than discovering the platform limit as an
-// opaque failure, and the preview refuses a partial audience outright.
+// One page spends two account reads plus at most25 eligibility reads. Beta's
+// durable walk combines pages before allowing review; the legacy one-request
+// path continues to report larger audiences as partial. This compatibility
+// field is the per-page read budget, not permission to send to an audience.
 export const MESSAGING_BROADCAST_MAX_RECIPIENTS = MESSAGING_BROADCAST_CONTRACT.maxRecipients;
 
 const TTL_MS = 120000;
@@ -87,7 +86,7 @@ function resolveAudienceId(value) {
 export function parseMessagingBroadcastAudienceQuery(params = new URLSearchParams()) {
   if (!(params instanceof URLSearchParams)) throw new ProviderError("MESSAGING_BROADCAST_QUERY_INVALID", 400);
   for (const key of params.keys()) {
-    if (key !== "audience" || params.getAll(key).length !== 1) throw new ProviderError("MESSAGING_BROADCAST_QUERY_INVALID", 400);
+    if (!["audience", "cursor"].includes(key) || params.getAll(key).length !== 1) throw new ProviderError("MESSAGING_BROADCAST_QUERY_INVALID", 400);
   }
   const audience = resolveAudienceId(params.get("audience"));
   if (audience === null) throw new ProviderError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 400);
@@ -139,10 +138,12 @@ function classify(rows, subjectId) {
 async function mapPool(items, concurrency, worker) {
   const results = new Array(items.length);
   let next = 0;
+  let failed = false;
   async function consume() {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const index = next++;
-      results[index] = await worker(items[index]);
+      try { results[index] = await worker(items[index]); }
+      catch (error) { failed = true; throw error; }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, consume));
@@ -174,6 +175,19 @@ function communityCandidates(identities, afterLicenseId) {
   return { total, hasNext: remaining > selected.length,
     checked: selected.map(identity => ({ licenseId: identity.id, alias: safeAlias(identity.alias) })) };
 }
+function broadcastCandidates(identities) {
+  const seen = new Set();
+  const candidates = [];
+  for (const identity of identities) {
+    if (!identity || typeof identity.id !== "string" || !identity.id || seen.has(identity.id)) continue;
+    seen.add(identity.id);
+    if (identity.isBound !== true || identity.isLeased !== true) continue;
+    candidates.push({ licenseId: identity.id, alias: safeAlias(identity.alias) });
+  }
+  // Broadcasts retain their alias ordering and representative selection.
+  candidates.sort((left, right) => (left.alias ?? "").localeCompare(right.alias ?? "") || left.licenseId.localeCompare(right.licenseId));
+  return candidates;
+}
 
 export function createMessagingBroadcast({
   sessions,
@@ -186,10 +200,13 @@ export function createMessagingBroadcast({
   sampleSize = MESSAGING_BROADCAST_CONTRACT.sampleSize,
   concurrency = MESSAGING_BROADCAST_CONTRACT.concurrency,
   rateLimitPerMinute = MESSAGING_BROADCAST_CONTRACT.rateLimitPerMinute,
+  audienceStore = null,
+  sessionProof = null,
 } = {}) {
   if (!sessions || typeof sessions.requireSession !== "function" || typeof readMessagingOptIn !== "function" || typeof readLicenseIdentities !== "function" || typeof readMessagingEligibility !== "function") {
     throw new Error("MESSAGING_BROADCAST_DEPENDENCY_INVALID");
   }
+  if (audienceStore && typeof sessionProof !== 'function') throw new Error('MESSAGING_BROADCAST_DEPENDENCY_INVALID');
   if (!Number.isInteger(maxRecipients) || maxRecipients < 1 || maxRecipients > MESSAGING_BROADCAST_MAX_RECIPIENTS) throw new Error("MESSAGING_BROADCAST_MAX_RECIPIENTS_INVALID");
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MESSAGING_BROADCAST_CONTRACT.concurrency) throw new Error("MESSAGING_BROADCAST_CONCURRENCY_INVALID");
 
@@ -208,6 +225,18 @@ export function createMessagingBroadcast({
     return sessions.requireSession(context);
   }
 
+  async function readPage(session, checked) {
+    return mapPool(checked, concurrency, async candidate => {
+      let rows;
+      try { rows = await readMessagingEligibility(session, candidate.licenseId); }
+      catch (error) {
+        if (error instanceof ProviderError && error.status === 401) throw error;
+        return { ...candidate, state: "unresolved", reason: safeReason(error?.code) };
+      }
+      return { ...candidate, ...classify(rows, session.subjectId) };
+    });
+  }
+
   /**
    * Resolve one audience for one session.
    *
@@ -220,42 +249,28 @@ export function createMessagingBroadcast({
    * Every checked license lands in exactly one bucket, so
    * `eligible + excluded + unresolved === checked` always holds.
    */
-  async function resolveAudience(context, audienceId, communityPage = null) {
-    const session = communityPage?.session ?? await currentSession(context);
-    limit(session);
-    const optedIn = await readMessagingOptIn(session);
-    if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
-    const identities = await readLicenseIdentities(session);
-    if (!Array.isArray(identities)) throw new ProviderError("MESSAGING_BROADCAST_SOURCE_INVALID", 502);
+  async function resolveAudience(context, audienceId, communityPage = null, resolution = null) {
+    const session = resolution?.session ?? communityPage?.session ?? await currentSession(context);
+    let identities;
+    if (!resolution) {
+      limit(session);
+      const optedIn = await readMessagingOptIn(session);
+      if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
+      identities = await readLicenseIdentities(session);
+      if (!Array.isArray(identities)) throw new ProviderError("MESSAGING_BROADCAST_SOURCE_INVALID", 502);
+    }
 
     let total, checked, hasNext;
-    if (communityPage) {
+    if (resolution) {
+      total = resolution.total; checked = resolution.classified;
+    } else if (communityPage) {
       ({ total, checked, hasNext } = communityCandidates(identities, communityPage.afterLicenseId));
     } else {
-      const seen = new Set();
-      const candidates = [];
-      for (const identity of identities) {
-        if (!identity || typeof identity.id !== "string" || !identity.id || seen.has(identity.id)) continue;
-        seen.add(identity.id);
-        if (identity.isBound !== true || identity.isLeased !== true) continue;
-        candidates.push({ licenseId: identity.id, alias: safeAlias(identity.alias) });
-      }
-      // Broadcasts retain their alias ordering and representative selection.
-      candidates.sort((left, right) => (left.alias ?? "").localeCompare(right.alias ?? "") || left.licenseId.localeCompare(right.licenseId));
+      const candidates = broadcastCandidates(identities);
       total = candidates.length;
       checked = candidates.slice(0, maxRecipients);
     }
-    const classified = await mapPool(checked, concurrency, async (candidate) => {
-      let rows;
-      try {
-        rows = await readMessagingEligibility(session, candidate.licenseId);
-      } catch (error) {
-        // A cross-account read is an integrity failure and stops the audience.
-        if (error instanceof ProviderError && error.status === 401) throw error;
-        return { ...candidate, state: "unresolved", reason: safeReason(error?.code) };
-      }
-      return { ...candidate, ...classify(rows, session.subjectId) };
-    });
+    const classified = resolution?.classified ?? await readPage(session, checked);
 
     const recipients = [];
     const excluded = [];
@@ -357,9 +372,14 @@ export function createMessagingBroadcast({
     };
   }
 
+  const walk = audienceStore ? createBroadcastAudienceWalk({ store: audienceStore, sessionProof, currentSession,
+    readOptIn: readMessagingOptIn, readIdentities: readLicenseIdentities, candidates: broadcastCandidates,
+    readPage, resolve: resolveAudience, limit, now, pageSize: maxRecipients }) : null;
+
   async function audience(context, params) {
     const audienceId = parseMessagingBroadcastAudienceQuery(params);
-    const resolved = await resolveAudience(context, audienceId);
+    if (!walk && params.has("cursor")) throw new ProviderError("MESSAGING_BROADCAST_CURSOR_INVALID", 400);
+    const resolved = walk ? await walk.read(context, audienceId, params.get("cursor")) : await resolveAudience(context, audienceId);
     return {
       version: 1,
       route: MESSAGING_BROADCAST_AUDIENCE_ROUTE,
@@ -379,17 +399,18 @@ export function createMessagingBroadcast({
         exclusions: resolved.exclusions,
         sample: resolved.recipients.slice(0, sampleSize),
         fetchedAt: new Date(now()).toISOString(),
+        ...(walk ? { resolutionId: resolved.resolutionId, nextCursor: resolved.nextCursor } : {}),
       },
       sources: resolved.sources,
     };
   }
 
   async function preview(context, body) {
-    exact(body, ["audience", "body"]);
+    exact(body, walk ? ["audience", "body", "resolutionId"] : ["audience", "body"]);
     const audienceId = resolveAudienceId(body.audience);
     if (audienceId === null) throw new ProviderError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 400);
     const messageBody = normalizeMessageBody(body.body);
-    const resolved = await resolveAudience(context, audienceId);
+    const resolved = walk ? await walk.review(context, audienceId, body.resolutionId) : await resolveAudience(context, audienceId);
     // A partial audience is never previewed as if it were the whole audience:
     // the client blocks on partial coverage and so does the server.
     if (resolved.partial) throw new ProviderError("MESSAGING_BROADCAST_PARTIAL_AUDIENCE", 409);
@@ -400,9 +421,9 @@ export function createMessagingBroadcast({
     previews.set(confirmationId, {
       session: resolved.session,
       audience: audienceId,
-      // Only the license ids are retained: lease and participant identifiers are
-      // re-derived from the provider at any future send, never stored here.
-      licenseIds: resolved.recipients.map((recipient) => recipient.licenseId),
+      // Durable walks retain a snapshot reference; legacy reviews retain license
+      // IDs. Any future send must revalidate current provider eligibility.
+      ...(walk ? { resolutionId: resolved.resolutionId } : { licenseIds: resolved.recipients.map((recipient) => recipient.licenseId) }),
       body: messageBody,
       expiresAt,
     });

@@ -1268,6 +1268,8 @@ export type LicenseBroadcastRecipient = { licenseId: string; alias: string | nul
 export type LicenseBroadcastExcludedLicense = LicenseBroadcastRecipient & { reason: string };
 
 export type LicenseBroadcastAudienceData = {
+  resolutionId?: string;
+  nextCursor?: string | null;
   source: "upstream" | "synthetic-fixture";
   optedIn: true;
   audience: LicenseBroadcastAudience;
@@ -1349,6 +1351,12 @@ export function licenseMessagingErrorMessage(code: string) {
     MESSAGING_BROADCAST_PARTIAL_AUDIENCE: "NodeHub could not check every license for this audience, so it will not prepare a broadcast. Refresh and try again.",
     MESSAGING_BROADCAST_CAPACITY: "Too many broadcast reviews are open for this account. Wait a moment, then start a fresh review.",
     MESSAGING_BROADCAST_RATE_LIMITED: "Too many broadcast requests. Wait a minute before trying again.",
+    MESSAGING_BROADCAST_AUDIENCE_CHANGED: "Your license inventory changed while checking this audience. Refresh the audience to review the current set.",
+    MESSAGING_BROADCAST_RESOLUTION_EXPIRED: "This audience check expired. Refresh the audience before reviewing the message.",
+    MESSAGING_BROADCAST_RESOLUTION_BUSY: "Another request is completing this audience check. Wait for it to finish, then refresh the audience.",
+    MESSAGING_BROADCAST_RESOLUTION_CAPACITY: "Several audience checks are already saved for this session. Wait for older checks to expire before refreshing again.",
+    MESSAGING_BROADCAST_AUDIENCE_CAPACITY: "This account exceeds the supported audience-check limit. Contact your NodeHub administrator; no partial audience will be reviewed.",
+    OWNER_BETA_PAUSED: "Beta draft preparation is paused. Existing saved drafts remain available; resume testing deliberately before preparing new replies.",
     MESSAGING_BROADCAST_CONFIRMATION_INVALID: "This broadcast review expired or was already used. Build a fresh review before continuing.",
     MESSAGING_BROADCAST_AUDIENCE_INVALID: "NodeHub could not verify this broadcast audience, so nothing was sent. Refresh the audience and choose it again.",
     MESSAGING_BROADCAST_QUERY_INVALID: "NodeHub rejected the broadcast selection request. Nothing was sent.",
@@ -1652,10 +1660,16 @@ function validateLicenseBroadcastCounts(value: unknown, audienceBlock: LicenseBr
   return { counts: value as LicenseBroadcastCounts, unselected };
 }
 
-export function getLicenseBroadcastAudience(audience: LicenseBroadcastAudienceId, fetcher?: typeof fetch, signal?: AbortSignal) {
+export async function getLicenseBroadcastAudience(audience: LicenseBroadcastAudienceId, fetcher?: typeof fetch, signal?: AbortSignal) {
   if (!isLicenseBroadcastAudience(audience)) return Promise.reject(new BffClientError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 400));
-  const path = `/api/licenses/messaging/broadcast/audience?audience=${audience}`;
-  return readEnvelope<LicenseBroadcastAudienceData>(path, fetcher, signal, BROADCAST_READ_TIMEOUT_MS).then(envelope => validateMessageAssistEnvelope(envelope, value => {
+  const deadline = Date.now() + 20 * 60000;
+  let cursor: string | null = null, resolutionId: string | undefined, previousChecked = -1, total: number | undefined;
+  for (let page = 0; page < 401; page++) {
+    if (signal?.aborted) throw new BffClientError("BFF_READ_ABORTED", 499);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new BffClientError("MESSAGING_BROADCAST_RESOLUTION_EXPIRED", 408);
+    const path: string = `/api/licenses/messaging/broadcast/audience?audience=${audience}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const result: ReadEnvelope<LicenseBroadcastAudienceData> = await readEnvelope<LicenseBroadcastAudienceData>(path, fetcher, signal, Math.min(remaining, BROADCAST_READ_TIMEOUT_MS)).then(envelope => validateMessageAssistEnvelope(envelope, value => {
     if (!isRecord(value) || !MESSAGE_ASSIST_SOURCES.has(value.source as LicenseBroadcastAudienceData["source"]) || value.optedIn !== true) throw broadcastInvalid();
     const audienceBlock = validateLicenseBroadcastAudience(value.audience, audience);
     const recipients = validateLicenseBroadcastRecipients(value.recipients, audienceBlock.eligibleLicenses);
@@ -1668,8 +1682,26 @@ export function getLicenseBroadcastAudience(audience: LicenseBroadcastAudienceId
     const sample = validateLicenseBroadcastRecipients(value.sample);
     if (sample.length > 5 || sample.length > recipients.length) throw broadcastInvalid();
     if (!safeMessagingTime(value.fetchedAt)) throw broadcastInvalid();
+    if (value.resolutionId !== undefined) {
+      if (typeof value.resolutionId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value.resolutionId)) throw broadcastInvalid();
+      if (value.nextCursor !== null && (typeof value.nextCursor !== "string" || value.nextCursor !== `${value.resolutionId}:${audienceBlock.checkedLicenses}` || !audienceBlock.truncated)) throw broadcastInvalid();
+      if (value.nextCursor === null && audienceBlock.truncated) throw broadcastInvalid();
+    } else if (value.nextCursor !== undefined) throw broadcastInvalid();
     return value as LicenseBroadcastAudienceData;
-  }));
+    }));
+    const data: LicenseBroadcastAudienceData | null = result.data;
+    if (signal?.aborted) throw new BffClientError("BFF_READ_ABORTED", 499);
+    if (!data || data.resolutionId === undefined) {
+      if (resolutionId !== undefined) throw broadcastInvalid();
+      return result;
+    }
+    if (resolutionId !== undefined && (resolutionId !== data.resolutionId || total !== data.counts.totalLicenses)) throw broadcastInvalid();
+    if (data.audience.checkedLicenses <= previousChecked) throw broadcastInvalid();
+    resolutionId = data.resolutionId; total = data.counts.totalLicenses; previousChecked = data.audience.checkedLicenses;
+    if (data.nextCursor === null) return result;
+    cursor = data.nextCursor ?? null;
+  }
+  throw new BffClientError("MESSAGING_BROADCAST_AUDIENCE_CAPACITY", 422);
 }
 
 function validateLicenseBroadcastPreview(value: unknown, audience: LicenseBroadcastAudienceId, body: string): LicenseBroadcastPreview {
@@ -1696,9 +1728,9 @@ function validateLicenseBroadcastPreview(value: unknown, audience: LicenseBroadc
   }
 }
 
-export function previewLicenseBroadcast(audience: LicenseBroadcastAudienceId, body: string, signal?: AbortSignal, fetcher?: typeof fetch) {
+export function previewLicenseBroadcast(audience: LicenseBroadcastAudienceId, body: string, signal?: AbortSignal, fetcher?: typeof fetch, resolutionId?: string) {
   if (!isLicenseBroadcastAudience(audience)) return Promise.reject(new LicenseMessagingError("MESSAGING_BROADCAST_AUDIENCE_INVALID", 400));
-  return messagingCommand<LicenseBroadcastPreview>("/api/licenses/messaging/broadcast/preview", { audience, body }, result => validateLicenseBroadcastPreview(result, audience, body), signal, fetcher);
+  return messagingCommand<LicenseBroadcastPreview>("/api/licenses/messaging/broadcast/preview", { audience, body, ...(resolutionId ? { resolutionId } : {}) }, result => validateLicenseBroadcastPreview(result, audience, body), signal, fetcher);
 }
 
 export function confirmLicenseBroadcast(confirmationId: string, signal?: AbortSignal, fetcher?: typeof fetch) {
