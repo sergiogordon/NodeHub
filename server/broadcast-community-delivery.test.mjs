@@ -15,6 +15,7 @@ import { createDurableLicenseMessaging } from './durable-license-messaging.mjs';
 import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
 import { readMigrationSql } from './storage/migration-fixtures.mjs';
 import { COMMUNITY_TEMPLATES, COMMUNITY_TONES } from './broadcast-community-policy.mjs';
+import { communityGenerationContext } from './community-context-window.mjs';
 
 const NOW=Date.parse('2026-10-07T12:00:00Z'),hash=v=>createHash('sha256').update(v).digest('hex');
 const failure=code=>Object.assign(new Error(code),{code,status:409});
@@ -68,10 +69,35 @@ async function harness(t,{decorateStore,tenantKnowledge=false}={}) {
     const result=await community().command(session,{action:'review',jobId:p.jobId,revision:p.revision,decision:'approve'});return result;
   };
   const activate=async(jobs,patch={})=>delivery().prepareActivation(session,{enabled:true,jobIds:jobs.map(j=>j.jobId),recipientHashes:jobs.map(j=>j.contactId),categories:[...new Set(jobs.map(j=>j.category))],
-    startsAt:state.now,expiresAt:state.now+86400000,dailyLimit:5,cumulativeLimit:20,...patch});
+    startsAt:state.now,expiresAt:state.now+86400000,dailyLimit:5,cumulativeLimit:20,...patch},(await store().loadRecord(session.tenantId,'policy','activation')).revision);
   const work=j=>'work-community-delivery-'+j.jobId;
   return{db,state,session,store,community,delivery,prepare,activate,work,target,broadcast,requireTenantSession};
 }
+
+test('unanswered outreach keeps seven-day safety history outside model context, follows up once, then pauses for thirty days', async t => {
+  const h=await harness(t),day=86400000;
+  const welcome=await h.prepare();await h.activate([welcome]);
+  assert.equal((await h.delivery().process(h.work(welcome))).delivery,'verified');
+  h.state.now=NOW+5*day;
+  assert.equal((await h.community().command(h.session,{action:'preview',licenseId:'license-a'})).reason,'RECIPIENT_WEEK_LIMIT');
+  h.state.now=NOW+7*day;
+  await h.db.prepare('UPDATE sessions SET access_expires_at=?, expires_at=? WHERE account_id=?').bind(h.state.now+3*day,h.state.now+3*day,h.session.tenantId).run();
+  const safeMessages=h.state.messages.get('license-a').map(m=>({id:m.id,at:Date.parse(m.sentAt),body:m.body,isMine:true}));
+  assert.deepEqual(communityGenerationContext(safeMessages,h.state.now,{required:false}).messages,[]);
+  assert.throws(()=>communityGenerationContext(safeMessages,h.state.now),{code:'COMMUNITY_RECENT_ACTIVITY_REQUIRED'});
+  const followup=await h.prepare();assert.equal(followup.category,'useful_followup');
+  await h.activate([followup]);
+  const outcome=await h.delivery().process(h.work(followup));
+  assert.equal(outcome.delivery,'verified',JSON.stringify((await h.store().loadJob(h.session.tenantId,followup.jobId)).value));
+  await h.delivery().process(h.work(followup));assert.equal(h.state.sends,2);
+  h.state.now=NOW+14*day;
+  const paused=await h.community().command(h.session,{action:'preview',licenseId:'license-a'});
+  assert.equal(paused.reason,'SECOND_NONRESPONSE_PAUSE');
+  assert.equal(paused.nextEligibleAt,new Date(NOW+37*day).toISOString());
+  h.state.now=NOW+40*day;
+  assert.equal((await h.community().command(h.session,{action:'preview',licenseId:'license-a'})).reason,'WAITING_FOR_REPLY');
+  assert.equal(h.state.sends,2);
+});
 
 test('Broadcasts discovery -> durable planner -> owner QA -> finite activation -> existing outbox -> receipt and cooldown',async t=>{
   const h=await harness(t,{tenantKnowledge:true});
