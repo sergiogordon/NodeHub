@@ -1,5 +1,6 @@
 import { ProviderError } from "./provider-http.mjs";
 import { resolveLicensePassTerms } from "./license-pass-provider.mjs";
+import { assertCap1PilotPolicy } from "./license-pass-cap1-pilot.mjs";
 
 const fail = (code, status = 400) => { throw new ProviderError(code, status); };
 export function normalizePassPolicy(input = {}, previous = {}) {
@@ -31,7 +32,8 @@ export function validatedPassTerms(requested) {
   return { sharePercentage: terms.sharePercentage, durationMonths: terms.durationMonths, minUptimePercentage: terms.minUptimePercentage, marketplaceOn: terms.marketplaceOn };
 }
 
-export function assertPassPilot(config, env) {
+export function assertPassPilot(config, env, now = Date.now()) {
+  assertCap1PilotPolicy(env, config, { now });
   const pilot = env.NODEHUB_LICENSE_PASS_PILOT_TENANT;
   if (typeof pilot !== "string" || !pilot || pilot.trim() !== pilot || /[,\s]/.test(pilot) || pilot !== config?.tenantId) fail("LICENSE_PASS_PILOT_NOT_ALLOWED", 403);
 }

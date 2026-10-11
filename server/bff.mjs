@@ -46,6 +46,7 @@ import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./l
 import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
+import { cap1PilotIssuingEnabled } from "./license-pass-cap1-pilot.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
 import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
@@ -142,9 +143,9 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
  * provider contract has been flipped as part of a reviewed change.
  */
 export function licensePassIssuingEnabledFromEnv(env = {}) {
-  return LICENSE_PASS_WRITE_APPROVED
+  return cap1PilotIssuingEnabled(env) || (LICENSE_PASS_WRITE_APPROVED
     && env.NODEHUB_LICENSE_PASS_ISSUING === "1"
-    && env.UNETWORK_LIVE_MUTATIONS === "1";
+    && env.UNETWORK_LIVE_MUTATIONS === "1");
 }
 
 export function licensePassWritesFrozenFromEnv(env = {}) {
@@ -1331,9 +1332,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const licensePassIssuingEnabled = licensePassIssuingEnabledFromEnv(env);
   const licensePassSettingsCommand = Object.freeze({ ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: licensePassIssuingEnabled });
   const licensePassCreateCommand = Object.freeze({ ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: licensePassIssuingEnabled });
-  // The provider transport is handed over only behind the provider contract's
-  // source approval and both explicit deployment-intent flags. With the current
-  // approval constant false, the gate refuses before any call is made.
+  // General provider approval remains off. The separate cap-one source profile
+  // requires exact runtime pins and is revalidated at both command boundaries.
   const licensePass = createLicensePass({
     store: licensePassStoreFromEnv(env),
     sessions: accountSessions,
@@ -2778,7 +2778,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
     // The anonymous half of the widget. Pass-scoped token and exact partner
     // Origin policy govern admission; Origin is not visitor authentication.
-    // Both public admission routes obey the issuance gate and rate limiter.
+    // Both new-admission routes obey the issuance gate and rate limiter. The
+    // cap-one request route may read a confirmed same-key result while frozen.
     // Nothing here is cached and no answer carries a provider license id.
     if (url.pathname === LICENSE_PASS_CLAIM_ROUTE
       || url.pathname === LICENSE_PASS_REQUEST_ROUTE
@@ -2789,13 +2790,18 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         let result;
         if (url.pathname === LICENSE_PASS_CLAIM_ROUTE || url.pathname === LICENSE_PASS_REQUEST_ROUTE) {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          if (licensePassWritesFrozen) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+          if (licensePassWritesFrozen && (url.pathname !== LICENSE_PASS_REQUEST_ROUTE || env.NODEHUB_LICENSE_PASS_CAP1_PILOT !== "1")) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+          if (licensePassWritesFrozen) {
+            result = await feature.recoverAssignedRequest(body, { origin: requestOrigin });
+            if (!result) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+          } else {
           result = url.pathname === LICENSE_PASS_REQUEST_ROUTE
             ? await feature.request(body, { clientKey: publicLicensePassClientKey(req), origin: requestOrigin })
             : await feature.claim(body, { origin: requestOrigin, requirePolicy: true, clientKey: publicLicensePassClientKey(req) });
+          }
         } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length), { origin: requestOrigin });

@@ -56,6 +56,7 @@ import {
 } from "./license-pass-provider.mjs";
 import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, LICENSE_PASS_WIDGET_SCRIPT_PATH } from "./license-pass-widget.mjs";
 import { normalizePassPolicy, validatedPassTerms, assertPassPilot, assertPassPolicy } from "./license-pass-policy.mjs";
+import { CAP1_PILOT_ORIGIN, cap1PilotProfile, assertCap1PilotOwner, assertCap1PilotPolicy, assertCap1PilotLicense } from "./license-pass-cap1-pilot.mjs";
 import { ProviderError } from "./provider-http.mjs";
 
 /** How long one claimed pass holds its pool entry. */
@@ -855,7 +856,8 @@ export function createLicensePass({
     }
 
     const config = await currentConfig(tenantId, reservation.widgetId);
-    assertPassPilot(config, env);
+    assertPassPilot(config, env, now());
+    assertCap1PilotLicense(env, [reservation.licenseId], now());
     if (config.policyVersion !== 2 || config.state !== "open" || (config.passExpiresAt && Date.parse(config.passExpiresAt) <= now())) throw invalid("LICENSE_PASS_POLICY_REQUIRED", 403);
     if (publicResponse) {
       assertPassPolicy(config, { origin: requestOrigin, now: now() });
@@ -918,8 +920,9 @@ export function createLicensePass({
     try {
       if (!evaluateLicensePassEligibility({ licenseId: reservation.licenseId, row: target, ownerWalletAddress: session?.walletAddress }).eligible || (config.policyVersion === 2 && (target.flagged !== false || target.inTransit !== false))) throw invalid("LICENSE_PASS_TARGET_NOT_ELIGIBLE", 409);
       const guardedRequest = async (path, options) => {
+        assertCap1PilotLicense(env, [reservation.licenseId], now());
         const latest = await currentConfig(tenantId, reservation.widgetId);
-        assertPassPilot(latest, env);
+        assertPassPilot(latest, env, now());
         if (latest.policyVersion !== 2 || latest.state !== "open" || latest.hardLimit < 1 || !latest.allowedOrigins?.length || (latest.passExpiresAt && Date.parse(latest.passExpiresAt) <= now())) throw invalid("LICENSE_PASS_POLICY_REQUIRED", 403);
         if (publicResponse) {
           assertPassPolicy(latest, { origin: requestOrigin, now: now() });
@@ -1059,12 +1062,15 @@ export function createLicensePass({
       const { session, tenantId } = await requireSession(context);
       const action = assertPattern(body?.action, /^[a-z-]{3,16}$/);
       if (!LICENSE_PASS_ACTIONS.includes(action)) throw invalid("LICENSE_PASS_ACTION_INVALID");
+      // A scoped stop remains possible after the activation window ends.
+      assertCap1PilotOwner(env, tenantId, now(), { allowExpired: action === "close" });
       const at = stamp();
       let config = creating ? null : await currentConfig(tenantId, widgetId);
       const useDefinition = multiPass || config?.policyVersion === 2;
       if (config?.policyVersion === 2 && (!Number.isSafeInteger(body?.expectedRevision) || body.expectedRevision !== config.revision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
       const expectedRevision = config?.policyVersion === 2 ? config.revision : 0;
       const writeConfig = async (next) => {
+        assertCap1PilotPolicy(env, next, { issuing: false, now: now(), allowExpired: action === "close" });
         if (useDefinition) {
           if (!await store.writeDefinition(next, expectedRevision)) throw invalid("LICENSE_PASS_EDIT_CONFLICT", 409);
         } else await store.writeConfig(next);
@@ -1101,10 +1107,12 @@ export function createLicensePass({
         await writeConfig(config);
       } else if (action === "add-pool") {
         if (!config) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+        assertCap1PilotPolicy(env, config, { issuing: false, now: now() });
         if (typeof readOwnedLicenses !== "function") throw invalid("LICENSE_PASS_TARGET_READ_UNAVAILABLE", 503);
         const requested = Array.isArray(body?.licenseIds) ? body.licenseIds : null;
         if (!requested || requested.length === 0 || requested.length > LICENSE_PASS_MAX_POOL_BATCH) throw invalid("LICENSE_PASS_TARGET_INVALID");
         const licenseIds = [...new Set(requested.map((value) => assertPattern(value, LICENSE_ID, "LICENSE_PASS_TARGET_INVALID")))];
+        assertCap1PilotLicense(env, licenseIds, now());
         const rows = await readOwnedLicenses(session, licenseIds);
         if (!Array.isArray(rows)) throw invalid("LICENSE_PASS_TARGET_READ_UNAVAILABLE", 503);
         const byId = new Map(rows.map((row) => [row?.id, row]));
@@ -1145,6 +1153,7 @@ export function createLicensePass({
         return { data: { ...(await ownerData(tenantId, config?.widgetId)), poolResult: outcomes, rejected } };
       } else {
         if (!config) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
+        assertCap1PilotPolicy(env, config, { issuing: false, now: now() });
         const requested = Array.isArray(body?.entryIds) ? body.entryIds : null;
         if (!requested || requested.length === 0 || requested.length > LICENSE_PASS_MAX_POOL_BATCH) throw invalid("LICENSE_PASS_TARGET_INVALID");
         const entryIds = [...new Set(requested.map((value) => assertPattern(value, ID, "LICENSE_PASS_TARGET_INVALID")))];
@@ -1206,10 +1215,15 @@ export function createLicensePass({
      */
     async ownerReconcile(context, body) {
       const { tenantId } = await requireSession(context);
+      // Reconciliation reads the already selected provider lease; it never
+      // repeats issuance and must remain available after the pilot expires.
+      assertCap1PilotOwner(env, tenantId, now(), { allowExpired: true });
       const reservationId = assertPattern(body?.reservationId, ID, "LICENSE_PASS_PASS_NOT_FOUND", 404);
       const allocation = await readAllocation(reservationId);
       const reservation = await store.readReservationById(reservationId);
       if (!allocation || !reservation || reservation.tenantId !== tenantId) throw invalid("LICENSE_PASS_PASS_NOT_FOUND", 404);
+      assertCap1PilotLicense(env, [reservation.licenseId], now(), { allowExpired: true });
+      assertCap1PilotPolicy(env, await currentConfig(tenantId, reservation.widgetId), { issuing: false, now: now(), allowExpired: true });
       if (allocation.state !== "ambiguous") throw invalid("LICENSE_PASS_RECONCILE_NOT_REQUIRED", 409);
       if (typeof providerSessionForTenant !== "function" || typeof readLeaseCode !== "function") throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503);
       const session = await providerSessionForTenant(tenantId);
@@ -1287,7 +1301,7 @@ export function createLicensePass({
       let policyAvailable = false;
       try { assertPassPolicy(config, { origin: requestOrigin, now: now() }); policyAvailable = true; } catch { /* metadata stays readable when this origin cannot request a pass */ }
       let pilotAvailable = false;
-      try { assertPassPilot(config, env); pilotAvailable = true; } catch { /* no public admission without the exact pilot */ }
+      try { assertPassPilot(config, env, now()); pilotAvailable = true; } catch { /* no public admission without the exact pilot */ }
       return {
         data: {
           widgetId: config.widgetId,
@@ -1325,7 +1339,7 @@ export function createLicensePass({
       const presented = await hashLicensePassToken(token);
       if (!timingSafeHexEqual(presented, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
       if (config.state !== "open") throw invalid("LICENSE_PASS_WIDGET_CLOSED", 403);
-      if (config.policyVersion === 2) { assertPassPilot(config, env); assertPassPolicy(config, { origin: requestOrigin, now: now() }); }
+      if (config.policyVersion === 2) { assertPassPilot(config, env, now()); assertPassPolicy(config, { origin: requestOrigin, now: now() }); }
       const claimHash = await hashLicensePassToken(requestKey);
       const gate = effectiveWriteGate();
       const replay = await store.readReservationByClaim({ widgetId, claimHash });
@@ -1384,17 +1398,50 @@ export function createLicensePass({
      * reserves a pool row, revalidates it with the provider, issues exactly one
      * lease code, and returns the code plus safe lease terms.
      */
+    async recoverAssignedRequest(body, { origin: requestOrigin } = {}) {
+      if (env.NODEHUB_LICENSE_PASS_CAP1_PILOT !== "1") return null;
+      const pilot = cap1PilotProfile(env, now(), { allowExpired: true });
+      if (!pilot?.widgetId) return null;
+      if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
+      const widgetId = await resolveRequestWidgetId(body);
+      const config = await store.readConfigByWidget(widgetId);
+      assertCap1PilotPolicy(env, config, { issuing: false, now: now(), allowExpired: true });
+      if (requestOrigin !== CAP1_PILOT_ORIGIN) throw invalid("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
+      const tokenHash = await hashLicensePassToken(body.token);
+      if (!timingSafeHexEqual(tokenHash, config.tokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+      const key = assertPattern(body?.requestKey, REQUEST_KEY, "LICENSE_PASS_REQUEST_KEY_REQUIRED", 400);
+      const reservation = await store.readReservationByClaim({ widgetId, claimHash: await hashLicensePassToken(key) });
+      if (!reservation) return null;
+      if (reservation.tenantId !== config.tenantId || reservation.widgetId !== config.widgetId) throw invalid("LICENSE_PASS_SESSION_INVALID", 401);
+      assertCap1PilotLicense(env, [reservation.licenseId], now(), { allowExpired: true });
+      const allocation = await readAllocation(reservation.reservationId);
+      if (reservation.state !== "assigned") {
+        if (allocation?.state === "ambiguous") throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+        return null;
+      }
+      if (allocation?.state !== "issued" || allocation.tenantId !== reservation.tenantId || allocation.reservationId !== reservation.reservationId
+        || typeof reservation.leaseCode !== "string" || !reservation.leaseCode) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+      const terms = reservation.termsSnapshot;
+      if (terms?.sharePercentage !== 45 || terms.durationMonths !== 12
+        || terms.minUptimePercentage !== 50 || terms.marketplaceOn !== false
+        || allocation.sharePercentage !== 45 || allocation.minUptimePercentage !== 50) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+      // This is a pure durable read: no reservation expiry, pool repair,
+      // provider session lookup, rate-counter write or second issuance.
+      return { data: { leaseCode: reservation.leaseCode, issuedAt: allocation.updatedAt ?? reservation.updatedAt, leaseEndsAt: allocation.leaseEndAt ?? null, ...shareView(allocation.sharePercentage), minimumUptimePercentage: allocation.minUptimePercentage ?? null } };
+    },
+
     async request(body, { clientKey = "anonymous", origin: requestOrigin } = {}) {
+      const recovered = await feature.recoverAssignedRequest(body, { origin: requestOrigin });
+      if (recovered) return recovered;
       const gate = effectiveWriteGate();
-      // The kill switch is checked before any rate-limiter or reservation work.
-      // A disabled deployment therefore cannot be turned into a stateful
-      // endpoint by flooding it, and it always fails with the same safe status.
+      // New admission checks the kill switch before any rate-counter or
+      // reservation work. The cap-one recovery above only reads settled data.
       if (gate?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
       if (env.NODE_ENV === "production" && store.durable !== true) throw invalid("LICENSE_PASS_DURABLE_STORE_REQUIRED", 503);
       const widgetId = await resolveRequestWidgetId(body);
       const policy = await store.readConfigByWidget(widgetId);
       if (!policy) throw invalid("LICENSE_PASS_WIDGET_NOT_FOUND", 404);
-      assertPassPilot(policy, env);
+      assertPassPilot(policy, env, now());
       assertPassPolicy(policy, { origin: requestOrigin, now: now() });
       await checkRequestRate({ widgetId, clientKey });
       const claim = await feature.claim({ ...body, widgetId }, { origin: requestOrigin });
