@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { COMMUNITY_DEFAULTS, communityEligibility, communitySchedule, communityLocalTime, communityStopRequested, validateCommunityPolicy } from './broadcast-community-policy.mjs';
+import { COMMUNITY_DEFAULTS, communityEligibility, communitySchedule, communityLocalTime, communityStopRequested, validateCommunityPolicy, effectiveCommunityPolicy, COMMUNITY_TONES } from './broadcast-community-policy.mjs';
 import { createBroadcastCommunity } from './broadcast-community.mjs';
 import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
 import { createSqliteD1 } from './storage/d1-sqlite-shim.mjs';
@@ -207,4 +207,94 @@ test('expiry race cannot release a dispatching or uncertain-delivery barrier',as
   const first=await h.preview();h.state.now+=2*DAY;
   assert.equal((await h.preview()).reason,'REVIEW_ALREADY_PENDING');
   assert.equal((await h.store().loadJob(h.session.tenantId,first.jobId)).row.state,'unconfirmed');
+});
+
+
+test('seven/thirty timing floors protect saved policies, direct eligibility and old clients', () => {
+  for (const followupDays of [1, 6]) assert.throws(() => validateCommunityPolicy({...policy, followupDays}), {code:'COMMUNITY_POLICY_INVALID'});
+  for (const secondPauseDays of [7, 29]) assert.throws(() => validateCommunityPolicy({...policy, secondPauseDays}), {code:'COMMUNITY_POLICY_INVALID'});
+  const {tone:ignored, ...legacy} = policy;
+  assert.equal(ignored, 'neutral');
+  const effective = effectiveCommunityPolicy({...legacy, followupDays:1, secondPauseDays:7});
+  assert.equal(effective.tone, 'neutral');
+  assert.equal(effective.followupDays, 7);
+  assert.equal(effective.secondPauseDays, 30);
+  assert.equal(validateCommunityPolicy(legacy).tone, 'neutral');
+  for (const followupDays of [1, 6, NaN, undefined]) {
+    assert.equal(decision({policy:{...policy,followupDays}, messages:[outbound(6)]}).reason, 'FIRST_NONRESPONSE_COOLDOWN');
+    assert.equal(decision({policy:{...policy,followupDays}, messages:[outbound(7)]}).category, 'useful_followup');
+  }
+  for (const secondPauseDays of [7, 29, NaN, undefined]) {
+    assert.equal(decision({policy:{...policy,secondPauseDays}, messages:[outbound(60,'first'),outbound(29,'followup')]}).reason, 'SECOND_NONRESPONSE_PAUSE');
+    assert.equal(decision({policy:{...policy,secondPauseDays}, messages:[outbound(60,'first'),outbound(30,'followup')]}).reason, 'WAITING_FOR_REPLY');
+  }
+});
+
+test('old persisted owner settings are read safely without writes or early reviews', async t => {
+  const h = harness(t);
+  const {tone:ignored, ...legacy} = policy;
+  assert.equal(ignored,'neutral');
+  const saved = await h.store().saveRecord(h.session.tenantId,'policy','owner',null,{...legacy,followupDays:1,secondPauseDays:7});
+  const status = await h.service().status(h.session);
+  assert.equal(status.revision,saved.revision);
+  assert.equal(status.policy.followupDays,7);
+  assert.equal(status.policy.secondPauseDays,30);
+  assert.equal(status.policy.tone,'neutral');
+  assert.equal((await h.store().loadRecord(h.session.tenantId,'policy','owner')).value.followupDays,1);
+  h.state.messages=[{id:'welcome',senderUserId:'uno-one',body:'Synthetic welcome',sentAt:new Date(NOW-6*DAY).toISOString()}];
+  assert.equal((await h.preview()).reason,'FIRST_NONRESPONSE_COOLDOWN');
+});
+
+test('owner tone creates exact reviewed wording; a changed tone invalidates approval and never spends', async t => {
+  const h=harness(t);
+  const initial=await h.service().status(h.session);
+  await h.service().command(h.session,{action:'settings',revision:initial.revision,policy:{...initial.policy,tone:'warm'}});
+  const preview=await h.preview();
+  assert.equal(preview.body,COMMUNITY_TONES.warm.welcome);
+  assert.equal((await h.service().status(h.session)).templates.welcome,COMMUNITY_TONES.warm.welcome);
+  const controls=await h.service().status(h.session);
+  await h.service().command(h.session,{action:'settings',revision:controls.revision,policy:{...controls.policy,tone:'concise'}});
+  await assert.rejects(h.review(preview),{code:'COMMUNITY_STATE_CHANGED'});
+  assert.equal((await h.db.prepare('SELECT count(*) AS n FROM community_model_reservations').first()).n,0);
+  for (const tone of ['sales','__proto__',{},null]) assert.throws(()=>validateCommunityPolicy({...policy,tone}),{code:'COMMUNITY_POLICY_INVALID'});
+});
+
+test('mute and resume preserve support holds and cannot undo STOP or mutate another tenant', async t => {
+  const h=harness(t), j=await h.preview();
+  await h.service().recordContact(h.session,h.target('other-license'),{supportHold:true});
+  for (const muted of [true,false]) {
+    await h.service().command(h.session,{action:'mute',contactId:j.contactId,muted});
+    const contact=await h.store().loadRecord(h.session.tenantId,'contact',j.contactId);
+    assert.equal(contact.value.supportHold,true);
+    assert.equal(contact.value.muted,muted);
+  }
+  await assert.rejects(h.service().command({...h.session,tenantId:'tenant-two'},{action:'mute',contactId:j.contactId,muted:false}),{code:'COMMUNITY_CONTACT_NOT_FOUND'});
+  h.state.messages=[{id:'stop',senderUserId:'ulo-one',sentAt:new Date(NOW-1000).toISOString(),body:'STOP'}];
+  await h.preview();
+  await assert.rejects(h.service().command(h.session,{action:'mute',contactId:j.contactId,muted:false}),{code:'COMMUNITY_UNSUBSCRIBE_ACTIVE'});
+});
+
+test('encrypted but replaced draft text is rejected during owner approval', async t => {
+  const h=harness(t), j=await h.preview();
+  const stored=await h.store().loadJob(h.session.tenantId,j.jobId);
+  stored.value={...stored.value,body:'Unreviewed reward promise'};
+  const changed=await h.store().transition(stored,'review');
+  await assert.rejects(h.review({...j,revision:changed.row.revision}),{code:'COMMUNITY_RECHECK_REQUIRED'});
+  assert.equal((await h.store().loadJob(h.session.tenantId,j.jobId)).row.state,'suppressed');
+});
+
+
+test('reusable broadcast approval is tenant-private, revision-bound and cannot race settings or another approval',async t=>{
+  const h=harness(t),command={action:'broadcast',revision:null,broadcast:{category:'welcome',template:'Welcome to {{license_name}}.'}};
+  const results=await Promise.allSettled([h.service().command(h.session,command),h.service().command(h.session,{...command,broadcast:{...command.broadcast,template:'Another welcome.'}})]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(results.find(r=>r.status==='rejected').reason.code,'COMMUNITY_STATE_CHANGED');
+  const saved=await h.service().status(h.session);
+  assert.equal((await h.service().status({...h.session,tenantId:'tenant-two'})).policy.broadcast,null);
+  await assert.rejects(h.service().command({...h.session,subjectId:'not-owner'},{...command,revision:saved.revision}),{code:'COMMUNITY_OWNER_REQUIRED'});
+  await assert.rejects(h.service().command({...h.session,tenantId:'tenant-two'},{...command,revision:saved.revision}),{code:'COMMUNITY_STATE_CHANGED'});
+  const preview=await h.preview();assert.equal(preview.reusableBroadcast,true);
+  await h.service().command(h.session,{action:'broadcast',revision:saved.revision,broadcast:null});
+  await assert.rejects(h.review(preview),{code:'COMMUNITY_STATE_CHANGED'});
+  const current=await h.service().status(h.session);assert.equal(current.policy.broadcast,null);
+  assert.equal(current.liveDispatchEnabled,false);
 });

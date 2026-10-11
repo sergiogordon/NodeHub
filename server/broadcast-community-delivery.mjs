@@ -12,11 +12,11 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const hex = v => typeof v==='string' && /^[a-f0-9]{64}$/.test(v);
 const terminal = new Set(['verified','suppressed','rejected']);
 
-/** Internal queue processor only; there is no HTTP delivery/activation route.
+/** Internal queue processor; owner HTTP controls prepare disabled scopes only.
  * All sends use the existing owned single-thread outbox and its at-most-once
  * POST/readback protocol. A mass-send contract is not needed or enabled. */
 export function createCommunityDelivery({store,community,outbox,requireTenantSession,assertTenantSession,assertOwner,
-  sessionProof,readOwnedMessagingTarget,readMessagingConversation,request,sendQueue,accepted=false,now=Date.now}={}) {
+  sessionProof,readOwnedMessagingTarget,readMessagingConversation,request,sendQueue,executor=null,accepted=false,now=Date.now}={}) {
   if (accepted && typeof sessionProof!=='function') throw communityFailure('COMMUNITY_SESSION_FENCE_REQUIRED',503);
   const owner=s=>{assertOwner(s);assertTenantSession(s.tenantId,s);};
   async function activation(session,job,expectedRevision=null) {
@@ -25,11 +25,17 @@ export function createCommunityDelivery({store,community,outbox,requireTenantSes
     if (!a || a.tenantId!==session.tenantId || a.subjectId!==session.subjectId || a.enabled!==true || a.startsAt>now() || a.expiresAt<=now()
       || (expectedRevision && record.revision!==expectedRevision) || !a.jobIds.includes(job.row.job_id)
       || !a.recipientHashes.includes(job.row.recipient_hash) || !a.categories.includes(job.value.category)) throw communityFailure('COMMUNITY_ACTIVATION_REQUIRED',409);
+    if(executor?.enabled) {
+      const bound=a.approvals?.find(v=>v.jobId===job.row.job_id);
+      if(session.tenantId!==executor.tenantId || a.executorId!==executor.id || a.sessionBinding!==digest(['community-executor-session-v1',sessionProof(session).id])
+        || !bound || bound.bodyHash!==digest(job.value.body) || bound.recipientHash!==job.row.recipient_hash || bound.category!==job.value.category
+        || job.row.state==='approved' && bound.revision!==job.row.revision)throw communityFailure('COMMUNITY_ACTIVATION_REQUIRED',409);
+    }
     return record;
   }
   // Preparation is deliberately not exposed by BFF. A later explicitly
   // approved operator activation can use this finite, strict internal API.
-  async function prepareActivation(session,raw,revision=null) {
+  async function prepareActivation(session,raw,revision=null,{assertSession=()=>owner(session),extra={},persist=null}={}) {
     owner(session);
     const keys=['jobIds','recipientHashes','categories','startsAt','expiresAt','dailyLimit','cumulativeLimit','enabled'];
     if (!raw || Object.keys(raw).sort().join(',')!==keys.sort().join(',') || typeof raw.enabled!=='boolean'
@@ -42,10 +48,73 @@ export function createCommunityDelivery({store,community,outbox,requireTenantSes
       const job=await store.loadJob(session.tenantId,id);
       if (!job?.value || job.row.state!=='approved' || !raw.recipientHashes.includes(job.row.recipient_hash) || !raw.categories.includes(job.value.category)) throw communityFailure('COMMUNITY_ACTIVATION_INVALID');
     }
-    return store.saveRecord(session.tenantId,'policy','activation',revision,{...raw,activationId:randomUUID(),tenantId:session.tenantId,subjectId:session.subjectId});
+    assertSession();owner(session);
+    const value={...extra,...raw,activationId:randomUUID(),tenantId:session.tenantId,subjectId:session.subjectId};
+    return persist ? persist(value) : store.saveRecord(session.tenantId,'policy','activation',revision,value);
   }
+  // Control-plane preparation never grants executor authority. Beta provider
+  // transport remains read-only, even when a finite scope is recorded.
+  async function controlStatus(session) {
+    owner(session);
+    if(!store)throw communityFailure('COMMUNITY_STORAGE_UNAVAILABLE',503);
+    const record=await store.loadRecord(session.tenantId,'policy','activation'),a=record.value;
+    if (a && (a.tenantId!==session.tenantId || a.subjectId!==session.subjectId)) throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);
+    const connected=accepted && executor?.enabled===true && session.tenantId===executor.tenantId;
+    const bound=connected && a?.executorId===executor.id && a.sessionBinding===digest(['community-executor-session-v1',sessionProof(session).id]);
+    const settings=connected && a?.enabled?await community.controls(session):null;
+    const blocked=settings && (!settings.policy.enabled || settings.policy.paused || settings.killSwitch || settings.revision!==a.policyRevision);
+    const state=!a?'empty':a.expiresAt<=now()?'expired':a.preparationPaused?'paused':a.enabled ? bound ? blocked?'blocked':a.startsAt>now()?'scheduled':'active' : 'executor_authority_unverified' : 'prepared';
+    return {revision:record.revision,state,executorConnected:Boolean(connected),liveDispatchEnabled:state==='active',
+      reason:connected?'COMMUNITY_FINITE_OWNER_AUTHORITY_REQUIRED':'COMMUNITY_EXECUTOR_NOT_CONNECTED',
+      scope:a?{jobIds:a.jobIds,startsAt:a.startsAt,expiresAt:a.expiresAt,dailyLimit:a.dailyLimit,cumulativeLimit:a.cumulativeLimit}:null};
+  }
+  async function control(session,body,{assertSession=()=>owner(session)}={}) {
+    owner(session);
+    if(!store)throw communityFailure('COMMUNITY_STORAGE_UNAVAILABLE',503);
+    if (!body || typeof body!=='object' || !['prepare','pause','activate'].includes(body.action)) throw communityFailure('COMMUNITY_ACTIVATION_INVALID');
+    const keys=body.action==='pause'?['action','revision']:body.action==='activate'?['action','revision','acknowledgement']:['action','revision','jobIds','startsAt','expiresAt','dailyLimit','cumulativeLimit'];
+    if(Object.keys(body).sort().join(',')!==keys.sort().join(',') || !(body.revision===null || typeof body.revision==='string' && /^[a-f0-9-]{36}$/.test(body.revision))) throw communityFailure('COMMUNITY_ACTIVATION_INVALID');
+    const record=await store.loadRecord(session.tenantId,'policy','activation');
+    if(record.revision!==body.revision)throw communityFailure('COMMUNITY_STATE_CHANGED',409);
+    if(record.value && (record.value.subjectId!==session.subjectId || record.value.tenantId!==session.tenantId))throw communityFailure('COMMUNITY_OWNER_REQUIRED',403);
+    if(body.action==='pause') {
+      if(!record.value)throw communityFailure('COMMUNITY_ACTIVATION_REQUIRED',409);
+      assertSession();owner(session);
+      await store.saveRecord(session.tenantId,'policy','activation',body.revision,{...record.value,enabled:false,preparationPaused:true});
+    } else if(body.action==='activate') {
+      if(!accepted || !executor?.enabled || session.tenantId!==executor.tenantId)throw communityFailure('COMMUNITY_EXECUTOR_REQUIRED',503);
+      if(body.acknowledgement!=='exact-reviewed-scope-v1')throw communityFailure('COMMUNITY_ACTIVATION_ACK_REQUIRED',400);
+      const a=record.value;
+      if(!a || a.enabled || a.preparationPaused || a.executorId!==executor.id || a.expiresAt<=now() || !Array.isArray(a.approvals) || !a.approvals.length)throw communityFailure('COMMUNITY_ACTIVATION_REQUIRED',409);
+      const settings=await community.controls(session);
+      if(settings.revision!==a.policyRevision || !settings.policy.enabled || settings.policy.paused || settings.killSwitch)throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
+      for(const approval of a.approvals){
+        const job=await store.loadJob(session.tenantId,approval.jobId);
+        if(!job || job.row.state!=='approved' || job.row.revision!==approval.revision || digest(job.value.body)!==approval.bodyHash)throw communityFailure('COMMUNITY_RECHECK_REQUIRED',409);
+        await community.deliveryCheck(session,job);
+      }
+      assertSession();owner(session);
+      const proof=sessionProof(session);
+      await store.saveActivation(session,body.revision,{...a,enabled:true,sessionBinding:digest(['community-executor-session-v1',proof.id])},
+        {sessionProof:proof,policyRevision:a.policyRevision,approvals:a.approvals});
+    } else {
+      if(!Array.isArray(body.jobIds) || !body.jobIds.length || body.jobIds.length>25 || !body.jobIds.every(hex) || new Set(body.jobIds).size!==body.jobIds.length)throw communityFailure('COMMUNITY_ACTIVATION_INVALID');
+      const jobs=[];
+      for(const id of body.jobIds){const job=await store.loadJob(session.tenantId,id);if(!job?.value || job.row.state!=='approved')throw communityFailure('COMMUNITY_ACTIVATION_INVALID');jobs.push(job);}
+      const scoped=accepted && executor?.enabled && session.tenantId===executor.tenantId;
+      const settings=scoped?await community.controls(session):null;
+      const approvals=jobs.map(j=>({jobId:j.row.job_id,revision:j.row.revision,bodyHash:digest(j.value.body),recipientHash:j.row.recipient_hash,category:j.value.category}));
+      const extra=scoped?{executorId:executor.id,policyRevision:settings.revision,approvals}:{};
+      assertSession();owner(session);
+      await prepareActivation(session,{enabled:false,jobIds:body.jobIds,recipientHashes:[...new Set(jobs.map(j=>j.row.recipient_hash))],categories:[...new Set(jobs.map(j=>j.value.category))],
+        startsAt:body.startsAt,expiresAt:body.expiresAt,dailyLimit:body.dailyLimit,cumulativeLimit:body.cumulativeLimit},body.revision,{assertSession,extra,
+        persist:scoped?value=>store.saveActivation(session,body.revision,value,{sessionProof:sessionProof(session),policyRevision:settings.revision,approvals}):null});
+    }
+    assertSession();return controlStatus(session);
+  }
+
   async function scheduleTenant(session) {
-    if (!accepted || !store || !sendQueue) return {queued:0};
+    if (!accepted || !store || !sendQueue || executor?.enabled && session.tenantId!==executor.tenantId) return {queued:0};
     owner(session);
     const configured=await store.loadRecord(session.tenantId,'policy','activation');
     const cursor=await store.loadRecord(session.tenantId,'plan','delivery-cursor');
@@ -76,9 +145,10 @@ export function createCommunityDelivery({store,community,outbox,requireTenantSes
     if (!accepted || !store || !outbox) return {state:'disabled'};
     if (typeof workId!=='string' || !/^work-community-delivery-[a-f0-9]{64}$/.test(workId)) throw communityFailure('COMMUNITY_WORK_INVALID');
     let job=await store.findDelivery(workId.slice('work-community-delivery-'.length));
-    if (!job || terminal.has(job.row.state)) return {state:'completed'};
+    if (!job || executor?.enabled && job.row.tenant_id!==executor.tenantId || terminal.has(job.row.state)) return {state:'completed'};
     if (job.row.state==='review') return {state:'completed'};
     if (job.row.lease_until>now()) return {state:'busy'};
+    if(executor?.enabled){const configured=await store.loadRecord(job.row.tenant_id,'policy','activation');if(configured.value?.executorId!==executor.id)return{state:'disabled'};}
     const session=await requireTenantSession(job.row.tenant_id);owner(session);
     const sessionHash=digest(['community-outbox-v1',session.tenantId,session.subjectId,job.row.job_id]);
     let claimedContact=null;
@@ -149,5 +219,5 @@ export function createCommunityDelivery({store,community,outbox,requireTenantSes
       await store.transition(current,'suppressed');return {state:'completed',delivery:'suppressed'};
     }
   }
-  return Object.freeze({prepareActivation,scheduleTenant,process});
+  return Object.freeze({prepareActivation,controlStatus,control,scheduleTenant,process});
 }

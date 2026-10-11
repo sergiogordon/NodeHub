@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readMigrations } from './storage/migration-fixtures.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { COMMUNITY_TEMPLATES } from './broadcast-community-policy.mjs';
 
 // Real workerd + disposable D1; every external destination is forbidden.
@@ -62,7 +63,7 @@ test('community review uses encrypted D1 CAS and durable tenant isolation in wor
   assert.equal((await call()).body.code,'STORAGE_DECRYPT_FAILED');
 });
 
-test('community delivery and final session/contact fence use real workerd D1 and one intercepted provider POST', {timeout:60000},async t=>{
+test('community delivery and scoped authority/final fences use real workerd D1 and intercepted provider POSTs', {timeout:60000},async t=>{
   const config=await readFile(new URL('../wrangler.jsonc',import.meta.url),'utf8');
   const compatibilityDate=config.match(/"compatibility_date"\s*:\s*"([0-9-]+)"/)[1];
   const compatibilityFlags=JSON.parse(config.match(/"compatibility_flags"\s*:\s*(\[[^\]]*\])/)[1]);
@@ -97,14 +98,14 @@ test('community delivery and final session/contact fence use real workerd D1 and
       }};
       const community=createBroadcastCommunity({store,now,knowledge:createCommunityKnowledge({service:knowledgeService,retrieve:retrieveKnowledge}),assertOwner:()=>{},loadTarget:target,loadConversation:conversation,
         loadSupportState:async()=>false,defaultEnabledTenantId:session.tenantId});
-      const delivery=createCommunityDelivery({store,community,now,accepted:url.pathname!=='/disabled',
+      const delivery=createCommunityDelivery({store,community,now,accepted:url.pathname!=='/disabled',executor:url.pathname.includes('scoped')?{enabled:true,tenantId:session.tenantId,id:'production-workerd-v1'}:null,
         outbox:createD1MessagingOutbox({db:env.DB,storageKey:'ab'.repeat(32),now}),requireTenantSession:async()=>session,
         assertTenantSession:()=>{},assertOwner:()=>{},sessionProof:()=>({id:'${handle}'}),readOwnedMessagingTarget:target,readMessagingConversation:conversation,
         request:async(path,options)=>{
           const res=await fetch('https://community-provider.invalid'+path,{method:options.method,headers:{'content-type':'application/json',authorization:'Bearer '+options.accessToken},body:JSON.stringify(options.body)});
           if(!res.ok)throw new Error('Synthetic response loss');return res.json();
         }});
-      if(url.pathname==='/prepare'){
+      if(url.pathname==='/prepare' || url.pathname==='/prepare-scoped'){
         const latest=await knowledgeService.status(session);
         if(!latest.active){
           const draft=await knowledgeService.command(session,{action:'save',revision:latest.revision,text:'Reviewed runtime connection advice.'});
@@ -113,6 +114,11 @@ test('community delivery and final session/contact fence use real workerd D1 and
         const preview=await community.command(session,{action:'preview',licenseId:body.licenseId});
         const job=await community.command(session,{action:'review',jobId:preview.jobId,revision:preview.revision,decision:'approve'});
         const prior=await store.loadRecord(session.tenantId,'policy','activation');
+        if(url.pathname==='/prepare-scoped'){
+          const prepared=await delivery.control(session,{action:'prepare',revision:prior.revision,jobIds:[job.jobId],startsAt:now(),expiresAt:now()+1800000,dailyLimit:2,cumulativeLimit:1});
+          const active=await delivery.control(session,{action:'activate',revision:prepared.revision,acknowledgement:'exact-reviewed-scope-v1'});
+          return Response.json({job,active});
+        }
         await delivery.prepareActivation(session,{enabled:true,jobIds:[job.jobId],recipientHashes:[job.contactId],categories:[job.category],startsAt:now(),expiresAt:now()+86400000,dailyLimit:5,cumulativeLimit:20},prior.revision);
         return Response.json(job);
       }
@@ -134,7 +140,7 @@ test('community delivery and final session/contact fence use real workerd D1 and
       return new Response('Synthetic loss after commit',{status:502});
     }}));
   t.after(()=>runtime.dispose());const db=await runtime.getD1Database('DB');
-  for(const migration of readMigrations())for(const sql of migration.sql.replace(/^[ \t]*--.*$/gm,'').split(';').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
+  for (const sql of readD1MigrationStatements()) await db.prepare(sql).run();
   const wallet='0x'+'bc'.repeat(20),stamp=new Date(now).toISOString();
   await db.prepare("INSERT INTO accounts (id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES (?,'synthetic-uno',?,'free',?,?)").bind(tenant,wallet,stamp,stamp).run();
   await db.prepare("INSERT INTO sessions (id,account_id,unetwork_subject,wallet_address,chain_id,origin,encrypted_access_token,encrypted_refresh_token,access_expires_at,expires_at,created_at,updated_at) VALUES (?,?,'synthetic-uno',?,1,'http://localhost:5173','synthetic-encrypted','synthetic-encrypted',?,?,?,?)").bind(handle,tenant,wallet,now+3600000,now+3600000,stamp,stamp).run();
@@ -146,12 +152,34 @@ test('community delivery and final session/contact fence use real workerd D1 and
   const results=await Promise.all([call('/dispatch',{jobId:a.jobId}),call('/dispatch',{jobId:a.jobId})]);
   assert.ok(results.some(r=>r.delivery==='verified'));assert.equal(sends,1);
   assert.equal((await call('/dispatch',{jobId:a.jobId})).state,'completed');assert.equal(sends,1);
+  const scoped=await call('/prepare-scoped',{licenseId:'license-runtime-scoped'});assert.equal(scoped.active.state,'active');assert.equal(scoped.active.liveDispatchEnabled,true);
+  const scopedResults=await Promise.all([call('/dispatch-scoped',{jobId:scoped.job.jobId}),call('/dispatch-scoped',{jobId:scoped.job.jobId})]);
+  assert.ok(scopedResults.some(r=>r.delivery==='verified'));assert.equal(sends,2);
+  await call('/dispatch-scoped',{jobId:scoped.job.jobId});assert.equal(sends,2);
   const b=await call('/prepare',{licenseId:'license-runtime-b'});
-  assert.equal((await call('/dispatch?race=mute',{jobId:b.jobId})).delivery,'suppressed');assert.equal(sends,1);
+  assert.equal((await call('/dispatch?race=mute',{jobId:b.jobId})).delivery,'suppressed');assert.equal(sends,2);
   assert.equal((await call('/disabled',{jobId:b.jobId})).state,'disabled');
   const c=await call('/prepare',{licenseId:'license-runtime-c'});
-  assert.equal((await call('/dispatch?race=knowledge',{jobId:c.jobId})).delivery,'suppressed');assert.equal(sends,1);
-  const status=await call('/');assert.equal(status.liveDispatchEnabled,false);assert.equal(status.metrics.verified,1);
+  assert.equal((await call('/dispatch?race=knowledge',{jobId:c.jobId})).delivery,'suppressed');assert.equal(sends,2);
+  const status=await call('/');assert.equal(status.liveDispatchEnabled,false);assert.equal(status.metrics.verified,2);
   const rows=await db.prepare('SELECT payload FROM community_jobs UNION ALL SELECT payload FROM messaging_outbox').all();
   assert.doesNotMatch(JSON.stringify(rows.results),/synthetic-access|Welcome|confirmationId/);
 });
+
+function readD1MigrationStatements({ excludePrefixes = [] } = {}) {
+  const scratch = new DatabaseSync(':memory:');
+  const output = [];
+  try {
+    for (const migration of readMigrations().filter(m => !excludePrefixes.some(prefix => m.name.startsWith(prefix)))) {
+      let start = 0, lastError;
+      for (let i = 0; i < migration.sql.length; i++) {
+        if (migration.sql[i] !== ';') continue;
+        const candidate = migration.sql.slice(start, i + 1);
+        try { scratch.prepare(candidate); } catch (error) { lastError = error; continue; }
+        scratch.exec(candidate); output.push(candidate); start = i + 1; lastError = null;
+      }
+      if (migration.sql.slice(start).replace(/--[^\n]*/g, '').trim()) throw lastError ?? Error('MIGRATION_SQL_INCOMPLETE');
+    }
+    return output;
+  } finally { scratch.close(); }
+}

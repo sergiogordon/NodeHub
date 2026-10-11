@@ -6,6 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer as createProbe } from 'node:net';
 import { createServer as createViteServer } from 'vite';
 import { createBroadcastCommunity } from '../server/broadcast-community.mjs';
+import { createCommunityDelivery } from '../server/broadcast-community-delivery.mjs';
 import { createMessagingBroadcast } from '../server/license-broadcast.mjs';
 import { createD1BroadcastCommunityStore } from '../server/storage/d1-broadcast-community-store.mjs';
 import { createSqliteD1 } from '../server/storage/d1-sqlite-shim.mjs';
@@ -37,7 +38,10 @@ const vite=await createViteServer({cacheDir:out+'/vite-cache',server:{host:'127.
   if(!url.pathname.startsWith('/api/licenses/messaging/broadcast/')){next();return;}
   try {
     let data;
-    if(url.pathname.endsWith('/community/summary'))data=await community.summary(session);
+    if(url.pathname.endsWith('/community/activation')) {
+      const delivery=createCommunityDelivery({store:createD1BroadcastCommunityStore({db,storageKey:'ab'.repeat(32)}),community,assertOwner:()=>{},assertTenantSession:()=>{}});
+      if(req.method==='POST'){let body='';for await(const chunk of req)body+=chunk;data=await delivery.control(session,JSON.parse(body));}else data=await delivery.controlStatus(session);
+    } else if(url.pathname.endsWith('/community/summary'))data=await community.summary(session);
     else if(url.pathname.endsWith('/community/audience'))data=await community.readAudience(session,{},url.searchParams.get('cursor'));
     else if(url.pathname.endsWith('/community')){
       if(req.method==='POST'){let body='';for await(const chunk of req)body+=chunk;data=await community.command(session,JSON.parse(body));}else data=await community.status(session);
@@ -82,16 +86,34 @@ try{
       await section.getByLabel('Pause community planning',{exact:true}).check();await section.getByRole('button',{name:'Save community controls',exact:true}).click();await section.getByText('Planning paused',{exact:true}).waitFor();
       await section.getByLabel('Pause community planning',{exact:true}).uncheck();await section.getByRole('button',{name:'Save community controls',exact:true}).click();await section.getByText('All enrolled ULOs included',{exact:true}).waitFor();
     });
+    await check(`${width}: reusable broadcast approval and unsaved text survive navigation`,async()=>{
+      await view(page,'Broadcast').click();await section.getByLabel('Reusable message',{exact:true}).fill('Welcome to {{license_name}}! Reply here for setup help.');
+      await view(page,'Recipients').click();assert.equal(await section.getByRole('button',{name:'Check community audience',exact:true}).isDisabled(),true);
+      await section.getByRole('button',{name:'Return to unsaved broadcast',exact:true}).click();
+      assert.equal(await section.getByLabel('Reusable message',{exact:true}).inputValue(),'Welcome to {{license_name}}! Reply here for setup help.');
+      await section.getByRole('button',{name:'Approve reusable broadcast',exact:true}).click();await section.getByText('Reusable broadcast approved.',{exact:false}).waitFor();
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      const broadcastPath=`${out}/community-broadcast-${width}.png`;await page.screenshot({path:broadcastPath,fullPage:true,animations:'disabled'});report.screenshots.push(broadcastPath);
+    });
     await view(page,'Recipients').click();await section.getByRole('button',{name:'Check community audience',exact:true}).click();await section.getByRole('button',{name:'Prepare this community page',exact:true}).waitFor();
     await check(`${width}: separate recipient workflow prepares useful and suppressed checks`,async()=>{
       await section.getByRole('button',{name:'Prepare this community page',exact:true}).click();await section.getByText('Checked 2 community opportunities.',{exact:false}).waitFor();
-      await view(page,'Review queue').click();assert.match(await section.textContent(),/recent enrollment/);assert.match(await section.textContent(),/first nonresponse cooldown/);assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),1);
+      await view(page,'Review queue').click();assert.match(await section.textContent(),/Welcome to Synthetic license-first! Reply here for setup help\./);assert.match(await section.textContent(),/Approved reusable broadcast/);assert.match(await section.textContent(),/recent enrollment/);assert.match(await section.textContent(),/first nonresponse cooldown/);assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),1);
     });
     await check(`${width}: unread Messages alert opens the standalone review queue`,async()=>{
       await navigate(page,'Messages',width);const link=page.getByRole('link',{name:'Community Manager reviews (1)',exact:true});await link.waitFor();assert.equal(await link.getAttribute('href'),'#/community-manager');await link.click();
       await page.getByRole('heading',{name:'Community Manager',exact:true}).waitFor();await section.getByRole('button',{name:'Approve for QA',exact:true}).waitFor();assert.equal(await view(page,'Review queue').getAttribute('aria-pressed'),'true');
     });
     await check(`${width}: approval remains QA with no delivery control`,async()=>{await section.getByRole('button',{name:'Approve for QA',exact:true}).click();await section.getByText('QA review recorded. Delivery remains disabled.',{exact:true}).waitFor();assert.equal(await section.getByRole('button',{name:'Approve for QA',exact:true}).count(),0);assert.equal(await section.getByRole('heading',{name:'Review queue and recent checks',exact:true}).evaluate(n=>n===document.activeElement),true);});
+    await check(`${width}: owner prepares a disabled finite scope, sees caps/expiry and pauses without dispatch`,async()=>{
+      await view(page,'Activation').click();await section.getByText('Preparation: empty. Delivery disabled.',{exact:false}).waitFor();
+      await section.getByRole('checkbox',{name:/Synthetic license-first/}).check();await section.getByRole('button',{name:'Save disabled preparation',exact:true}).click();
+      await section.getByText('Preparation: prepared. Delivery disabled.',{exact:false}).waitFor();assert.match(await section.textContent(),/daily cap 1, total cap 1/);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      const activationPath=`${out}/community-activation-${width}.png`;await page.screenshot({path:activationPath,fullPage:true,animations:'disabled'});report.screenshots.push(activationPath);
+      await section.getByRole('button',{name:'Pause preparation',exact:true}).click();await section.getByText('Preparation: paused. Delivery disabled.',{exact:false}).waitFor();
+      await view(page,'Review queue').click();
+    });
     await check(`${width}: immediate mute preserves unsaved customizations`,async()=>{
       await view(page,'Settings').click();await section.getByLabel('Unanswered first message (days)',{exact:true}).fill('8');await view(page,'Review queue').click();
       await section.locator('li.community-review-item').filter({hasText:'Synthetic license-first'}).getByRole('button',{name:'Mute ULO',exact:true}).click();await section.getByText('Recipient protections saved immediately.',{exact:true}).waitFor();

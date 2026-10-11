@@ -1,0 +1,21 @@
+# Curated Community Manager production candidate
+
+Base: `945f49c0d2858e148c2ac53e9e02fae7146d7cf4`. This is a narrow production patch, not the combined beta tree. It adds reusable owner-approved broadcast wording and safe literal license-name personalization, finite explicit owner activation controls, durable approval/session/policy CAS, and a production-only single-tenant executor using existing cron/queue/outbox machinery.
+
+Production BFF changes are limited to one executor import, delivery/planner configuration, the authenticated `/api/licenses/messaging/broadcast/community/activation` GET/POST route, and truthful executor status on Community Manager responses. Generation remains unavailable: no private beta generation service, consent registry, new provider credential path, or inference integration is imported. Community's own knowledge selection uses the inclusive last72h; complete conversation history remains available for STOP/support/contact/cooldown safety. Shared Support remains48h exactly as production945.
+
+Protected production source stays byte-identical: License Pass implementation/policy/cap-one/provider/widget; auth/read/source contracts; provider HTTP and client; Support context/provider code; Cloudflare Worker and runtime scheduling boundary; beta transport; wrangler, package files, migration files. Existing preservation tests enforce the frozen protected-source hashes. A separate additive reviewed graph manifest pins only the exact Community Manager delta to945; older baseline/pilot/private manifests remain untouched. The executor newly imports beta-policy, but that dependency retains exactly the945 bytes. No config flag is enabled by this patch.
+
+## Existing schema requirements
+
+No migration is added or needed. Existing migrations `0023_broadcast_community.sql` and `0024_community_delivery_reservations.sql` provide encrypted community_records/jobs/model_reservations/delivery_reservations. Activation is the existing community_records key `(tenant_id,'policy','activation')`; approved reusable wording is encrypted in the existing owner policy payload. The authority SQL also needs existing sessions/accounts, and final dispatch uses existing luna_knowledge and messaging outbox tables. The release owner independently read production schema and confirmed0023/0024 ledger/tables with zero rows written; their evidence is `audit/community-executor-production-schema.json` in their own coordinator checkout.
+
+## Separate runtime acceptance
+
+This candidate remains runtime-off. Source implementation and synthetic acceptance do not authorize customers to receive messages. Sole release owner must review this exact package before any off-state rollout. Later executor enablement requires all explicit production gates in `server/community-production-executor.mjs`, exact canonical origin, exact reviewed tenant, stable executor identity, live mode, D1 and existing queue binding. No broad fallback exists. Beta cannot satisfy the executor gate and retains read-only transport/scheduler exclusion.
+
+Then the owner must select a legitimately eligible recipient, approve the actual personalized text, prepare a scope of at most25 approved jobs/recipients with1..25 daily/cumulative limits and at most24h expiry, explicitly acknowledge `exact-reviewed-scope-v1`, and remain within existing consent, support, STOP/mute, contact/cooldown and calendar gates. Original durable session remains authority; logout, owner policy/review change, expiry, pause, kill switch or executor identity change stops new sends. Response loss triggers readback rather than another POST. No activation record, live flag, campaign, migration, paid call or customer message was created during this work.
+
+## Candidate verification evidence
+
+Final focused deterministic suite:110/110 pass, including real workerd/D1 authority CAS, tenant/session/review races, scoped planner, uncertain-send readback and duplicate suppression. Browser acceptance:55 checks passed at375/768/1280/1440,25 screenshots, zero browser errors. Exact-byte preservation evidence confirms85 protected production files unchanged. Independent review found no remaining blockers;4 preservation tests and2 executor gate tests were independently rerun after the final corrections. Fullverify results and package identity are recorded in the delivered manifest.
