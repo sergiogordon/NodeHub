@@ -23,6 +23,22 @@ export function createD1BroadcastCommunityStore({ db, storageKey, now = Date.now
     changed(result);
     return { revision: r.revision, value };
   }
+  // Authority creation linearizes in one SQL statement after encryption.
+  // Durable logout, changed owner policy or withdrawn review blocks the write.
+  async function saveActivation(session,previous,value,{sessionProof,policyRevision,approvals}={}) {
+    if(!sessionProof || !/^[A-Za-z0-9_-]{43}$/.test(sessionProof.id??'') || !Array.isArray(approvals) || !approvals.length || approvals.length>25)throw communityFailure('COMMUNITY_SESSION_FENCE_REQUIRED',503);
+    const tenant=session.tenantId,r={tenant_id:tenant,kind:'policy',record_key:'activation',revision:randomUUID(),updated_at:now()};
+    const payload=await sealString(await key,JSON.stringify(value),recordAad(r));
+    const sql=`EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.id=? AND s.account_id=? AND s.unetwork_subject=? AND s.expires_at>? AND s.access_expires_at>? AND a.status='active' AND a.unetwork_subject=? AND a.wallet_address=lower(s.wallet_address))
+      AND (SELECT revision FROM community_records WHERE tenant_id=? AND kind='policy' AND record_key='owner') IS ?
+      ${approvals.map(()=>"AND EXISTS(SELECT 1 FROM community_jobs WHERE tenant_id=? AND job_id=? AND revision=? AND state='approved' AND policy_revision IS ?)").join(' ')}`;
+    const bindings=[sessionProof.id,tenant,session.subjectId,now(),now()+30000,session.subjectId,tenant,policyRevision,
+      ...approvals.flatMap(j=>[tenant,j.jobId,j.revision,policyRevision])];
+    const result=previous===null
+      ? await db.prepare(`INSERT INTO community_records (tenant_id,kind,record_key,revision,updated_at,payload) SELECT ?,?,?,?,?,? WHERE ${sql} ON CONFLICT DO NOTHING`).bind(tenant,'policy','activation',r.revision,r.updated_at,payload,...bindings).run()
+      : await db.prepare(`UPDATE community_records SET revision=?,updated_at=?,payload=? WHERE tenant_id=? AND kind='policy' AND record_key='activation' AND revision=? AND ${sql}`).bind(r.revision,r.updated_at,payload,tenant,previous,...bindings).run();
+    changed(result);return {revision:r.revision,value};
+  }
   const decode = async r => r ? { row: r, value: r.payload === null ? null : JSON.parse(await openString(await key, r.payload, jobAad(r))) } : null;
   const loadJob = async (tenant, id) => decode(await db.prepare('SELECT * FROM community_jobs WHERE tenant_id = ? AND job_id = ?').bind(tenant, id).first());
   async function recipientStatus(tenant, recipient) {
@@ -168,6 +184,6 @@ export function createD1BroadcastCommunityStore({ db, storageKey, now = Date.now
         r.tenant_id,r.recipient_hash,contactRevision,r.tenant_id,activationRevision,sessionProof.id,r.tenant_id,subjectId,now(),now()+30000,subjectId,...knowledge.bindings).run());
     return {row:r,value:job.value};
   }
-  return Object.freeze({ loadRecord, saveRecord, loadJob, putJob, recipientStatus, transition, claimReview, list, metrics, reserveModel, planTenants, findPlan,
+  return Object.freeze({ loadRecord, saveRecord, saveActivation, loadJob, putJob, recipientStatus, transition, claimReview, list, metrics, reserveModel, planTenants, findPlan,
     findDelivery,deliveryCandidate,reserveDelivery,claimDeliveryContact,fenceDelivery });
 }

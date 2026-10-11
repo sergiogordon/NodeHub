@@ -58,6 +58,7 @@ export function assertBetaSafety(env) {
   };
   if (env.OWNER_BETA_OCR_ENABLED === "1" && (typeof env.OWNER_BETA_OCR?.extract !== "function" || env.GOOGLE_VISION_SERVICE_ACCOUNT_JSON)) throw new Error("BETA_UNSAFE_CONFIGURATION");
   if (Object.entries(safe).some(([key, value]) => env[key] !== value)
+    || env.NODEHUB_COMMUNITY_EXECUTOR_APPROVED === "1" || env.NODEHUB_COMMUNITY_DELIVERY === "1"
     || env.BFF_LOCAL_AUTH === "1" || env.BFF_DEMO_SESSION === "1") throw new Error("BETA_UNSAFE_CONFIGURATION");
 }
 

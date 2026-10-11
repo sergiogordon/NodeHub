@@ -1,5 +1,9 @@
 # Community Manager finite control handoff
 
+The follow-up [scoped production executor implementation](community-production-executor-handoff.md)
+now supplies the production authority/dispatch wiring described below. This file
+records the earlier disabled-preparation package; follow-up runtime flags remain off.
+
 Base: e6b7e0d941615d117a29a92d436b12342c62bcc8 (combined beta, preserved).
 
 The owner can review/approve recipient messages, then open **Activation** to select

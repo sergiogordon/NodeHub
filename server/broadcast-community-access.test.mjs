@@ -43,6 +43,9 @@ async function denied(h, status, code) {
   const r = await h.call(route, { action: 'preview', licenseId: 'knowledge-license' });
   assert.equal(r.status, status, JSON.stringify(r.body));
   if (code) assert.equal(r.body.error.code, code);
+  const authority=await h.call(route+'/activation',{action:'activate',revision:null,acknowledgement:'exact-reviewed-scope-v1'});
+  assert.equal(authority.status,status,JSON.stringify(authority.body));
+  if(code)assert.equal(authority.body.error.code,code);
   assert.equal(h.state.calls.length, 0);
 }
 

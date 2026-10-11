@@ -2,14 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { createBffRequestHandler } from "./bff.mjs";
+import { createCloudflareRuntime } from './runtime/cloudflare-runtime.mjs';
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
-const origin='http://localhost:5173';
+const defaultOrigin='http://localhost:5173';
 const fixtureClocks=new WeakSet();
 const route='/api/licenses/messaging/broadcast/community';
 async function harness(t, gates = {}) {
+  const origin=gates.productionExecutor?'https://manage.unetworknodes.io':defaultOrigin;
   // A fixed local clock verifies binding and schedule without date drift.
   if (!fixtureClocks.has(t)) {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-07T12:00:00Z") });
@@ -17,8 +19,8 @@ async function harness(t, gates = {}) {
   }
   const account = privateKeyToAccount(generatePrivateKey());
   const db = createSqliteD1(); db.exec(readMigrationSql()); t.after(() => db.close());
-  const state = { owner: account.address, cookie: "", optedIn: true, archived: false, eligible: true, sends:0, modelRequests:0 };
-  const record = () => ({conversation:{id:'conversation-one',licenseId:'license-one',leaseId:'lease-one',unoUserId:'uno-one',uloUserId:'ulo-one',unoBlockedAt:null,uloBlockedAt:null,createdAt:'2026-10-06T00:00:00Z',updatedAt:'2026-10-06T00:00:00Z'},userRole:'uno',myOptIn:true,theirOptIn:state.optedIn,isArchived:false,hasMore:false,messages:[]});
+  const state = { owner: account.address, cookie: "", optedIn: true, archived: false, eligible: true, sends:0, modelRequests:0,queue:[],messages:[] };
+  const record = () => ({conversation:{id:'conversation-one',licenseId:'license-one',leaseId:'lease-one',unoUserId:'uno-one',uloUserId:'ulo-one',unoBlockedAt:null,uloBlockedAt:null,createdAt:'2026-10-06T00:00:00Z',updatedAt:'2026-10-06T00:00:00Z'},userRole:'uno',myOptIn:true,theirOptIn:state.optedIn,isArchived:false,hasMore:false,messages:state.messages});
   const upstreamFetch = async (url, options = {}) => {
     const parsed = new URL(url);
     if (parsed.hostname === "api.openai.com") { state.modelRequests++;assert.fail("Community review must not use paid inference"); }
@@ -38,10 +40,11 @@ async function harness(t, gates = {}) {
     if (parsed.pathname.endsWith("messaging_conversations_list")) return Response.json([{ id: "conversation-one", licenseId: gates.summaryLicenseId ?? "license-one", unoUserId: "uno-one" }]);
     if (parsed.pathname.endsWith("messaging_contact_eligibility_get")) return Response.json([{ activeLeaseId: "lease-one", conversationId: "conversation-one", isEligible: state.eligible, reason: state.eligible ? "OK" : "LEASE_RESTRICTED", unoUserId: "uno-one", uloUserId: "ulo-one", unoOptedIn: true, uloOptedIn: state.optedIn }]);
     if (parsed.pathname.endsWith("messaging_conversation_get")) return Response.json(record());
-    if (parsed.pathname.endsWith("messaging_send_message")) { state.sends++;assert.fail("Community QA must not send messages"); }
+    if (parsed.pathname.endsWith("messaging_send_message")) { state.sends++;if(!gates.productionExecutor)assert.fail("Community QA must not send messages");
+      const body=JSON.parse(options.body),message={id:'synthetic-sent-'+state.sends,conversationId:'conversation-one',senderUserId:'uno-one',body:body.body,sentAt:new Date(Date.now()).toISOString(),readAt:null};state.messages.push(message);return Response.json({message}); }
     throw new Error(`Unexpected network destination: ${parsed.hostname}${parsed.pathname}`);
   };
-  const env = { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: db };
+  const env = { NODE_ENV: gates.productionExecutor?"production":"development", ...(gates.productionExecutor?{NODEHUB_DEPLOYMENT:"cloudflare-workers",NODEHUB_RELEASE_CHANNEL:"production",AUTOMATION_QUEUE:{send:async body=>state.queue.push(body)}}:{}), BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_STORAGE_KEY: "ab".repeat(32), DB: db };
   let handler = createBffRequestHandler({ env, upstreamFetch });
   const call = async (path, body, requestOrigin = origin) => {
     const response = await runNodeHandler(handler, new Request(origin + path, { method: body === undefined ? "GET" : "POST", headers: { origin: requestOrigin, cookie: state.cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) }));
@@ -51,10 +54,10 @@ async function harness(t, gates = {}) {
   const challenge = await call("/api/auth/challenge", { address: account.address, chainId: 1 }); assert.equal(challenge.status, 200);
   const verified = await call("/api/auth/verify", { message: challenge.body.message, signature: await account.signMessage({ message: challenge.body.message }) }); assert.equal(verified.status, 200);
   const row = await db.prepare("SELECT id FROM accounts WHERE unetwork_subject = ?").bind("uno-one").first();
-  const restart = () => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "0", NODEHUB_COMMUNITY_REVIEW:"1", NODEHUB_COMMUNITY_DEFAULT_TENANT_ID:row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...gates.env }, upstreamFetch }); };
+  const restart = () => { handler = createBffRequestHandler({ env: { ...env, SUPPORT_ASSIST_ENABLED: "0", NODEHUB_COMMUNITY_REVIEW:"1", NODEHUB_COMMUNITY_DEFAULT_TENANT_ID:row.id, TYPESAFE_JEV_URL: "https://judge.example.test", TYPESAFE_JEV_API_KEY: "synthetic-judge-key", ...(gates.productionExecutor?{NODEHUB_COMMUNITY_EXECUTOR_TENANT_ID:row.id,NODEHUB_COMMUNITY_REVIEW_TENANT_ID:row.id,NODEHUB_COMMUNITY_EXECUTOR_ID:'production-community-v1',NODEHUB_COMMUNITY_EXECUTOR_APPROVED:'1',NODEHUB_COMMUNITY_DELIVERY:'1',NODEHUB_COMMUNITY_BACKGROUND:'1',NODEHUB_REVIEWED_MESSAGING:'1'}:{}),...gates.env }, upstreamFetch }); };
   restart();
   state.logout = () => call("/api/auth/logout", {});
-  return { call, state, db, restart, automation:()=>handler.automation };
+  return { call, state, db, restart, automation:()=>handler.automation,cloudflare:()=>createCloudflareRuntime({env,requestHandler:handler,assets:{fetch:async()=>new Response('synthetic')}}) };
 }
 
 test('authenticated BFF binds designated-owner defaults, durable Broadcasts audience and QA review without any dispatch/model',async t=>{
@@ -103,8 +106,8 @@ test('community HTTP boundary rejects CSRF, forged tenant, malformed commands/cu
 });
 test('logout removes community review access, owner gate is independent of live flags, and default Node remains inert',async t=>{
   const h=await harness(t);await h.state.logout();assert.equal((await h.call(route)).status,401);
-  const inert=createBffRequestHandler({env:{NODE_ENV:'development',BFF_MODE:'live',UNETWORK_ALLOWED_ORIGINS:origin},upstreamFetch:()=>assert.fail('no session must not read provider')});
-  const response=await runNodeHandler(inert,new Request(origin+route));assert.equal(response.status,401);
+  const inert=createBffRequestHandler({env:{NODE_ENV:'development',BFF_MODE:'live',UNETWORK_ALLOWED_ORIGINS:defaultOrigin},upstreamFetch:()=>assert.fail('no session must not read provider')});
+  const response=await runNodeHandler(inert,new Request(defaultOrigin+route));assert.equal(response.status,401);
 });
 
 test('owner review and environment flags cannot activate community delivery or its queue processor',async t=>{
@@ -182,4 +185,27 @@ test('activation controls remain owner-review gated and runtime/source-off canno
   const result=await h.call(route+'/activation');assert.equal(result.status,200);assert.equal(result.body.data.executorConnected,false);assert.equal(result.body.data.liveDispatchEnabled,false);
   const off=await harness(t,{env:{NODEHUB_COMMUNITY_REVIEW:'0'}});assert.equal((await off.call(route+'/activation')).status,503);
   assert.equal(h.state.sends,0);assert.equal(off.state.sends,0);
+});
+
+test('actual production BFF HTTP finite authority -> cron -> queue processor -> encrypted outbox receipt, no duplicate POST',async t=>{
+  const h=await harness(t,{productionExecutor:true}),path=route+'/activation';
+  assert.equal((await h.call(route)).body.data.executorAvailable,true);
+  const p=await h.call(route,{action:'preview',licenseId:'license-one'});assert.equal(p.status,200);
+  const reviewed=await h.call(route,{action:'review',jobId:p.body.data.jobId,revision:p.body.data.revision,decision:'approve'});assert.equal(reviewed.status,200);
+  const prepared=await h.call(path,{action:'prepare',revision:null,jobIds:[reviewed.body.data.jobId],startsAt:Date.now(),expiresAt:Date.now()+3600000,dailyLimit:1,cumulativeLimit:1});assert.equal(prepared.status,200,JSON.stringify(prepared.body));assert.equal(prepared.body.data.executorConnected,true);assert.equal(prepared.body.data.liveDispatchEnabled,false);
+  const body={action:'activate',revision:prepared.body.data.revision,acknowledgement:'exact-reviewed-scope-v1'};
+  assert.equal((await h.call(path,body,'https://foreign.example')).status,403);
+  const active=await h.call(path,body);assert.equal(active.status,200,JSON.stringify(active.body));assert.equal(active.body.data.state,'active');assert.equal(active.body.data.liveDispatchEnabled,true);
+  assert.equal((await h.call(path,body)).status,409);
+  h.restart();await h.cloudflare().scheduled();const queued=h.state.queue.find(m=>m.workId==='work-community-delivery-'+reviewed.body.data.jobId);assert.ok(queued);
+  let acked=0,retried=0;await h.cloudflare().queue({messages:[{body:queued,ack:()=>acked++,retry:()=>retried++}]});assert.equal(acked,1);assert.equal(retried,0);assert.equal(h.state.sends,1);
+  h.restart();await h.automation().process(queued.workId);assert.equal(h.state.sends,1);
+  const status=await h.call(route);assert.equal(status.body.data.jobs[0].state,'verified');
+  const outbox=await h.db.prepare("SELECT state FROM messaging_outbox").all();assert.ok(outbox.results.some(r=>r.state==='verified'));
+  assert.equal(h.state.modelRequests,0);
+});
+test('beta-style BFF authority request fails closed even after preparation and flags cannot broaden tenant',async t=>{
+  const h=await harness(t),path=route+'/activation';
+  assert.equal((await h.call(path,{action:'activate',revision:null,acknowledgement:'exact-reviewed-scope-v1'})).status,503);
+  assert.equal(h.state.sends,0);
 });

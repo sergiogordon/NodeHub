@@ -19,7 +19,7 @@ import { communityGenerationContext } from './community-context-window.mjs';
 
 const NOW=Date.parse('2026-10-07T12:00:00Z'),hash=v=>createHash('sha256').update(v).digest('hex');
 const failure=code=>Object.assign(new Error(code),{code,status:409});
-async function harness(t,{decorateStore,tenantKnowledge=false}={}) {
+async function harness(t,{decorateStore,tenantKnowledge=false,scoped=false,executorId='production-community-v1'}={}) {
   const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());
   const session={tenantId:'acct_'+'1'.repeat(32),subjectId:'uno-delivery',accessToken:'synthetic-access'};
   const sessionId='s'.repeat(43),wallet='0x'+'ab'.repeat(20);
@@ -52,7 +52,7 @@ async function harness(t,{decorateStore,tenantKnowledge=false}={}) {
     readMessagingEligibility:async(s,id)=>[{...(await target(s,{licenseId:id})).eligibility,activeLeaseId:'lease-'+id,conversationId:'thread-'+id}]});
   const community=()=>createBroadcastCommunity({store:store(),assertOwner,knowledge,now:()=>state.now,defaultEnabledTenantId:session.tenantId,
     loadTarget:target,loadConversation:conversation,loadSupportState:async()=>state.support,audience:(ctx,cursor)=>broadcast.communityAudience(ctx,cursor)});
-  const delivery=(accepted=true)=>createCommunityDelivery({store:store(),community:community(),accepted,now:()=>state.now,
+  const delivery=(accepted=true,configuredExecutorId=executorId)=>createCommunityDelivery({store:store(),community:community(),accepted,executor:scoped?{enabled:true,tenantId:session.tenantId,id:configuredExecutorId}:null,now:()=>state.now,
     outbox:createD1MessagingOutbox({db,storageKey:'ab'.repeat(32),now:()=>state.now}),requireTenantSession,assertTenantSession,assertOwner,sessionProof:()=>({id:sessionId}),
     readOwnedMessagingTarget:target,readMessagingConversation:conversation,sendQueue:async m=>state.queue.push(m),
     request:async(path,options)=>{
@@ -350,4 +350,80 @@ test('control status never claims legacy enabled scope is deliverable, and HTTP 
   await h.delivery().control(h.session,{action:'pause',revision:status.revision});
   assert.equal((await h.delivery().scheduleTenant(h.session)).queued,0);
   assert.equal((await h.delivery().process(h.work(job))).delivery,'suppressed');assert.equal(h.state.sends,0);
+});
+
+async function scopedAuthority(h,job,patch={}) {
+  const prepared=await h.delivery().control(h.session,{action:'prepare',revision:null,jobIds:[job.jobId],startsAt:h.state.now,expiresAt:h.state.now+3600000,dailyLimit:1,cumulativeLimit:1,...patch});
+  const active=await h.delivery().control(h.session,{action:'activate',revision:prepared.revision,acknowledgement:'exact-reviewed-scope-v1'});
+  return {prepared,active};
+}
+test('scoped owner preparation/activation -> existing queue/outbox -> exact receipt and duplicate no-send',async t=>{
+  const h=await harness(t,{scoped:true}),job=await h.prepare();
+  const {prepared,active}=await scopedAuthority(h,job);assert.equal(prepared.executorConnected,true);assert.equal(prepared.liveDispatchEnabled,false);assert.equal(active.state,'active');assert.equal(active.liveDispatchEnabled,true);
+  assert.equal((await h.delivery().scheduleTenant(h.session)).queued,1);assert.equal(h.state.queue[0].workId,h.work(job));
+  assert.equal((await h.delivery().process(h.work(job))).delivery,'verified');assert.equal(h.state.sends,1);
+  assert.equal((await h.delivery().process(h.work(job))).state,'completed');assert.equal(h.state.sends,1);
+  const contact=await h.store().loadRecord(h.session.tenantId,'contact',job.contactId);assert.equal(contact.value.lastContactAt,h.state.now);
+});
+test('source/runtime-off fixture and beta-style no executor cannot activate; acknowledgement and finite scope are mandatory',async t=>{
+  const h=await harness(t,{scoped:true}),job=await h.prepare();
+  const p=await h.delivery().control(h.session,{action:'prepare',revision:null,jobIds:[job.jobId],startsAt:h.state.now,expiresAt:h.state.now+3600000,dailyLimit:1,cumulativeLimit:1});
+  await assert.rejects(h.delivery(false).control(h.session,{action:'activate',revision:p.revision,acknowledgement:'exact-reviewed-scope-v1'}),e=>e.code==='COMMUNITY_EXECUTOR_REQUIRED');
+  await assert.rejects(h.delivery().control(h.session,{action:'activate',revision:p.revision,acknowledgement:'unreviewed'}),e=>e.code==='COMMUNITY_ACTIVATION_ACK_REQUIRED');
+  assert.equal((await h.delivery(false).controlStatus(h.session)).executorConnected,false);assert.equal(h.state.sends,0);
+});
+test('durable activation fence rejects logout or withdrawn job review during final SQL authority write',async t=>{
+  for(const kind of ['logout','job','policy']){
+    let armed=false;
+    const h=await harness(t,{scoped:true,decorateStore:(store)=>({...store,saveActivation:async(session,revision,value,guard)=>{
+      if(armed){if(kind==='logout')await h.db.prepare('DELETE FROM sessions').run();else if(kind==='job')await h.db.prepare("UPDATE community_jobs SET state='rejected' WHERE tenant_id=?").bind(session.tenantId).run();else await store.saveRecord(session.tenantId,'policy','owner',guard.policyRevision,{...(await h.community().controls(session)).policy,paused:true});}
+      return store.saveActivation(session,revision,value,guard);
+    }})});
+    const job=await h.prepare(),p=await h.delivery().control(h.session,{action:'prepare',revision:null,jobIds:[job.jobId],startsAt:h.state.now,expiresAt:h.state.now+3600000,dailyLimit:1,cumulativeLimit:1});armed=true;
+    await assert.rejects(h.delivery().control(h.session,{action:'activate',revision:p.revision,acknowledgement:'exact-reviewed-scope-v1'}),e=>e.code==='COMMUNITY_STATE_CHANGED');
+    assert.equal((await h.store().loadRecord(h.session.tenantId,'policy','activation')).value.enabled,false);assert.equal(h.state.sends,0);
+  }
+});
+test('scoped authority binds one logical executor and original durable session, expiry/pause cannot start a new POST',async t=>{
+  for(const kind of ['executor','session','expiry','pause']){
+    const h=await harness(t,{scoped:true}),job=await h.prepare(),{active}=await scopedAuthority(h,job);
+    const record=await h.store().loadRecord(h.session.tenantId,'policy','activation');
+    if(kind==='executor')await h.store().saveRecord(h.session.tenantId,'policy','activation',record.revision,{...record.value,executorId:'production-other'});
+    if(kind==='session')await h.store().saveRecord(h.session.tenantId,'policy','activation',record.revision,{...record.value,sessionBinding:'changed'});
+    if(kind==='expiry')h.state.now+=3600001;
+    if(kind==='pause')await h.delivery().control(h.session,{action:'pause',revision:active.revision});
+    assert.equal((await h.delivery().controlStatus(h.session)).liveDispatchEnabled,false);
+    assert.equal((await h.delivery().scheduleTenant(h.session)).queued,0);await h.delivery().process(h.work(job));assert.equal(h.state.sends,0);
+  }
+});
+test('scoped authority honors current consent/support races, uncertain receipt resumes after pause without another POST',async t=>{
+  for(const kind of ['restricted','support','mute','lost-response']){
+    const h=await harness(t,{scoped:true}),job=await h.prepare();const {active}=await scopedAuthority(h,job);
+    if(kind==='restricted')h.state.restricted=true;if(kind==='support')h.state.support=true;
+    if(kind==='mute')await h.community().command(h.session,{action:'mute',contactId:job.contactId,muted:true});
+    if(kind==='lost-response'){h.state.mode='read-failure';const first=await h.delivery().process(h.work(job));assert.equal(first.delivery,'unconfirmed');assert.equal(h.state.sends,1);await h.delivery().control(h.session,{action:'pause',revision:active.revision});h.state.now+=60001;h.state.readFails=false;assert.equal((await h.delivery().process(h.work(job))).delivery,'verified');assert.equal(h.state.sends,1);}
+    else{await h.delivery().process(h.work(job));assert.equal(h.state.sends,0);}
+  }
+});
+
+test('two scoped replicas race activation and delivery exactly once; other executor identity cannot consume its work',async t=>{
+  const h=await harness(t,{scoped:true}),job=await h.prepare();
+  const p=await h.delivery().control(h.session,{action:'prepare',revision:null,jobIds:[job.jobId],startsAt:h.state.now,expiresAt:h.state.now+3600000,dailyLimit:1,cumulativeLimit:1});
+  const body={action:'activate',revision:p.revision,acknowledgement:'exact-reviewed-scope-v1'};
+  const activations=await Promise.allSettled([h.delivery().control(h.session,body),h.delivery().control(h.session,body)]);
+  assert.equal(activations.filter(v=>v.status==='fulfilled').length,1);assert.equal(activations.filter(v=>v.status==='rejected').length,1);
+  assert.equal((await h.delivery(true,'production-other').process(h.work(job))).state,'disabled');assert.equal(h.state.sends,0);
+  await Promise.all([h.delivery().process(h.work(job)),h.delivery().process(h.work(job))]);assert.equal(h.state.sends,1);
+});
+test('scoped reusable wording binds exact personalization and changed review/body cannot inherit authority',async t=>{
+  for(const stage of ['before-activate','after-activate']){
+    const h=await harness(t,{scoped:true}),policy=await h.community().status(h.session);
+    await h.community().command(h.session,{action:'broadcast',revision:policy.revision,broadcast:{category:'welcome',template:'Welcome {{license_name}}! Reply for setup help.'}});
+    const job=await h.prepare();h.state.expectedBodies=[job.body];
+    const p=await h.delivery().control(h.session,{action:'prepare',revision:null,jobIds:[job.jobId],startsAt:h.state.now,expiresAt:h.state.now+3600000,dailyLimit:1,cumulativeLimit:1});
+    if(stage==='after-activate')await h.delivery().control(h.session,{action:'activate',revision:p.revision,acknowledgement:'exact-reviewed-scope-v1'});
+    const changed=await h.store().loadJob(h.session.tenantId,job.jobId);changed.value={...changed.value,body:'Changed unapproved text'};await h.store().transition(changed,'approved');
+    if(stage==='before-activate')await assert.rejects(h.delivery().control(h.session,{action:'activate',revision:p.revision,acknowledgement:'exact-reviewed-scope-v1'}),e=>e.code==='COMMUNITY_RECHECK_REQUIRED');
+    else await h.delivery().process(h.work(job));assert.equal(h.state.sends,0);
+  }
 });

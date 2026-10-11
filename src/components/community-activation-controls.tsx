@@ -6,15 +6,16 @@ import { Input } from './ui/input';
 
 export function CommunityActivationControls({jobs,disabled,onUnauthorized}:{jobs:CommunityJob[];disabled:boolean;onUnauthorized:()=>void}) {
   const [status,setStatus]=useState<CommunityActivation|null>(null),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
+  const [acknowledged,setAcknowledged]=useState(false);
   const [hours,setHours]=useState(1),[limit,setLimit]=useState(1);
   useEffect(()=>{const controller=new AbortController();void requestCommunityActivation(undefined,controller.signal).then(setStatus).catch(e=>{if(!controller.signal.aborted){setError(communityError(e));if(e instanceof LicenseMessagingError && e.status===401)onUnauthorized();}});return()=>controller.abort();},[onUnauthorized]);
-  async function execute(command?:CommunityActivationCommand){if(busy)return;setBusy(true);setError(null);try{setStatus(await requestCommunityActivation(command));}catch(e){setError(communityError(e));if(e instanceof LicenseMessagingError && e.status===401)onUnauthorized();}finally{setBusy(false);}}
+  async function execute(command?:CommunityActivationCommand){if(busy)return;setBusy(true);setError(null);try{setStatus(await requestCommunityActivation(command));setAcknowledged(false);}catch(e){setError(communityError(e));if(e instanceof LicenseMessagingError && e.status===401)onUnauthorized();}finally{setBusy(false);}}
   const approved=jobs.filter(j=>j.state==='approved'),ids=selected.filter(id=>approved.some(j=>j.jobId===id));
   return <section id="community-activation" className="community-view space-y-4" aria-label="Community activation preparation">
     <h3 className="text-base font-semibold">Prepare a finite activation</h3>
-    <p className="panel-note">Choose reviewed messages and a bounded time window for the release owner. The delivery executor is not connected. Saving this preparation cannot start delivery.</p>
+    <p className="panel-note">Choose reviewed messages and a bounded time window for the release owner. Saving preparation cannot start delivery. A connected production executor also requires your separate approval of the exact saved scope.</p>
     {error && <p role="alert" className="state-callout p-3">{error}</p>}
-    {status && <p role="status" className="panel-note">Preparation: {status.state.replaceAll('_',' ')}. Delivery disabled.{status.scope && <> Expires {new Date(status.scope.expiresAt).toLocaleString()}; daily cap {status.scope.dailyLimit}, total cap {status.scope.cumulativeLimit}.</>}</p>}
+    {status && <p role="status" className="panel-note">Preparation: {status.state.replaceAll('_',' ')}. {status.liveDispatchEnabled?'Finite delivery authority active; recipients are checked again before sending.':status.state==='scheduled'?'Finite authority scheduled; no sends before its start.':'Delivery disabled.'} {!status.executorConnected && 'Executor not connected.'}{status.scope && <> Starts {new Date(status.scope.startsAt).toLocaleString()}; expires {new Date(status.scope.expiresAt).toLocaleString()}; daily cap {status.scope.dailyLimit}, total cap {status.scope.cumulativeLimit}.</>}</p>}
     <fieldset disabled={disabled || busy} className="space-y-3"><legend className="text-sm font-medium">Approved recipients (maximum 25)</legend>
       {approved.length===0 && <p className="panel-note">Review and approve recipient messages first.</p>}
       {approved.map(job=><label key={job.jobId} className="flex items-start gap-3 text-sm"><input type="checkbox" checked={ids.includes(job.jobId)} disabled={!ids.includes(job.jobId) && ids.length>=25} onChange={e=>setSelected(v=>e.target.checked?[...v,job.jobId]:v.filter(id=>id!==job.jobId))}/><span>{job.alias ?? job.licenseId}<span className="block panel-note">{job.body}</span></span></label>)}
@@ -22,7 +23,12 @@ export function CommunityActivationControls({jobs,disabled,onUnauthorized}:{jobs
       <label className="block text-sm">Daily and total cap (1–25)<Input type="number" min={1} max={25} value={limit} onChange={e=>setLimit(Number(e.target.value))}/></label>
       <Button disabled={!status || !ids.length || !Number.isInteger(hours) || hours<1 || hours>24 || !Number.isInteger(limit) || limit<1 || limit>25} onClick={()=>{const startsAt=Date.now()+60000;void execute({action:'prepare',revision:status!.revision,jobIds:ids,startsAt,expiresAt:startsAt+hours*3600000-60000,dailyLimit:limit,cumulativeLimit:limit});}}>Save disabled preparation</Button>
     </fieldset>
+    {status?.executorConnected && status.scope && status.state==='prepared' && <fieldset disabled={busy || disabled} className="space-y-3"><legend className="text-sm font-medium">Approve the saved finite scope</legend>
+      {status.scope.jobIds.map(id=>{const job=jobs.find(j=>j.jobId===id);return <p key={id} className="text-sm">{job?.alias ?? job?.licenseId ?? 'Recipient no longer available'}<span className="block panel-note">{job?.body ?? 'Refresh and prepare a new scope.'}</span></p>;})}
+      <label className="flex items-start gap-3 text-sm"><input type="checkbox" checked={acknowledged} onChange={e=>setAcknowledged(e.target.checked)}/>I approve these exact recipients and messages for the saved time window and caps.</label>
+      <Button disabled={!acknowledged || status.scope.jobIds.some(id=>!jobs.some(j=>j.jobId===id && j.state==='approved'))} onClick={()=>void execute({action:'activate',revision:status.revision,acknowledgement:'exact-reviewed-scope-v1'})}>Activate exact scope</Button>
+    </fieldset>}
     <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy || !status?.scope} onClick={()=>void execute({action:'pause',revision:status!.revision})}>Pause preparation</Button><Button variant="ghost" disabled={busy} onClick={()=>void execute()}>Refresh activation status</Button></div>
-    <p className="panel-note">Activation requires a separately reviewed, tenant-scoped production executor handoff. Quiet hours, cooldowns, stop requests and support holds still apply. These controls cannot start provider delivery.</p>
+    <p className="panel-note">Only a scoped production executor can activate reviewed messages. Quiet hours, cooldowns, stop requests and support holds still apply. Preparation alone cannot start delivery; beta delivery remains disabled.</p>
   </section>;
 }

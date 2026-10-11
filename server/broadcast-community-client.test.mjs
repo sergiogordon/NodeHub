@@ -46,3 +46,11 @@ test('activation parser rejects phantom authority, malformed scopes and duplicat
   assert.deepEqual(await requestCommunityActivation(undefined,undefined,reply({...prepared,subjectId:'private'})),prepared);
   for(const patch of [{state:'active'},{executorConnected:true},{liveDispatchEnabled:true},{state:'prepared',revision:null,scope:null},{state:'empty'},{scope:{...prepared.scope,jobIds:['a'.repeat(64),'a'.repeat(64)]}},{scope:{...prepared.scope,dailyLimit:26}}]) await assert.rejects(requestCommunityActivation(undefined,undefined,reply({...prepared,...patch})),{code:'COMMUNITY_RESULT_INVALID'});
 });
+
+test('activation parser supports only connected finite active/scheduled authority and truthful dispatch state',async()=>{
+  const scope={jobIds:['a'.repeat(64)],startsAt:1,expiresAt:2,dailyLimit:1,cumulativeLimit:1};
+  const active={revision:'12345678-1234-1234-1234-123456789abc',state:'active',executorConnected:true,liveDispatchEnabled:true,reason:'COMMUNITY_FINITE_OWNER_AUTHORITY_REQUIRED',scope};
+  assert.deepEqual(await requestCommunityActivation(undefined,undefined,reply(active)),active);
+  for(const state of ['prepared','scheduled','blocked','paused','expired'])assert.equal((await requestCommunityActivation(undefined,undefined,reply({...active,state,liveDispatchEnabled:false}))).state,state);
+  for(const patch of [{executorConnected:false},{liveDispatchEnabled:false},{reason:'COMMUNITY_EXECUTOR_NOT_CONNECTED'},{scope:null},{revision:null}])await assert.rejects(requestCommunityActivation(undefined,undefined,reply({...active,...patch})),{code:'COMMUNITY_RESULT_INVALID'});
+});
