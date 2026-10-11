@@ -9,6 +9,9 @@ const delta=JSON.parse(readFileSync(new URL('../docs/context72-production/licens
 const manualDelta=JSON.parse(readFileSync(new URL('../docs/context72-production/messages-owner-manual-reviewed-delta.json',import.meta.url)));
 assert.deepEqual(manualDelta.allowedPaths,['server/support-providers/owner-manual-openai-responses.mjs']);
 assert.deepEqual(manualDelta.graphs['server/cloudflare-worker.mjs'],{},'general production runtime must remain unchanged');
+const pilot=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-cap1-pilot-delta.json',import.meta.url)));
+assert.equal(pilot.baselineSource,'4a8f4ef0c6cc56103b090c81c876d8f83dfba7b3');
+assert.deepEqual(pilot.allowedPaths,['server/bff.mjs','server/license-pass.mjs','server/license-pass-policy.mjs','server/license-pass-cap1-pilot.mjs']);
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
@@ -20,6 +23,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(manualDelta.allowedPaths.includes(path),'only the reviewed private provider may change');
    assert.equal(expected[path]??null,change.before,'private delta must bind deployed production0a');
    if(change.after===null) delete expected[path]; else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(pilot.graphs[entry])) {
+   assert.ok(pilot.allowedPaths.includes(path),'pilot cannot promote another feature graph');
+   assert.equal(expected[path]??null,change.before,'pilot delta must bind the exact previously deployed graph');
+   assert.match(change.after,/^[0-9a-f]{64}$/);
+   expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });
