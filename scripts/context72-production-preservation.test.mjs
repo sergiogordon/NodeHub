@@ -12,6 +12,9 @@ assert.deepEqual(manualDelta.graphs['server/cloudflare-worker.mjs'],{},'general 
 const pilot=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-cap1-pilot-delta.json',import.meta.url)));
 assert.equal(pilot.baselineSource,'4a8f4ef0c6cc56103b090c81c876d8f83dfba7b3');
 assert.deepEqual(pilot.allowedPaths,['server/bff.mjs','server/license-pass.mjs','server/license-pass-policy.mjs','server/license-pass-cap1-pilot.mjs']);
+const community=JSON.parse(readFileSync(new URL('../docs/context72-production/community-executor-reviewed-delta.json',import.meta.url)));
+assert.equal(community.baselineSource,'945f49c0d2858e148c2ac53e9e02fae7146d7cf4');
+assert.deepEqual(community.allowedPaths,['server/beta-policy.mjs','server/bff.mjs','server/broadcast-community.mjs','server/broadcast-community-policy.mjs','server/broadcast-community-knowledge.mjs','server/broadcast-community-delivery.mjs','server/broadcast-community-planner.mjs','server/storage/d1-broadcast-community-store.mjs','server/community-broadcast-template.mjs','server/community-context-window.mjs','server/community-production-executor.mjs']);
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
@@ -29,6 +32,12 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.equal(expected[path]??null,change.before,'pilot delta must bind the exact previously deployed graph');
    assert.match(change.after,/^[0-9a-f]{64}$/);
    expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(community.graphs[entry])) {
+   assert.ok(community.allowedPaths.includes(path),'community cannot change another feature');
+   assert.equal(expected[path]??null,change.before,'community delta binds exact production945');
+   if(path==='server/beta-policy.mjs'){assert.equal(change.before,null);assert.equal(change.after,'be2c81eb3483d3f1c2d848dd21a2425b6646711169857441486c7dea162b7a99','new import retains exact945 beta policy bytes');}
+   assert.match(change.after,/^[0-9a-f]{64}$/);expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });

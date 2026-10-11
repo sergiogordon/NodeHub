@@ -37,5 +37,16 @@ export function createCommunityKnowledge({ service, retrieve } = {}) {
     else if (expected.sharedRevisionId !== COMMUNITY_KNOWLEDGE_VERSION || expected.snapshotId !== hash([session.tenantId,COMMUNITY_KNOWLEDGE_VERSION])) throw communityFailure('COMMUNITY_KNOWLEDGE_CHANGED',409);
     return null;
   }
-  return Object.freeze({resolve,assertCurrent});
+  async function draftingContext(session, messages, expected) {
+    if (!service || !expected?.tenantRevisionId) throw communityFailure('COMMUNITY_PUBLISHED_KNOWLEDGE_REQUIRED',409);
+    await assertCurrent(session,expected);
+    const snapshot = await service.snapshot(session);
+    if (snapshot.snapshotId !== expected.snapshotId || snapshot.tenantRevisionId !== expected.tenantRevisionId) throw communityFailure('COMMUNITY_KNOWLEDGE_CHANGED',409);
+    const policies = retrieve(snapshot,messages.map(m=>({body:m.body}))).filter(p=>p.customerSafe === true);
+    if (!policies.length || policies.length>32 || policies.some(p=>!expected.policyRefs.some(r=>r.policyId===p.policyId && r.version===p.version)
+      || typeof p.content!=='string' || !p.content || p.content.length>5000)) throw communityFailure('COMMUNITY_PUBLISHED_KNOWLEDGE_REQUIRED',409);
+    await assertCurrent(session,expected);
+    return {snapshotId:expected.snapshotId,policies:policies.map(p=>({policyId:p.policyId,version:p.version,content:p.content}))};
+  }
+  return Object.freeze({resolve,assertCurrent,draftingContext});
 }

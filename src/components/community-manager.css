@@ -54,9 +54,28 @@
 @keyframes community-reveal { from { opacity: 0; } to { opacity: 1; } }
 @media (max-width: 640px) {
   .community-manager button { min-height: var(--community-touch-target); white-space: normal; }
-  .community-manager nav { width: 100%; }
+  .community-manager nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
   .community-manager nav > button { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .community-view { animation: none; }
 }
+
+.community-tone {
+  width: 100%;
+  min-height: var(--community-touch-target);
+  padding: var(--community-field-gap) var(--community-gap);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+}
+.community-tone:focus-visible {
+  outline: var(--community-focus-width) solid var(--focus);
+  outline-offset: var(--community-focus-offset);
+}
+
+.community-broadcast-label { display: block; font-size: var(--community-text-size); color: var(--text-muted); }
+.community-broadcast-copy { resize: vertical; }
+.community-broadcast-example { white-space: pre-wrap; overflow-wrap: anywhere; border-left: var(--community-focus-width) solid var(--border); padding-left: var(--community-gap); }

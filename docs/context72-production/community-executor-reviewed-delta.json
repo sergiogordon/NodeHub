@@ -1,0 +1,68 @@
+{
+  "baselineSource": "945f49c0d2858e148c2ac53e9e02fae7146d7cf4",
+  "purpose": "Curated source candidate only; no runtime acceptance",
+  "allowedPaths": [
+    "server/beta-policy.mjs",
+    "server/bff.mjs",
+    "server/broadcast-community.mjs",
+    "server/broadcast-community-policy.mjs",
+    "server/broadcast-community-knowledge.mjs",
+    "server/broadcast-community-delivery.mjs",
+    "server/broadcast-community-planner.mjs",
+    "server/storage/d1-broadcast-community-store.mjs",
+    "server/community-broadcast-template.mjs",
+    "server/community-context-window.mjs",
+    "server/community-production-executor.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "7dbc322c002dc6bf1e8619f839bb7511e8ea7adc31f29d3995c02a408fe5dd57",
+        "after": "c69c4ceaf9554da1bdb410d04730e2ec3dd7e215b5b944d7ef73b65dc343232c"
+      },
+      "server/broadcast-community-delivery.mjs": {
+        "before": "2f4112ca35919205c4d55e3c770920acd417432613b152703b4a75f0aa1f038f",
+        "after": "e90c6efda2498bafd3c0bd401bb8cae1593580a75c30a2b4e12fdd56b64c50c9"
+      },
+      "server/broadcast-community-knowledge.mjs": {
+        "before": "bc644b385e94f745db012459252f74789e0dab87d88b0a0866552d71e48d186f",
+        "after": "bc2a5ecd53c599e6d175a4d7533f0bdbc7c7b5d6caa6a45ea97d5452afffbccf"
+      },
+      "server/broadcast-community-planner.mjs": {
+        "before": "97c9302861e15717d9eb83a8e45cc6a9fd94f436193d5e1d8e3ce4b11ba98182",
+        "after": "eb7aaaae48ea1d5906163c4093328b0612c4056c7450880eefd91cb2d8534b35"
+      },
+      "server/broadcast-community-policy.mjs": {
+        "before": "a3d24eee42df39bc7ee6c4f2a916564096128ed7e3ae55714b371e6254621a40",
+        "after": "9d6ffb5fb1c295c221f86439df60aa4abc4d8fd77b6b163e8b9264cafe8c69e3"
+      },
+      "server/broadcast-community.mjs": {
+        "before": "60f77d88924b343cde3ccef410b1ab9420fa8fdbc4a8c746cce6001b83e914a8",
+        "after": "81ac91eef4838fb6044a269e91f9c9a1602f177001afc03866a1341907033f64"
+      },
+      "server/storage/d1-broadcast-community-store.mjs": {
+        "before": "ef37c53f06d970dc4244a8ccede1816580632b47fdd2df2db6a76f5c6410eb7c",
+        "after": "3422d82b56353b163c9aa7bf9a32d1207fdaf08338754f907d0cc6616352d7b9"
+      },
+      "server/beta-policy.mjs": {
+        "before": null,
+        "after": "be2c81eb3483d3f1c2d848dd21a2425b6646711169857441486c7dea162b7a99"
+      },
+      "server/community-broadcast-template.mjs": {
+        "before": null,
+        "after": "0d675fe70bbc04c18cae18f79982f06f1fb05f66aafde46a8f479f09ea118fca"
+      },
+      "server/community-context-window.mjs": {
+        "before": null,
+        "after": "2e44322c4d04ed02f5a7167f88d14d3d92f080755f6dbec47767d249a977a0f1"
+      },
+      "server/community-production-executor.mjs": {
+        "before": null,
+        "after": "cf1edd97ce7fee732252ce2238c38bffdbc18287e7e300c37a957a41cd348975"
+      }
+    },
+    "server/owner-manual-api.mjs": {},
+    "server/broadcast-community-production-api.mjs": {},
+    "server/owner-beta-ocr-worker.mjs": {}
+  }
+}
