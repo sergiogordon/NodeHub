@@ -358,7 +358,9 @@ export function LicenseMessaging({ licenseId, conversationId, page, licenseAlias
     replaceGenerated.current = false;
     setAssistRequested(true);
   }, [autoAssist, draft, draftHydratedKey, draftKey, result, readIdentity]);
-  useEffect(() => { onBusyChange?.(busy || uncertain || modelBusy); return () => onBusyChange?.(false); }, [busy, uncertain, modelBusy, onBusyChange]);
+  // Draft generation is abortable on navigation and its reserved run survives
+  // re-entry. Only review/delivery and uncertain sends lock the parent view.
+  useEffect(() => { onBusyChange?.(busy || uncertain); return () => onBusyChange?.(false); }, [busy, uncertain, onBusyChange]);
   useEffect(() => () => { pending.current?.abort(); modelPending.current?.abort(); }, []);
   useEffect(() => {
     if (draftHydratedKey !== draftKey || busy || uncertain) return;

@@ -31,7 +31,12 @@ await new Promise(resolve => bff.listen(0, "127.0.0.1", resolve));
 const bffPort = bff.address().port;
 const vite = await createViteServer({ cacheDir: `${out}/vite-cache`, server: { host: "127.0.0.1", port, strictPort: true, proxy: { "/api": { target: `http://127.0.0.1:${bff.address().port}`, changeOrigin: false } } } });
 const report = { scope: "synthetic BFF/UI; no live model, customer data or sends", checks: [], failures: [], browserErrors: [] };
-const check = async (name, task) => { try { await task(); report.checks.push(name); console.log(`PASS ${name}`); } catch (error) { report.failures.push({ name, error: String(error) }); console.log(`FAIL ${name}: ${error}`); } };
+const navigationOnly = process.argv.includes("--navigation-only");
+if (navigationOnly) report.scope += "; focused delayed-generation navigation regression";
+const check = async (name, task) => {
+  if (navigationOnly && !/actual BFF acknowledgment|dev server renders|explicit suggest|switching threads drops/.test(name)) return;
+  try { await task(); report.checks.push(name); console.log(`PASS ${name}`); } catch (error) { report.failures.push({ name, error: String(error) }); console.log(`FAIL ${name}: ${error}`); }
+};
 let browser;
 try {
   await vite.listen();
@@ -400,5 +405,5 @@ try {
     await context.close();
   }
   assert.deepEqual(report.browserErrors, []);
-} finally { await browser?.close(); await vite.close(); await new Promise(resolve => bff.close(resolve)); await writeFile(`${out}/report.json`, JSON.stringify(report, null, 2)); }
+} finally { await browser?.close(); await vite.close(); await new Promise(resolve => bff.close(resolve)); await writeFile(`${out}/${navigationOnly ? 'navigation-report' : 'report'}.json`, JSON.stringify(report, null, 2)); }
 if (report.failures.length || report.browserErrors.length) process.exitCode = 1;
