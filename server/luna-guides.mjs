@@ -611,6 +611,9 @@ export function createGuideService({
         "KNOWLEDGE_PDF_ENCRYPTED",
         "KNOWLEDGE_PDF_RESOURCE_LIMIT",
         "KNOWLEDGE_PDF_ENCODING_UNSUPPORTED",
+        "KNOWLEDGE_IMAGE_INVALID",
+        "KNOWLEDGE_IMAGE_DIMENSIONS",
+        "KNOWLEDGE_IMAGE_RESOURCE_LIMIT",
         "GUIDE_BATCH_FILE_LIMIT",
       ].includes(error.code)
         ? error.code

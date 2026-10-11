@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { deflateSync } from "node:zlib";
+import jpeg from "jpeg-js";
 import {
   createKnowledgeService,
   createMemoryKnowledgeStore,
+  verifyGuideJPEG,
 } from "./luna-knowledge.mjs";
 import { validateKnowledgePDF } from "./knowledge-pdf.mjs";
 import { syntheticJPEG, syntheticPDF } from "./fixtures/knowledge-files.mjs";
@@ -315,4 +317,41 @@ test("authenticated PDF/JPEG provider contract, publication provenance, private 
   });
   assert.equal(img.status, 200);
   await h.call(route + "/process", { jobId: img.body.data.jobs[0].id });
+});
+const syntheticGuideJPEG = (side, quality = 45, flat = false) => {
+  const rgba = new Uint8Array(side * side * 4);
+  if (flat) rgba.fill(255);
+  else
+    for (let y = 0; y < side; y++)
+      for (let x = 0; x < side; x++) {
+        const i = (y * side + x) * 4;
+        rgba[i] = (x * 7 + y * 3) & 255;
+        rgba[i + 1] = (y * 5) & 255;
+        rgba[i + 2] = (x * 11) & 255;
+        rgba[i + 3] = 255;
+      }
+  return Uint8Array.from(
+    jpeg.encode({ width: side, height: side, data: rgba }, quality).data,
+  );
+};
+test("guide JPEG decoding classifies the decoder resource bound apart from invalid data", () => {
+  // 1 MP and 3 MP are working controls: they must decode through the shipped path.
+  assert.equal(verifyGuideJPEG(syntheticGuideJPEG(1000, 85), true).width, 1000);
+  assert.equal(verifyGuideJPEG(syntheticGuideJPEG(1732, 45), true).width, 1732);
+  // 4,000,000 px is the declared per-image guide cap, but a low-byte compressed
+  // 4 MP JPEG still exceeds the shipped 64 MiB jpeg-js decoder bound. That is a
+  // resource limit, not a corrupt image or a generic "processing unavailable".
+  const lowByte = syntheticGuideJPEG(2000, 45, true);
+  assert.ok(
+    lowByte.length < 2097152,
+    `stream ${lowByte.length} must stay under the 2 MiB guide cap`,
+  );
+  assert.throws(() => verifyGuideJPEG(lowByte, true), {
+    code: "KNOWLEDGE_IMAGE_RESOURCE_LIMIT",
+  });
+  // Genuinely broken framing stays an invalid-image failure.
+  assert.throws(
+    () => verifyGuideJPEG(syntheticGuideJPEG(1000, 85).slice(0, -8), true),
+    { code: "KNOWLEDGE_IMAGE_INVALID" },
+  );
 });
