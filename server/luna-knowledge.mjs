@@ -296,8 +296,16 @@ function validateJPEG(image) {
       decoded.data.length !== image.width * image.height * 3
     )
       throw fail("KNOWLEDGE_IMAGE_INVALID");
-  } catch {
-    throw fail("KNOWLEDGE_IMAGE_INVALID");
+  } catch (error) {
+    if (error?.code === "KNOWLEDGE_IMAGE_INVALID") throw error;
+    // jpeg-js enforces its own decoder allocation bound as a plain Error. A
+    // well-formed image that needs more decoder memory than the shipped
+    // allowance is a resource limit, not corrupt data or a transient outage.
+    throw fail(
+      /maxMemoryUsageInMB/.test(error?.message ?? "")
+        ? "KNOWLEDGE_IMAGE_RESOURCE_LIMIT"
+        : "KNOWLEDGE_IMAGE_INVALID",
+    );
   }
 }
 async function validatePNG(image) {

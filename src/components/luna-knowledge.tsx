@@ -107,6 +107,8 @@ const errorText = (cause: unknown) => {
           "Choose a verified PNG, JPEG or PDF no larger than 500 KB.",
         KNOWLEDGE_IMAGE_DIMENSIONS:
           "The image must be at most 4096 pixels per side and 8 megapixels.",
+        KNOWLEDGE_IMAGE_RESOURCE_LIMIT:
+          "This image needs more decoder memory than the current allowance. Re-export a lower-resolution or smaller section.",
         KNOWLEDGE_TEXT_ONLY:
           "PDF and image imports are temporarily unavailable. Use a complete UTF-8 text or Markdown support guide.",
         KNOWLEDGE_PDF_INVALID:
