@@ -1,0 +1,23 @@
+{
+  "baselineSource": "8f20c45ec6c1449cef82982dfa52c4ad4dac4b77",
+  "purpose": "Pin the fixed beta-to-canonical owner mapping used by the production owner proof boundary",
+  "allowedPaths": [
+    "server/owner-beta-identity.mjs",
+    "server/owner-beta-session-proof.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {},
+    "server/owner-manual-api.mjs": {
+      "server/owner-beta-identity.mjs": {
+        "before": null,
+        "after": "232c321e05e1bfb8f1b66685dff4d10637d4a12b4387b323bde6da640f2516a0"
+      },
+      "server/owner-beta-session-proof.mjs": {
+        "before": "ce47c1fa9fccc0d81f974123a4228616990ccfdc54b285abf720f01471592ead",
+        "after": "d0d3950365c086dcbd181d2832e4fbd0906a73e6e55b520d16b30b3246d53ad6"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {},
+    "server/owner-beta-ocr-worker.mjs": {}
+  }
+}

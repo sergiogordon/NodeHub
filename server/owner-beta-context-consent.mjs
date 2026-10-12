@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ProviderError } from './owner-manual-provider-http.mjs';
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
+import { BETA_CONTEXT_ACCOUNT_ID, CANONICAL_CONTEXT_ACCOUNT_ID } from './owner-beta-identity.mjs';
 
-export const BETA_CONTEXT_ACCOUNT_ID = 'acct_16cf963c3e7d43ec9c9fb174de9b232c';
-export const CANONICAL_CONTEXT_ACCOUNT_ID = 'acct_0a61587b405e4210b9fce96dbf3b498b';
+export { BETA_CONTEXT_ACCOUNT_ID, CANONICAL_CONTEXT_ACCOUNT_ID } from './owner-beta-identity.mjs';
 const TEXT = 'For manual beta Messages draft and tone review and Community message generation, I authorize NodeHub to send OpenAI the actual customer/operator messages timestamped within the rolling last 72 hours (at most 100 messages), my draft guidance, published support knowledge, and selected dated owned-license/provider facts. Older conversation bodies will not be used as generation context. Published knowledge and older STOP, mute, cooldown, nonresponse and unresolved-support history remain available for safety decisions. Requests use the existing gpt-6-luna model and account key with Responses API store=false; this does not guarantee zero provider retention, and provider prompt-caching retention rules may apply. Every draft requires human review. In-flight provider requests cannot be recalled. Revocation blocks later provider calls and draft reuse. Existing cumulative reservations and per-run limits remain unchanged. This consent does not send messages, start testing, enable scheduling, grant additional budget, or authorize Google OCR. I can revoke this beta scope; completed encrypted records may remain for diagnostics and retention, but drafts bound to a revoked or replaced receipt cannot be reused.';
 export const BETA_CONTEXT_DISCLOSURE = Object.freeze({ version:'nodehub-beta-conversation-72h-2026-10-09-v1', contextHours:72, purposes:['support_reply','community_generation'], text:TEXT });
 export const BETA_CONTEXT_DISCLOSURE_HASH = createHash('sha256').update(JSON.stringify(BETA_CONTEXT_DISCLOSURE)).digest('hex');

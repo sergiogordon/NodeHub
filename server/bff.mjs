@@ -55,7 +55,6 @@ import { createD1MessageScanStore } from "./storage/d1-message-scan-store.mjs";
 import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs";
 import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
-import { createOwnerBetaProductionScheduler } from './owner-beta-production-scheduler.mjs';
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
 import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from "./support-data.mjs";
@@ -1201,7 +1200,6 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   if (runtimeConfig.mode === "live" && (env.NODE_ENV === "production" || runtimeConfig.allowedOrigins.some(origin => !isLoopbackHost(new URL(origin).hostname)))) {
     assertProductionConfig(env, runtimeConfig);
   }
-  const ownerBetaProductionScheduler = createOwnerBetaProductionScheduler({ env });
   const publicReadClient = createVerifiedReadClient({
     fetchImpl: upstreamFetch,
     routeContracts: VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS,
@@ -3100,11 +3098,6 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       await knowledgeStore?.purgeExpired();
       await guideStore?.purgeExpired();
       await storage.hydrate();
-      try { await ownerBetaProductionScheduler.scheduled(controller); }
-      catch (error) {
-        const code = typeof error?.code === 'string' && /^[A-Z0-9_:-]{1,96}$/.test(error.code) ? error.code : 'OWNER_BETA_CRON_TICK_FAILED';
-        console.error(JSON.stringify({ event: 'owner_beta_cron_tick_failed', code }));
-      }
       try {
         const result = await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() });
         await communityPlanner.scheduled();

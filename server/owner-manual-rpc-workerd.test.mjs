@@ -15,19 +15,19 @@ import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { OWNER_BETA_ACCOUNT_ID } from './owner-manual-canonical-store.mjs';
 import { BETA_CONTEXT_ACCOUNT_ID } from './owner-beta-context-consent.mjs';
 
-test('production wrapper retains the exact default handler and ten private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
+test('production wrapper delegates default handlers and exposes ten private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
   const file=new URL('./owner-manual-production-worker.mjs',import.meta.url);
   const source=readFileSync(file,'utf8'),ast=ts.createSourceFile('wrapper.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
   const declaration=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='OwnerManualDraftApi');
   assert.deepEqual(declaration.members.map(n=>n.name?.getText(ast)),['status','setTesting','create','get','feedback','copied','scheduleStatus','setSchedule','assertSchedulerAuthority','createScheduledNativeRun']);
-  assert.match(source,/export default productionWorker;/);
+  assert.match(source,/export default createOwnerBetaProductionWorker\(\{ productionWorker \}\);/);
   const baselineImport=ast.statements.find(n=>ts.isImportDeclaration(n)&&n.moduleSpecifier.text==='./cloudflare-worker.mjs');
   assert.equal(baselineImport.importClause.name.text,'productionWorker');
   const root=fileURLToPath(new URL('../',import.meta.url));
   const result=await build({stdin:{resolveDir:root,contents:`import original from './server/cloudflare-worker.mjs';
     import wrapped from './server/owner-manual-production-worker.mjs';
     export {OwnerManualDraftApi} from './server/owner-manual-production-worker.mjs';
-    if(wrapped!==original)throw Error('Default handler identity changed');
+    if(wrapped===original||typeof wrapped.fetch!=='function'||typeof wrapped.scheduled!=='function'||typeof wrapped.queue!=='function')throw Error('Default handler surface changed');
     export default wrapped;`},bundle:true,write:false,format:'esm',platform:'node',external:['node:*','cloudflare:workers']});
   const mf=new Miniflare(convertV4MiniflareOptions({workers:[
     {name:'gateway',modules:true,compatibilityDate:'2026-09-14',compatibilityFlags:['nodejs_compat'],serviceBindings:{RPC:{name:'production',entrypoint:'OwnerManualDraftApi'},HTTP:'production'},script:`export default {async fetch(request,env){

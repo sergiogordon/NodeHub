@@ -24,3 +24,31 @@ export function createOwnerBetaProductionScheduler({ env, now = Date.now, resolv
 
   return Object.freeze({ scheduled });
 }
+
+/** Keep the beta tick on the private production entrypoint, leaving the
+ * public HTTP/cron/queue module graph unchanged. The existing production
+ * Worker remains the sole cron source and its handlers run exactly once. */
+export function createOwnerBetaProductionWorker({ productionWorker, createScheduler = createOwnerBetaProductionScheduler, logError = console.error } = {}) {
+  if (typeof productionWorker?.fetch !== 'function' || typeof productionWorker?.scheduled !== 'function'
+    || typeof productionWorker?.queue !== 'function' || typeof createScheduler !== 'function') {
+    throw new TypeError('OWNER_BETA_PRODUCTION_WORKER_INVALID');
+  }
+  return Object.freeze({
+    fetch(request, env, executionContext) {
+      return productionWorker.fetch(request, env, executionContext);
+    },
+    async scheduled(controller, env, executionContext) {
+      const work = Promise.resolve().then(() => createScheduler({ env }).scheduled(controller)).catch(error => {
+        const code = typeof error?.code === 'string' && /^[A-Z0-9_:-]{1,96}$/.test(error.code)
+          ? error.code : 'OWNER_BETA_CRON_TICK_FAILED';
+        logError(JSON.stringify({ event: 'owner_beta_cron_tick_failed', code }));
+      });
+      if (typeof executionContext?.waitUntil === 'function') executionContext.waitUntil(work);
+      else await work;
+      return productionWorker.scheduled(controller, env, executionContext);
+    },
+    queue(batch, env, executionContext) {
+      return productionWorker.queue(batch, env, executionContext);
+    },
+  });
+}

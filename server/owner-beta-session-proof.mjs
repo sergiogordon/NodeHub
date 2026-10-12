@@ -1,5 +1,5 @@
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
-import { BETA_CONTEXT_ACCOUNT_ID, CANONICAL_CONTEXT_ACCOUNT_ID } from './owner-beta-context-consent.mjs';
+import { BETA_CONTEXT_ACCOUNT_ID, CANONICAL_CONTEXT_ACCOUNT_ID } from './owner-beta-identity.mjs';
 import { ProviderError } from './owner-manual-provider-http.mjs';
 
 const BETA_ORIGIN = 'https://beta.unetworknodes.io';

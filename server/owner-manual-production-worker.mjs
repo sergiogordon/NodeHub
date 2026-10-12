@@ -6,13 +6,14 @@ import { createOwnerManualApi } from './owner-manual-api.mjs';
 import { createOwnerManualApi as createOwnerContext72ManualApi } from './owner-context72-owner-manual-api.mjs';
 import { selectOwnerContextFactory } from './owner-context72-production-select.mjs';
 import { createOwnerBetaApi } from './owner-beta-api.mjs';
+import { createOwnerBetaProductionWorker } from './owner-beta-production-scheduler.mjs';
 import { ownerBetaRpcCall, ownerBetaRpcReply } from './owner-beta-rpc.mjs';
 import { ProviderError } from './provider-http.mjs';
 
-// The existing production handler object retains HTTP, cron and queue behavior.
-// The existing production key is used only inside this Worker. No secret crosses
-// the service connection, and no RPC exposes env, stores or generic operations.
-export default productionWorker;
+// The existing production object retains HTTP and queue behavior. Its single
+// cron is extended only in this private entrypoint. The production key remains
+// inside this Worker; no RPC exposes env, stores or generic operations.
+export default createOwnerBetaProductionWorker({ productionWorker });
 
 function assertManualApiEnvironment(env) {
   if (env.OWNER_MANUAL_BETA_ENABLED !== '1' || env.NODE_ENV !== 'production'
