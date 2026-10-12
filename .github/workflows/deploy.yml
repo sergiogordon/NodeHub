@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: deploy-cloudflare
+  group: beta-source-validation
   cancel-in-progress: false
 jobs:
   validate:

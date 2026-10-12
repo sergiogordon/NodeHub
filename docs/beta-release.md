@@ -69,14 +69,18 @@ Enumerate live entrypoints in the private worksheet, including:
 - `https://<CURRENT_VERSION_PREFIX>-<SELECTED_BETA_WORKER_NAME>.<WORKERS_SUBDOMAIN>.workers.dev`.
 - Every additional historical version and preview alias found at action time.
 
-The acceptance script receives the account subdomain, full legacy/current version
-IDs and legacy/alias alternate-origin list from operator inputs. The CLI appends
-only the selected current preview derived from the verified upload UUID, validated
-subdomain and selected Worker; it preserves the operator list and rejects duplicates.
-It requires the real
-selected current version and legacy preview, distinct versions when reusing a test
-Worker, all required base hosts, canonical origins, and no unrelated domain/port.
-A branded app/API response under a 404 still fails denial verification.
+The acceptance script receives the beta Worker name, reusable test Worker name,
+Workers subdomain, full legacy/current version IDs and their version prefixes,
+plus the complete alternate-origin list from fresh authorized read-only evidence.
+Version prefixes must come from the corresponding verified upload/version receipt
+and match the beginning of that full version ID; the helper derives the two
+version-preview origins from those verified fields. It also requires and derives
+the beta and test Worker `workers.dev` origins, and checks that all required
+origins appear in the supplied list. Every additional historical version or
+preview alias must also appear; completeness of that extra inventory remains an
+operator assertion. The helper rejects duplicate or unrelated origins. A disabled
+origin may return HTTP 403, 404, 410, or 421, but an application signature or
+redirect always fails denial verification, including when the status is 404.
 
 ## Resources and executable inputs
 
@@ -90,11 +94,18 @@ placeholder values below must never be used literally:
 | `NODEHUB_BETA_QUEUE_NAME` | `<APPROVED_NONPRODUCTION_QUEUE_NAME>` |
 | `NODEHUB_BETA_D1_ID` | `<APPROVED_ISOLATED_D1_ID>` |
 | `NODEHUB_BETA_D1_NAME` | `<APPROVED_NONPRODUCTION_DATABASE_NAME>` |
+| `NODEHUB_BETA_REUSABLE_TEST_WORKER_NAME` | `<APPROVED_REUSABLE_TEST_WORKER_NAME>` |
 | `NODEHUB_BETA_ALLOWED_IPS` | JSON array of approved bare IP addresses, without CIDRs |
+| `NODEHUB_BETA_ALLOWED_IPS_AUTHORIZED` | `true` only with current authorized IP evidence |
 | `NODEHUB_WORKERS_SUBDOMAIN` | `<LIVE_ACCOUNT_WORKERS_SUBDOMAIN>` |
 | `NODEHUB_BETA_LEGACY_VERSION_ID` | `<LIVE_LEGACY_VERSION_UUID>` |
+| `NODEHUB_BETA_LEGACY_VERSION_PREFIX` | `<LEGACY_PREFIX_FROM_VERIFIED_RECEIPT>` |
 | `NODEHUB_BETA_CURRENT_VERSION_ID` | `<VERIFIED_UPLOADED_VERSION_UUID>` |
+| `NODEHUB_BETA_CURRENT_VERSION_PREFIX` | `<CURRENT_PREFIX_FROM_VERIFIED_RECEIPT>` |
 | `NODEHUB_BETA_ALTERNATE_ORIGINS` | JSON array of all canonical live/legacy alternate origins |
+| `NODEHUB_BETA_ALTERNATE_ORIGINS_COMPLETE` | `true` only after the full current/legacy origin inventory is reviewed |
+| `NODEHUB_BETA_HTML_LINKED_ENTRY_ASSET_PATHS` | JSON array from the current beta root HTML, for outsider-denial mode |
+| `NODEHUB_BETA_EXPECTED_SHA` | Exact reviewed 40-character beta release SHA, for allowed-egress mode |
 
 The configuration generator allows only the configured nonproduction Worker/queue
 shapes and rejects production/development D1 IDs. Verify actual resource ownership,

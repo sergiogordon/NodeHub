@@ -19,6 +19,10 @@ import { MAX_RESPONSE_BYTES, runSmoke } from "./cloudflare-smoke.mjs";
 
 export const RETIRED_STAGING_ORIGIN = "https://staging.unetworknodes.io";
 const APP_SIGNATURE = /(?:nodehub|license pass|id=["']root["']|\/api\/health|\/assets\/index-|<script\b)/i;
+const WORKER_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const VERSION_ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+const VERSION_PREFIX = /^[a-f0-9]{1,32}$/i;
+const DENIAL_STATUSES = new Set([403, 404, 410, 421]);
 const STATIC_DENIAL_PATHS = Object.freeze([
   "/",
   "/api/health",
@@ -39,14 +43,79 @@ function digestList(values) {
   return sha256(JSON.stringify([...values].sort()));
 }
 
-function readEvidence({ allowedIps, allowedIpsAuthorized, alternateOrigins, alternateOriginsComplete }) {
+function workerOrigin(workerName, workersSubdomain) {
+  return `https://${workerName}.${workersSubdomain}.workers.dev`;
+}
+
+function isAccountWorkersOrigin(url, workersSubdomain) {
+  const labels = url.hostname.split(".");
+  return labels.length === 4
+    && WORKER_LABEL.test(labels[0])
+    && labels[1] === workersSubdomain
+    && labels[2] === "workers"
+    && labels[3] === "dev";
+}
+
+function versionOrigin({ versionId, versionPrefix, workerName, workersSubdomain, errorPrefix }) {
+  assert.match(versionId ?? "", VERSION_ID, `${errorPrefix}_VERSION_ID_REQUIRED`);
+  assert.match(versionPrefix ?? "", VERSION_PREFIX, `${errorPrefix}_VERSION_PREFIX_REQUIRED`);
+  assert.ok(versionId.replaceAll("-", "").toLowerCase().startsWith(versionPrefix.toLowerCase()), `${errorPrefix}_VERSION_PREFIX_MISMATCH`);
+  const versionLabel = `${versionPrefix.toLowerCase()}-${workerName}`;
+  assert.ok(versionLabel.length <= 63, `${errorPrefix}_VERSION_HOST_TOO_LONG`);
+  return `https://${versionLabel}.${workersSubdomain}.workers.dev`;
+}
+
+function readEvidence({
+  allowedIps,
+  allowedIpsAuthorized,
+  alternateOrigins,
+  alternateOriginsComplete,
+  betaWorkerName,
+  reusableTestWorkerName,
+  workersSubdomain,
+  legacyVersionId,
+  legacyVersionPrefix,
+  currentVersionId,
+  currentVersionPrefix,
+}) {
   assert.ok(Array.isArray(allowedIps) && allowedIps.length > 0 && allowedIps.length <= 4, "BETA_EXACT_IP_EVIDENCE_REQUIRED");
   assert.equal(allowedIpsAuthorized, true, "BETA_EXACT_IP_AUTHORIZATION_REQUIRED");
   const normalizedIps = allowedIps.map(normalizeExactIp);
   assert.ok(normalizedIps.every(Boolean), "BETA_EXACT_IP_EVIDENCE_INVALID");
   assert.equal(new Set(normalizedIps).size, normalizedIps.length, "BETA_EXACT_IP_EVIDENCE_DUPLICATE");
 
-  assert.ok(Array.isArray(alternateOrigins) && alternateOrigins.length >= 2, "BETA_ALTERNATE_ORIGIN_EVIDENCE_REQUIRED");
+  assert.match(betaWorkerName ?? "", WORKER_LABEL, "BETA_WORKER_NAME_REQUIRED");
+  assert.match(reusableTestWorkerName ?? "", WORKER_LABEL, "BETA_REUSABLE_TEST_WORKER_NAME_REQUIRED");
+  assert.match(workersSubdomain ?? "", WORKER_LABEL, "BETA_WORKERS_SUBDOMAIN_REQUIRED");
+
+  const legacyOrigin = versionOrigin({
+    versionId: legacyVersionId,
+    versionPrefix: legacyVersionPrefix,
+    workerName: reusableTestWorkerName,
+    workersSubdomain,
+    errorPrefix: "BETA_LEGACY",
+  });
+  const currentOrigin = versionOrigin({
+    versionId: currentVersionId,
+    versionPrefix: currentVersionPrefix,
+    workerName: betaWorkerName,
+    workersSubdomain,
+    errorPrefix: "BETA_CURRENT",
+  });
+  assert.notEqual(legacyVersionId.toLowerCase(), currentVersionId.toLowerCase(), "BETA_VERSION_IDS_MUST_DIFFER");
+  const normalizedLegacyPrefix = legacyVersionPrefix.toLowerCase();
+  const normalizedCurrentPrefix = currentVersionPrefix.toLowerCase();
+  assert.ok(!normalizedLegacyPrefix.startsWith(normalizedCurrentPrefix)
+    && !normalizedCurrentPrefix.startsWith(normalizedLegacyPrefix), "BETA_VERSION_PREFIXES_MUST_DIFFER");
+
+  const requiredOrigins = [...new Set([
+    RETIRED_STAGING_ORIGIN,
+    workerOrigin(betaWorkerName, workersSubdomain),
+    workerOrigin(reusableTestWorkerName, workersSubdomain),
+    legacyOrigin,
+    currentOrigin,
+  ])];
+  assert.ok(Array.isArray(alternateOrigins) && alternateOrigins.length >= requiredOrigins.length, "BETA_ALTERNATE_ORIGIN_EVIDENCE_REQUIRED");
   assert.equal(alternateOriginsComplete, true, "BETA_ALTERNATE_ORIGIN_INVENTORY_INCOMPLETE");
   const origins = alternateOrigins.map((value) => {
     assert.equal(typeof value, "string", "BETA_ALTERNATE_ORIGIN_INVALID");
@@ -60,15 +129,31 @@ function readEvidence({ allowedIps, allowedIpsAuthorized, alternateOrigins, alte
     assert.equal(url.username, "", "BETA_ALTERNATE_ORIGIN_CREDENTIALS_FORBIDDEN");
     assert.equal(url.password, "", "BETA_ALTERNATE_ORIGIN_CREDENTIALS_FORBIDDEN");
     assert.notEqual(value, BETA_ORIGIN, "BETA_ORIGIN_IS_NOT_AN_ALTERNATE");
+    assert.ok(value === RETIRED_STAGING_ORIGIN || isAccountWorkersOrigin(url, workersSubdomain), "BETA_ALTERNATE_ORIGIN_WORKERS_SUBDOMAIN_REQUIRED");
     return url.origin;
   });
   assert.equal(new Set(origins).size, origins.length, "BETA_ALTERNATE_ORIGIN_DUPLICATE");
-  assert.ok(origins.includes(RETIRED_STAGING_ORIGIN), "BETA_RETIRED_STAGING_ORIGIN_REQUIRED");
-  assert.ok(origins.some((origin) => new URL(origin).hostname.endsWith(".workers.dev")), "BETA_WORKERS_DEV_ORIGIN_INVENTORY_REQUIRED");
+  for (const requiredOrigin of requiredOrigins) {
+    assert.ok(origins.includes(requiredOrigin), "BETA_REQUIRED_ALTERNATE_ORIGIN_MISSING");
+  }
 
+  const workerEvidence = Object.freeze({
+    betaWorkerName,
+    reusableTestWorkerName,
+    workersSubdomain,
+    legacyVersionId: legacyVersionId.toLowerCase(),
+    legacyVersionPrefix: legacyVersionPrefix.toLowerCase(),
+    currentVersionId: currentVersionId.toLowerCase(),
+    currentVersionPrefix: currentVersionPrefix.toLowerCase(),
+  });
   return Object.freeze({
     allowedIps: Object.freeze(normalizedIps),
     alternateOrigins: Object.freeze(origins),
+    originRequirements: Object.freeze({
+      ...workerEvidence,
+      requiredOriginCount: requiredOrigins.length,
+      requiredOriginsSha256: digestList(requiredOrigins),
+    }),
     exactIpEvidence: Object.freeze({ mode: "exact-ip", operatorAssertedAuthorized: true, independentlyVerified: false, count: normalizedIps.length, sha256: digestList(normalizedIps) }),
     alternateOriginInventory: Object.freeze({
       operatorAssertedComplete: true,
@@ -164,7 +249,7 @@ function originPathEvidence(originKind, originIndex, origin, pathIndex, path, st
   return Object.freeze({ originKind, originIndex, originSha256: sha256(origin), pathIndex, path, status });
 }
 
-async function readBlockedOrigin({ origin, originKind, originIndex, path, pathIndex, fetchImpl, headers = {} }) {
+async function readBlockedOrigin({ origin, originKind, originIndex, path, pathIndex, fetchImpl, headers = {}, allowedStatuses = DENIAL_STATUSES }) {
   let response;
   let text;
   try {
@@ -180,7 +265,7 @@ async function readBlockedOrigin({ origin, originKind, originIndex, path, pathIn
     // alternate origin, including through an assertion message or CLI output.
     throw new Error(`BETA_ORIGIN_REQUEST_FAILED:${originIndex}:${pathIndex}`);
   }
-  assert.equal(response.status, 403, `BETA_HTTP_403_REQUIRED:${originIndex}:${pathIndex}:${response.status}`);
+  assert.ok(allowedStatuses.has(response.status), `BETA_HTTP_DENIAL_STATUS_REQUIRED:${originIndex}:${pathIndex}:${response.status}`);
   assert.equal(APP_SIGNATURE.test(text), false, `BETA_APP_RESPONSE_ON_BLOCKED_ORIGIN:${originIndex}:${pathIndex}`);
   return originPathEvidence(originKind, originIndex, origin, pathIndex, path, response.status);
 }
@@ -196,13 +281,32 @@ export async function runBetaAcceptance({
   allowedIpsAuthorized,
   alternateOrigins,
   alternateOriginsComplete,
+  betaWorkerName,
+  reusableTestWorkerName,
+  workersSubdomain,
+  legacyVersionId,
+  legacyVersionPrefix,
+  currentVersionId,
+  currentVersionPrefix,
   fetchImpl = globalThis.fetch,
   baseUrl = BETA_ORIGIN,
   log = console.log,
 } = {}) {
   assert.equal(baseUrl, BETA_ORIGIN, "BETA_EXACT_ORIGIN_REQUIRED");
   assert.match(expectedReleaseSha ?? "", /^[a-f0-9]{40}$/, "BETA_EXPECTED_RELEASE_SHA_REQUIRED");
-  const evidence = readEvidence({ allowedIps, allowedIpsAuthorized, alternateOrigins, alternateOriginsComplete });
+  const evidence = readEvidence({
+    allowedIps,
+    allowedIpsAuthorized,
+    alternateOrigins,
+    alternateOriginsComplete,
+    betaWorkerName,
+    reusableTestWorkerName,
+    workersSubdomain,
+    legacyVersionId,
+    legacyVersionPrefix,
+    currentVersionId,
+    currentVersionPrefix,
+  });
 
   let rootHtml = "";
   const observeRoot = async (input, init) => {
@@ -237,6 +341,7 @@ export async function runBetaAcceptance({
     releaseShaEvidence: Object.freeze({ source: "x-nodehub-release-sha", matched: true }),
     exactIpEvidence: evidence.exactIpEvidence,
     alternateOriginInventory: evidence.alternateOriginInventory,
+    originRequirements: evidence.originRequirements,
     alternateOriginEvidence: Object.freeze({ checks: Object.freeze(checks) }),
     htmlLinkedEntryAssetPaths,
     smoke,
@@ -246,10 +351,13 @@ export async function runBetaAcceptance({
 /**
  * Outsider denial check. It does not verify or return a release SHA. Every
  * authorized IP is spoofed on canonical beta, and every listed alternate
- * origin must return observed HTTP 403 for each tested route. This does not
+ * origin must return an observed no-app denial status (403, 404, 410, or 421)
+ * for each tested route. This does not
  * attribute that response to a specific WAF rule.
  * `alternateOriginsComplete` is an operator assertion, not independent proof
- * that the origin inventory is exhaustive. Entry asset paths are operator
+ * that the additional alias/history inventory is exhaustive. Required base
+ * and current/legacy version origins are derived from the supplied verified
+ * Worker/version receipt fields. Entry asset paths are operator
  * supplied CLI input, not cryptographically bound to a prior acceptance run.
  */
 export async function runBetaDenial({
@@ -257,10 +365,29 @@ export async function runBetaDenial({
   allowedIpsAuthorized,
   alternateOrigins,
   alternateOriginsComplete,
+  betaWorkerName,
+  reusableTestWorkerName,
+  workersSubdomain,
+  legacyVersionId,
+  legacyVersionPrefix,
+  currentVersionId,
+  currentVersionPrefix,
   htmlLinkedEntryAssetPaths,
   fetchImpl = globalThis.fetch,
 } = {}) {
-  const evidence = readEvidence({ allowedIps, allowedIpsAuthorized, alternateOrigins, alternateOriginsComplete });
+  const evidence = readEvidence({
+    allowedIps,
+    allowedIpsAuthorized,
+    alternateOrigins,
+    alternateOriginsComplete,
+    betaWorkerName,
+    reusableTestWorkerName,
+    workersSubdomain,
+    legacyVersionId,
+    legacyVersionPrefix,
+    currentVersionId,
+    currentVersionPrefix,
+  });
   const assets = validateHtmlLinkedEntryAssetPaths(htmlLinkedEntryAssetPaths);
   const surfaces = [...STATIC_DENIAL_PATHS, ...assets];
   const checks = [];
@@ -270,7 +397,7 @@ export async function runBetaDenial({
     for (let pathIndex = 0; pathIndex < surfaces.length; pathIndex += 1) {
       const path = surfaces[pathIndex];
       const headers = { "cf-connecting-ip": allowedIp, "x-forwarded-for": allowedIp };
-      const check = await readBlockedOrigin({ origin: BETA_ORIGIN, originKind: "canonical-beta", originIndex: 0, path, pathIndex, fetchImpl, headers });
+      const check = await readBlockedOrigin({ origin: BETA_ORIGIN, originKind: "canonical-beta", originIndex: 0, path, pathIndex, fetchImpl, headers, allowedStatuses: new Set([403]) });
       checks.push(Object.freeze({ ...check, ipIndex }));
     }
   }
@@ -285,6 +412,7 @@ export async function runBetaDenial({
     mode: "outsider-denial",
     exactIpEvidence: evidence.exactIpEvidence,
     alternateOriginInventory: evidence.alternateOriginInventory,
+    originRequirements: evidence.originRequirements,
     checks: Object.freeze(checks),
   });
 }
@@ -301,6 +429,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       allowedIpsAuthorized: process.env.NODEHUB_BETA_ALLOWED_IPS_AUTHORIZED === "true",
       alternateOrigins: envJson("NODEHUB_BETA_ALTERNATE_ORIGINS"),
       alternateOriginsComplete: process.env.NODEHUB_BETA_ALTERNATE_ORIGINS_COMPLETE === "true",
+      betaWorkerName: process.env.NODEHUB_BETA_WORKER_NAME,
+      reusableTestWorkerName: process.env.NODEHUB_BETA_REUSABLE_TEST_WORKER_NAME,
+      workersSubdomain: process.env.NODEHUB_WORKERS_SUBDOMAIN,
+      legacyVersionId: process.env.NODEHUB_BETA_LEGACY_VERSION_ID,
+      legacyVersionPrefix: process.env.NODEHUB_BETA_LEGACY_VERSION_PREFIX,
+      currentVersionId: process.env.NODEHUB_BETA_CURRENT_VERSION_ID,
+      currentVersionPrefix: process.env.NODEHUB_BETA_CURRENT_VERSION_PREFIX,
     };
     // Manual denial asset-path evidence is operator supplied; it is not a
     // signed or cryptographically linked acceptance receipt.

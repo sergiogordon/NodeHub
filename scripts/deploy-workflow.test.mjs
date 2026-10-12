@@ -13,6 +13,8 @@ test('candidate workflow requires an exact source SHA and has no Cloudflare acce
   assert.match(workflow, /working-directory: candidate-source[\s\S]*?run: npm run verify/);
   assert.match(workflow, /npm audit --omit=dev --audit-level=high/);
   assert.match(workflow, /permissions:\n {2}contents: read/);
+  assert.match(workflow, /concurrency:\n {2}group: beta-source-validation\n {2}cancel-in-progress: false/);
+  assert.doesNotMatch(workflow, /group: deploy-cloudflare/);
   assert.match(workflow, /validate:\n {4}if: \$\{\{\s*github\.ref_type\s*==\s*'branch'\s*&&\s*github\.ref\s*==\s*format\('refs\/heads\/\{0\}',\s*github\.event\.repository\.default_branch\)\s*\}\}/, 'validation is gated on the repository default branch ref');
   assert.doesNotMatch(workflow, /github\.ref_protected/, 'default branch validation does not require branch protection');
   assert.doesNotMatch(workflow, /\bsecrets\b|\$\{\{\s*secrets\.|NODEHUB_BETA_(?:ALLOWED_IPS|ALTERNATE_ORIGINS|EXPECTED_SHA)|CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)|beta-acceptance\.mjs|cloudflare-smoke\.mjs|migrations apply|wrangler deploy|run:\s*.*\bupload\b/i);

@@ -7,14 +7,38 @@ import { SMOKE_CHECKS } from "./cloudflare-smoke.mjs";
 const sha = "a".repeat(40);
 // Documentation-only fixture address, never an operator IP.
 const allowedIps = ["192.0.2.1"];
-// Mock-only hostname, never an observed workers.dev inventory value.
-const alternateOrigins = [RETIRED_STAGING_ORIGIN, "https://fixture.example.workers.dev"];
+const betaWorkerName = "nodehub-beta";
+const reusableTestWorkerName = "nodehub-beta-test";
+const workersSubdomain = "fixture-account";
+const legacyVersionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const legacyVersionPrefix = "bbbbbbbb";
+const currentVersionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const currentVersionPrefix = "aaaaaaaa";
+const accountWorkerOrigin = (workerName) => `https://${workerName}.${workersSubdomain}.workers.dev`;
+const versionOrigin = (prefix, workerName) => `https://${prefix}-${workerName}.${workersSubdomain}.workers.dev`;
+// Synthetic workers.dev names. They exercise required origins without making
+// claims about the live account's Worker names, subdomain or version URLs.
+const alternateOrigins = [
+  RETIRED_STAGING_ORIGIN,
+  accountWorkerOrigin(betaWorkerName),
+  accountWorkerOrigin(reusableTestWorkerName),
+  versionOrigin(legacyVersionPrefix, reusableTestWorkerName),
+  versionOrigin(currentVersionPrefix, betaWorkerName),
+  "https://historical-nodehub-beta.fixture-account.workers.dev",
+];
 const htmlLinkedEntryAssetPaths = ["/assets/favicon-test.svg", "/assets/index-test.css", "/assets/index-test.js"];
 const evidence = {
   allowedIps,
   allowedIpsAuthorized: true,
   alternateOrigins,
   alternateOriginsComplete: true,
+  betaWorkerName,
+  reusableTestWorkerName,
+  workersSubdomain,
+  legacyVersionId,
+  legacyVersionPrefix,
+  currentVersionId,
+  currentVersionPrefix,
 };
 const calls = [];
 
@@ -31,6 +55,7 @@ function mockFetch(fault) {
         const status = Number(fault.slice("alternate-".length));
         return new Response(null, { status });
       }
+      if (fault === "alternate-app-404" && url.pathname === "/api/session") return new Response("<html>NodeHub</html>", { status: 404 });
       if (fault === "alternate-fetch-error") throw new Error(`fetch failed for ${url.href}`);
       return new Response(null, { status: 403 });
     }
@@ -102,6 +127,17 @@ test("allowed-egress acceptance verifies the live release header and checks ever
     originCount: alternateOrigins.length,
     sha256: result.alternateOriginInventory.sha256,
   });
+  assert.deepEqual(result.originRequirements, {
+    betaWorkerName,
+    reusableTestWorkerName,
+    workersSubdomain,
+    legacyVersionId: legacyVersionId.toLowerCase(),
+    legacyVersionPrefix,
+    currentVersionId: currentVersionId.toLowerCase(),
+    currentVersionPrefix,
+    requiredOriginCount: 5,
+    requiredOriginsSha256: result.originRequirements.requiredOriginsSha256,
+  });
   assert.equal(result.alternateOriginEvidence.checks.length, alternateOrigins.length * 10);
   assert.ok(result.alternateOriginEvidence.checks.every((check) => check.status === 403));
   assert.ok(result.alternateOriginEvidence.checks.every((check) => check.originKind === "alternate" && !Object.hasOwn(check, "origin")));
@@ -127,11 +163,16 @@ test("allowed-egress acceptance rejects a wrong source SHA or unhealthy host", a
   }
 });
 
-test("acceptance requires exact 403 for every alternate path and rejects app responses", async () => {
-  for (const fault of ["alternate-open", "alternate-redirect", "alternate-app-on-deny", "alternate-404", "alternate-410", "alternate-421"]) {
+test("acceptance accepts known no-app denial statuses and rejects app responses or redirects", async () => {
+  for (const fault of ["alternate-404", "alternate-410", "alternate-421"]) {
+    const result = await runBetaAcceptance({ ...evidence, expectedReleaseSha: sha, fetchImpl: mockFetch(fault), log: () => {} });
+    assert.equal(result.ok, true, `${fault} is a no-app denial response`);
+    assert.ok(result.alternateOriginEvidence.checks.some((check) => check.status === Number(fault.slice("alternate-".length))));
+  }
+  for (const fault of ["alternate-open", "alternate-redirect", "alternate-app-on-deny", "alternate-app-404"]) {
     await assert.rejects(
       runBetaAcceptance({ ...evidence, expectedReleaseSha: sha, fetchImpl: mockFetch(fault), log: () => {} }),
-      /BETA_HTTP_403_REQUIRED|BETA_APP_RESPONSE_ON_BLOCKED_ORIGIN/,
+      /BETA_HTTP_DENIAL_STATUS_REQUIRED|BETA_APP_RESPONSE_ON_BLOCKED_ORIGIN/,
     );
   }
 });
@@ -150,6 +191,8 @@ test("outsider denial probes fixed protected routes and HTML-linked entry assets
   });
   assert.equal(result.alternateOriginInventory.operatorAssertedComplete, true);
   assert.equal(result.alternateOriginInventory.independentlyVerified, false);
+  assert.equal(result.originRequirements.currentVersionId, currentVersionId);
+  assert.equal(result.originRequirements.currentVersionPrefix, currentVersionPrefix);
   assert.equal(result.checks.length, (1 + alternateOrigins.length) * 10);
   assert.ok(result.checks.every((check) => check.status === 403));
   assert.ok(result.checks.some((check) => check.path === "/api/session"));
@@ -170,15 +213,20 @@ test("outsider denial probes fixed protected routes and HTML-linked entry assets
 test("outsider denial rejects a spoofed allowed header that reaches the app", async () => {
   await assert.rejects(
     runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths, fetchImpl: mockFetch("beta-denial-open") }),
-    /BETA_HTTP_403_REQUIRED/,
+    /BETA_HTTP_DENIAL_STATUS_REQUIRED/,
   );
 });
 
-test("outsider denial rejects every non-403 alternate response, redirects, and app content", async () => {
-  for (const fault of ["alternate-open", "alternate-redirect", "alternate-app-on-deny", "alternate-404", "alternate-410", "alternate-421"]) {
+test("outsider denial accepts known no-app denial statuses and rejects app content or redirects", async () => {
+  for (const fault of ["alternate-404", "alternate-410", "alternate-421"]) {
+    const result = await runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths, fetchImpl: mockFetch(fault) });
+    assert.equal(result.ok, true, `${fault} is a no-app denial response`);
+    assert.ok(result.checks.some((check) => check.status === Number(fault.slice("alternate-".length))));
+  }
+  for (const fault of ["alternate-open", "alternate-redirect", "alternate-app-on-deny", "alternate-app-404"]) {
     await assert.rejects(
       runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths, fetchImpl: mockFetch(fault) }),
-      /BETA_HTTP_403_REQUIRED|BETA_APP_RESPONSE_ON_BLOCKED_ORIGIN/,
+      /BETA_HTTP_DENIAL_STATUS_REQUIRED|BETA_APP_RESPONSE_ON_BLOCKED_ORIGIN/,
     );
   }
 });
@@ -188,6 +236,29 @@ test("denial errors redact alternate origins and require complete evidence befor
   await assert.rejects(runBetaDenial({ htmlLinkedEntryAssetPaths, fetchImpl: unused }), /BETA_EXACT_IP_EVIDENCE_REQUIRED/);
   await assert.rejects(runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths, alternateOriginsComplete: false, fetchImpl: unused }), /BETA_ALTERNATE_ORIGIN_INVENTORY_INCOMPLETE/);
   await assert.rejects(runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths: [], fetchImpl: unused }), /BETA_HTML_LINKED_ASSET_PATHS_REQUIRED/);
+  await assert.rejects(runBetaDenial({ ...evidence, alternateOrigins: [RETIRED_STAGING_ORIGIN], htmlLinkedEntryAssetPaths, fetchImpl: unused }), /BETA_ALTERNATE_ORIGIN_EVIDENCE_REQUIRED/);
+  await assert.rejects(runBetaDenial({
+    ...evidence,
+    alternateOrigins: [...alternateOrigins.slice(0, -1), "https://unrelated.workers.dev"],
+    htmlLinkedEntryAssetPaths,
+    fetchImpl: unused,
+  }), /BETA_ALTERNATE_ORIGIN_WORKERS_SUBDOMAIN_REQUIRED/);
+  await assert.rejects(runBetaDenial({
+    ...evidence,
+    alternateOrigins: [...alternateOrigins.slice(0, -2), "https://extra.fixture-account.workers.dev", alternateOrigins.at(-1)],
+    htmlLinkedEntryAssetPaths,
+    fetchImpl: unused,
+  }), /BETA_REQUIRED_ALTERNATE_ORIGIN_MISSING/);
+  await assert.rejects(runBetaDenial({ ...evidence, currentVersionPrefix: "ffffffff", htmlLinkedEntryAssetPaths, fetchImpl: unused }), /BETA_CURRENT_VERSION_PREFIX_MISMATCH/);
+  await assert.rejects(runBetaDenial({
+    ...evidence,
+    legacyVersionId: "aaaaaaaa-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    legacyVersionPrefix: "aaaaaaaa",
+    currentVersionId: "aaaaaaaa-caaa-4aaa-8aaa-aaaaaaaaaaaa",
+    currentVersionPrefix: "aaaaaaaac",
+    htmlLinkedEntryAssetPaths,
+    fetchImpl: unused,
+  }), /BETA_VERSION_PREFIXES_MUST_DIFFER/);
   for (const unsafe of ["https://fixture.example.workers.dev/assets/foreign.js", "/assets/../private.js", "/assets/index-test.css?token=secret", "/assets/not-a-static-resource.wasm"]) {
     await assert.rejects(runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths: ["/assets/index-test.js", unsafe], fetchImpl: unused }), /BETA_HTML_LINKED_ASSET_PATH_INVALID/);
   }
