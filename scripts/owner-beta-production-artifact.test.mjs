@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   PRODUCTION_BASELINE_SHA, PRODUCTION_D1, PRODUCTION_SERVICE_BINDINGS,
-  assertProductionEntryPoint, ownerBetaProductionArtifactConfigs, productionWranglerBuildConfig, readProductionConfig, sealProductionRelease,
+  assertProductionBaselineAncestry, assertProductionEntryPoint, ownerBetaProductionArtifactConfigs, productionWranglerBuildConfig, readProductionConfig, sealProductionRelease,
 } from './owner-beta-production-artifact.mjs';
 
 const exportsBundle = `
@@ -50,6 +50,13 @@ test('production package validates the existing RPCs and preserves the productio
   assert.equal(Object.hasOwn(app.vars, 'NODEHUB_STORAGE_KEY'), false);
   assert.equal(Object.hasOwn(app.d1_databases[0], 'migrations_dir'), false);
   assert.equal(Object.hasOwn(app.d1_databases[1], 'migrations_dir'), false);
+});
+
+test('production source keeps the pinned baseline on its first-parent chain for follow-up fixes', () => {
+  const candidate = '1'.repeat(40), fix = '2'.repeat(40);
+  assert.equal(assertProductionBaselineAncestry(`${fix}\n${candidate}\n${PRODUCTION_BASELINE_SHA}`), true);
+  assert.throws(() => assertProductionBaselineAncestry(`${fix}\n${candidate}\n${'3'.repeat(40)}`), /PRODUCTION_BASELINE_REQUIRED/);
+  assert.throws(() => assertProductionBaselineAncestry(`${fix}\n${candidate}`), /PRODUCTION_BASELINE_REQUIRED/);
 });
 
 test('production release manifest pins its source and every packaged byte', t => {

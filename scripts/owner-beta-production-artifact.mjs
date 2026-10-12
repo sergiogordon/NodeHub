@@ -24,6 +24,12 @@ const PRODUCTION_QUEUE_CONSUMERS = Object.freeze([
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const digest = value => createHash('sha256').update(value).digest('hex');
 
+export function assertProductionBaselineAncestry(firstParentCommits, baselineSha = PRODUCTION_BASELINE_SHA) {
+  if (!/^[a-f0-9]{40}$/.test(baselineSha ?? '') || typeof firstParentCommits !== 'string'
+    || !firstParentCommits.trim().split(/\s+/).includes(baselineSha)) throw new Error('PRODUCTION_BASELINE_REQUIRED');
+  return true;
+}
+
 export function readProductionConfig(path = join(projectRoot, 'wrangler.jsonc')) {
   const result = ts.parseConfigFileTextToJson(path, readFileSync(path, 'utf8'));
   if (result.error) throw new Error('PRODUCTION_RELEASE_CONFIG_INVALID');
@@ -126,10 +132,12 @@ export function assertProductionDeploymentTopology(config, sha) {
 function currentSource(sha) {
   const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: projectRoot, encoding: 'utf8' });
   if (head.error || head.status !== 0 || head.stdout.trim() !== sha) throw new Error('PRODUCTION_SOURCE_SHA_MISMATCH');
-  // Read the parent hash stored in this commit object. The checkout is allowed
-  // to be shallow; rev-parse HEAD^ would require fetching the baseline tree.
-  const parent = spawnSync('git', ['show', '-s', '--format=%P', 'HEAD'], { cwd: projectRoot, encoding: 'utf8' });
-  if (parent.error || parent.status !== 0 || parent.stdout.trim() !== PRODUCTION_BASELINE_SHA) throw new Error('PRODUCTION_BASELINE_REQUIRED');
+  // Later review fixes may be added as commits, so the baseline need not be
+  // HEAD's immediate parent. A shallow checkout is acceptable only when it
+  // still includes the pinned baseline and its first-parent path.
+  const ancestry = spawnSync('git', ['rev-list', '--first-parent', 'HEAD'], { cwd: projectRoot, encoding: 'utf8' });
+  if (ancestry.error || ancestry.status !== 0) throw new Error('PRODUCTION_BASELINE_REQUIRED');
+  assertProductionBaselineAncestry(ancestry.stdout);
   const status = spawnSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: projectRoot, encoding: 'utf8' });
   if (status.error || status.status !== 0 || status.stdout.trim()) throw new Error('PRODUCTION_SOURCE_TREE_DIRTY');
 }

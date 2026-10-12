@@ -129,7 +129,12 @@ test('configured review scope stays internally consistent and retired staging ha
   const tenant = configured('NODEHUB_COMMUNITY_DEFAULT_TENANT_ID');
   assert.match(tenant, /^acct_[a-f0-9]{32}$/);
   assert.equal(configured('NODEHUB_COMMUNITY_REVIEW_TENANT_ID'), tenant);
-  assert.doesNotMatch(prod, /"NODEHUB_COMMUNITY_(?:REVIEW|BACKGROUND|DELIVERY)":/);
+  // Tenant review is scoped to the verified owner. Global review is absent,
+  // and source-controlled background/delivery execution stays explicitly off.
+  assert.doesNotMatch(prod, /"NODEHUB_COMMUNITY_REVIEW"\s*:/);
+  assert.equal(configured('NODEHUB_COMMUNITY_BACKGROUND'), '0');
+  assert.equal(configured('NODEHUB_COMMUNITY_DELIVERY'), '0');
+  assert.equal(configured('NODEHUB_COMMUNITY_EXECUTOR_APPROVED'), '0');
   // Read operational values at test time; no real tenant or limits are duplicated.
   if (configured('SUPPORT_KNOWLEDGE_OCR_PROVIDER') === 'google-cloud-vision' && configured('SUPPORT_KNOWLEDGE_TEXT_ONLY') === '0') {
     assert.equal(configured('SUPPORT_GOOGLE_VISION_APPROVED'), '1');
@@ -144,5 +149,5 @@ test('configured review scope stays internally consistent and retired staging ha
       assert.ok(Number.isSafeInteger(profile[key]) && profile[key] > 0 && profile[key] <= ceiling);
     }
   }
-  assert.doesNotMatch(staging, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID":/);
+  assert.doesNotMatch(staging, /"NODEHUB_COMMUNITY_REVIEW_TENANT_ID"\s*:/);
 });

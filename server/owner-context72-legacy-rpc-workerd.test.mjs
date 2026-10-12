@@ -13,6 +13,7 @@ import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
 import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { OWNER_BETA_ACCOUNT_ID } from './owner-manual-canonical-store.mjs';
+import { BETA_CONTEXT_ACCOUNT_ID } from './owner-beta-context-consent.mjs';
 
 test('flag-off production wrapper retains the exact default handler and ten private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
   const file=new URL('./owner-manual-production-worker.mjs',import.meta.url);
@@ -63,7 +64,7 @@ async function migrate(db, sql) {
 }
 
 test('flag-off enabled production wrapper uses two real local D1 bindings and private snapshot RPC; status never invokes inference and logout revokes it', {timeout:60000}, async t => {
-  const key='ab'.repeat(32),betaKey='cd'.repeat(32),subject='synthetic-owner',wallet='0x'+'12'.repeat(20),beta='acct_'+'22'.repeat(16),handle='s'.repeat(43);
+  const key='ab'.repeat(32),betaKey='cd'.repeat(32),subject='synthetic-owner',wallet='0x'+'12'.repeat(20),beta=BETA_CONTEXT_ACCOUNT_ID,handle='s'.repeat(43);
   const token='synthetic-private-bearer',now=Date.now(),stamp=new Date(now-1000).toISOString(),org='org_'+'33'.repeat(16),calls=[];
   const built=await build({entryPoints:[fileURLToPath(new URL('./owner-manual-production-worker.mjs',import.meta.url))],bundle:true,write:false,format:'esm',platform:'node',external:['node:*','cloudflare:workers']});
   const syntheticIdentity=request=>{
