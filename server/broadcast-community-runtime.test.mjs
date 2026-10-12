@@ -22,6 +22,9 @@ import { createD1SupportAISettingsStore } from './storage/d1-support-ai-settings
 import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { createCommunityCanonicalStores,OWNER_BETA_ACCOUNT_ID } from './broadcast-community-canonical-store.mjs';
 import { randomUUID } from 'node:crypto';
+import { readConfig } from '../scripts/release-artifact.mjs';
+const BETA_RELEASE_VARS=readConfig().env.beta.vars;
+const unavailableService=method=>async()=>{throw new Error(`unexpected owner RPC in community runtime fixture: ${method}`);};
 async function harness(t,{messages=[{id:"recent-ack",senderUserId:"mock-ulo",body:"Thanks",sentAt:new Date(NOW-86400000).toISOString()}]}={}) {
   const db=createSqliteD1();db.exec(readMigrationSql());t.after(()=>db.close());
   const session={tenantId:BETA_CONTEXT_ACCOUNT_ID,subjectId:'mock-owner'};
@@ -67,7 +70,7 @@ async function runtimeHarness(t,options){
  await h.db.prepare("INSERT INTO account_acceptance_events(id,account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,recorded_at,action) VALUES(?,?,?,?,?,?,?,'declined',?,?,'accept_terms')").bind(randomUUID(),h.session.tenantId,owner.subjectId,proof.acceptanceRevision,ACCOUNT_DISCLOSURE.termsVersion,ACCOUNT_DISCLOSURE.privacyVersion,ACCOUNT_DISCLOSURE.googleVersion,stamp,stamp).run();
  await changeOwnerBetaContextConsent(h.db,proof,{action:'context_consent',decision:'accept',expectedRevision:null,mutationId:randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH},()=>h.state.now);
  await h.db.prepare('INSERT INTO owner_beta_testing(beta_account_id,enabled,revision,mutation_id,expires_at,updated_at) VALUES(?,?,?,?,?,?)').bind(h.session.tenantId,1,randomUUID(),randomUUID(),NOW+600000,NOW).run();
- const env={DB:h.db,NODEHUB_STORAGE_KEY:KEY,OWNER_COMMUNITY_GENERATION:'1',OWNER_BETA_CONTEXT_72H_ENABLED:'1',NODEHUB_RELEASE_CHANNEL:'beta',NODE_ENV:'production',BFF_MODE:'live',NODEHUB_DEPLOYMENT:'cloudflare-workers',UNETWORK_ALLOWED_ORIGINS:'https://beta.unetworknodes.io',UNETWORK_LIVE_MUTATIONS:'0',UNETWORK_LIVE_MESSAGING:'0',NODEHUB_REVIEWED_MESSAGING:'0',NODEHUB_ACCOUNT_SETTINGS_ENABLED:'0',NODEHUB_PUBLIC_DEMO:'0',SUPPORT_ASSIST_SELF_SERVICE:'0',SUPPORT_KNOWLEDGE_TEXT_ONLY:'1',NODEHUB_COMMUNITY_BACKGROUND:'0',NODEHUB_LICENSE_PASS_ISSUING:'0'};
+ const env={...BETA_RELEASE_VARS,DB:h.db,NODEHUB_STORAGE_KEY:KEY,OWNER_BETA_API:Object.fromEntries(['status','setTesting','create','get','feedback','copied','scheduleStatus','setSchedule','assertSchedulerAuthority','createScheduledNativeRun'].map(method=>[method,unavailableService(`OWNER_BETA_API.${method}`)])),OWNER_BETA_OCR:Object.fromEntries(['profile','authorize','extract'].map(method=>[method,unavailableService(`OWNER_BETA_OCR.${method}`)])),OWNER_COMMUNITY_API:{generate:unavailableService('OWNER_COMMUNITY_API.generate')}};
  const proofs={authorizeCommunity:async()=>{if(h.state.revoked)throw Object.assign(new Error(),{code:'OWNER_BETA_SESSION_REQUIRED'});return proof;},assertCurrentCommunity:async()=>{if(h.state.revoked)throw Object.assign(new Error(),{code:'OWNER_BETA_SESSION_REQUIRED'});}};
  const context=createCommunityBetaContext({env,accepted:true,now:()=>h.state.now,dependencies:{proofs,store:h.store,community:h.community,knowledge:h.knowledge}});
  const canonical=createSqliteD1();canonical.exec(readMigrations().filter(m=>m.name.slice(0,4)<='0024').map(m=>m.sql).join('\n'));t.after(()=>canonical.close());
@@ -184,16 +187,13 @@ test('Community revoke hides status and same-preview replay, blocks review and r
 });
 
 
-test('flag0 legacy Community callback works without0034 and old generated jobs remain reviewable',async t=>{
- const h=await runtimeHarness(t);h.env.OWNER_BETA_CONTEXT_72H_ENABLED='0';
+test('flag0 blocks legacy Community generation before private state while saved drafts remain reviewable',async t=>{
+ const h=await runtimeHarness(t),generated=await h.api.generate(h.credentials,h.input);h.env.OWNER_BETA_CONTEXT_72H_ENABLED='0';
+ const approved=await h.community.command(h.session,{action:'review',jobId:generated.jobId,revision:generated.revision,decision:'approve'});assert.equal(approved.state,'approved');assert.equal(approved.body,text);
  h.db.exec('DROP TABLE owner_beta_context_finalizations; DROP TABLE owner_beta_context_consent; DROP TABLE owner_beta_context_consent_events;');
  const legacy=createLegacyCommunityBetaContext({env:h.env,accepted:true,now:()=>h.state.now,dependencies:{proofs:h.proofs,store:h.store,community:h.community,knowledge:h.knowledge}});
- const ticket=await legacy.claim(h.credentials,h.owner,h.input);assert.equal(ticket.packet.contextHours,undefined);
- const draft={customerDraft:text,usedPolicyIds:['setup'],claimSupport:[{claim:text,sourceIds:['setup']}]};
- const job=await legacy.complete(h.credentials,h.owner,ticket.ticketId,{draft,review:{approved:true,toneAccepted:true,bodyHash:hash(text)},reservationId:randomUUID()});
- assert.equal(job.body,text);
- const approved=await h.community.command(h.session,{action:'review',jobId:job.jobId,revision:job.revision,decision:'approve'});assert.equal(approved.state,'approved');assert.equal(approved.body,text);
- assert.equal(h.state.calls.length,0,'compatibility callback never dispatches model calls');
+ await assert.rejects(legacy.claim(h.credentials,h.owner,{...h.input,idempotencyKey:'legacy-disabled'}),/BETA_UNSAFE_CONFIGURATION/);
+ assert.equal(h.state.calls.length,2,'the rejected legacy path does not dispatch an additional model call');
 });
 
 

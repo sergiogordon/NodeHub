@@ -158,6 +158,13 @@ function workerEnv(db) {
   // A fresh object per call is a fresh isolate: `runtimeFor(env)` memoizes on
   // env identity, so this is how the "same database, new isolate" case below is
   // driven through the Worker rather than through an adapter shortcut.
+  // The beta artifact enables owner features and the Worker validates their
+  // service bindings before it serves any route. These stubs prove that the
+  // integration fixture has the same binding shape without invoking any live
+  // owner RPC while exercising the ordinary route list below.
+  const unexpectedOwnerCall = method => async () => {
+    throw new Error(`unexpected owner service call in route fixture: ${method}`);
+  };
   return {
     ...BETA_VARS,
     NODE_ENV: "production",
@@ -165,6 +172,12 @@ function workerEnv(db) {
     BFF_MODE: "live",
     UNETWORK_ALLOWED_ORIGINS: WORKER_ORIGIN,
     NODEHUB_STORAGE_KEY: STORAGE_KEY,
+    OWNER_BETA_API: Object.fromEntries([
+      "status", "setTesting", "create", "get", "feedback", "copied", "scheduleStatus", "setSchedule",
+      "assertSchedulerAuthority", "createScheduledNativeRun",
+    ].map(method => [method, unexpectedOwnerCall(`OWNER_BETA_API.${method}`)])),
+    OWNER_BETA_OCR: Object.fromEntries(["profile", "authorize", "extract"].map(method => [method, unexpectedOwnerCall(`OWNER_BETA_OCR.${method}`)])),
+    OWNER_COMMUNITY_API: { generate: unexpectedOwnerCall("OWNER_COMMUNITY_API.generate") },
     AUTOMATION_QUEUE: { async send() {} },
     STRIPE_WEBHOOK_SECRET: STRIPE_SECRET,
     DB: db,
