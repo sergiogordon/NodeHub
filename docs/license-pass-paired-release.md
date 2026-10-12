@@ -51,21 +51,17 @@ The main-workflow patch has not been dispatched. GitHub Actions usage is current
 
 The instructions in this section document the older paired License Pass release path. They are not the seal or deployment procedure for the current public Beta profile: the exact-IP-only, `workers.dev: false`, `preview_urls: false`, and staging-retirement requirements below are historical and are superseded by the current scoped decision at the top of this document. Do not use `scripts/license-pass-release-package.mjs` to produce the current Beta artifact.
 
-For the current Beta candidate, build the actual Beta application entrypoint locally with Wrangler's dry-run bundle command, then seal that emitted bundle:
+For the current Beta candidate, first build the static app assets, then let the seal command build and package the Beta Worker from its configured entrypoint:
 
 ```sh
-BETA_BUNDLE_DIR="$(mktemp -d /tmp/nodehub-beta-bundle.XXXXXX)"
-XDG_CONFIG_HOME=/tmp/nodehub-wrangler-config WRANGLER_SEND_METRICS=false \
-  ./node_modules/.bin/wrangler deploy --dry-run --outdir "$BETA_BUNDLE_DIR" \
-  --config wrangler.jsonc --env beta
+npm run build
 node scripts/owner-beta-artifact.mjs seal \
-  "$ARTIFACT_DIR" "$BETA_SOURCE_SHA" \
-  "$BETA_BUNDLE_DIR/owner-beta-application-worker.js"
+  "$ARTIFACT_DIR" "$BETA_SOURCE_SHA"
 node scripts/owner-beta-artifact.mjs configs \
   "$ARTIFACT_DIR" "$BETA_SOURCE_SHA" "$MANIFEST_SHA256"
 ```
 
-The dry-run bundles `server/owner-beta-application-worker.mjs` from the Beta Wrangler profile and exits before upload. The seal helper rejects HTTP-only or incomplete bundles unless their compiled export block contains both `OwnerBetaContext` and `OwnerCommunityContext`; `configs` rechecks the sealed bytes and those exports before writing the Beta config. Do not pass the production HTTP Worker bundle or a hand-written placeholder. The final source SHA and manifest are the pins; the source repair means they must not be reported as base `10fabdc8…`. The production cron hook does not yet have a validated artifact/config path in this package. `scripts/owner-beta-artifact.mjs` packages only Beta; generic `scripts/release-artifact.mjs` hardcodes `worker/cloudflare-worker.js`, while the production `OwnerManualDraftApi` entrypoint is exported from `server/owner-manual-production-worker.mjs`. A separately reviewed production entrypoint packaging/config change is required before the cron hook can be released. Its config must preserve production `DB`, `BETA_PROOF_DB`, owner-context service bindings, cron, and queue. Enabling schedule execution is separately gated on the canonical cutover pin matching that exact final Beta SHA and manifest and a fresh explicit owner opt-in against those pins. This package does not perform that production release, read or update D1, or enable a real schedule.
+The `seal` command itself runs Wrangler locally with `deploy --dry-run --outdir <temporary> --config wrangler.jsonc --env beta`; it builds `server/owner-beta-application-worker.mjs` and exits before upload. It seals only Wrangler's emitted `owner-beta-application-worker.js`, and rejects any caller-supplied bundle-path override. The compiled bundle must export both `OwnerBetaContext` and `OwnerCommunityContext`; `configs` rechecks the sealed bytes and exports before writing the Beta config. The final source SHA and manifest are the pins; the source repair means they must not be reported as base `10fabdc8…`. The production cron hook does not yet have a validated artifact/config path in this package. `scripts/owner-beta-artifact.mjs` packages only Beta; generic `scripts/release-artifact.mjs` hardcodes `worker/cloudflare-worker.js`, while the production `OwnerManualDraftApi` entrypoint is exported from `server/owner-manual-production-worker.mjs`. A separately reviewed production entrypoint packaging/config change is required before the cron hook can be released. Its config must preserve production `DB`, `BETA_PROOF_DB`, owner-context service bindings, cron, and queue. Enabling schedule execution is separately gated on the canonical cutover pin matching that exact final Beta SHA and manifest and a fresh explicit owner opt-in against those pins. This package does not perform that production release, read or update D1, or enable a real schedule.
 
 ### Historical paired-release package commands
 
