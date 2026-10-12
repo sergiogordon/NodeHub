@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { sealRelease, verifyRelease, readConfig, releaseConfig } from './release-artifact.mjs';
 
 export function sealOwnerBetaArtifact({ root, sha, appBundle }) {
+  assertOwnerBetaArtifactBundle(appBundle);
   mkdirSync(join(root, 'worker'), { recursive: true });
   copyFileSync(appBundle, join(root, 'worker/cloudflare-worker.js'));
   cpSync('dist', join(root, 'dist'), { recursive: true });
@@ -11,8 +12,24 @@ export function sealOwnerBetaArtifact({ root, sha, appBundle }) {
   return sealRelease(root, sha);
 }
 
+export function assertOwnerBetaArtifactBundle(bundlePath) {
+  const source = readFileSync(bundlePath, 'utf8');
+  const exports = new Set();
+  for (const match of source.matchAll(/\bexport\s*\{([^}]*)\}\s*;?/g)) {
+    for (const specifier of match[1].split(',')) {
+      const name = specifier.trim().split(/\s+as\s+/).at(-1);
+      if (/^[A-Za-z_$][\w$]*$/.test(name ?? '')) exports.add(name);
+    }
+  }
+  if (!exports.has('OwnerBetaContext') || !exports.has('OwnerCommunityContext')) {
+    throw Error('BETA_ENTRYPOINT_EXPORTS_INVALID');
+  }
+  return exports;
+}
+
 export function ownerBetaArtifactConfigs({ root, sha, digest, networkAccess = 'public', activateCron = false }) {
   verifyRelease(root, sha, digest);
+  assertOwnerBetaArtifactBundle(join(root, 'worker/cloudflare-worker.js'));
   if (typeof activateCron !== 'boolean' || activateCron) throw Error('OWNER_BETA_CRON_ARBITRATION_REQUIRED');
   if (networkAccess !== 'public') throw Error('BETA_NETWORK_ACCESS_INVALID');
   const app = releaseConfig(JSON.parse(readFileSync(join(root, 'deployment.json'))), 'beta', sha, {
