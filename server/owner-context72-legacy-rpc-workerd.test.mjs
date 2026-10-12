@@ -14,11 +14,11 @@ import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
 import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { OWNER_BETA_ACCOUNT_ID } from './owner-manual-canonical-store.mjs';
 
-test('flag-off production wrapper retains the exact default handler and six private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
+test('flag-off production wrapper retains the exact default handler and ten private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
   const file=new URL('./owner-manual-production-worker.mjs',import.meta.url);
   const source=readFileSync(file,'utf8'),ast=ts.createSourceFile('wrapper.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
   const declaration=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='OwnerManualDraftApi');
-  assert.deepEqual(declaration.members.map(n=>n.name?.getText(ast)),['setTesting','status','create','get','feedback','copied']);
+  assert.deepEqual(declaration.members.map(n=>n.name?.getText(ast)),['status','setTesting','create','get','feedback','copied','scheduleStatus','setSchedule','assertSchedulerAuthority','createScheduledNativeRun']);
   assert.match(source,/export default productionWorker;/);
   const baselineImport=ast.statements.find(n=>ts.isImportDeclaration(n)&&n.moduleSpecifier.text==='./cloudflare-worker.mjs');
   assert.equal(baselineImport.importClause.name.text,'productionWorker');
@@ -31,8 +31,9 @@ test('flag-off production wrapper retains the exact default handler and six priv
   const mf=new Miniflare(convertV4MiniflareOptions({workers:[
     {name:'gateway',modules:true,compatibilityDate:'2026-09-14',compatibilityFlags:['nodejs_compat'],serviceBindings:{RPC:{name:'production',entrypoint:'OwnerManualDraftApi'},HTTP:'production'},script:`export default {async fetch(request,env){
       if(new URL(request.url).pathname==='/http')return env.HTTP.fetch(new Request('https://manage.unetworknodes.io/health'));
-      const safe=[];for(const method of ['setTesting','status','create','get','feedback','copied'])safe.push(await env.RPC[method]({sessionId:'a'.repeat(43),accessToken:'synthetic-bearer'},'invalid'));
-      const denied=[];for(const method of ['env','ctx','constructor','query','resolveOwner','runtime','settings','snapshot','send','verifiedSent','fetch','scheduleStatus','setSchedule','tick','assertSchedulerAuthority','createScheduledNativeRun']){
+      const credentials={sessionId:'a'.repeat(43),accessToken:'synthetic-bearer'},safe=[];for(const method of ['setTesting','status','create','get','feedback','copied'])safe.push(await env.RPC[method](credentials,'invalid'));
+      safe.push(await env.RPC.scheduleStatus(credentials));safe.push(await env.RPC.setSchedule(credentials,'invalid'));
+      const denied=[];for(const method of ['env','ctx','constructor','query','resolveOwner','runtime','settings','snapshot','send','verifiedSent','fetch','tick']){
         try{await env.RPC[method]();denied.push([method,false]);}catch{denied.push([method,true]);}
       }return Response.json({safe,denied});
     }};`},
@@ -40,7 +41,7 @@ test('flag-off production wrapper retains the exact default handler and six priv
   ].map(worker=>({...worker,outboundService:worker.outboundService??(()=>{throw Error('External requests denied');})})),outboundService:()=>{throw Error('External requests denied');}}));
   t.after(()=>mf.dispose());
   const data=await(await mf.dispatchFetch('https://local.test/check')).json();
-  assert.equal(data.safe.length,6); assert.ok(data.denied.every(([,value])=>value),JSON.stringify(data.denied));
+  assert.equal(data.safe.length,8); assert.ok(data.denied.every(([,value])=>value),JSON.stringify(data.denied));
   for(const reply of data.safe)assert.deepEqual(reply,{ok:false,error:{code:'OWNER_MANUAL_NOT_CONNECTED',status:503}});
   assert.doesNotMatch(JSON.stringify(data),/synthetic-bearer|storageKey|accessToken|stack|cause/);
   const http=await mf.dispatchFetch('https://local.test/http');

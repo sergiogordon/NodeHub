@@ -1,4 +1,5 @@
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
+import { BETA_CONTEXT_ACCOUNT_ID, CANONICAL_CONTEXT_ACCOUNT_ID } from './owner-beta-context-consent.mjs';
 import { ProviderError } from './owner-manual-provider-http.mjs';
 
 const BETA_ORIGIN = 'https://beta.unetworknodes.io';
@@ -55,6 +56,7 @@ function canonical(owner) {
   if (!object(owner) || typeof owner.tenantId !== 'string' || !ACCOUNT_ID.test(owner.tenantId)
     || typeof owner.subjectId !== 'string' || !SUBJECT_ID.test(owner.subjectId)
     || typeof owner.walletAddress !== 'string' || !WALLET.test(owner.walletAddress)
+    || owner.tenantId !== CANONICAL_CONTEXT_ACCOUNT_ID
     || (owner.chainId !== undefined && (!Number.isSafeInteger(owner.chainId) || owner.chainId < 1))) throw fail('OWNER_BETA_OWNER_INVALID');
   return { tenantId: owner.tenantId, subjectId: owner.subjectId, walletAddress: owner.walletAddress,
     ...(owner.chainId === undefined ? {} : { chainId: owner.chainId }) };
@@ -63,6 +65,7 @@ function canonical(owner) {
 function validate(row, owner, nowMs, requireConsent = true) {
   if (!Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs > Number.MAX_SAFE_INTEGER - CLOCK_MARGIN_MS) throw fail('OWNER_BETA_CLOCK_INVALID', 503);
   if (!row || !SESSION_ID.test(row.session_id ?? '') || !ACCOUNT_ID.test(row.beta_account_id ?? '')
+    || row.beta_account_id !== BETA_CONTEXT_ACCOUNT_ID
     || row.origin !== BETA_ORIGIN || row.account_status !== 'active'
     || row.session_subject !== owner.subjectId || row.owner_subject !== owner.subjectId
     || row.owner_wallet !== owner.walletAddress || typeof row.session_wallet !== 'string'

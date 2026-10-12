@@ -1,5 +1,6 @@
 import { readOwnerBetaTesting, changeOwnerBetaTesting } from './owner-beta-testing.mjs';
 import { createOwnerBetaSessionProof } from './owner-beta-session-proof.mjs';
+import { BETA_CONTEXT_ACCOUNT_ID } from './owner-beta-context-consent.mjs';
 import { createProviderHttp } from './owner-manual-provider-http.mjs';
 import { readFileSync } from 'node:fs';
 import { createSupportRun as browserCreateSupportRun } from '../src/lib/bff-client.ts';
@@ -23,7 +24,7 @@ import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
 // Entirely synthetic identities, bearer, credential and upstream responses.
 // Two native databases retain their own encryption keys; no network is used.
 const OWNER = Object.freeze({ tenantId: OWNER_BETA_ACCOUNT_ID, subjectId: 'local-broker-owner', walletAddress: '0x' + '12'.repeat(20) });
-const BETA_ID = 'acct_' + '22'.repeat(16), SESSION_ID = 's'.repeat(43);
+const BETA_ID = BETA_CONTEXT_ACCOUNT_ID, SESSION_ID = 's'.repeat(43);
 const CANONICAL_KEY = 'ab'.repeat(32), BETA_KEY = 'cd'.repeat(32);
 const BEARER = 'synthetic-transient-beta-bearer-only', MODEL_KEY = 'sk-local-synthetic-model-key-only';
 const TIME = Date.parse('2026-10-09T12:00:00.000Z');
@@ -188,6 +189,16 @@ test('missing affirmative Terms ledger, revoked beta session and canonical owner
   await h.canonicalDb.prepare("UPDATE organization_members SET role='admin'").run();
   await assert.rejects(h.api().status(credentials), e => e.code === 'OWNER_BETA_OWNER_REQUIRED');
   assert.equal((await h.canonicalDb.prepare('SELECT COUNT(*) AS n FROM support_runs').first()).n, 0); assert.equal(h.state.modelPackets.length, 0);
+});
+
+test('beta session cannot remap the canonical owner proof to a different beta account', async t => {
+  const h = await harness(t), foreignId = 'acct_' + '22'.repeat(16), foreignSubject = 'foreign-beta-owner', foreignWallet = '0x' + '34'.repeat(20), stamp = new Date(TIME - 1000).toISOString();
+  await h.betaDb.prepare("INSERT INTO accounts(id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES(?,?,?,'pilot',?,?)")
+    .bind(foreignId, foreignSubject, foreignWallet, stamp, stamp).run();
+  await h.betaDb.prepare('UPDATE sessions SET account_id=?,unetwork_subject=?,wallet_address=? WHERE id=?')
+    .bind(foreignId, foreignSubject, foreignWallet, SESSION_ID).run();
+  await assert.rejects(h.api().status(credentials), e => e.code === 'OWNER_BETA_SESSION_REQUIRED');
+  assert.equal(h.state.modelPackets.length, 0);
 });
 
 for (const kind of ['settings', 'canonical-knowledge', 'beta-knowledge', 'latest-message']) test(`${kind} revision change during draft discards stale result without refund`, async t => {

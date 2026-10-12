@@ -139,9 +139,17 @@
           "custom_domain": true
         }
       ],
+      "services": [
+        { "binding": "OWNER_COMMUNITY_CONTEXT", "service": "nodehub-staging", "entrypoint": "OwnerCommunityContext" },
+        { "binding": "OWNER_MANUAL_BETA_CONTEXT", "service": "nodehub-staging", "entrypoint": "OwnerBetaContext" }
+      ],
       "vars": {
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
+        "OWNER_MANUAL_BETA_ENABLED": "1",
+        "OWNER_BETA_OCR_ENABLED": "1",
+        "OWNER_COMMUNITY_GENERATION": "1",
+        "OWNER_BETA_CONTEXT_72H_ENABLED": "1",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",
         "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",
@@ -164,6 +172,9 @@
         // Source-controlled background planning and delivery remain disabled.
         "NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b",
         "NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_0a61587b405e4210b9fce96dbf3b498b",
+        "NODEHUB_COMMUNITY_BACKGROUND": "0",
+        "NODEHUB_COMMUNITY_DELIVERY": "0",
+        "NODEHUB_COMMUNITY_EXECUTOR_APPROVED": "0",
         // Requires separately verified 0019 outbox and both duplicate indexes.
         // Every message still needs exact human review and Send confirmation.
         "NODEHUB_REVIEWED_MESSAGING": "1",
@@ -206,6 +217,12 @@
           "binding": "DB",
           "database_name": "nodehub-production",
           "database_id": "a271f28f-f14a-4ad4-996a-5da42b46418f",
+          "migrations_dir": "migrations"
+        },
+        {
+          "binding": "BETA_PROOF_DB",
+          "database_name": "nodehub-staging",
+          "database_id": "167f457a-fded-49a3-94ab-2d5b00b95869",
           "migrations_dir": "migrations"
         }
       ]

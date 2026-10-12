@@ -14,11 +14,11 @@ import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
 import { LUNA_TERMS } from './support-ai-settings.mjs';
 import { OWNER_BETA_ACCOUNT_ID } from './owner-manual-canonical-store.mjs';
 
-test('production wrapper retains the exact default handler and six private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
+test('production wrapper retains the exact default handler and ten private RPC methods; workerd denies every other capability', {timeout:60000}, async t => {
   const file=new URL('./owner-manual-production-worker.mjs',import.meta.url);
   const source=readFileSync(file,'utf8'),ast=ts.createSourceFile('wrapper.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
   const declaration=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='OwnerManualDraftApi');
-  assert.deepEqual(declaration.members.map(n=>n.name?.getText(ast)),['setTesting','status','create','get','feedback','copied']);
+  assert.deepEqual(declaration.members.map(n=>n.name?.getText(ast)),['status','setTesting','create','get','feedback','copied','scheduleStatus','setSchedule','assertSchedulerAuthority','createScheduledNativeRun']);
   assert.match(source,/export default productionWorker;/);
   const baselineImport=ast.statements.find(n=>ts.isImportDeclaration(n)&&n.moduleSpecifier.text==='./cloudflare-worker.mjs');
   assert.equal(baselineImport.importClause.name.text,'productionWorker');
@@ -31,8 +31,9 @@ test('production wrapper retains the exact default handler and six private RPC m
   const mf=new Miniflare(convertV4MiniflareOptions({workers:[
     {name:'gateway',modules:true,compatibilityDate:'2026-09-14',compatibilityFlags:['nodejs_compat'],serviceBindings:{RPC:{name:'production',entrypoint:'OwnerManualDraftApi'},HTTP:'production'},script:`export default {async fetch(request,env){
       if(new URL(request.url).pathname==='/http')return env.HTTP.fetch(new Request('https://manage.unetworknodes.io/health'));
-      const safe=[];for(const method of ['setTesting','status','create','get','feedback','copied'])safe.push(await env.RPC[method]({sessionId:'a'.repeat(43),accessToken:'synthetic-bearer'},'invalid'));
-      const denied=[];for(const method of ['env','ctx','constructor','query','resolveOwner','runtime','settings','snapshot','send','verifiedSent','fetch','scheduleStatus','setSchedule','tick','assertSchedulerAuthority','createScheduledNativeRun']){
+      const credentials={sessionId:'a'.repeat(43),accessToken:'synthetic-bearer'},safe=[];for(const method of ['setTesting','status','create','get','feedback','copied'])safe.push(await env.RPC[method](credentials,'invalid'));
+      safe.push(await env.RPC.scheduleStatus(credentials));for(const method of ['setSchedule','assertSchedulerAuthority','createScheduledNativeRun'])safe.push(await env.RPC[method](credentials,'invalid'));
+      const denied=[];for(const method of ['env','ctx','constructor','query','resolveOwner','runtime','settings','snapshot','send','verifiedSent','fetch','tick']){
         try{await env.RPC[method]();denied.push([method,false]);}catch{denied.push([method,true]);}
       }return Response.json({safe,denied});
     }};`},
@@ -40,7 +41,7 @@ test('production wrapper retains the exact default handler and six private RPC m
   ].map(worker=>({...worker,outboundService:worker.outboundService??(()=>{throw Error('External requests denied');})})),outboundService:()=>{throw Error('External requests denied');}}));
   t.after(()=>mf.dispose());
   const data=await(await mf.dispatchFetch('https://local.test/check')).json();
-  assert.equal(data.safe.length,6); assert.ok(data.denied.every(([,value])=>value),JSON.stringify(data.denied));
+  assert.equal(data.safe.length,10); assert.ok(data.denied.every(([,value])=>value),JSON.stringify(data.denied));
   for(const reply of data.safe)assert.deepEqual(reply,{ok:false,error:{code:'OWNER_MANUAL_NOT_CONNECTED',status:503}});
   assert.doesNotMatch(JSON.stringify(data),/synthetic-bearer|storageKey|accessToken|stack|cause/);
   const http=await mf.dispatchFetch('https://local.test/http');
@@ -72,7 +73,7 @@ test('enabled production wrapper uses two real local D1 bindings and private sna
   const mf=new Miniflare(convertV4MiniflareOptions({workers:[
     {name:'gateway',modules:true,compatibilityDate:'2026-09-14',serviceBindings:{API:{name:'production',entrypoint:'OwnerManualDraftApi'}},script:`export default {fetch(_request,env){return env.API.status({sessionId:'${handle}',accessToken:'${token}'}).then(Response.json);}};`},
     {name:'production',outboundService:syntheticIdentity,modules:true,script:built.outputFiles[0].text,compatibilityDate:'2026-09-14',compatibilityFlags:['nodejs_compat'],d1Databases:{DB:'synthetic-canonical',BETA_PROOF_DB:'synthetic-beta'},serviceBindings:{OWNER_MANUAL_BETA_CONTEXT:{name:'context',entrypoint:'Context'}},bindings:{NODEHUB_STORAGE_KEY:key,OWNER_MANUAL_BETA_ENABLED:'1',NODE_ENV:'production',NODEHUB_DEPLOYMENT:'cloudflare-workers',BFF_MODE:'live',UNETWORK_ALLOWED_ORIGINS:'https://manage.unetworknodes.io'}},
-    {name:'context',modules:true,compatibilityDate:'2026-09-14',script:`import {WorkerEntrypoint} from 'cloudflare:workers';export class Context extends WorkerEntrypoint {snapshot(credentials,owner){if(credentials.sessionId!=='${handle}'||credentials.accessToken!=='${token}'||owner.tenantId!=='${OWNER_BETA_ACCOUNT_ID}'||owner.subjectId!=='${subject}')throw Error('Incorrect context wiring');return {ok:true,data:{snapshotId:'synthetic-beta-snapshot',sharedRevisionId:'synthetic-shared',tenantRevisionId:'synthetic-beta-revision',policies:[],guideRefs:[]}};}}export default {fetch(){return new Response(null,{status:403});}};`}
+    {name:'context',modules:true,compatibilityDate:'2026-09-14',script:`import {WorkerEntrypoint} from 'cloudflare:workers';export class Context extends WorkerEntrypoint {snapshot(credentials,owner){if(credentials.sessionId!=='${handle}'||credentials.accessToken!=='${token}'||owner.tenantId!=='${OWNER_BETA_ACCOUNT_ID}'||owner.subjectId!=='${subject}')throw Error('Incorrect context wiring');return {ok:true,data:{snapshotId:'synthetic-beta-snapshot',sharedRevisionId:'synthetic-shared',tenantRevisionId:'synthetic-beta-revision',policies:[],guideRefs:[]}};}scheduleStatus(credentials,owner){if(credentials.sessionId!=='${handle}'||owner.tenantId!=='${OWNER_BETA_ACCOUNT_ID}'||owner.subjectId!=='${subject}')throw Error('Incorrect schedule status wiring');return {ok:true,data:{enabled:false,revision:null,executionContext:'owner-beta-native',nextMessageRun:null,scheduleTimezone:'America/Chicago',executionAvailable:false,executionGateCode:'OWNER_BETA_SCHEDULER_DISABLED'}};}setSchedule(){return {ok:true,data:{enabled:false,revision:null,executionContext:'owner-beta-native',nextMessageRun:null,scheduleTimezone:'America/Chicago',executionAvailable:false,executionGateCode:'OWNER_BETA_SCHEDULER_DISABLED'}};}}export default {fetch(){return new Response(null,{status:403});}};`}
   ].map(worker=>({...worker,outboundService:worker.outboundService??(()=>{throw Error('External requests denied');})})),outboundService:syntheticIdentity}));
   t.after(()=>mf.dispose());
   const canonical=await mf.getD1Database('DB','production'),proof=await mf.getD1Database('BETA_PROOF_DB','production');
@@ -91,7 +92,7 @@ test('enabled production wrapper uses two real local D1 bindings and private sna
   await proof.prepare('INSERT INTO account_acceptance_events(account_id,subject_id,revision,terms_version,privacy_version,google_version,google_decision,accepted_at,recorded_at,action,id) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(...values,randomUUID()).run();
   await createD1SupportAISettingsStore({db:canonical,storageKey:key}).save(OWNER_BETA_ACCOUNT_ID,subject,null,{revision:randomUUID(),updatedAt:stamp,enabled:true,apiKey:'sk-synthetic-local-only',termsVersion:LUNA_TERMS.version,accessVerifiedAt:stamp,consentAcceptedAt:stamp});
   const reply=await(await mf.dispatchFetch('https://local.test/status')).json();
-  assert.equal(reply.ok,true,JSON.stringify(reply));assert.equal(reply.data.enabled,true);assert.equal(reply.data.keyConfigured,true);assert.equal(reply.data.schedulerConnected,false);assert.equal(reply.data.usedRuns,0);assert.deepEqual(reply.data.testing,{paused:true,revision:null,expiresAt:null});assert.equal(reply.data.privateBetaKnowledgeRevision,'synthetic-beta-revision');
+  assert.equal(reply.ok,true,JSON.stringify(reply));assert.equal(reply.data.enabled,true);assert.equal(reply.data.keyConfigured,true);assert.equal(reply.data.schedulerConnected,true);assert.equal(reply.data.usedRuns,0);assert.deepEqual(reply.data.testing,{paused:true,revision:null,expiresAt:null});assert.equal(reply.data.privateBetaKnowledgeRevision,'synthetic-beta-revision');
   assert.ok(calls.length>0);assert.doesNotMatch(JSON.stringify(reply),/sk-synthetic|synthetic-private-bearer|storageKey|accessToken|stack|cause/);
   assert.equal((await canonical.prepare('SELECT COUNT(*) AS n FROM support_runs').first()).n,0);
   await proof.prepare('DELETE FROM sessions').run();
