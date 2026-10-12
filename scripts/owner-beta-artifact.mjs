@@ -11,17 +11,15 @@ export function sealOwnerBetaArtifact({ root, sha, appBundle }) {
   return sealRelease(root, sha);
 }
 
-export function ownerBetaArtifactConfigs({ root, sha, digest, networkAccess = 'exact-ip', allowedIps, activateCron = false }) {
+export function ownerBetaArtifactConfigs({ root, sha, digest, networkAccess = 'public', activateCron = false }) {
   verifyRelease(root, sha, digest);
   if (typeof activateCron !== 'boolean' || activateCron) throw Error('OWNER_BETA_CRON_ARBITRATION_REQUIRED');
-  if (networkAccess !== 'exact-ip') throw Error('BETA_NETWORK_ACCESS_INVALID');
-  if (!Array.isArray(allowedIps) || !allowedIps.length || allowedIps.length > 4) throw Error('BETA_EXACT_IPS_REQUIRED');
+  if (networkAccess !== 'public') throw Error('BETA_NETWORK_ACCESS_INVALID');
   const app = releaseConfig(JSON.parse(readFileSync(join(root, 'deployment.json'))), 'beta', sha, {
     NODEHUB_BETA_WORKER_NAME: 'nodehub-staging',
     NODEHUB_BETA_QUEUE_NAME: 'nodehub-staging-automation',
     NODEHUB_BETA_D1_ID: '167f457a-fded-49a3-94ab-2d5b00b95869',
     NODEHUB_BETA_D1_NAME: 'nodehub-staging',
-    NODEHUB_BETA_ALLOWED_IPS: JSON.stringify(allowedIps),
     NODEHUB_BETA_NETWORK_ACCESS: networkAccess,
   });
   app.main = resolve(root, 'worker/cloudflare-worker.js');
@@ -36,8 +34,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const [command, root, sha, ...args] = process.argv.slice(2);
   if (command === 'seal') console.log(sealOwnerBetaArtifact({ root, sha, appBundle: args[0] }));
   else if (command === 'configs') {
-    const [digest, ips] = args;
-    const { app } = ownerBetaArtifactConfigs({ root, sha, digest, allowedIps: JSON.parse(ips) });
+    const [digest] = args;
+    const { app } = ownerBetaArtifactConfigs({ root, sha, digest });
     writeFileSync(join(root, '..', 'owner-beta-app-release.json'), JSON.stringify(app, null, 2) + '\n');
   } else throw Error('OWNER_BETA_ARTIFACT_COMMAND_INVALID');
 }

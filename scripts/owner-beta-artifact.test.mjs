@@ -6,19 +6,19 @@ import { join } from 'node:path';
 import { sealRelease, readConfig, BETA_SERVICE_BINDINGS } from './release-artifact.mjs';
 import { ownerBetaArtifactConfigs } from './owner-beta-artifact.mjs';
 
-test('owner beta package uses only the existing named production APIs and disables Beta execution', t => {
+test('owner beta package uses the named production APIs and keeps public access owner-authenticated', t => {
   const root = mkdtempSync(join(tmpdir(), 'owner-beta-artifact-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const path of ['dist', 'worker']) mkdirSync(join(root, path));
   writeFileSync(join(root, 'dist/index.html'), 'local');
   writeFileSync(join(root, 'worker/cloudflare-worker.js'), 'export default {}');
   writeFileSync(join(root, 'deployment.json'), JSON.stringify(readConfig()));
-  const sha = 'a'.repeat(40), digest = sealRelease(root, sha), options = { root, sha, digest, allowedIps: ['203.0.113.7'] };
+  const sha = 'a'.repeat(40), digest = sealRelease(root, sha), options = { root, sha, digest };
   const { app } = ownerBetaArtifactConfigs(options);
   assert.equal(app.name, 'nodehub-staging');
   assert.deepEqual(app.services, BETA_SERVICE_BINDINGS);
-  assert.equal(app.vars.NODEHUB_BETA_NETWORK_ACCESS, 'exact-ip');
-  assert.equal(app.vars.NODEHUB_BETA_ALLOWED_IPS, '["203.0.113.7"]');
+  assert.equal(app.vars.NODEHUB_BETA_NETWORK_ACCESS, 'public');
+  assert.equal(Object.hasOwn(app.vars, 'NODEHUB_BETA_ALLOWED_IPS'), false);
   assert.equal(app.vars.OWNER_BETA_OCR_ENABLED, '1');
   assert.equal(app.vars.SUPPORT_KNOWLEDGE_TEXT_ONLY, '0');
   assert.equal(app.vars.OWNER_COMMUNITY_GENERATION, '1');
@@ -34,8 +34,7 @@ test('owner beta package uses only the existing named production APIs and disabl
   assert.equal(Object.hasOwn(app.d1_databases[0], 'migrations_dir'), false);
   assert.throws(() => ownerBetaArtifactConfigs({ ...options, activateCron: true }), /CRON_ARBITRATION_REQUIRED/);
   assert.throws(() => ownerBetaArtifactConfigs({ ...options, sha: 'b'.repeat(40) }), /SHA_MISMATCH/);
-  assert.throws(() => ownerBetaArtifactConfigs({ ...options, allowedIps: undefined }), /EXACT_IPS_REQUIRED/);
-  assert.throws(() => ownerBetaArtifactConfigs({ ...options, networkAccess: 'public' }), /NETWORK_ACCESS_INVALID/);
+  assert.throws(() => ownerBetaArtifactConfigs({ ...options, networkAccess: 'exact-ip' }), /NETWORK_ACCESS_INVALID/);
   writeFileSync(join(root, 'worker/cloudflare-worker.js'), 'tampered');
   assert.throws(() => ownerBetaArtifactConfigs(options), /CONTENT_MISMATCH/);
 });

@@ -58,7 +58,6 @@ try {
 }
 
 const TEST_BETA = process.env.NODEHUB_TEST_BETA === "1";
-const TEST_PUBLIC_BETA = TEST_BETA && process.env.NODEHUB_TEST_PUBLIC_BETA === "1";
 const WORKER_ORIGIN = TEST_BETA ? "https://beta.unetworknodes.io" : "https://worker-routes.nodehub.test";
 const BETA_VARS = TEST_BETA ? readConfig().env.beta.vars : {};
 // The Worker Secret shape `wrangler secret put NODEHUB_STORAGE_KEY` holds: 64
@@ -170,8 +169,6 @@ function workerEnv(db) {
     STRIPE_WEBHOOK_SECRET: STRIPE_SECRET,
     DB: db,
     ASSETS,
-    ...(TEST_PUBLIC_BETA ? { NODEHUB_BETA_NETWORK_ACCESS: "public" } : {}),
-    ...(TEST_BETA ? { NODEHUB_BETA_ALLOWED_IPS: '["203.0.113.11"]' } : {}),
   };
 }
 
@@ -179,7 +176,7 @@ function apiRequest(path, { method = "GET", headers = {}, body, clientIp } = {})
   const requestHeaders = { ...headers };
   // Cloudflare overwrites CF-Connecting-IP, and the bridge reads it as the
   // client address the session broker rate limits on.
-  if (clientIp || TEST_BETA) requestHeaders["cf-connecting-ip"] = TEST_BETA && !TEST_PUBLIC_BETA ? "203.0.113.11" : clientIp || "2001:db8::99";
+  if (clientIp) requestHeaders["cf-connecting-ip"] = clientIp;
   return new Request(`${WORKER_ORIGIN}${path}`, { method, headers: requestHeaders, body });
 }
 

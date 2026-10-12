@@ -3,7 +3,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, wr
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { assertBetaSafety, normalizeExactIp } from "../server/beta-policy.mjs";
+import { assertBetaSafety } from "../server/beta-policy.mjs";
 
 export const BETA_SERVICE_BINDINGS = Object.freeze([
   Object.freeze({ binding: "OWNER_BETA_API", service: "nodehub", entrypoint: "OwnerManualDraftApi" }),
@@ -13,6 +13,7 @@ export const BETA_SERVICE_BINDINGS = Object.freeze([
 export const BETA_RELEASE_POLICY = Object.freeze({
   canonicalOrigin: "https://beta.unetworknodes.io",
   retiredHostnames: Object.freeze(["staging.unetworknodes.io"]),
+  networkAccess: "public",
 });
 
 export const digest = value => createHash("sha256").update(value).digest("hex");
@@ -70,17 +71,14 @@ export function releaseConfig(config, channel, sha, env = process.env) {
     const id = env.NODEHUB_BETA_D1_ID;
     if (!/^[a-f0-9-]{36}$/.test(id ?? "") || /^0{8}-/.test(id) || config.env.production.d1_databases.some(db => db.database_id === id)
       || config.d1_databases.some(db => db.database_id === id)) throw new Error("BETA_ISOLATED_D1_REQUIRED");
-    const networkAccess = env.NODEHUB_BETA_NETWORK_ACCESS ?? shape.vars.NODEHUB_BETA_NETWORK_ACCESS ?? "exact-ip";
-    if (networkAccess !== "exact-ip") throw new Error("BETA_NETWORK_ACCESS_INVALID");
-    let ips;
-    try { ips = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_EXACT_IPS_REQUIRED"); }
-    if (!Array.isArray(ips) || !ips.length || ips.length > 4 || ips.some(ip => !normalizeExactIp(ip))) throw new Error("BETA_EXACT_IPS_REQUIRED");
+    const networkAccess = env.NODEHUB_BETA_NETWORK_ACCESS ?? shape.vars.NODEHUB_BETA_NETWORK_ACCESS ?? "public";
+    if (networkAccess !== "public") throw new Error("BETA_NETWORK_ACCESS_INVALID");
     result.d1_databases[0].database_id = id;
     const databaseName = env.NODEHUB_BETA_D1_NAME || result.d1_databases[0].database_name;
     if (![config.env.beta.d1_databases[0].database_name, config.env.staging.name].includes(databaseName)) throw new Error("BETA_DATABASE_NAME_INVALID");
     result.d1_databases[0].database_name = databaseName;
     result.vars.NODEHUB_BETA_NETWORK_ACCESS = networkAccess;
-    result.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(ips);
+    delete result.vars.NODEHUB_BETA_ALLOWED_IPS;
     assertBetaSafety(result.vars, { requireServiceBindings: false });
     assertBetaDeploymentTopology(result);
   }
@@ -88,13 +86,16 @@ export function releaseConfig(config, channel, sha, env = process.env) {
 }
 
 function assertBetaDeploymentTopology(config) {
-  if (config.workers_dev !== false) throw new Error("BETA_WORKERS_DEV_MUST_BE_DISABLED");
-  if (config.preview_urls !== false) throw new Error("BETA_PREVIEW_URLS_MUST_BE_DISABLED");
-  if (!Array.isArray(config.routes) || config.routes.length !== 1
+  if (config.workers_dev !== true) throw new Error("BETA_WORKERS_DEV_MUST_REMAIN_ENABLED");
+  if (config.preview_urls !== true) throw new Error("BETA_PREVIEW_URLS_MUST_REMAIN_ENABLED");
+  if (!Array.isArray(config.routes) || config.routes.length !== 2
     || config.routes[0]?.pattern !== "beta.unetworknodes.io"
     || config.routes[0]?.custom_domain !== true
-    || Object.keys(config.routes[0]).length !== 2) {
-    throw new Error("BETA_CANONICAL_ROUTE_REQUIRED");
+    || Object.keys(config.routes[0]).length !== 2
+    || config.routes[1]?.pattern !== "staging.unetworknodes.io"
+    || config.routes[1]?.custom_domain !== true
+    || Object.keys(config.routes[1]).length !== 2) {
+    throw new Error("BETA_CANONICAL_AND_RETIRED_ROUTES_REQUIRED");
   }
   if (config.assets?.run_worker_first !== true) throw new Error("BETA_ASSETS_WORKER_FIRST_REQUIRED");
   if (config.triggers?.crons?.length !== 0) throw new Error("BETA_CRONS_MUST_BE_DISABLED");
@@ -131,13 +132,8 @@ function assertBetaDeploymentTopology(config) {
     NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1",
   };
   if (Object.entries(desiredVars).some(([key, value]) => config.vars[key] !== value)
-    || config.vars.NODEHUB_BETA_NETWORK_ACCESS !== "exact-ip"
-    || typeof config.vars.NODEHUB_BETA_ALLOWED_IPS !== "string") {
-    throw new Error("BETA_OWNER_FEATURE_PROFILE_INVALID");
-  }
-  let allowedIps;
-  try { allowedIps = JSON.parse(config.vars.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_OWNER_FEATURE_PROFILE_INVALID"); }
-  if (!Array.isArray(allowedIps) || !allowedIps.length || allowedIps.length > 4 || allowedIps.some(ip => !normalizeExactIp(ip))) {
+    || config.vars.NODEHUB_BETA_NETWORK_ACCESS !== "public"
+    || Object.hasOwn(config.vars, "NODEHUB_BETA_ALLOWED_IPS")) {
     throw new Error("BETA_OWNER_FEATURE_PROFILE_INVALID");
   }
 }

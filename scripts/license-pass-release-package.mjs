@@ -4,7 +4,6 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, wr
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { normalizeExactIp } from '../server/beta-policy.mjs';
 
 export const BASELINES = {
   production: {
@@ -32,10 +31,14 @@ export const BASELINES = {
     version: '693a4bda-d9be-457e-8f6b-448ca94c7ba0', entry: 'owner-beta-application-worker',
     config: 'd95e237d1011519fa8e049ad3037f43fc052281db8231e106a54d13fef07069b',
     metadata: 'd555d9f8394b04b614676459d64e1f5106c4bd4406263b5e037e8fbc1a8beac7',
-    // The release package only accepts an explicitly restricted beta origin.
-    // Historical/live public and staging settings are deployment blockers.
-    workersDev: false,
-    routes: [{ custom_domain: true, pattern: 'beta.unetworknodes.io' }],
+    // Preserve the observed Workers.dev/previews switches and attached staging
+    // hostname. Application host validation and the existing WAF keep staging
+    // blocked while canonical beta remains publicly reachable.
+    workersDev: true,
+    routes: [
+      { custom_domain: true, pattern: 'beta.unetworknodes.io' },
+      { custom_domain: true, pattern: 'staging.unetworknodes.io' },
+    ],
     databases: [{ binding: 'DB', database_id: '167f457a-fded-49a3-94ab-2d5b00b95869', database_name: 'nodehub-staging' }],
     services: [
       { binding: 'OWNER_BETA_API', service: 'nodehub', entrypoint: 'OwnerManualDraftApi' },
@@ -43,7 +46,7 @@ export const BASELINES = {
       { binding: 'OWNER_COMMUNITY_API', service: 'nodehub', entrypoint: 'OwnerCommunityApi' },
     ],
     queues: { producers: [{ binding: 'AUTOMATION_QUEUE', queue: 'nodehub-staging-automation' }], consumers: [] },
-    crons: [], previewUrls: false,
+    crons: [], previewUrls: true,
   },
 };
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -108,15 +111,10 @@ function assertPinnedTopology(config, channel, baselines = BASELINES) {
   if (channel === 'beta') assertBetaNetworkPolicy(config.vars ?? {});
 }
 function assertBetaNetworkPolicy(vars) {
-  assert.equal(vars.NODEHUB_BETA_NETWORK_ACCESS, 'exact-ip', 'BETA_EXACT_IP_REQUIRED');
+  assert.equal(vars.NODEHUB_BETA_NETWORK_ACCESS, 'public', 'BETA_PUBLIC_ACCESS_REQUIRED');
   assert.equal(vars.UNETWORK_ALLOWED_ORIGINS, 'https://beta.unetworknodes.io', 'BETA_CANONICAL_ORIGIN_REQUIRED');
-  assert.equal(vars.UNETWORK_LIVE_MUTATIONS, '0', 'BETA_MUTATIONS_MUST_BE_DISABLED');
-  let allowed;
-  try { allowed = JSON.parse(vars.NODEHUB_BETA_ALLOWED_IPS ?? ''); } catch { assert.fail('BETA_EXACT_IP_LIST_REQUIRED'); }
-  assert.ok(Array.isArray(allowed) && allowed.length > 0 && allowed.length <= 4, 'BETA_EXACT_IP_LIST_REQUIRED');
-  const normalized = allowed.map(normalizeExactIp);
-  assert.ok(normalized.every(Boolean), 'BETA_EXACT_IP_LIST_INVALID');
-  assert.equal(new Set(normalized).size, normalized.length, 'BETA_EXACT_IP_LIST_DUPLICATE');
+  assert.equal(vars.UNETWORK_LIVE_MUTATIONS, '1', 'BETA_OWNER_WORKFLOW_MUTATIONS_REQUIRED');
+  assert.equal(Object.hasOwn(vars, 'NODEHUB_BETA_ALLOWED_IPS'), false, 'BETA_LEGACY_IP_LIST_FORBIDDEN');
 }
 function assertVarsMatchMetadata(config, metadata, channel, releaseSha, baselines = BASELINES) {
   const bindings = metadata.resources?.bindings;

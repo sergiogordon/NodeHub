@@ -1,5 +1,11 @@
 # Coordinated local beta release
 
+> **Current-scope override (2026-10-12):** use
+> [`beta-config-delta-2026-10-12.md`](beta-config-delta-2026-10-12.md) for this
+> candidate. The exact-IP, new-WAF/cache-rule, workers.dev-off and staging-retirement
+> instructions below are historical and superseded where they conflict. This task
+> authorizes no live change; the public-ingress decision has already been approved.
+
 The release owner can use the existing authenticated Mac and locked Wrangler
 4.131.2. A persistent self-hosted runner, new deploy tokens, paid Actions minutes
 or a GitHub plan upgrade are not prerequisites for this local lane. The checked-in

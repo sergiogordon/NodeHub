@@ -47,17 +47,20 @@ test("sealed release refuses changed bytes, SHA/digest substitution, extra files
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("beta config requires an exact-IP gate, its own D1 and preserves production application config", () => {
+test("beta config is public on approved hosts, isolates D1 and preserves production config", () => {
   const config = readConfig();
-  const base = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
+  const base = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111" };
   const beta = releaseConfig(config, "beta", sha, base);
-  assert.equal(beta.workers_dev, false); assert.equal(beta.preview_urls, false);
+  assert.equal(beta.workers_dev, true); assert.equal(beta.preview_urls, true);
   assert.deepEqual(beta.triggers.crons, []); assert.deepEqual(beta.queues.consumers, []);
   assert.deepEqual(beta.services, BETA_SERVICE_BINDINGS);
-  assert.deepEqual(beta.routes, [{ pattern: "beta.unetworknodes.io", custom_domain: true }]);
+  assert.deepEqual(beta.routes, [
+    { pattern: "beta.unetworknodes.io", custom_domain: true },
+    { pattern: "staging.unetworknodes.io", custom_domain: true },
+  ]);
   assert.equal(beta.assets.run_worker_first, true);
-  assert.equal(beta.vars.NODEHUB_BETA_NETWORK_ACCESS, "exact-ip");
-  assert.equal(beta.vars.NODEHUB_BETA_ALLOWED_IPS, '["198.51.100.7"]');
+  assert.equal(beta.vars.NODEHUB_BETA_NETWORK_ACCESS, "public");
+  assert.equal(Object.hasOwn(beta.vars, "NODEHUB_BETA_ALLOWED_IPS"), false);
   assert.equal(beta.vars.OWNER_BETA_OCR_ENABLED, "1");
   assert.equal(beta.vars.SUPPORT_KNOWLEDGE_TEXT_ONLY, "0");
   assert.equal(beta.vars.OWNER_COMMUNITY_GENERATION, "1");
@@ -83,11 +86,6 @@ test("beta config requires an exact-IP gate, its own D1 and preserves production
   for (const id of [undefined, config.env.production.d1_databases[0].database_id, config.d1_databases[0].database_id, "00000000-0000-0000-0000-000000000000"]) {
     assert.throws(() => releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_D1_ID: id }), /ISOLATED_D1/);
   }
-  for (const ips of [undefined, "[]", '["198.51.100.0/24"]', "true"]) {
-    assert.throws(() => releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_NETWORK_ACCESS: "exact-ip", NODEHUB_BETA_ALLOWED_IPS: ips }), /EXACT_IPS/);
-  }
-  const exactIp = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_NETWORK_ACCESS: "exact-ip", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' });
-  assert.equal(exactIp.vars.NODEHUB_BETA_ALLOWED_IPS, '["198.51.100.7"]');
   const production = releaseConfig(config, "production", sha, {});
   assert.deepEqual(production.vars, { ...config.env.production.vars, NODEHUB_RELEASE_SHA: sha });
   assert.deepEqual(production.d1_databases, config.env.production.d1_databases);
@@ -102,25 +100,25 @@ test("beta config requires an exact-IP gate, its own D1 and preserves production
 });
 
 
-test("beta config rejects public ingress and retains isolated resources and safety flags", () => {
+test("beta config rejects non-public mode and retains isolated resources and safety flags", () => {
   const config = readConfig();
-  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
-  const exactBeta = releaseConfig(config, "beta", sha, inputs);
-  assert.equal(exactBeta.vars.NODEHUB_BETA_NETWORK_ACCESS, "exact-ip");
-  assert.equal(exactBeta.vars.NODEHUB_BETA_ALLOWED_IPS, inputs.NODEHUB_BETA_ALLOWED_IPS);
-  for (const mode of ["public", "", "PUBLIC", " public", "1", true]) {
+  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111" };
+  const publicBeta = releaseConfig(config, "beta", sha, inputs);
+  assert.equal(publicBeta.vars.NODEHUB_BETA_NETWORK_ACCESS, "public");
+  for (const mode of ["exact-ip", "", "PUBLIC", " public", "1", true]) {
     assert.throws(() => releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_NETWORK_ACCESS: mode }), /NETWORK_ACCESS_INVALID/);
   }
   assert.throws(() => releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_D1_ID: config.env.production.d1_databases[0].database_id }), /ISOLATED_D1/);
   assert.deepEqual(releaseConfig(config, "production", sha, inputs), releaseConfig(config, "production", sha, {}));
 });
 
-test("beta config fails closed on unsafe ingress, staging, cron, queue and asset topology", () => {
-  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
+test("beta config fails closed on unsafe host topology, cron, queue and asset settings", () => {
+  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111" };
   for (const edit of [
-    c => { c.env.beta.workers_dev = true; },
-    c => { c.env.beta.preview_urls = true; },
-    c => { c.env.beta.routes.push({ pattern: "staging.unetworknodes.io", custom_domain: true }); },
+    c => { c.env.beta.workers_dev = false; },
+    c => { c.env.beta.preview_urls = false; },
+    c => { c.env.beta.routes = [{ pattern: "beta.unetworknodes.io", custom_domain: true }]; },
+    c => { c.env.beta.routes.push({ pattern: "other.unetworknodes.io", custom_domain: true }); },
     c => { c.env.beta.triggers.crons = ["*/15 * * * *"]; },
     c => { c.env.beta.queues.producers.push({ binding: "EXTRA_QUEUE", queue: "nodehub-automation" }); },
     c => { c.env.beta.queues.consumers = [{ queue: "nodehub-staging-automation" }]; },
@@ -135,7 +133,7 @@ test("beta config fails closed on unsafe ingress, staging, cron, queue and asset
     edit(config);
     assert.throws(() => releaseConfig(config, "beta", sha, inputs));
   }
-  for (const mode of ["public", "", "PUBLIC", " public"]) {
+  for (const mode of ["exact-ip", "", "PUBLIC", " public"]) {
     const env = { NODEHUB_BETA_D1_ID: inputs.NODEHUB_BETA_D1_ID };
     env.NODEHUB_BETA_NETWORK_ACCESS = mode;
     assert.throws(() => releaseConfig(readConfig(), "beta", sha, env));

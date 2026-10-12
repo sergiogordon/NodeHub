@@ -67,11 +67,15 @@
         { "binding": "OWNER_COMMUNITY_API", "service": "nodehub", "entrypoint": "OwnerCommunityApi" }
       ],
       "name": "nodehub-beta",
-      "workers_dev": false,
-      "preview_urls": false,
+      "workers_dev": true,
+      "preview_urls": true,
       "routes": [
         {
           "pattern": "beta.unetworknodes.io",
+          "custom_domain": true
+        },
+        {
+          "pattern": "staging.unetworknodes.io",
           "custom_domain": true
         }
       ],
@@ -82,7 +86,7 @@
         "NODEHUB_RELEASE_CHANNEL": "beta",
         "BFF_MODE": "live",
         "UNETWORK_ALLOWED_ORIGINS": "https://beta.unetworknodes.io",
-        "NODEHUB_BETA_NETWORK_ACCESS": "exact-ip",
+        "NODEHUB_BETA_NETWORK_ACCESS": "public",
         "UNETWORK_LIVE_MUTATIONS": "1",
         "UNETWORK_LIVE_MESSAGING": "0",
         "NODEHUB_REVIEWED_MESSAGING": "0",

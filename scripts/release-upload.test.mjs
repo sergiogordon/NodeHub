@@ -32,7 +32,7 @@ test("verified local upload never changes traffic and rejects config drift befor
     writeFileSync(join(root, "deployment.json"), JSON.stringify(base));
     const digest = sealRelease(root, sha), configPath = join(tmpdir(), `nodehub-config-${root.split("/").pop()}.json`);
     try {
-      const env = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
+      const env = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111" };
       const config = releaseConfig(base, "beta", sha, env);
       config.main = resolve(root, config.main); config.assets.directory = resolve(root, config.assets.directory);
       config.d1_databases = config.d1_databases.map(db => ({ ...db, migrations_dir: resolve("migrations") }));
@@ -51,7 +51,7 @@ test("verified local upload never changes traffic and rejects config drift befor
       assert.deepEqual(calls.map(args => args.slice(0, 2)), [["versions", "upload"], ["versions", "view"]]);
       assert.ok(calls[0].includes("--no-bundle") && calls[0].includes("--strict"));
       assert.ok(!calls[0].includes("--keep-vars") && !calls[0].includes("--secrets-file"));
-      config.vars.UNETWORK_LIVE_MUTATIONS = "1";
+      config.vars.UNETWORK_LIVE_MUTATIONS = "0";
       writeFileSync(configPath, JSON.stringify(config));
       assert.throws(() => uploadRelease(input), /CONFIG_DRIFT/);
       assert.equal(calls.length, 2);

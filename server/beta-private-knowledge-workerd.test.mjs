@@ -20,7 +20,7 @@ test("private beta owner imports real text/Markdown, reviews and publishes encry
     export default {async fetch(request,env){
       const settings={...env,NODE_ENV:'production',NODEHUB_DEPLOYMENT:'cloudflare-workers',BFF_MODE:'live',
         NODEHUB_RELEASE_CHANNEL:'beta',UNETWORK_ALLOWED_ORIGINS:'https://beta.unetworknodes.io',
-        NODEHUB_BETA_ALLOWED_IPS:'["203.0.113.7"]',NODEHUB_STORAGE_KEY:'ab'.repeat(32),
+        NODEHUB_BETA_NETWORK_ACCESS:'public',NODEHUB_STORAGE_KEY:'ab'.repeat(32),
         SUPPORT_ASSIST_SELF_SERVICE:'0',SUPPORT_KNOWLEDGE_TEXT_ONLY:'1',
         UNETWORK_LIVE_MUTATIONS:'0',UNETWORK_LIVE_MESSAGING:'0',NODEHUB_REVIEWED_MESSAGING:'0',
         NODEHUB_ACCOUNT_SETTINGS_ENABLED:'0',NODEHUB_PUBLIC_DEMO:'0',NODEHUB_COMMUNITY_BACKGROUND:'0',NODEHUB_LICENSE_PASS_ISSUING:'0',

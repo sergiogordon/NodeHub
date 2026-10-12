@@ -2,20 +2,17 @@
 /**
  * Read-only beta acceptance evidence helpers.
  *
- * Read-only acceptance checks the canonical beta release SHA through the live
- * health response header, protects anonymous account routes, and checks every
- * alternate origin. The public mode additionally requires caller assertions
- * backed by fresh read-only evidence that the test egress is outside the
- * legacy exact-IP allowlist. This helper does not verify Cloudflare settings
- * or authorization state. Alternate origins and all IP values are never
- * returned or logged; receipts identify them only by hashes.
+ * Read-only acceptance checks the public canonical beta host, release SHA,
+ * anonymous protected routes, and blocked alternate origins. It does not
+ * inspect Cloudflare settings, perform owner sign-in, or verify authorization
+ * state. Alternate origins are identified only by hashes in receipts.
  */
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BETA_ORIGIN, normalizeExactIp } from "../server/beta-policy.mjs";
+import { BETA_ORIGIN } from "../server/beta-policy.mjs";
 import { MAX_RESPONSE_BYTES, runSmoke } from "./cloudflare-smoke.mjs";
 
 export const RETIRED_STAGING_ORIGIN = "https://staging.unetworknodes.io";
@@ -67,14 +64,8 @@ function versionOrigin({ versionId, versionPrefix, workerName, workersSubdomain,
 }
 
 function readEvidence({
-  networkAccess = "exact-ip",
-  allowedIps,
-  allowedIpsAuthorized,
-  legacyAllowedIps,
-  legacyAllowedIpsAuthorized,
+  networkAccess = "public",
   publicPolicyConfirmed,
-  outsideLegacyIp,
-  outsideLegacyIpObserved,
   alternateOrigins,
   alternateOriginsComplete,
   betaWorkerName,
@@ -85,44 +76,15 @@ function readEvidence({
   currentVersionId,
   currentVersionPrefix,
 }) {
-  let networkEvidence;
-  if (networkAccess === "exact-ip") {
-    assert.ok(Array.isArray(allowedIps) && allowedIps.length > 0 && allowedIps.length <= 4, "BETA_EXACT_IP_EVIDENCE_REQUIRED");
-    assert.equal(allowedIpsAuthorized, true, "BETA_EXACT_IP_AUTHORIZATION_REQUIRED");
-    const normalizedIps = allowedIps.map(normalizeExactIp);
-    assert.ok(normalizedIps.every(Boolean), "BETA_EXACT_IP_EVIDENCE_INVALID");
-    assert.equal(new Set(normalizedIps).size, normalizedIps.length, "BETA_EXACT_IP_EVIDENCE_DUPLICATE");
-    networkEvidence = {
-      allowedIps: Object.freeze(normalizedIps),
-      exactIpEvidence: Object.freeze({ mode: "exact-ip", operatorAssertedAuthorized: true, independentlyVerified: false, count: normalizedIps.length, sha256: digestList(normalizedIps) }),
-    };
-  } else if (networkAccess === "public") {
-    assert.equal(publicPolicyConfirmed, true, "BETA_PUBLIC_POLICY_EVIDENCE_REQUIRED");
-    assert.equal(allowedIps, undefined, "BETA_PUBLIC_IP_LIST_FORBIDDEN");
-    assert.ok(Array.isArray(legacyAllowedIps) && legacyAllowedIps.length > 0 && legacyAllowedIps.length <= 4, "BETA_LEGACY_IP_EVIDENCE_REQUIRED");
-    assert.equal(legacyAllowedIpsAuthorized, true, "BETA_LEGACY_IP_AUTHORIZATION_REQUIRED");
-    const normalizedLegacyIps = legacyAllowedIps.map(normalizeExactIp);
-    assert.ok(normalizedLegacyIps.every(Boolean), "BETA_LEGACY_IP_EVIDENCE_INVALID");
-    assert.equal(new Set(normalizedLegacyIps).size, normalizedLegacyIps.length, "BETA_LEGACY_IP_EVIDENCE_DUPLICATE");
-    assert.equal(outsideLegacyIpObserved, true, "BETA_OUTSIDE_LEGACY_IP_OBSERVATION_REQUIRED");
-    const normalizedOutsideIp = normalizeExactIp(outsideLegacyIp);
-    assert.ok(normalizedOutsideIp, "BETA_OUTSIDE_LEGACY_IP_INVALID");
-    assert.ok(!normalizedLegacyIps.includes(normalizedOutsideIp), "BETA_TEST_EGRESS_MUST_BE_OUTSIDE_LEGACY_ALLOWLIST");
-    networkEvidence = {
-      publicNetworkEvidence: Object.freeze({
-        mode: "public",
-        operatorAssertedLivePolicy: true,
-        operatorAssertedLegacyConfig: true,
-        operatorAssertedOutsideEgress: true,
-        independentlyVerified: false,
-        legacyAllowlistCount: normalizedLegacyIps.length,
-        legacyAllowlistSha256: digestList(normalizedLegacyIps),
-        outsideEgressSha256: sha256(normalizedOutsideIp),
-      }),
-    };
-  } else {
-    assert.fail("BETA_NETWORK_ACCESS_INVALID");
-  }
+  assert.equal(networkAccess, "public", "BETA_PUBLIC_ACCESS_REQUIRED");
+  assert.equal(publicPolicyConfirmed, true, "BETA_PUBLIC_POLICY_EVIDENCE_REQUIRED");
+  const networkEvidence = {
+    publicNetworkEvidence: Object.freeze({
+      mode: "public",
+      operatorAssertedLivePolicy: true,
+      independentlyVerified: false,
+    }),
+  };
 
   assert.match(betaWorkerName ?? "", WORKER_LABEL, "BETA_WORKER_NAME_REQUIRED");
   assert.match(reusableTestWorkerName ?? "", WORKER_LABEL, "BETA_REUSABLE_TEST_WORKER_NAME_REQUIRED");
@@ -271,19 +233,6 @@ function htmlLinkedEntryAssetPathsFromHtml(html) {
   return Object.freeze(pathsArray);
 }
 
-function validateHtmlLinkedEntryAssetPaths(paths) {
-  assert.ok(Array.isArray(paths) && paths.length > 0, "BETA_HTML_LINKED_ASSET_PATHS_REQUIRED");
-  const normalized = paths.map((path) => {
-    assert.equal(typeof path, "string", "BETA_HTML_LINKED_ASSET_PATH_INVALID");
-    assert.ok(ASSET_PATH.test(path) || ROOT_FAVICON_PATH.test(path), "BETA_HTML_LINKED_ASSET_PATH_INVALID");
-    assert.equal(path.includes(".."), false, "BETA_HTML_LINKED_ASSET_PATH_INVALID");
-    return path;
-  });
-  assert.ok(normalized.some((path) => /\.js$/i.test(path)), "BETA_APP_ENTRY_JS_PATH_REQUIRED");
-  assert.equal(new Set(normalized).size, normalized.length, "BETA_HTML_LINKED_ASSET_PATH_DUPLICATE");
-  return Object.freeze(normalized);
-}
-
 function originPathEvidence(originKind, originIndex, origin, pathIndex, path, status) {
   return Object.freeze({ originKind, originIndex, originSha256: sha256(origin), pathIndex, path, status });
 }
@@ -316,14 +265,8 @@ async function readBlockedOrigin({ origin, originKind, originIndex, path, pathIn
  */
 export async function runBetaAcceptance({
   expectedReleaseSha,
-  networkAccess = "exact-ip",
-  allowedIps,
-  allowedIpsAuthorized,
-  legacyAllowedIps,
-  legacyAllowedIpsAuthorized,
+  networkAccess = "public",
   publicPolicyConfirmed,
-  outsideLegacyIp,
-  outsideLegacyIpObserved,
   alternateOrigins,
   alternateOriginsComplete,
   betaWorkerName,
@@ -341,13 +284,7 @@ export async function runBetaAcceptance({
   assert.match(expectedReleaseSha ?? "", /^[a-f0-9]{40}$/, "BETA_EXPECTED_RELEASE_SHA_REQUIRED");
   const evidence = readEvidence({
     networkAccess,
-    allowedIps,
-    allowedIpsAuthorized,
-    legacyAllowedIps,
-    legacyAllowedIpsAuthorized,
     publicPolicyConfirmed,
-    outsideLegacyIp,
-    outsideLegacyIpObserved,
     alternateOrigins,
     alternateOriginsComplete,
     betaWorkerName,
@@ -390,85 +327,12 @@ export async function runBetaAcceptance({
     origin: BETA_ORIGIN,
     expectedReleaseSha,
     releaseShaEvidence: Object.freeze({ source: "x-nodehub-release-sha", matched: true }),
-    ...(evidence.exactIpEvidence ? { exactIpEvidence: evidence.exactIpEvidence } : {}),
-    ...(evidence.publicNetworkEvidence ? { publicNetworkEvidence: evidence.publicNetworkEvidence } : {}),
+    publicNetworkEvidence: evidence.publicNetworkEvidence,
     alternateOriginInventory: evidence.alternateOriginInventory,
     originRequirements: evidence.originRequirements,
     alternateOriginEvidence: Object.freeze({ checks: Object.freeze(checks) }),
     htmlLinkedEntryAssetPaths,
     smoke,
-  });
-}
-
-/**
- * Outsider denial check. It does not verify or return a release SHA. Every
- * authorized IP is spoofed on canonical beta, and every listed alternate
- * origin must return an observed no-app denial status (403, 404, 410, or 421)
- * for each tested route. This does not
- * attribute that response to a specific WAF rule.
- * `alternateOriginsComplete` is an operator assertion, not independent proof
- * that the additional alias/history inventory is exhaustive. Required base
- * and current/legacy version origins are derived from the supplied verified
- * Worker/version receipt fields. Entry asset paths are operator
- * supplied CLI input, not cryptographically bound to a prior acceptance run.
- */
-export async function runBetaDenial({
-  networkAccess = "exact-ip",
-  allowedIps,
-  allowedIpsAuthorized,
-  alternateOrigins,
-  alternateOriginsComplete,
-  betaWorkerName,
-  reusableTestWorkerName,
-  workersSubdomain,
-  legacyVersionId,
-  legacyVersionPrefix,
-  currentVersionId,
-  currentVersionPrefix,
-  htmlLinkedEntryAssetPaths,
-  fetchImpl = globalThis.fetch,
-} = {}) {
-  assert.equal(networkAccess, "exact-ip", "BETA_EXACT_IP_MODE_REQUIRED");
-  const evidence = readEvidence({
-    networkAccess,
-    allowedIps,
-    allowedIpsAuthorized,
-    alternateOrigins,
-    alternateOriginsComplete,
-    betaWorkerName,
-    reusableTestWorkerName,
-    workersSubdomain,
-    legacyVersionId,
-    legacyVersionPrefix,
-    currentVersionId,
-    currentVersionPrefix,
-  });
-  const assets = validateHtmlLinkedEntryAssetPaths(htmlLinkedEntryAssetPaths);
-  const surfaces = [...STATIC_DENIAL_PATHS, ...assets];
-  const checks = [];
-
-  for (let ipIndex = 0; ipIndex < evidence.allowedIps.length; ipIndex += 1) {
-    const allowedIp = evidence.allowedIps[ipIndex];
-    for (let pathIndex = 0; pathIndex < surfaces.length; pathIndex += 1) {
-      const path = surfaces[pathIndex];
-      const headers = { "cf-connecting-ip": allowedIp, "x-forwarded-for": allowedIp };
-      const check = await readBlockedOrigin({ origin: BETA_ORIGIN, originKind: "canonical-beta", originIndex: 0, path, pathIndex, fetchImpl, headers, allowedStatuses: new Set([403]) });
-      checks.push(Object.freeze({ ...check, ipIndex }));
-    }
-  }
-  for (let originIndex = 0; originIndex < evidence.alternateOrigins.length; originIndex += 1) {
-    const origin = evidence.alternateOrigins[originIndex];
-    for (let pathIndex = 0; pathIndex < surfaces.length; pathIndex += 1) {
-      checks.push(await readBlockedOrigin({ origin, originKind: "alternate", originIndex, path: surfaces[pathIndex], pathIndex, fetchImpl }));
-    }
-  }
-  return Object.freeze({
-    ok: true,
-    mode: "outsider-denial",
-    exactIpEvidence: evidence.exactIpEvidence,
-    alternateOriginInventory: evidence.alternateOriginInventory,
-    originRequirements: evidence.originRequirements,
-    checks: Object.freeze(checks),
   });
 }
 
@@ -480,14 +344,8 @@ function envJson(name) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const evidence = {
-      networkAccess: process.env.NODEHUB_BETA_NETWORK_ACCESS ?? "exact-ip",
-      allowedIps: process.env.NODEHUB_BETA_ALLOWED_IPS ? envJson("NODEHUB_BETA_ALLOWED_IPS") : undefined,
-      allowedIpsAuthorized: process.env.NODEHUB_BETA_ALLOWED_IPS_AUTHORIZED === "true",
-      legacyAllowedIps: process.env.NODEHUB_BETA_LEGACY_ALLOWED_IPS ? envJson("NODEHUB_BETA_LEGACY_ALLOWED_IPS") : undefined,
-      legacyAllowedIpsAuthorized: process.env.NODEHUB_BETA_LEGACY_ALLOWED_IPS_AUTHORIZED === "true",
+      networkAccess: process.env.NODEHUB_BETA_NETWORK_ACCESS ?? "public",
       publicPolicyConfirmed: process.env.NODEHUB_BETA_PUBLIC_POLICY_CONFIRMED === "true",
-      outsideLegacyIp: process.env.NODEHUB_BETA_OUTSIDE_LEGACY_IP,
-      outsideLegacyIpObserved: process.env.NODEHUB_BETA_OUTSIDE_LEGACY_IP_OBSERVED === "true",
       alternateOrigins: envJson("NODEHUB_BETA_ALTERNATE_ORIGINS"),
       alternateOriginsComplete: process.env.NODEHUB_BETA_ALTERNATE_ORIGINS_COMPLETE === "true",
       betaWorkerName: process.env.NODEHUB_BETA_WORKER_NAME,
@@ -498,11 +356,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       currentVersionId: process.env.NODEHUB_BETA_CURRENT_VERSION_ID,
       currentVersionPrefix: process.env.NODEHUB_BETA_CURRENT_VERSION_PREFIX,
     };
-    // Manual denial asset-path evidence is operator supplied; it is not a
-    // signed or cryptographically linked acceptance receipt.
-    const result = process.argv[2] === "denial"
-      ? await runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths: envJson("NODEHUB_BETA_HTML_LINKED_ENTRY_ASSET_PATHS") })
-      : await runBetaAcceptance({ ...evidence, expectedReleaseSha: process.env.NODEHUB_BETA_EXPECTED_SHA });
+    const result = await runBetaAcceptance({ ...evidence, expectedReleaseSha: process.env.NODEHUB_BETA_EXPECTED_SHA });
     console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(`Beta acceptance failed: ${error.message}`);

@@ -30,11 +30,9 @@ const base = channel => {
     UNETWORK_ALLOWED_ORIGINS: channel === 'beta' ? 'https://beta.unetworknodes.io' : 'https://manage.unetworknodes.io',
   };
   if (channel === 'beta') Object.assign(vars, {
-    NODEHUB_BETA_NETWORK_ACCESS: 'exact-ip',
-    // RFC 5737 documentation-only address for a local fixture; never an operator IP.
-    NODEHUB_BETA_ALLOWED_IPS: JSON.stringify(['192.0.2.1']),
+    NODEHUB_BETA_NETWORK_ACCESS: 'public',
     NODEHUB_COMMUNITY_BACKGROUND: '0', NODEHUB_REVIEWED_MESSAGING: '0',
-    UNETWORK_LIVE_MESSAGING: '0', UNETWORK_LIVE_MUTATIONS: '0', OWNER_BETA_OCR_ENABLED: '1',
+    UNETWORK_LIVE_MESSAGING: '0', UNETWORK_LIVE_MUTATIONS: '1', OWNER_BETA_OCR_ENABLED: '1',
   });
   return {
     name: channel === 'production' ? 'nodehub' : 'nodehub-staging',
@@ -107,13 +105,13 @@ test('both configs preserve pinned topology and vars while freezing License Pass
     assert.equal(input.vars.NODEHUB_LICENSE_PASS_WRITES_FROZEN, '1');
   }
   const beta = frozenConfig(base('beta'), 'beta', { sha: 'a'.repeat(40) });
-  assert.deepEqual(beta.routes.map(route => route.pattern), ['beta.unetworknodes.io']);
-  assert.equal(beta.workers_dev, false);
-  assert.equal(beta.preview_urls, false);
-  assert.equal(beta.vars.NODEHUB_BETA_NETWORK_ACCESS, 'exact-ip');
-  assert.deepEqual(JSON.parse(beta.vars.NODEHUB_BETA_ALLOWED_IPS), ['192.0.2.1']);
+  assert.deepEqual(beta.routes.map(route => route.pattern), ['beta.unetworknodes.io', 'staging.unetworknodes.io']);
+  assert.equal(beta.workers_dev, true);
+  assert.equal(beta.preview_urls, true);
+  assert.equal(beta.vars.NODEHUB_BETA_NETWORK_ACCESS, 'public');
+  assert.equal(Object.hasOwn(beta.vars, 'NODEHUB_BETA_ALLOWED_IPS'), false);
   assert.equal(beta.vars.UNETWORK_LIVE_MESSAGING, '0');
-  assert.equal(beta.vars.UNETWORK_LIVE_MUTATIONS, '0');
+  assert.equal(beta.vars.UNETWORK_LIVE_MUTATIONS, '1');
   assert.equal(beta.vars.NODEHUB_COMMUNITY_BACKGROUND, '0');
   assert.equal(beta.vars.NODEHUB_REVIEWED_MESSAGING, '0');
   assert.equal(beta.vars.UNETWORK_ALLOWED_ORIGINS, 'https://beta.unetworknodes.io');
@@ -148,17 +146,16 @@ test('wrong worker, route, graph and secret values are rejected', () => {
   }
 });
 
-test('beta packaging fails closed on public access, missing exact-IP evidence, workers.dev, previews, or staging routes', () => {
+test('beta packaging fails closed on private mode, dropped staging route, and altered hostname toggles', () => {
   const edits = [
-    c => { c.vars.NODEHUB_BETA_NETWORK_ACCESS = 'public'; },
-    c => { delete c.vars.NODEHUB_BETA_ALLOWED_IPS; },
-    c => { c.vars.NODEHUB_BETA_ALLOWED_IPS = 'not-json'; },
-    c => { c.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(['192.0.2.1', '192.0.2.1']); },
-    c => { c.workers_dev = true; },
-    c => { c.preview_urls = true; },
-    c => { c.routes.push({ custom_domain: true, pattern: 'staging.unetworknodes.io' }); },
+    c => { c.vars.NODEHUB_BETA_NETWORK_ACCESS = 'private'; },
+    c => { c.vars.NODEHUB_BETA_ALLOWED_IPS = 'unneeded'; },
+    c => { c.workers_dev = false; },
+    c => { c.preview_urls = false; },
+    c => { c.routes = [{ custom_domain: true, pattern: 'beta.unetworknodes.io' }]; },
+    c => { c.routes.push({ custom_domain: true, pattern: 'extra.unetworknodes.io' }); },
     c => { c.vars.UNETWORK_ALLOWED_ORIGINS = 'https://staging.unetworknodes.io'; },
-    c => { c.vars.UNETWORK_LIVE_MUTATIONS = '1'; },
+    c => { c.vars.UNETWORK_LIVE_MUTATIONS = '0'; },
   ];
   for (const edit of edits) {
     const config = base('beta'); edit(config);
@@ -189,9 +186,8 @@ test('unsafe beta baseline fails before sealPair creates output or runs builds',
         UNETWORK_ALLOWED_ORIGINS: channel === 'production' ? 'https://manage.unetworknodes.io' : 'https://beta.unetworknodes.io',
       };
       if (channel === 'beta') Object.assign(vars, {
-        NODEHUB_BETA_NETWORK_ACCESS: 'public',
-        NODEHUB_BETA_ALLOWED_IPS: JSON.stringify(['192.0.2.1']),
-        UNETWORK_LIVE_MUTATIONS: '0',
+        NODEHUB_BETA_NETWORK_ACCESS: 'private',
+        UNETWORK_LIVE_MUTATIONS: '1',
       });
       const config = {
         name: channel === 'production' ? 'nodehub' : 'nodehub-staging',
@@ -207,18 +203,18 @@ test('unsafe beta baseline fails before sealPair creates output or runs builds',
       const metadata = JSON.stringify({ id: `${channel}-version`, resources: { bindings: Object.entries(vars).map(([name, text]) => ({ name, text, type: 'plain_text' })) } });
       pins[channel] = {
         source, tree, entry, version: `${channel}-version`, config: hash(configBytes), metadata: hash(metadata),
-        workersDev: false,
+        workersDev: channel === 'beta',
         routes: channel === 'production'
           ? [{ custom_domain: true, pattern: 'manage.unetworknodes.io' }]
-          : [{ custom_domain: true, pattern: 'beta.unetworknodes.io' }],
+          : [{ custom_domain: true, pattern: 'beta.unetworknodes.io' }, { custom_domain: true, pattern: 'staging.unetworknodes.io' }],
         databases: [], services: [], queues: { producers: [], consumers: [] }, crons: [],
-        ...(channel === 'beta' ? { previewUrls: false } : {}),
+        ...(channel === 'beta' ? { previewUrls: true } : {}),
       };
       writeFileSync(join(baselineRoot, `${channel}-activation.json`), configBytes);
       writeFileSync(join(baselineRoot, `post-${channel}-metadata.json`), metadata);
     }
     const output = join(root, 'must-not-exist');
-    assert.throws(() => sealPair({ production: sourceRoots.production, beta: sourceRoots.beta, baselines: baselineRoot, output, pins }), /ROUTES_CHANGED|WORKERS_DEV_CHANGED|BETA_NETWORK_ACCESS/);
+    assert.throws(() => sealPair({ production: sourceRoots.production, beta: sourceRoots.beta, baselines: baselineRoot, output, pins }), /BETA_PUBLIC_ACCESS_REQUIRED/);
     assert.equal(existsSync(output), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

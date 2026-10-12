@@ -1,5 +1,11 @@
 # Private beta architecture and release gates
 
+> **Current-scope override (2026-10-12):** the proposed beta configuration for
+> the reviewed candidate is in
+> [`beta-config-delta-2026-10-12.md`](beta-config-delta-2026-10-12.md). Older
+> exact-IP, staging-retirement and workers.dev-off instructions in this document
+> are historical and superseded where they conflict. No live change is authorized.
+
 This is a sanitized repository runbook. Every angle-bracket value is a labeled
 placeholder, not a valid deployment input. Exact network addresses, account and
 resource identifiers, current/legacy version inventories, credentials and the

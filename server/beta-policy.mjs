@@ -21,16 +21,6 @@ export function isRestrictedRelease(env) {
     });
 }
 
-export function normalizeExactIp(value) {
-  if (typeof value !== "string" || value !== value.trim() || /[%/\s]/.test(value)) return null;
-  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) {
-    const parts = value.split(".");
-    return parts.every(p => String(Number(p)) === p && Number(p) <= 255) ? value : null;
-  }
-  if (!/^[\da-f:]+$/i.test(value) || !value.includes(":")) return null;
-  try { return new URL(`http://[${value}]/`).hostname.slice(1, -1); } catch { return null; }
-}
-
 function denied(status) {
   return new Response(null, { status, headers: { "cache-control": "no-store", "strict-transport-security": "max-age=31536000" } });
 }
@@ -39,15 +29,7 @@ export function betaRequestGate(request, env) {
   if (!isRestrictedRelease(env)) return null;
   if (env.NODEHUB_RELEASE_CHANNEL !== "beta" || new URL(request.url).origin !== BETA_ORIGIN) return denied(403);
   if (request.headers.has("cf-worker")) return denied(403);
-  if (env.NODEHUB_BETA_NETWORK_ACCESS !== "exact-ip") return denied(503);
-  // Never trust X-Forwarded-For, X-Real-IP or a cookie as access authority.
-  // CF-Connecting-IP is authoritative only at the Cloudflare ingress; same-zone
-  // Worker subrequests must be separately denied by the zone rule/runbook.
-  let allowed;
-  try { allowed = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS ?? ""); } catch { return denied(503); }
-  if (!Array.isArray(allowed) || !allowed.length || allowed.length > 4 || allowed.some(ip => !normalizeExactIp(ip))) return denied(503);
-  const client = normalizeExactIp(request.headers.get("cf-connecting-ip"));
-  if (!client || !allowed.map(normalizeExactIp).includes(client)) return denied(403);
+  if (env.NODEHUB_BETA_NETWORK_ACCESS !== "public") return denied(503);
   return null;
 }
 
@@ -56,7 +38,7 @@ export function betaOwnerWritesEnabled(env) {
     && env.NODE_ENV === "production" && env.BFF_MODE === "live"
     && env.NODEHUB_DEPLOYMENT === "cloudflare-workers"
     && env.UNETWORK_ALLOWED_ORIGINS === BETA_ORIGIN
-    && env.NODEHUB_BETA_NETWORK_ACCESS === "exact-ip"
+    && env.NODEHUB_BETA_NETWORK_ACCESS === "public"
     && env.UNETWORK_LIVE_MUTATIONS === "1"
     && env.NODEHUB_ACCOUNT_SETTINGS_ENABLED === "1"
     && env.SUPPORT_ASSIST_SELF_SERVICE === "1"
@@ -78,6 +60,7 @@ export function assertBetaSafety(env, { requireServiceBindings = true } = {}) {
   const safe = {
     NODEHUB_RELEASE_CHANNEL: "beta", NODE_ENV: "production", BFF_MODE: "live",
     NODEHUB_DEPLOYMENT: "cloudflare-workers", UNETWORK_ALLOWED_ORIGINS: BETA_ORIGIN,
+    NODEHUB_BETA_NETWORK_ACCESS: "public",
     UNETWORK_LIVE_MUTATIONS: ["0", "1"], UNETWORK_LIVE_MESSAGING: "0",
     NODEHUB_REVIEWED_MESSAGING: "0", NODEHUB_ACCOUNT_SETTINGS_ENABLED: ["0", "1"],
     NODEHUB_PUBLIC_DEMO: "0", SUPPORT_ASSIST_SELF_SERVICE: ["0", "1"],
@@ -105,12 +88,6 @@ export function assertBetaSafety(env, { requireServiceBindings = true } = {}) {
     if (ownerProfileRequested && OWNER_MANUAL_METHODS.some(method => typeof env.OWNER_BETA_API?.[method] !== "function")) throw new Error("BETA_UNSAFE_CONFIGURATION");
     if (ocrEnabled && ["profile", "authorize", "extract"].some(method => typeof env.OWNER_BETA_OCR?.[method] !== "function")) throw new Error("BETA_UNSAFE_CONFIGURATION");
     if (communityEnabled && typeof env.OWNER_COMMUNITY_API?.generate !== "function") throw new Error("BETA_UNSAFE_CONFIGURATION");
-  }
-  if (env.NODEHUB_BETA_NETWORK_ACCESS !== "exact-ip") throw new Error("BETA_UNSAFE_CONFIGURATION");
-  if (env.NODEHUB_BETA_NETWORK_ACCESS === "exact-ip") {
-    let allowed;
-    try { allowed = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS ?? ""); } catch { throw new Error("BETA_UNSAFE_CONFIGURATION"); }
-    if (!Array.isArray(allowed) || !allowed.length || allowed.length > 4 || allowed.some(ip => !normalizeExactIp(ip))) throw new Error("BETA_UNSAFE_CONFIGURATION");
   }
   if (invalid
     || env.GOOGLE_VISION_SERVICE_ACCOUNT_JSON

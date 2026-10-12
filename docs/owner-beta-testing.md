@@ -37,7 +37,9 @@ Every existing reservation remains counted, including stopped/failed calls.
 There is no refund/reset/replay spending. Stored drafts remain readable and
 reviewable; settings and private knowledge remain intact. Pause applies to
 manual drafting, not all beta browsing/read-only requests or the persistent
-platform grants themselves. Access still uses the existing exact-IP gate.
+platform grants themselves. Beta is publicly reachable on its canonical host;
+the application still enforces wallet sign-in, Origin/CSRF and owner/tenant
+checks, and rejects noncanonical hosts and Worker subrequests.
 
 The schedule view reports the stored preference separately from execution
 availability. With beta scheduling disabled, it reports no runnable next check
@@ -71,14 +73,12 @@ The beta Worker has no cron or queue consumer. Its scheduler flag is fixed at
 `0`, so an old schedule cannot run and a new opt-in is refused. Production
 scheduling and queue consumption continue unchanged.
 
-The exact beta IP list is a separate action-time input. No IP is guessed or
-embedded in source. The canonical beta route is the only route in the package;
-`staging.unetworknodes.io` is recorded as retired in the sealed manifest and is
-never reattached. workers.dev and preview URLs remain disabled. No DNS, WAF,
-Access, or route setting is changed here. Automated delivery and License Pass
-issuing remain off, with License Pass writes frozen. Any live service binding
-or flag change still requires the release owner's explicit review of the exact
-package and its production-data/provider-spend effects.
+See `docs/beta-config-delta-2026-10-12.md` for the current proposed live graph.
+The staging hostname remains attached behind the existing WAF block and the
+application's canonical-host guard; workers.dev and preview settings remain as
+observed. No DNS, WAF or Access setting is changed. Automated delivery and
+License Pass issuing remain off, with License Pass writes frozen. The Beta-to-
+production service-binding graph requires separate explicit approval.
 
 Revocation removes the three beta-to-production bindings and disables their
 feature flags while retaining the existing production context bindings and
@@ -101,6 +101,6 @@ Local workerd verifies the unchanged default production handler, the explicit
 manual RPC allowlist, production Community API export, default-paused status
 through two local D1 bindings, zero inference/reservations, and logout
 revocation. Targeted scheduler and release-config tests cover disabled
-execution, exact-IP ingress, no beta cron/consumer, no migrations in the deploy
+execution, public canonical-host ingress, no beta cron/consumer, no migrations in the deploy
 config, and retained production cron/queue settings. No production load test,
 paid API, deployment, remote migration, or customer send was performed.

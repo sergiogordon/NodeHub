@@ -8,7 +8,7 @@ existing in-place private draft capability from
 The production private modules retain the existing production HTTP, cron and
 queue handler. Normal support persistence excludes private beta runs, including
 known-ID recovery and forged overwrite. Beta keeps its newer account acceptance,
-session update pin, read-only transport, exact-IP gate and disabled scheduler.
+session update pin, read-only transport, public canonical-host gate and disabled scheduler.
 The private session-proof module retains production's redacted transport imports
 and the beta session update pin. Local tests use the integrated migrations once;
 they do not recreate acceptance/testing tables through production-only fixtures.
