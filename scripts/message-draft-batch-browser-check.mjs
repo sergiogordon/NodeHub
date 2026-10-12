@@ -36,9 +36,9 @@ try {
         readOwnedMessagingTarget: async (_, row) => ({ ...row, leaseId: 'lease', eligibility: { isEligible: true, uloUserId: 'customer' } }),
         readMessagingConversation: async (_, row) => {
           const conversation = { id: row.conversationId, licenseId: row.licenseId, leaseId: 'lease', unoUserId: session.subjectId, uloUserId: 'customer' };
-          if (blocked === 'truncated' && row.conversationId === 'conversation_1') return { conversation, messages: Array.from({ length: 101 }, (_, i) => ({ id: `blocked_${i}`, body: 'Synthetic inbound question', senderUserId: 'customer', sentAt: new Date(Date.parse(stamp) + i * 1000).toISOString() })) };
-          if (blocked === 'ambiguous' && row.conversationId === 'conversation_2') return { conversation, messages: [{ id: 'tie_a', body: 'q', senderUserId: 'customer', sentAt: stamp }, { id: 'tie_b', body: 'a', senderUserId: session.subjectId, sentAt: stamp }] };
-          return { conversation, messages: [{ id: newest.get(row.conversationId), body: 'Synthetic inbound question', senderUserId: 'customer', sentAt: stamp }] };
+          if (blocked === 'truncated' && row.conversationId === 'conversation_1') return { conversation, hasMore: true, messages: Array.from({ length: 101 }, (_, i) => ({ id: `blocked_${i}`, body: 'Synthetic inbound question', senderUserId: 'customer', sentAt: new Date(Date.parse(stamp) + i * 1000).toISOString() })) };
+          if (blocked === 'ambiguous' && row.conversationId === 'conversation_2') return { conversation, hasMore: false, messages: [{ id: 'tie_a', body: 'q', senderUserId: 'customer', sentAt: stamp }, { id: 'tie_b', body: 'a', senderUserId: session.subjectId, sentAt: stamp }] };
+          return { conversation, hasMore: false, messages: [{ id: newest.get(row.conversationId), body: 'Synthetic inbound question', senderUserId: 'customer', sentAt: stamp }] };
         },
       },
       supportRuns: {
@@ -129,7 +129,7 @@ try {
       liveData: {
         readUnreadMessagingConversationPage: async (_, { afterId }) => ({ candidates: afterId ? candidates.slice(4) : candidates.slice(0,4), nextCursor: afterId ? null : 'conversation_3' }),
         readOwnedMessagingTarget: async (_, row) => ({ ...row, leaseId: 'lease', eligibility: { isEligible: true, uloUserId: 'customer' } }),
-        readMessagingConversation: async (_, row) => ({ conversation: { id: row.conversationId, licenseId: row.licenseId, leaseId: 'lease', unoUserId: session.subjectId, uloUserId: 'customer' }, messages: [{ id: newest.get(row.conversationId), body: 'Synthetic inbound question', senderUserId: 'customer', sentAt: stamp }] }),
+        readMessagingConversation: async (_, row) => ({ conversation: { id: row.conversationId, licenseId: row.licenseId, leaseId: 'lease', unoUserId: session.subjectId, uloUserId: 'customer' }, hasMore: false, messages: [{ id: newest.get(row.conversationId), body: 'Synthetic inbound question', senderUserId: 'customer', sentAt: stamp }] }),
       },
       supportRuns: {
         async create(input) {
