@@ -55,6 +55,14 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --env staging --message "${GITHUB_SHA}"
 
+      # Wrangler creates the custom-domain DNS record as part of deployment.
+      # Wait for the exact isolated staging origin to serve its live health
+      # envelope before acceptance constructs or uses a throwaway wallet.
+      # This retries only transient DNS/connectivity and 5xx failures; security
+      # denials such as 403/421 fail closed and are never treated as readiness.
+      - name: Wait for staging origin readiness
+        run: node scripts/cloudflare-staging-readiness.mjs
+
       # A real secp256k1 sign-in against the deployed staging origin, with a
       # throwaway key. It provisions a staging tenant on purpose; that is the
       # point of running it somewhere other than production.

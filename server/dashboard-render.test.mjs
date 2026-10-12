@@ -1324,7 +1324,9 @@ test("page cleanup cancels its request and timeouts present a recoverable error"
 });
 
 test("large earnings chart axes stay exact while using compact two-decimal USD labels", () => {
-  const chart = render("Trend", { daily: [{ date: "2026-09-12", amountMicros: "9007199254740993123456" }] });
+  // This fixture predates the test date; use the full range so the assertion
+  // stays independent of when the suite crosses the 30-day boundary.
+  const chart = render("Trend", { daily: [{ date: "2026-09-12", amountMicros: "9007199254740993123456" }], range: "All" });
   // Axis ticks are round compact steps; the headline keeps the exact total.
   assert.match(chart, />\$10\.00Q<\/text>/);
   assert.match(chart, /\$9,007,199,254,740,993\.12/);

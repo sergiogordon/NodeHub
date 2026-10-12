@@ -52,6 +52,17 @@ test("production is gated on staging answering a real signature", () => {
   assert.match(productionSection, /environment: production/);
 });
 
+test("staging origin readiness is checked before signed acceptance without credentials", () => {
+  const readinessIndex = stagingSection.indexOf("node scripts/cloudflare-staging-readiness.mjs");
+  const deployIndex = stagingSection.indexOf("npx wrangler deploy --env staging");
+  const acceptanceIndex = stagingSection.indexOf("npm run cf:accept");
+  assert.ok(deployIndex !== -1 && readinessIndex > deployIndex, "readiness follows the staging upload");
+  assert.ok(acceptanceIndex > readinessIndex, "acceptance only starts after the origin is ready");
+  const readinessStep = stagingSection.slice(readinessIndex - 220, readinessIndex + 100);
+  assert.match(readinessStep, /Wait for staging origin readiness/);
+  assert.doesNotMatch(readinessStep, /secrets\.|CLOUDFLARE_/);
+});
+
 test("a schema change is never applied by the workflow", () => {
   // The command is named in a comment so a migration author knows the step
   // exists; what must never appear is a step that actually runs it.
