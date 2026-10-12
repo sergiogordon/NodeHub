@@ -10,6 +10,9 @@
 .message-batch-list button[aria-pressed='true'] { background: var(--surface-inset); border-color: var(--border-strong); }
 .message-batch-list small { white-space: normal; overflow-wrap: anywhere; }
 .message-batch-review { display: grid; gap: var(--message-gap); border-top: 1px solid var(--border); padding-top: var(--message-gap); min-width: 0; }
+.message-batch-saved-edit { display: grid; gap: var(--message-small-gap); min-width: 0; border-inline-start: 3px solid var(--border-strong); padding: var(--message-small-gap) var(--message-gap); background: var(--surface-inset); }
+.message-batch-saved-edit strong { color: var(--text-strong); font-size: var(--message-note-size); }
+.message-batch-saved-edit p { margin: 0; white-space: pre-wrap; }
 
 .message-batch .message-workspace-header { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--message-gap); }
 .message-batch .message-workspace-header > div { flex: 1; min-width: 0; }

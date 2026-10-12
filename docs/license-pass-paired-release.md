@@ -1,74 +1,63 @@
 # License Pass paired release
 
-Production and beta are separate source graphs. Production starts at `7048cffdab0c1ae08c7b7451e515d0e32ceb0354`; beta starts at `e437ddee16a57fd82ccfd39a93556b1f1aef9aa0`. Keep each candidate as a clean retained descendant with its own commit/tree. The separate draft repair branch is outside this release. The ordinary staging-to-production workflow is replaced with credential-free manual verification because `nodehub-staging` currently serves beta.
+Production and beta are separate source and runtime graphs. This runbook records the current sealed baselines and the gates for any later paired release. Preparing or verifying a package does not authorize an upload, deployment, migration, WAF change, or change to beta access.
 
-This release ships **issuance disabled and writes frozen**. It does not apply migrations, authorize pilot issuance, change provider credentials, grant consent, or replace Udash. The 0016 procedure and receipt remain in `docs/license-pass-schema-release-plan.md`; never run the entire migrations directory against either live database.
+## Current source and deployment baselines
 
-## Produce immutable packages offline
+| Channel | Active Worker/version | Application source/tree | Entrypoint | Config SHA-256 | Version metadata SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| Beta | `nodehub-staging` / `693a4bda-d9be-457e-8f6b-448ca94c7ba0` (v167) | `7bc7f0da73887a76b6a1a8b818db7421ed99d912` / `486e386a76ddb2058b56fd8b605e71aa79778e56` | `owner-beta-application-worker` | `d95e237d1011519fa8e049ad3037f43fc052281db8231e106a54d13fef07069b` | `d555d9f8394b04b614676459d64e1f5106c4bd4406263b5e037e8fbc1a8beac7` |
+| Production | `nodehub` / `4cf0a0d8-02fb-42f8-9f6f-31bf9fdad315` (v165) | `8f20c45ec6c1449cef82982dfa52c4ad4dac4b77` / `7a4fda25b245f3ea6402231cce9d10905ab5acbe` | `owner-manual-production-worker` | `f0ee57762b0c8150572b920efe2d85f63fed411c618553ceb4334aa080fcd445` | `642233a391c44b143760484f7a20582bddd876df25e889f8ba9e71c126d388e8` |
 
-Finish aggregate tests, independent review and required browser checks on both exact candidates, then commit them. Dependencies must already be installed. Set paths to the production and beta candidates, retained baseline evidence directory and a new package output directory outside both worktrees. The pinned baseline JSON hashes are checked before any build.
+The local receipt chain is: `community-executor-seal.json` records paired manifest SHA-256 `db6215…`; that manifest binds source `7bc7f0da73887a76b6a1a8b818db7421ed99d912` to tree `486e386a76ddb2058b56fd8b605e71aa79778e56`; the upload log records Worker version `693a4bda-d9be-457e-8f6b-448ca94c7ba0` and `NODEHUB_RELEASE_SHA=7bc7f0da73887a76b6a1a8b818db7421ed99d912`; and saved `post-beta-metadata.json` matches metadata SHA-256 `d555d9f8394b04b614676459d64e1f5106c4bd4406263b5e037e8fbc1a8beac7`. The upload-verified checks were limited to the handler and bindings. `NODEHUB_RELEASE_SHA` is a label; together, these receipts establish lineage per the receipt chain, not current control-plane config/D1 state or independent byte-for-byte attestation. Production's Worker settings show `NODEHUB_RELEASE_SHA=8f20c45`, but its health endpoint still does not expose the release-SHA response header used by the smoke script.
+
+The live beta configuration is not a safe network boundary: workers.dev and preview URLs are enabled, staging is attached, `UNETWORK_ALLOWED_ORIGINS` names the retired staging origin, and `UNETWORK_LIVE_MUTATIONS=1`. Do not infer that app authentication compensates for those settings. No messages are sent by this release task. License Pass stays `NODEHUB_LICENSE_PASS_ISSUING=0` with `NODEHUB_LICENSE_PASS_WRITES_FROZEN=1`; issuing or writes must not be enabled by sealing, testing, or deploying this package.
+
+## Fresh dashboard readback (2026-10-12)
+
+Read-only Cloudflare Dashboard views between 06:54 and 06:59 UTC showed `nodehub-staging` version `693a4bda` at 100%, with `beta.unetworknodes.io` and retired `staging.unetworknodes.io` attached. The `workers.dev` and preview URL switches are enabled. Its runtime variables still describe the retired staging origin (`UNETWORK_ALLOWED_ORIGINS=https://staging.unetworknodes.io`) and `UNETWORK_LIVE_MUTATIONS=1`; the variables page did not show `NODEHUB_RELEASE_CHANNEL`, `NODEHUB_BETA_NETWORK_ACCESS`, or `NODEHUB_RELEASE_SHA`. The settings page shows a 15-minute cron, a queue trigger, and three service fetch bindings: two to `nodehub` and one to `nodehub-owner-beta-api`. The `nodehub-staging-automation` queue is paused; its last-24-hour backlog and delayed backlog were both zero. The staging cron, queue consumer, and service graph differ from this runbook's saved beta pin (`crons: []`, no queue consumer, and all three services to `nodehub`), so that pin is stale for live configuration. The immutable upload receipt establishes source/tree lineage for the uploaded version; the mutable config and D1 ledger remain unreconciled blockers.
+
+The production Worker remains `nodehub` version `4cf0a0d8` at 100%. Its dashboard values show `NODEHUB_RELEASE_SHA=8f20c45`, the License Pass issuing/write freeze (`0`/`1`), and the allowed origin `https://manage.unetworknodes.io`. Bindings remain the production D1 database, `nodehub-staging` proof D1, production automation queue, and two owner-context service bindings to `nodehub-staging`; a 15-minute cron and the production queue consumer remain configured. In the production queue's last 24 hours, two messages were ingested and acknowledged, with zero current backlog. No secret value was opened.
+
+Read-only D1 console queries showed 25 migration ledger rows on `nodehub-production`, matching the separate production source's migration filename set. `nodehub-staging` has 36 rows, but source `7bc7f0d` contains `0028_owner_beta_executor_cutover.sql` absent from the live ledger, and lacks the live-ledger files `0032_owner_beta_community_tickets.sql` and `0034_owner_beta_context_consent.sql`. The upload receipt proves the immutable `693a4bda` bundle's source/tree; it does not reconcile these migration differences or the current mutable settings. No migration, binding, route, cron, queue, variable, secret, WAF, or Access setting was changed. The live configuration and D1 mismatches block packaging for deployment and any claim of real-account beta readiness until fresh authorized read-only evidence is reconciled into reviewed pins.
+
+Production serves `manage.unetworknodes.io` from the separate `nodehub` Worker. Its canonical D1 database is `nodehub-production`; its `BETA_PROOF_DB` is `nodehub-staging`. Private services `OWNER_MANUAL_BETA_CONTEXT` and `OWNER_COMMUNITY_CONTEXT` point to `nodehub-staging`. The production queue and 15-minute cron remain production-only. Do not copy the beta application graph into production, or change either service graph as part of package sealing.
+
+The beta-only Messages change handles a thread whose recent history is too large to order safely, or has ambiguous ordering, as a labeled stale queue entry. It retains the owner's saved edit for manual follow-up, allows navigation past the blocked entry, and performs no approval or send. Production receives no Messages feature promotion.
+
+## Main workflow repair
+
+Main at `aa98007b84306b2277ac4dac744b1fde231d82ad` has a push-triggered staging-first workflow. Its staging acceptance step uses the deliberately retired staging host, so production is skipped when that check fails. The focused patch in `../artifacts/deploy-main-aa-validation-only.patch` replaces only `.github/workflows/deploy.yml`. It removes automatic push deployment and the Cloudflare-credentialed staging/production jobs while leaving Main's separate `.github/workflows/verify.yml` unchanged. Main does not contain this paired-release helper, its tests, or this document; editing them on the beta lineage does not put them into main.
+
+The patch targets the exact saved main workflow blob `1c585ec532c8160c556e9066e5d5d10bdb92c8c8` and produces blob `d0b89a04994ecdd4c3364d5f1537cc150ee7047c`. Its SHA-256 is `4eaa5f3ffb3c8d1c635cb227675ddf7700f7d1c8d5a857564cc239d643893dec`.
+
+The manual workflow requires an exact `beta_source_sha`. Its only job checks out that candidate source and runs `npm ci`, `npm run verify`, and the production dependency audit without Cloudflare credentials. It has no beta/Cloudflare acceptance or deployment job and requests no secrets or IP/origin evidence. The required `npm run verify` includes `canary:public`, which makes read-only GETs to configured public upstreams; `npm ci` and `npm audit` also require package-registry access. Candidate-controlled YAML must not receive Cloudflare credentials. The workflow dispatch ref is also a trust boundary: the `validate` job runs only when the workflow ref is the repository's protected default branch; its job-level guard skips dispatches from non-default or unprotected refs. Dispatch only the reviewed default-branch workflow and pass the candidate SHA as `beta_source_sha`; never select a candidate ref as the workflow ref, because that ref supplies the workflow YAML. CI dispatch is blocked until this validation workflow is on a trusted, protected default branch. Current `main` at `aa98007` is unprotected and still has the old deploy pipeline, so it does not provide a trusted automation path. The checks in `scripts/beta-acceptance.mjs` must be run only from a separately reviewed, trusted operator checkout. `runBetaAcceptance` checks the canonical beta release SHA through the live `x-nodehub-release-sha` health response and probes app routes. `runBetaDenial` is a separate outsider check and does not claim source lineage: it requires an operator assertion, backed by fresh authorized read-only IP/config evidence, that the supplied exact-IP list is current and authorized. The local helper checks only the caller-supplied assertion; it does not verify Cloudflare IP rules or config. It also requires an operator-supplied path list for HTML-linked same-origin entry assets and an operator assertion that the alternate-origin inventory is complete. The manual CLI asset list is not cryptographically bound to a prior acceptance receipt. Root HTML discovery covers only linked entry JavaScript, CSS, and favicon resources; lazy-loaded chunks and a complete static asset inventory are not enumerated. The denial probe checks `/api/session`, `/api/account/status`, `/api/dashboard-layouts`, `/widget.js`, the public widget script, and those HTML-linked assets on beta and every listed alternate. Each response must show HTTP 403; this is an observed denial status, not evidence identifying which WAF rule produced it. 404, 410, 421, redirects, and application content fail. Receipts identify alternate origins by index and SHA-256 only, and explicitly mark inventory completeness as operator-asserted rather than independently verified. Neither check signs in or writes state. These local checks do not reconcile mutable Cloudflare config or D1; the current config/D1 mismatches still block readiness.
+
+Use the workflow only for credential-free source validation. Any later live acceptance requires separately reviewed trusted tooling, fresh authorized evidence, and resolution of the current configuration and migration blockers. The release owner must perform owner-authenticated real-account acceptance on beta as a human gate, confirming real-account behavior and app-level sign-in while CommunityManager sending remains OFF. Agents and anonymous automation do not perform or claim this sign-in acceptance. Production publication and production read-only verification are separate gates; production's current health response cannot be bound to a source SHA because it has no `x-nodehub-release-sha` response header. Keep the staging WAF rule blocking throughout.
+
+The patch has not been dispatched. Actions usage is at `$0` with Stop enabled. Do not dispatch paid CI until the release owner has reopened the bounded Actions cap. Keep the existing Verify workflow and other mandatory checks; this patch does not replace them.
+
+## Seal and verify, after review
+
+Use clean, reviewed, committed source trees for each channel. Keep the baseline inputs from `../nodehub-release-baselines/` unchanged. The helper checks their exact hashes, verifies the pinned source ancestry by walking parent objects only until the pinned baseline, and stops there so a shallow checkout need not load older history. It rejects unrelated ancestry and has a finite traversal limit. It builds each tree separately and uses each channel's own Worker entrypoint.
 
 ```sh
-node scripts/license-pass-release-package.mjs seal "$PRODUCTION_SOURCE" "$BETA_SOURCE" "$BASELINE_DIRECTORY" "$PAIR_OUTPUT"
-```
-
-The baseline directory is the retained `context72-release` directory containing `{production,beta}-activation.json` and `post-{production,beta}-metadata.json`. These files are inputs, not new authority to deploy. The command prints the manifest SHA256; retain it with the test/review matrix and both source hashes. Each environment is independently built and bundled with its deployed private Worker entrypoint. It copies no credentials: existing secret values remain in Cloudflare. The package contains only baseline binding metadata, including secret **names**, configuration, code and assets.
-
-```sh
+node scripts/license-pass-release-package.mjs seal \
+  "$PRODUCTION_SOURCE" "$BETA_SOURCE" \
+  "../nodehub-release-baselines" "$PAIR_OUTPUT"
 node scripts/license-pass-release-package.mjs verify "$PAIR_OUTPUT" "$PAIR_DIGEST"
 ```
 
-`production/deploy.json` preserves production private RPC services, its canonical DB and beta-proof DB, cron, queue and 72-hour flag. `beta/deploy.json` preserves beta service connections, consent graph, approved public-network admission, isolated DB, absent cron/consumers and disabled public preview. Both add `NODEHUB_LICENSE_PASS_ISSUING=0` and `NODEHUB_LICENSE_PASS_WRITES_FROZEN=1`. Configuration uses paths relative to each environment's package. Do not use checked-in `wrangler.jsonc` for live publication.
+Keep `$PAIR_OUTPUT` outside both source trees.
 
-## Action-time release gate
+The helper pins source SHAs and trees, active Worker version IDs, activation-config hashes, and metadata hashes listed above. For beta it accepts only the canonical `beta.unetworknodes.io` route, `workers_dev: false`, `preview_urls: false`, exact-IP access with an explicit valid authorized IP list, the canonical allowed origin, and `UNETWORK_LIVE_MUTATIONS=0`. Public access, a staging route/origin, enabled workers.dev or previews, missing IP evidence, and live mutations fail closed; the helper never carries those unsafe values into a package. D1 and service bindings, queue/cron configuration, and other application variables must still match their reviewed pins. It strips local migration paths so deployment packaging cannot apply schema. `assets.run_worker_first` remains enabled. It copies only version metadata with secret binding **names**; secret values are never included. Package verification checks the manifest digest, file inventory and hashes, topology, source binding, exact-IP policy, and License Pass freeze flags.
 
-Immediately before any upload, use authorized read-only Cloudflare tooling to read both active deployment records and full metadata for each active version. Save **fresh** receipts outside the package with this shape:
+The immutable upload receipt resolves the source lineage for `693a4bda`, but the saved beta config pin is stale: its public/staging/preview settings do not meet the helper's exact-IP policy, and live cron/queue/service bindings and the 36-row D1 ledger differ from source/pins. The package helper must reject these stale unsafe inputs. Reconcile current config, complete version metadata, alternate-origin inventory, authorized exact-IP evidence, and migration ledger through fresh authorized read-only evidence, then review updated pins before sealing. The receipt does not establish a safe current deployment or readiness.
 
-```json
-{
-  "observedAt": "actual UTC time of the completed API reads",
-  "activeVersion": "version ID from deployment response",
-  "allTrafficOnVersion": true,
-  "version": { "id": "full unmodified version metadata follows" }
-}
-```
+No migration belongs in this workflow or package command. Keep schema changes separate and use the narrowly scoped, separately reviewed procedure and receipt for the exact migration phase. Do not run the whole migrations directory against either live database.
 
-Set `allTrafficOnVersion` to true only when the actual deployment has exactly one version at 100%. Never manufacture or refresh receipt timestamps from old evidence. No secret values belong in these receipts. The gate compares complete version metadata to the pinned deployed baseline and rejects receipts older than five minutes. A changed version/config requires reconciliation and new reviewed baseline pins, not overriding the check.
+## Fresh readback gate for any later publication
 
-```sh
-node scripts/license-pass-release-package.mjs preflight "$PAIR_OUTPUT" "$PAIR_DIGEST" "$FRESH_PRODUCTION_RECEIPT" "$FRESH_BETA_RECEIPT"
-```
+The saved version metadata is historical baseline evidence. Immediately before any separately authorized upload, read both active deployments and full active-version metadata again using authorized read-only Cloudflare access. Confirm each active version is still 100% of traffic and the full metadata matches the reviewed pin; confirm routes, queue/cron settings, `workers_dev`, preview settings, named secret bindings, no in-flight License Pass writes, and the freeze state. The existing five-minute read-receipt gate rejects stale or changed baselines; never refresh timestamps from old evidence. A changed version or configuration requires new source/config/metadata pins and review. Schema, acceptance, approval, upload, and deployment gates remain separate.
 
-Also read current routes, cron/queue settings and workers.dev/preview settings and compare them with each sealed `deploy.json`: these control-plane settings are not all represented in version metadata. Confirm existing secret binding names, current databases, no in-flight License Pass writes, the intended freeze rollout phase and the separate 0016 receipt. Existing beta consent/testing records remain unchanged. A missing read, differing metadata, missing schema receipt for the migration phase, failed test/review or changed source is a release blocker.
-
-## Explicit publication sequence after gates pass
-
-Use the installed locked Wrangler and its existing approved credentials. First upload beta from its sealed configuration; this does not change traffic:
-
-```sh
-wrangler versions upload --config "$PAIR_OUTPUT/beta/deploy.json" --no-bundle --strict --message "$BETA_SHA"
-```
-
-Read the uploaded version metadata. Verify all existing beta secret **names**, exact bindings, flag values, handlers and bundle identity against the sealed artifact. Deploy only that returned version ID at 100%, then perform read-only beta security/smoke and freeze acceptance. Do not reuse an old returned ID.
-
-```sh
-wrangler versions deploy "$UPLOADED_BETA_VERSION@100" --config "$PAIR_OUTPUT/beta/deploy.json" --yes
-```
-
-Before production upload, re-read production baseline version/config and verify the just-deployed beta matches its upload receipt; the original pair preflight is intentionally no longer valid after beta changes. Re-verify package digest. Upload production, compare returned metadata and private named RPC handlers with the sealed expected graph, then deploy its returned version at 100% and run read-only production smoke/freeze acceptance. Use the same two commands above with the production configuration and exact returned production ID. Never upload beta code to production or production code to beta. No generic `wrangler deploy --env staging` is part of this release.
-
-Keep the Worker message equal to its exact source SHA for the schema rollback receipt verifier; retain the pair digest separately.
-
-Record both upload/deployment IDs, source/tree/digest, live metadata, freeze proofs and schema receipts. Rollback must retain the freeze, compatible 0016 schema and original encryption secret; do not blindly restore an old Worker that resumes legacy writes. Any pilot activation is a separate configuration/code release after approved inventory, asymmetric terms verification, bounded provider issuance and device claim, and CCV database concurrency acceptance.
-
-The current executable schema procedure is [local scoped 0016 application](license-pass-local-schema.md). It supersedes GitHub apply-run instructions: hosted Actions are inspect-only, while beta and production apply from existing authorized beta egress with exclusive digest-bound local receipts.
-
-## Combined Messages beta amendment
-
-The Messages owner confirmed beta-only scope. The combined beta source contains the exact changes from2911b29, ece46fc and3b4fa52; production retains its deployed feature graph and receives no Messages feature promotion. The sealed beta configuration sets NODEHUB_BETA_NETWORK_ACCESS=public and omits NODEHUB_BETA_ALLOWED_IPS, while retaining sign-in, tenant/owner/consent/budget/sending gates and disabled workers.dev. The separate owner already removed the scoped WAF IP clause; re-read that rule and confirm Worker-subrequest and retired-staging blocks remain. This supersedes older exact-IP descriptions; no new network-policy change is requested.
-
-Before combined beta traffic promotion, apply only the reviewed0035_message_scan_continuation.sql to the beta database from an isolated migration directory, retaining pre/post schema, full migration ledger, row counts/content digest and a recovery bookmark. Check next_cursor is the only added column, the SQL hash matches the exact reviewed source, old rows/ledger entries are preserved and new cursor values are null. Do not run the full migration directory or apply0035 to production. This additive column is compatible with the old beta code. If beta0035 is already applied, verify its exact schema and receipt instead of reapplying it. Then deploy the combined frozen beta/production pair, verify freeze and apply scoped0016 using the existing local receipt procedure. Keep beta workflow paused and do no paid model tests or message sends.
-
-Existing sealed pre-composition packages are historical artifacts and must not be uploaded over this combined release. Reseal under new output paths after final tests/review and exact remote source publication. Live License Pass issuance remains off until the real pilot recipient/device and inventory are known.
-
-Use `scripts/message-scan-schema.mjs` from the combined beta checkout for the isolated0035 lane; its exact inputs and receipt procedure are in that checkout’s `docs/message-scan-schema.md`. Do not substitute a broad Wrangler migration command.
+No upload, deployment, migration, WAF/Access change, message send, or production promotion is evidenced by this runbook or the current local candidate. The beta home render and pre-existing signed-in app view do not establish anonymous API health. A fresh browser `/api/health` navigation was blocked client-side before an HTTP response, and the loopback browser smoke was denied by the sandbox auto-review; neither check was bypassed.

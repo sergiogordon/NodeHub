@@ -77,7 +77,11 @@ function handle(req, res) {
     }
     if (fault === "oversize-stream") return streamPastTheCap(res);
     const body = fault === "health-mode" ? { ...HEALTH_BODY, mode: "fixture" } : HEALTH_BODY;
-    return send(res, 200, JSON_HEADERS, JSON.stringify(body));
+    const headers = { ...JSON_HEADERS };
+    if (fault !== "health-release-sha-missing") {
+      headers["x-nodehub-release-sha"] = fault === "health-release-sha-mismatch" ? "b".repeat(40) : "a".repeat(40);
+    }
+    return send(res, 200, headers, JSON.stringify(body));
   }
   if (path === "/") {
     const headers = { ...HTML_HEADERS };
@@ -148,6 +152,34 @@ test("an honest origin passes every check", async () => {
   assert.equal(lines.filter((line) => line.startsWith("PASS  ")).length, SMOKE_CHECKS.length);
   assert.equal(lines.filter((line) => line.startsWith("FAIL  ")).length, 0);
   assert.match(lines.at(-1).trim(), /^6\/6 checks passed, 0 failed on http:\/\/127\.0\.0\.1:\d+\.$/);
+});
+
+test("an expected release SHA must match the health response header", async () => {
+  const expectedReleaseSha = "a".repeat(40);
+  const matched = await smoke({ expectedReleaseSha });
+  assert.equal(matched.outcome.ok, true, matched.lines.join("\n"));
+  assert.match(matched.lines[0], /release-sha=matched/);
+
+  for (const fault of ["health-release-sha-mismatch", "health-release-sha-missing"]) {
+    ORIGIN_STATE.fault = fault;
+    try {
+      const { outcome, lines } = await smoke({ expectedReleaseSha });
+      assert.equal(outcome.results[0].ok, false, lines.join("\n"));
+      assert.equal(outcome.failed, 1, lines.join("\n"));
+      assert.match(outcome.results[0].detail, fault.endsWith("missing") ? /release-sha=missing/ : /release-sha=mismatch/);
+    } finally {
+      ORIGIN_STATE.fault = null;
+    }
+  }
+});
+
+test("an invalid expected release SHA is rejected before making a request", async () => {
+  ORIGIN_STATE.methods.length = 0;
+  await assert.rejects(
+    () => runSmoke({ baseUrl, expectedReleaseSha: "latest", allowInsecureLoopback: true, log: () => {} }),
+    /SMOKE_EXPECTED_RELEASE_SHA_INVALID/,
+  );
+  assert.deepEqual(ORIGIN_STATE.methods, []);
 });
 
 // One negative per check: the response is wrong in exactly one way and only

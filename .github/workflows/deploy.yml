@@ -1,8 +1,13 @@
 name: Paired release validation
-# Production and beta have distinct deployed source graphs. Publication uses
-# docs/license-pass-paired-release.md; this workflow never holds live credentials.
+# Credential-free validation of a selected beta source tree.
+# Live acceptance is separate and is not run by candidate-controlled workflow YAML.
 on:
   workflow_dispatch:
+    inputs:
+      beta_source_sha:
+        description: Exact 40-character source SHA expected on public beta
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -10,18 +15,28 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
+    if: ${{ github.ref_protected && github.ref_type == 'branch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
+      - name: Validate exact source SHA input
+        env:
+          BETA_SOURCE_SHA: ${{ inputs.beta_source_sha }}
+        run: |
+          [[ "$BETA_SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ inputs.beta_source_sha }}
+          path: candidate-source
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: candidate-source/package-lock.json
       - run: npm ci
+        working-directory: candidate-source
       - run: npm run verify
+        working-directory: candidate-source
       - run: npm audit --omit=dev --audit-level=high
-      - name: Explain paired publication gate
-        run: echo 'Validation only. Seal both exact sources and run the fresh metadata and schema gates in docs/license-pass-paired-release.md before publication.'
+        working-directory: candidate-source

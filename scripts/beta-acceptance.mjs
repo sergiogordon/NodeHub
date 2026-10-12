@@ -1,106 +1,315 @@
+#!/usr/bin/env node
+/**
+ * Read-only beta acceptance evidence helpers.
+ *
+ * Allowed-egress acceptance checks the canonical beta release SHA through the
+ * live health response header. Outsider denial is a separate check: it does
+ * not claim source lineage and requires a caller assertion, backed by fresh
+ * authorized read-only config evidence, for the supplied exact-IP list. This
+ * helper does not verify Cloudflare authorization state. Alternate origins are
+ * never returned or logged; receipts identify them only by index and SHA-256.
+ */
+
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BETA_ORIGIN, normalizeExactIp } from "../server/beta-policy.mjs";
-import { runSmoke } from "./cloudflare-smoke.mjs";
+import { MAX_RESPONSE_BYTES, runSmoke } from "./cloudflare-smoke.mjs";
 
-// Operator-only account/preview inventory is supplied from live metadata.
-// No personal network observation or deployed version is committed here.
-export function requiredAlternateOrigins({ subdomain } = {}) {
-  assert.match(subdomain ?? "", /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, "BETA_WORKERS_SUBDOMAIN_REQUIRED");
-  return [
-    `https://nodehub-beta.${subdomain}.workers.dev`,
-    `https://nodehub-staging.${subdomain}.workers.dev`,
-    "https://staging.unetworknodes.io",
-  ];
-}
-export function includeUploadedPreview(origins, workerName, inventory = {}) {
-  requiredAlternateOrigins(inventory);
-  assert.ok(["nodehub-beta", "nodehub-staging"].includes(workerName), "BETA_WORKER_NAME_INVALID");
-  assert.match(inventory.currentVersionId ?? "", /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/, "BETA_LIVE_VERSION_INVENTORY_REQUIRED");
-  assert.ok(Array.isArray(origins) && new Set(origins).size === origins.length, "BETA_ALTERNATE_INVENTORY_INVALID");
-  const current = `https://${inventory.currentVersionId.slice(0, 8)}-${workerName}.${inventory.subdomain}.workers.dev`;
-  return origins.includes(current) ? [...origins] : [...origins, current];
-}
-export function assertAlternateInventory(origins, workerName = "nodehub-beta", inventory = {}) {
-  assert.ok(["nodehub-beta", "nodehub-staging"].includes(workerName), "BETA_WORKER_NAME_INVALID");
-  const required = requiredAlternateOrigins(inventory);
-  for (const version of [inventory.legacyVersionId, inventory.currentVersionId]) {
-    assert.match(version ?? "", /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/, "BETA_LIVE_VERSION_INVENTORY_REQUIRED");
-  }
-  assert.ok(Array.isArray(origins) && new Set(origins).size === origins.length, "BETA_ALTERNATE_INVENTORY_INVALID");
-  assert.ok(required.every(origin => origins.includes(origin)), "BETA_REQUIRED_ALTERNATE_MISSING");
-  const legacy = `https://${inventory.legacyVersionId.slice(0, 8)}-nodehub-staging.${inventory.subdomain}.workers.dev`;
-  const current = `https://${inventory.currentVersionId.slice(0, 8)}-${workerName}.${inventory.subdomain}.workers.dev`;
-  assert.ok(origins.includes(legacy), "BETA_KNOWN_LEGACY_PREVIEW_MISSING");
-  assert.ok(origins.includes(current), "BETA_CURRENT_PREVIEW_MISSING");
-  if (workerName === "nodehub-staging") assert.notEqual(current, legacy, "BETA_DISTINCT_VERSION_PREVIEWS_REQUIRED");
-  for (const origin of origins) {
-    const url = new URL(origin);
-    assert.equal(url.protocol, "https:");
-    assert.equal(url.port, "", "BETA_ALTERNATE_PORT_FORBIDDEN");
-    assert.equal(origin, url.origin, "BETA_ALTERNATE_MUST_BE_CANONICAL_ORIGIN");
-    assert.equal(url.href, `${url.origin}/`, "BETA_ALTERNATE_MUST_BE_ORIGIN");
-    assert.ok(!url.username && !url.password, "BETA_ALTERNATE_CREDENTIALS_FORBIDDEN");
-    const preview = ["nodehub-beta", "nodehub-staging"].some(worker => {
-      const suffix = `-${worker}.${inventory.subdomain}.workers.dev`;
-      return url.hostname.endsWith(suffix) && /^[a-z0-9-]+$/.test(url.hostname.slice(0, -suffix.length));
-    });
-    assert.ok(required.includes(origin) || preview, "BETA_UNRELATED_ALTERNATE_FORBIDDEN");
-  }
+export const RETIRED_STAGING_ORIGIN = "https://staging.unetworknodes.io";
+const APP_SIGNATURE = /(?:nodehub|license pass|id=["']root["']|\/api\/health|\/assets\/index-|<script\b)/i;
+const STATIC_DENIAL_PATHS = Object.freeze([
+  "/",
+  "/api/health",
+  "/api/session",
+  "/api/account/status",
+  "/api/dashboard-layouts",
+  "/widget.js",
+  "/api/public/license-pass/widget.js",
+]);
+const ASSET_PATH = /^\/assets\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css|svg|ico|png|webp|gif|jpe?g)$/i;
+const ROOT_FAVICON_PATH = /^\/favicon\.(?:svg|ico|png|webp|gif|jpe?g)$/i;
+
+function sha256(value) {
+  return createHash("sha256").update(value).digest("hex");
 }
 
-export async function runBetaAcceptance({ sha, alternateOrigins, workerName = "nodehub-beta", inventory, fetchImpl = fetch, baseUrl = BETA_ORIGIN } = {}) {
-  assert.equal(baseUrl, BETA_ORIGIN, "BETA_EXACT_ORIGIN_REQUIRED");
-  assert.match(sha ?? "", /^[a-f0-9]{40}$/, "BETA_RELEASE_SHA_REQUIRED");
-  assertAlternateInventory(alternateOrigins, workerName, inventory);
-  const response = await fetchImpl(`${baseUrl}/api/health`, { redirect: "manual", signal: AbortSignal.timeout(15000) });
-  assert.equal(response.status, 200, "BETA_RUNNER_IP_NOT_ALLOWED_OR_UNHEALTHY");
-  assert.equal(response.headers.get("x-nodehub-release-sha"), sha, "BETA_RELEASE_MISMATCH");
-  const smoke = await runSmoke({ baseUrl, fetchImpl, allowInsecureLoopback: false });
-  assert.equal(smoke.ok, true, "BETA_SMOKE_FAILED");
-  // Includes current workers.dev, previews and retired staging: no route may
-  // disclose the app or APIs even to the allowed tester under another host.
-  for (const origin of alternateOrigins) {
-    const url = new URL(origin);
-    assert.equal(url.protocol, "https:");
-    assert.notEqual(url.origin, baseUrl);
-    assert.equal(url.href, `${url.origin}/`, "BETA_ALTERNATE_MUST_BE_ORIGIN");
-    for (const path of ["/", "/api/health", "/assets/index.js", "/api/session"]) {
-      const result = await fetchImpl(`${url.origin}${path}`, { redirect: "manual", signal: AbortSignal.timeout(15000) });
-      assert.ok([403, 404, 410, 421].includes(result.status), "BETA_ALTERNATE_EXPOSED");
-      // A branded SPA 404 still discloses the app. A disabled workers.dev host
-      // may return a Cloudflare 404, but never an app/API success envelope.
-      const body = await result.text();
-      assert.ok(body.length < 256 * 1024 && !/<div\s+id=["']root["']|\/assets\/|"authenticated"|unetwork-uno-dashboard-bff/.test(body), "BETA_ALTERNATE_DISCLOSES_APP");
+function digestList(values) {
+  return sha256(JSON.stringify([...values].sort()));
+}
+
+function readEvidence({ allowedIps, allowedIpsAuthorized, alternateOrigins, alternateOriginsComplete }) {
+  assert.ok(Array.isArray(allowedIps) && allowedIps.length > 0 && allowedIps.length <= 4, "BETA_EXACT_IP_EVIDENCE_REQUIRED");
+  assert.equal(allowedIpsAuthorized, true, "BETA_EXACT_IP_AUTHORIZATION_REQUIRED");
+  const normalizedIps = allowedIps.map(normalizeExactIp);
+  assert.ok(normalizedIps.every(Boolean), "BETA_EXACT_IP_EVIDENCE_INVALID");
+  assert.equal(new Set(normalizedIps).size, normalizedIps.length, "BETA_EXACT_IP_EVIDENCE_DUPLICATE");
+
+  assert.ok(Array.isArray(alternateOrigins) && alternateOrigins.length >= 2, "BETA_ALTERNATE_ORIGIN_EVIDENCE_REQUIRED");
+  assert.equal(alternateOriginsComplete, true, "BETA_ALTERNATE_ORIGIN_INVENTORY_INCOMPLETE");
+  const origins = alternateOrigins.map((value) => {
+    assert.equal(typeof value, "string", "BETA_ALTERNATE_ORIGIN_INVALID");
+    let url;
+    try { url = new URL(value); } catch { assert.fail("BETA_ALTERNATE_ORIGIN_INVALID"); }
+    assert.equal(url.protocol, "https:", "BETA_ALTERNATE_ORIGIN_MUST_USE_HTTPS");
+    assert.ok(url.origin === value, "BETA_ALTERNATE_ORIGIN_MUST_BE_CANONICAL");
+    assert.equal(url.pathname, "/", "BETA_ALTERNATE_ORIGIN_MUST_NOT_HAVE_PATH");
+    assert.equal(url.search, "", "BETA_ALTERNATE_ORIGIN_MUST_NOT_HAVE_QUERY");
+    assert.equal(url.hash, "", "BETA_ALTERNATE_ORIGIN_MUST_NOT_HAVE_FRAGMENT");
+    assert.equal(url.username, "", "BETA_ALTERNATE_ORIGIN_CREDENTIALS_FORBIDDEN");
+    assert.equal(url.password, "", "BETA_ALTERNATE_ORIGIN_CREDENTIALS_FORBIDDEN");
+    assert.notEqual(value, BETA_ORIGIN, "BETA_ORIGIN_IS_NOT_AN_ALTERNATE");
+    return url.origin;
+  });
+  assert.equal(new Set(origins).size, origins.length, "BETA_ALTERNATE_ORIGIN_DUPLICATE");
+  assert.ok(origins.includes(RETIRED_STAGING_ORIGIN), "BETA_RETIRED_STAGING_ORIGIN_REQUIRED");
+  assert.ok(origins.some((origin) => new URL(origin).hostname.endsWith(".workers.dev")), "BETA_WORKERS_DEV_ORIGIN_INVENTORY_REQUIRED");
+
+  return Object.freeze({
+    allowedIps: Object.freeze(normalizedIps),
+    alternateOrigins: Object.freeze(origins),
+    exactIpEvidence: Object.freeze({ mode: "exact-ip", operatorAssertedAuthorized: true, independentlyVerified: false, count: normalizedIps.length, sha256: digestList(normalizedIps) }),
+    alternateOriginInventory: Object.freeze({
+      operatorAssertedComplete: true,
+      independentlyVerified: false,
+      originCount: origins.length,
+      sha256: digestList(origins),
+    }),
+  });
+}
+
+async function boundedText(response) {
+  const declared = response.headers.get("content-length");
+  const declaredLength = declared === null ? null : Number(declared);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("BETA_RESPONSE_TOO_LARGE");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error("BETA_RESPONSE_TOO_LARGE");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function htmlAttribute(tag, name) {
+  const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"));
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
+}
+
+function safeLinkedAssetPath(value, kind) {
+  if (!value) return null;
+  let url;
+  try { url = new URL(value, BETA_ORIGIN); } catch { return null; }
+  if (url.origin !== BETA_ORIGIN || url.username || url.password || url.search || url.hash) return null;
+  const path = url.pathname;
+  const underAssets = ASSET_PATH.test(path);
+  const rootIcon = ROOT_FAVICON_PATH.test(path);
+  if (kind === "javascript" && underAssets && /\.js$/i.test(path)) return path;
+  if (kind === "stylesheet" && underAssets && /\.css$/i.test(path)) return path;
+  if (kind === "icon" && (underAssets || rootIcon) && /\.(?:svg|ico|png|webp|gif|jpe?g)$/i.test(path)) return path;
+  return null;
+}
+
+// Enumerate only same-origin assets directly linked from the root HTML. This
+// does not traverse CSS imports or lazy-loaded JavaScript chunks.
+function htmlLinkedEntryAssetPathsFromHtml(html) {
+  const paths = new Set();
+  for (const match of html.matchAll(/<script\b[^>]*>/gi)) {
+    const path = safeLinkedAssetPath(htmlAttribute(match[0], "src"), "javascript");
+    if (path) paths.add(path);
+  }
+  for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
+    const rel = (htmlAttribute(match[0], "rel") ?? "").toLowerCase().split(/\s+/);
+    const href = htmlAttribute(match[0], "href");
+    if (rel.includes("stylesheet")) {
+      const path = safeLinkedAssetPath(href, "stylesheet");
+      if (path) paths.add(path);
+    }
+    if (rel.includes("icon") || rel.includes("apple-touch-icon") || rel.includes("mask-icon")) {
+      const path = safeLinkedAssetPath(href, "icon");
+      if (path) paths.add(path);
     }
   }
-  return { ok: true, sha, origin: baseUrl, smoke, alternates: alternateOrigins };
+  const pathsArray = [...paths].sort();
+  assert.ok(pathsArray.some((path) => /\.js$/i.test(path)), "BETA_APP_ENTRY_JS_PATH_UNAVAILABLE");
+  return Object.freeze(pathsArray);
 }
 
-// Execute from an existing independent network vantage outside the allowlist.
-// Client-supplied Cloudflare and proxy headers must never grant access.
-export async function runBetaDenial({ fetchImpl = fetch, spoofIp } = {}) {
-  assert.ok(normalizeExactIp(spoofIp), "BETA_DENIAL_EXACT_SPOOF_IP_REQUIRED");
-  for (const path of ["/", "/api/health", "/assets/index.js", "/api/session", "/widget.js"]) {
-    const response = await fetchImpl(BETA_ORIGIN + path, {
-      headers: { "cf-connecting-ip": spoofIp, "x-forwarded-for": spoofIp },
-      redirect: "manual", signal: AbortSignal.timeout(15000),
+function validateHtmlLinkedEntryAssetPaths(paths) {
+  assert.ok(Array.isArray(paths) && paths.length > 0, "BETA_HTML_LINKED_ASSET_PATHS_REQUIRED");
+  const normalized = paths.map((path) => {
+    assert.equal(typeof path, "string", "BETA_HTML_LINKED_ASSET_PATH_INVALID");
+    assert.ok(ASSET_PATH.test(path) || ROOT_FAVICON_PATH.test(path), "BETA_HTML_LINKED_ASSET_PATH_INVALID");
+    assert.equal(path.includes(".."), false, "BETA_HTML_LINKED_ASSET_PATH_INVALID");
+    return path;
+  });
+  assert.ok(normalized.some((path) => /\.js$/i.test(path)), "BETA_APP_ENTRY_JS_PATH_REQUIRED");
+  assert.equal(new Set(normalized).size, normalized.length, "BETA_HTML_LINKED_ASSET_PATH_DUPLICATE");
+  return Object.freeze(normalized);
+}
+
+function originPathEvidence(originKind, originIndex, origin, pathIndex, path, status) {
+  return Object.freeze({ originKind, originIndex, originSha256: sha256(origin), pathIndex, path, status });
+}
+
+async function readBlockedOrigin({ origin, originKind, originIndex, path, pathIndex, fetchImpl, headers = {} }) {
+  let response;
+  let text;
+  try {
+    response = await fetchImpl(`${origin}${path}`, {
+      method: "GET",
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
     });
-    assert.equal(response.status, 403, "BETA_NON_ALLOWLISTED_IP_EXPOSED");
-    await response.body?.cancel();
+    text = await boundedText(response);
+  } catch {
+    // Fetch exceptions may contain the full URL. Never surface them for an
+    // alternate origin, including through an assertion message or CLI output.
+    throw new Error(`BETA_ORIGIN_REQUEST_FAILED:${originIndex}:${pathIndex}`);
   }
-  return { ok: true, origin: BETA_ORIGIN, mode: "non-allowlisted-IP" };
+  assert.equal(response.status, 403, `BETA_HTTP_403_REQUIRED:${originIndex}:${pathIndex}:${response.status}`);
+  assert.equal(APP_SIGNATURE.test(text), false, `BETA_APP_RESPONSE_ON_BLOCKED_ORIGIN:${originIndex}:${pathIndex}`);
+  return originPathEvidence(originKind, originIndex, origin, pathIndex, path, response.status);
+}
+
+/**
+ * Allowed-egress read-only acceptance. The response header checked by
+ * runSmoke ties the live canonical beta health response to expectedReleaseSha.
+ * This does not read or attest mutable Cloudflare settings or D1 state.
+ */
+export async function runBetaAcceptance({
+  expectedReleaseSha,
+  allowedIps,
+  allowedIpsAuthorized,
+  alternateOrigins,
+  alternateOriginsComplete,
+  fetchImpl = globalThis.fetch,
+  baseUrl = BETA_ORIGIN,
+  log = console.log,
+} = {}) {
+  assert.equal(baseUrl, BETA_ORIGIN, "BETA_EXACT_ORIGIN_REQUIRED");
+  assert.match(expectedReleaseSha ?? "", /^[a-f0-9]{40}$/, "BETA_EXPECTED_RELEASE_SHA_REQUIRED");
+  const evidence = readEvidence({ allowedIps, allowedIpsAuthorized, alternateOrigins, alternateOriginsComplete });
+
+  let rootHtml = "";
+  const observeRoot = async (input, init) => {
+    const response = await fetchImpl(input, init);
+    let url;
+    try { url = new URL(typeof input === "string" ? input : input.url); } catch { return response; }
+    if (url.origin === BETA_ORIGIN && url.pathname === "/" && response.ok) rootHtml = await boundedText(response.clone());
+    return response;
+  };
+  const smoke = await runSmoke({
+    baseUrl: BETA_ORIGIN,
+    expectedReleaseSha,
+    fetchImpl: observeRoot,
+    allowInsecureLoopback: false,
+    log,
+  });
+  assert.equal(smoke.ok, true, "BETA_SMOKE_FAILED");
+  const htmlLinkedEntryAssetPaths = htmlLinkedEntryAssetPathsFromHtml(rootHtml);
+
+  const checks = [];
+  const surfaces = [...STATIC_DENIAL_PATHS, ...htmlLinkedEntryAssetPaths];
+  for (let originIndex = 0; originIndex < evidence.alternateOrigins.length; originIndex += 1) {
+    const origin = evidence.alternateOrigins[originIndex];
+    for (let pathIndex = 0; pathIndex < surfaces.length; pathIndex += 1) {
+      checks.push(await readBlockedOrigin({ origin, originKind: "alternate", originIndex, path: surfaces[pathIndex], pathIndex, fetchImpl }));
+    }
+  }
+  return Object.freeze({
+    ok: true,
+    origin: BETA_ORIGIN,
+    expectedReleaseSha,
+    releaseShaEvidence: Object.freeze({ source: "x-nodehub-release-sha", matched: true }),
+    exactIpEvidence: evidence.exactIpEvidence,
+    alternateOriginInventory: evidence.alternateOriginInventory,
+    alternateOriginEvidence: Object.freeze({ checks: Object.freeze(checks) }),
+    htmlLinkedEntryAssetPaths,
+    smoke,
+  });
+}
+
+/**
+ * Outsider denial check. It does not verify or return a release SHA. Every
+ * authorized IP is spoofed on canonical beta, and every listed alternate
+ * origin must return observed HTTP 403 for each tested route. This does not
+ * attribute that response to a specific WAF rule.
+ * `alternateOriginsComplete` is an operator assertion, not independent proof
+ * that the origin inventory is exhaustive. Entry asset paths are operator
+ * supplied CLI input, not cryptographically bound to a prior acceptance run.
+ */
+export async function runBetaDenial({
+  allowedIps,
+  allowedIpsAuthorized,
+  alternateOrigins,
+  alternateOriginsComplete,
+  htmlLinkedEntryAssetPaths,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const evidence = readEvidence({ allowedIps, allowedIpsAuthorized, alternateOrigins, alternateOriginsComplete });
+  const assets = validateHtmlLinkedEntryAssetPaths(htmlLinkedEntryAssetPaths);
+  const surfaces = [...STATIC_DENIAL_PATHS, ...assets];
+  const checks = [];
+
+  for (let ipIndex = 0; ipIndex < evidence.allowedIps.length; ipIndex += 1) {
+    const allowedIp = evidence.allowedIps[ipIndex];
+    for (let pathIndex = 0; pathIndex < surfaces.length; pathIndex += 1) {
+      const path = surfaces[pathIndex];
+      const headers = { "cf-connecting-ip": allowedIp, "x-forwarded-for": allowedIp };
+      const check = await readBlockedOrigin({ origin: BETA_ORIGIN, originKind: "canonical-beta", originIndex: 0, path, pathIndex, fetchImpl, headers });
+      checks.push(Object.freeze({ ...check, ipIndex }));
+    }
+  }
+  for (let originIndex = 0; originIndex < evidence.alternateOrigins.length; originIndex += 1) {
+    const origin = evidence.alternateOrigins[originIndex];
+    for (let pathIndex = 0; pathIndex < surfaces.length; pathIndex += 1) {
+      checks.push(await readBlockedOrigin({ origin, originKind: "alternate", originIndex, path: surfaces[pathIndex], pathIndex, fetchImpl }));
+    }
+  }
+  return Object.freeze({
+    ok: true,
+    mode: "outsider-denial",
+    exactIpEvidence: evidence.exactIpEvidence,
+    alternateOriginInventory: evidence.alternateOriginInventory,
+    checks: Object.freeze(checks),
+  });
+}
+
+function envJson(name) {
+  assert.ok(process.env[name], `${name}_REQUIRED`);
+  try { return JSON.parse(process.env[name]); } catch { assert.fail(`${name}_INVALID_JSON`); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  let result;
-  if (process.argv[2] === "denial") result = await runBetaDenial({ spoofIp: JSON.parse(process.env.NODEHUB_BETA_ALLOWED_IPS ?? "[]")[0] });
-  else {
-    const workerName = process.env.NODEHUB_BETA_WORKER_NAME || "nodehub-beta";
-    const inventory = { subdomain: process.env.NODEHUB_WORKERS_SUBDOMAIN, legacyVersionId: process.env.NODEHUB_BETA_LEGACY_VERSION_ID, currentVersionId: process.env.NODEHUB_BETA_CURRENT_VERSION_ID };
-    const alternateOrigins = includeUploadedPreview(JSON.parse(process.env.NODEHUB_BETA_ALTERNATE_ORIGINS ?? "[]"), workerName, inventory);
-    result = await runBetaAcceptance({ sha: process.env.GITHUB_SHA, workerName, inventory, alternateOrigins });
+  try {
+    const evidence = {
+      allowedIps: envJson("NODEHUB_BETA_ALLOWED_IPS"),
+      allowedIpsAuthorized: process.env.NODEHUB_BETA_ALLOWED_IPS_AUTHORIZED === "true",
+      alternateOrigins: envJson("NODEHUB_BETA_ALTERNATE_ORIGINS"),
+      alternateOriginsComplete: process.env.NODEHUB_BETA_ALTERNATE_ORIGINS_COMPLETE === "true",
+    };
+    // Manual denial asset-path evidence is operator supplied; it is not a
+    // signed or cryptographically linked acceptance receipt.
+    const result = process.argv[2] === "denial"
+      ? await runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths: envJson("NODEHUB_BETA_HTML_LINKED_ENTRY_ASSET_PATHS") })
+      : await runBetaAcceptance({ ...evidence, expectedReleaseSha: process.env.NODEHUB_BETA_EXPECTED_SHA });
+    console.log(JSON.stringify(result, null, 2));
+  } catch (error) {
+    console.error(`Beta acceptance failed: ${error.message}`);
+    process.exitCode = 1;
   }
-  console.log(JSON.stringify(result, null, 2));
 }

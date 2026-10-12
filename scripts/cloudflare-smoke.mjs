@@ -189,12 +189,16 @@ async function readBoundedBody(response) {
  */
 export async function runSmoke({
   baseUrl,
+  expectedReleaseSha,
   fetchImpl = globalThis.fetch,
   timeoutMs,
   log = console.log,
   allowInsecureLoopback = allowInsecureLoopbackByDefault(),
 } = {}) {
   assertSmokeTarget(baseUrl, allowInsecureLoopback);
+  if (expectedReleaseSha !== undefined) {
+    assert.match(expectedReleaseSha, /^[a-f0-9]{40}$/, "SMOKE_EXPECTED_RELEASE_SHA_INVALID");
+  }
   const timeout = resolveTimeoutMs(timeoutMs ?? process.env.SMOKE_TIMEOUT_MS);
   const results = [];
 
@@ -247,6 +251,8 @@ export async function runSmoke({
     const { status, headers, json } = await get("/api/health");
     const cacheControl = headers.get("cache-control") ?? "";
     const hsts = headers.get("strict-transport-security") ?? "";
+    const releaseSha = headers.get("x-nodehub-release-sha") ?? "";
+    const releaseShaOk = expectedReleaseSha === undefined || releaseSha === expectedReleaseSha;
     const requestId = typeof json?.requestId === "string" ? json.requestId.trim() : "";
     const ok = status === 200
       && json?.status === "ok"
@@ -254,10 +260,11 @@ export async function runSmoke({
       && json?.upstream === "session-required"
       && requestId.length > 0
       && cacheControl.includes("no-store")
-      && hsts.length > 0;
+      && hsts.length > 0
+      && releaseShaOk;
     return {
       ok,
-      detail: `status=${status} status-field=${json?.status ?? "missing"} mode=${json?.mode ?? "missing"} upstream=${json?.upstream ?? "missing"} requestId=${requestId ? "present" : "missing"} cache-control=${cacheControl || "missing"} hsts=${hsts ? "present" : "missing"}`,
+      detail: `status=${status} status-field=${json?.status ?? "missing"} mode=${json?.mode ?? "missing"} upstream=${json?.upstream ?? "missing"} requestId=${requestId ? "present" : "missing"} cache-control=${cacheControl || "missing"} hsts=${hsts ? "present" : "missing"} release-sha=${expectedReleaseSha === undefined ? "unchecked" : releaseShaOk ? "matched" : releaseSha ? "mismatch" : "missing"}`,
     };
   });
 
@@ -324,7 +331,10 @@ export async function runSmoke({
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const outcome = await runSmoke({ baseUrl: resolveSmokeBaseUrl() });
+    const outcome = await runSmoke({
+      baseUrl: resolveSmokeBaseUrl(),
+      expectedReleaseSha: process.env.SMOKE_EXPECTED_RELEASE_SHA,
+    });
     process.exitCode = outcome.ok ? 0 : 1;
   } catch (error) {
     console.error(`Smoke run refused: ${error.message}`);

@@ -7,6 +7,11 @@ const fail = (code, status = 409) => Object.assign(new Error(code), { code, stat
 const code = error => /^[A-Z0-9_:-]{1,96}$/.test(error?.code ?? '') ? error.code : 'MESSAGE_BATCH_REQUEST_FAILED';
 const quota = reason => /LIMIT|BUDGET|PAUSED|DISABLED|SETTINGS_CHANGED|KNOWLEDGE_CHANGED/.test(reason);
 const done = item => ['generated', 'no_reply', 'failed', 'stale', 'skipped', 'sent'].includes(item.state);
+// A newer inbound / changed eligibility is recoverable by marking the queue
+// entry stale. A context we cannot safely order (tied ordering, or more unread
+// history than the walk can bound) is the same: stale, never a stuck item.
+const recoverable = value => /STALE|REPLIED|RESTRICTED|BINDING/.test(value);
+const blockedContext = value => /MESSAGE_ORDER_AMBIGUOUS|MESSAGE_BATCH_CONTEXT_TRUNCATED/.test(value);
 async function digest(parts) {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(parts))));
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -36,8 +41,13 @@ export function createMessageDraftBatch({ store, discover, loadTarget, loadConve
       || c.licenseId !== item.licenseId || c.leaseId !== target.leaseId || c.unoUserId !== session.subjectId
       || c.uloUserId !== (target.eligibility?.uloUserId ?? c.uloUserId)) throw fail('MESSAGE_BATCH_BINDING_INVALID');
     if (target.eligibility?.isEligible !== true || record.isArchived || record.myOptIn === false || record.theirOptIn === false || c.unoBlockedAt || c.uloBlockedAt) throw fail('CONVERSATION_RESTRICTED');
-    const context = replyContext((record.messages ?? []).map(message => ({ ...message, isMine: message.senderUserId === session.subjectId })), 100);
-    if (context.ambiguous || context.truncated) throw fail('MESSAGE_ORDER_AMBIGUOUS');
+    const messages = (record.messages ?? []).map(message => ({ ...message, isMine: message.senderUserId === session.subjectId }));
+    const context = replyContext(messages, 100);
+    if (context.ambiguous) throw fail('MESSAGE_ORDER_AMBIGUOUS');
+  // Missing hasMore is unknown, not an assertion that this is the entire
+  // conversation. Without an owner message, an incomplete tail could hide an
+  // earlier owner reply and make the generated draft unsafe to review.
+  if (context.truncated || (record.hasMore !== false && !messages.some(message => message.isMine))) throw fail('MESSAGE_BATCH_CONTEXT_TRUNCATED');
     const latest = context.ordered.at(-1);
     if (!latest || latest.isMine) throw fail('MESSAGE_BATCH_ALREADY_REPLIED');
     if (!ID.test(latest.id)) throw fail('MESSAGE_BATCH_MESSAGE_INVALID');
@@ -89,7 +99,21 @@ export function createMessageDraftBatch({ store, discover, loadTarget, loadConve
         let latest;
         try { latest = await current(session, candidate); }
         catch (error) {
-          return finish({ ...batch, skippedCount: batch.skippedCount + 1, lastSkipReason: code(error) });
+          const reason = code(error);
+          if (blockedContext(reason)) {
+            const staleItem = {
+              ...candidate,
+              itemId: crypto.randomUUID(),
+              latestMessageId: null,
+              runId: null,
+              state: 'stale',
+              reason,
+              edit: null,
+              requestKey: null,
+            };
+            return finish({ ...batch, items: [...batch.items, staleItem], skippedCount: batch.skippedCount + 1, lastSkipReason: reason });
+          }
+          return finish({ ...batch, skippedCount: batch.skippedCount + 1, lastSkipReason: reason });
         }
         if (batch.items.some(value => value.conversationId === candidate.conversationId && value.latestMessageId === latest)) return finish(batch);
         item = { ...candidate, itemId: crypto.randomUUID(), latestMessageId: latest, runId: null, state: 'generating', reason: null, edit: null,
@@ -98,8 +122,9 @@ export function createMessageDraftBatch({ store, discover, loadTarget, loadConve
       }
       try { await current(session, item); }
       catch (error) {
-        if (!/STALE|REPLIED|RESTRICTED|BINDING/.test(code(error))) throw error;
-        return finish({ ...batch, items: batch.items.map(value => value.itemId === item.itemId ? { ...value, state: 'stale', reason: code(error) } : value) });
+        const reason = code(error);
+        if (!recoverable(reason) && !blockedContext(reason)) throw error;
+        return finish({ ...batch, items: batch.items.map(value => value.itemId === item.itemId ? { ...value, state: 'stale', reason } : value) });
       }
       await assertDrafting(session);
       const before = await requireBatch(session, batchId);
@@ -146,7 +171,17 @@ export function createMessageDraftBatch({ store, discover, loadTarget, loadConve
     if (!item || !['save', 'skip'].includes(action) || action === 'save' && (typeof edit !== 'string' || edit.length > 5000)) throw fail('MESSAGE_BATCH_REVIEW_INVALID', 400);
     if (batch.lease && Date.parse(batch.lease.expiresAt) > now()) throw fail('MESSAGE_BATCH_BUSY');
     if (!done(item)) throw fail('MESSAGE_BATCH_BUSY');
-    if (action === 'save') await current(session, item);
+    if (action === 'save') {
+      try { await current(session, item); }
+      catch (error) {
+        const reason = code(error);
+        // A save on a now-unorderable context must not throw the editor into a
+        // dead end; settle the queue entry as stale and stop, without touching
+        // any native run, reservation or send.
+        if (!blockedContext(reason)) throw error;
+        return write(session, batch, { ...batch, items: batch.items.map(value => value.itemId === itemId ? { ...value, state: 'stale', reason, edit } : value) });
+      }
+    }
     return write(session, batch, { ...batch, items: batch.items.map(value => value.itemId === itemId ? { ...value, ...(action === 'skip' ? { state: 'skipped' } : { edit }) } : value) });
   }
   async function status(session, itemId = null) {
@@ -167,8 +202,12 @@ export function createMessageDraftBatch({ store, discover, loadTarget, loadConve
     } catch (error) {
       // Never expose obsolete text as a currently reviewable reply. Preserve
       // native historical draft, but mark this queue item stale for navigation.
-      if (/STALE|REPLIED|RESTRICTED|BINDING/.test(code(error))) {
-        const value = await write(session, batch, { ...batch, items: batch.items.map(value => value.itemId === itemId ? { ...value, state: 'stale', edit: null, reason: code(error) } : value) });
+      const reason = code(error);
+      if (recoverable(reason) || blockedContext(reason)) {
+        // For an unorderable context keep the owner's saved edit on the entry
+        // (the editor is only rendered for a live generated run, so no stale
+        // reply text is exposed); for a newer reply clear it as before.
+        const value = await write(session, batch, { ...batch, items: batch.items.map(value => value.itemId === itemId ? { ...value, state: 'stale', ...(blockedContext(reason) ? {} : { edit: null }), reason } : value) });
         return { batch: value, run: null };
       }
       throw error;

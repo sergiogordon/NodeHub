@@ -7,6 +7,20 @@ import { LicenseMessaging } from './license-messaging';
 import { Button } from './ui/button';
 import './message-draft-batch.css';
 
+/** Queue note. A blocked entry (coverage/ordering) is labelled for humans, never left as a bare code. */
+function batchItemNote(item: DraftBatchItem): string {
+  if (item.state === 'stale') {
+    if (item.reason === 'MESSAGE_BATCH_CONTEXT_TRUNCATED') return 'more unread history than a batch can review safely · open the conversation to review it directly';
+    if (item.reason === 'MESSAGE_ORDER_AMBIGUOUS') return 'recent messages cannot be ordered safely · open the conversation to review it directly';
+  }
+  return `${item.state.replaceAll('_', ' ')}${item.reason ? ` · ${item.reason.replaceAll('_', ' ').toLowerCase()}` : ''}`;
+}
+const staleExplanation = (item: DraftBatchItem) => item.reason === 'MESSAGE_BATCH_CONTEXT_TRUNCATED'
+  ? 'This conversation has more unread history than a batch can review safely. This saved draft is blocked here; open the conversation to review it directly.'
+  : item.reason === 'MESSAGE_ORDER_AMBIGUOUS'
+    ? 'Recent messages in this conversation cannot be ordered safely, so this saved draft is blocked here. Open the conversation to review it directly.'
+    : 'A newer reply or changed eligibility invalidated this draft. Review the current conversation before preparing another batch.';
+
 /** Mounted only by the explicit inbox drafting action. Reload returns to inbox. */
 export function MessageDraftBatch({ history, entryRequestId, onClose, onSent }: { history: HistoryContext; entryRequestId: string; onClose: () => void; onSent: () => void }) {
   const [batch, setBatch] = useState<DraftBatch | null>(null), [selected, setSelected] = useState<string | null>(null), [run, setRun] = useState<SupportRun | null>(null);
@@ -112,13 +126,19 @@ export function MessageDraftBatch({ history, entryRequestId, onClose, onSent }: 
         <Button size="sm" variant="ghost" disabled={busy || editorBusy} onClick={() => void refresh()}>Refresh saved status</Button>
       </div>
       <p className="panel-note">Cancellation stops the next dispatch. A request already in progress can finish and remains saved. Back stops the next dispatch. Opening this queue reuses saved results.</p>
-      <div className="message-batch-list" aria-label="Batch review results">{batch.items.map(value => <button className="message-search-result" type="button" key={value.itemId} disabled={editorBusy || busy || saving} aria-pressed={selected === value.itemId} onClick={() => void select(value)}><span><strong>{value.alias || 'Unnamed operator'}</strong><small>{value.state.replaceAll('_', ' ')}{value.reason ? ` · ${value.reason.replaceAll('_', ' ').toLowerCase()}` : ''}</small></span></button>)}</div>
+      <div className="message-batch-list" aria-label="Batch review results">{batch.items.map(value => <button className="message-search-result" type="button" key={value.itemId} disabled={editorBusy || busy || saving} aria-pressed={selected === value.itemId} onClick={() => void select(value)}><span><strong>{value.alias || 'Unnamed operator'}</strong><small>{batchItemNote(value)}</small></span></button>)}</div>
       {item && <div className="message-batch-review"><div className="message-batch-actions"><p>Review {batch.items.findIndex(value => value.itemId === item.itemId) + 1} of {batch.items.length} · {item.alias || item.licenseId}</p><Button size="sm" variant="outline" disabled={busy || editorBusy || saving || !next} onClick={() => { if (next) void select(next); }}>Next draft</Button><Button size="sm" variant="outline" disabled={busy || editorBusy || saving || item.state === 'generating'} onClick={() => void skip()}>Skip and next</Button></div>
         {busy ? <p role="status">Preparing remaining drafts… You can pause after the current request to begin editing.</p> : run && item.state === 'generated' ? <LicenseMessaging key={`${history.identity}:${item.itemId}`} {...history} licenseId={item.licenseId} conversationId={item.conversationId} page={1} licenseAlias={item.alias} initialSupportRun={run} initialDraft={item.edit ?? run.finalReply ?? run.customerDraft ?? ''} onDraftChange={saveEdit} onBusyChange={setEditorBusy} onSent={() => {
             latestEdit.current = null;
             if (editTimer.current !== null) window.clearTimeout(editTimer.current);
             onSent(); void refresh();
-          }} /> : <p role="status">{item.state === 'stale' ? 'A newer reply or changed eligibility invalidated this draft. Review the current conversation before preparing another batch.' : 'This item has no current generated draft. Its saved result remains available for manual follow-up.'}</p>}
+          }} /> : <>
+            <p role="status">{item.state === 'stale' ? staleExplanation(item) : 'This item has no current generated draft. Its saved result remains available for manual follow-up.'}</p>
+            {item.state === 'stale' && item.edit && <section className="message-batch-saved-edit" aria-label="Saved edit for manual follow-up">
+              <strong>Saved edit for manual follow-up</strong>
+              <p>{item.edit}</p>
+            </section>}
+          </>}
       </div>}
     </>}
     {saving && <p role="status">Saving edits…</p>}{error && <div className="message-inline-error" role="alert"><span>{error}</span><Button size="sm" variant="outline" onClick={() => { setError(''); void refresh(); }}>Refresh saved status</Button></div>}

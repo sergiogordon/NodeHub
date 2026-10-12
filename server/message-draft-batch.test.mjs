@@ -3,16 +3,29 @@ import assert from 'node:assert/strict';
 import { createMessageDraftBatch, MESSAGE_DRAFT_BATCH_LEASE_MS } from './message-draft-batch.mjs';
 import { createMemoryMessageDraftBatchStore } from './storage/d1-message-draft-batch-store.mjs';
 const session = { tenantId: 'tenant_a', subjectId: 'owner_a' };
-function harness({ pages = null, runFailure = null, gate = null } = {}) {
+function harness({ pages = null, runFailure = null, gate = null, blockedFirst = null } = {}) {
   let time = Date.parse('2026-10-09T10:00:00Z'), paused = false, generationCalls = 0;
-  const messages = new Map(), native = new Map(), requests = [];
+  const messages = new Map(), native = new Map(), requests = [], threads = new Map(), hasMore = new Map();
   const rows = Array.from({ length: 6 }, (_, i) => ({ licenseId: `license_${i}`, conversationId: `conversation_${i}`, alias: `Operator ${i}` }));
   for (const row of rows) messages.set(row.conversationId, { id: `message_${row.conversationId}`, senderUserId: 'customer', body: 'Help me diagnose this issue', sentAt: '2026-10-09T09:00:00Z' });
   const store = createMemoryMessageDraftBatchStore();
   const dependencies = { store, now: () => time, assertDrafting: async () => { if (paused) throw Object.assign(new Error(), { code: 'OWNER_BETA_PAUSED' }); },
     discover: async (_, { afterId }) => pages ? pages(afterId) : { candidates: afterId ? rows.slice(4) : rows.slice(0, 4), nextCursor: afterId ? null : 'conversation_3' },
     loadTarget: async (_, selection) => ({ ...selection, leaseId: 'lease', eligibility: { isEligible: true, uloUserId: 'customer' } }),
-    loadConversation: async (s, t) => ({ conversation: { id: t.conversationId, licenseId: t.licenseId, leaseId: t.leaseId, unoUserId: s.subjectId, uloUserId: 'customer' }, messages: [messages.get(t.conversationId)] }),
+    loadConversation: async (s, t) => {
+      const record = { conversation: { id: t.conversationId, licenseId: t.licenseId, leaseId: t.leaseId, unoUserId: s.subjectId, uloUserId: 'customer' }, messages: threads.get(t.conversationId) ?? [messages.get(t.conversationId)], hasMore: hasMore.has(t.conversationId) ? hasMore.get(t.conversationId) : false };
+      if (t.conversationId === 'conversation_0' && blockedFirst === 'MESSAGE_BATCH_CONTEXT_TRUNCATED') {
+        const start = Date.parse('2026-10-09T09:00:00Z');
+        record.messages = Array.from({ length: 101 }, (_, i) => ({ id: `blocked_${i}`, senderUserId: 'customer', body: 'q', sentAt: new Date(start + i * 1000).toISOString() }));
+        record.hasMore = true;
+      } else if (t.conversationId === 'conversation_0' && blockedFirst === 'MESSAGE_ORDER_AMBIGUOUS') {
+        record.messages = [
+          { id: 'blocked_tie_a', senderUserId: 'customer', body: 'q', sentAt: '2026-10-09T09:00:00Z' },
+          { id: 'blocked_tie_b', senderUserId: s.subjectId, body: 'mine', sentAt: '2026-10-09T09:00:00Z' },
+        ];
+      }
+      return record;
+    },
     runs: {
       async create(input) {
         requests.push(input);
@@ -26,7 +39,7 @@ function harness({ pages = null, runFailure = null, gate = null } = {}) {
     },
   };
   const service = createMessageDraftBatch(dependencies);
-  return { service, dependencies, messages, requests, native, rows, setPaused: value => { paused = value; }, expire: () => { time += MESSAGE_DRAFT_BATCH_LEASE_MS + 1; }, calls: () => generationCalls };
+  return { service, dependencies, messages, threads, hasMore, requests, native, rows, setPaused: value => { paused = value; }, expire: () => { time += MESSAGE_DRAFT_BATCH_LEASE_MS + 1; }, calls: () => generationCalls };
 }
 test('manual bounded cursor walk persists native run IDs, resumes and isolates tenants', async () => {
   const h = harness(); let batch = await h.service.start(session, { requestId: 'click', limit: 6 });
@@ -36,6 +49,33 @@ test('manual bounded cursor walk persists native run IDs, resumes and isolates t
   assert.deepEqual((await reloaded.status(session)).batch, batch);
   assert.equal((await reloaded.status({ tenantId: 'tenant_b', subjectId: 'owner_b' })).batch, null);
   await assert.rejects(reloaded.advance({ tenantId: 'tenant_b', subjectId: 'owner_b' }, { batchId: batch.batchId }), { code: 'MESSAGE_BATCH_NOT_FOUND' });
+});
+test('first-discovery blocked contexts persist visible stale items that can be skipped before the next candidate', async () => {
+  for (const reason of ['MESSAGE_BATCH_CONTEXT_TRUNCATED', 'MESSAGE_ORDER_AMBIGUOUS']) {
+    const h = harness({ blockedFirst: reason });
+    const started = await h.service.start(session, { requestId: `blocked-${reason}`, limit: 2 });
+    let batch = await h.service.advance(session, { batchId: started.batchId });
+    assert.equal(batch.items.length, 1);
+    assert.equal(batch.items[0].state, 'stale');
+    assert.equal(batch.items[0].reason, reason);
+    assert.equal(batch.items[0].runId, null);
+    assert.equal(batch.items[0].latestMessageId, null);
+    assert.equal(batch.skippedCount, 1);
+    assert.equal(h.calls(), 0, 'blocked first-discovery candidates do not create native runs');
+
+    const visible = await h.service.status(session, batch.items[0].itemId);
+    assert.equal(visible.run, null);
+    assert.equal(visible.batch.items[0].state, 'stale');
+    batch = await h.service.review(session, { batchId: batch.batchId, itemId: batch.items[0].itemId, action: 'skip' });
+    assert.equal(batch.items[0].state, 'skipped');
+    assert.equal(batch.items[0].reason, reason);
+    assert.equal(batch.items[0].runId, null);
+    assert.equal(h.calls(), 0);
+
+    batch = await h.service.advance(session, { batchId: batch.batchId });
+    assert.equal(batch.items[1].state, 'generated');
+    assert.equal(h.calls(), 1);
+  }
 });
 test('duplicate clicks and batches reuse exact owner/conversation/latest request keys', async () => {
   const h = harness(); const b = await h.service.start(session, { requestId: 'click', limit: 1 });
@@ -121,4 +161,85 @@ test('discovery segment cap resumes with its persisted cursor', async () => {
   assert.equal(b.state, 'paused'); assert.equal(b.pages, 20); const cursor = b.cursor;
   await h.service.control(session, { batchId: b.batchId, action: 'resume' }); b = await h.service.advance(session, { batchId: b.batchId });
   assert.equal(b.pages, 21); assert.notEqual(b.cursor, cursor); assert.equal(b.state, 'ready');
+});
+const unanswered = (count, start = Date.parse('2026-10-09T09:00:00Z')) => Array.from({ length: count }, (_, i) => ({ id: `inbound_${i}`, senderUserId: 'customer', body: 'q', sentAt: new Date(start + i * 1000).toISOString() }));
+async function admitted(h, limit = 2) {
+  const started = await h.service.start(session, { requestId: 'click', limit });
+  const batch = await h.service.advance(session, { batchId: started.batchId });
+  return batch;
+}
+test('admitted valid control still exposes its reviewable run', async () => {
+  const h = harness(); const b = await admitted(h, 1);
+  assert.equal(b.items[0].state, 'generated');
+  const status = await h.service.status(session, b.items[0].itemId);
+  assert.ok(status.run); assert.equal(status.run.runId, b.items[0].runId); assert.equal(h.calls(), 1);
+});
+test('a <=100 unanswered stream stays recoverable as stale (boundary control)', async () => {
+  const h = harness(); const b = await admitted(h, 1); const item = b.items[0];
+  h.threads.set(item.conversationId, unanswered(100));
+  const status = await h.service.status(session, item.itemId);
+  assert.equal(status.run, null); assert.equal(status.batch.items[0].state, 'stale');
+  assert.equal(status.batch.items[0].reason, 'SUPPORT_RUN_STALE_INPUT'); assert.equal(h.calls(), 1);
+});
+test('>100 unanswered history settles as a clear stale coverage entry without extra native work', async () => {
+  const h = harness(); const b = await admitted(h, 2); const item = b.items[0];
+  await h.service.review(session, { batchId: b.batchId, itemId: item.itemId, action: 'save', edit: 'Owner edit' });
+  const before = h.calls(); h.threads.set(item.conversationId, unanswered(101));
+  const status = await h.service.status(session, item.itemId);
+  assert.equal(status.run, null); assert.equal(status.batch.items[0].state, 'stale');
+  assert.equal(status.batch.items[0].reason, 'MESSAGE_BATCH_CONTEXT_TRUNCATED');
+  assert.equal(status.batch.items[0].edit, 'Owner edit'); assert.equal(status.batch.items[0].runId, item.runId);
+  assert.equal(status.batch.items[0].requestKey, item.requestKey); assert.equal(h.calls(), before);
+  // A save on the now-blocked entry recovers instead of dead-ending the editor.
+  const saved = await h.service.review(session, { batchId: b.batchId, itemId: item.itemId, action: 'save', edit: 'Rewritten reply' });
+  assert.equal(saved.items[0].state, 'stale'); assert.equal(saved.items[0].reason, 'MESSAGE_BATCH_CONTEXT_TRUNCATED');
+  assert.equal(saved.items[0].edit, 'Rewritten reply'); assert.equal(h.calls(), before);
+  const refreshed = await h.service.status(session, item.itemId);
+  assert.equal(refreshed.run, null); assert.equal(refreshed.batch.items[0].edit, 'Rewritten reply');
+  // Advance/resume continue to the next candidate and regenerate nothing here.
+  const advanced = await h.service.advance(session, { batchId: b.batchId });
+  assert.equal(advanced.items[0].state, 'stale'); assert.equal(advanced.items[0].runId, item.runId);
+  assert.equal(advanced.items[1].state, 'generated'); assert.equal(h.calls(), before + 1);
+});
+test('100-message window with older history and no owner reply settles stale and preserves the saved edit', async () => {
+  const h = harness(); const b = await admitted(h, 2); const item = b.items[0];
+  await h.service.review(session, { batchId: b.batchId, itemId: item.itemId, action: 'save', edit: 'Owner edit' });
+  const before = h.calls(); h.threads.set(item.conversationId, unanswered(100)); h.hasMore.set(item.conversationId, true);
+  const status = await h.service.status(session, item.itemId);
+  assert.equal(status.run, null); assert.equal(status.batch.items[0].state, 'stale');
+  assert.equal(status.batch.items[0].reason, 'MESSAGE_BATCH_CONTEXT_TRUNCATED');
+  assert.equal(status.batch.items[0].edit, 'Owner edit'); assert.equal(status.batch.items[0].runId, item.runId);
+  assert.equal(h.calls(), before);
+});
+test('unknown conversation-history completeness blocks an unanswered window without extra native work', async () => {
+  for (const marker of [undefined, null]) {
+    const h = harness(); const b = await admitted(h, 1); const item = b.items[0];
+    await h.service.review(session, { batchId: b.batchId, itemId: item.itemId, action: 'save', edit: 'Owner edit' });
+    const before = h.calls();
+    h.threads.set(item.conversationId, unanswered(12));
+    h.hasMore.set(item.conversationId, marker);
+    const status = await h.service.status(session, item.itemId);
+    assert.equal(status.run, null); assert.equal(status.batch.items[0].state, 'stale');
+    assert.equal(status.batch.items[0].reason, 'MESSAGE_BATCH_CONTEXT_TRUNCATED');
+    assert.equal(status.batch.items[0].edit, 'Owner edit'); assert.equal(h.calls(), before);
+  }
+});
+test('an ambiguous tied ordering settles as stale and never exposes the obsolete reply', async () => {
+  const h = harness(); const b = await admitted(h, 1); const item = b.items[0];
+  const before = h.calls();
+  h.threads.set(item.conversationId, [{ id: 'tie_a', senderUserId: 'customer', body: 'q', sentAt: '2026-10-09T09:00:00Z' }, { id: 'tie_b', senderUserId: session.subjectId, body: 'mine', sentAt: '2026-10-09T09:00:00Z' }]);
+  const status = await h.service.status(session, item.itemId);
+  assert.equal(status.run, null); assert.equal(status.batch.items[0].state, 'stale');
+  assert.equal(status.batch.items[0].reason, 'MESSAGE_ORDER_AMBIGUOUS'); assert.equal(h.calls(), before);
+});
+test('saving during ambiguous ordering retains the newly submitted edit on the stale item', async () => {
+  const h = harness(); const b = await admitted(h, 1); const item = b.items[0];
+  const before = h.calls();
+  h.threads.set(item.conversationId, [{ id: 'tie_a', senderUserId: 'customer', body: 'q', sentAt: '2026-10-09T09:00:00Z' }, { id: 'tie_b', senderUserId: session.subjectId, body: 'mine', sentAt: '2026-10-09T09:00:00Z' }]);
+  const saved = await h.service.review(session, { batchId: b.batchId, itemId: item.itemId, action: 'save', edit: 'Owner follow-up edit' });
+  assert.equal(saved.items[0].state, 'stale'); assert.equal(saved.items[0].reason, 'MESSAGE_ORDER_AMBIGUOUS');
+  assert.equal(saved.items[0].edit, 'Owner follow-up edit'); assert.equal(saved.items[0].runId, item.runId);
+  const status = await h.service.status(session, item.itemId);
+  assert.equal(status.run, null); assert.equal(status.batch.items[0].edit, 'Owner follow-up edit');
+  assert.equal(h.calls(), before, 'saving a blocked edit does not create another native run');
 });
