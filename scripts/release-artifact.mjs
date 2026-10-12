@@ -5,6 +5,16 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { assertBetaSafety, normalizeExactIp } from "../server/beta-policy.mjs";
 
+export const BETA_SERVICE_BINDINGS = Object.freeze([
+  Object.freeze({ binding: "OWNER_BETA_API", service: "nodehub", entrypoint: "OwnerManualDraftApi" }),
+  Object.freeze({ binding: "OWNER_BETA_OCR", service: "nodehub", entrypoint: "OwnerBetaOCR" }),
+  Object.freeze({ binding: "OWNER_COMMUNITY_API", service: "nodehub", entrypoint: "OwnerCommunityApi" }),
+]);
+export const BETA_RELEASE_POLICY = Object.freeze({
+  canonicalOrigin: "https://beta.unetworknodes.io",
+  retiredHostnames: Object.freeze(["staging.unetworknodes.io"]),
+});
+
 export const digest = value => createHash("sha256").update(value).digest("hex");
 export function readConfig(path = "wrangler.jsonc") {
   const result = ts.parseConfigFileTextToJson(path, readFileSync(path, "utf8"));
@@ -22,7 +32,8 @@ export function sealRelease(root, sha) {
   if (!/^[a-f0-9]{40}$/.test(sha ?? "")) throw new Error("RELEASE_SHA_REQUIRED");
   const paths = files(root).filter(path => path !== "manifest.json");
   if (!paths.includes("dist/index.html") || !paths.includes("worker/cloudflare-worker.js") || !paths.includes("deployment.json")) throw new Error("RELEASE_INCOMPLETE");
-  const manifest = { schema: 1, sha, files: Object.fromEntries(paths.map(path => [path, digest(readFileSync(join(root, path)))])) };
+  const manifest = { schema: 1, sha, betaReleasePolicy: BETA_RELEASE_POLICY,
+    files: Object.fromEntries(paths.map(path => [path, digest(readFileSync(join(root, path)))])) };
   writeFileSync(join(root, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   return digest(readFileSync(join(root, "manifest.json")));
 }
@@ -31,6 +42,7 @@ export function verifyRelease(root, sha, expectedDigest) {
   if (!/^[a-f0-9]{64}$/.test(expectedDigest ?? "") || digest(bytes) !== expectedDigest) throw new Error("RELEASE_MANIFEST_DIGEST_MISMATCH");
   const manifest = JSON.parse(bytes);
   if (manifest.schema !== 1 || manifest.sha !== sha || !/^[a-f0-9]{40}$/.test(sha ?? "")) throw new Error("RELEASE_SHA_MISMATCH");
+  if (JSON.stringify(manifest.betaReleasePolicy) !== JSON.stringify(BETA_RELEASE_POLICY)) throw new Error("BETA_RELEASE_POLICY_MISMATCH");
   const actual = files(root).filter(path => path !== "manifest.json");
   if (JSON.stringify(actual.sort()) !== JSON.stringify(Object.keys(manifest.files).sort())) throw new Error("RELEASE_FILE_SET_MISMATCH");
   for (const path of actual) if (digest(readFileSync(join(root, path))) !== manifest.files[path]) throw new Error("RELEASE_CONTENT_MISMATCH");
@@ -58,21 +70,18 @@ export function releaseConfig(config, channel, sha, env = process.env) {
     const id = env.NODEHUB_BETA_D1_ID;
     if (!/^[a-f0-9-]{36}$/.test(id ?? "") || /^0{8}-/.test(id) || config.env.production.d1_databases.some(db => db.database_id === id)
       || config.d1_databases.some(db => db.database_id === id)) throw new Error("BETA_ISOLATED_D1_REQUIRED");
-    const networkAccess = env.NODEHUB_BETA_NETWORK_ACCESS ?? "exact-ip";
-    if (!["exact-ip", "public"].includes(networkAccess)) throw new Error("BETA_NETWORK_ACCESS_INVALID");
+    const networkAccess = env.NODEHUB_BETA_NETWORK_ACCESS ?? shape.vars.NODEHUB_BETA_NETWORK_ACCESS ?? "exact-ip";
+    if (networkAccess !== "exact-ip") throw new Error("BETA_NETWORK_ACCESS_INVALID");
     let ips;
-    if (networkAccess === "exact-ip") {
-      try { ips = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_EXACT_IPS_REQUIRED"); }
-      if (!Array.isArray(ips) || !ips.length || ips.length > 4 || ips.some(ip => !normalizeExactIp(ip))) throw new Error("BETA_EXACT_IPS_REQUIRED");
-    }
+    try { ips = JSON.parse(env.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_EXACT_IPS_REQUIRED"); }
+    if (!Array.isArray(ips) || !ips.length || ips.length > 4 || ips.some(ip => !normalizeExactIp(ip))) throw new Error("BETA_EXACT_IPS_REQUIRED");
     result.d1_databases[0].database_id = id;
     const databaseName = env.NODEHUB_BETA_D1_NAME || result.d1_databases[0].database_name;
     if (![config.env.beta.d1_databases[0].database_name, config.env.staging.name].includes(databaseName)) throw new Error("BETA_DATABASE_NAME_INVALID");
     result.d1_databases[0].database_name = databaseName;
     result.vars.NODEHUB_BETA_NETWORK_ACCESS = networkAccess;
-    if (networkAccess === "public") delete result.vars.NODEHUB_BETA_ALLOWED_IPS;
-    else result.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(ips);
-    assertBetaSafety(result.vars);
+    result.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(ips);
+    assertBetaSafety(result.vars, { requireServiceBindings: false });
     assertBetaDeploymentTopology(result);
   }
   return result;
@@ -90,6 +99,7 @@ function assertBetaDeploymentTopology(config) {
   if (config.assets?.run_worker_first !== true) throw new Error("BETA_ASSETS_WORKER_FIRST_REQUIRED");
   if (config.triggers?.crons?.length !== 0) throw new Error("BETA_CRONS_MUST_BE_DISABLED");
   if (config.queues?.consumers?.length !== 0) throw new Error("BETA_QUEUE_CONSUMERS_MUST_BE_DISABLED");
+  if (JSON.stringify(config.services ?? []) !== JSON.stringify(BETA_SERVICE_BINDINGS)) throw new Error("BETA_OWNER_SERVICE_TOPOLOGY_INVALID");
   if (config.queues?.producers?.length !== 1
     || config.queues.producers[0]?.binding !== "AUTOMATION_QUEUE"
     || !["nodehub-beta-automation", "nodehub-staging-automation"].includes(config.queues.producers[0]?.queue)) {
@@ -98,7 +108,38 @@ function assertBetaDeploymentTopology(config) {
   if (config.vars.UNETWORK_ALLOWED_ORIGINS !== "https://beta.unetworknodes.io") {
     throw new Error("BETA_CANONICAL_ORIGIN_REQUIRED");
   }
-  if (config.vars.UNETWORK_LIVE_MUTATIONS !== "0") throw new Error("BETA_MUTATIONS_MUST_BE_DISABLED");
+  const desiredVars = {
+    UNETWORK_LIVE_MUTATIONS: "1",
+    UNETWORK_LIVE_MESSAGING: "0",
+    NODEHUB_REVIEWED_MESSAGING: "0",
+    NODEHUB_ACCOUNT_SETTINGS_ENABLED: "1",
+    NODEHUB_PUBLIC_DEMO: "0",
+    BFF_LOCAL_AUTH: "0",
+    BFF_DEMO_SESSION: "0",
+    SUPPORT_ASSIST_SELF_SERVICE: "1",
+    SUPPORT_KNOWLEDGE_TEXT_ONLY: "0",
+    OWNER_BETA_OCR_ENABLED: "1",
+    OWNER_COMMUNITY_GENERATION: "1",
+    OWNER_BETA_CONTEXT_72H_ENABLED: "1",
+    NODEHUB_BETA_SCHEDULER_ENABLED: "0",
+    NODEHUB_COMMUNITY_DEFAULT_TENANT_ID: "acct_16cf963c3e7d43ec9c9fb174de9b232c",
+    NODEHUB_COMMUNITY_REVIEW_TENANT_ID: "acct_16cf963c3e7d43ec9c9fb174de9b232c",
+    NODEHUB_COMMUNITY_BACKGROUND: "0",
+    NODEHUB_COMMUNITY_DELIVERY: "0",
+    NODEHUB_COMMUNITY_EXECUTOR_APPROVED: "0",
+    NODEHUB_LICENSE_PASS_ISSUING: "0",
+    NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1",
+  };
+  if (Object.entries(desiredVars).some(([key, value]) => config.vars[key] !== value)
+    || config.vars.NODEHUB_BETA_NETWORK_ACCESS !== "exact-ip"
+    || typeof config.vars.NODEHUB_BETA_ALLOWED_IPS !== "string") {
+    throw new Error("BETA_OWNER_FEATURE_PROFILE_INVALID");
+  }
+  let allowedIps;
+  try { allowedIps = JSON.parse(config.vars.NODEHUB_BETA_ALLOWED_IPS); } catch { throw new Error("BETA_OWNER_FEATURE_PROFILE_INVALID"); }
+  if (!Array.isArray(allowedIps) || !allowedIps.length || allowedIps.length > 4 || allowedIps.some(ip => !normalizeExactIp(ip))) {
+    throw new Error("BETA_OWNER_FEATURE_PROFILE_INVALID");
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

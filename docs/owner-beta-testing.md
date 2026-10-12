@@ -39,34 +39,51 @@ reviewable; settings and private knowledge remain intact. Pause applies to
 manual drafting, not all beta browsing/read-only requests or the persistent
 platform grants themselves. Access still uses the existing exact-IP gate.
 
-The manual Settings page removes the unavailable beta scheduling control and
-states that production scheduling continues. Existing Generate already prevents
-overlap in a single tab. Status has mount/explicit refresh only, with no polling.
-There is no distributed concurrency limiter: multiple tabs or distinct callers
-can still have independent requests in flight while the test session is active.
-For one owner, use one test tab and one draft at a time. Robust cross-isolate
-admission/rate limiting requires a separately reviewed durable mechanism.
+The schedule view reports the stored preference separately from execution
+availability. With beta scheduling disabled, it reports no runnable next check
+and the `OWNER_BETA_SCHEDULER_DISABLED` gate; an old enabled preference remains
+visible so the owner can turn it off. Re-enabling is rejected. Beta cron and
+queue consumers stay off, while production cron and its queue consumer remain
+unchanged. Existing Generate prevents overlap in one tab. Status has
+mount/explicit refresh only, with no polling. There is no distributed
+concurrency limiter: multiple tabs can still start independent manual requests
+while the test session is active. For one owner, use one test tab and one draft
+at a time.
 
 ## Revised persistent access scope
 
-The prior pending connections remain: production `BETA_PROOF_DB` to beta D1,
-production `OWNER_MANUAL_BETA_CONTEXT` to beta's named context, and beta
-`OWNER_BETA_API` to production's named manual API. Production's existing key
-stays in place. Production proof-DB usage remains read-only in reviewed code;
-a platform D1 binding technically grants more authority than read-only SQL.
+This package uses the established production owner APIs rather than a new
+broker Worker. Beta binds `OWNER_BETA_API` to `nodehub#OwnerManualDraftApi`,
+`OWNER_BETA_OCR` to `nodehub#OwnerBetaOCR`, and `OWNER_COMMUNITY_API` to
+`nodehub#OwnerCommunityApi`. Production's existing `OWNER_MANUAL_BETA_CONTEXT`
+and `OWNER_COMMUNITY_CONTEXT` bindings continue to target the beta Worker and
+retain their current method contracts. The existing production storage key,
+Google credential, D1 databases, production cron, and production queue remain
+inside production. No new secret, database binding, migration, or private
+broker cron is part of this package.
 
-The production API now has six methods: status, create, get, feedback, copied,
-and setTesting. Its context binding calls snapshot and setTesting only.
-The added method can update only owner-scoped testing metadata in beta D1.
-This requires a revised beta bundle/UI and beta-only0030 migration, plus the
-revised production wrapper. Canonical migration/cutover/legacy retirement,
-beta cron/consumers, key entry/transfer, sends, settings/knowledge publishing
-and production scheduling changes are outside the package.
+The manual API has eight explicit methods: status, setTesting, create, get,
+feedback, copied, scheduleStatus, and setSchedule. It delegates only snapshot,
+testing, and schedule operations through the existing beta context. OCR exposes
+profile, authorize, and extract; Community exposes generate. The production
+Community API entrypoint must be re-exported by the existing production wrapper.
+The beta Worker has no cron or queue consumer. Its scheduler flag is fixed at
+`0`, so an old schedule cannot run and a new opt-in is refused. Production
+scheduling and queue consumption continue unchanged.
 
-Revocation disconnects beta's manual service and removes new grants/enable flag
-while retaining the production private-run isolation guard. Never roll back to
-an unguarded old version after a private reservation exists. Pausing is a normal
-request admission control; it does not remove the bindings.
+The exact beta IP list is a separate action-time input. No IP is guessed or
+embedded in source. The canonical beta route is the only route in the package;
+`staging.unetworknodes.io` is recorded as retired in the sealed manifest and is
+never reattached. workers.dev and preview URLs remain disabled. No DNS, WAF,
+Access, or route setting is changed here. Automated delivery and License Pass
+issuing remain off, with License Pass writes frozen. Any live service binding
+or flag change still requires the release owner's explicit review of the exact
+package and its production-data/provider-spend effects.
+
+Revocation removes the three beta-to-production bindings and disables their
+feature flags while retaining the existing production context bindings and
+production run isolation. Pausing remains a normal request admission control;
+it does not remove persistent service bindings.
 
 ## Validation
 
@@ -80,11 +97,10 @@ model transport is held; success/failure and an actual30-second abort deadline
 are intercepted locally. They demonstrate absence of a held inference database
 transaction, not Cloudflare throughput or production latency guarantees.
 
-Local workerd verifies the exact unchanged default production handler and
-six-method named RPC boundary, default-paused enabled status through two local
-D1 bindings and private snapshot RPC, zero inference/reservations, and logout
-revocation. Beta proof/context/client tests exercise the real owner control
-writer and early pause denial. Lint/build/full native+script checks and existing
-security audits pass. Synthetic browser start/pause checks at375,768,1280,1440
-have no horizontal overflow. No production load test, paid API, deployment,
-remote migration or customer send was performed.
+Local workerd verifies the unchanged default production handler, the explicit
+manual RPC allowlist, production Community API export, default-paused status
+through two local D1 bindings, zero inference/reservations, and logout
+revocation. Targeted scheduler and release-config tests cover disabled
+execution, exact-IP ingress, no beta cron/consumer, no migrations in the deploy
+config, and retained production cron/queue settings. No production load test,
+paid API, deployment, remote migration, or customer send was performed.

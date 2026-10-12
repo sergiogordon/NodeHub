@@ -54,7 +54,7 @@ async function harness(t, options = {}) {
       return native.create({ session: { tenantId:OWNER,subjectId:SUBJECT }, ...input });
     },
   };
-  const scheduler = () => createOwnerBetaScheduler({ betaDb:db,broker,betaAccountId:BETA,releaseSha:"a".repeat(40),manifestSha256:"b".repeat(64),requireBetaSession: async () => state.proof,discoverUnreadPage: async (_proof,cursor) => { state.discoveries++; return state.pages[cursor ? 1 : 0]; },now:()=>state.now });
+  const scheduler = (executionEnabled = true) => createOwnerBetaScheduler({ betaDb:db,broker,betaAccountId:BETA,releaseSha:"a".repeat(40),manifestSha256:"b".repeat(64),requireBetaSession: async () => state.proof,discoverUnreadPage: async (_proof,cursor) => { state.discoveries++; return state.pages[cursor ? 1 : 0]; },executionEnabled,now:()=>state.now });
   const enable = async () => scheduler().setSchedule({ enabled:true,expectedRevision:null,mutationId:crypto.randomUUID() });
   return {db,canonical,state,scheduler,enable,activate,broker,store};
 }
@@ -66,6 +66,13 @@ test("unapproved cutover is unavailable; no opt-in, discovery, run or budget row
   assert.deepEqual(await h.scheduler().tick(),{state:"disabled",processed:0});
   assert.equal(h.state.discoveries,0);assert.equal(h.state.models,0);
   assert.equal((await h.canonical.prepare("SELECT count(*) n FROM support_runs").first()).n,0);
+});
+test("disabled scheduler reports the stored opt-in without claiming execution and permits no re-enable",async t=>{
+  const h=await harness(t);const enabled=await h.enable();const disabled=h.scheduler(false);
+  const status=await disabled.status();assert.equal(status.enabled,true);assert.equal(status.revision,enabled.revision);
+  assert.equal(status.executionAvailable,false);assert.equal(status.executionGateCode,"OWNER_BETA_SCHEDULER_DISABLED");assert.equal(status.nextMessageRun,null);
+  await assert.rejects(disabled.setSchedule({enabled:true,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()}),{code:"OWNER_BETA_SCHEDULER_DISABLED"});
+  assert.deepEqual(await disabled.tick(),{state:"disabled",processed:0});assert.equal(h.state.discoveries,0);assert.equal(h.state.models,0);
 });
 test("native generation uses canonical encrypted reservation, not a second beta allowance",async t=>{
   const h=await harness(t); await h.enable();

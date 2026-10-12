@@ -12,6 +12,8 @@ const surfaces = [
 ];
 test('named private RPC exposes only the reviewed methods; workerd preserves deny envelopes and inactive safe error envelopes', { timeout: 60000 }, async t => {
   const root = fileURLToPath(new URL('../', import.meta.url));
+  const productionWrapper = readFileSync(new URL('./owner-manual-production-worker.mjs', import.meta.url), 'utf8');
+  assert.match(productionWrapper, /export \{ OwnerCommunityApi \} from '\.\/broadcast-community-production-worker\.mjs';/);
   const workers = [];
   for (const [file, name, methods] of surfaces) {
     const source = readFileSync(new URL(file, import.meta.url), 'utf8');

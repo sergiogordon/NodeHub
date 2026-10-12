@@ -59,7 +59,7 @@ import { createD1RewardReviewStore } from "./storage/d1-reward-review-store.mjs"
 import { createRewardReviewStore } from "./reward-review-store.mjs";
 import { createRewardEmailTransport } from "./reward-email.mjs";
 import { createRewardReviewService, AUTOMATION_PREFERENCES_ROUTE, AUTOMATION_RETRY_ROUTE, AUTOMATION_RUN_ROUTE, AUTOMATION_STATUS_ROUTE, REWARD_REVIEW_DRAFTS_ROUTE, REWARD_REVIEW_EXPORT_ROUTE, REWARD_REVIEW_ROUTE, REWARD_REVIEW_SUMMARY_ROUTE } from "./reward-review-service.mjs";
-import { isRestrictedRelease } from "./beta-policy.mjs";
+import { betaOwnerWritesEnabled, isRestrictedRelease } from "./beta-policy.mjs";
 import { parseRewardCaseUpdate, parseRewardDraftRequest, parseRewardDraftUpdate } from "./reward-review.mjs";
 import { SUPPORT_BRAIN_CONTEXT_ROUTE, SUPPORT_BRAIN_DRAFT_ROUTE, SUPPORT_BRAIN_FEEDBACK_ROUTE, SUPPORT_BRAIN_ROUTES, createInMemorySupportBrainStore, createSupportBrain, parseSupportBrainDraftQuery } from "./support-brain.mjs";
 import { unknownSupportFact, projectSupportKyc, projectSupportWithdrawals } from "./support-data.mjs";
@@ -1158,8 +1158,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // origin; production config is rejected separately by assertProductionConfig.
     providerWritesOptedIn: config.providerWritesOptedIn === true
       && env.UNETWORK_LIVE_MUTATIONS === "1"
-      && env.NODE_ENV !== "production"
-      && allowedOrigins.every(isLoopbackOrigin),
+      && (env.NODE_ENV !== "production" && allowedOrigins.every(isLoopbackOrigin)
+        || betaOwnerWritesEnabled(env)),
     // Separate, narrow rollout for the verified wallet-preference command.
     // This does not enable any of the existing loopback-only mutation paths.
     accountSettingsEnabled: config.mode === "live" && config.accountSettingsEnabled === true && env.NODEHUB_ACCOUNT_SETTINGS_ENABLED === "1",

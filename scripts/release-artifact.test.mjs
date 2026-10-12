@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readConfig, releaseConfig, sealRelease, verifyRelease } from "./release-artifact.mjs";
+import { BETA_RELEASE_POLICY, BETA_SERVICE_BINDINGS, readConfig, releaseConfig, sealRelease, verifyRelease } from "./release-artifact.mjs";
 import { assertHumanBetaAcceptance } from "./beta-promotion-gate.mjs";
 
 const sha = "a".repeat(40), digest = "b".repeat(64);
@@ -27,6 +27,7 @@ test("sealed release refuses changed bytes, SHA/digest substitution, extra files
     writeFileSync(join(root, "deployment.json"), "{}");
     const hash = sealRelease(root, sha);
     assert.equal(verifyRelease(root, sha, hash).sha, sha);
+    assert.deepEqual(verifyRelease(root, sha, hash).betaReleasePolicy, BETA_RELEASE_POLICY);
     assert.throws(() => verifyRelease(root, "c".repeat(40), hash), /SHA_MISMATCH/);
     assert.throws(() => verifyRelease(root, sha, digest), /DIGEST_MISMATCH/);
     writeFileSync(join(root, "extra.js"), "injected");
@@ -36,19 +37,35 @@ test("sealed release refuses changed bytes, SHA/digest substitution, extra files
     writeFileSync(join(root, "dist/index.html"), "changed");
     assert.throws(() => verifyRelease(root, sha, hash), /CONTENT_MISMATCH/);
     writeFileSync(join(root, "dist/index.html"), asset);
+    const alteredManifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+    alteredManifest.betaReleasePolicy.retiredHostnames = [];
+    writeFileSync(join(root, "manifest.json"), JSON.stringify(alteredManifest));
+    assert.throws(() => verifyRelease(root, sha, hash), /DIGEST_MISMATCH/);
+    assert.equal(sealRelease(root, sha), hash);
     symlinkSync(join(root, "deployment.json"), join(root, "link.json"));
     assert.throws(() => verifyRelease(root, sha, hash), /SPECIAL_FILE/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("beta config requires its own D1 and explicit network policy; production application config is preserved", () => {
+test("beta config requires an exact-IP gate, its own D1 and preserves production application config", () => {
   const config = readConfig();
   const base = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
   const beta = releaseConfig(config, "beta", sha, base);
   assert.equal(beta.workers_dev, false); assert.equal(beta.preview_urls, false);
   assert.deepEqual(beta.triggers.crons, []); assert.deepEqual(beta.queues.consumers, []);
+  assert.deepEqual(beta.services, BETA_SERVICE_BINDINGS);
+  assert.deepEqual(beta.routes, [{ pattern: "beta.unetworknodes.io", custom_domain: true }]);
   assert.equal(beta.assets.run_worker_first, true);
-  assert.equal(beta.vars.NODEHUB_BETA_ALLOWED_IPS, base.NODEHUB_BETA_ALLOWED_IPS);
+  assert.equal(beta.vars.NODEHUB_BETA_NETWORK_ACCESS, "exact-ip");
+  assert.equal(beta.vars.NODEHUB_BETA_ALLOWED_IPS, '["198.51.100.7"]');
+  assert.equal(beta.vars.OWNER_BETA_OCR_ENABLED, "1");
+  assert.equal(beta.vars.SUPPORT_KNOWLEDGE_TEXT_ONLY, "0");
+  assert.equal(beta.vars.OWNER_COMMUNITY_GENERATION, "1");
+  assert.equal(beta.vars.NODEHUB_COMMUNITY_DELIVERY, "0");
+  assert.equal(beta.vars.NODEHUB_COMMUNITY_BACKGROUND, "0");
+  assert.equal(beta.vars.NODEHUB_BETA_SCHEDULER_ENABLED, "0");
+  assert.equal(beta.vars.NODEHUB_LICENSE_PASS_ISSUING, "0");
+  assert.equal(beta.vars.NODEHUB_LICENSE_PASS_WRITES_FROZEN, "1");
   const unsetOptional = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "", NODEHUB_BETA_QUEUE_NAME: "" });
   assert.equal(unsetOptional.name, "nodehub-beta");
   assert.equal(unsetOptional.queues.producers[0].queue, "nodehub-beta-automation");
@@ -67,37 +84,39 @@ test("beta config requires its own D1 and explicit network policy; production ap
     assert.throws(() => releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_D1_ID: id }), /ISOLATED_D1/);
   }
   for (const ips of [undefined, "[]", '["198.51.100.0/24"]', "true"]) {
-    assert.throws(() => releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_ALLOWED_IPS: ips }), /EXACT_IPS/);
+    assert.throws(() => releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_NETWORK_ACCESS: "exact-ip", NODEHUB_BETA_ALLOWED_IPS: ips }), /EXACT_IPS/);
   }
+  const exactIp = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_NETWORK_ACCESS: "exact-ip", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' });
+  assert.equal(exactIp.vars.NODEHUB_BETA_ALLOWED_IPS, '["198.51.100.7"]');
   const production = releaseConfig(config, "production", sha, {});
   assert.deepEqual(production.vars, { ...config.env.production.vars, NODEHUB_RELEASE_SHA: sha });
   assert.deepEqual(production.d1_databases, config.env.production.d1_databases);
+  assert.deepEqual(production.services, [
+    { binding: "OWNER_COMMUNITY_CONTEXT", service: "nodehub-staging", entrypoint: "OwnerCommunityContext" },
+    { binding: "OWNER_MANUAL_BETA_CONTEXT", service: "nodehub-staging", entrypoint: "OwnerBetaContext" },
+  ]);
   assert.deepEqual(production.queues, config.env.production.queues);
+  assert.deepEqual(production.triggers, config.env.production.triggers);
   assert.equal(production.no_bundle, true);
   assert.equal(production.main, beta.main);
 });
 
 
-test("public beta config needs explicit network policy and retains isolated resources and safety flags", () => {
+test("beta config rejects public ingress and retains isolated resources and safety flags", () => {
   const config = readConfig();
-  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_NETWORK_ACCESS: "public" };
-  const publicBeta = releaseConfig(config, "beta", sha, inputs);
-  assert.equal(publicBeta.vars.NODEHUB_BETA_NETWORK_ACCESS, "public");
-  assert.equal(Object.hasOwn(publicBeta.vars, "NODEHUB_BETA_ALLOWED_IPS"), false);
-  const exactBeta = releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_NETWORK_ACCESS: "exact-ip", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' });
-  const expected = structuredClone(exactBeta);
-  expected.vars.NODEHUB_BETA_NETWORK_ACCESS = "public";
-  delete expected.vars.NODEHUB_BETA_ALLOWED_IPS;
-  assert.deepEqual(publicBeta, expected);
-  for (const mode of ["", "PUBLIC", " public", "1", true]) {
+  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
+  const exactBeta = releaseConfig(config, "beta", sha, inputs);
+  assert.equal(exactBeta.vars.NODEHUB_BETA_NETWORK_ACCESS, "exact-ip");
+  assert.equal(exactBeta.vars.NODEHUB_BETA_ALLOWED_IPS, inputs.NODEHUB_BETA_ALLOWED_IPS);
+  for (const mode of ["public", "", "PUBLIC", " public", "1", true]) {
     assert.throws(() => releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_NETWORK_ACCESS: mode }), /NETWORK_ACCESS_INVALID/);
   }
   assert.throws(() => releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_D1_ID: config.env.production.d1_databases[0].database_id }), /ISOLATED_D1/);
   assert.deepEqual(releaseConfig(config, "production", sha, inputs), releaseConfig(config, "production", sha, {}));
 });
 
-test("public beta config fails closed on unsafe ingress, staging, cron, queue and asset topology", () => {
-  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_NETWORK_ACCESS: "public" };
+test("beta config fails closed on unsafe ingress, staging, cron, queue and asset topology", () => {
+  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
   for (const edit of [
     c => { c.env.beta.workers_dev = true; },
     c => { c.env.beta.preview_urls = true; },
@@ -107,15 +126,18 @@ test("public beta config fails closed on unsafe ingress, staging, cron, queue an
     c => { c.env.beta.queues.consumers = [{ queue: "nodehub-staging-automation" }]; },
     c => { c.env.beta.assets.run_worker_first = false; },
     c => { c.env.beta.vars.UNETWORK_ALLOWED_ORIGINS = "https://staging.unetworknodes.io"; },
-    c => { c.env.beta.vars.UNETWORK_LIVE_MUTATIONS = "1"; },
+    c => { c.env.beta.vars.UNETWORK_LIVE_MUTATIONS = "0"; },
+    c => { c.env.beta.vars.UNETWORK_LIVE_MESSAGING = "1"; },
+    c => { c.env.beta.vars.NODEHUB_LICENSE_PASS_ISSUING = "1"; },
+    c => { c.env.beta.services = []; },
   ]) {
     const config = structuredClone(readConfig());
     edit(config);
     assert.throws(() => releaseConfig(config, "beta", sha, inputs));
   }
-  for (const mode of [undefined, "", "PUBLIC", " public"]) {
+  for (const mode of ["public", "", "PUBLIC", " public"]) {
     const env = { NODEHUB_BETA_D1_ID: inputs.NODEHUB_BETA_D1_ID };
-    if (mode !== undefined) env.NODEHUB_BETA_NETWORK_ACCESS = mode;
+    env.NODEHUB_BETA_NETWORK_ACCESS = mode;
     assert.throws(() => releaseConfig(readConfig(), "beta", sha, env));
   }
 });

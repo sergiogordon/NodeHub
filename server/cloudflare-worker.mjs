@@ -15,7 +15,7 @@ function runtimeFor(env) {
   // Wrangler hands the same env object to every request in an isolate.
   if (cached && cached.env === env) return cached.runtime;
   assertBetaSafety(env);
-  const runtime = createCloudflareRuntime({ env, upstreamFetch: isRestrictedRelease(env) ? betaReadOnlyFetch() : undefined });
+  const runtime = createCloudflareRuntime({ env, upstreamFetch: isRestrictedRelease(env) ? betaReadOnlyFetch(globalThis.fetch, env) : undefined });
   cached = { env, runtime };
   return runtime;
 }

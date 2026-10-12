@@ -41,11 +41,12 @@ export async function assertOwnerBetaCanonicalCutover({ canonicalDb, expectedSou
 /** Fixed owner executor. All native reservations/results remain in the broker's
  * canonical support ledger; beta stores schedule/cursor metadata only. No
  * transport, credentials, independent allowance or activation API is provided. */
-export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releaseSha, manifestSha256, requireBetaSession, discoverUnreadPage, now = Date.now } = {}) {
+export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releaseSha, manifestSha256, requireBetaSession, discoverUnreadPage, executionEnabled = false, now = Date.now } = {}) {
   if (!betaDb?.prepare || !betaDb?.batch || !/^acct_[A-Za-z0-9_-]{32,64}$/.test(betaAccountId ?? "")
     || typeof requireBetaSession !== "function" || typeof discoverUnreadPage !== "function"
+    || typeof executionEnabled !== "boolean"
     || !/^[a-f0-9]{40}$/.test(releaseSha ?? "") || !/^[a-f0-9]{64}$/.test(manifestSha256 ?? "")
-    || typeof broker?.assertSchedulerAuthority !== "function" || typeof broker?.createScheduledNativeRun !== "function") throw new Error("OWNER_BETA_SCHEDULER_DEPENDENCY_INVALID");
+    || executionEnabled && (typeof broker?.assertSchedulerAuthority !== "function" || typeof broker?.createScheduledNativeRun !== "function")) throw new Error("OWNER_BETA_SCHEDULER_DEPENDENCY_INVALID");
   const clock = () => { const value = now(); if (!Number.isSafeInteger(value) || value < 0 || value > 4_102_358_400_000) fail("OWNER_BETA_TIME_INVALID", 500); return value; };
   const stamp = () => new Date(clock()).toISOString();
   const first = (sql, ...args) => betaDb.prepare(sql).bind(...args).first();
@@ -90,6 +91,7 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
     const row = await schedule();
     try {
       const { proof, receipt } = await session();
+      if (!executionEnabled) fail("OWNER_BETA_SCHEDULER_DISABLED");
       const auth = await authority(proof, row?.enabled === 1 ? row.cutover_revision : null);
       if (row?.enabled === 1 && proof.id !== row.session_id) fail("OWNER_BETA_SESSION_CHANGED", 401);
       if (row?.enabled === 1 && receipt.revision !== row.acceptance_revision) fail("OWNER_BETA_TERMS_CHANGED", 403);
@@ -100,6 +102,7 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
   async function setSchedule(command) {
     if (!command || Object.keys(command).length !== 3 || Object.keys(command).some(key => !["enabled", "expectedRevision", "mutationId"].includes(key))
       || typeof command.enabled !== "boolean" || command.expectedRevision !== null && !UUID.test(command.expectedRevision ?? "") || !UUID.test(command.mutationId ?? "")) fail("OWNER_BETA_SCHEDULE_INVALID", 400);
+    if (command.enabled && !executionEnabled) fail("OWNER_BETA_SCHEDULER_DISABLED");
     const { proof, receipt } = await session({ requireConsent: command.enabled });
     const old = await schedule();
     if (!command.enabled && !old) return present(null);
@@ -145,6 +148,7 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
 
   async function tick({ scheduledTime = clock() } = {}) {
     if (!Number.isSafeInteger(scheduledTime) || Math.abs(scheduledTime - clock()) > 15 * 60_000) fail("OWNER_BETA_TICK_INVALID", 400);
+    if (!executionEnabled) return { state: "disabled", processed: 0 };
     const row = await schedule();
     if (!row?.enabled) return { state: "disabled", processed: 0 };
     await guard(row);

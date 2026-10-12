@@ -70,6 +70,7 @@ export function createOwnerBetaContext({ env, fetchImpl = fetch, now = Date.now 
     const db = typeof env.DB.withSession === 'function' ? env.DB.withSession('first-primary') : env.DB;
     return createOwnerBetaScheduler({ betaDb: db, betaAccountId: initial.proof.betaAccountId,
       releaseSha: env.OWNER_BETA_SOURCE_SHA, manifestSha256: env.OWNER_BETA_MANIFEST_SHA256, now, requireBetaSession: checked,
+      executionEnabled: env.NODEHUB_BETA_SCHEDULER_ENABLED === '1',
       broker: {
         async assertSchedulerAuthority(proof, options) {
           const value = await get(proof);

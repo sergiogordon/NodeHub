@@ -4,7 +4,14 @@ import worker from "./cloudflare-worker.mjs";
 import { BETA_ORIGIN, assertBetaSafety, betaReadOnlyFetch, betaRequestGate, normalizeExactIp } from "./beta-policy.mjs";
 import { readConfig } from "../scripts/release-artifact.mjs";
 
-const safe = { ...readConfig().env.beta.vars, NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7","2001:db8::7"]' };
+const safe = {
+  ...readConfig().env.beta.vars,
+  NODEHUB_BETA_NETWORK_ACCESS: "exact-ip",
+  NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7","2001:db8::7"]',
+  OWNER_BETA_API: Object.fromEntries(["status", "setTesting", "create", "get", "feedback", "copied", "scheduleStatus", "setSchedule"].map(method => [method, () => {}])),
+  OWNER_BETA_OCR: { profile() {}, authorize() {}, extract() {} },
+  OWNER_COMMUNITY_API: { generate() {} },
+};
 const request = (path = "/", ip = "198.51.100.7", headers = {}) => new Request(BETA_ORIGIN + path, { headers: { ...(ip ? { "cf-connecting-ip": ip } : {}), ...headers } });
 
 test("beta gates every path before assets, DB, auth and health are initialized", async () => {
@@ -35,11 +42,25 @@ test("exact IPv4/IPv6 gate rejects spoofing, missing policy and alternate hosts"
   assert.equal(normalizeExactIp("255.255.255.256"), null);
 });
 
-test("beta refuses unsafe flags and cannot run background work", async () => {
+test("beta requires the real owner RPCs and keeps sends, delivery, License Pass and scheduling gated", async () => {
   assert.doesNotThrow(() => assertBetaSafety(safe));
-  for (const key of ["UNETWORK_LIVE_MUTATIONS", "NODEHUB_REVIEWED_MESSAGING", "SUPPORT_ASSIST_SELF_SERVICE", "NODEHUB_ACCOUNT_SETTINGS_ENABLED", "NODEHUB_PUBLIC_DEMO", "NODEHUB_COMMUNITY_BACKGROUND", "NODEHUB_LICENSE_PASS_ISSUING"]) {
-    assert.throws(() => assertBetaSafety({ ...safe, [key]: "1" }), /BETA_UNSAFE/);
-  }
+  assert.doesNotThrow(() => assertBetaSafety({ ...safe, UNETWORK_LIVE_MUTATIONS: "1", NODEHUB_ACCOUNT_SETTINGS_ENABLED: "1", SUPPORT_ASSIST_SELF_SERVICE: "1" }));
+  for (const [key, value] of [
+    ["UNETWORK_LIVE_MESSAGING", "1"], ["NODEHUB_REVIEWED_MESSAGING", "1"],
+    ["NODEHUB_PUBLIC_DEMO", "1"], ["NODEHUB_COMMUNITY_BACKGROUND", "1"],
+    ["NODEHUB_COMMUNITY_DELIVERY", "1"], ["NODEHUB_COMMUNITY_EXECUTOR_APPROVED", "1"],
+    ["NODEHUB_LICENSE_PASS_ISSUING", "1"], ["NODEHUB_LICENSE_PASS_WRITES_FROZEN", "0"],
+    ["BFF_LOCAL_AUTH", "1"], ["BFF_DEMO_SESSION", "1"], ["NODEHUB_BETA_SCHEDULER_ENABLED", "1"],
+    ["NODEHUB_COMMUNITY_DEFAULT_TENANT_ID", "acct_0a61587b405e4210b9fce96dbf3b498b"],
+    ["NODEHUB_COMMUNITY_REVIEW_TENANT_ID", "acct_0a61587b405e4210b9fce96dbf3b498b"],
+  ]) assert.throws(() => assertBetaSafety({ ...safe, [key]: value }), /BETA_UNSAFE/);
+  assert.throws(() => assertBetaSafety({ ...safe, OWNER_BETA_API: undefined }), /BETA_UNSAFE/);
+  assert.throws(() => assertBetaSafety({ ...safe, OWNER_BETA_OCR: undefined }), /BETA_UNSAFE/);
+  assert.throws(() => assertBetaSafety({ ...safe, OWNER_COMMUNITY_API: undefined }), /BETA_UNSAFE/);
+  assert.throws(() => assertBetaSafety({ ...safe, SUPPORT_KNOWLEDGE_TEXT_ONLY: "1" }), /BETA_UNSAFE/);
+  assert.throws(() => assertBetaSafety({ ...safe, OWNER_BETA_CONTEXT_72H_ENABLED: "0" }), /BETA_UNSAFE/);
+  assert.throws(() => assertBetaSafety({ ...safe, GOOGLE_VISION_SERVICE_ACCOUNT_JSON: "must-not-be-in-beta" }), /BETA_UNSAFE/);
+  assert.throws(() => assertBetaSafety({ ...safe, OWNER_BETA_API: { status() {} } }), /BETA_UNSAFE/);
   await worker.scheduled({}, safe, {});
   let retry;
   await worker.queue({ retryAll(value) { retry = value; } }, safe, {});
@@ -75,27 +96,51 @@ test("beta preserves reviewed POST reads and wallet auth but sends nothing for w
   await assert.rejects(betaReadOnlyFetch(async () => new Response(null, { status: 302 }))("https://api.unityedge.io/auth/v1/user"), /PROVIDER_REDIRECT_BLOCKED/);
 });
 
+test("exact-IP owner profile permits only the three reviewed settings RPCs", async () => {
+  const calls = [], env = { ...safe };
+  const fetchImpl = betaReadOnlyFetch(async (input, init) => { calls.push({ path: new URL(input).pathname, method: init.method }); return Response.json({}); }, env);
+  for (const path of ["wallet_settings_save", "licenses_update_license_alias", "licenses_save_license_settings"]) {
+    assert.equal((await fetchImpl(`https://api.unityedge.io/rest/v1/rpc/${path}`, { method: "POST" })).status, 200);
+  }
+  const before = calls.length;
+  for (const path of ["messaging_message_send", "licenses_update_license", "licenses_create_license_pass", "licenses_save_settings"]) {
+    await assert.rejects(fetchImpl(`https://api.unityedge.io/rest/v1/rpc/${path}`, { method: "POST" }), /BETA_UPSTREAM_WRITE_FORBIDDEN/);
+  }
+  assert.equal(calls.length, before);
+  for (const changed of [
+    { NODEHUB_RELEASE_CHANNEL: "production" },
+    { UNETWORK_LIVE_MESSAGING: "1" },
+    { NODEHUB_LICENSE_PASS_ISSUING: "1" },
+    { OWNER_BETA_API: undefined },
+    { OWNER_BETA_OCR: undefined },
+    { OWNER_COMMUNITY_API: undefined },
+  ]) {
+    await assert.rejects(betaReadOnlyFetch(async () => Response.json({}), { ...env, ...changed })("https://api.unityedge.io/rest/v1/rpc/wallet_settings_save", { method: "POST" }), /BETA_UPSTREAM_WRITE_FORBIDDEN/);
+  }
+});
 
-test("public beta network policy preserves host, Worker and configuration boundaries", async () => {
-  const publicEnv = { ...safe, NODEHUB_BETA_NETWORK_ACCESS: "public", NODEHUB_BETA_ALLOWED_IPS: undefined };
-  for (const ip of [null, "198.51.100.8", "2001:db8::8"]) {
-    for (const path of ["/", "/api/session", "/api/account/status", "/api/licenses/messaging/broadcast/audience"]) {
-      assert.equal(betaRequestGate(request(path, ip), publicEnv), null);
-    }
-  }
-  assert.equal(betaRequestGate(request("/", null, { "cf-worker": "unetworknodes.io" }), publicEnv).status, 403);
+
+test("beta rejects public ingress and retains exact-IP, host and Worker boundaries", async () => {
+  const betaEnv = { ...safe };
+  assert.equal(betaRequestGate(request(), betaEnv), null);
+  assert.equal(betaRequestGate(request("/", "198.51.100.8"), betaEnv).status, 403);
+  assert.equal(betaRequestGate(request("/", null), betaEnv).status, 403);
+  assert.equal(betaRequestGate(request("/", null, { "cf-worker": "unetworknodes.io" }), betaEnv).status, 403);
   for (const origin of ["http://beta.unetworknodes.io", "https://staging.unetworknodes.io", "https://preview.example.workers.dev"]) {
-    assert.equal(betaRequestGate(new Request(origin), publicEnv).status, 403);
+    assert.equal(betaRequestGate(new Request(origin), betaEnv).status, 403);
   }
-  assert.equal(betaRequestGate(request(), { ...publicEnv, NODEHUB_RELEASE_CHANNEL: undefined }).status, 403);
-  for (const mode of ["", "PUBLIC", " public", "1", true]) {
+  assert.equal(betaRequestGate(request(), { ...betaEnv, NODEHUB_RELEASE_CHANNEL: undefined }).status, 403);
+  for (const mode of ["public", "", "PUBLIC", " public", "1", true]) {
     assert.equal(betaRequestGate(request(), { ...safe, NODEHUB_BETA_NETWORK_ACCESS: mode }).status, 503);
   }
-  for (const key of ["BFF_LOCAL_AUTH", "BFF_DEMO_SESSION", "UNETWORK_LIVE_MUTATIONS", "UNETWORK_LIVE_MESSAGING", "NODEHUB_PUBLIC_DEMO", "NODEHUB_COMMUNITY_BACKGROUND", "SUPPORT_ASSIST_SELF_SERVICE"]) {
-    assert.throws(() => assertBetaSafety({ ...publicEnv, [key]: "1" }), /BETA_UNSAFE/);
-  }
-  await worker.scheduled({}, publicEnv, {});
+  for (const [key, value] of [
+    ["BFF_LOCAL_AUTH", "1"], ["BFF_DEMO_SESSION", "1"], ["UNETWORK_LIVE_MESSAGING", "1"],
+    ["NODEHUB_PUBLIC_DEMO", "1"], ["NODEHUB_COMMUNITY_BACKGROUND", "1"],
+    ["NODEHUB_COMMUNITY_DELIVERY", "1"], ["NODEHUB_COMMUNITY_EXECUTOR_APPROVED", "1"],
+    ["SUPPORT_ASSIST_SELF_SERVICE", "2"],
+  ]) assert.throws(() => assertBetaSafety({ ...betaEnv, [key]: value }), /BETA_UNSAFE/);
+  await worker.scheduled({}, betaEnv, {});
   let retry;
-  await worker.queue({ retryAll(value) { retry = value; } }, publicEnv, {});
+  await worker.queue({ retryAll(value) { retry = value; } }, betaEnv, {});
   assert.deepEqual(retry, { delaySeconds: 3600 });
 });

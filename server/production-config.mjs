@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { isAbsoluteStorageFilePath } from "./storage/file-path.mjs";
 import { assertDurableStoresForPublicHosting } from "./storage/readiness.mjs";
+import { betaOwnerWritesEnabled } from "./beta-policy.mjs";
 
 const NODE_DEPLOYMENT = "single-process";
 const CLOUDFLARE_DEPLOYMENT = "cloudflare-workers";
@@ -32,11 +33,11 @@ export function assertProductionConfig(env, config, { durableStores = {} } = {})
   const origin = new URL(config.allowedOrigins[0]);
   if (origin.protocol !== "https:" || isLoopback(origin.hostname)) throw new Error("PRODUCTION_HTTPS_REQUIRED");
 
-  // Public hosting stays read-only. Source-controlled command entries and an
-  // environment flag are not sufficient authority to send a provider mutation
-  // from a production Worker; live writes remain a loopback-only seam until the
-  // provider idempotency and readback contract is approved separately.
-  if (config.demoSessionEnabled || config.localAuthEnabled || config.messagingLiveAccepted || config.providerWritesOptedIn) throw new Error("PRODUCTION_WRITE_OR_DEMO_MODE_FORBIDDEN");
+  // Production stays read-only. Beta can opt into its three wallet-owned
+  // settings mutations only with the complete owner feature profile; the beta
+  // transport separately allowlists those exact upstream RPC paths.
+  if (config.demoSessionEnabled || config.localAuthEnabled || config.messagingLiveAccepted
+    || config.providerWritesOptedIn && !betaOwnerWritesEnabled(env)) throw new Error("PRODUCTION_WRITE_OR_DEMO_MODE_FORBIDDEN");
 
   if (deployment === CLOUDFLARE_DEPLOYMENT) {
     const db = env.DB;

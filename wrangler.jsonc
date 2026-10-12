@@ -56,11 +56,16 @@
     "UNETWORK_ALLOWED_ORIGINS": "http://localhost:8787,http://127.0.0.1:8787"
   },
   "env": {
-    // Beta is denied until the owner confirms exact IPs and its own D1.
-    // Never bind production data/secrets; staging remains a retired deny-all shape.
+    // Owner UI features call named, owner-scoped entrypoints on the existing
+    // production Worker. Production secrets and D1 remain there. Scheduled
+    // execution, external delivery and License Pass issuing stay disabled.
     "beta": {
       "main": "server/owner-beta-application-worker.mjs",
-      "services": [{ "binding": "OWNER_BETA_API", "service": "nodehub-owner-beta-api", "entrypoint": "OwnerBetaApi" }],
+      "services": [
+        { "binding": "OWNER_BETA_API", "service": "nodehub", "entrypoint": "OwnerManualDraftApi" },
+        { "binding": "OWNER_BETA_OCR", "service": "nodehub", "entrypoint": "OwnerBetaOCR" },
+        { "binding": "OWNER_COMMUNITY_API", "service": "nodehub", "entrypoint": "OwnerCommunityApi" }
+      ],
       "name": "nodehub-beta",
       "workers_dev": false,
       "preview_urls": false,
@@ -77,16 +82,27 @@
         "NODEHUB_RELEASE_CHANNEL": "beta",
         "BFF_MODE": "live",
         "UNETWORK_ALLOWED_ORIGINS": "https://beta.unetworknodes.io",
-        "NODEHUB_BETA_ALLOWED_IPS": "[]",
-        "UNETWORK_LIVE_MUTATIONS": "0",
+        "NODEHUB_BETA_NETWORK_ACCESS": "exact-ip",
+        "UNETWORK_LIVE_MUTATIONS": "1",
         "UNETWORK_LIVE_MESSAGING": "0",
         "NODEHUB_REVIEWED_MESSAGING": "0",
-        "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "0",
+        "NODEHUB_ACCOUNT_SETTINGS_ENABLED": "1",
         "NODEHUB_PUBLIC_DEMO": "0",
-        "SUPPORT_ASSIST_SELF_SERVICE": "0",
-        "SUPPORT_KNOWLEDGE_TEXT_ONLY": "1",
+        "BFF_LOCAL_AUTH": "0",
+        "BFF_DEMO_SESSION": "0",
+        "SUPPORT_ASSIST_SELF_SERVICE": "1",
+        "SUPPORT_KNOWLEDGE_TEXT_ONLY": "0",
+        "OWNER_BETA_OCR_ENABLED": "1",
+        "OWNER_COMMUNITY_GENERATION": "1",
+        "OWNER_BETA_CONTEXT_72H_ENABLED": "1",
+        "NODEHUB_BETA_SCHEDULER_ENABLED": "0",
+        "NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_16cf963c3e7d43ec9c9fb174de9b232c",
+        "NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_16cf963c3e7d43ec9c9fb174de9b232c",
         "NODEHUB_COMMUNITY_BACKGROUND": "0",
-        "NODEHUB_LICENSE_PASS_ISSUING": "0"
+        "NODEHUB_COMMUNITY_DELIVERY": "0",
+        "NODEHUB_COMMUNITY_EXECUTOR_APPROVED": "0",
+        "NODEHUB_LICENSE_PASS_ISSUING": "0",
+        "NODEHUB_LICENSE_PASS_WRITES_FROZEN": "1"
       },
       "triggers": {
         "crons": []
@@ -143,9 +159,17 @@
           "custom_domain": true
         }
       ],
+      "services": [
+        { "binding": "OWNER_COMMUNITY_CONTEXT", "service": "nodehub-staging", "entrypoint": "OwnerCommunityContext" },
+        { "binding": "OWNER_MANUAL_BETA_CONTEXT", "service": "nodehub-staging", "entrypoint": "OwnerBetaContext" }
+      ],
       "vars": {
         "NODE_ENV": "production",
         "NODEHUB_DEPLOYMENT": "cloudflare-workers",
+        "OWNER_MANUAL_BETA_ENABLED": "1",
+        "OWNER_BETA_OCR_ENABLED": "1",
+        "OWNER_COMMUNITY_GENERATION": "1",
+        "OWNER_BETA_CONTEXT_72H_ENABLED": "1",
         "NODEHUB_LICENSE_PASS_WRITES_FROZEN": "1",
         "BFF_MODE": "live",
         "NODEHUB_PUBLIC_DEMO": "1",

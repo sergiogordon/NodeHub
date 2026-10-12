@@ -51,7 +51,7 @@ async function harness(t, { resumed = true } = {}) {
   for (const db of [canonicalDb, betaDb]) db.exec(readMigrationSql());
   betaDb.exec(readFileSync(new URL('../owner-beta-migrations/beta/0034_owner_beta_context_consent.sql',import.meta.url),'utf8'));
   t.after(() => { canonicalDb.close(); betaDb.close(); });
-  const state = { now: TIME, calls: [], modelPackets: [], tone: true, modelMode: 'safe', onFetch: null, conversationSubject: OWNER.subjectId, licenseWallet: OWNER.walletAddress, messageId: 'local-question' };
+  const state = { now: TIME, calls: [], modelPackets: [], tone: true, modelMode: 'safe', onFetch: null, conversationSubject: OWNER.subjectId, licenseWallet: OWNER.walletAddress, messageId: 'local-question', schedule: { enabled: true, revision: randomUUID() } };
   const now = () => state.now, stamp = new Date(TIME - 1000).toISOString();
   for (const [db, id] of [[canonicalDb, OWNER.tenantId], [betaDb, BETA_ID]]) await db.prepare("INSERT INTO accounts(id,unetwork_subject,wallet_address,plan_id,created_at,updated_at) VALUES(?,?,?,'pilot',?,?)").bind(id, OWNER.subjectId, OWNER.walletAddress, stamp, stamp).run();
   const org = 'org_' + '33'.repeat(16);
@@ -110,7 +110,21 @@ async function harness(t, { resumed = true } = {}) {
   const control = async body => { const proof = await proofs.authorize(credentials, OWNER); const row = await betaDb.prepare('SELECT updated_at FROM sessions WHERE id=?').bind(proof.sessionId).first(); const pinned={...proof,sessionUpdatedAt:row.updated_at};return body?.action==='context_consent'?changeOwnerBetaContextConsent(betaDb,pinned,body,now):body?.action==='context_finalize'?finalizeOwnerBetaContext(betaDb,pinned,body,now):changeOwnerBetaTesting(betaDb,pinned,body,now); };
   await control({action:'context_consent',decision:'accept',expectedRevision:null,mutationId:randomUUID(),disclosureVersion:BETA_CONTEXT_DISCLOSURE.version,disclosureHash:BETA_CONTEXT_DISCLOSURE_HASH});
   if (resumed) await control({ paused: false, expectedRevision: null, mutationId: randomUUID() });
-  const context = { setTesting: (_credentials, _owner, body) => control(body), snapshot: () => betaKnowledge.snapshot({ ...OWNER, tenantId: BETA_ID }) };
+  const context = {
+    setTesting: (_credentials, _owner, body) => control(body),
+    snapshot: () => betaKnowledge.snapshot({ ...OWNER, tenantId: BETA_ID }),
+    scheduleStatus: async (_credentials, owner) => {
+      assert.equal(owner.tenantId, OWNER.tenantId);
+      return { ...state.schedule, executionContext: 'owner-beta-native', nextMessageRun: null, scheduleTimezone: 'America/Chicago', executionAvailable: false, executionGateCode: 'OWNER_BETA_SCHEDULER_DISABLED' };
+    },
+    setSchedule: async (_credentials, owner, body) => {
+      assert.equal(owner.tenantId, OWNER.tenantId);
+      if (body.enabled) throw Object.assign(new Error('disabled'), { code: 'OWNER_BETA_SCHEDULER_DISABLED' });
+      if (body.expectedRevision !== state.schedule.revision) throw Object.assign(new Error('changed'), { code: 'OWNER_BETA_SCHEDULE_CHANGED' });
+      state.schedule = { enabled: false, revision: randomUUID() };
+      return state.schedule;
+    },
+  };
   const api = () => createOwnerManualApi({ canonicalDb, betaDb, storageKey: CANONICAL_KEY, knowledgeCapability: context, fetchImpl, now });
   const stores = createOwnerManualCanonicalStores({ db: canonicalDb, storageKey: CANONICAL_KEY, now, betaAccountId: BETA_ID });
   return { api, control, canonicalDb, betaDb, state, stores, canonicalKnowledge, betaKnowledge, production: createD1SupportBrainStore({ db: canonicalDb, storageKey: CANONICAL_KEY }), async settings(patch = {}) { const previous = settings.revision; settings = { ...settings, ...patch, revision: randomUUID() }; await settingsStore.save(OWNER.tenantId, OWNER.subjectId, previous, settings); }, count: async () => (await stores.counts()).total };
@@ -119,12 +133,35 @@ async function harness(t, { resumed = true } = {}) {
 test('native two-database broker status is token-free and current Terms authorize Google-declined access', async t => {
   const h = await harness(t), status = await h.api().status(credentials);
   assert.equal(status.enabled, true); assert.equal(status.keyConfigured, true); assert.equal(status.usedRuns, 0); assert.equal(status.remainingRuns, 50);
-  assert.equal(status.terms.maxRuns, 50); assert.equal(status.terms.maxDailyRuns, 10); assert.equal(status.schedulerConnected, false);
+  assert.equal(status.terms.maxRuns, 50); assert.equal(status.terms.maxDailyRuns, 10); assert.equal(status.schedulerConnected, true);
   assert.ok(status.canonicalKnowledgeRevision); assert.ok(status.privateBetaKnowledgeRevision);
   assert.doesNotMatch(JSON.stringify(status), /synthetic-transient|sk-local|ciphertext|accessToken|storageKey/);
   assert.ok(h.state.calls.every(c => c.route === 'user'));
   await receipt(h.betaDb, new Date(TIME - 1000).toISOString(), { action: 'revoke_google', decision: 'revoked', retain: true });
   assert.equal((await h.api().status(credentials)).enabled, false, 'A changed base acceptance revision needs fresh separate beta scope');
+});
+
+test('owner can inspect and clear stale schedule metadata without current Terms while execution stays disabled', async t => {
+  for (const consentState of ['missing', 'outdated']) {
+    const h = await harness(t);
+    if (consentState === 'missing') await h.betaDb.prepare('DELETE FROM account_acceptance').run();
+    else await h.betaDb.prepare("UPDATE account_acceptance SET terms_version='old'").run();
+    const status = await h.api().scheduleStatus(credentials);
+    assert.equal(status.enabled, true);
+    assert.equal(status.executionAvailable, false);
+    assert.equal(status.executionGateCode, 'OWNER_BETA_SCHEDULER_DISABLED');
+    assert.equal(status.nextMessageRun, null);
+
+    const disabled = await h.api().setSchedule(credentials, { enabled: false, expectedRevision: status.revision, mutationId: randomUUID() });
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.executionAvailable, false);
+    assert.equal(disabled.executionGateCode, 'OWNER_BETA_SCHEDULER_DISABLED');
+    assert.equal(disabled.nextMessageRun, null);
+    await assert.rejects(() => h.api().setSchedule(credentials, { enabled: true, expectedRevision: disabled.revision, mutationId: randomUUID() }), { code: 'OWNER_BETA_ACCEPTANCE_REQUIRED' });
+    assert.throws(() => h.api().setSchedule(credentials, { enabled: false, expectedRevision: null, mutationId: 'invalid' }), { code: 'OWNER_BETA_SCHEDULE_INVALID' });
+  }
+  const current = await harness(t), status = await current.api().scheduleStatus(credentials);
+  await assert.rejects(() => current.api().setSchedule(credentials, { enabled: true, expectedRevision: status.revision, mutationId: randomUUID() }), { code: 'OWNER_BETA_SCHEDULER_DISABLED' });
 });
 
 test('real native target/conversation plus encrypted policies produce copy-only reviewed draft; replay and restart never reserve twice', async t => {

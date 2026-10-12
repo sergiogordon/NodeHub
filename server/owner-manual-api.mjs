@@ -20,6 +20,22 @@ import { ownerBetaSafeFetch } from './owner-beta-safe-fetch.mjs';
 const fail = (code, status = 503) => new ProviderError(code, status);
 const modelUrls = new Set(['https://api.openai.com/v1/responses', 'https://api.openai.com/v1/responses/input_tokens']);
 const shape = (body, keys) => body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).every(k => keys.includes(k));
+const SCHEDULE_UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+function ownerBetaScheduleStatus(value) {
+  const keys = ['enabled', 'revision', 'executionContext', 'nextMessageRun', 'scheduleTimezone', 'executionAvailable', 'executionGateCode', 'cutoverRevision'];
+  if (!shape(value, keys) || typeof value.enabled !== 'boolean'
+    || !(value.revision === null || typeof value.revision === 'string' && SCHEDULE_UUID.test(value.revision))
+    || value.executionContext !== 'owner-beta-native'
+    || !(value.nextMessageRun === null || typeof value.nextMessageRun === 'string' && Number.isFinite(Date.parse(value.nextMessageRun)))
+    || value.scheduleTimezone !== 'America/Chicago' || typeof value.executionAvailable !== 'boolean'
+    || !(value.executionGateCode === null || typeof value.executionGateCode === 'string' && /^[A-Z0-9_]{1,96}$/.test(value.executionGateCode))
+    || value.executionAvailable && value.executionGateCode !== null
+    || !value.executionAvailable && (value.executionGateCode === null || value.nextMessageRun !== null)
+    || value.cutoverRevision !== undefined && (typeof value.cutoverRevision !== 'string' || !SCHEDULE_UUID.test(value.cutoverRevision))) {
+    throw fail('OWNER_BETA_SCHEDULE_INVALID', 502);
+  }
+  return value;
+}
 
 /** Internal factory only. Public RPC exposes an explicit command allowlist and
  * receives no database, transport, settings runtime or arbitrary URL method. */
@@ -28,7 +44,7 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
   const readFetch = betaReadOnlyFetch(safeFetch);
   const request = createProviderHttp({ redactTransportErrors: true, fetchImpl: readFetch });
   const proofService = createOwnerBetaSessionProof({ db: betaDb, requestUser: createProviderHttp({ redactTransportErrors: true, fetchImpl: readFetch, maxBytes: 65536 }), now });
-  async function operation(credentials, command, { runId = null, drafting = false } = {}) {
+  async function operation(credentials, command, { runId = null, drafting = false, identityOnly = false } = {}) {
     let current, durableGuard = async () => {}, settings, validateResult;
     const storeGuard = async ({ operation: writeOperation } = {}) => {
       if (!current) throw fail('OWNER_BETA_PROOF_REQUIRED', 403);
@@ -41,7 +57,7 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
       await current();
     } });
     const owner = await stores.resolveOwner();
-    const proof = await proofService.authorize(credentials, owner);
+    const proof = await (identityOnly ? proofService.authorizeIdentity : proofService.authorize)(credentials, owner);
     const contextConsent = drafting ? await assertOwnerBetaContextConsent(betaDb,proof,null,now) : null;
     const testing = drafting ? await assertOwnerBetaTesting(betaDb, proof.betaAccountId, null, now) : null;
     const dispatchGuard = async () => { if (drafting) await assertOwnerBetaTesting(betaDb, proof.betaAccountId, testing.revision, now); };
@@ -58,7 +74,10 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
         await assertOwnerBetaContextConsent(betaDb,proof,value.contextConsent.revision,now);
       }
     };
-    current = async () => { await stores.assertOwner(session); await proofService.assertCurrent(proof, owner); };
+    current = async () => {
+      await stores.assertOwner(session);
+      await (identityOnly ? proofService.assertCurrentIdentity : proofService.assertCurrent)(proof, owner);
+    };
     const privateSnapshot = async () => {
       if (!knowledgeCapability?.snapshot) throw fail('OWNER_BETA_KNOWLEDGE_NOT_CONNECTED');
       await current();
@@ -141,19 +160,42 @@ export function createOwnerManualApi({ canonicalDb, betaDb, storageKey, knowledg
     }
     return result;
   }
+  async function scheduleStatus(credentials, owner) {
+    if (typeof knowledgeCapability?.scheduleStatus !== 'function') throw fail('OWNER_BETA_SCHEDULER_UNAVAILABLE');
+    return ownerBetaScheduleStatus(await knowledgeCapability.scheduleStatus(credentials, owner));
+  }
   return Object.freeze({
     status: credentials => operation(credentials, async c => {
       const contextConsent=await readOwnerBetaContextConsent(betaDb,c.proof,now,{allowUnavailable:true});
       const testing = await readOwnerBetaTesting(betaDb, c.proof.betaAccountId, now);
       const status = await c.settings.status(c.session), canonical = await c.knowledge.snapshot(c.session), beta = await c.privateSnapshot();
+      const scheduler = typeof knowledgeCapability?.scheduleStatus === 'function'
+        ? await scheduleStatus(credentials, c.owner) : null;
+      const schedulerConnected = scheduler?.executionContext === 'owner-beta-native'
+        && typeof scheduler.executionAvailable === 'boolean';
       return { testing, contextConsent, enabled: status.enabled && contextConsent.accepted, keyConfigured: status.keyConfigured, usedRuns: status.usedRuns, remainingRuns: status.remainingRuns, terms: { ...status.terms, maxDailyRuns: 10 },
-        settingsRevision: status.revision, canonicalKnowledgeRevision: canonical.tenantRevisionId, privateBetaKnowledgeRevision: beta.tenantRevisionId, schedulerConnected: false };
+        settingsRevision: status.revision, canonicalKnowledgeRevision: canonical.tenantRevisionId, privateBetaKnowledgeRevision: beta.tenantRevisionId, schedulerConnected };
     }),
     setTesting: (credentials, body) => operation(credentials, async c => {
       if (typeof knowledgeCapability?.setTesting !== 'function') throw fail('OWNER_BETA_TESTING_UNAVAILABLE');
       await c.current();
       return knowledgeCapability.setTesting(credentials, c.owner, body);
     }),
+    scheduleStatus: credentials => operation(credentials, async c => {
+      await c.current();
+      return scheduleStatus(credentials, c.owner);
+    }, { identityOnly: true }),
+    setSchedule: (credentials, body) => {
+      if (!shape(body, ['enabled', 'expectedRevision', 'mutationId']) || Object.keys(body).length !== 3
+        || typeof body.enabled !== 'boolean' || !(body.expectedRevision === null || typeof body.expectedRevision === 'string' && SCHEDULE_UUID.test(body.expectedRevision))
+        || typeof body.mutationId !== 'string' || !SCHEDULE_UUID.test(body.mutationId)) throw fail('OWNER_BETA_SCHEDULE_INVALID', 400);
+      return operation(credentials, async c => {
+        if (typeof knowledgeCapability?.setSchedule !== 'function') throw fail('OWNER_BETA_SCHEDULER_UNAVAILABLE');
+        await c.current();
+        await knowledgeCapability.setSchedule(credentials, c.owner, body);
+        return scheduleStatus(credentials, c.owner);
+      }, { identityOnly: !body.enabled });
+    },
     create: (credentials, body) => {
       parseSupportRunCreate(body);
       if (body.idempotencyKey.startsWith('owner-beta-v1:')) throw fail('OWNER_BETA_MANUAL_KEY_INVALID', 400);

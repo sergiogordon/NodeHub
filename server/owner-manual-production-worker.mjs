@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 export { OwnerBetaOCR } from './owner-beta-ocr-worker.mjs';
+export { OwnerCommunityApi } from './broadcast-community-production-worker.mjs';
 import productionWorker from './cloudflare-worker.mjs';
 import { createOwnerManualApi } from './owner-manual-api.mjs';
 import { ownerBetaRpcCall, ownerBetaRpcReply } from './owner-beta-rpc.mjs';
@@ -24,16 +25,20 @@ function manualApi(env) {
     knowledgeCapability: {
       snapshot: (...args) => ownerBetaRpcCall(env.OWNER_MANUAL_BETA_CONTEXT, 'snapshot', ...args),
       setTesting: (...args) => ownerBetaRpcCall(env.OWNER_MANUAL_BETA_CONTEXT, 'setTesting', ...args),
+      scheduleStatus: (...args) => ownerBetaRpcCall(env.OWNER_MANUAL_BETA_CONTEXT, 'scheduleStatus', ...args),
+      setSchedule: (...args) => ownerBetaRpcCall(env.OWNER_MANUAL_BETA_CONTEXT, 'setSchedule', ...args),
     },
   });
 }
 const invoke = (env, method, ...args) => ownerBetaRpcReply(() => manualApi(env)[method](...args));
 
 export class OwnerManualDraftApi extends WorkerEntrypoint {
-  setTesting(credentials, body) { return invoke(this.env, 'setTesting', credentials, body); }
   status(credentials) { return invoke(this.env, 'status', credentials); }
+  setTesting(credentials, body) { return invoke(this.env, 'setTesting', credentials, body); }
   create(credentials, body) { return invoke(this.env, 'create', credentials, body); }
   get(credentials, runId) { return invoke(this.env, 'get', credentials, runId); }
   feedback(credentials, runId, body) { return invoke(this.env, 'feedback', credentials, runId, body); }
   copied(credentials, runId) { return invoke(this.env, 'copied', credentials, runId); }
+  scheduleStatus(credentials) { return invoke(this.env, 'scheduleStatus', credentials); }
+  setSchedule(credentials, body) { return invoke(this.env, 'setSchedule', credentials, body); }
 }
