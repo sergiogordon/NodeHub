@@ -2,12 +2,13 @@
 /**
  * Read-only beta acceptance evidence helpers.
  *
- * Allowed-egress acceptance checks the canonical beta release SHA through the
- * live health response header. Outsider denial is a separate check: it does
- * not claim source lineage and requires a caller assertion, backed by fresh
- * authorized read-only config evidence, for the supplied exact-IP list. This
- * helper does not verify Cloudflare authorization state. Alternate origins are
- * never returned or logged; receipts identify them only by index and SHA-256.
+ * Read-only acceptance checks the canonical beta release SHA through the live
+ * health response header, protects anonymous account routes, and checks every
+ * alternate origin. The public mode additionally requires caller assertions
+ * backed by fresh read-only evidence that the test egress is outside the
+ * legacy exact-IP allowlist. This helper does not verify Cloudflare settings
+ * or authorization state. Alternate origins and all IP values are never
+ * returned or logged; receipts identify them only by hashes.
  */
 
 import assert from "node:assert/strict";
@@ -66,8 +67,14 @@ function versionOrigin({ versionId, versionPrefix, workerName, workersSubdomain,
 }
 
 function readEvidence({
+  networkAccess = "exact-ip",
   allowedIps,
   allowedIpsAuthorized,
+  legacyAllowedIps,
+  legacyAllowedIpsAuthorized,
+  publicPolicyConfirmed,
+  outsideLegacyIp,
+  outsideLegacyIpObserved,
   alternateOrigins,
   alternateOriginsComplete,
   betaWorkerName,
@@ -78,11 +85,44 @@ function readEvidence({
   currentVersionId,
   currentVersionPrefix,
 }) {
-  assert.ok(Array.isArray(allowedIps) && allowedIps.length > 0 && allowedIps.length <= 4, "BETA_EXACT_IP_EVIDENCE_REQUIRED");
-  assert.equal(allowedIpsAuthorized, true, "BETA_EXACT_IP_AUTHORIZATION_REQUIRED");
-  const normalizedIps = allowedIps.map(normalizeExactIp);
-  assert.ok(normalizedIps.every(Boolean), "BETA_EXACT_IP_EVIDENCE_INVALID");
-  assert.equal(new Set(normalizedIps).size, normalizedIps.length, "BETA_EXACT_IP_EVIDENCE_DUPLICATE");
+  let networkEvidence;
+  if (networkAccess === "exact-ip") {
+    assert.ok(Array.isArray(allowedIps) && allowedIps.length > 0 && allowedIps.length <= 4, "BETA_EXACT_IP_EVIDENCE_REQUIRED");
+    assert.equal(allowedIpsAuthorized, true, "BETA_EXACT_IP_AUTHORIZATION_REQUIRED");
+    const normalizedIps = allowedIps.map(normalizeExactIp);
+    assert.ok(normalizedIps.every(Boolean), "BETA_EXACT_IP_EVIDENCE_INVALID");
+    assert.equal(new Set(normalizedIps).size, normalizedIps.length, "BETA_EXACT_IP_EVIDENCE_DUPLICATE");
+    networkEvidence = {
+      allowedIps: Object.freeze(normalizedIps),
+      exactIpEvidence: Object.freeze({ mode: "exact-ip", operatorAssertedAuthorized: true, independentlyVerified: false, count: normalizedIps.length, sha256: digestList(normalizedIps) }),
+    };
+  } else if (networkAccess === "public") {
+    assert.equal(publicPolicyConfirmed, true, "BETA_PUBLIC_POLICY_EVIDENCE_REQUIRED");
+    assert.equal(allowedIps, undefined, "BETA_PUBLIC_IP_LIST_FORBIDDEN");
+    assert.ok(Array.isArray(legacyAllowedIps) && legacyAllowedIps.length > 0 && legacyAllowedIps.length <= 4, "BETA_LEGACY_IP_EVIDENCE_REQUIRED");
+    assert.equal(legacyAllowedIpsAuthorized, true, "BETA_LEGACY_IP_AUTHORIZATION_REQUIRED");
+    const normalizedLegacyIps = legacyAllowedIps.map(normalizeExactIp);
+    assert.ok(normalizedLegacyIps.every(Boolean), "BETA_LEGACY_IP_EVIDENCE_INVALID");
+    assert.equal(new Set(normalizedLegacyIps).size, normalizedLegacyIps.length, "BETA_LEGACY_IP_EVIDENCE_DUPLICATE");
+    assert.equal(outsideLegacyIpObserved, true, "BETA_OUTSIDE_LEGACY_IP_OBSERVATION_REQUIRED");
+    const normalizedOutsideIp = normalizeExactIp(outsideLegacyIp);
+    assert.ok(normalizedOutsideIp, "BETA_OUTSIDE_LEGACY_IP_INVALID");
+    assert.ok(!normalizedLegacyIps.includes(normalizedOutsideIp), "BETA_TEST_EGRESS_MUST_BE_OUTSIDE_LEGACY_ALLOWLIST");
+    networkEvidence = {
+      publicNetworkEvidence: Object.freeze({
+        mode: "public",
+        operatorAssertedLivePolicy: true,
+        operatorAssertedLegacyConfig: true,
+        operatorAssertedOutsideEgress: true,
+        independentlyVerified: false,
+        legacyAllowlistCount: normalizedLegacyIps.length,
+        legacyAllowlistSha256: digestList(normalizedLegacyIps),
+        outsideEgressSha256: sha256(normalizedOutsideIp),
+      }),
+    };
+  } else {
+    assert.fail("BETA_NETWORK_ACCESS_INVALID");
+  }
 
   assert.match(betaWorkerName ?? "", WORKER_LABEL, "BETA_WORKER_NAME_REQUIRED");
   assert.match(reusableTestWorkerName ?? "", WORKER_LABEL, "BETA_REUSABLE_TEST_WORKER_NAME_REQUIRED");
@@ -147,14 +187,13 @@ function readEvidence({
     currentVersionPrefix: currentVersionPrefix.toLowerCase(),
   });
   return Object.freeze({
-    allowedIps: Object.freeze(normalizedIps),
+    ...networkEvidence,
     alternateOrigins: Object.freeze(origins),
     originRequirements: Object.freeze({
       ...workerEvidence,
       requiredOriginCount: requiredOrigins.length,
       requiredOriginsSha256: digestList(requiredOrigins),
     }),
-    exactIpEvidence: Object.freeze({ mode: "exact-ip", operatorAssertedAuthorized: true, independentlyVerified: false, count: normalizedIps.length, sha256: digestList(normalizedIps) }),
     alternateOriginInventory: Object.freeze({
       operatorAssertedComplete: true,
       independentlyVerified: false,
@@ -271,14 +310,20 @@ async function readBlockedOrigin({ origin, originKind, originIndex, path, pathIn
 }
 
 /**
- * Allowed-egress read-only acceptance. The response header checked by
+ * Canonical-host read-only acceptance. The response header checked by
  * runSmoke ties the live canonical beta health response to expectedReleaseSha.
  * This does not read or attest mutable Cloudflare settings or D1 state.
  */
 export async function runBetaAcceptance({
   expectedReleaseSha,
+  networkAccess = "exact-ip",
   allowedIps,
   allowedIpsAuthorized,
+  legacyAllowedIps,
+  legacyAllowedIpsAuthorized,
+  publicPolicyConfirmed,
+  outsideLegacyIp,
+  outsideLegacyIpObserved,
   alternateOrigins,
   alternateOriginsComplete,
   betaWorkerName,
@@ -295,8 +340,14 @@ export async function runBetaAcceptance({
   assert.equal(baseUrl, BETA_ORIGIN, "BETA_EXACT_ORIGIN_REQUIRED");
   assert.match(expectedReleaseSha ?? "", /^[a-f0-9]{40}$/, "BETA_EXPECTED_RELEASE_SHA_REQUIRED");
   const evidence = readEvidence({
+    networkAccess,
     allowedIps,
     allowedIpsAuthorized,
+    legacyAllowedIps,
+    legacyAllowedIpsAuthorized,
+    publicPolicyConfirmed,
+    outsideLegacyIp,
+    outsideLegacyIpObserved,
     alternateOrigins,
     alternateOriginsComplete,
     betaWorkerName,
@@ -339,7 +390,8 @@ export async function runBetaAcceptance({
     origin: BETA_ORIGIN,
     expectedReleaseSha,
     releaseShaEvidence: Object.freeze({ source: "x-nodehub-release-sha", matched: true }),
-    exactIpEvidence: evidence.exactIpEvidence,
+    ...(evidence.exactIpEvidence ? { exactIpEvidence: evidence.exactIpEvidence } : {}),
+    ...(evidence.publicNetworkEvidence ? { publicNetworkEvidence: evidence.publicNetworkEvidence } : {}),
     alternateOriginInventory: evidence.alternateOriginInventory,
     originRequirements: evidence.originRequirements,
     alternateOriginEvidence: Object.freeze({ checks: Object.freeze(checks) }),
@@ -361,6 +413,7 @@ export async function runBetaAcceptance({
  * supplied CLI input, not cryptographically bound to a prior acceptance run.
  */
 export async function runBetaDenial({
+  networkAccess = "exact-ip",
   allowedIps,
   allowedIpsAuthorized,
   alternateOrigins,
@@ -375,7 +428,9 @@ export async function runBetaDenial({
   htmlLinkedEntryAssetPaths,
   fetchImpl = globalThis.fetch,
 } = {}) {
+  assert.equal(networkAccess, "exact-ip", "BETA_EXACT_IP_MODE_REQUIRED");
   const evidence = readEvidence({
+    networkAccess,
     allowedIps,
     allowedIpsAuthorized,
     alternateOrigins,
@@ -425,8 +480,14 @@ function envJson(name) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const evidence = {
-      allowedIps: envJson("NODEHUB_BETA_ALLOWED_IPS"),
+      networkAccess: process.env.NODEHUB_BETA_NETWORK_ACCESS ?? "exact-ip",
+      allowedIps: process.env.NODEHUB_BETA_ALLOWED_IPS ? envJson("NODEHUB_BETA_ALLOWED_IPS") : undefined,
       allowedIpsAuthorized: process.env.NODEHUB_BETA_ALLOWED_IPS_AUTHORIZED === "true",
+      legacyAllowedIps: process.env.NODEHUB_BETA_LEGACY_ALLOWED_IPS ? envJson("NODEHUB_BETA_LEGACY_ALLOWED_IPS") : undefined,
+      legacyAllowedIpsAuthorized: process.env.NODEHUB_BETA_LEGACY_ALLOWED_IPS_AUTHORIZED === "true",
+      publicPolicyConfirmed: process.env.NODEHUB_BETA_PUBLIC_POLICY_CONFIRMED === "true",
+      outsideLegacyIp: process.env.NODEHUB_BETA_OUTSIDE_LEGACY_IP,
+      outsideLegacyIpObserved: process.env.NODEHUB_BETA_OUTSIDE_LEGACY_IP_OBSERVED === "true",
       alternateOrigins: envJson("NODEHUB_BETA_ALTERNATE_ORIGINS"),
       alternateOriginsComplete: process.env.NODEHUB_BETA_ALTERNATE_ORIGINS_COMPLETE === "true",
       betaWorkerName: process.env.NODEHUB_BETA_WORKER_NAME,

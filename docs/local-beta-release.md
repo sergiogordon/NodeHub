@@ -150,9 +150,33 @@ Validate the public beta with
 in addition to `npm run verify` and the ordinary exact-IP beta suite. This uses
 synthetic providers and real SQLite migrations to check sign-in, anonymous API
 denials, session persistence and disabled workflow routes from addresses outside
-the legacy fixture allowlist. Before release, independently review the exact new
-tree and reseal the package; the earlier queue/Broadcast package is not this new
-network-policy candidate. Replace outside-IP denial proof with outside-old-IP
-reachability plus anonymous protected-API denial. Continue alternate-host denial,
-authenticated owner checks, paused-state/ledger verification and every other gate.
-This amendment does not authorize production feature promotion or paid draft tests.
+the legacy fixture allowlist. The standalone `scripts/release-artifact.mjs`
+beta path generates a beta config only; it accepts public access only when
+`NODEHUB_BETA_NETWORK_ACCESS=public` is supplied explicitly, removes the exact-IP
+list, and rejects workers.dev, previews, noncanonical/staging routes or origins,
+cron, queue consumers, additional or noncanonical queue producers, and live
+mutations. This beta path does not generate a production config. The separate
+License Pass paired-package helper remains exact-IP-only.
+
+Before release, independently review the exact new tree and reseal the package;
+the earlier queue/Broadcast package is not this new network-policy candidate.
+For read-only public acceptance, run `scripts/beta-acceptance.mjs` with
+`NODEHUB_BETA_NETWORK_ACCESS=public`, the verified previous exact-IP list and
+authorization assertion, `NODEHUB_BETA_PUBLIC_POLICY_CONFIRMED=true` after a fresh
+read-only check of the public policy and required topology, and the observed
+tester egress IP plus its observation assertion. Leave the current exact-IP
+input unset. The helper requires the tester egress to be outside the previous
+list, then checks canonical beta health/source identity, homepage security
+headers, and anonymous account/layout API denials (401 `SIGN_IN_REQUIRED`),
+followed by denial of every inventoried alternate origin. It issues GET
+requests only, does not
+sign in or send anything, and returns hashes rather than IP values. The egress,
+previous-IP-list and alternate-inventory inputs remain operator assertions, not
+independently verified facts. Acceptance does not inspect Worker settings,
+Cloudflare Access, WAF rules, or D1; confirm those separately using fresh,
+authorized read-only evidence. Preserve the active beta Worker-subrequest/staging
+WAF block rule and login rate limit without edits. Replace outside-IP denial
+proof with outside-old-IP reachability plus anonymous protected-API denial.
+Continue alternate-host denial, authenticated owner checks, paused-state/ledger
+verification and every other gate. This amendment does not authorize production
+feature promotion or paid draft tests.

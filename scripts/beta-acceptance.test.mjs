@@ -14,6 +14,7 @@ const legacyVersionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const legacyVersionPrefix = "bbbbbbbb";
 const currentVersionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const currentVersionPrefix = "aaaaaaaa";
+const outsideLegacyIp = "198.51.100.8";
 const accountWorkerOrigin = (workerName) => `https://${workerName}.${workersSubdomain}.workers.dev`;
 const versionOrigin = (prefix, workerName) => `https://${prefix}-${workerName}.${workersSubdomain}.workers.dev`;
 // Synthetic workers.dev names. They exercise required origins without making
@@ -39,6 +40,17 @@ const evidence = {
   legacyVersionPrefix,
   currentVersionId,
   currentVersionPrefix,
+};
+const publicEvidence = {
+  ...evidence,
+  networkAccess: "public",
+  allowedIps: undefined,
+  allowedIpsAuthorized: undefined,
+  legacyAllowedIps: allowedIps,
+  legacyAllowedIpsAuthorized: true,
+  publicPolicyConfirmed: true,
+  outsideLegacyIp,
+  outsideLegacyIpObserved: true,
 };
 const calls = [];
 
@@ -163,6 +175,37 @@ test("allowed-egress acceptance rejects a wrong source SHA or unhealthy host", a
   }
 });
 
+test("public acceptance proves outside-legacy-IP reachability and anonymous protected APIs", async () => {
+  const result = await runBetaAcceptance({
+    ...publicEvidence,
+    expectedReleaseSha: sha,
+    fetchImpl: mockFetch(),
+    log: () => {},
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.publicNetworkEvidence, {
+    mode: "public",
+    operatorAssertedLivePolicy: true,
+    operatorAssertedLegacyConfig: true,
+    operatorAssertedOutsideEgress: true,
+    independentlyVerified: false,
+    legacyAllowlistCount: 1,
+    legacyAllowlistSha256: result.publicNetworkEvidence.legacyAllowlistSha256,
+    outsideEgressSha256: result.publicNetworkEvidence.outsideEgressSha256,
+  });
+  assert.equal(Object.hasOwn(result, "exactIpEvidence"), false);
+  assert.equal(result.smoke.ok, true);
+  assert.match(result.smoke.results[2].detail, /\/api\/account\/status status=401 code=SIGN_IN_REQUIRED/);
+  assert.match(result.smoke.results[5].detail, /\/api\/dashboard-layouts status=401 code=SIGN_IN_REQUIRED/);
+  assert.ok(calls.every((call) => call.method === "GET" && call.redirect === "manual"));
+  assert.ok(calls.every((call) => !call.headers?.["cf-connecting-ip"] && !call.headers?.["x-forwarded-for"]));
+  assert.ok(!calls.some((call) => call.pathname === "/api/session" && call.origin === BETA_ORIGIN), "acceptance does not sign in");
+  const serialized = JSON.stringify(result);
+  assert.equal(serialized.includes(outsideLegacyIp), false);
+  assert.equal(serialized.includes(allowedIps[0]), false);
+});
+
 test("acceptance accepts known no-app denial statuses and rejects app responses or redirects", async () => {
   for (const fault of ["alternate-404", "alternate-410", "alternate-421"]) {
     const result = await runBetaAcceptance({ ...evidence, expectedReleaseSha: sha, fetchImpl: mockFetch(fault), log: () => {} });
@@ -266,6 +309,19 @@ test("denial errors redact alternate origins and require complete evidence befor
     runBetaDenial({ ...evidence, htmlLinkedEntryAssetPaths, fetchImpl: mockFetch("alternate-fetch-error") }),
     (error) => !error.message.includes(alternateOrigins[0]) && /BETA_ORIGIN_REQUEST_FAILED/.test(error.message),
   );
+});
+
+test("public acceptance requires explicit outside-legacy-IP evidence before fetching", async () => {
+  const unused = async () => { throw new Error("must not fetch without evidence"); };
+  await assert.rejects(runBetaAcceptance({ ...publicEvidence, publicPolicyConfirmed: false, expectedReleaseSha: sha, fetchImpl: unused, log: () => {} }), /BETA_PUBLIC_POLICY_EVIDENCE_REQUIRED/);
+  await assert.rejects(runBetaAcceptance({ ...publicEvidence, allowedIps, expectedReleaseSha: sha, fetchImpl: unused, log: () => {} }), /BETA_PUBLIC_IP_LIST_FORBIDDEN/);
+  await assert.rejects(runBetaAcceptance({ ...publicEvidence, legacyAllowedIps: undefined, expectedReleaseSha: sha, fetchImpl: unused, log: () => {} }), /BETA_LEGACY_IP_EVIDENCE_REQUIRED/);
+  await assert.rejects(runBetaAcceptance({ ...publicEvidence, legacyAllowedIpsAuthorized: false, expectedReleaseSha: sha, fetchImpl: unused, log: () => {} }), /BETA_LEGACY_IP_AUTHORIZATION_REQUIRED/);
+  await assert.rejects(runBetaAcceptance({ ...publicEvidence, outsideLegacyIpObserved: false, expectedReleaseSha: sha, fetchImpl: unused, log: () => {} }), /BETA_OUTSIDE_LEGACY_IP_OBSERVATION_REQUIRED/);
+  await assert.rejects(runBetaAcceptance({ ...publicEvidence, outsideLegacyIp: allowedIps[0], expectedReleaseSha: sha, fetchImpl: unused, log: () => {} }), /BETA_TEST_EGRESS_MUST_BE_OUTSIDE_LEGACY_ALLOWLIST/);
+  await assert.rejects(runBetaAcceptance({ ...publicEvidence, networkAccess: "Public", expectedReleaseSha: sha, fetchImpl: unused, log: () => {} }), /BETA_NETWORK_ACCESS_INVALID/);
+  await assert.rejects(runBetaAcceptance({ expectedReleaseSha: sha, fetchImpl: unused, log: () => {} }), /BETA_EXACT_IP_EVIDENCE_REQUIRED/);
+  await assert.rejects(runBetaDenial({ ...publicEvidence, htmlLinkedEntryAssetPaths, fetchImpl: unused }), /BETA_EXACT_IP_MODE_REQUIRED/);
 });
 
 test("acceptance rejects missing or malformed IP, origin, and source evidence before fetch", async () => {

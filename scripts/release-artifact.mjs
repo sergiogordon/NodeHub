@@ -73,8 +73,32 @@ export function releaseConfig(config, channel, sha, env = process.env) {
     if (networkAccess === "public") delete result.vars.NODEHUB_BETA_ALLOWED_IPS;
     else result.vars.NODEHUB_BETA_ALLOWED_IPS = JSON.stringify(ips);
     assertBetaSafety(result.vars);
+    assertBetaDeploymentTopology(result);
   }
   return result;
+}
+
+function assertBetaDeploymentTopology(config) {
+  if (config.workers_dev !== false) throw new Error("BETA_WORKERS_DEV_MUST_BE_DISABLED");
+  if (config.preview_urls !== false) throw new Error("BETA_PREVIEW_URLS_MUST_BE_DISABLED");
+  if (!Array.isArray(config.routes) || config.routes.length !== 1
+    || config.routes[0]?.pattern !== "beta.unetworknodes.io"
+    || config.routes[0]?.custom_domain !== true
+    || Object.keys(config.routes[0]).length !== 2) {
+    throw new Error("BETA_CANONICAL_ROUTE_REQUIRED");
+  }
+  if (config.assets?.run_worker_first !== true) throw new Error("BETA_ASSETS_WORKER_FIRST_REQUIRED");
+  if (config.triggers?.crons?.length !== 0) throw new Error("BETA_CRONS_MUST_BE_DISABLED");
+  if (config.queues?.consumers?.length !== 0) throw new Error("BETA_QUEUE_CONSUMERS_MUST_BE_DISABLED");
+  if (config.queues?.producers?.length !== 1
+    || config.queues.producers[0]?.binding !== "AUTOMATION_QUEUE"
+    || !["nodehub-beta-automation", "nodehub-staging-automation"].includes(config.queues.producers[0]?.queue)) {
+    throw new Error("BETA_QUEUE_PRODUCER_TOPOLOGY_INVALID");
+  }
+  if (config.vars.UNETWORK_ALLOWED_ORIGINS !== "https://beta.unetworknodes.io") {
+    throw new Error("BETA_CANONICAL_ORIGIN_REQUIRED");
+  }
+  if (config.vars.UNETWORK_LIVE_MUTATIONS !== "0") throw new Error("BETA_MUTATIONS_MUST_BE_DISABLED");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -41,7 +41,7 @@ test("sealed release refuses changed bytes, SHA/digest substitution, extra files
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("beta requires its own D1 and exact IPs; production application configuration is preserved", () => {
+test("beta config requires its own D1 and explicit network policy; production application config is preserved", () => {
   const config = readConfig();
   const base = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_ALLOWED_IPS: '["198.51.100.7"]' };
   const beta = releaseConfig(config, "beta", sha, base);
@@ -94,4 +94,28 @@ test("public beta config needs explicit network policy and retains isolated reso
   }
   assert.throws(() => releaseConfig(config, "beta", sha, { ...inputs, NODEHUB_BETA_D1_ID: config.env.production.d1_databases[0].database_id }), /ISOLATED_D1/);
   assert.deepEqual(releaseConfig(config, "production", sha, inputs), releaseConfig(config, "production", sha, {}));
+});
+
+test("public beta config fails closed on unsafe ingress, staging, cron, queue and asset topology", () => {
+  const inputs = { NODEHUB_BETA_D1_ID: "11111111-1111-4111-8111-111111111111", NODEHUB_BETA_NETWORK_ACCESS: "public" };
+  for (const edit of [
+    c => { c.env.beta.workers_dev = true; },
+    c => { c.env.beta.preview_urls = true; },
+    c => { c.env.beta.routes.push({ pattern: "staging.unetworknodes.io", custom_domain: true }); },
+    c => { c.env.beta.triggers.crons = ["*/15 * * * *"]; },
+    c => { c.env.beta.queues.producers.push({ binding: "EXTRA_QUEUE", queue: "nodehub-automation" }); },
+    c => { c.env.beta.queues.consumers = [{ queue: "nodehub-staging-automation" }]; },
+    c => { c.env.beta.assets.run_worker_first = false; },
+    c => { c.env.beta.vars.UNETWORK_ALLOWED_ORIGINS = "https://staging.unetworknodes.io"; },
+    c => { c.env.beta.vars.UNETWORK_LIVE_MUTATIONS = "1"; },
+  ]) {
+    const config = structuredClone(readConfig());
+    edit(config);
+    assert.throws(() => releaseConfig(config, "beta", sha, inputs));
+  }
+  for (const mode of [undefined, "", "PUBLIC", " public"]) {
+    const env = { NODEHUB_BETA_D1_ID: inputs.NODEHUB_BETA_D1_ID };
+    if (mode !== undefined) env.NODEHUB_BETA_NETWORK_ACCESS = mode;
+    assert.throws(() => releaseConfig(readConfig(), "beta", sha, env));
+  }
 });
