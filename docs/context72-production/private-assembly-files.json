@@ -57,6 +57,12 @@
     "source": "server/owner-beta-context-consent.mjs",
     "privateAlias": "server/owner-beta-context-consent.mjs",
     "sourceSha256": "9b470ff5575e6fec48b7abc4e1449e279d50ccad6f8d505ad363035b76c4470e",
-    "privateSha256": "b24083125f9bdd6b90e34106784cc9a21be324a6d59db6c11876bccdc7adda57"
+    "privateSha256": "796803013aefacd196cb7467f223c103772727e4cf421eaadbdc788ed2f17e1a"
+  },
+  {
+    "source": "server/owner-beta-identity.mjs",
+    "privateAlias": "server/owner-beta-identity.mjs",
+    "sourceSha256": "232c321e05e1bfb8f1b66685dff4d10637d4a12b4387b323bde6da640f2516a0",
+    "privateSha256": "232c321e05e1bfb8f1b66685dff4d10637d4a12b4387b323bde6da640f2516a0"
   }
 ]
