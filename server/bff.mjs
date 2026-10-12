@@ -67,6 +67,7 @@ import { SUPPORT_RUNS_ROUTE, createSupportRuns, parseSupportRunCreate, supportCo
 import { supportBrainEvidenceForTarget } from './support-target-evidence.mjs';
 export { supportBrainEvidenceForTarget } from './support-target-evidence.mjs';
 import { createOwnerBetaBffClient, OWNER_BETA_STATUS_ROUTE, OWNER_BETA_SCHEDULE_ROUTE, OWNER_BETA_TESTING_ROUTE, OWNER_BETA_CONTEXT_CONSENT_ROUTE } from './owner-beta-bff-client.mjs';
+import { createOwnerBetaProductionScheduler } from './owner-beta-production-scheduler.mjs';
 import { KNOWLEDGE_ROUTE, SHARED_POLICIES, retrieveKnowledge, createKnowledgeService } from './luna-knowledge.mjs';
 import { createD1KnowledgeStore } from './storage/d1-luna-knowledge.mjs';
 import { createD1GuideStore } from './storage/d1-luna-guides.mjs';
@@ -1727,6 +1728,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     audienceForSession: messagingBroadcast.communityAudienceForSession,
     sendQueue: typeof env.AUTOMATION_QUEUE?.send === 'function' ? message => env.AUTOMATION_QUEUE.send(message) : null,
   });
+  const ownerBetaProductionScheduler = createOwnerBetaProductionScheduler({ env });
 
   /**
    * Run work that outlives the response that started it.
@@ -3232,6 +3234,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       await knowledgeStore?.purgeExpired();
       await guideStore?.purgeExpired();
       await storage.hydrate();
+      try { await ownerBetaProductionScheduler.scheduled(controller); }
+      catch (error) {
+        const code = typeof error?.code === 'string' && /^[A-Z0-9_:-]{1,96}$/.test(error.code) ? error.code : 'OWNER_BETA_CRON_TICK_FAILED';
+        console.error(JSON.stringify({ event: 'owner_beta_cron_tick_failed', code }));
+      }
       try {
         const result = await rewardAutomation.dispatchDueWorkFromCron({ scheduledTime: controller.scheduledTime ?? Date.now() });
         await communityPlanner.scheduled();

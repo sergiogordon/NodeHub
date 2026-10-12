@@ -66,12 +66,16 @@ test("beta config is public on approved hosts, isolates D1 and preserves product
   assert.equal(beta.vars.OWNER_COMMUNITY_GENERATION, "1");
   assert.equal(beta.vars.NODEHUB_COMMUNITY_DELIVERY, "0");
   assert.equal(beta.vars.NODEHUB_COMMUNITY_BACKGROUND, "0");
-  assert.equal(beta.vars.NODEHUB_BETA_SCHEDULER_ENABLED, "0");
+  assert.equal(beta.vars.NODEHUB_BETA_SCHEDULER_ENABLED, "1");
+  assert.equal(Object.hasOwn(beta.vars, "NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED"), false);
   assert.equal(beta.vars.NODEHUB_LICENSE_PASS_ISSUING, "0");
   assert.equal(beta.vars.NODEHUB_LICENSE_PASS_WRITES_FROZEN, "1");
   const unsetOptional = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "", NODEHUB_BETA_QUEUE_NAME: "" });
   assert.equal(unsetOptional.name, "nodehub-beta");
   assert.equal(unsetOptional.queues.producers[0].queue, "nodehub-beta-automation");
+  const proofReuse = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "nodehub-staging", NODEHUB_BETA_QUEUE_NAME: "nodehub-staging-automation", NODEHUB_BETA_D1_ID: "167f457a-fded-49a3-94ab-2d5b00b95869", NODEHUB_BETA_D1_NAME: "nodehub-staging" });
+  assert.equal(proofReuse.d1_databases[0].database_id, "167f457a-fded-49a3-94ab-2d5b00b95869");
+  assert.notEqual(proofReuse.d1_databases[0].database_id, config.env.production.d1_databases[0].database_id);
   const reuse = releaseConfig(config, "beta", sha, { ...base, NODEHUB_BETA_WORKER_NAME: "nodehub-staging", NODEHUB_BETA_QUEUE_NAME: "nodehub-staging-automation", NODEHUB_BETA_D1_NAME: "nodehub-staging", NODEHUB_BETA_D1_ID: "22222222-2222-4222-8222-222222222222" });
   assert.equal(reuse.name, "nodehub-staging");
   assert.equal(reuse.queues.producers[0].queue, "nodehub-staging-automation");
@@ -88,15 +92,21 @@ test("beta config is public on approved hosts, isolates D1 and preserves product
   }
   const production = releaseConfig(config, "production", sha, {});
   assert.deepEqual(production.vars, { ...config.env.production.vars, NODEHUB_RELEASE_SHA: sha });
-  assert.deepEqual(production.d1_databases, config.env.production.d1_databases);
+  assert.deepEqual(production.d1_databases, [
+    { binding: "DB", database_name: "nodehub-production", database_id: "a271f28f-f14a-4ad4-996a-5da42b46418f", migrations_dir: "migrations" },
+    { binding: "BETA_PROOF_DB", database_name: "nodehub-staging", database_id: "167f457a-fded-49a3-94ab-2d5b00b95869", migrations_dir: "migrations" },
+  ]);
   assert.deepEqual(production.services, [
     { binding: "OWNER_COMMUNITY_CONTEXT", service: "nodehub-staging", entrypoint: "OwnerCommunityContext" },
     { binding: "OWNER_MANUAL_BETA_CONTEXT", service: "nodehub-staging", entrypoint: "OwnerBetaContext" },
   ]);
-  assert.deepEqual(production.queues, config.env.production.queues);
-  assert.deepEqual(production.triggers, config.env.production.triggers);
+  assert.deepEqual(production.queues, {
+    producers: [{ binding: "AUTOMATION_QUEUE", queue: "nodehub-automation" }],
+    consumers: [{ queue: "nodehub-automation", max_batch_size: 1, max_retries: 8, dead_letter_queue: "nodehub-automation-failed" }],
+  });
+  assert.deepEqual(production.triggers, { crons: ["*/15 * * * *"] });
   assert.equal(production.no_bundle, true);
-  assert.equal(production.main, beta.main);
+  assert.equal(production.main, "worker/cloudflare-worker.js");
 });
 
 
@@ -127,6 +137,7 @@ test("beta config fails closed on unsafe host topology, cron, queue and asset se
     c => { c.env.beta.vars.UNETWORK_LIVE_MUTATIONS = "0"; },
     c => { c.env.beta.vars.UNETWORK_LIVE_MESSAGING = "1"; },
     c => { c.env.beta.vars.NODEHUB_LICENSE_PASS_ISSUING = "1"; },
+    c => { c.env.beta.vars.NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED = "1"; },
     c => { c.env.beta.services = []; },
   ]) {
     const config = structuredClone(readConfig());

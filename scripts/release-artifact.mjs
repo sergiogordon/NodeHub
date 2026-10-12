@@ -69,7 +69,10 @@ export function releaseConfig(config, channel, sha, env = process.env) {
     result.name = workerName;
     result.queues.producers[0].queue = queueName;
     const id = env.NODEHUB_BETA_D1_ID;
-    if (!/^[a-f0-9-]{36}$/.test(id ?? "") || /^0{8}-/.test(id) || config.env.production.d1_databases.some(db => db.database_id === id)
+    // The staging DB is intentionally reused as the production Worker's
+    // BETA_PROOF_DB. Only the canonical production DB is forbidden for Beta.
+    const productionCanonicalIds = config.env.production.d1_databases.filter(db => db.binding !== "BETA_PROOF_DB").map(db => db.database_id);
+    if (!/^[a-f0-9-]{36}$/.test(id ?? "") || /^0{8}-/.test(id) || productionCanonicalIds.includes(id)
       || config.d1_databases.some(db => db.database_id === id)) throw new Error("BETA_ISOLATED_D1_REQUIRED");
     const networkAccess = env.NODEHUB_BETA_NETWORK_ACCESS ?? shape.vars.NODEHUB_BETA_NETWORK_ACCESS ?? "public";
     if (networkAccess !== "public") throw new Error("BETA_NETWORK_ACCESS_INVALID");
@@ -122,7 +125,7 @@ function assertBetaDeploymentTopology(config) {
     OWNER_BETA_OCR_ENABLED: "1",
     OWNER_COMMUNITY_GENERATION: "1",
     OWNER_BETA_CONTEXT_72H_ENABLED: "1",
-    NODEHUB_BETA_SCHEDULER_ENABLED: "0",
+    NODEHUB_BETA_SCHEDULER_ENABLED: "1",
     NODEHUB_COMMUNITY_DEFAULT_TENANT_ID: "acct_16cf963c3e7d43ec9c9fb174de9b232c",
     NODEHUB_COMMUNITY_REVIEW_TENANT_ID: "acct_16cf963c3e7d43ec9c9fb174de9b232c",
     NODEHUB_COMMUNITY_BACKGROUND: "0",
@@ -133,6 +136,7 @@ function assertBetaDeploymentTopology(config) {
   };
   if (Object.entries(desiredVars).some(([key, value]) => config.vars[key] !== value)
     || config.vars.NODEHUB_BETA_NETWORK_ACCESS !== "public"
+    || config.vars.NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED !== undefined && config.vars.NODEHUB_MESSAGE_DRAFT_BATCH_ENABLED !== "0"
     || Object.hasOwn(config.vars, "NODEHUB_BETA_ALLOWED_IPS")) {
     throw new Error("BETA_OWNER_FEATURE_PROFILE_INVALID");
   }

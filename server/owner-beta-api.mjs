@@ -25,7 +25,18 @@ export function createOwnerBetaApi({ canonicalDb, betaDb, storageKey, knowledgeC
   const readFetch = betaReadOnlyFetch(safeFetch);
   const request = createProviderHttp({ redactTransportErrors: true, fetchImpl: readFetch });
   const proofService = createOwnerBetaSessionProof({ db: betaDb, requestUser: createProviderHttp({ redactTransportErrors: true, fetchImpl: readFetch, maxBytes: 65536 }), now });
-  const cutover = expectedRevision => assertOwnerBetaCanonicalCutover({ canonicalDb, expectedSourceSha: releaseSha, expectedManifestDigest: manifestSha256, expectedRevision, now });
+  function resolvePins(value) {
+    if (!shape(value, ['releaseSha', 'manifestSha256']) || Object.keys(value).length !== 2
+      || !/^[a-f0-9]{40}$/.test(value.releaseSha ?? '') || !/^[a-f0-9]{64}$/.test(value.manifestSha256 ?? '')
+      || releaseSha && value.releaseSha !== releaseSha || manifestSha256 && value.manifestSha256 !== manifestSha256) {
+      throw fail('OWNER_BETA_CUTOVER_CHANGED', 409);
+    }
+    return { releaseSha: value.releaseSha, manifestSha256: value.manifestSha256 };
+  }
+  const cutover = (expectedRevision, pins = null) => {
+    const expected = pins ? resolvePins(pins) : { releaseSha, manifestSha256 };
+    return assertOwnerBetaCanonicalCutover({ canonicalDb, expectedSourceSha: expected.releaseSha, expectedManifestDigest: expected.manifestSha256, expectedRevision, now });
+  };
   async function scheduleMetadata(credentials, method, body) {
     // This narrowly separate path can read/disable metadata after Terms change.
     // It never constructs a brain, provider, native run store command or budget.
@@ -38,7 +49,7 @@ export function createOwnerBetaApi({ canonicalDb, betaDb, storageKey, knowledgeC
     const result = method === 'setSchedule' ? await knowledgeCapability.setSchedule(credentials, owner, body) : await knowledgeCapability.scheduleStatus(credentials, owner);
     await check(); return result;
   }
-  async function operation(credentials, command, { scheduledRevision = null, runId = null } = {}) {
+  async function operation(credentials, command, { scheduledRevision = null, scheduledPins = null, runId = null } = {}) {
     let current, durableGuard = async () => {}, settings, validateResult;
     const storeGuard = async ({ operation: writeOperation } = {}) => {
       if (!current) throw fail('OWNER_BETA_PROOF_REQUIRED', 403);
@@ -60,14 +71,14 @@ export function createOwnerBetaApi({ canonicalDb, betaDb, storageKey, knowledgeC
       if (saved?.ownerBetaSchedulerAuthority && saved.reason !== 'OWNER_BETA_CUTOVER_REVOKED') scheduledRevision = saved.ownerBetaSchedulerAuthority.cutoverRevision;
     }
     if (scheduledRevision) {
-      const approved = await cutover(scheduledRevision);
+      const approved = await cutover(scheduledRevision, scheduledPins);
       schedulerAuthority = { cutoverRevision: approved.cutoverRevision, sourceSha: approved.sourceSha, manifestSha256: approved.manifestSha256 };
     }
     stores = createOwnerBetaCanonicalStores({ db: canonicalDb, storageKey, now, ...(schedulerAuthority ? { schedulerAuthority } : {}), guard: storeGuard });
     settings = createLunaSettings({ store: stores.settingsStore, now, assertOwner: ownerCheck });
     const guides = createGuideService({ store: stores.guideStore, assertOwner: ownerCheck, now, textOnly: true });
     const knowledge = createKnowledgeService({ store: stores.knowledgeStore, assertOwner: ownerCheck, now, textOnly: true, readGuidePolicies: (s, refs) => guides.policies(s, refs) });
-    current = async () => { await stores.assertOwner(session); await proofService.assertCurrent(proof, owner); if (schedulerAuthority) await cutover(schedulerAuthority.cutoverRevision); };
+    current = async () => { await stores.assertOwner(session); await proofService.assertCurrent(proof, owner); if (schedulerAuthority) await cutover(schedulerAuthority.cutoverRevision, schedulerAuthority); };
     const privateSnapshot = async () => {
       if (!knowledgeCapability?.snapshot) throw fail('OWNER_BETA_KNOWLEDGE_NOT_CONNECTED');
       await current();
@@ -82,7 +93,7 @@ export function createOwnerBetaApi({ canonicalDb, betaDb, storageKey, knowledgeC
         const freshStatus = await settings.status(session);
         if (freshStatus.revision !== result.settingsRevision || freshStatus.enabled !== result.enabled || freshStatus.keyConfigured !== result.keyConfigured) throw fail('LUNA_SETTINGS_CHANGED', 409);
       }
-      if (result?.cutoverRevision) await cutover(result.cutoverRevision);
+      if (result?.cutoverRevision) await cutover(result.cutoverRevision, schedulerAuthority ?? scheduledPins);
       if (result?.provenance?.knowledgeSnapshot) await knowledge.assertSnapshot(session, result.provenance.knowledgeSnapshot);
       if (result?.provenance?.betaKnowledgeSnapshot) {
         const fresh = await privateSnapshot(), expected = result.provenance.betaKnowledgeSnapshot;
@@ -164,15 +175,19 @@ export function createOwnerBetaApi({ canonicalDb, betaDb, storageKey, knowledgeC
       if (typeof knowledgeCapability?.setSchedule !== 'function') throw fail('OWNER_BETA_SCHEDULER_NOT_CONNECTED');
       return knowledgeCapability.setSchedule(credentials, c.owner, body);
     }),
-    assertSchedulerAuthority: (credentials, pin) => operation(credentials, async c => {
-      if (!shape(pin, ['releaseSha', 'manifestSha256']) || pin.releaseSha !== releaseSha || pin.manifestSha256 !== manifestSha256) throw fail('OWNER_BETA_CUTOVER_CHANGED', 409);
-      const approved = await c.cutover(null), runtime = await c.settings.runtime(c.session);
+    assertSchedulerAuthority: (credentials, pin) => {
+      const scheduledPins = resolvePins(pin);
+      return operation(credentials, async c => {
+      const approved = await cutover(null, scheduledPins), runtime = await c.settings.runtime(c.session);
       return { ...approved, lunaSettingsRevision: runtime.revision };
-    }),
+      }, { scheduledPins });
+    },
     createScheduledNativeRun: (credentials, body) => {
-      if (!shape(body, ['licenseId', 'conversationId', 'expectedLatestMessageId', 'idempotencyKey', 'cutoverRevision']) || !/^[a-f0-9-]{36}$/.test(body.cutoverRevision ?? '') || !/^owner-beta-v1:[a-f0-9]{64}$/.test(body.idempotencyKey ?? '')) throw fail('OWNER_BETA_SCHEDULED_RUN_INVALID', 400);
-      const { cutoverRevision, ...input } = body;
-      return operation(credentials, async c => { await c.settings.runtime(c.session); return c.runs.create({ ...input, session: c.session }); }, { scheduledRevision: cutoverRevision });
+      if (!shape(body, ['licenseId', 'conversationId', 'expectedLatestMessageId', 'idempotencyKey', 'cutoverRevision', 'releaseSha', 'manifestSha256'])
+        || Object.keys(body).length !== 7 || !/^[a-f0-9-]{36}$/.test(body.cutoverRevision ?? '') || !/^owner-beta-v1:[a-f0-9]{64}$/.test(body.idempotencyKey ?? '')) throw fail('OWNER_BETA_SCHEDULED_RUN_INVALID', 400);
+      const { cutoverRevision, releaseSha, manifestSha256, ...input } = body;
+      const scheduledPins = resolvePins({ releaseSha, manifestSha256 });
+      return operation(credentials, async c => { await c.settings.runtime(c.session); return c.runs.create({ ...input, session: c.session }); }, { scheduledRevision: cutoverRevision, scheduledPins });
     },
   });
 }

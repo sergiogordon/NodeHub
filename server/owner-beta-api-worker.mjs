@@ -22,8 +22,8 @@ export class OwnerBetaApi extends WorkerEntrypoint {
 export default {
   fetch() { return new Response(null, { status: 403, headers: { 'cache-control': 'no-store' } }); },
   async scheduled(event, env, ctx) {
-    // Only this private broker owns cron. The beta application has none.
-    // Each tick obtains a fresh owner-bound beta session inside BETA_CONTEXT.
+    // This legacy Worker entrypoint has no cron in the reviewed release graph.
+    // The existing production nodehub cron is the sole beta scheduler executor.
     ctx.waitUntil((async () => {
       try {
         const owner = await (await import('./owner-beta-canonical-store.mjs')).createOwnerBetaCanonicalStores({ db: env.CANONICAL_DB, storageKey: env.NODEHUB_STORAGE_KEY }).resolveOwner();

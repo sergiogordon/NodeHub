@@ -99,7 +99,7 @@
         "OWNER_BETA_OCR_ENABLED": "1",
         "OWNER_COMMUNITY_GENERATION": "1",
         "OWNER_BETA_CONTEXT_72H_ENABLED": "1",
-        "NODEHUB_BETA_SCHEDULER_ENABLED": "0",
+        "NODEHUB_BETA_SCHEDULER_ENABLED": "1",
         "NODEHUB_COMMUNITY_DEFAULT_TENANT_ID": "acct_16cf963c3e7d43ec9c9fb174de9b232c",
         "NODEHUB_COMMUNITY_REVIEW_TENANT_ID": "acct_16cf963c3e7d43ec9c9fb174de9b232c",
         "NODEHUB_COMMUNITY_BACKGROUND": "0",
@@ -237,6 +237,12 @@
           "binding": "DB",
           "database_name": "nodehub-production",
           "database_id": "a271f28f-f14a-4ad4-996a-5da42b46418f",
+          "migrations_dir": "migrations"
+        },
+        {
+          "binding": "BETA_PROOF_DB",
+          "database_name": "nodehub-staging",
+          "database_id": "167f457a-fded-49a3-94ab-2d5b00b95869",
           "migrations_dir": "migrations"
         }
       ]

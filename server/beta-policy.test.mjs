@@ -7,7 +7,7 @@ import { readConfig } from "../scripts/release-artifact.mjs";
 const safe = {
   ...readConfig().env.beta.vars,
   NODEHUB_BETA_NETWORK_ACCESS: "public",
-  OWNER_BETA_API: Object.fromEntries(["status", "setTesting", "create", "get", "feedback", "copied", "scheduleStatus", "setSchedule"].map(method => [method, () => {}])),
+  OWNER_BETA_API: Object.fromEntries(["status", "setTesting", "create", "get", "feedback", "copied", "scheduleStatus", "setSchedule", "assertSchedulerAuthority", "createScheduledNativeRun"].map(method => [method, () => {}])),
   OWNER_BETA_OCR: { profile() {}, authorize() {}, extract() {} },
   OWNER_COMMUNITY_API: { generate() {} },
 };
@@ -46,10 +46,12 @@ test("beta requires the real owner RPCs and keeps sends, delivery, License Pass 
     ["NODEHUB_PUBLIC_DEMO", "1"], ["NODEHUB_COMMUNITY_BACKGROUND", "1"],
     ["NODEHUB_COMMUNITY_DELIVERY", "1"], ["NODEHUB_COMMUNITY_EXECUTOR_APPROVED", "1"],
     ["NODEHUB_LICENSE_PASS_ISSUING", "1"], ["NODEHUB_LICENSE_PASS_WRITES_FROZEN", "0"],
-    ["BFF_LOCAL_AUTH", "1"], ["BFF_DEMO_SESSION", "1"], ["NODEHUB_BETA_SCHEDULER_ENABLED", "1"],
+    ["BFF_LOCAL_AUTH", "1"], ["BFF_DEMO_SESSION", "1"],
     ["NODEHUB_COMMUNITY_DEFAULT_TENANT_ID", "acct_0a61587b405e4210b9fce96dbf3b498b"],
     ["NODEHUB_COMMUNITY_REVIEW_TENANT_ID", "acct_0a61587b405e4210b9fce96dbf3b498b"],
   ]) assert.throws(() => assertBetaSafety({ ...safe, [key]: value }), /BETA_UNSAFE/);
+  assert.doesNotThrow(() => assertBetaSafety({ ...safe, NODEHUB_BETA_SCHEDULER_ENABLED: "1" }));
+  assert.throws(() => assertBetaSafety({ ...safe, NODEHUB_BETA_SCHEDULER_ENABLED: "1", OWNER_BETA_API: { scheduleStatus() {}, setSchedule() {} } }), /BETA_UNSAFE/);
   assert.throws(() => assertBetaSafety({ ...safe, OWNER_BETA_API: undefined }), /BETA_UNSAFE/);
   assert.throws(() => assertBetaSafety({ ...safe, OWNER_BETA_OCR: undefined }), /BETA_UNSAFE/);
   assert.throws(() => assertBetaSafety({ ...safe, OWNER_COMMUNITY_API: undefined }), /BETA_UNSAFE/);
@@ -57,7 +59,9 @@ test("beta requires the real owner RPCs and keeps sends, delivery, License Pass 
   assert.throws(() => assertBetaSafety({ ...safe, OWNER_BETA_CONTEXT_72H_ENABLED: "0" }), /BETA_UNSAFE/);
   assert.throws(() => assertBetaSafety({ ...safe, GOOGLE_VISION_SERVICE_ACCOUNT_JSON: "must-not-be-in-beta" }), /BETA_UNSAFE/);
   assert.throws(() => assertBetaSafety({ ...safe, OWNER_BETA_API: { status() {} } }), /BETA_UNSAFE/);
-  await worker.scheduled({}, safe, {});
+  let restrictedTicks = 0;
+  await worker.scheduled({}, { ...safe, OWNER_MANUAL_BETA_CONTEXT: { tick() { restrictedTicks++; } } }, {});
+  assert.equal(restrictedTicks, 0, "restricted beta Worker never owns or invokes the scheduler cron");
   let retry;
   await worker.queue({ retryAll(value) { retry = value; } }, safe, {});
   assert.deepEqual(retry, { delaySeconds: 3600 });

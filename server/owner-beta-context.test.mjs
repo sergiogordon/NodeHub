@@ -26,7 +26,7 @@ async function harness(t){
   writer.sessions.set(HANDLE,{tenantId:BETA,organizationId:ORG,subjectId:SUBJECT,walletAddress:WALLET,chainId:1,origin:env.UNETWORK_ALLOWED_ORIGINS,accessToken:TOKEN,refreshToken:'local-stub-refresh-only',accessExpires:START+86400000,expires:START+86400000,refreshing:null});writer.persist();await writer.flush();
   const cutover=crypto.randomUUID(), settings=crypto.randomUUID();
   env.OWNER_BETA_API={
-    async assertSchedulerAuthority(credentials,options){state.rpc.push({method:'authority',credentials,options});assert.deepEqual(Object.keys(credentials).sort(),['accessToken','sessionId']);assert.equal(credentials.accessToken,state.token);return {ok:true,data:{canonicalAccountId:OWNER,cutoverRevision:cutover,lunaSettingsRevision:settings,sourceSha:env.OWNER_BETA_SOURCE_SHA,manifestSha256:env.OWNER_BETA_MANIFEST_SHA256}};},
+    async assertSchedulerAuthority(credentials,options){state.rpc.push({method:'authority',credentials,options});assert.deepEqual(Object.keys(credentials).sort(),['accessToken','sessionId']);assert.equal(credentials.accessToken,state.token);return {ok:true,data:{canonicalAccountId:OWNER,cutoverRevision:cutover,lunaSettingsRevision:settings,sourceSha:env.OWNER_BETA_SOURCE_SHA,manifestSha256:env.OWNER_BETA_MANIFEST_SHA256,approvedAt:new Date(START-2000).toISOString()}};},
     async createScheduledNativeRun(credentials,command){state.rpc.push({method:'native',credentials,command});return {ok:true,data:{runId:crypto.randomUUID(),availability:'generated'}};},
   };
   const conversation={id:'conversation-one',licenseId:'license-one',leaseId:'lease-one',unoUserId:SUBJECT,uloUserId:'ulo-one'};
@@ -89,12 +89,18 @@ test('same context observes a genuine encrypted token rotation without retaining
   assert.equal((await context.tick(OWNER_SCOPE)).state,'completed');
   const native=h.state.rpc.find(call=>call.method==='native');assert.equal(native.credentials.accessToken,h.state.token);
 });
-test('beta scheduler stays unavailable without its private executor; status and opt-in fail closed',async t=>{
-  const h=await harness(t);h.env.NODEHUB_BETA_SCHEDULER_ENABLED='0';delete h.env.OWNER_BETA_API;
-  const result=await h.context().scheduleStatus({sessionId:HANDLE,accessToken:TOKEN},OWNER_SCOPE);
-  assert.equal(result.executionAvailable,false);assert.equal(result.executionGateCode,'OWNER_BETA_SCHEDULER_DISABLED');
-  await assert.rejects(h.enable(),{code:'OWNER_BETA_SCHEDULER_DISABLED'});
-  assert.equal((await h.db.prepare('SELECT count(*) n FROM owner_beta_schedules').first()).n,0);
+test('scheduler flag and reviewed API RPCs gate status and owner opt-in',async t=>{
+  for(const {enabled,missingApi,gateCode} of [
+    {enabled:'0',missingApi:false,gateCode:'OWNER_BETA_SCHEDULER_DISABLED'},
+    {enabled:'1',missingApi:true,gateCode:'BETA_UNSAFE_CONFIGURATION'},
+  ]){
+    const h=await harness(t);h.env.NODEHUB_BETA_SCHEDULER_ENABLED=enabled;if(missingApi)delete h.env.OWNER_BETA_API;
+    if(missingApi){assert.throws(()=>h.context(),/BETA_UNSAFE_CONFIGURATION/);assert.throws(()=>h.enable(),/BETA_UNSAFE_CONFIGURATION/);assert.equal((await h.db.prepare('SELECT count(*) n FROM owner_beta_schedules').first()).n,0);continue;}
+    const result=await h.context().scheduleStatus({sessionId:HANDLE,accessToken:TOKEN},OWNER_SCOPE);
+    assert.equal(result.executionAvailable,false);assert.equal(result.executionGateCode,gateCode);
+    await assert.rejects(h.enable(),{code:gateCode});
+    assert.equal((await h.db.prepare('SELECT count(*) n FROM owner_beta_schedules').first()).n,0);
+  }
 });
 test('audited later Google revocation preserves native Terms history without granting OCR',async t=>{
   const h=await harness(t);const old=await h.db.prepare('SELECT * FROM account_acceptance').first();const revision=crypto.randomUUID(),at=new Date(START-500).toISOString();

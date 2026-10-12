@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 
 const surfaces = [
+  ['owner-manual-production-worker.mjs', 'OwnerManualDraftApi', ['status','setTesting','create','get','feedback','copied','scheduleStatus','setSchedule','assertSchedulerAuthority','createScheduledNativeRun']],
   ['owner-beta-api-worker.mjs', 'OwnerBetaApi', ['status','create','get','feedback','copied','scheduleStatus','setSchedule','assertSchedulerAuthority','createScheduledNativeRun']],
   ['owner-beta-application-worker.mjs', 'OwnerBetaContext', ['setTesting','scheduleStatus','setSchedule','tick','snapshot']],
 ];
@@ -22,12 +23,12 @@ test('named private RPC exposes only the reviewed methods; workerd preserves den
     workers.push({ name, script: result.outputFiles[0].text, modules: true, compatibilityDate: '2026-09-14', compatibilityFlags: ['nodejs_compat'] });
   }
   workers.unshift({ name: 'test-gateway', modules: true, compatibilityDate: '2026-09-14', compatibilityFlags: ['nodejs_compat'],
-    serviceBindings: { BROKER: { name: 'OwnerBetaApi', entrypoint: 'OwnerBetaApi' }, CONTEXT: { name: 'OwnerBetaContext', entrypoint: 'OwnerBetaContext' }, HTTP: 'OwnerBetaApi' },
+    serviceBindings: { MANUAL: { name: 'OwnerManualDraftApi', entrypoint: 'OwnerManualDraftApi' }, BROKER: { name: 'OwnerBetaApi', entrypoint: 'OwnerBetaApi' }, CONTEXT: { name: 'OwnerBetaContext', entrypoint: 'OwnerBetaContext' }, HTTP: 'OwnerBetaApi' },
     script: `export default {async fetch(request,env){
       if(new URL(request.url).pathname==='/http')return env.HTTP.fetch(request);
       const safe=[];for(const [binding,method] of [['BROKER','status'],['BROKER','create'],['BROKER','get'],['BROKER','feedback'],['BROKER','copied'],['BROKER','scheduleStatus'],['BROKER','setSchedule'],['BROKER','assertSchedulerAuthority'],['BROKER','createScheduledNativeRun'],['CONTEXT','snapshot'],['CONTEXT','scheduleStatus'],['CONTEXT','setSchedule'],['CONTEXT','tick']]){
         safe.push(await env[binding][method]({sessionId:'a'.repeat(43),accessToken:'synthetic-private-bearer'},'invalid'));
-      }
+      }for(const method of ['assertSchedulerAuthority','createScheduledNativeRun'])safe.push(await env.MANUAL[method]({sessionId:'a'.repeat(43),accessToken:'synthetic-private-bearer'},'invalid'));
       const denied=[];for(const method of ['resolveOwner','runtime','query','send','verifiedSent','command','loadSession','loadSessionByTenant']){
         try{await env.BROKER[method]();denied.push(false);}catch{denied.push(true);}
       }return Response.json({safe,denied});
@@ -36,7 +37,7 @@ test('named private RPC exposes only the reviewed methods; workerd preserves den
   t.after(() => mf.dispose());
   assert.equal((await mf.dispatchFetch('https://local.test/http')).status, 403);
   const data = await (await mf.dispatchFetch('https://local.test/check')).json();
-  assert.equal(data.safe.length, 13); assert.ok(data.denied.every(Boolean));
+  assert.equal(data.safe.length, 15); assert.ok(data.denied.every(Boolean));
   for (const result of data.safe) { assert.equal(result.ok, false); assert.match(result.error.code,/^[A-Z0-9_:-]{1,96}$/); assert.ok(result.error.status >= 400 && result.error.status <= 599); }
   assert.doesNotMatch(JSON.stringify(data), /synthetic-private-bearer|accessToken|storageKey|stack|cause/);
 });

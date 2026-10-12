@@ -75,11 +75,22 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
   }
 
   async function authority(proof, expectedRevision = null) {
+    if (expectedRevision !== null && !UUID.test(expectedRevision ?? "")) fail("OWNER_BETA_CUTOVER_REQUIRED");
     const result = await broker.assertSchedulerAuthority(proof, { releaseSha, manifestSha256 });
     if (result?.canonicalAccountId !== OWNER_BETA_CANONICAL_ACCOUNT || !UUID.test(result?.cutoverRevision ?? "")
       || !UUID.test(result?.lunaSettingsRevision ?? "") || result.sourceSha !== releaseSha || result.manifestSha256 !== manifestSha256) fail("OWNER_BETA_CUTOVER_REQUIRED");
-    if (expectedRevision && result.cutoverRevision !== expectedRevision) fail("OWNER_BETA_CUTOVER_CHANGED");
+    if (expectedRevision !== null && result.cutoverRevision !== expectedRevision) fail("OWNER_BETA_CUTOVER_CHANGED");
     return result;
+  }
+
+  function storedCutoverRevision(row) {
+    if (row?.enabled === 1 && !UUID.test(row.cutover_revision ?? "")) fail("OWNER_BETA_CUTOVER_REQUIRED");
+    return row?.enabled === 1 ? row.cutover_revision : null;
+  }
+  function requireFreshOptIn(row, auth) {
+    const optedInAt = Date.parse(row?.updated_at ?? "");
+    const approvedAt = Date.parse(auth?.approvedAt ?? "");
+    if (!Number.isFinite(optedInAt) || !Number.isFinite(approvedAt) || optedInAt <= approvedAt) fail("OWNER_BETA_CUTOVER_REAUTH_REQUIRED");
   }
 
   function present(row) {
@@ -92,9 +103,10 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
     try {
       const { proof, receipt } = await session();
       if (!executionEnabled) fail("OWNER_BETA_SCHEDULER_DISABLED");
-      const auth = await authority(proof, row?.enabled === 1 ? row.cutover_revision : null);
+      const auth = await authority(proof, storedCutoverRevision(row));
       if (row?.enabled === 1 && proof.id !== row.session_id) fail("OWNER_BETA_SESSION_CHANGED", 401);
       if (row?.enabled === 1 && receipt.revision !== row.acceptance_revision) fail("OWNER_BETA_TERMS_CHANGED", 403);
+      if (row?.enabled === 1) requireFreshOptIn(row, auth);
       return { ...present(row), executionAvailable: true, executionGateCode: null, cutoverRevision: auth.cutoverRevision };
     } catch (cause) { return { ...present(row), nextMessageRun: null, executionAvailable: false, executionGateCode: safeCode(cause) }; }
   }
@@ -112,6 +124,8 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
     }
     if ((old?.revision ?? null) !== command.expectedRevision) fail("OWNER_BETA_SCHEDULE_CHANGED");
     const auth = command.enabled ? await authority(proof) : null;
+    const updatedAt = stamp();
+    if (command.enabled) requireFreshOptIn({ updated_at: updatedAt }, auth);
     const revision = crypto.randomUUID();
     const acceptance = command.enabled ? receipt.revision : old.acceptance_revision;
     // The session and exact consent are checked in the same DB transaction as
@@ -123,8 +137,8 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
     const consentFence = command.enabled ? " AND EXISTS(SELECT 1 FROM account_acceptance WHERE account_id=? AND subject_id=? AND revision=?)" : "";
     if (command.enabled) values.push(betaAccountId, proof.subjectId, acceptance);
     const write = old
-      ? betaDb.prepare(`UPDATE owner_beta_schedules SET enabled=?,session_id=?,revision=?,previous_revision=?,mutation_id=?,acceptance_revision=?,cutover_revision=?,updated_at=? WHERE beta_account_id=? AND revision=? AND ${fence}${consentFence}`).bind(Number(command.enabled), command.enabled ? proof.id : old.session_id, revision, old.revision, command.mutationId, acceptance, auth?.cutoverRevision ?? null, stamp(), betaAccountId, old.revision, ...values)
-      : betaDb.prepare(`INSERT INTO owner_beta_schedules(beta_account_id,canonical_account_id,subject_id,session_id,origin,enabled,revision,previous_revision,mutation_id,acceptance_revision,cutover_revision,updated_at) SELECT ?,?,?,?,?,1,?,NULL,?,?,?,? WHERE ${fence}${consentFence}`).bind(betaAccountId, OWNER_BETA_CANONICAL_ACCOUNT, proof.subjectId, proof.id, ORIGIN, revision, command.mutationId, acceptance, auth.cutoverRevision, stamp(), ...values);
+      ? betaDb.prepare(`UPDATE owner_beta_schedules SET enabled=?,session_id=?,revision=?,previous_revision=?,mutation_id=?,acceptance_revision=?,cutover_revision=?,updated_at=? WHERE beta_account_id=? AND revision=? AND ${fence}${consentFence}`).bind(Number(command.enabled), command.enabled ? proof.id : old.session_id, revision, old.revision, command.mutationId, acceptance, auth?.cutoverRevision ?? null, updatedAt, betaAccountId, old.revision, ...values)
+      : betaDb.prepare(`INSERT INTO owner_beta_schedules(beta_account_id,canonical_account_id,subject_id,session_id,origin,enabled,revision,previous_revision,mutation_id,acceptance_revision,cutover_revision,updated_at) SELECT ?,?,?,?,?,1,?,NULL,?,?,?,? WHERE ${fence}${consentFence}`).bind(betaAccountId, OWNER_BETA_CANONICAL_ACCOUNT, proof.subjectId, proof.id, ORIGIN, revision, command.mutationId, acceptance, auth.cutoverRevision, updatedAt, ...values);
     await betaDb.batch([write]);
     const landed = await schedule();
     if (landed?.revision !== revision) fail("OWNER_BETA_SCHEDULE_CHANGED");
@@ -137,7 +151,9 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
     const { proof, receipt } = await session();
     if (proof.id !== row.session_id) fail("OWNER_BETA_SESSION_CHANGED", 401);
     if (proof.subjectId !== row.subject_id || receipt.revision !== row.acceptance_revision) fail("OWNER_BETA_TERMS_CHANGED", 403);
-    return { proof, receipt, auth: await authority(proof, row.cutover_revision) };
+    const auth = await authority(proof, storedCutoverRevision(row));
+    requireFreshOptIn(row, auth);
+    return { proof, receipt, auth };
   }
 
   async function keyFor(candidate) {
@@ -208,7 +224,7 @@ export function createOwnerBetaScheduler({ betaDb, broker, betaAccountId, releas
       const renewal = await run("UPDATE owner_beta_schedule_slots SET claim_expires_at=? WHERE beta_account_id=? AND slot_key=? AND claim_token=? AND state='running' AND claim_expires_at>?", clock() + LEASE_MS, betaAccountId, slot.slot_key, token, clock());
       if (renewal.meta.changes !== 1) fail("OWNER_BETA_SLOT_CLAIM_LOST");
       const native = await broker.createScheduledNativeRun(checked.proof, { licenseId: candidate.licenseId, conversationId: candidate.conversationId, expectedLatestMessageId: candidate.latestMessageId,
-        idempotencyKey: await keyFor(candidate), cutoverRevision: checked.auth.cutoverRevision });
+        idempotencyKey: await keyFor(candidate), cutoverRevision: checked.auth.cutoverRevision, releaseSha, manifestSha256 });
       await guard(row);
       if (!native || !UUID.test(native.runId ?? "") || !["generated", "no_reply", "unavailable"].includes(native.availability)) fail("OWNER_BETA_NATIVE_RESULT_INVALID", 503);
       if (native.reason === "RUN_IN_PROGRESS") return update("paused", candidates, results, cursor, complete, "OWNER_BETA_NATIVE_IN_PROGRESS");

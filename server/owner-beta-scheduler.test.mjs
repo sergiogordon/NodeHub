@@ -35,7 +35,8 @@ async function harness(t, options = {}) {
   await db.prepare("INSERT INTO sessions(id,account_id,organization_id,unetwork_subject,wallet_address,chain_id,origin,encrypted_access_token,encrypted_refresh_token,access_expires_at,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,1,?,'encrypted-fixture','encrypted-fixture',?,?,?,?)").bind(proof.id,BETA,ORG,SUBJECT,WALLET,ORIGIN,START+86400000,START+86400000,stamp,stamp).run();
   await canonical.prepare("INSERT INTO automation_preferences(tenant_id,reward_review_enabled,message_triage_enabled,uptime_threshold_basis_pts,reward_threshold_micros,updated_at) VALUES (?,0,0,9000,'10000',?)").bind(OWNER,stamp).run();
   const state = { now: START, proof, models: 0, discoveries: 0, nativeCalls: 0, pages: [{ coverage: "complete", nextCursor: null, candidates: [{ licenseId: "license-one", conversationId: "conversation-one", latestMessageId: "message-one" }] }], cutover: crypto.randomUUID(), settings: crypto.randomUUID(), onNative: async () => {} };
-  const activate = async () => canonical.prepare("INSERT INTO owner_beta_executor_cutovers(account_id,revision,state,source_sha,manifest_sha256,approval_reference,approved_at,updated_at) VALUES (?,?,'active',?,?,'local test approval fixture',?,?)").bind(OWNER,state.cutover,"a".repeat(40),"b".repeat(64),stamp,stamp).run();
+  const approvedAt = new Date(START - 1000).toISOString();
+  const activate = async () => canonical.prepare("INSERT INTO owner_beta_executor_cutovers(account_id,revision,state,source_sha,manifest_sha256,approval_reference,approved_at,updated_at) VALUES (?,?,'active',?,?,'local test approval fixture',?,?)").bind(OWNER,state.cutover,"a".repeat(40),"b".repeat(64),approvedAt,stamp).run();
   if (options.active !== false) await activate();
   const store = createD1SupportBrainStore({ db:canonical,storageKey:"ab".repeat(32) });
   const native = createSupportRuns({ store, now: () => state.now,
@@ -50,7 +51,8 @@ async function harness(t, options = {}) {
     async createScheduledNativeRun(_proof, command) {
       state.nativeCalls++;
       assert.equal(command.cutoverRevision,(await broker.assertSchedulerAuthority()).cutoverRevision);
-      const { cutoverRevision: _revision, ...input } = command;
+      assert.equal(command.releaseSha,"a".repeat(40)); assert.equal(command.manifestSha256,"b".repeat(64));
+      const { cutoverRevision: _revision, releaseSha: _releaseSha, manifestSha256: _manifestSha256, ...input } = command;
       return native.create({ session: { tenantId:OWNER,subjectId:SUBJECT }, ...input });
     },
   };
@@ -73,6 +75,41 @@ test("disabled scheduler reports the stored opt-in without claiming execution an
   assert.equal(status.executionAvailable,false);assert.equal(status.executionGateCode,"OWNER_BETA_SCHEDULER_DISABLED");assert.equal(status.nextMessageRun,null);
   await assert.rejects(disabled.setSchedule({enabled:true,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()}),{code:"OWNER_BETA_SCHEDULER_DISABLED"});
   assert.deepEqual(await disabled.tick(),{state:"disabled",processed:0});assert.equal(h.state.discoveries,0);assert.equal(h.state.models,0);
+});
+test("stale opt-in with a null cutover revision stays blocked until fresh owner reauthorization",async t=>{
+  const h=await harness(t);const enabled=await h.enable(), nextCutover=crypto.randomUUID();
+  await h.canonical.prepare("UPDATE owner_beta_executor_cutovers SET revision=? WHERE account_id=?").bind(nextCutover,OWNER).run();
+  await h.db.prepare("UPDATE owner_beta_schedules SET cutover_revision=NULL WHERE beta_account_id=?").bind(BETA).run();
+  const unavailable=await h.scheduler().status();
+  assert.equal(unavailable.enabled,true);assert.equal(unavailable.executionAvailable,false);
+  assert.equal(unavailable.executionGateCode,"OWNER_BETA_CUTOVER_REQUIRED");assert.equal(unavailable.nextMessageRun,null);
+  await assert.rejects(h.scheduler().tick(),{code:"OWNER_BETA_CUTOVER_REQUIRED"});
+  assert.equal(h.state.discoveries,0);assert.equal(h.state.models,0);
+  const reauthorized=await h.scheduler().setSchedule({enabled:true,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()});
+  assert.notEqual(reauthorized.revision,enabled.revision);
+  assert.equal((await h.db.prepare("SELECT cutover_revision FROM owner_beta_schedules WHERE beta_account_id=?").bind(BETA).first()).cutover_revision,nextCutover);
+  assert.equal((await h.scheduler().tick()).state,"completed");assert.equal(h.state.models,1);
+});
+test("persisted schedule execution fails closed when canonical source or manifest pins differ",async t=>{
+  const h=await harness(t);await h.enable();const original=h.broker.assertSchedulerAuthority;
+  h.broker.assertSchedulerAuthority=async(...args)=>({...await original(...args),manifestSha256:"c".repeat(64)});
+  const unavailable=await h.scheduler().status();
+  assert.equal(unavailable.executionAvailable,false);assert.equal(unavailable.executionGateCode,"OWNER_BETA_CUTOVER_REQUIRED");
+  await assert.rejects(h.scheduler().tick(),{code:"OWNER_BETA_CUTOVER_REQUIRED"});
+  assert.equal(h.state.discoveries,0);assert.equal(h.state.models,0);
+});
+test("same-revision schedule predating cutover approval cannot execute until owner reauthorizes",async t=>{
+  const h=await harness(t);const enabled=await h.enable(), approvedAt=new Date(START+1000).toISOString();
+  await h.canonical.prepare("UPDATE owner_beta_executor_cutovers SET approved_at=? WHERE account_id=?").bind(approvedAt,OWNER).run();
+  h.state.now=START+2000;
+  const unavailable=await h.scheduler().status();
+  assert.equal(unavailable.enabled,true);assert.equal(unavailable.executionAvailable,false);
+  assert.equal(unavailable.executionGateCode,"OWNER_BETA_CUTOVER_REAUTH_REQUIRED");assert.equal(unavailable.nextMessageRun,null);
+  await assert.rejects(h.scheduler().tick(),{code:"OWNER_BETA_CUTOVER_REAUTH_REQUIRED"});
+  assert.equal(h.state.discoveries,0);assert.equal(h.state.models,0);
+  const reauthorized=await h.scheduler().setSchedule({enabled:true,expectedRevision:enabled.revision,mutationId:crypto.randomUUID()});
+  assert.notEqual(reauthorized.revision,enabled.revision);
+  assert.equal((await h.scheduler().tick()).state,"completed");assert.equal(h.state.models,1);
 });
 test("native generation uses canonical encrypted reservation, not a second beta allowance",async t=>{
   const h=await harness(t); await h.enable();

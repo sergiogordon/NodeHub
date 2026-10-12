@@ -79,7 +79,7 @@ export function assertBetaSafety(env, { requireServiceBindings = true } = {}) {
   const context72hEnabled = env.OWNER_BETA_CONTEXT_72H_ENABLED === "1";
   if (env.SUPPORT_KNOWLEDGE_TEXT_ONLY !== (ocrEnabled ? "0" : "1")
       || communityEnabled && !context72hEnabled
-      || env.NODEHUB_BETA_SCHEDULER_ENABLED === "1"
+      || requireServiceBindings && env.NODEHUB_BETA_SCHEDULER_ENABLED === "1"
         && ["assertSchedulerAuthority", "createScheduledNativeRun"].some(method => typeof env.OWNER_BETA_API?.[method] !== "function")
       || ocrEnabled && env.GOOGLE_VISION_SERVICE_ACCOUNT_JSON) throw new Error("BETA_UNSAFE_CONFIGURATION");
   if (communityEnabled && (env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID !== BETA_OWNER_TENANT

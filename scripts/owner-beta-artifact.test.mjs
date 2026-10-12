@@ -26,7 +26,7 @@ test('owner beta package uses the named production APIs and keeps public access 
   assert.equal(app.vars.NODEHUB_COMMUNITY_BACKGROUND, '0');
   assert.equal(app.vars.NODEHUB_LICENSE_PASS_ISSUING, '0');
   assert.equal(app.vars.NODEHUB_LICENSE_PASS_WRITES_FROZEN, '1');
-  assert.equal(app.vars.NODEHUB_BETA_SCHEDULER_ENABLED, '0');
+  assert.equal(app.vars.NODEHUB_BETA_SCHEDULER_ENABLED, '1');
   assert.deepEqual(app.triggers.crons, []);
   assert.deepEqual(app.queues.consumers, []);
   assert.equal(app.vars.OWNER_BETA_MANIFEST_SHA256, digest);
