@@ -23,7 +23,9 @@ test("private beta owner imports real text/Markdown, reviews and publishes encry
         NODEHUB_BETA_NETWORK_ACCESS:'public',NODEHUB_STORAGE_KEY:'ab'.repeat(32),
         SUPPORT_ASSIST_SELF_SERVICE:'0',SUPPORT_KNOWLEDGE_TEXT_ONLY:'1',
         UNETWORK_LIVE_MUTATIONS:'0',UNETWORK_LIVE_MESSAGING:'0',NODEHUB_REVIEWED_MESSAGING:'0',
-        NODEHUB_ACCOUNT_SETTINGS_ENABLED:'0',NODEHUB_PUBLIC_DEMO:'0',NODEHUB_COMMUNITY_BACKGROUND:'0',NODEHUB_LICENSE_PASS_ISSUING:'0',
+        NODEHUB_ACCOUNT_SETTINGS_ENABLED:'0',NODEHUB_PUBLIC_DEMO:'0',NODEHUB_COMMUNITY_BACKGROUND:'0',NODEHUB_COMMUNITY_DELIVERY:'0',NODEHUB_COMMUNITY_EXECUTOR_APPROVED:'0',NODEHUB_LICENSE_PASS_ISSUING:'0',NODEHUB_LICENSE_PASS_WRITES_FROZEN:'1',
+        OWNER_BETA_OCR_ENABLED:'0',OWNER_COMMUNITY_GENERATION:'0',OWNER_BETA_CONTEXT_72H_ENABLED:'0',NODEHUB_BETA_SCHEDULER_ENABLED:'0',
+        BFF_LOCAL_AUTH:'0',BFF_DEMO_SESSION:'0',
         ASSETS:{fetch:async()=>new Response('<html></html>')},AUTOMATION_QUEUE:{send:()=>{throw new Error('Queue must stay inert')}}};
       const denial=betaRequestGate(request,settings);if(denial)return denial;assertBetaSafety(settings);
       if(!runtime)runtime=createCloudflareRuntime({env:settings,upstreamFetch:betaReadOnlyFetch(async(url)=>{
