@@ -17,7 +17,7 @@ assert.equal(community.baselineSource,'945f49c0d2858e148c2ac53e9e02fae7146d7cf4'
 assert.deepEqual(community.allowedPaths,['server/beta-policy.mjs','server/bff.mjs','server/broadcast-community.mjs','server/broadcast-community-policy.mjs','server/broadcast-community-knowledge.mjs','server/broadcast-community-delivery.mjs','server/broadcast-community-planner.mjs','server/storage/d1-broadcast-community-store.mjs','server/community-broadcast-template.mjs','server/community-context-window.mjs','server/community-production-executor.mjs']);
 const recovery=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-interrupted-recovery-delta.json',import.meta.url)));
 assert.equal(recovery.baselineSource,'8f20c45ec6c1449cef82982dfa52c4ad4dac4b77');
-assert.deepEqual(recovery.allowedPaths,['server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(recovery.allowedPaths,['server/license-pass.mjs','server/storage/d1-license-pass-store.mjs','server/source-routes.mjs']);
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
