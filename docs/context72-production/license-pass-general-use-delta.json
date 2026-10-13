@@ -1,0 +1,72 @@
+{
+  "baselineSource": "8f20c45ec6c1449cef82982dfa52c4ad4dac4b77",
+  "purpose": "Closed general-use preparation, explicit rollout controls and scoped pending-term guard; no live activation",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass.mjs",
+    "server/license-pass-policy.mjs",
+    "server/license-pass-general-use.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "c69c4ceaf9554da1bdb410d04730e2ec3dd7e215b5b944d7ef73b65dc343232c",
+        "after": "ba99290d198aa9f9106480778f65aa024f42637d472e2df79ae771f2c1586bf6"
+      },
+      "server/license-pass-general-use.mjs": {
+        "before": null,
+        "after": "3d72fe5ad8e176a2c1616bb6bac7138bd427703e75899f0e471277be15e5c9fb"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "511719f899b711813617177664d2a6d85dad1b481034f04da134757e44766c09",
+        "after": "76e0fe2c21273cb5b0753b11b9f318d02b3e45b778df05e6b4bf748dee408ac4"
+      },
+      "server/license-pass.mjs": {
+        "before": "79fdf26bc55a00ed39a634c7f6f9d8f40e089d0071b56aa75a7d896a7ccf81e6",
+        "after": "028463db04d3f2716a736ac18999166009d4d681df0b77b7332090176787aa8b"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-general-use.mjs": {
+        "before": null,
+        "after": "3d72fe5ad8e176a2c1616bb6bac7138bd427703e75899f0e471277be15e5c9fb"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "511719f899b711813617177664d2a6d85dad1b481034f04da134757e44766c09",
+        "after": "76e0fe2c21273cb5b0753b11b9f318d02b3e45b778df05e6b4bf748dee408ac4"
+      },
+      "server/license-pass.mjs": {
+        "before": "79fdf26bc55a00ed39a634c7f6f9d8f40e089d0071b56aa75a7d896a7ccf81e6",
+        "after": "028463db04d3f2716a736ac18999166009d4d681df0b77b7332090176787aa8b"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-general-use.mjs": {
+        "before": null,
+        "after": "3d72fe5ad8e176a2c1616bb6bac7138bd427703e75899f0e471277be15e5c9fb"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "511719f899b711813617177664d2a6d85dad1b481034f04da134757e44766c09",
+        "after": "76e0fe2c21273cb5b0753b11b9f318d02b3e45b778df05e6b4bf748dee408ac4"
+      },
+      "server/license-pass.mjs": {
+        "before": "79fdf26bc55a00ed39a634c7f6f9d8f40e089d0071b56aa75a7d896a7ccf81e6",
+        "after": "028463db04d3f2716a736ac18999166009d4d681df0b77b7332090176787aa8b"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-general-use.mjs": {
+        "before": null,
+        "after": "3d72fe5ad8e176a2c1616bb6bac7138bd427703e75899f0e471277be15e5c9fb"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "511719f899b711813617177664d2a6d85dad1b481034f04da134757e44766c09",
+        "after": "76e0fe2c21273cb5b0753b11b9f318d02b3e45b778df05e6b4bf748dee408ac4"
+      },
+      "server/license-pass.mjs": {
+        "before": "79fdf26bc55a00ed39a634c7f6f9d8f40e089d0071b56aa75a7d896a7ccf81e6",
+        "after": "028463db04d3f2716a736ac18999166009d4d681df0b77b7332090176787aa8b"
+      }
+    }
+  }
+}

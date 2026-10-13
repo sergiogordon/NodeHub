@@ -1,6 +1,7 @@
 import { ProviderError } from "./provider-http.mjs";
 import { resolveLicensePassTerms } from "./license-pass-provider.mjs";
-import { assertCap1PilotPolicy } from "./license-pass-cap1-pilot.mjs";
+import { assertCap1PilotLicense, assertCap1PilotPolicy } from "./license-pass-cap1-pilot.mjs";
+import { assertGeneralUseLicenses, assertGeneralUsePolicy } from "./license-pass-general-use.mjs";
 
 const fail = (code, status = 400) => { throw new ProviderError(code, status); };
 export function normalizePassPolicy(input = {}, previous = {}) {
@@ -32,10 +33,42 @@ export function validatedPassTerms(requested) {
   return { sharePercentage: terms.sharePercentage, durationMonths: terms.durationMonths, minUptimePercentage: terms.minUptimePercentage, marketplaceOn: terms.marketplaceOn };
 }
 
-export function assertPassPilot(config, env, now = Date.now()) {
-  assertCap1PilotPolicy(env, config, { now });
+export function assertPassPilot(config, env, now = Date.now(), options = {}) {
+  const cap1Enabled = env?.NODEHUB_LICENSE_PASS_CAP1_PILOT === "1";
+  const generalEnabled = env?.NODEHUB_LICENSE_PASS_GENERAL_USE === "1";
+  if (cap1Enabled && generalEnabled) fail("LICENSE_PASS_PILOT_MODE_CONFLICT", 403);
+  if (cap1Enabled) {
+    const { allowExpired = false } = options;
+    assertCap1PilotPolicy(env, config, { now, issuing: options.issuing ?? !allowExpired, allowExpired });
+    return { mode: "cap1", profile: env.NODEHUB_LICENSE_PASS_PILOT_WIDGET ? {
+      tenantId: env.NODEHUB_LICENSE_PASS_PILOT_TENANT,
+      widgetId: env.NODEHUB_LICENSE_PASS_PILOT_WIDGET,
+      licenseId: env.NODEHUB_LICENSE_PASS_PILOT_LICENSE,
+    } : null };
+  }
+  if (generalEnabled) {
+    const profile = assertGeneralUsePolicy(env, config, now, options);
+    return { mode: "general", profile };
+  }
   const pilot = env.NODEHUB_LICENSE_PASS_PILOT_TENANT;
   if (typeof pilot !== "string" || !pilot || pilot.trim() !== pilot || /[,\s]/.test(pilot) || pilot !== config?.tenantId) fail("LICENSE_PASS_PILOT_NOT_ALLOWED", 403);
+  return null;
+}
+
+export function assertPassPilotLicenses(config, env, licenseIds, now = Date.now(), options = {}) {
+  const authorization = assertPassPilot(config, env, now, options);
+  if (authorization?.mode === "cap1" && env.NODEHUB_LICENSE_PASS_CAP1_PILOT === "1") {
+    assertCap1PilotLicense(env, licenseIds, now, options);
+  } else if (authorization?.mode === "general") {
+    assertGeneralUseLicenses(authorization.profile, licenseIds);
+  }
+  return authorization;
+}
+
+export function assertPassReservationTerms(authorization, config, snapshot) {
+  if (!authorization) return;
+  if (!snapshot || ["sharePercentage", "durationMonths", "minUptimePercentage", "marketplaceOn"]
+    .some(field => snapshot[field] !== config[field])) fail("LICENSE_PASS_RESERVATION_TERMS_CHANGED", 403);
 }
 
 export function assertPassPolicy(config, { origin, now }) {
