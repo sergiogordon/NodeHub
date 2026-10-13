@@ -529,6 +529,17 @@ export function createInMemoryLicensePassStore() {
       if (allocation) Object.assign(allocation, { state: "issued", reason: "READBACK_CONFIRMED", leaseStartAt, leaseEndAt, sharePercentage, minUptimePercentage, updatedAt });
       return true;
     },
+    async quarantineInterruptedReservation({ tenantId, reservationId, expectedUpdatedAt, staleBefore, updatedAt }) {
+      const record = reservations.get(reservationId);
+      const entry = record && pool.get(poolKey(tenantId, record.entryId));
+      const allocation = allocations.get(reservationId);
+      if (staleBefore >= updatedAt || !record || record.tenantId !== tenantId || record.state !== "reserved" || record.leaseCode !== null || record.updatedAt !== expectedUpdatedAt || record.updatedAt <= record.createdAt || record.updatedAt > staleBefore || !entry || entry.state !== "reserved" || entry.reservationId !== reservationId || allocation?.tenantId !== tenantId || allocation.state !== "reserved") return false;
+      Object.assign(record, { state: "released", updatedAt });
+      Object.assign(entry, { state: "disabled", reservationId: null, reservedUntil: null, updatedAt });
+      Object.assign(allocation, { state: "ambiguous", reason: "ACTIVATION_STALE", updatedAt });
+      for (const job of jobs.values()) if (job.tenantId === tenantId && job.reservationId === reservationId && job.status === "queued") Object.assign(job, { status: "refused", reason: "ACTIVATION_STALE", updatedAt });
+      return true;
+    },
     async reconcileReservation({ tenantId, entryId, reservationId, leaseCode, updatedAt, leaseStartAt = null, leaseEndAt = null, sharePercentage = null, minUptimePercentage = null }) {
       const record = reservations.get(reservationId);
       const entry = pool.get(poolKey(tenantId, entryId));
@@ -929,6 +940,11 @@ export function createLicensePass({
           if (!timingSafeHexEqual(latest.tokenHash, presentedTokenHash)) throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
         }
         if (effectiveWriteGate()?.enabled !== true) throw invalid("LICENSE_PASS_GENERATION_DISABLED", 503);
+        // This must be the final awaited check: configuration reads can suspend.
+        // A command already dispatched at quarantine may still finish; recovery
+        // never creates and keeps an unconfirmed readback quarantined.
+        const active = await store.readReservationById(reservationId);
+        if (active?.state !== "reserved" || active.updatedAt !== activationStartedAt) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
         return request(path, options);
       };
       if (!publicResponse && typeof readLeaseCode !== "function") {
@@ -1189,6 +1205,12 @@ export function createLicensePass({
         typeof store.listAllocations === "function" ? store.listAllocations(tenantId, { limit, widgetId }) : [],
       ]);
       const allocationById = new Map(allocations.map((allocation) => [allocation.reservationId, allocation]));
+      const reservationById = new Map(reservations.map(row => [row.reservationId, row]));
+      const canReconcile = allocation => {
+        if (allocation.state === "ambiguous") return true;
+        const row = reservationById.get(allocation.reservationId);
+        return allocation.state === "reserved" && row?.state === "reserved" && row.updatedAt > row.createdAt && Date.parse(row.updatedAt) <= now() - LICENSE_PASS_ACTIVATION_GRACE_MS;
+      };
       const safeAllocation = (allocation) => allocation ? {
         state: allocation.state,
         reason: allocation.reason,
@@ -1201,7 +1223,7 @@ export function createLicensePass({
       return {
         data: {
           reservations: reservations.map((reservation) => ({ ...ownerActivityView(reservation), allocation: safeAllocation(allocationById.get(reservation.reservationId)) })),
-          allocations: allocations.map((allocation) => ({ reservationId: allocation.reservationId, ...safeAllocation(allocation), createdAt: allocation.createdAt, updatedAt: allocation.updatedAt })),
+          allocations: allocations.map((allocation) => ({ reservationId: allocation.reservationId, canReconcile: canReconcile(allocation), ...safeAllocation(allocation), createdAt: allocation.createdAt, updatedAt: allocation.updatedAt })),
           jobs: jobs.map(jobView),
         },
       };
@@ -1219,12 +1241,23 @@ export function createLicensePass({
       // repeats issuance and must remain available after the pilot expires.
       assertCap1PilotOwner(env, tenantId, now(), { allowExpired: true });
       const reservationId = assertPattern(body?.reservationId, ID, "LICENSE_PASS_PASS_NOT_FOUND", 404);
-      const allocation = await readAllocation(reservationId);
-      const reservation = await store.readReservationById(reservationId);
+      let allocation = await readAllocation(reservationId);
+      let reservation = await store.readReservationById(reservationId);
       if (!allocation || !reservation || reservation.tenantId !== tenantId) throw invalid("LICENSE_PASS_PASS_NOT_FOUND", 404);
       assertCap1PilotLicense(env, [reservation.licenseId], now(), { allowExpired: true });
       assertCap1PilotPolicy(env, await currentConfig(tenantId, reservation.widgetId), { issuing: false, now: now(), allowExpired: true });
-      if (allocation.state !== "ambiguous") throw invalid("LICENSE_PASS_RECONCILE_NOT_REQUIRED", 409);
+      if (allocation.state === "reserved" && reservation.state === "reserved") {
+        const at = stamp();
+        const cutoff = new Date(now() - LICENSE_PASS_ACTIVATION_GRACE_MS).toISOString();
+        if (!(reservation.updatedAt > reservation.createdAt) || reservation.updatedAt > cutoff) throw invalid("LICENSE_PASS_RECONCILE_NOT_REQUIRED", 409);
+        if (typeof store.quarantineInterruptedReservation !== "function") throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503);
+        await store.quarantineInterruptedReservation({ tenantId, reservationId, expectedUpdatedAt: reservation.updatedAt, staleBefore: cutoff, updatedAt: at });
+        reservation = await store.readReservationById(reservationId);
+        allocation = await readAllocation(reservationId);
+      }
+      // A concurrent completion or reconciliation may have already settled it.
+      if (reservation?.state === "assigned" && allocation?.state === "issued") return { data: { reservationId, state: "issued", reconciledAt: allocation.reconciledAt ?? allocation.updatedAt } };
+      if (allocation?.state !== "ambiguous" || reservation?.state !== "released") throw invalid("LICENSE_PASS_RECONCILE_NOT_REQUIRED", 409);
       if (typeof providerSessionForTenant !== "function" || typeof readLeaseCode !== "function") throw invalid("LICENSE_PASS_RECONCILE_UNAVAILABLE", 503);
       const session = await providerSessionForTenant(tenantId);
       if (session?.tenantId !== tenantId) throw invalid("LICENSE_PASS_SESSION_INVALID", 401);

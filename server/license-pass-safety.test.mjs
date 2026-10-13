@@ -52,7 +52,7 @@ function harness(kind, options = {}) {
   const feature = makeFeature(store);
   const secondStore = db ? makeStore() : store;
   const second = makeFeature(secondStore);
-  return { feature, second, store, secondStore, rows, writes, leases, db, env, advance: ms => { clock += ms; }, close: () => db?.close() };
+  return { feature, second, makeFeature, store, secondStore, rows, writes, leases, db, env, advance: ms => { clock += ms; }, close: () => db?.close() };
 }
 
 async function change(h, widget, action, body = {}, feature = h.feature) {
@@ -560,4 +560,130 @@ test("legacy migration preserves hashes, terms and rollback tables but pauses im
     assert.equal((await db.prepare("SELECT state FROM license_pass_configs WHERE tenant_id = 'acct_legacy'").first()).state, "open", "rollback config remains intact; source gate must stay off during rollback");
     assert.equal((await db.prepare("PRAGMA integrity_check").first()).integrity_check, "ok");
   } finally { db.close(); }
+});
+
+for (const kind of ["memory", "d1"]) {
+  test(`${kind}: interrupted activation quarantines atomically and concurrent readback never creates again`, async () => {
+    const h = harness(kind);
+    try {
+      const p = await pass(h, "Interrupted", 45, ["synthetic-0"], { hardLimit: 1 });
+      const claim = await h.feature.claim({ ...p, requestKey: "synthetic-interrupted-key" }, { origin: SITE });
+      const id = claim.data.passId;
+      const reserved = await h.store.readReservationById(id);
+      h.advance(1);
+      const activeAt = new Date(START + 1).toISOString();
+      assert.equal(await h.store.renewReservation({ reservationId: id, expectedExpiresAt: reserved.expiresAt, expiresAt: new Date(START + 30 * 60000).toISOString(), updatedAt: activeAt }), true);
+      await assert.rejects(() => h.feature.ownerReconcile(context, { reservationId: id }), e => e.code === "LICENSE_PASS_RECONCILE_NOT_REQUIRED");
+      assert.equal((await h.feature.ownerActivity(context, {})).data.allocations[0].canReconcile, false);
+      h.advance(8 * 60000);
+      assert.equal((await h.feature.ownerActivity(context, {})).data.allocations[0].canReconcile, true);
+      await change(h, p, "close");
+      const results = await Promise.all([h.feature.ownerReconcile(context, { reservationId: id }), h.second.ownerReconcile(context, { reservationId: id })]);
+      assert.ok(results.every(r => r.data.state === "ambiguous"));
+      assert.equal((await h.store.readReservationById(id)).state, "released");
+      assert.equal((await h.store.listPool(ACCOUNT))[0].state, "disabled");
+      assert.equal((await h.store.listJobs(ACCOUNT, { limit: 10 }))[0].status, "refused");
+      assert.equal(h.writes.length, 0);
+      // A later authoritative readback can settle the original admission.
+      h.leases.set("synthetic-0", { licenseId: "synthetic-0", leaseCode: "SYNTHETIC-RECOVERED", sharePercentage: 45, minUptimePercentage: 60, startAt: new Date(START).toISOString(), endAt: new Date(START + 30 * 86400000).toISOString() });
+      const recovered = await Promise.all([h.feature.ownerReconcile(context, { reservationId: id }), h.second.ownerReconcile(context, { reservationId: id })]);
+      assert.ok(recovered.every(r => r.data.state === "issued"));
+      assert.equal((await h.store.readReservationById(id)).leaseCode, "SYNTHETIC-RECOVERED");
+      assert.equal(await h.store.countAdmissions(ACCOUNT, p.widgetId), 1);
+      assert.equal((await h.store.listAllocations(ACCOUNT, { limit: 10 })).length, 1);
+      assert.equal(h.writes.length, 0);
+      assert.equal(await h.store.updateReservation({ reservationId: id, state: "released", leaseCode: null, updatedAt: new Date(START + 9 * 60000).toISOString() }), false);
+      assert.equal(await h.store.updateAllocation({ tenantId: ACCOUNT, reservationId: id, state: "ambiguous", reason: "LOCAL_SETTLEMENT_FAILED", updatedAt: new Date(START + 9 * 60000).toISOString() }), false);
+      assert.equal((await h.store.readReservationById(id)).leaseCode, "SYNTHETIC-RECOVERED");
+    } finally { h.close(); }
+  });
+
+  test(`${kind}: quarantine fences a suspended activation before provider create`, async () => {
+    const entered = deferred(); const release = deferred(); let armed = false;
+    const h = harness(kind, { afterOwnedRead: async () => { if (armed) { entered.resolve(); await release.promise; } } });
+    try {
+      const p = await pass(h, "Suspended", 45, ["synthetic-0"], { hardLimit: 1 });
+      armed = true;
+      const pending = request(h, p, "suspended");
+      const rejected = assert.rejects(pending, e => ["LICENSE_PASS_GENERATION_FAILED", "LICENSE_PASS_GENERATION_UNCONFIRMED"].includes(e.code));
+      await entered.promise;
+      const [reservation] = await h.store.listReservations(ACCOUNT, { limit: 10 });
+      h.advance(8 * 60000 + 1);
+      assert.equal((await h.second.ownerReconcile(context, { reservationId: reservation.reservationId })).data.state, "ambiguous");
+      release.resolve(); await rejected;
+      assert.equal(creates(h).length, 0);
+      assert.equal(h.writes.length, 0);
+      assert.equal((await h.store.readAllocation(reservation.reservationId)).state, "ambiguous");
+      assert.equal((await h.store.listPool(ACCOUNT))[0].state, "disabled");
+      assert.equal(await h.store.countAdmissions(ACCOUNT, p.widgetId), 1);
+    } finally { release.resolve(); h.close(); }
+  });
+}
+
+for (const kind of ["memory", "d1"]) test(`${kind}: provider completion after quarantine preserves one admission and only readback settles it`, async () => {
+  const entered = deferred(); const release = deferred();
+  const h = harness(kind, { beforeCreate: async () => { entered.resolve(); await release.promise; } });
+  try {
+    const p = await pass(h, "Late create", 45, ["synthetic-0"], { hardLimit: 1 });
+    const pending = request(h, p, "late-create");
+    const rejected = assert.rejects(pending, e => e.code === "LICENSE_PASS_GENERATION_UNCONFIRMED");
+    await entered.promise;
+    const [r] = await h.store.listReservations(ACCOUNT, { limit: 10 });
+    h.advance(8 * 60000 + 1);
+    assert.equal((await h.second.ownerReconcile(context, { reservationId: r.reservationId })).data.state, "ambiguous");
+    release.resolve(); await rejected;
+    assert.equal(creates(h).length, 1);
+    assert.equal((await h.store.readReservationById(r.reservationId)).state, "released");
+    assert.equal((await h.second.ownerReconcile(context, { reservationId: r.reservationId })).data.state, "issued");
+    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widgetId), 1);
+    assert.equal(creates(h).length, 1);
+    await assert.rejects(() => request(h, p, "different-key"), e => e.code === "LICENSE_PASS_LIMIT_REACHED");
+    assert.equal(creates(h).length, 1);
+  } finally { release.resolve(); h.close(); }
+});
+
+test("D1 quarantine rejects stale observations and rolls every state back on failure", async () => {
+  const h = harness("d1");
+  try {
+    const p = await pass(h, "Quarantine rollback", 45, ["synthetic-0"]);
+    const claim = await h.feature.claim({ ...p, requestKey: "synthetic-quarantine-rollback" }, { origin: SITE });
+    const r = await h.store.readReservationById(claim.data.passId);
+    const active = new Date(START + 1).toISOString();
+    const args = { tenantId: ACCOUNT, reservationId: r.reservationId, expectedUpdatedAt: active, staleBefore: new Date(START + 2).toISOString(), updatedAt: new Date(START + 8 * 60000 + 2).toISOString() };
+    assert.equal(await h.store.quarantineInterruptedReservation({ ...args, expectedUpdatedAt: r.updatedAt }), false, "unstarted reservation cannot be quarantined");
+    await h.store.renewReservation({ reservationId: r.reservationId, expectedExpiresAt: r.expiresAt, expiresAt: new Date(START + 30 * 60000).toISOString(), updatedAt: active });
+    assert.equal(await h.store.quarantineInterruptedReservation({ ...args, tenantId: OTHER }), false);
+    assert.equal(await h.store.quarantineInterruptedReservation({ ...args, expectedUpdatedAt: r.updatedAt }), false);
+    const failing = createD1LicensePassStore({ db: { prepare: h.db.prepare, batch: statements => h.db.batch([statements[0], statements[1], h.db.prepare("UPDATE license_pass_allocations SET state = 'invalid_state' WHERE reservation_id = ?").bind(r.reservationId), statements[3]]) }, storageKey: "5b".repeat(32) });
+    await assert.rejects(() => failing.quarantineInterruptedReservation(args), /CHECK constraint failed/);
+    assert.equal((await h.store.readReservationById(r.reservationId)).state, "reserved");
+    assert.equal((await h.store.readAllocation(r.reservationId)).state, "reserved");
+    assert.equal((await h.store.listPool(ACCOUNT))[0].state, "reserved");
+    assert.equal((await h.store.listJobs(ACCOUNT, { limit: 10 }))[0].status, "queued");
+    const outcomes = await Promise.all([h.store.quarantineInterruptedReservation(args), h.secondStore.quarantineInterruptedReservation(args)]);
+    assert.equal(outcomes.filter(Boolean).length, 1);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: quarantine during suspended command configuration prevents dispatch`, async () => {
+  const entered = deferred(); const release = deferred(); let armed = false; let suspend = false;
+  const h = harness(kind, { afterOwnedRead: async () => { if (armed) suspend = true; } });
+  try {
+    const p = await pass(h, "Config suspension", 45, ["synthetic-0"]);
+    const feature = h.makeFeature({ ...h.store, readConfigByWidget: async id => {
+      const config = await h.store.readConfigByWidget(id);
+      if (suspend) { suspend = false; entered.resolve(); await release.promise; }
+      return config;
+    } });
+    armed = true;
+    const pending = request(h, p, "config-suspension", feature);
+    const rejected = assert.rejects(pending, e => ["LICENSE_PASS_GENERATION_FAILED", "LICENSE_PASS_GENERATION_UNCONFIRMED"].includes(e.code));
+    await entered.promise;
+    const [r] = await h.store.listReservations(ACCOUNT, { limit: 10 });
+    h.advance(8 * 60000 + 1);
+    assert.equal((await h.second.ownerReconcile(context, { reservationId: r.reservationId })).data.state, "ambiguous");
+    release.resolve(); await rejected;
+    assert.equal(h.writes.length, 0);
+    assert.equal((await h.store.readAllocation(r.reservationId)).state, "ambiguous");
+  } finally { release.resolve(); h.close(); }
 });
