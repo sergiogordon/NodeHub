@@ -244,3 +244,20 @@ test("frozen BFF only recovers the exact confirmed cap1 record from real SQLite 
     assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
   } finally { db.close(); }
 });
+
+test("expired paused cap-one can quarantine an interrupted activation with issuance off and no provider writes", async () => {
+  const state = harness();
+  const { body, update } = await prepare(state);
+  const claim = await state.feature.claim(body, { origin: CAP1_PILOT_ORIGIN });
+  const r = await state.store.readReservationById(claim.data.passId);
+  await state.store.renewReservation({ reservationId: r.reservationId, expectedExpiresAt: r.expiresAt, expiresAt: new Date(NOW + 30 * 60000).toISOString(), updatedAt: new Date(NOW + 1).toISOString() });
+  await update("close");
+  state.env.NODEHUB_LICENSE_PASS_ISSUING = "0";
+  state.expire();
+  const result = await state.feature.ownerReconcile({}, { reservationId: r.reservationId });
+  assert.equal(result.data.state, "ambiguous");
+  assert.equal((await state.store.readReservationById(r.reservationId)).state, "released");
+  assert.equal((await state.store.readAllocation(r.reservationId)).state, "ambiguous");
+  assert.deepEqual(state.calls, []);
+  assert.equal(await state.store.countAdmissions(TENANT, body.widgetId), 1);
+});

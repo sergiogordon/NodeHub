@@ -45,6 +45,7 @@ export type LicensePassConfigData = {
 };
 
 export type LicensePassAllocation = {
+  canReconcile?: boolean;
   reservationId: string;
   state: "reserved" | "issued" | "failed_safe" | "ambiguous" | "released";
   reason: string | null;

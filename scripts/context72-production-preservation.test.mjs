@@ -15,6 +15,9 @@ assert.deepEqual(pilot.allowedPaths,['server/bff.mjs','server/license-pass.mjs',
 const community=JSON.parse(readFileSync(new URL('../docs/context72-production/community-executor-reviewed-delta.json',import.meta.url)));
 assert.equal(community.baselineSource,'945f49c0d2858e148c2ac53e9e02fae7146d7cf4');
 assert.deepEqual(community.allowedPaths,['server/beta-policy.mjs','server/bff.mjs','server/broadcast-community.mjs','server/broadcast-community-policy.mjs','server/broadcast-community-knowledge.mjs','server/broadcast-community-delivery.mjs','server/broadcast-community-planner.mjs','server/storage/d1-broadcast-community-store.mjs','server/community-broadcast-template.mjs','server/community-context-window.mjs','server/community-production-executor.mjs']);
+const recovery=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-interrupted-recovery-delta.json',import.meta.url)));
+assert.equal(recovery.baselineSource,'8f20c45ec6c1449cef82982dfa52c4ad4dac4b77');
+assert.deepEqual(recovery.allowedPaths,['server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
@@ -37,6 +40,11 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(community.allowedPaths.includes(path),'community cannot change another feature');
    assert.equal(expected[path]??null,change.before,'community delta binds exact production945');
    if(path==='server/beta-policy.mjs'){assert.equal(change.before,null);assert.equal(change.after,'be2c81eb3483d3f1c2d848dd21a2425b6646711169857441486c7dea162b7a99','new import retains exact945 beta policy bytes');}
+   assert.match(change.after,/^[0-9a-f]{64}$/);expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(recovery.graphs[entry])) {
+   assert.ok(recovery.allowedPaths.includes(path),'recovery cannot change another runtime feature');
+   assert.equal(expected[path]??null,change.before,'recovery binds exact production8f20');
    assert.match(change.after,/^[0-9a-f]{64}$/);expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);

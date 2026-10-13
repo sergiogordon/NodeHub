@@ -1188,6 +1188,35 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     return reservation?.state === "assigned" && pool?.state === "assigned" && allocation?.state === "issued";
   }
 
+  // One transaction moves only the observed stale in-flight attempt into
+  // quarantine. Never return its license to stock or replace its durable key.
+  async function quarantineInterruptedReservation({ tenantId, reservationId, expectedUpdatedAt, staleBefore, updatedAt } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    const id = assertPattern(reservationId, RESERVATION_ID);
+    const expected = stamp(expectedUpdatedAt);
+    const cutoff = stamp(staleBefore);
+    const updated = stamp(updatedAt);
+    if (cutoff >= updated || expected > cutoff) return false;
+    const result = await db.batch([
+      db.prepare(`UPDATE license_pass_reservations SET state = 'released', updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved' AND lease_code IS NULL
+        AND updated_at = ? AND updated_at > created_at AND updated_at <= ?
+        AND EXISTS (SELECT 1 FROM license_pass_pool p WHERE p.tenant_id = license_pass_reservations.tenant_id AND p.entry_id = license_pass_reservations.entry_id AND p.reservation_id = license_pass_reservations.reservation_id AND p.state = 'reserved')
+        AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_reservations.tenant_id AND a.reservation_id = license_pass_reservations.reservation_id AND a.state = 'reserved')
+        RETURNING reservation_id`).bind(updated, tenant, id, expected, cutoff),
+      db.prepare(`UPDATE license_pass_pool SET state = 'disabled', reservation_id = NULL, reserved_until = NULL, updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'
+        AND EXISTS (SELECT 1 FROM license_pass_reservations r WHERE r.tenant_id = license_pass_pool.tenant_id AND r.entry_id = license_pass_pool.entry_id AND r.reservation_id = ? AND r.state = 'released' AND r.updated_at = ?)`).bind(updated, tenant, id, id, updated),
+      db.prepare(`UPDATE license_pass_allocations SET state = 'ambiguous', reason = 'ACTIVATION_STALE', updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND state = 'reserved'
+        AND EXISTS (SELECT 1 FROM license_pass_reservations r WHERE r.tenant_id = license_pass_allocations.tenant_id AND r.reservation_id = license_pass_allocations.reservation_id AND r.state = 'released' AND r.updated_at = ?)`).bind(updated, tenant, id, updated),
+      db.prepare(`UPDATE license_pass_jobs SET status = 'refused', reason = 'ACTIVATION_STALE', updated_at = ?
+        WHERE tenant_id = ? AND reservation_id = ? AND status = 'queued'
+        AND EXISTS (SELECT 1 FROM license_pass_allocations a WHERE a.tenant_id = license_pass_jobs.tenant_id AND a.reservation_id = license_pass_jobs.reservation_id AND a.state = 'ambiguous' AND a.reason = 'ACTIVATION_STALE' AND a.updated_at = ?)`).bind(updated, tenant, id, updated),
+    ]);
+    return rowsOf(result[0]).length === 1;
+  }
+
   async function reconcileReservation({ tenantId, entryId, reservationId, leaseCode, updatedAt, leaseStartAt = null, leaseEndAt = null, sharePercentage = null, minUptimePercentage = null } = {}) {
     const tenant = assertPattern(tenantId, TENANT_ID);
     const entry = assertPattern(entryId, ENTRY_ID);
@@ -1424,6 +1453,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     assignPoolEntry,
     assignReservation,
     reconcileReservation,
+    quarantineInterruptedReservation,
     retirePoolEntry,
     readReservationById,
     readReservationByClaim,
