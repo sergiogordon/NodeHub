@@ -43,7 +43,7 @@ function harness(kind, options = {}) {
         leases.set(body.licenseId, { licenseId: body.licenseId, leaseCode: `SYNTHETIC-CODE-${body.licenseId}`, sharePercentage: body.sharePercentage, minUptimePercentage: body.minUptimePercentage, startAt: new Date(clock).toISOString(), endAt: new Date(clock + 30 * 86400000).toISOString() });
       }
     },
-    readLeaseCode: async (_session, id) => options.uncertain ? null : options.providerReadback?.[id] ?? leases.get(id) ?? null,
+    readLeaseCode: options.readLeaseCode ?? (async (_session, id) => options.uncertain ? null : options.providerReadback?.[id] ?? leases.get(id) ?? null),
     writeGate: options.disabled ? undefined : () => ({ enabled: true, reason: "SYNTHETIC_TEST_ONLY" }),
     settingsCommand: options.disabled ? undefined : { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
     command: options.disabled ? undefined : { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
@@ -133,6 +133,86 @@ test("fresh owned-license reads retain flags, transit, eligibility and owner ide
     assert.equal(target.leaseState, "not_leased");
     assert.equal(target.ownerWalletAddress, session.walletAddress);
   }
+});
+
+function syntheticLeaseReadback(rawLease) {
+  const session = sessionFor(ACCOUNT);
+  return createLiveData({ request: async path => {
+    if (path.endsWith("licenses_get_all_ids")) return [{ id: "synthetic-0", alias: "Synthetic", isBound: false, isLeased: true, attested: null }];
+    if (path.endsWith("licenses_get_licenses")) return [{ id: "synthetic-0", alias: "Synthetic", ownerWalletAddress: session.walletAddress, isBound: false, isLeased: true }];
+    if (path.endsWith("get_lease_id_by_license")) return typeof rawLease === "function" ? rawLease() : rawLease;
+    throw new Error("unexpected synthetic provider route");
+  } });
+}
+
+test("provider lease timestamps normalize strict offsets and truncate fractional precision at the boundary", async () => {
+  const session = sessionFor(ACCOUNT);
+  const cases = [
+    ["2026-10-13T18:10:05.068123+00:00", "2026-10-13T18:10:05.068Z"],
+    ["2026-01-01T00:30:00.068123+01:00", "2025-12-31T23:30:00.068Z"],
+    ["2026-01-01T00:30:00.068999-01:00", "2026-01-01T01:30:00.068Z"],
+    ["2024-02-29T12:00:00.1Z", "2024-02-29T12:00:00.100Z"],
+  ];
+  for (const [input, expected] of cases) {
+    const rawLease = { leaseCode: "SYNTHETIC-CODE", startAt: input, endAt: "2027-01-01T00:00:00.000Z", sharePercentage: 45, minUptimePercentage: 50 };
+    // Each adapter receives a distinct raw result.
+    const current = syntheticLeaseReadback(rawLease);
+    assert.equal((await current.readLicensePassLease(session, "synthetic-0")).startAt, expected, input);
+  }
+});
+
+test("provider lease timestamp normalization rejects invalid dates, unknown offsets, and four-digit year overflow", async () => {
+  const session = sessionFor(ACCOUNT);
+  for (const input of [
+    "2026-02-30T00:00:00.000Z",
+    "2026-01-01T00:00:00.000-00:00",
+    "2026-01-01T00:00:00.000+24:00",
+    "2026-01-01T00:00:00.000+02:60",
+    "0000-01-01T00:00:00.000+00:01",
+    "9999-12-31T23:59:59.999-00:01",
+  ]) {
+    const live = syntheticLeaseReadback({ leaseCode: "SYNTHETIC-CODE", startAt: input, endAt: "2027-01-01T00:00:00.000Z", sharePercentage: 45, minUptimePercentage: 50 });
+    await assert.rejects(() => live.readLicensePassLease(session, "synthetic-0"), { code: "LICENSE_PASS_LEASE_TIMESTAMP_INVALID" }, input);
+  }
+});
+
+test("D1 retains its fixed-width timestamp invariant while normalized readback safely settles one existing admission", async () => {
+  const leaseState = { value: null };
+  const live = syntheticLeaseReadback(() => leaseState.value);
+  const h = harness("d1", { readLeaseCode: (session, id) => live.readLicensePassLease(session, id) });
+  try {
+    const pilot = await pass(h, "Timestamp recovery", 45, ["synthetic-0"]);
+    await change(h, pilot, "save", { leaseTerms: { sharePercentage: 45, durationMonths: 3, minUptimePercentage: 50, marketplaceOn: false } });
+    await assert.rejects(() => request(h, pilot, "timestamp-recovery"), error => error.code === "LICENSE_PASS_GENERATION_UNCONFIRMED");
+    assert.equal(creates(h).length, 1, "the ambiguous admission attempted exactly one provider create");
+    const activity = (await h.feature.ownerActivity(context, { widgetId: pilot.widgetId })).data;
+    const reservationId = activity.allocations[0].reservationId;
+    const reservation = await h.store.readReservationById(reservationId);
+    assert.equal(reservation.state, "released");
+    assert.equal(activity.allocations[0].state, "ambiguous");
+
+    const rawStart = "2026-10-13T18:10:05.068123+00:00";
+    const rawEnd = "2027-10-13T18:10:05.068123+00:00";
+    await assert.rejects(() => h.store.reconcileReservation({
+      tenantId: ACCOUNT, entryId: reservation.entryId, reservationId,
+      leaseCode: "SYNTHETIC-CODE-synthetic-0", updatedAt: new Date(START + 1000).toISOString(),
+      leaseStartAt: rawStart, leaseEndAt: rawEnd, sharePercentage: 45, minUptimePercentage: 50,
+    }), error => error.message === "LICENSE_PASS_STORAGE_INVALID");
+    assert.equal((await h.store.readReservationById(reservationId)).state, "released", "noncanonical provider stamps are rejected before durable settlement");
+
+    leaseState.value = { leaseCode: "SYNTHETIC-CODE-synthetic-0", startAt: rawStart, endAt: rawEnd, sharePercentage: 45, minUptimePercentage: 50 };
+    const settled = await h.feature.ownerReconcile(context, { reservationId });
+    assert.equal(settled.data.state, "issued");
+    assert.equal(settled.data.leaseStartsAt, "2026-10-13T18:10:05.068Z");
+    assert.equal(settled.data.leaseEndsAt, "2027-10-13T18:10:05.068Z");
+    const assigned = await h.store.readReservationById(reservationId);
+    const allocation = await h.store.readAllocation(reservationId);
+    assert.equal(assigned.state, "assigned");
+    assert.equal(typeof assigned.leaseCode, "string");
+    assert.ok(assigned.leaseCode.length > 0);
+    assert.equal(allocation.state, "issued");
+    assert.equal(creates(h).length, 1, "reconciliation reads and settles the existing provider lease without another create");
+  } finally { h.close(); }
 });
 
 for (const kind of ["memory", "d1"]) {

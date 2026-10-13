@@ -1,0 +1,20 @@
+{
+  "baselineSource": "bcf79f633030eeca3f5e0b20b1558b982292aefe",
+  "allowedPaths": [
+    "server/live-data.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/live-data.mjs": {
+        "before": "106a311cf8382cc8a87d89fb822fced263b625e7302056beffc0df15c7151195",
+        "after": "d31f579b6966824b99b33066ef5cf1c625dba82a65f1dc136a21a2785db3b880"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "106a311cf8382cc8a87d89fb822fced263b625e7302056beffc0df15c7151195",
+        "after": "d31f579b6966824b99b33066ef5cf1c625dba82a65f1dc136a21a2785db3b880"
+      }
+    }
+  }
+}

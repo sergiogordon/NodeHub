@@ -29,6 +29,37 @@ export const SESSION_READ_IDS = Object.freeze([
 ]);
 
 const micros = value => value === undefined || value === null ? null : String(value);
+const PROVIDER_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+function normalizeProviderInstant(value) {
+  const match = typeof value === "string" ? PROVIDER_INSTANT.exec(value) : null;
+  if (!match) throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fraction = "", zone, offsetSign, offsetHourText = "0", offsetMinuteText = "0"] = match;
+  const year = Number(yearText), month = Number(monthText), day = Number(dayText);
+  const hour = Number(hourText), minute = Number(minuteText), second = Number(secondText);
+  const offsetHour = Number(offsetHourText), offsetMinute = Number(offsetMinuteText);
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth[month - 1]
+    || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59
+    || zone === "-00:00") {
+    throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
+  }
+  // D1 stores fixed-width UTC milliseconds. Provider sub-millisecond precision
+  // is truncated (never rounded forward) before crossing that storage boundary.
+  const milliseconds = Number((fraction + "000").slice(0, 3));
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, milliseconds);
+  const offset = (offsetHour * 60 + offsetMinute) * 60_000 * (offsetSign === "+" ? 1 : -1);
+  const timestamp = date.getTime() - offset;
+  if (!Number.isFinite(timestamp)) throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
+  const normalized = new Date(timestamp).toISOString();
+  // The durable store deliberately accepts only four-digit ISO years.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(normalized)) {
+    throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
+  }
+  return normalized;
+}
 // Same identifier alphabet the inbox uses before it puts a conversation or
 // license id into a PostgREST filter. A detail payload can contain any
 // non-empty string; only this alphabet may be interpolated.
@@ -842,8 +873,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return {
       licenseId: row.id,
       leaseCode: lease.leaseCode,
-      startAt: lease.startAt,
-      endAt: lease.endAt,
+      startAt: normalizeProviderInstant(lease.startAt),
+      endAt: normalizeProviderInstant(lease.endAt),
       sharePercentage: lease.sharePercentage,
       minUptimePercentage: lease.minUptimePercentage,
     };
