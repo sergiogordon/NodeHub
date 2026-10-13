@@ -19,3 +19,7 @@ Keep the live pass paused and `NODEHUB_LICENSE_PASS_ISSUING=0` during upload, de
 After exact-source review and validation, deploy a sealed package derived from fresh sanitized live configuration. The sole browser operator refreshes Activity and invokes Reconcile once for the existing admission. Verify the resulting allocation, pool, encrypted-code presence and zero additional admissions; do not expose code/token values. An ambiguous outcome is not permission to create again. CCV retains the original durable key and performs result recovery only after NodeHub confirms assignment.
 
 A 90-second CCV request allowance aligns with the existing widget relay; 120 seconds for its route provides response-processing headroom. These are bounded client budgets, not a guarantee of server maximum latency and not proof that the previous failure was a timeout. No automatic retries or key rotation are introduced.
+
+## Live audit inventory drift
+
+The complete 85-asset public portal scan on October 13 discovered four new invoice RPC literals. They are recorded only in the existing disabled source inventory, all conservatively classified `write-unknown`, with regression coverage. No endpoint is enabled, invoked, trusted or exposed. The supplemental source graph binds this observation-only change to exact production8f20.
