@@ -18,6 +18,9 @@ assert.deepEqual(community.allowedPaths,['server/beta-policy.mjs','server/bff.mj
 const recovery=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-interrupted-recovery-delta.json',import.meta.url)));
 assert.equal(recovery.baselineSource,'8f20c45ec6c1449cef82982dfa52c4ad4dac4b77');
 assert.deepEqual(recovery.allowedPaths,['server/license-pass.mjs','server/storage/d1-license-pass-store.mjs','server/source-routes.mjs']);
+const timestampRecovery=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-provider-time-normalization-delta.json',import.meta.url)));
+assert.equal(timestampRecovery.baselineSource,'bcf79f633030eeca3f5e0b20b1558b982292aefe');
+assert.deepEqual(timestampRecovery.allowedPaths,['server/live-data.mjs']);
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
@@ -45,6 +48,11 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(recovery.graphs[entry])) {
    assert.ok(recovery.allowedPaths.includes(path),'recovery cannot change another runtime feature');
    assert.equal(expected[path]??null,change.before,'recovery binds exact production8f20');
+   assert.match(change.after,/^[0-9a-f]{64}$/);expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(timestampRecovery.graphs[entry]??{})) {
+   assert.ok(timestampRecovery.allowedPaths.includes(path),'timestamp normalization changes only its provider boundary');
+   assert.equal(expected[path]??null,change.before,'timestamp recovery binds exact PR81 production source');
    assert.match(change.after,/^[0-9a-f]{64}$/);expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
