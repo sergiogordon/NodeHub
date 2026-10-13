@@ -29,7 +29,7 @@ export const SESSION_READ_IDS = Object.freeze([
 ]);
 
 const micros = value => value === undefined || value === null ? null : String(value);
-const PROVIDER_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+const PROVIDER_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))(?![\s\S])/;
 function normalizeProviderInstant(value) {
   const match = typeof value === "string" ? PROVIDER_INSTANT.exec(value) : null;
   if (!match) throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
