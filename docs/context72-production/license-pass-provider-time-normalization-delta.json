@@ -7,13 +7,13 @@
     "server/cloudflare-worker.mjs": {
       "server/live-data.mjs": {
         "before": "106a311cf8382cc8a87d89fb822fced263b625e7302056beffc0df15c7151195",
-        "after": "d31f579b6966824b99b33066ef5cf1c625dba82a65f1dc136a21a2785db3b880"
+        "after": "5afd35fc23df2afdea2de23d696255b62c5814ca887a12b59deef6259b4daef6"
       }
     },
     "server/owner-manual-api.mjs": {
       "server/live-data.mjs": {
         "before": "106a311cf8382cc8a87d89fb822fced263b625e7302056beffc0df15c7151195",
-        "after": "d31f579b6966824b99b33066ef5cf1c625dba82a65f1dc136a21a2785db3b880"
+        "after": "5afd35fc23df2afdea2de23d696255b62c5814ca887a12b59deef6259b4daef6"
       }
     }
   }

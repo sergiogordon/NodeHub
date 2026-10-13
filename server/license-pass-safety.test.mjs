@@ -165,6 +165,7 @@ test("provider lease timestamp normalization rejects invalid dates, unknown offs
   const session = sessionFor(ACCOUNT);
   for (const input of [
     "2026-02-30T00:00:00.000Z",
+    "2026-01-01T00:00:00.000Z\n",
     "2026-01-01T00:00:00.000-00:00",
     "2026-01-01T00:00:00.000+24:00",
     "2026-01-01T00:00:00.000+02:60",
@@ -199,6 +200,12 @@ test("D1 retains its fixed-width timestamp invariant while normalized readback s
       leaseStartAt: rawStart, leaseEndAt: rawEnd, sharePercentage: 45, minUptimePercentage: 50,
     }), error => error.message === "LICENSE_PASS_STORAGE_INVALID");
     assert.equal((await h.store.readReservationById(reservationId)).state, "released", "noncanonical provider stamps are rejected before durable settlement");
+
+    leaseState.value = { leaseCode: "SYNTHETIC-CODE-synthetic-0", startAt: rawStart, endAt: "2026-10-13T18:10:05.068999+00:00", sharePercentage: 45, minUptimePercentage: 50 };
+    await assert.rejects(() => h.feature.ownerReconcile(context, { reservationId }), error => error.code === "LICENSE_PASS_RECONCILE_MISMATCH");
+    assert.equal((await h.store.readReservationById(reservationId)).state, "released", "same-millisecond truncated lease dates cannot settle an admission");
+    assert.equal((await h.store.readAllocation(reservationId)).state, "ambiguous");
+    assert.equal(creates(h).length, 1, "rejecting collapsed timestamps does not repeat provider create");
 
     leaseState.value = { leaseCode: "SYNTHETIC-CODE-synthetic-0", startAt: rawStart, endAt: rawEnd, sharePercentage: 45, minUptimePercentage: 50 };
     const settled = await h.feature.ownerReconcile(context, { reservationId });
