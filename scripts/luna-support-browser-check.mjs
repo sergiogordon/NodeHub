@@ -36,7 +36,7 @@ let browser;
 try {
   await vite.listen();
   await writeFile(`${out}/browser-target.json`, JSON.stringify({ base, scope: "local synthetic fixture only" }));
-  browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE } : { channel: process.env.PLAYWRIGHT_CHANNEL ?? "msedge" }), headless: true });
+  browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE } : process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}), headless: true });
   for (const width of [375, 768, 1280, 1440]) {
     // Each viewport gets a fresh local in-memory fixture pilot. Production D1
     // never resets this way; cumulative persistence is tested in real SQLite.
@@ -54,7 +54,7 @@ try {
     await page.route("**/api/licenses/messaging/support-brain/runs/*/copied", async route => { copyRequests++; if (copyWait) await copyWait; return copyFailure ? route.fulfill({ status: copyFailure.status, json: { error: { code: copyFailure.code } } }) : route.fallback(); });
     let calls = 0, mode = "ok", release, gate;
     const runRequests = [], runResponses = [];
-    await page.route("**/api/licenses/messaging/inbox?**", async route => {
+    await page.route(/\/api\/licenses\/messaging\/inbox/, async route => {
       const response = await route.fetch(), body = await response.json();
       const item = body.data.items.find(row => row.licenseId === licenseId) ?? body.data.items[0];
       body.data.items = [{ ...item, licenseId, conversationId: record.conversation.id, alias: "Current operator", latestFrom: "ulo", latestActivityAt: stamp }, { ...item, licenseId, conversationId: "fixture-other-thread", alias: "Other operator", latestFrom: "ulo", latestActivityAt: stamp }];
@@ -82,7 +82,7 @@ try {
       await route.fulfill({ response, json: body });
     });
     let allowReview = false, deliveryUnconfirmed = false, deliveryReceipt = null, previewRequests = 0, confirmRequests = 0, previewFailure = null, previewWait = null, finalSendText = "", confirmOutcome = "verified", visibleDraftScope = null, visibleLatestId = null;
-    await page.route("**/api/licenses/messaging?**", async route => { const response = await route.fetch(), body = await response.json(); visibleDraftScope = body.data.draftScope; visibleLatestId = body.data.conversation?.messages.at(-1)?.id ?? null; body.data.sendingEnabled = allowReview; body.data.deliveryUnconfirmed = deliveryUnconfirmed; if (deliveryReceipt) body.data.deliveryReceipt = deliveryReceipt; await route.fulfill({ response, json: body }); });
+    await page.route(url => new URL(url).pathname === "/api/licenses/messaging", async route => { const response = await route.fetch(), body = await response.json(); visibleDraftScope = body.data.draftScope; visibleLatestId = body.data.conversation?.messages.at(-1)?.id ?? null; body.data.sendingEnabled = allowReview; body.data.deliveryUnconfirmed = deliveryUnconfirmed; if (deliveryReceipt) body.data.deliveryReceipt = deliveryReceipt; await route.fulfill({ response, json: body }); });
     await page.route("**/api/licenses/messaging/send/preview", async route => { previewRequests++; finalSendText = JSON.parse(route.request().postData()).body; if (previewWait) await previewWait; if (previewFailure) return route.fulfill({ status: previewFailure.status, json: { error: { code: previewFailure.code } } }); await route.fulfill({ status: 200, json: { version: 1, ok: true, state: "preview", licenseId, alias: "Current operator", draftScope: visibleDraftScope, latestMessageId: visibleLatestId, messageLength: finalSendText.length, confirmationId: "a".repeat(43), expiresAt: new Date(Date.now() + 60000).toISOString(), confirmationRequired: true, readbackRequired: true, liveAccepted: true } }); });
     await page.route("**/api/licenses/messaging/send/confirm", route => { confirmRequests++; return confirmOutcome === "lost" ? route.abort("blockedbyclient") : route.fulfill({ status: 200, json: { version: 1, ok: true, state: "verified", licenseId, messageId: "synthetic-first-send", sentAt: new Date().toISOString(), checkedAt: new Date().toISOString() } }); });
     const open = async name => { await page.locator(".message-conversation-row").filter({ hasText: name }).click(); await page.locator("textarea.message-composer-input").waitFor(); };
@@ -95,7 +95,7 @@ try {
       let ackWrites = 0;
       ackPage.on("request", request => { if (request.method() === "POST" && /\/send\/|\/feedback$|\/copied$/.test(request.url())) ackWrites++; });
       await ackPage.route("**/*", route => new URL(route.request().url()).origin === base ? route.fallback() : route.abort("blockedbyclient"));
-      await ackPage.route("**/api/licenses/messaging/inbox?**", async route => {
+      await ackPage.route(/\/api\/licenses\/messaging\/inbox/, async route => {
         const response = await route.fetch(), body = await response.json();
         const item = body.data.items.find(row => row.licenseId === licenseId) ?? body.data.items[0];
         body.data.items = [{ ...item, licenseId, conversationId: record.conversation.id, alias: "Current operator", latestFrom: "ulo", latestActivityAt: stamp }];

@@ -54,7 +54,7 @@ const navigate=async(page,name,width)=>{
   await page.getByRole('navigation',{name:'Primary navigation'}).filter({visible:true}).getByRole('link',{name,exact:true}).click();
 };
 try{
-  await vite.listen();browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE??'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+  await vite.listen();browser=await chromium.launch({...(process.env.PLAYWRIGHT_EXECUTABLE?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE}:{}),headless:true,args:['--no-sandbox']});
   for(const width of [375,768,1280,1440]){
     reset();const context=await browser.newContext({viewport:{width,height:1000}});const page=await context.newPage();page.setDefaultTimeout(20000);page.setDefaultNavigationTimeout(60000);
     page.on('pageerror',e=>report.errors.push(String(e)));page.on('request',r=>{const path=new URL(r.url()).pathname;if(r.method()==='POST')report.requests.push(path);else if(path.startsWith('/api/'))report.reads.push(path);});

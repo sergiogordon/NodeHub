@@ -103,7 +103,7 @@ try {
     let delay = false, fail = false, malformed = false, expired = false, sendingEnabled = false, acceptPreview = true, confirmed = false, ambiguous = false;
     let inboxReads = 0, visibleDraftScope = null;
     let release, gate;
-    await page.route("**/api/licenses/messaging/assist/draft?**", async route => {
+    await page.route(/\/api\/licenses\/messaging\/assist\/draft/, async route => {
       requests.push(new URL(route.request().url()));
       if (delay) await gate;
       if (fail) return route.fulfill({ status: 503, json: { version: 1, route: "/api/licenses/messaging/assist/draft", state: "unavailable", data: null, reason: "UPSTREAM_UNAVAILABLE", sources: [] } });
@@ -125,7 +125,7 @@ try {
     // Two synthetic threads for one license exercise local draft isolation.
     // Draft HTTP responses still come from the actual BFF; provider-level
     // historical binding is exercised by message-drafting-provider-check.mjs.
-    await page.route("**/api/licenses/messaging/inbox?**", async route => {
+    await page.route(/\/api\/licenses\/messaging\/inbox/, async route => {
       const response = await route.fetch();
       const envelope = await response.json();
       const first = envelope.data.items[0];
@@ -134,7 +134,10 @@ try {
       envelope.data.items = [{ ...first, alias: "Current operator", latestFrom: confirmed ? "you" : "ulo" }, { ...first, conversationId: "fixture-old-thread", alias: "Previous operator" }, { ...first, conversationId: "answered-thread", alias: "Answered operator", latestFrom: "you" }, { ...first, conversationId: "archived-thread", alias: "Archived operator", isArchived: true }];
       await route.fulfill({ response, json: envelope });
     });
-    await page.route("**/api/licenses/messaging?**", async route => {
+    await page.route(url => {
+      const path = new URL(url).pathname;
+      return path === "/api/licenses/messaging";
+    }, async route => {
       const response = await route.fetch(), envelope = await response.json();
       const thread = new URL(route.request().url()).searchParams.get("conversationId");
       // The demo presentation enriches messaging separately. Keep browser
