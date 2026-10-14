@@ -7,6 +7,11 @@ import { Badge } from './ui/badge';
 
 const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const reason = (value: string) => value.toLowerCase().replaceAll('_',' ');
+function policyInt(raw: string, min: number, max: number) {
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return min;
+  return Math.min(max, Math.max(min, parsed));
+}
 type CommunityView = 'reviews' | 'recipients' | 'settings';
 
 export function CommunityManagerWorkspace({ available, onUnauthorized }: { available: boolean; onUnauthorized: () => void }) {
@@ -86,7 +91,7 @@ function CommunityManager({ onUnauthorized }: { onUnauthorized: () => void }) {
           <div className="flex flex-wrap gap-4 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={draft.enabled} onChange={e => edit({enabled:e.target.checked})} />Enable for all my enrolled ULOs</label><label className="flex items-center gap-2"><input type="checkbox" checked={draft.paused} onChange={e => edit({paused:e.target.checked})} />Pause community planning</label></div>
           <div className="community-fields"><label>Timezone<Input value={draft.timezone} maxLength={80} required onChange={e => edit({timezone:e.target.value})} /></label><label>Quiet hours start<Input type="time" value={draft.quietStart} required onChange={e => edit({quietStart:e.target.value})} /></label><label>Quiet hours end<Input type="time" value={draft.quietEnd} required onChange={e => edit({quietEnd:e.target.value})} /></label></div>
           <fieldset><legend className="mb-2 text-sm">Days for community check-ins</legend><div className="flex flex-wrap gap-3 text-sm">{DAYS.map((day,i) => <label key={day} className="flex items-center gap-1"><input type="checkbox" checked={draft.weekdays.includes(i)} onChange={e => edit({weekdays:e.target.checked ? [...draft.weekdays,i].sort() : draft.weekdays.filter(v => v !== i)})} />{day}</label>)}</div></fieldset>
-          <div className="community-fields">{([['cadenceDays','Engaged check-in interval (days)',1,90],['followupDays','Unanswered first message (days)',1,90],['secondPauseDays','Second nonresponse pause (days)',7,365],['sharedCooldownHours','Shared contact cooldown (hours)',24,720],['perRecipientWeek','Per ULO per week',1,3],['dailyLimit','Daily review limit',1,25],['cumulativeLimit','Cumulative review limit',1,100]] as const).map(([key,label,min,max]) => <label key={key}>{label}<Input type="number" value={draft[key]} min={min} max={max} required onChange={e => edit({[key]:Number(e.target.value)})} /></label>)}</div>
+          <div className="community-fields">{([['cadenceDays','Engaged check-in interval (days)',1,90],['followupDays','Unanswered first message (days)',1,90],['secondPauseDays','Second nonresponse pause (days)',7,365],['sharedCooldownHours','Shared contact cooldown (hours)',24,720],['perRecipientWeek','Per ULO per week',1,3],['dailyLimit','Daily review limit',1,25],['cumulativeLimit','Cumulative review limit',1,100]] as const).map(([key,label,min,max]) => <label key={key}>{label}<Input type="number" value={draft[key]} min={min} max={max} required onChange={e => edit({[key]:policyInt(e.target.value,min,max)})} /></label>)}</div>
           <p className="panel-note">The first unanswered message waits {draft.followupDays} days before one useful follow-up. After a second nonresponse, pause for {draft.secondPauseDays} days, then wait for a reply. Operator and support contact share the cooldown. Open issues suppress encouragement.</p>
           <details><summary className="cursor-pointer text-sm">Preview wording</summary><div className="mt-2 space-y-2">{Object.entries(data.templates).map(([key,body]) => <p key={key} className="panel-note"><strong>{reason(key)}:</strong> {body}</p>)}</div></details>
           <p className="panel-note">No paid model calls are made. These neutral help templates contain no reward promises. Approval records QA review only; future automatic delivery requires a separate bounded activation.</p>

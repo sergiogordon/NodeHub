@@ -171,6 +171,41 @@ test("rejects coverage that is missing selected items by identity", () => {
   assert.equal(parsed.coverage.missing, 1);
 });
 
+test("rejects duplicate file coverage across completed and reused buckets", () => {
+  const shared = items("selected", 1)[0];
+  assert.throws(
+    () => parseCiReport(reportFixture({
+      coverage: {
+        selected: [shared],
+        completed: [shared],
+        reused: [shared],
+        failed: [],
+        waived: [],
+      },
+    })),
+    /more than one of completed, reused, and waived/,
+  );
+});
+
+test("treats a fully reused OCR cache hit as reviewed even when files_reviewed is zero", () => {
+  const selectedItems = items("selected", 2);
+  const parsed = parseCiReport(reportFixture({
+    filesReviewed: 0,
+    coverage: {
+      selected: selectedItems,
+      completed: [],
+      reused: selectedItems,
+      failed: [],
+      waived: [],
+    },
+  }));
+  assert.equal(parsed.notReviewed, false);
+  assert.equal(parsed.partial, false);
+  const result = summarizeRun(parsed, {});
+  assert.equal(result.exitCode, 0);
+  assert.match(result.summary, /No critical or high findings/);
+});
+
 test("rejects coverage with failed groups even when counts look complete", () => {
   const parsed = parseCiReport(reportFixture({ coverage: coverageFixture({ failed: 1 }) }));
   assert.equal(parsed.partial, true);
