@@ -3,6 +3,58 @@ import { resolveLicensePassTerms } from "./license-pass-provider.mjs";
 import { assertCap1PilotPolicy } from "./license-pass-cap1-pilot.mjs";
 
 const fail = (code, status = 400) => { throw new ProviderError(code, status); };
+const WALLET_ADDRESS = /^0x[0-9a-f]{40}$/i;
+const GROUP_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const SUBJECT_ID = /^[^\u0000-\u001F\u007F]{1,320}$/;
+
+export function normalizedWalletAddress(value) {
+  return typeof value === "string" && WALLET_ADDRESS.test(value) ? value.toLowerCase() : null;
+}
+
+export function normalizeWalletGroupOverrides(input, previous = []) {
+  const source = input === undefined ? previous : input;
+  if (!Array.isArray(source) || source.length > 100) fail("LICENSE_PASS_GROUP_OVERRIDES_INVALID");
+  const seen = new Set();
+  return source.map(row => {
+    if (!row || typeof row !== "object" || Array.isArray(row) || typeof row.groupId !== "string" || !GROUP_ID.test(row.groupId) || seen.has(row.groupId)) fail("LICENSE_PASS_GROUP_OVERRIDES_INVALID");
+    seen.add(row.groupId);
+    const terms = row.leaseTerms;
+    if (!terms || typeof terms !== "object" || Array.isArray(terms) || Object.keys(terms).some(key => !["sharePercentage", "durationMonths", "minUptimePercentage", "marketplaceOn"].includes(key))) fail("LICENSE_PASS_GROUP_OVERRIDES_INVALID");
+    // Validate each supplied term now. Missing fields deliberately inherit the
+    // wallet defaults at inventory refresh time.
+    validatedPassTerms({ sharePercentage: 50, durationMonths: 2, minUptimePercentage: 30, marketplaceOn: false, ...terms });
+    return { groupId: row.groupId, leaseTerms: { ...terms } };
+  });
+}
+
+export function normalizeWalletInventoryPolicy(input = {}, previous = {}) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) fail("LICENSE_PASS_POLICY_INVALID");
+  const scalableMode = input.scalableMode === undefined ? previous.scalableMode === true : input.scalableMode;
+  const explicitOptIn = input.explicitOptIn === undefined ? previous.explicitOptIn === true : input.explicitOptIn;
+  const inventoryLimit = input.inventoryLimit === undefined ? previous.inventoryLimit ?? 1000 : input.inventoryLimit;
+  if (typeof scalableMode !== "boolean" || typeof explicitOptIn !== "boolean") fail("LICENSE_PASS_POLICY_INVALID");
+  if (!Number.isSafeInteger(inventoryLimit) || inventoryLimit < 1 || inventoryLimit > 1000) fail("LICENSE_PASS_INVENTORY_LIMIT_INVALID");
+  if (explicitOptIn && !scalableMode) fail("LICENSE_PASS_OPT_IN_REQUIRES_WALLET_MODE", 409);
+  const subjectSource = input.ownerSubjectId === undefined ? previous.ownerSubjectId ?? null : input.ownerSubjectId;
+  const walletSource = input.ownerWalletAddress === undefined ? previous.ownerWalletAddress ?? null : input.ownerWalletAddress;
+  const ownerSubjectId = subjectSource === null ? null : typeof subjectSource === "string" && SUBJECT_ID.test(subjectSource) ? subjectSource : fail("LICENSE_PASS_OWNER_BINDING_INVALID");
+  const ownerWalletAddress = walletSource === null ? null : normalizedWalletAddress(walletSource);
+  if ((ownerSubjectId === null) !== (ownerWalletAddress === null) || (walletSource !== null && ownerWalletAddress === null)) fail("LICENSE_PASS_OWNER_BINDING_INVALID");
+  const groupOverrides = normalizeWalletGroupOverrides(input.groupOverrides, previous.groupOverrides ?? []);
+  return { scalableMode, explicitOptIn, inventoryLimit, ownerSubjectId, ownerWalletAddress, groupOverrides };
+}
+
+export function assertWalletInventoryPolicy(config, { origin, now }) {
+  if (config?.policyVersion !== 2 || config.scalableMode !== true || config.explicitOptIn !== true
+    || config.hardLimit !== 0 || !config.ownerSubjectId || !normalizedWalletAddress(config.ownerWalletAddress)
+    || !Number.isSafeInteger(config.inventoryLimit) || config.inventoryLimit < 1 || config.inventoryLimit > 1000
+    || !Array.isArray(config.allowedOrigins) || config.allowedOrigins.length < 1) fail("LICENSE_PASS_POLICY_REQUIRED", 403);
+  if (config.state !== "open") fail("LICENSE_PASS_WIDGET_CLOSED", 403);
+  if (config.passExpiresAt && Date.parse(config.passExpiresAt) <= now) fail("LICENSE_PASS_EXPIRED", 403);
+  if (typeof origin !== "string" || !config.allowedOrigins.includes(origin)) fail("LICENSE_PASS_DOMAIN_NOT_ALLOWED", 403);
+  return config;
+}
+
 export function normalizePassPolicy(input = {}, previous = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input)) fail("LICENSE_PASS_POLICY_INVALID");
   const hardLimit = input.hardLimit === undefined ? previous.hardLimit ?? 0 : input.hardLimit;

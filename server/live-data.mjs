@@ -18,6 +18,7 @@ import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
 import { LICENSE_OWNER_REWARDS_ROUTE, OWNER_REWARDS_PAGE_SIZE, parseOwnerRewardsQuery, projectOwnerRewardsPage } from "./license-owner-rewards.mjs";
 import { projectSupportKyc, projectSupportWithdrawals, unknownSupportFact } from "./support-data.mjs";
+import { normalizedWalletAddress } from "./license-pass-policy.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -888,9 +889,78 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return normalizeWalletSettings(await readSource("wallet.settings", session));
   }
 
+  async function readLicensePassWalletOptions(session, { assertSession = null } = {}) {
+    const walletAddress = normalizedWalletAddress(session?.walletAddress);
+    if (!walletAddress || typeof session?.subjectId !== "string" || !session.subjectId) throw new ProviderError("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
+    const [groups, walletSettings] = await Promise.all([
+      readSource("licenses.groups", session),
+      readWalletSettings(session),
+    ]);
+    if (typeof assertSession === "function") await assertSession(session);
+    if (!Array.isArray(groups)) throw new ProviderError("LICENSE_PASS_GROUP_MEMBERSHIP_UNAVAILABLE", 503);
+    return {
+      groups,
+      walletSettings,
+      owner: { subjectId: session.subjectId, walletAddress },
+    };
+  }
+
+  async function readLicensePassInventory(session, { background = null, assertSession = null, forceRefresh = false } = {}) {
+    const walletAddress = normalizedWalletAddress(session?.walletAddress);
+    if (!walletAddress || typeof session?.subjectId !== "string" || !session.subjectId) throw new ProviderError("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
+    // Force the supported whole-wallet directory to rebuild. A stale snapshot,
+    // an in-progress replacement, or incomplete details is returned as
+    // unavailable by the pass selector; it is never used as a fallback.
+    let directory = await licenseDirectory.snapshot(session, new URLSearchParams(), { background });
+    const indexedAt = Date.parse(directory?.coverage?.indexedAt ?? "");
+    const fresh = Number.isFinite(indexedAt) && Date.now() >= indexedAt && Date.now() - indexedAt <= 30_000;
+    const mustRefresh = forceRefresh || !fresh || directory.coverage?.state !== "complete" || directory.coverage?.indexing || directory.coverage?.detailsComplete === false;
+    if (mustRefresh) {
+      // The License Pass cannot claim from the general inventory UI's
+      // snapshot-and-refresh response: an old index is not an eligible fallback.
+      // Ask the durable directory to await its bounded replacement segment and
+      // accept it only when the detailed whole-wallet walk completes.
+      directory = await licenseDirectory.snapshot(session, new URLSearchParams("refresh=1"), { background, waitForRefresh: true });
+    }
+    const [groups, walletSettings] = await Promise.all([
+      readSource("licenses.groups", session),
+      readWalletSettings(session),
+    ]);
+    if (typeof assertSession === "function") await assertSession(session);
+    return {
+      snapshot: {
+        state: directory.state === "ready" && directory.coverage?.state === "complete" && !directory.coverage.indexing && directory.coverage.detailsComplete !== false ? "ready" : "building",
+        // The underlying complete licenses.list walk rejects any row whose
+        // ownerWalletAddress does not match this authenticated session. Keep
+        // that identity private to the pass adapter; the general inventory API
+        // projection never receives or emits the wallet field.
+        licenses: Array.isArray(directory.licenses) ? directory.licenses.map(row => ({ ...row, ownerWalletAddress: walletAddress })) : directory.licenses,
+        coverage: directory.coverage,
+      },
+      groups,
+      walletSettings,
+      owner: { subjectId: session.subjectId, walletAddress },
+    };
+  }
+
+  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null } = {}) {
+    const sessionWallet = normalizedWalletAddress(session?.walletAddress);
+    if (!sessionWallet || sessionWallet !== normalizedWalletAddress(ownerWalletAddress)) throw new ProviderError("LICENSE_PASS_OWNER_REQUIRED", 403);
+    const [targets, groups, walletSettings] = await Promise.all([
+      readLicensePassTargets(session, [licenseId]),
+      readSource("licenses.groups", session),
+      readWalletSettings(session),
+    ]);
+    if (typeof assertSession === "function") await assertSession(session);
+    const target = targets.find(row => row?.id === licenseId) ?? null;
+    if (!target || normalizedWalletAddress(target.ownerWalletAddress) !== sessionWallet) throw new ProviderError("LICENSE_PASS_TARGET_NOT_OWNED", 403);
+    if (groupId !== null && !groups.some(group => group.id === groupId && group.licenseIds.includes(licenseId))) throw new ProviderError("LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED", 409);
+    return { target, groups, walletSettings, owner: { subjectId: session.subjectId, walletAddress: sessionWallet } };
+  }
+
   async function readMessagingEligibility(session, licenseId) {
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readWalletSettings, readOwnedLicense, readOwnedSupportData, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

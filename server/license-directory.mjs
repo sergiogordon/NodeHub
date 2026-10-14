@@ -422,12 +422,12 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * that implies, and answers with that progress when the budget runs out, so the
    * next invocation continues instead of starting over.
    */
-  async function buildDurable(session, key, { refresh = false, seed = false, background = null } = {}) {
+  async function buildDurable(session, key, { refresh = false, seed = false, background = null, waitForRefresh = false } = {}) {
     const state = { pageSize: null, probeHonored: false, probeFellBack: false, probes: 0, pages: 0, owned: null, indexed: 0, complete: false, spent: 0 };
     try {
       const result = store.withBuildLease
-        ? await coordinatedInventory(session, key, state, refresh, seed, background)
-        : await indexInventoryDurable(session, key, state, refresh, seed, background);
+        ? await coordinatedInventory(session, key, state, refresh, seed, background, waitForRefresh)
+        : await indexInventoryDurable(session, key, state, refresh, seed, background, waitForRefresh);
       state.owned = result.totalCount;
       state.indexed = result.indexedCount;
       state.complete = result.complete;
@@ -507,7 +507,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     return index;
   }
 
-  async function coordinatedInventory(session, key, state, refresh, seed, background) {
+  async function coordinatedInventory(session, key, state, refresh, seed, background, waitForRefresh = false) {
     const persisted = await store.loadFresh(key);
     if (persisted?.state.complete && now() - Date.parse(persisted.state.indexedAt) <= LICENSE_CATALOG_TTL_MS) {
       const index = snapshotIndex(key, persisted);
@@ -516,11 +516,11 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       if (!refresh && !pendingDetails && !refreshOwed && now() - Date.parse(persisted.state.indexedAt) <= ttlMs) {
         return { complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null, detailsComplete: true };
       }
-      return serveSnapshotAndRefresh(session, key, persisted, index, refresh, pendingDetails, background);
+      return serveSnapshotAndRefresh(session, key, persisted, index, refresh, pendingDetails, background, waitForRefresh);
     }
     const attempt = await store.withBuildLease(key, async () => {
       try {
-        return await indexInventoryDurable(session, key, state, refresh, seed, background);
+        return await indexInventoryDurable(session, key, state, refresh, seed, background, waitForRefresh);
       } catch (error) {
         if (FAIL_CLOSED_INDEX_CODES.has(error?.code)) {
           store.reset(key);
@@ -549,7 +549,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    *   - a snapshot past the maximum age is not served as current, and its rows go
    *     with the refresh that could never finish it.
    */
-  async function indexInventoryDurable(session, key, state, refresh = false, seed = false, background = null) {
+  async function indexInventoryDurable(session, key, state, refresh = false, seed = false, background = null, waitForRefresh = false) {
     const persisted = await store.load(key);
     if (persisted?.state.complete === true) {
       const pendingDetails = detailsPending(persisted.state);
@@ -563,7 +563,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
         // whole point of `refresh=1` is to replace a snapshot that is still
         // inside its TTL.
         if (!refresh && age <= ttlMs && !pendingDetails) return Object.freeze({ complete: true, totalCount: index.totalCount, indexedCount: index.records.length, index, refreshing: null, detailsComplete: true });
-        return await serveSnapshotAndRefresh(session, key, persisted, index, refresh, pendingDetails, background);
+        return await serveSnapshotAndRefresh(session, key, persisted, index, refresh, pendingDetails, background, waitForRefresh);
       }
       // Past the maximum age the snapshot is not served as current, whatever else
       // happens: the rows go, and the refresh built against those rows goes with
@@ -609,7 +609,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * isolate recycled mid-refresh would leave a snapshot no later isolate knew to
    * replace.
    */
-  async function serveSnapshotAndRefresh(session, key, persisted, index, force = false, pendingDetails = false, background = null) {
+  async function serveSnapshotAndRefresh(session, key, persisted, index, force = false, pendingDetails = false, background = null, waitForRefresh = false) {
     // A forced refresh - `refresh=1` - has already asked for the wait, so this
     // invocation builds the replacement in front of the operator instead of
     // building it behind the answer. It still never starts a second walk over a
@@ -642,6 +642,26 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     // A forced refresh of a still-fresh snapshot must persist its owed-refresh
     // marker before answering, otherwise a poll in another isolate could report
     // the old snapshot as ready and stop before the new segment finishes.
+    if (force && store.withBuildLease && waitForRefresh) {
+      // Private callers such as the wallet-scoped License Pass adapter cannot
+      // use the old complete snapshot while a forced replacement is pending.
+      // Wait for the bounded durable segment to finish; if it reaches the
+      // provider/D1 budget first, return its indexing marker so the caller can
+      // fail closed and resume on a later request. The public inventory UI keeps
+      // the fast snapshot-and-refresh behavior unless it opts into this contract.
+      const replacement = await entry.promise;
+      if (replacement.index) {
+        return Object.freeze({ complete: true, totalCount: replacement.index.totalCount, indexedCount: replacement.index.records.length, index: replacement.index, refreshing: null, detailsComplete: true });
+      }
+      return Object.freeze({
+        complete: true,
+        totalCount: index.totalCount,
+        indexedCount: index.records.length,
+        index,
+        refreshing: { indexedCount: replacement.indexedCount ?? 0, providerTotal: replacement.providerTotal ?? index.totalCount },
+        detailsComplete: !pendingDetails,
+      });
+    }
     if (force && store.withBuildLease) await entry.started;
     return Object.freeze({
       complete: true,
@@ -1240,7 +1260,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
    * with a refresh indicator when that snapshot is old enough to be replaced - or
    * the honest progress of a build that has not finished.
    */
-  async function load(session, { refresh = false, seed = false, background = null } = {}) {
+  async function load(session, { refresh = false, seed = false, background = null, waitForRefresh = false } = {}) {
     const key = sessionKey(session);
     const cached = cache.get(key);
     // A forced rebuild skips the warm answer: replacing it is what it was asked
@@ -1251,7 +1271,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     const startBuild = (forced, allowSeed) => {
       if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
       const pending = store
-        ? buildDurable(session, key, { refresh: forced, seed: allowSeed, background })
+        ? buildDurable(session, key, { refresh: forced, seed: allowSeed, background, waitForRefresh })
         : build(session).then(index => ({ state: "ready", index, detailsComplete: true }));
       cache.set(key, { pending, refresh: forced });
       pending.then(result => {
@@ -1302,7 +1322,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
     return { ...body, delivery: "full" };
   }
 
-  async function snapshot(session, params = new URLSearchParams(), { background = null } = {}) {
+  async function snapshot(session, params = new URLSearchParams(), { background = null, waitForRefresh = false } = {}) {
     const query = parseLicenseInventoryQuery(params);
     const { refresh } = query;
     // Groups are part of the static catalog returned by this route. An explicit
@@ -1317,7 +1337,7 @@ export function createLicenseDirectory({ readPage, readMembership, readGroups, p
       if (!groupCache.get(key)?.pending) groupCache.delete(key);
     }
     const [loaded, companion] = await Promise.all([
-      load(session, { refresh, seed: true, background }),
+      load(session, { refresh, seed: true, background, waitForRefresh }),
       getGroups(session).then(index => ({ index, error: null }), error => ({ index: null, error })),
     ]);
     const groupIndex = companion.index;

@@ -25,6 +25,14 @@ const replayOnly=JSON.parse(readFileSync(new URL('../docs/context72-production/l
 assert.equal(replayOnly.baselineSource,'eea4929698da5c491dd88c4faf3cac15ae328df2');
 assert.equal(replayOnly.baselineTree,'e1ac9bcf3e303149cfc61bd6d7d94db3dafb3593');
 assert.deepEqual(replayOnly.allowedPaths,['server/bff.mjs','server/license-pass.mjs']);
+const mergedMain=JSON.parse(readFileSync(new URL('../docs/context72-production/current-main-graph-preservation-delta.json',import.meta.url)));
+assert.equal(mergedMain.baselineSource,'195a138303c89c2227aa71d3b19a29d8291cf0b5');
+assert.equal(mergedMain.baselineTree,'a942c09572c7f58ea37c58ef50adf12af73dff5a');
+assert.deepEqual(mergedMain.allowedPaths,['server/luna-guides.mjs','server/luna-knowledge.mjs']);
+const scalable=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-scalable-inventory-delta.json',import.meta.url)));
+assert.equal(scalable.baselineSource,'867571be37c31072c5fc505bc851e864e104830a');
+assert.equal(scalable.baselineTree,'76cd92c3ed10a5b8dbc2530426038ed1b5b4c868');
+assert.deepEqual(scalable.allowedPaths,['server/bff.mjs','server/license-directory.mjs','server/license-pass-inventory.mjs','server/license-pass-policy.mjs','server/license-pass.mjs','server/live-data.mjs','server/storage/d1-license-pass-store.mjs']);
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
@@ -63,6 +71,17 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
    assert.ok(replayOnly.allowedPaths.includes(path),'replay validation changes only its two implementation files');
    assert.equal(expected[path]??null,change.before,'replay validation binds the exact eea4929 production source');
    assert.match(change.after,/^[0-9a-f]{64}$/);expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(mergedMain.graphs[entry]??{})) {
+   assert.ok(mergedMain.allowedPaths.includes(path),'current main preservation is limited to its exact production graph delta');
+   assert.equal(expected[path]??null,change.before,'current main delta starts from the recorded historical worker graph');
+   assert.match(change.after,/^[0-9a-f]{64}$/);expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(scalable.graphs[entry]??{})) {
+   assert.ok(scalable.allowedPaths.includes(path),'scalable inventory changes stay within the owner-bound pass runtime');
+   assert.equal(expected[path]??null,change.before,'scalable inventory delta starts from the current reviewed replay/main source');
+   assert.equal(change.after,localGraph(root,entry)[path],'scalable delta binds the exact local candidate bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
  });

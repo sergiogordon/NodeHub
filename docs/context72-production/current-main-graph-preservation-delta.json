@@ -1,0 +1,41 @@
+{
+  "baselineSource": "195a138303c89c2227aa71d3b19a29d8291cf0b5",
+  "baselineTree": "a942c09572c7f58ea37c58ef50adf12af73dff5a",
+  "purpose": "Preserve two already merged production graph files omitted from the older historical source manifest before reviewing the License Pass candidate.",
+  "allowedPaths": [
+    "server/luna-guides.mjs",
+    "server/luna-knowledge.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/luna-guides.mjs": {
+        "before": "5b421b760ca37bc72a7feb081318643d1874642b5ad5771c89d0fa3ff805f886",
+        "after": "93f5eae1680ba5f103b2479b3501f77f6372ef7e8663e8787f7f27843831534e"
+      },
+      "server/luna-knowledge.mjs": {
+        "before": "b281dadd138e213d08e169791f5d3cedeb513b293a6f59a09b59302c36bc8851",
+        "after": "6d33f412d28a86110b86ece7b4395bcb7ef2f03630acfa7002248184caa32e60"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/luna-guides.mjs": {
+        "before": "5b421b760ca37bc72a7feb081318643d1874642b5ad5771c89d0fa3ff805f886",
+        "after": "93f5eae1680ba5f103b2479b3501f77f6372ef7e8663e8787f7f27843831534e"
+      },
+      "server/luna-knowledge.mjs": {
+        "before": "b281dadd138e213d08e169791f5d3cedeb513b293a6f59a09b59302c36bc8851",
+        "after": "6d33f412d28a86110b86ece7b4395bcb7ef2f03630acfa7002248184caa32e60"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/luna-guides.mjs": {
+        "before": "5b421b760ca37bc72a7feb081318643d1874642b5ad5771c89d0fa3ff805f886",
+        "after": "93f5eae1680ba5f103b2479b3501f77f6372ef7e8663e8787f7f27843831534e"
+      },
+      "server/luna-knowledge.mjs": {
+        "before": "b281dadd138e213d08e169791f5d3cedeb513b293a6f59a09b59302c36bc8851",
+        "after": "6d33f412d28a86110b86ece7b4395bcb7ef2f03630acfa7002248184caa32e60"
+      }
+    }
+  }
+}

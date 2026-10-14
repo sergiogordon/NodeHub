@@ -1,5 +1,23 @@
 import type { LicensePassProviderTerms } from "./license-pass";
 
+export type LicensePassLeaseTerms = {
+  sharePercentage: number;
+  durationMonths: number;
+  minUptimePercentage: number;
+  marketplaceOn: boolean;
+};
+
+export type LicensePassWalletGroupOverride = {
+  groupId: string;
+  leaseTerms: Partial<LicensePassLeaseTerms>;
+};
+
+export type LicensePassWalletGroupOption = {
+  groupId: string;
+  name: string;
+  licenseCount: number;
+};
+
 export type LicensePassPoolEntry = {
   entryId: string;
   licenseId: string;
@@ -27,12 +45,20 @@ export type LicensePassConfigData = {
     hardLimit?: number;
     allowedOrigins?: string[];
     passExpiresAt?: string | null;
+    scalableMode?: boolean;
+    explicitOptIn?: boolean;
+    inventoryLimit?: number | null;
+    inventoryRevision?: number | null;
+    groupOverrides?: LicensePassWalletGroupOverride[];
     legacy?: boolean;
   } | null;
   pool: { available: number; reserved: number; assigned: number; disabled: number; total: number };
+  inventory?: { ready: boolean; refreshedAt: string | null; limit: number; availableCount: number } | null;
+  walletModeEnabled?: boolean;
+  walletOptions?: { available: boolean; groups: LicensePassWalletGroupOption[]; defaults: LicensePassLeaseTerms | null };
   poolEntries: LicensePassPoolEntry[];
   defaults: LicensePassProviderTerms;
-  terms: { sharePercentage: number; unoSharePercentage: number; uloSharePercentage: number; durationMonths: number; minUptimePercentage: number; marketplaceOn: boolean };
+  terms: LicensePassLeaseTerms & { unoSharePercentage: number; uloSharePercentage: number };
   termBounds: { sharePercentage: { min: number; max: number }; durationMonths: { min: number; max: number }; minUptimePercentage: { min: number; max: number } };
   writeGate: { enabled: boolean; reason: string };
   reservationTtlMs: number;

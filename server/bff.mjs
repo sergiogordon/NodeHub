@@ -1340,12 +1340,24 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     store: licensePassStoreFromEnv(env),
     sessions: accountSessions,
     readOwnedLicenses: liveLicensePassTargets,
+    readWalletInventory: liveData.readLicensePassInventory,
+    readWalletPassOptions: liveData.readLicensePassWalletOptions,
+    validateWalletSelection: liveData.validateLicensePassSelection,
     request: providerRequest,
     auditLog,
     env,
     origin: runtimeConfig.allowedOrigins[0],
     widgetScriptPath: LICENSE_PASS_WIDGET_ROOT_PATH,
     providerSessionForTenant: accountSessions.requireTenantSession,
+    // License Pass ownership is pinned to the immutable tenant-directory
+    // owner, not to a caller-supplied tenant or wallet field. The feature
+    // compares both the authenticated session and every provider session to
+    // this normalized source before it can inspect a pool target or write.
+    resolveTenantOwner: async tenantId => {
+      if (typeof tenantDirectory.loadTenant === "function" && !await tenantDirectory.loadTenant(tenantId)) throw new ProviderError("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
+      const tenant = tenantDirectory.getTenant(tenantId);
+      return { tenantId: tenant.accountId, subjectId: tenant.owner.subjectId, walletAddress: tenant.owner.walletAddress.toLowerCase() };
+    },
     readLeaseCode: liveData.readLicensePassLease,
     writeGate: ({ env: gateEnv } = {}) => licensePassWriteGate({ approved: licensePassIssuingEnabled, env: gateEnv }),
     settingsCommand: licensePassSettingsCommand,
@@ -1366,6 +1378,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     origin: runtimeConfig.allowedOrigins[0],
     widgetScriptPath: LICENSE_PASS_WIDGET_ROOT_PATH,
     providerSessionForTenant: async () => fixtureSession,
+    resolveTenantOwner: async tenantId => tenantId === FIXTURE_LICENSE_PASS_TENANT_ID
+      ? { tenantId, subjectId: fixtureSession.subjectId, walletAddress: fixtureSession.walletAddress.toLowerCase() }
+      : null,
     readLeaseCode: async () => null,
   });
   // Served, not generated per request: the script is a constant, and rebuilding

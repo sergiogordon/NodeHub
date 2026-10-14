@@ -1,0 +1,117 @@
+{
+  "baselineSource": "867571be37c31072c5fc505bc851e864e104830a",
+  "baselineTree": "76cd92c3ed10a5b8dbc2530426038ed1b5b4c868",
+  "purpose": "Wallet-bound scalable License Pass mode, complete authenticated inventory selection, owner configuration DTO, and atomic dynamic pool refresh/claim support.",
+  "sameEmailIdempotencyBoundary": {
+    "enforcedBy": "CCV's server-side same-email lead resolver before it calls NodeHub",
+    "emailNormalization": "LOWER(BTRIM(email))",
+    "serialization": "Postgres advisory transaction lock keyed by the normalized email",
+    "canonicalization": "The resolver reuses a durable pass/waitlist/issued lead or selects one eligible lead and supersedes competing new candidates before issuance.",
+    "requestKey": "CCV persists one UUID on the canonical lead with guarded compare-and-set and reuses it for every retry, including uncertain and safe-failed recovery.",
+    "executionBoundary": "CCV app/api/lead/route.ts resolves the canonical lead through resolveNodeHubLicensePassLead before invoking requestNodeHubLicensePass. The RPC is the only same-email serialization boundary; NodeHub receives the canonical lead's opaque requestKey, not email.",
+    "nodeHubContract": {
+      "ccvRequestFields": ["token", "requestKey"],
+      "rawEmailSentToNodeHub": false,
+      "rawEmailStoredOrLoggedByNodeHub": false,
+      "idempotencyScope": "Authenticated tenant + widget + hash(requestKey)",
+      "boundary": "NodeHub guarantees same-key idempotency. Email-level deduplication across distinct keys is enforced by the CCV resolver and is not inferred or recreated inside NodeHub. Every CCV issuance path must run the resolver first; a direct NodeHub caller using distinct keys is not deduplicated by email."
+    },
+    "evidence": {
+      "migration": "supabase/migrations/20261010120000_ccv_nodehub_license_pass_support.sql:resolve_ccv_nodehub_license_pass_lead",
+      "applicationTests": ["tests/nodehub-license-pass.test.ts: uses the database same-email resolver and converges competing leads", "tests/lead-route-fulfillment.test.ts: serializes NodeHub issuance through the same-email database claim"],
+      "migrationTest": "tests/nodehub-license-pass-migration.test.ts checks the resolver's serialized same-email claim boundary",
+      "focusedRun": "CCV Vitest: 3 files, 94 tests passed on 2026-10-14; resolver RPC is mocked in application tests and migration SQL is statically checked, so this is source/application-contract evidence rather than a live Postgres concurrency run."
+    }
+  },
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-directory.mjs",
+    "server/license-pass-inventory.mjs",
+    "server/license-pass-policy.mjs",
+    "server/license-pass.mjs",
+    "server/live-data.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "73cd3f3e7fba573d8eb2a62c6cef1048c45136ec7fe735d9bf4e4b0ec9900bbb",
+        "after": "7834befa2f127d0d8957bb65d5076d945888112d6a61d66dbeb2e6467e267dae"
+      },
+      "server/license-directory.mjs": {
+        "before": "4f806aa627824f7fdbf50ca7433d95e5e30ba27c9a434ad89e83a752d6b6a6a4",
+        "after": "49f9d15797a2f4a03e4c5a24b78797579b8b4d7ab866bcfa2e3278205acc407f"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": null,
+        "after": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "511719f899b711813617177664d2a6d85dad1b481034f04da134757e44766c09",
+        "after": "86227da916e522e7b11c6c3cc4316672d2f0310b36e72169b07b014b20c9799d"
+      },
+      "server/license-pass.mjs": {
+        "before": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484",
+        "after": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c"
+      },
+      "server/live-data.mjs": {
+        "before": "5afd35fc23df2afdea2de23d696255b62c5814ca887a12b59deef6259b4daef6",
+        "after": "86e97f14dc94ec7d02b2789dd210cebccd25349d642fc57437c85d7fb5d251a1"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "173671132082e2df9777f3b276355d1e37d3452d6388bcf78d15a9625907b723",
+        "after": "77a0591dded3ca68fca0dcb230c8c6f2853c4f560769b0db6af6f1715af50ba1"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-directory.mjs": {
+        "before": "4f806aa627824f7fdbf50ca7433d95e5e30ba27c9a434ad89e83a752d6b6a6a4",
+        "after": "49f9d15797a2f4a03e4c5a24b78797579b8b4d7ab866bcfa2e3278205acc407f"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": null,
+        "after": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "511719f899b711813617177664d2a6d85dad1b481034f04da134757e44766c09",
+        "after": "86227da916e522e7b11c6c3cc4316672d2f0310b36e72169b07b014b20c9799d"
+      },
+      "server/license-pass.mjs": {
+        "before": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484",
+        "after": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c"
+      },
+      "server/live-data.mjs": {
+        "before": "5afd35fc23df2afdea2de23d696255b62c5814ca887a12b59deef6259b4daef6",
+        "after": "86e97f14dc94ec7d02b2789dd210cebccd25349d642fc57437c85d7fb5d251a1"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-inventory.mjs": {
+        "before": null,
+        "after": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "511719f899b711813617177664d2a6d85dad1b481034f04da134757e44766c09",
+        "after": "86227da916e522e7b11c6c3cc4316672d2f0310b36e72169b07b014b20c9799d"
+      },
+      "server/license-pass.mjs": {
+        "before": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484",
+        "after": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-inventory.mjs": {
+        "before": null,
+        "after": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90"
+      },
+      "server/license-pass-policy.mjs": {
+        "before": "511719f899b711813617177664d2a6d85dad1b481034f04da134757e44766c09",
+        "after": "86227da916e522e7b11c6c3cc4316672d2f0310b36e72169b07b014b20c9799d"
+      },
+      "server/license-pass.mjs": {
+        "before": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484",
+        "after": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c"
+      }
+    }
+  }
+}

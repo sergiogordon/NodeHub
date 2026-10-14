@@ -28,7 +28,7 @@ const betaPrivateLedger = [
   "0029_owner_beta_schedules.sql", "0030_owner_beta_testing.sql", "0031_message_draft_batches.sql",
   "0032_owner_beta_community_tickets.sql", "0033_owner_beta_ocr_receipts.sql", "0034_owner_beta_context_consent.sql",
 ];
-test("reconstructed production and beta ledgers leave only 0016 pending in the isolated pass lane", () => {
+test("reconstructed ledgers isolate 0016 and report 0025 wallet inventory as a separate follow-on migration", () => {
   for (const ledger of [productionLedger, [...productionLedger, ...betaPrivateLedger]]) {
     assert.equal(ledger.includes(PASS_MIGRATION), false);
     assert.equal(ledger.includes("0028_owner_beta_executor_cutover.sql"), false);
@@ -37,9 +37,10 @@ test("reconstructed production and beta ledgers leave only 0016 pending in the i
     const inventory = assertPassMigrationInventory(ledger.map(name => ({ name })), migrations);
     assert.equal(inventory.applied, false);
     const betaSource = migrations.some(row => row.name === "0025_account_acceptance.sql");
-    const expectedUnrelated = !betaSource ? [] : ledger.length === productionLedger.length
+    const privatePending = !betaSource ? [] : ledger.length === productionLedger.length
       ? ["0025_account_acceptance.sql", "0026_beta_workflow_tests.sql", "0027_account_acceptance_action.sql", "0028_owner_beta_executor_cutover.sql", "0029_owner_beta_schedules.sql", "0030_owner_beta_testing.sql", "0031_message_draft_batches.sql", "0033_owner_beta_ocr_receipts.sql"]
       : ["0028_owner_beta_executor_cutover.sql"];
+    const expectedUnrelated = [...privatePending, "0025_wallet_scoped_license_pass_inventory.sql"];
     assert.deepEqual(inventory.unrelatedPending, expectedUnrelated, "private pending SQL is reported but never enters the isolated 0016 directory");
     const applied = assertPassMigrationInventory([...ledger, PASS_MIGRATION].map(name => ({ name })), migrations);
     assert.equal(applied.applied, true);
@@ -80,7 +81,12 @@ test("staging gate checks repeated writes and fails if a single route escapes th
   }
 });
 test("real SQLite schema must match the pinned table and all four indexes", async t => {
-  const db = createSqliteD1(); t.after(() => db.close()); db.exec(migrations.map(row => row.sql).join("\n")); if (!migrations.some(row => row.name === PASS_MIGRATION)) db.exec(readFileSync(new URL(`../docs/release-migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"));
+  const db = createSqliteD1(); t.after(() => db.close());
+  // This assertion is pinned to the original 0016 table/index contract. The
+  // additive 0025 migration is tested separately by the wallet-scoped store
+  // integration tests and must not rewrite this legacy schema expectation.
+  db.exec(migrations.filter(row => !row.name.startsWith("0025_")).map(row => row.sql).join("\n"));
+  if (!migrations.some(row => row.name === PASS_MIGRATION)) db.exec(readFileSync(new URL(`../docs/release-migrations/${PASS_MIGRATION}`, import.meta.url), "utf8"));
   const rows = (await db.prepare("SELECT name, sql FROM sqlite_master WHERE name IN ('license_pass_definitions','license_pass_definitions_widget','license_pass_definitions_token','license_pass_pool_by_pass','license_pass_reservations_budget')").all()).results;
   assertPassSchemaObjects(rows);
   assert.throws(() => assertPassSchemaObjects(rows.slice(1)), /OBJECT_MISMATCH/);

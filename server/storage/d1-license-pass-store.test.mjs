@@ -518,7 +518,14 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
 
     const first = await store.insertReservation({ reservation, job });
     assert.deepEqual(first, { inserted: true, existing: null });
-    assert.equal((await store.readReservationByClaim({ widgetId: "widget_alpha_1", claimHash })).reservationId, "reservation_0001");
+    assert.equal((await store.readReservationByClaim({ tenantId: TENANT_A, widgetId: "widget_alpha_1", claimHash })).reservationId, "reservation_0001");
+    assert.equal((await store.readReservationByIdForTenant({ tenantId: TENANT_A, reservationId: "reservation_0001" })).widgetId, "widget_alpha_1");
+    assert.equal(await store.readReservationByIdForTenant({ tenantId: TENANT_B, reservationId: "reservation_0001" }), null);
+    assert.deepEqual(await store.readReservationIdentityById("reservation_0001"), { tenantId: TENANT_A, widgetId: "widget_alpha_1" });
+    assert.equal((await store.readReservationByProof({ tenantId: TENANT_A, widgetId: "widget_alpha_1", reservationId: "reservation_0001", claimHash })).reservationId, "reservation_0001");
+    assert.equal(await store.readReservationByProof({ tenantId: TENANT_B, widgetId: "widget_alpha_1", reservationId: "reservation_0001", claimHash }), null);
+    assert.equal((await store.readAllocationForTenant({ tenantId: TENANT_A, reservationId: "reservation_0001" })).state, "reserved");
+    assert.equal(await store.readAllocationForTenant({ tenantId: TENANT_B, reservationId: "reservation_0001" }), null);
 
     // The same key again: the unique index refuses the insert, and the caller
     // gets the winner's pass rather than a second license.
@@ -537,7 +544,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     // A global id lookup is by id alone, and the anonymous pass read uses it.
     assert.equal((await store.readReservationById("reservation_0001")).widgetId, "widget_alpha_1");
     assert.equal(await store.readReservationById("reservation_missing"), null);
-    assert.equal(await store.readReservationByClaim({ widgetId: "widget_alpha_1", claimHash: hex(8) }), null);
+    assert.equal(await store.readReservationByClaim({ tenantId: TENANT_A, widgetId: "widget_alpha_1", claimHash: hex(8) }), null);
   });
 
   it("keeps two tenants apart on every scoped read and write", async () => {
@@ -845,7 +852,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
 it("explicit frozen reads preserve populated legacy rows and switch after 0016 without hiding failures", { skip: sqliteUnavailable }, async () => {
   const db = createSqliteD1();
   try {
-    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_")).map(row => row.sql).join("\n"));
+    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_")).map(row => row.sql).join("\n"));
     const store = createD1LicensePassStore({ db, storageKey: STORAGE_KEY, allowLegacyFrozenReads: true });
     const strict = createD1LicensePassStore({ db, storageKey: STORAGE_KEY });
     const config = configOf(TENANT_A, "widget_legacy_freeze");

@@ -14,12 +14,20 @@ const TENANT = `acct_${"a".repeat(32)}`;
 const LICENSE = `0x${"a".repeat(64)}`;
 const OTHER = `0x${"b".repeat(64)}`;
 const WALLET = `0x${"a".repeat(40)}`;
+const BFF_SUBJECT = "synthetic-cap1-bff-owner";
+const BFF_ORGANIZATION = `org_${"c".repeat(32)}`;
 const DEADLINE = new Date(NOW + 3600000).toISOString();
 const TERMS = { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 50, marketplaceOn: false };
 function environment() {
   return { NODEHUB_LICENSE_PASS_CAP1_PILOT: "1", NODEHUB_LICENSE_PASS_PILOT_TENANT: TENANT,
     NODEHUB_LICENSE_PASS_PILOT_LICENSE: LICENSE, NODEHUB_LICENSE_PASS_PILOT_EXPIRES_AT: DEADLINE,
     NODEHUB_LICENSE_PASS_ISSUING: "1", UNETWORK_LIVE_MUTATIONS: "1" };
+}
+async function seedBffOwner(db) {
+  const at = new Date(NOW).toISOString();
+  await db.prepare("INSERT INTO accounts (id,unetwork_subject,wallet_address,status,plan_id,created_at,updated_at) VALUES (?,?,?,'active','pilot',?,?)").bind(TENANT, BFF_SUBJECT, WALLET, at, at).run();
+  await db.prepare("INSERT INTO organizations (id,account_id,name,created_at) VALUES (?,?,?,?)").bind(BFF_ORGANIZATION, TENANT, "Synthetic owner", at).run();
+  await db.prepare("INSERT INTO organization_members (organization_id,account_id,subject_id,wallet_address,role,created_at) VALUES (?,?,?,?,'owner',?)").bind(BFF_ORGANIZATION, TENANT, BFF_SUBJECT, WALLET, at).run();
 }
 const denied = error => error.code === "LICENSE_PASS_CAP1_PILOT_NOT_ALLOWED" && error.status === 403;
 
@@ -42,7 +50,7 @@ test("general approval stays off; activation requires a complete exact bounded r
   assert.equal(cap1PilotIssuingEnabled(env, Date.parse(DEADLINE)), false);
 });
 
-function harness({ ambiguous = false, expireAfterSettings = false, store: suppliedStore = null } = {}) {
+function harness({ ambiguous = false, expireAfterSettings = false, store: suppliedStore = null, ownerIdentity = null } = {}) {
   let clock = NOW;
   let currentTenant = TENANT;
   const env = environment();
@@ -50,9 +58,10 @@ function harness({ ambiguous = false, expireAfterSettings = false, store: suppli
   const calls = [];
   let ownedReads = 0;
   let leaseVisible = false;
-  const session = () => ({ tenantId: currentTenant, walletAddress: WALLET, accessToken: "synthetic-session" });
+  const session = () => ({ tenantId: currentTenant, subjectId: BFF_SUBJECT, walletAddress: WALLET, accessToken: "synthetic-session" });
   const feature = createLicensePass({ store, env, now: () => clock,
     sessions: { requireSession: async () => session() }, providerSessionForTenant: async () => session(),
+    ...(ownerIdentity ? { resolveTenantOwner: async tenantId => tenantId === ownerIdentity.tenantId ? ownerIdentity : null } : {}),
     readOwnedLicenses: async (_session, ids) => { ownedReads += 1; return ids.map(id => ({ id, isLeased: false, isBound: false, flagged: false, inTransit: false, ownerWalletAddress: WALLET })); },
     request: async path => {
       calls.push(path);
@@ -128,7 +137,8 @@ test("confirmed same-key recovery stays readable after close/expiry/issuance-off
   state.expire();
   await update("close");
   state.env.NODEHUB_LICENSE_PASS_ISSUING = "0";
-  const before = await state.store.readReservationByClaim({ widgetId: body.widgetId, claimHash: await hashLicensePassToken(body.requestKey) });
+  const before = (await state.store.listReservations(TENANT, { limit: 10, widgetId: body.widgetId }))[0];
+  assert.equal(before.claimHash, await hashLicensePassToken(body.requestKey), "durable key digest stays stable across Worker versions while lookup scope binds tenant and widget");
   const writes = [];
   for (const name of Object.keys(state.store).filter(name => /^(write|update|claim|expire|assign|release|retire|renew|remove|reconcile|add)/.test(name))) {
     const original = state.store[name];
@@ -191,7 +201,7 @@ test("recovery rejects foreign records, incomplete issued metadata and rotated o
   const { body, update } = await prepare(state);
   await state.feature.request(body, { origin: CAP1_PILOT_ORIGIN });
   const reservationRead = state.store.readReservationByClaim;
-  const allocationRead = state.store.readAllocation;
+  const allocationRead = state.store.readAllocationForTenant;
   const recover = payload => state.feature.recoverAssignedRequest(payload ?? body, { origin: CAP1_PILOT_ORIGIN });
   for (const patch of [{ tenantId: `acct_${"b".repeat(32)}` }, { licenseId: OTHER }, { termsSnapshot: { ...TERMS, durationMonths: 2 } }]) {
     state.store.readReservationByClaim = async args => ({ ...await reservationRead(args), ...patch });
@@ -199,10 +209,10 @@ test("recovery rejects foreign records, incomplete issued metadata and rotated o
   }
   state.store.readReservationByClaim = reservationRead;
   for (const patch of [null, { state: "ambiguous" }, { tenantId: `acct_${"b".repeat(32)}` }, { reservationId: "lpr_another_record" }, { sharePercentage: 50 }, { minUptimePercentage: null }]) {
-    state.store.readAllocation = async id => patch === null ? null : ({ ...await allocationRead(id), ...patch });
+    state.store.readAllocationForTenant = async args => patch === null ? null : ({ ...await allocationRead(args), ...patch });
     await assert.rejects(recover, error => error.code === "LICENSE_PASS_GENERATION_UNCONFIRMED");
   }
-  state.store.readAllocation = allocationRead;
+  state.store.readAllocationForTenant = allocationRead;
   const widget = state.env.NODEHUB_LICENSE_PASS_PILOT_WIDGET;
   state.env.NODEHUB_LICENSE_PASS_PILOT_WIDGET = `lpw_${"b".repeat(32)}`;
   await assert.rejects(recover, denied);
@@ -245,13 +255,14 @@ test("frozen BFF only recovers the exact confirmed cap1 record from real SQLite 
   try {
     db.exec(readMigrationSql());
     const key = "7c".repeat(32);
-    const state = harness({ store: createD1LicensePassStore({ db, storageKey: key }) });
+    const state = harness({ store: createD1LicensePassStore({ db, storageKey: key }), ownerIdentity: { tenantId: TENANT, subjectId: BFF_SUBJECT, walletAddress: WALLET } });
     const { body, update } = await prepare(state);
     const issued = await state.feature.request(body, { origin: CAP1_PILOT_ORIGIN });
     await update("close");
     const origin = "http://localhost:5173";
     const env = { ...state.env, DB: db, NODEHUB_STORAGE_KEY: key, NODE_ENV: "development", BFF_MODE: "live",
       UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1", NODEHUB_LICENSE_PASS_ISSUING: "0" };
+    await seedBffOwner(db);
     let upstream = 0;
     const app = createBffRequestHandler({ env, upstreamFetch: async () => { upstream += 1; throw new Error("no upstream permitted"); } });
     const call = (payload = body, path = "/api/public/license-pass/request", type = "application/json", originHeader = CAP1_PILOT_ORIGIN) => runNodeHandler(app, new Request(origin + path, {
@@ -290,11 +301,12 @@ test("replay-only BFF refuses missing and reserved keys with issuance enabled an
   try {
     db.exec(readMigrationSql());
     const key = "7d".repeat(32);
-    const state = harness({ store: createD1LicensePassStore({ db, storageKey: key }) });
+    const state = harness({ store: createD1LicensePassStore({ db, storageKey: key }), ownerIdentity: { tenantId: TENANT, subjectId: BFF_SUBJECT, walletAddress: WALLET } });
     const { body } = await prepare(state);
     const origin = "http://localhost:5173";
     const env = { ...state.env, DB: db, NODEHUB_STORAGE_KEY: key, NODE_ENV: "development", BFF_MODE: "live",
       UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0", NODEHUB_LICENSE_PASS_ISSUING: "1" };
+    await seedBffOwner(db);
     const upstreamCalls = [];
     const app = createBffRequestHandler({ env, upstreamFetch: async url => { upstreamCalls.push(String(url)); throw new Error("replay route must not call upstream"); } });
     const call = requestKey => runNodeHandler(app, new Request(origin + LICENSE_PASS_REPLAY_ROUTE, {

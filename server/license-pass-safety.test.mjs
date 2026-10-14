@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createLicensePass, createInMemoryLicensePassStore } from "./license-pass.mjs";
+import { createLicensePass, createInMemoryLicensePassStore, hashLicensePassToken } from "./license-pass.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
 import { readMigrations, readMigrationSql } from "./storage/migration-fixtures.mjs";
@@ -13,16 +13,18 @@ const ACCOUNT = "acct_synthetic_pilot";
 const OTHER = "acct_synthetic_other";
 const SITE = "https://partner.example";
 const START = Date.parse("2026-10-01T00:00:00.000Z");
+const OWNER_WALLET = `0x${"a".repeat(40)}`;
+const OTHER_WALLET = `0x${"b".repeat(40)}`;
 const context = { tenantId: ACCOUNT };
 const policy = { allowedOrigins: [SITE], hardLimit: 10, passExpiresAt: null };
-const sessionFor = tenantId => ({ tenantId, walletAddress: tenantId === ACCOUNT ? "0xaaaa" : "0xbbbb", accessToken: "synthetic-provider-session" });
+const sessionFor = tenantId => ({ tenantId, subjectId: `owner-${tenantId}`, walletAddress: tenantId === ACCOUNT ? OWNER_WALLET : OTHER_WALLET, accessToken: "synthetic-provider-session" });
 
 function harness(kind, options = {}) {
   const db = kind === "d1" ? createSqliteD1() : null;
   db?.exec(readMigrationSql());
   const makeStore = () => db ? createD1LicensePassStore({ db, storageKey: "5b".repeat(32) }) : store;
   const store = db ? makeStore() : createInMemoryLicensePassStore();
-  const rows = new Map(Array.from({ length: 40 }, (_, i) => [`synthetic-${i}`, { id: `synthetic-${i}`, ownerWalletAddress: "0xaaaa", isLeased: false, isBound: false, flagged: false, inTransit: false }]));
+  const rows = new Map(Array.from({ length: options.licenseCount ?? 40 }, (_, i) => [`synthetic-${i}`, { id: `synthetic-${i}`, ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false }]));
   const writes = [];
   const leases = new Map();
   let clock = START;
@@ -31,12 +33,53 @@ function harness(kind, options = {}) {
     store: adapter, env, now: () => clock,
     sessions: { requireSession: async ctx => {
       if (!ctx?.tenantId) throw Object.assign(new Error("SESSION_REQUIRED"), { status: 401 });
-      return sessionFor(ctx.tenantId);
+      return options.sessionOverride ? options.sessionOverride(ctx) : sessionFor(ctx.tenantId);
     } },
     readOwnedLicenses: async (session, ids) => { await options.afterOwnedRead?.(); return ids.map(id => rows.get(id)).filter(row => row?.ownerWalletAddress === session.walletAddress); },
+    readWalletInventory: options.readWalletInventory ?? (async (session, { assertSession } = {}) => {
+      await options.beforeInventory?.(session);
+      if (typeof assertSession === "function") await assertSession(session);
+      const inventoryRows = [...rows.values()].filter(row => row.ownerWalletAddress?.toLowerCase() === session.walletAddress.toLowerCase());
+      return {
+        owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+        snapshot: {
+          state: "ready",
+          licenses: structuredClone(inventoryRows),
+          coverage: { state: "complete", indexedCount: inventoryRows.length, providerTotal: inventoryRows.length, indexedAt: new Date(clock).toISOString() },
+        },
+        groups: typeof options.groups === "function" ? options.groups(session) : options.groups ?? [],
+        walletSettings: typeof options.walletSettings === "function" ? options.walletSettings(session) : options.walletSettings ?? {
+          licenseLeaseDefaultSharePercentage: 45,
+          licenseLeaseDefaultDurationMonths: 12,
+          licenseLeaseDefaultMinUptimePercentage: 50,
+          licenseMarketplaceOn: false,
+        },
+      };
+    }),
+    validateWalletSelection: options.validateWalletSelection ?? (async (session, { licenseId, groupId = null, ownerWalletAddress, assertSession } = {}) => {
+      await options.beforeSelection?.(session, licenseId);
+      if (typeof assertSession === "function") await assertSession(session);
+      if (session.walletAddress.toLowerCase() !== ownerWalletAddress.toLowerCase()) throw Object.assign(new Error("LICENSE_PASS_OWNER_REQUIRED"), { code: "LICENSE_PASS_OWNER_REQUIRED", status: 403 });
+      const target = rows.get(licenseId);
+      const groups = typeof options.groups === "function" ? options.groups(session) : options.groups ?? [];
+      if (groupId !== null && !groups.some(group => group.id === groupId && group.licenseIds.includes(licenseId))) throw Object.assign(new Error("LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED"), { code: "LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED", status: 409 });
+      return {
+        target: target?.ownerWalletAddress?.toLowerCase() === session.walletAddress.toLowerCase() ? structuredClone(target) : null,
+        groups,
+        walletSettings: typeof options.walletSettings === "function" ? options.walletSettings(session) : options.walletSettings ?? {
+          licenseLeaseDefaultSharePercentage: 45,
+          licenseLeaseDefaultDurationMonths: 12,
+          licenseLeaseDefaultMinUptimePercentage: 50,
+          licenseMarketplaceOn: false,
+        },
+        owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+      };
+    }),
     providerSessionForTenant: async tenant => options.sessionLookup ? options.sessionLookup(tenant) : options.foreignSession ? sessionFor(OTHER) : sessionFor(tenant),
+    resolveTenantOwner: async tenantId => options.ownerResolver ? options.ownerResolver(tenantId) : ({ tenantId, subjectId: `owner-${tenantId}`, walletAddress: tenantId === ACCOUNT ? OWNER_WALLET : OTHER_WALLET }),
     request: async (path, request) => {
       writes.push({ path, body: request.body });
+      if (path === LICENSE_PASS_SETTINGS_COMMAND.path && options.afterSettings) await options.afterSettings();
       if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) {
         if (options.beforeCreate) await options.beforeCreate();
         const body = request.body;
@@ -69,9 +112,309 @@ async function pass(h, name, split, ids, extraPolicy = {}) {
   return { widgetId: published.widget.widgetId, token: published.token };
 }
 const request = (h, p, key, feature = h.feature, origin = SITE) => feature.request({ ...p, requestKey: `synthetic-request-${key}` }, { origin, clientKey: key });
+async function walletPass(h, { name = "Wallet scoped dispenser", inventoryLimit = 1000, groupOverrides = [], allowedOrigins = [SITE] } = {}) {
+  const created = (await h.feature.ownerPassUpdate(context, {
+    action: "wallet-create",
+    name,
+    explicitOptIn: true,
+    inventoryLimit,
+    groupOverrides,
+    policy: { hardLimit: 0, allowedOrigins, passExpiresAt: null },
+  })).data;
+  const published = await change(h, created.widget, "publish");
+  const opened = await change(h, published.widget, "open");
+  return { widget: opened.widget, token: published.token, opened };
+}
 const creates = h => h.writes.filter(write => write.path === LICENSE_PASS_CREATE_LEASE_COMMAND.path);
 const providerSplits = JSON.parse(readFileSync(new URL("./fixtures/license-pass-provider-splits.json", import.meta.url), "utf8")).cases;
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
+
+for (const kind of ["memory", "d1"]) test(`${kind}: explicit wallet opt-in opens without allocation, then claims one dynamically refreshed row using wallet defaults`, async () => {
+  const h = harness(kind, { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const created = (await h.feature.ownerPassUpdate(context, {
+      action: "wallet-create",
+      name: "Wallet scoped dispenser",
+      explicitOptIn: true,
+      inventoryLimit: 1000,
+      policy: { hardLimit: 0, allowedOrigins: [SITE], passExpiresAt: null },
+    })).data;
+    assert.equal(created.widget.scalableMode, true);
+    assert.equal(created.widget.explicitOptIn, true);
+    assert.equal(created.widget.hardLimit, 0);
+    assert.equal(created.widget.passExpiresAt, null);
+    assert.equal(created.widget.inventoryLimit, 1000);
+    assert.equal(created.widget.state, "closed");
+    assert.equal(created.widget.hasToken, false, "configuration-only creation does not mint an embed capability");
+    assert.equal(h.writes.length, 0, "configuration reads and saves do not call provider write routes");
+
+    const published = await change(h, created.widget, "publish");
+    assert.equal(published.widget.state, "closed", "minting the visitor token does not open the pass");
+    const opened = await change(h, published.widget, "open");
+    assert.equal(opened.widget.state, "open");
+    assert.equal(opened.inventory.ready, true);
+    assert.equal(opened.inventory.availableCount, 40);
+    assert.equal(opened.pool.available, 40);
+    assert.equal(await h.store.countAdmissions(ACCOUNT, created.widget.widgetId), 0);
+    assert.deepEqual(await h.store.listJobs(ACCOUNT, { limit: 10 }), [], "opening only reads/syncs current inventory; it creates no reservation or job");
+    assert.equal(h.writes.length, 0);
+
+    const allowed = (await h.feature.publicWidget(created.widget.widgetId, { origin: SITE })).data;
+    const wrongOrigin = (await h.feature.publicWidget(created.widget.widgetId, { origin: "https://other.example" })).data;
+    assert.equal(allowed.available, true);
+    assert.equal(allowed.availableCount, 40, "scalable availability is current pool, not hardLimit minus lifetime admissions");
+    assert.equal(wrongOrigin.available, false);
+    assert.equal(wrongOrigin.availableCount, 0);
+
+    const issued = await request(h, { widgetId: created.widget.widgetId, token: published.token }, "wallet-defaults");
+    assert.match(issued.data.leaseCode, /^SYNTHETIC-CODE-synthetic-\d+$/);
+    assert.equal(creates(h).length, 1);
+    const reservations = await h.store.listReservations(ACCOUNT, { widgetId: created.widget.widgetId });
+    assert.equal(reservations.length, 1);
+    assert.equal(issued.data.leaseCode, `SYNTHETIC-CODE-${reservations[0].licenseId}`);
+    assert.equal(reservations[0].ownerSubjectId, `owner-${ACCOUNT}`);
+    assert.equal(reservations[0].ownerWalletAddress, OWNER_WALLET);
+    assert.deepEqual(reservations[0].termsSnapshot, { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 50, marketplaceOn: false });
+    assert.equal(await h.store.countAdmissions(ACCOUNT, created.widget.widgetId), 1, "the first issue does not consume a lifetime hard limit of zero");
+
+    const replay = await request(h, { widgetId: created.widget.widgetId, token: published.token }, "wallet-defaults");
+    assert.equal(replay.data.leaseCode, issued.data.leaseCode);
+    assert.equal(creates(h).length, 1, "same-key replay does not create a second provider lease");
+    assert.equal((await h.store.countPool(ACCOUNT, { widgetId: created.widget.widgetId })).available, 39);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: wallet refresh refills newly eligible inventory and retires newly ineligible availability`, async () => {
+  const h = harness(kind, { env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h);
+    const before = await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 1000 });
+    assert.equal(before.length, 40);
+    h.rows.get("synthetic-0").isLeased = true;
+    h.rows.set("synthetic-refill", { id: "synthetic-refill", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false });
+    const refreshed = await change(h, p.widget, "refresh-pool");
+    assert.equal(refreshed.inventory.ready, true);
+    assert.equal(refreshed.inventory.availableCount, 40, "one newly ineligible item is retired and one current eligible item is added");
+    const after = await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 1000 });
+    assert.equal(after.find(row => row.licenseId === "synthetic-0").state, "disabled");
+    assert.equal(after.find(row => row.licenseId === "synthetic-refill").state, "available");
+    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 0);
+    assert.deepEqual(await h.store.listJobs(ACCOUNT, { limit: 10 }), []);
+    await assert.rejects(() => change(h, p.widget, "wallet-configure", { explicitOptIn: true, inventoryLimit: 1001 }), error => error.code === "LICENSE_PASS_INVENTORY_LIMIT_INVALID");
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: consuming a wallet row keeps its allocation locked while refill restores the selection ceiling`, async () => {
+  const h = harness(kind, { licenseCount: 2, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 2 });
+    assert.equal(p.opened.inventory.availableCount, 2);
+
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "consume-then-refill");
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    const [allocation] = await h.store.listAllocations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    const consumedLicenseId = reservation.licenseId;
+    assert.equal(reservation.state, "assigned");
+    assert.equal(allocation.state, "issued");
+    assert.equal(issued.data.leaseCode, `SYNTHETIC-CODE-${consumedLicenseId}`);
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 })).find(row => row.licenseId === consumedLicenseId).state, "assigned");
+    assert.equal((await h.store.countPool(ACCOUNT, { widgetId: p.widget.widgetId })).available, 1);
+
+    // Model the provider's post-issue eligibility change and a newly acquired
+    // wallet-owned license. Refresh must retain the assigned row as a permanent
+    // lock while replenishing only from the replacement currently eligible row.
+    h.rows.get(consumedLicenseId).isLeased = true;
+    h.rows.set("synthetic-replacement", { id: "synthetic-replacement", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false });
+    const refreshed = await change(h, p.widget, "refresh-pool");
+    assert.equal(refreshed.inventory.ready, true);
+    assert.equal(refreshed.inventory.availableCount, 2, "the dynamic inventory ceiling is restored by the replacement eligible row");
+    const pool = await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(pool.find(row => row.licenseId === consumedLicenseId).state, "assigned", "consumed allocation remains locked across refresh");
+    assert.equal(pool.find(row => row.licenseId === "synthetic-replacement").state, "available");
+    assert.equal(pool.filter(row => row.state === "available").length, 2);
+    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 1, "refill does not turn inventory capacity into a lifetime admission counter");
+    assert.equal(creates(h).length, 1, "refresh does not create another provider lease");
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: scalable different-key claims reserve distinct wallet rows under concurrency`, async () => {
+  const h = harness(kind, { licenseCount: 2, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 2 });
+    const outcomes = await Promise.allSettled([
+      request(h, { widgetId: p.widget.widgetId, token: p.token }, "parallel-a", h.feature),
+      request(h, { widgetId: p.widget.widgetId, token: p.token }, "parallel-b", h.second),
+    ]);
+    const fulfilled = outcomes.filter(result => result.status === "fulfilled");
+    assert.equal(fulfilled.length, 2, `both claims should settle with two eligible rows: ${outcomes.map(result => result.reason?.code ?? "ok").join(",")}`);
+    const reservations = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(reservations.length, 2);
+    assert.equal(new Set(reservations.map(row => row.licenseId)).size, 2, "the durable claim transaction gives each key a distinct row");
+    const allocations = await h.store.listAllocations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(allocations.filter(row => row.state === "issued").length, 2);
+    assert.equal(creates(h).length, 2, "one provider CREATE is permitted for each winner");
+    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 2, "scalable capacity is current inventory, not a lifetime hard limit");
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: concurrent scalable same-key replay has one reservation and one provider CREATE`, async () => {
+  const createEntered = deferred();
+  const finishCreate = deferred();
+  const h = harness(kind, {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    beforeCreate: async () => { createEntered.resolve(); await finishCreate.promise; },
+  });
+  let first;
+  let duplicate;
+  try {
+    const p = await walletPass(h, { inventoryLimit: 1 });
+    const body = { widgetId: p.widget.widgetId, token: p.token };
+    first = request(h, body, "parallel-same", h.feature).then(data => ({ data }), error => ({ error }));
+    await createEntered.promise;
+    duplicate = request(h, body, "parallel-same", h.second).then(data => ({ data }), error => ({ error }));
+    const duplicateResult = await duplicate;
+    assert.equal(duplicateResult.error?.code, "LICENSE_PASS_GENERATION_UNCONFIRMED", "the in-flight winner keeps the original key recoverable without a second CREATE");
+    finishCreate.resolve();
+    const firstResult = await first;
+    assert.ok(firstResult.data, `the one winning request should settle: ${firstResult.error?.code ?? ""}`);
+    const reservations = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(reservations.length, 1);
+    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 1);
+    assert.equal(creates(h).length, 1);
+    const settledReplay = await request(h, body, "parallel-same", h.second);
+    assert.equal(settledReplay.data.leaseCode, firstResult.data.data.leaseCode, "retrying the same key after the winner settles returns the durable assignment");
+    assert.equal(creates(h).length, 1);
+  } finally { finishCreate.resolve(); await Promise.allSettled([first, duplicate].filter(Boolean)); h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: refresh preserves reserved, issued, and ambiguous scalable inventory locks`, async () => {
+  const createEntered = deferred();
+  const finishFirstCreate = deferred();
+  const options = {
+    licenseCount: 4,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    beforeCreate: async () => { createEntered.resolve(); await finishFirstCreate.promise; },
+  };
+  const h = harness(kind, options);
+  let pending;
+  try {
+    const p = await walletPass(h, { inventoryLimit: 4 });
+    pending = request(h, { widgetId: p.widget.widgetId, token: p.token }, "lock-reserved", h.feature).then(data => ({ data }), error => ({ error }));
+    await createEntered.promise;
+    const [reserved] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(reserved.state, "reserved");
+    assert.equal((await h.store.readAllocationForTenant({ tenantId: ACCOUNT, reservationId: reserved.reservationId })).state, "reserved");
+    await change(h, p.widget, "refresh-pool");
+    assert.equal((await h.store.readReservationByIdForTenant({ tenantId: ACCOUNT, reservationId: reserved.reservationId })).state, "reserved", "refresh cannot clear a live reservation");
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 })).find(row => row.licenseId === reserved.licenseId).state, "reserved");
+    finishFirstCreate.resolve();
+    const issuedResult = await pending;
+    assert.ok(issuedResult.data, `the reserved claim should settle once: ${issuedResult.error?.code ?? ""}`);
+    pending = null;
+    const issued = await h.store.readReservationByIdForTenant({ tenantId: ACCOUNT, reservationId: reserved.reservationId });
+    assert.equal(issued.state, "assigned");
+    h.rows.get(issued.licenseId).isLeased = true;
+    await change(h, p.widget, "refresh-pool");
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 })).find(row => row.licenseId === issued.licenseId).state, "assigned", "issued inventory remains locked when provider eligibility changes");
+
+    options.uncertain = true;
+    await assert.rejects(() => request(h, { widgetId: p.widget.widgetId, token: p.token }, "lock-ambiguous", h.second), error => error.code === "LICENSE_PASS_GENERATION_UNCONFIRMED");
+    const ambiguous = (await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 })).find(row => row.claimHash !== issued.claimHash);
+    const ambiguousAllocation = await h.store.readAllocationForTenant({ tenantId: ACCOUNT, reservationId: ambiguous.reservationId });
+    assert.equal(ambiguousAllocation.state, "ambiguous");
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 })).find(row => row.licenseId === ambiguous.licenseId).state, "disabled");
+    await change(h, p.widget, "refresh-pool");
+    assert.equal((await h.store.readAllocationForTenant({ tenantId: ACCOUNT, reservationId: ambiguous.reservationId })).state, "ambiguous", "refresh cannot settle or unlock an ambiguous provider outcome");
+    assert.equal((await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 })).find(row => row.licenseId === ambiguous.licenseId).state, "disabled");
+    assert.equal(creates(h).length, 2, "refresh performs no provider CREATE; only the two customer claims did");
+  } finally { finishFirstCreate.resolve(); if (pending) await pending; h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: incomplete wallet snapshot never falls back to tenant-global pool inventory`, async () => {
+  let stale = false;
+  const current = {
+    state: "ready",
+    licenses: [{ id: "synthetic-0", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false, leaseState: "not_leased" }],
+    coverage: { state: "complete", indexedCount: 1, providerTotal: 1, indexedAt: new Date(START).toISOString() },
+  };
+  const h = harness(kind, {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    readWalletInventory: async (session, { assertSession } = {}) => {
+      if (typeof assertSession === "function") await assertSession();
+      return {
+        owner: { subjectId: session.subjectId, walletAddress: session.walletAddress },
+        snapshot: stale ? { ...current, coverage: { ...current.coverage, indexedAt: new Date(START - 60_000).toISOString() } } : current,
+        groups: [],
+        walletSettings: {
+          licenseLeaseDefaultSharePercentage: 45,
+          licenseLeaseDefaultDurationMonths: 12,
+          licenseLeaseDefaultMinUptimePercentage: 50,
+          licenseMarketplaceOn: false,
+        },
+      };
+    },
+  });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 1 });
+    await h.store.addPoolEntries([{
+      tenantId: ACCOUNT,
+      entryId: "global-only-entry",
+      licenseId: "global-only-license",
+      alias: null,
+      leaseState: "not_leased",
+      state: "available",
+      addedAt: new Date(START).toISOString(),
+      updatedAt: new Date(START).toISOString(),
+    }]);
+    stale = true;
+    await assert.rejects(() => request(h, { widgetId: p.widget.widgetId, token: p.token }, "no-global-fallback"), error => error.code === "LICENSE_PASS_INVENTORY_SNAPSHOT_UNAVAILABLE");
+    assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 0);
+    const globalEntry = (await h.store.listPool(ACCOUNT, { limit: 10 })).find(row => row.licenseId === "global-only-license");
+    assert.equal(globalEntry.widgetId ?? null, null, "the legacy tenant-global row remains outside the wallet-scoped pass");
+    assert.equal(globalEntry.state, "available", "no fallback claim consumed the legacy row");
+    assert.equal(creates(h).length, 0, "an incomplete wallet read fails before provider writes");
+  } finally { h.close(); }
+});
+
+test("wallet group overrides are accepted only for fresh same-owner membership and supply lease terms", async () => {
+  const h = harness("memory", {
+    licenseCount: 1,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    groups: [{ id: "owner-group", licenseIds: ["synthetic-0"] }],
+  });
+  try {
+    const p = await walletPass(h, { groupOverrides: [{ groupId: "owner-group", leaseTerms: { sharePercentage: 60 } }] });
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, "group-override");
+    assert.equal(issued.data.leaseCode, "SYNTHETIC-CODE-synthetic-0");
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(reservation.selectedGroupId, "owner-group");
+    assert.deepEqual(reservation.termsSnapshot, { sharePercentage: 60, durationMonths: 12, minUptimePercentage: 50, marketplaceOn: false });
+    assert.equal(creates(h).length, 1);
+  } finally { h.close(); }
+});
+
+test("scalable ambiguous recovery is owner/wallet/pass scoped and never calls provider CREATE again", async () => {
+  const options = { uncertain: true, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1", NODEHUB_LICENSE_PASS_CAP1_PILOT: "1" } };
+  const h = harness("memory", options);
+  try {
+    const p = await walletPass(h);
+    await assert.rejects(() => request(h, { widgetId: p.widget.widgetId, token: p.token }, "scalable-recovery"), error => error.code === "LICENSE_PASS_GENERATION_UNCONFIRMED");
+    assert.equal(creates(h).length, 1);
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(reservation.scalableMode, true);
+    assert.equal(reservation.ownerSubjectId, `owner-${ACCOUNT}`);
+    assert.equal(reservation.ownerWalletAddress, OWNER_WALLET);
+    options.uncertain = false;
+    await change(h, p.widget, "close");
+    const recovered = await h.feature.ownerReconcile(context, { reservationId: reservation.reservationId });
+    assert.equal(recovered.data.state, "issued");
+    assert.equal(creates(h).length, 1, "read-only reconciliation did not issue a second lease");
+    const allocation = await h.store.readAllocation(reservation.reservationId);
+    assert.equal(allocation.state, "issued");
+  } finally { h.close(); }
+});
 
 test("production cannot issue or admit an HTTP claim using an ephemeral store", async () => {
   const h = harness("memory", { env: { NODE_ENV: "production" } });
@@ -111,6 +454,38 @@ test("Node legacy pool refresh attaches only the selected row and preserves its 
     assert.equal(issued.data.leaseCode, "SYNTHETIC-CODE-synthetic-0");
     assert.equal(await h.store.countAdmissions(ACCOUNT, upgraded.widget.widgetId), 1);
     assert.equal(creates(h).length, 1); assert.deepEqual((await h.store.listPool(ACCOUNT)).find(row => row.licenseId === "synthetic-1"), untouched);
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: pass proof is bound to the exact widget and reservation, not just a valid key`, async () => {
+  const h = harness(kind);
+  try {
+    const a = await pass(h, "Proof scope A", 50, ["synthetic-0"]);
+    const b = await pass(h, "Proof scope B", 55, ["synthetic-1"]);
+    const keyA = "synthetic-key-for-widget-a";
+    const keyB = "synthetic-key-for-widget-b";
+    const reservationA = await request(h, a, keyA);
+    const reservationB = await request(h, b, keyB);
+    const claimA = await hashLicensePassToken(`synthetic-request-${keyA}`);
+    const claimB = await hashLicensePassToken(`synthetic-request-${keyB}`);
+    const durableA = await h.store.readReservationByClaim({ tenantId: ACCOUNT, widgetId: a.widgetId, claimHash: claimA });
+    const durableB = await h.store.readReservationByClaim({ tenantId: ACCOUNT, widgetId: b.widgetId, claimHash: claimB });
+    assert.ok(durableA?.reservationId);
+    assert.ok(durableB?.reservationId);
+
+    const passA = await h.feature.readPass(durableA.reservationId, `synthetic-request-${keyA}`);
+    assert.equal(passA.data.passId, durableA.reservationId);
+    await assert.rejects(
+      () => h.feature.readPass(durableB.reservationId, `synthetic-request-${keyA}`), // readPass(passB, keyA)
+      error => error.code === "LICENSE_PASS_PASS_TOKEN_INVALID",
+    );
+    const keyAHash = claimA;
+    assert.equal(await h.store.readReservationByProof({
+      tenantId: ACCOUNT,
+      widgetId: b.widgetId,
+      reservationId: durableA.reservationId,
+      claimHash: keyAHash,
+    }), null, "a reservation proof cannot be reinterpreted under another widget");
   } finally { h.close(); }
 });
 
@@ -561,7 +936,7 @@ for (const kind of ["memory", "d1"]) {
         assert.equal(healthy.data.leaseCode, "SYNTHETIC-CODE-synthetic-1");
         assert.equal(creates(h).length, 1); assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 2);
         assert.equal((await h.store.listPool(ACCOUNT)).find(row => row.licenseId === "synthetic-0").state, "disabled");
-        h.rows.set("synthetic-0", { id: "synthetic-0", ownerWalletAddress: "0xaaaa", isLeased: false, isBound: false, flagged: false, inTransit: false });
+        h.rows.set("synthetic-0", { id: "synthetic-0", ownerWalletAddress: OWNER_WALLET, isLeased: false, isBound: false, flagged: false, inTransit: false });
         assert.ok(["revived", "refreshed"].includes((await change(h, a, "add-pool", { licenseIds: ["synthetic-0"] })).poolResult[0].outcome));
         assert.equal((await h.store.listPool(ACCOUNT)).find(row => row.licenseId === "synthetic-0").state, "available", "only an explicit fresh owner action restores the target");
         assert.equal(await h.store.countAdmissions(ACCOUNT, a.widgetId), 2, "restoring eligibility cannot reset the lifetime cap");
@@ -686,8 +1061,8 @@ for (const kind of ["memory", "d1"]) {
   });
 
   test(`${kind}: quarantine fences a suspended activation before provider create`, async () => {
-    const entered = deferred(); const release = deferred(); let armed = false;
-    const h = harness(kind, { afterOwnedRead: async () => { if (armed) { entered.resolve(); await release.promise; } } });
+    const entered = deferred(); const release = deferred(); let armed = false; let suspended = false;
+    const h = harness(kind, { afterOwnedRead: async () => { if (armed && !suspended) { suspended = true; entered.resolve(); await release.promise; } } });
     try {
       const p = await pass(h, "Suspended", 45, ["synthetic-0"], { hardLimit: 1 });
       armed = true;
@@ -773,4 +1148,64 @@ for (const kind of ["memory", "d1"]) test(`${kind}: quarantine during suspended 
     assert.equal(h.writes.length, 0);
     assert.equal((await h.store.readAllocation(r.reservationId)).state, "ambiguous");
   } finally { release.resolve(); h.close(); }
+});
+
+test("owner License Pass routes reject a tenant member whose wallet is not the directory owner", async () => {
+  const h = harness("memory", { sessionOverride: () => ({ ...sessionFor(ACCOUNT), subjectId: "member-subject" }) });
+  try {
+    await assert.rejects(() => h.feature.ownerConfig(context), error => error.code === "LICENSE_PASS_OWNER_REQUIRED" && error.status === 403);
+    assert.equal(await h.store.readConfig(ACCOUNT), null);
+  } finally { h.close(); }
+});
+
+test("a caller-supplied tenant and wallet cannot move an anonymous claim out of its configured tenant", async () => {
+  const h = harness("memory");
+  try {
+    const p = await pass(h, "Forged scope", 45, ["synthetic-0"]);
+    const claim = await h.feature.claim({ ...p, tenantId: OTHER, walletAddress: OTHER_WALLET, requestKey: "forged-tenant-scope-key" }, { origin: SITE });
+    assert.equal((await h.store.readReservationByIdForTenant({ tenantId: ACCOUNT, reservationId: claim.data.passId })).tenantId, ACCOUNT);
+    assert.equal(await h.store.readReservationByIdForTenant({ tenantId: OTHER, reservationId: claim.data.passId }), null);
+  } finally { h.close(); }
+});
+
+test("an owner-mismatched provider session is refused before either provider write", async () => {
+  const h = harness("memory", { sessionLookup: async tenantId => ({ ...sessionFor(tenantId), subjectId: "foreign-subject", walletAddress: OTHER_WALLET }) });
+  try {
+    const p = await pass(h, "Foreign provider session", 45, ["synthetic-0"]);
+    await assert.rejects(() => request(h, p, "foreign-provider-session"), error => error.code === "LICENSE_PASS_SESSION_INVALID");
+    assert.equal(h.writes.length, 0);
+    assert.equal(creates(h).length, 0);
+  } finally { h.close(); }
+});
+
+test("ownership loss after settings write is rechecked before provider CREATE", async () => {
+  const h = harness("memory", { afterSettings: async () => { h.rows.get("synthetic-0").ownerWalletAddress = OTHER_WALLET; } });
+  try {
+    const p = await pass(h, "Ownership race", 45, ["synthetic-0"]);
+    await assert.rejects(() => request(h, p, "ownership-race"), error => ["LICENSE_PASS_GENERATION_UNCONFIRMED", "LICENSE_PASS_GENERATION_FAILED"].includes(error.code));
+    assert.equal(h.writes.filter(write => write.path === LICENSE_PASS_SETTINGS_COMMAND.path).length, 1);
+    assert.equal(creates(h).length, 0);
+  } finally { h.close(); }
+});
+
+test("policy-version-two pool admission rejects missing owner, status, or transit facts", async () => {
+  const h = harness("memory");
+  try {
+    h.rows.get("synthetic-0").flagged = undefined;
+    const p = await pass(h, "Unknown facts", 45, ["synthetic-0"]);
+    assert.equal((await h.store.countPool(ACCOUNT, { widgetId: p.widgetId })).total, 0);
+    assert.equal(h.writes.length, 0);
+  } finally { h.close(); }
+});
+
+test("tenant identity resolution is mandatory in production and fails closed before pass admission", async () => {
+  const store = createInMemoryLicensePassStore();
+  const feature = createLicensePass({
+    store,
+    env: { NODE_ENV: "production" },
+    sessions: { requireSession: async () => sessionFor(ACCOUNT) },
+    readOwnedLicenses: async () => [],
+  });
+  await assert.rejects(() => feature.ownerConfig(context), error => error.code === "LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE" && error.status === 503);
+  assert.equal(await store.readConfig(ACCOUNT), null);
 });
