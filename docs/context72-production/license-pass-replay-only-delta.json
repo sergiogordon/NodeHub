@@ -1,0 +1,39 @@
+{
+  "baselineSource": "eea4929698da5c491dd88c4faf3cac15ae328df2",
+  "baselineTree": "e1ac9bcf3e303149cfc61bd6d7d94db3dafb3593",
+  "purpose": "Token-and-Origin-scoped validation of an existing assigned License Pass; no admission, provider call, or deployment",
+  "allowedPaths": [
+    "server/bff.mjs",
+    "server/license-pass.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/bff.mjs": {
+        "before": "c69c4ceaf9554da1bdb410d04730e2ec3dd7e215b5b944d7ef73b65dc343232c",
+        "after": "73cd3f3e7fba573d8eb2a62c6cef1048c45136ec7fe735d9bf4e4b0ec9900bbb"
+      },
+      "server/license-pass.mjs": {
+        "before": "36aeccce4fada9e071419569b61785db969b5176dd6110735a5fdd72d8d80c8e",
+        "after": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "36aeccce4fada9e071419569b61785db969b5176dd6110735a5fdd72d8d80c8e",
+        "after": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "36aeccce4fada9e071419569b61785db969b5176dd6110735a5fdd72d8d80c8e",
+        "after": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "36aeccce4fada9e071419569b61785db969b5176dd6110735a5fdd72d8d80c8e",
+        "after": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484"
+      }
+    }
+  }
+}

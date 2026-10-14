@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInMemoryLicensePassStore, createLicensePass, hashLicensePassToken } from "./license-pass.mjs";
+import { createInMemoryLicensePassStore, createLicensePass, hashLicensePassToken, LICENSE_PASS_REPLAY_ROUTE } from "./license-pass.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED } from "./license-pass-provider.mjs";
 import { createBffRequestHandler, licensePassIssuingEnabledFromEnv } from "./bff.mjs";
 import { runNodeHandler } from "./runtime/http-bridge.mjs";
@@ -110,11 +110,13 @@ test("concurrent different keys allocate once; exact replay preserves asymmetric
     state.feature.request({ ...body, requestKey: "synthetic-cap1-request-key-bbbb" }, { origin: CAP1_PILOT_ORIGIN }),
   ]);
   assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
-  const issued = attempts[0].value;
+  const winnerIndex = attempts.findIndex(result => result.status === "fulfilled");
+  const issued = attempts[winnerIndex].value;
   assert.equal(issued.data.unoSharePercentage, 45);
   assert.equal(issued.data.uloSharePercentage, 55);
   assert.equal(issued.data.minimumUptimePercentage, 50);
-  assert.deepEqual((await state.feature.request(body, { origin: CAP1_PILOT_ORIGIN, clientKey: "synthetic-replay-client" })).data, issued.data);
+  const winningBody = winnerIndex === 0 ? body : { ...body, requestKey: "synthetic-cap1-request-key-bbbb" };
+  assert.deepEqual((await state.feature.request(winningBody, { origin: CAP1_PILOT_ORIGIN, clientKey: "synthetic-replay-client" })).data, issued.data);
   assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
   assert.equal(await state.store.countAdmissions(TENANT, body.widgetId), 1);
 });
@@ -142,6 +144,31 @@ test("confirmed same-key recovery stays readable after close/expiry/issuance-off
   assert.deepEqual(state.calls, calls);
   assert.deepEqual(writes, []);
   assert.deepEqual(await state.store.readReservationById(before.reservationId), before);
+});
+
+test("replay-only operation returns the stored timestamp and refuses every lookup miss", async () => {
+  const state = harness();
+  const { body } = await prepare(state);
+  const issued = await state.feature.request(body, { origin: CAP1_PILOT_ORIGIN });
+  const writes = [];
+  for (const name of Object.keys(state.store).filter(name => /^(write|update|claim|expire|assign|release|retire|renew|remove|reconcile|add)/.test(name))) {
+    const original = state.store[name];
+    state.store[name] = (...args) => { writes.push(name); return original(...args); };
+  }
+  const calls = [...state.calls];
+  const replay = await state.feature.replayAssignedRequest({ token: body.token, requestKey: body.requestKey }, { origin: CAP1_PILOT_ORIGIN });
+  assert.deepEqual(replay, { data: { issuedAt: issued.data.issuedAt } });
+  assert.equal(Object.hasOwn(replay.data, "leaseCode"), false);
+  await assert.rejects(
+    () => state.feature.replayAssignedRequest({ token: body.token, requestKey: "synthetic-cap1-request-key-bbbb" }, { origin: CAP1_PILOT_ORIGIN }),
+    error => error.code === "LICENSE_PASS_REPLAY_NOT_CONFIRMED" && error.status === 409,
+  );
+  await assert.rejects(
+    () => state.feature.replayAssignedRequest({ token: body.token, requestKey: body.requestKey }, { origin: "https://other.example" }),
+    error => error.code === "LICENSE_PASS_DOMAIN_NOT_ALLOWED" && error.status === 403,
+  );
+  assert.deepEqual(state.calls, calls);
+  assert.deepEqual(writes, []);
 });
 
 test("wrong Origin, absent widget pin and expired window cannot call the provider", async () => {
@@ -227,13 +254,26 @@ test("frozen BFF only recovers the exact confirmed cap1 record from real SQLite 
       UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1", NODEHUB_LICENSE_PASS_ISSUING: "0" };
     let upstream = 0;
     const app = createBffRequestHandler({ env, upstreamFetch: async () => { upstream += 1; throw new Error("no upstream permitted"); } });
-    const call = (payload = body, path = "/api/public/license-pass/request", type = "application/json") => runNodeHandler(app, new Request(origin + path, {
-      method: "POST", headers: { host: "localhost:5173", origin: CAP1_PILOT_ORIGIN, "content-type": type }, body: JSON.stringify(payload),
+    const call = (payload = body, path = "/api/public/license-pass/request", type = "application/json", originHeader = CAP1_PILOT_ORIGIN) => runNodeHandler(app, new Request(origin + path, {
+      method: "POST", headers: { host: "localhost:5173", origin: originHeader, "content-type": type }, body: JSON.stringify(payload),
     }));
     const before = await db.prepare("select total_changes() as writes").first();
     const recovered = await call();
     assert.equal(recovered.status, 200, await recovered.clone().text());
     assert.deepEqual((await recovered.json()).data, issued.data);
+    const replay = await call({ token: body.token, requestKey: body.requestKey }, LICENSE_PASS_REPLAY_ROUTE);
+    assert.equal(replay.status, 200, await replay.clone().text());
+    const replayText = await replay.text();
+    const replayBody = JSON.parse(replayText);
+    const { requestId, ...replayEnvelope } = replayBody;
+    assert.match(requestId, /^[0-9a-f-]{36}$/i);
+    assert.deepEqual(replayEnvelope, { version: 1, route: LICENSE_PASS_REPLAY_ROUTE, state: "ok", data: { issuedAt: issued.data.issuedAt } });
+    assert.equal(replayText.includes("SYNTHETIC-CAP1-CODE"), false);
+    assert.equal((await call({ token: body.token, requestKey: "synthetic-cap1-replay-missing-key" }, LICENSE_PASS_REPLAY_ROUTE)).status, 409);
+    assert.equal((await call({ token: "synthetic-invalid-token-00000000", requestKey: body.requestKey }, LICENSE_PASS_REPLAY_ROUTE)).status, 401);
+    assert.equal((await call({ token: body.token, requestKey: body.requestKey }, LICENSE_PASS_REPLAY_ROUTE, "application/json", "https://other.example")).status, 403);
+    assert.equal((await call(body, `${LICENSE_PASS_REPLAY_ROUTE}?extra=1`)).status, 400);
+    assert.equal((await call(body, LICENSE_PASS_REPLAY_ROUTE, "text/plain")).status, 415);
     assert.equal((await call({ ...body, requestKey: "synthetic-cap1-frozen-new-key" })).status, 503);
     assert.equal((await call(body, "/api/public/license-pass/claim")).status, 503);
     assert.equal((await call(body, "/api/public/license-pass/request?extra=1")).status, 400);
@@ -242,6 +282,43 @@ test("frozen BFF only recovers the exact confirmed cap1 record from real SQLite 
     assert.deepEqual(await db.prepare("select total_changes() as writes").first(), before);
     assert.equal(upstream, 0);
     assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 1);
+  } finally { db.close(); }
+});
+
+test("replay-only BFF refuses missing and reserved keys with issuance enabled and no write fallback", async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrationSql());
+    const key = "7d".repeat(32);
+    const state = harness({ store: createD1LicensePassStore({ db, storageKey: key }) });
+    const { body } = await prepare(state);
+    const origin = "http://localhost:5173";
+    const env = { ...state.env, DB: db, NODEHUB_STORAGE_KEY: key, NODE_ENV: "development", BFF_MODE: "live",
+      UNETWORK_ALLOWED_ORIGINS: origin, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "0", NODEHUB_LICENSE_PASS_ISSUING: "1" };
+    const upstreamCalls = [];
+    const app = createBffRequestHandler({ env, upstreamFetch: async url => { upstreamCalls.push(String(url)); throw new Error("replay route must not call upstream"); } });
+    const call = requestKey => runNodeHandler(app, new Request(origin + LICENSE_PASS_REPLAY_ROUTE, {
+      method: "POST", headers: { host: "localhost:5173", origin: CAP1_PILOT_ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({ token: body.token, requestKey }),
+    }));
+
+    const beforeMissing = await db.prepare("select total_changes() as writes").first();
+    const missing = await call("synthetic-cap1-replay-unassigned-key");
+    assert.equal(missing.status, 409, await missing.clone().text());
+    assert.equal((await missing.json()).error.code, "LICENSE_PASS_REPLAY_NOT_CONFIRMED");
+    assert.deepEqual(await db.prepare("select total_changes() as writes").first(), beforeMissing);
+    assert.deepEqual(upstreamCalls, []);
+
+    const reservedKey = "synthetic-cap1-replay-reserved-key";
+    const reserved = await state.feature.claim({ ...body, requestKey: reservedKey }, { origin: CAP1_PILOT_ORIGIN });
+    assert.equal(reserved.data.state, "reserved");
+    const beforeReserved = await db.prepare("select total_changes() as writes").first();
+    const unsettled = await call(reservedKey);
+    assert.equal(unsettled.status, 409, await unsettled.clone().text());
+    assert.equal((await unsettled.json()).error.code, "LICENSE_PASS_REPLAY_NOT_CONFIRMED");
+    assert.deepEqual(await db.prepare("select total_changes() as writes").first(), beforeReserved);
+    assert.deepEqual(upstreamCalls, []);
+    assert.equal(state.calls.filter(path => path.endsWith("licenses_create_license_lease")).length, 0);
   } finally { db.close(); }
 });
 

@@ -43,7 +43,7 @@ import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTO
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
-import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
+import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
 import { cap1PilotIssuingEnabled } from "./license-pass-cap1-pilot.mjs";
@@ -348,6 +348,7 @@ function isPublicLicensePassRequest(pathname) {
     || pathname === LICENSE_PASS_EMBED_PATH
     || pathname === LICENSE_PASS_CLAIM_ROUTE
     || pathname === LICENSE_PASS_REQUEST_ROUTE
+    || pathname === LICENSE_PASS_REPLAY_ROUTE
     || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
     || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX);
 }
@@ -1759,6 +1760,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // ones allowed to answer a caller the allowlist has never seen.
     const url = new URL(req.url ?? "/", "http://localhost");
     const publicLicensePassRequest = isPublicLicensePassRequest(url.pathname);
+    const publicLicensePassReplay = url.pathname === LICENSE_PASS_REPLAY_ROUTE;
     const hostOrigin = runtimeConfig.allowedOrigins.find(origin => new URL(origin).host === req.headers.host);
     const localDemoSession = runtimeConfig.demoSessionEnabled
       && isLoopbackRequest(req)
@@ -1793,13 +1795,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
     let liveSessionPresent = false;
-    if (runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
+    // A replay-only License Pass request is deliberately independent of the
+    // browser's dashboard session. In public demo mode, resolving a second
+    // session cookie here could refresh provider credentials and persist them
+    // before the read-only replay handler runs.
+    if (!publicLicensePassReplay && runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
       try { await walletSessions.requireSession(sessionContext); liveSessionPresent = true; publicDemoSession = false; }
       catch (error) {
         if (error.status !== 401) { json(res, error.status ?? 503, errorBody(error.code ?? "AUTHENTICATION_UNAVAILABLE"), requestId, allowedOrigin); return; }
       }
     }
-    const demoSessionForRequest = Boolean((localDemoSession || publicDemoSession) && !liveSessionPresent);
+    const demoSessionForRequest = !publicLicensePassReplay && Boolean((localDemoSession || publicDemoSession) && !liveSessionPresent);
     const fixtureRequest = runtimeConfig.mode === "fixture" || demoSessionForRequest;
 
     if (url.pathname === "/api/demo/session") {
@@ -2790,9 +2796,25 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
     // The anonymous half of the widget. Pass-scoped token and exact partner
     // Origin policy govern admission; Origin is not visitor authentication.
-    // Both new-admission routes obey the issuance gate and rate limiter. The
-    // cap-one request route may read a confirmed same-key result while frozen.
-    // Nothing here is cached and no answer carries a provider license id.
+    // This separate replay route above is read-only and never falls through to
+    // admission. Both new-admission routes below obey the issuance gate and rate
+    // limiter; the cap-one request route may read a confirmed same-key result
+    // while frozen. Nothing here is cached and no answer carries a provider id.
+    if (url.pathname === LICENSE_PASS_REPLAY_ROUTE) {
+      try {
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+        const feature = fixtureRequest ? fixtureLicensePass : licensePass;
+        const result = await feature.replayAssignedRequest(body, { origin: requestOrigin });
+        publicWidgetJson(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId);
+      } catch (error) {
+        publicWidgetJson(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId);
+      }
+      return;
+    }
+
     if (url.pathname === LICENSE_PASS_CLAIM_ROUTE
       || url.pathname === LICENSE_PASS_REQUEST_ROUTE
       || url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)

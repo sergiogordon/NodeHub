@@ -82,6 +82,7 @@ export const LICENSE_PASS_ACTIVATE_ROUTE = "/api/license-pass/activate";
 export const LICENSE_PASS_RECONCILE_ROUTE = "/api/license-pass/reconcile";
 export const LICENSE_PASS_CLAIM_ROUTE = "/api/public/license-pass/claim";
 export const LICENSE_PASS_REQUEST_ROUTE = "/api/public/license-pass/request";
+export const LICENSE_PASS_REPLAY_ROUTE = "/api/public/license-pass/replay";
 export const LICENSE_PASS_WIDGET_ROUTE_PREFIX = "/api/public/license-pass/widget/";
 export const LICENSE_PASS_PASS_ROUTE_PREFIX = "/api/public/license-pass/pass/";
 
@@ -103,6 +104,7 @@ export const LICENSE_PASS_ROUTE_INVENTORY = Object.freeze({
   [LICENSE_PASS_PASS_ROUTE_PREFIX]: Object.freeze({ method: "GET", scope: "public", readOnly: true, dynamic: true }),
   [LICENSE_PASS_CLAIM_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: false }),
   [LICENSE_PASS_REQUEST_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: false }),
+  [LICENSE_PASS_REPLAY_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: true }),
 });
 
 export const LICENSE_PASS_ACTIONS = Object.freeze(["save", "publish", "open", "close", "add-pool", "remove-pool"]);
@@ -1461,6 +1463,20 @@ export function createLicensePass({
       // This is a pure durable read: no reservation expiry, pool repair,
       // provider session lookup, rate-counter write or second issuance.
       return { data: { leaseCode: reservation.leaseCode, issuedAt: allocation.updatedAt ?? reservation.updatedAt, leaseEndsAt: allocation.leaseEndAt ?? null, ...shareView(allocation.sharePercentage), minimumUptimePercentage: allocation.minUptimePercentage ?? null } };
+    },
+
+    /**
+     * A replay-only public validation operation. Unlike `request()`, this
+     * endpoint never falls back to admission or activation: it returns only the
+     * original settlement timestamp for the exact already-issued request key,
+     * and refuses every missing, unsettled, or mismatched record.
+     */
+    async replayAssignedRequest(body, { origin: requestOrigin } = {}) {
+      const recovered = await feature.recoverAssignedRequest(body, { origin: requestOrigin });
+      if (!recovered) throw invalid("LICENSE_PASS_REPLAY_NOT_CONFIRMED", 409);
+      const issuedAt = recovered.data?.issuedAt;
+      if (typeof issuedAt !== "string" || issuedAt.length === 0) throw invalid("LICENSE_PASS_GENERATION_UNCONFIRMED", 502);
+      return { data: { issuedAt } };
     },
 
     async request(body, { clientKey = "anonymous", origin: requestOrigin } = {}) {

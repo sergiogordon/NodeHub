@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import test from "node:test";
 import { createBffServer } from "./bff.mjs";
 import { createDemoFixture } from "./demo-fixture.mjs";
+import { createEncryptedFileWalletSessionStore } from "./wallet-session-store.mjs";
 
 function start(server) {
   return new Promise((resolve, reject) => {
@@ -161,4 +166,58 @@ test("the HTTPS public demo cookie keeps live mode on synthetic reads", async t 
 
   const crossOrigin = await call(base, "/api/demo/session", { headers: { ...headers, origin: "https://evil.example" } });
   assert.equal(crossOrigin.status, 403);
+});
+
+test("License Pass replay skips public-demo session refresh and persistence", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "nodehub-replay-session-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const sessionFile = join(directory, "sessions.enc");
+  const sessionKey = randomBytes(32);
+  const sessionHandle = randomBytes(32).toString("base64url");
+  const origin = "https://localhost:5173";
+  const store = createEncryptedFileWalletSessionStore({ filePath: sessionFile, encryptionKey: sessionKey });
+  const now = Date.now();
+  store.sessions.set(sessionHandle, {
+    accessToken: "synthetic-near-expiry-access-token",
+    refreshToken: "synthetic-refresh-token",
+    accessExpires: now + 1_000,
+    origin,
+    subjectId: "synthetic-session-subject",
+    walletAddress: "0x1111111111111111111111111111111111111111",
+    chainId: 1,
+    tenantId: null,
+    organizationId: null,
+    expires: now + 60 * 60_000,
+    refreshing: null,
+  });
+  store.persist();
+  const before = readFileSync(sessionFile);
+  let upstreamCalls = 0;
+  const server = createBffServer({
+    env: {
+      ...process.env,
+      BFF_MODE: "live",
+      NODE_ENV: "test",
+      NODEHUB_SESSION_STORE_PATH: sessionFile,
+      NODEHUB_SESSION_STORE_KEY: sessionKey.toString("hex"),
+    },
+    config: { mode: "live", publicDemoEnabled: true, allowedOrigins: [origin] },
+    upstreamFetch: async () => { upstreamCalls += 1; throw new Error("replay must not resolve the dashboard session"); },
+  });
+  const base = await start(server);
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+
+  const response = await call(base, "/api/public/license-pass/replay", {
+    method: "POST",
+    headers: {
+      host: "localhost:5173",
+      origin,
+      cookie: `__Host-nodehub_demo=1; __Host-nodehub_session=${sessionHandle}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ token: "synthetic-replay-token", requestKey: "synthetic-replay-key-00000001" }),
+  });
+  assert.equal(response.status, 409);
+  assert.equal(upstreamCalls, 0);
+  assert.deepEqual(readFileSync(sessionFile), before);
 });
