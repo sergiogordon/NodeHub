@@ -11,6 +11,12 @@ import { connectionPresentation } from "../src/lib/connection-state.ts";
 // Compile the actual TSX views in memory. Synthetic inputs are confined to
 // this test; no fake session or dataset is added to the running application.
 const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8") + "\nexport { buildFleetAnalytics } from './lib/fleet-analytics';\nexport { LicenseHistoryContent, UptimeTrend } from './components/license-history';\nexport { LicenseDetail } from './components/license-detail';\nexport { LicenseManagement } from './components/license-management';\nexport { EarningLicenses } from './components/earning-licenses';\nexport { EarningLicenseChart } from './components/earning-license-chart';\nexport { LicensePerformanceChart } from './components/license-performance-chart';\nexport { Trends } from './components/trends-workspace';\nexport { FleetPerformanceScan } from './components/fleet-performance-scan';\nexport { InsightsWorkspace } from './components/insights-workspace';\nexport { TaskAllocationView } from './components/tasks-workspace';\nexport { DispenserWorkspace } from './components/dispenser-workspace';\nexport { MessagesWorkspace } from './components/messages-workspace';\nexport { MessageBroadcastPanel } from './components/messages-broadcast';\nexport { NetworkIncentivesWorkspace } from './components/network-incentives-workspace';";
+const groupOverrideBundle = await build({
+  stdin: { contents: "export { createGroupOverrideDraft } from './components/dispenser-workspace';", loader: "tsx", resolveDir: fileURLToPath(new URL("../src", import.meta.url)) },
+  platform: "node", format: "cjs", bundle: true, write: false, jsx: "automatic", loader: { ".css": "empty" }, external: ["react", "react/jsx-runtime"], logLevel: "silent",
+});
+const groupOverrideCompiled = { exports: {} };
+new Function("require", "module", "exports", groupOverrideBundle.outputFiles[0].text)(createRequire(import.meta.url), groupOverrideCompiled, groupOverrideCompiled.exports);
 const sourceWithRewardAnalytics = source + "\nexport { CommunityManagerWorkspace } from './components/community-manager';\n" + "\nexport { LicenseMessaging } from './components/license-messaging';\nexport { RewardAnalytics } from './components/reward-analytics';\nexport { AutomationWorkspace } from './components/automation-workspace';\nexport { RewardReviewWorkspace } from './components/reward-review-workspace';\nexport { buildRewardAnalytics } from './lib/reward-analytics';\nexport { DailyAllocationsContext, DailyAllocationsProvider, DAILY_ALLOCATIONS_SURFACES, visibleDailyAllocations, settledDailyAllocations } from './components/daily-allocations-provider';\nexport { buildDailyAllocationSeries, parseDailyAllocations } from './lib/daily-allocations';";
 const shellSource = readFileSync(new URL("../src/components/dashboard-shell.tsx", import.meta.url), "utf8");
 const themeSource = readFileSync(new URL("../src/lib/theme.ts", import.meta.url), "utf8");
@@ -51,6 +57,16 @@ globalThis.__NODEHUB_SYNC_COMPONENTS__ = {
 };
 const views = compiled.exports;
 const render = (view, props) => renderToStaticMarkup(createElement(views[view], props));
+
+test("new wallet group overrides start from all authenticated wallet defaults", () => {
+  const walletDefaults = { sharePercentage: 45, durationMonths: 12, minUptimePercentage: 50, marketplaceOn: false };
+  const draft = groupOverrideCompiled.exports.createGroupOverrideDraft("owned-group", walletDefaults);
+  assert.ok(draft);
+  assert.deepEqual(draft, { groupId: "owned-group", ...walletDefaults });
+  const ownerChangesOnlyShare = { ...draft, sharePercentage: 60 };
+  assert.deepEqual(ownerChangesOnlyShare, { groupId: "owned-group", sharePercentage: 60, durationMonths: 12, minUptimePercentage: 50, marketplaceOn: false });
+  assert.equal(groupOverrideCompiled.exports.createGroupOverrideDraft("owned-group", null), null);
+});
 
 // The Licenses page renders one complete cached catalog plus a live overlay, so
 // every synthetic render here has to hand it both halves and a snapshot phase.
@@ -779,10 +795,11 @@ test("new operator workspaces reuse verified reads and expose explicit coverage 
 
   const dispenserSource = readFileSync(new URL("../src/components/dispenser-workspace.tsx", import.meta.url), "utf8");
   const licensePass = render("DispenserWorkspace", dispenserProps({ indexedAt: today + "T11:00:00.000Z", summary: { totalLicensesCount: 2, leasedLicensesCount: 1 }, licenses: [{ id: "license-1", alias: "Primary", isLeased: false, isBound: true }, { id: "license-2", alias: "Leased", isLeased: true }] }));
-  assert.match(licensePass, /Loading durable dispenser configuration/); assert.match(dispenserSource, /Public dispenser/); assert.match(dispenserSource, /Pool inventory/); assert.match(dispenserSource, /Dispenser activity/);
-  assert.match(dispenserSource, /Configured membership is durable/); assert.match(dispenserSource, /Visitors receive a lease code/);
+  assert.match(licensePass, /Loading durable dispenser configuration/); assert.match(dispenserSource, /Pass settings/); assert.match(dispenserSource, /Pool inventory/); assert.match(dispenserSource, /Dispenser activity/);
+  assert.match(dispenserSource, /Pools are exclusive/); assert.match(dispenserSource, /Each pass has its own terms, token and exclusive license pool/);
   assert.doesNotMatch(licensePass, /Prepare local draft|Publishing unavailable|Build a license pass/);
-  assert.match(dispenserSource, /getLicensePassConfig/); assert.match(dispenserSource, /updateLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
+  assert.match(dispenserSource, /getLicensePasses/); assert.match(dispenserSource, /updateScopedLicensePass/); assert.match(dispenserSource, /reconcileLicensePass/);
+  for (const label of ["Cancel edits", "Allowed site origins", "Lifetime hard issuance limit", "UNO", "ULO", "Stop new requests at", "Pause pass"]) assert.ok(dispenserSource.includes(label));
   assert.match(dispenserSource, /Configured in pool/); assert.match(dispenserSource, /Currently allocatable/);
   assert.match(dispenserSource, /isCompleteLicenseSnapshot/); assert.match(dispenserSource, /resolveLicensePassHandoff/); assert.match(dispenserSource, /useLicenseDirectorySearch/); assert.match(dispenserSource, /LicenseDirectoryPagination/);
   assert.match(dispenserSource, /selected from Licenses/); assert.match(dispenserSource, /different account/); assert.match(dispenserSource, /complete account inventory is still being built/);

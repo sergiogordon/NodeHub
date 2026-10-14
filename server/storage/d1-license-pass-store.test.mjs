@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { createD1LicensePassStore } from "./d1-license-pass-store.mjs";
-import { readMigrationSql } from "./migration-fixtures.mjs";
+import { readMigrationSql, readMigrations } from "./migration-fixtures.mjs";
 
 const MIGRATION = readMigrationSql();
 const STORAGE_KEY = "5b".repeat(32);
@@ -518,7 +518,14 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
 
     const first = await store.insertReservation({ reservation, job });
     assert.deepEqual(first, { inserted: true, existing: null });
-    assert.equal((await store.readReservationByClaim({ widgetId: "widget_alpha_1", claimHash })).reservationId, "reservation_0001");
+    assert.equal((await store.readReservationByClaim({ tenantId: TENANT_A, widgetId: "widget_alpha_1", claimHash })).reservationId, "reservation_0001");
+    assert.equal((await store.readReservationByIdForTenant({ tenantId: TENANT_A, reservationId: "reservation_0001" })).widgetId, "widget_alpha_1");
+    assert.equal(await store.readReservationByIdForTenant({ tenantId: TENANT_B, reservationId: "reservation_0001" }), null);
+    assert.deepEqual(await store.readReservationIdentityById("reservation_0001"), { tenantId: TENANT_A, widgetId: "widget_alpha_1" });
+    assert.equal((await store.readReservationByProof({ tenantId: TENANT_A, widgetId: "widget_alpha_1", reservationId: "reservation_0001", claimHash })).reservationId, "reservation_0001");
+    assert.equal(await store.readReservationByProof({ tenantId: TENANT_B, widgetId: "widget_alpha_1", reservationId: "reservation_0001", claimHash }), null);
+    assert.equal((await store.readAllocationForTenant({ tenantId: TENANT_A, reservationId: "reservation_0001" })).state, "reserved");
+    assert.equal(await store.readAllocationForTenant({ tenantId: TENANT_B, reservationId: "reservation_0001" }), null);
 
     // The same key again: the unique index refuses the insert, and the caller
     // gets the winner's pass rather than a second license.
@@ -537,7 +544,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     // A global id lookup is by id alone, and the anonymous pass read uses it.
     assert.equal((await store.readReservationById("reservation_0001")).widgetId, "widget_alpha_1");
     assert.equal(await store.readReservationById("reservation_missing"), null);
-    assert.equal(await store.readReservationByClaim({ widgetId: "widget_alpha_1", claimHash: hex(8) }), null);
+    assert.equal(await store.readReservationByClaim({ tenantId: TENANT_A, widgetId: "widget_alpha_1", claimHash: hex(8) }), null);
   });
 
   it("keeps two tenants apart on every scoped read and write", async () => {
@@ -839,4 +846,33 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
       { message: "D1_BATCH_FAILURE" },
     );
   });
+});
+
+
+it("explicit frozen reads preserve populated legacy rows and switch after 0016 without hiding failures", { skip: sqliteUnavailable }, async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_")).map(row => row.sql).join("\n"));
+    const store = createD1LicensePassStore({ db, storageKey: STORAGE_KEY, allowLegacyFrozenReads: true });
+    const strict = createD1LicensePassStore({ db, storageKey: STORAGE_KEY });
+    const config = configOf(TENANT_A, "widget_legacy_freeze");
+    await store.writeConfig(config);
+    await store.addPoolEntries([poolEntry("0000")]);
+    await store.insertReservation({ reservation: reservationOf(TENANT_A, "reservation_legacy_freeze", config.widgetId), job: jobOf(TENANT_A, "job_legacy_freeze", "reservation_legacy_freeze") });
+    assert.equal((await store.readConfig(TENANT_A)).widgetId, config.widgetId);
+    assert.equal((await store.readConfigByWidget(config.widgetId)).tenantId, TENANT_A);
+    assert.deepEqual(await store.listDefinitions(TENANT_A), []);
+    assert.equal((await store.listPool(TENANT_A, { limit: 20, widgetId: config.widgetId })).length, 1);
+    assert.equal((await store.countPool(TENANT_A, { widgetId: config.widgetId })).total, 1);
+    assert.equal((await store.listReservations(TENANT_A, { limit: 20 }))[0].reservationId, "reservation_legacy_freeze");
+    assert.equal((await store.readReservationById("reservation_legacy_freeze")).leaseCode, null);
+    await assert.rejects(strict.readConfig(TENANT_A), /no such table/);
+    db.exec(readMigrations().find(row => row.name.startsWith("0016_")).sql);
+    assert.equal((await store.listDefinitions(TENANT_A)).length, 1);
+    assert.equal((await store.listReservations(TENANT_A, { limit: 20 }))[0].termsSnapshot.sharePercentage, 50);
+    db.exec("DROP TABLE license_pass_definitions");
+    await assert.rejects(store.readConfig(TENANT_A), /LICENSE_PASS_STORAGE_INVALID/);
+  } finally { db.close(); }
+  const failed = createD1LicensePassStore({ allowLegacyFrozenReads: true, db: { prepare() { throw new Error("unavailable database"); }, batch() {} } });
+  await assert.rejects(failed.listDefinitions(TENANT_A), /unavailable database/);
 });

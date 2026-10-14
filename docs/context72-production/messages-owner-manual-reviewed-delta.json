@@ -1,0 +1,18 @@
+{
+  "baselineSource": "0a663ea8a7236732b5beb278027b2b4768cee699",
+  "purpose": "Private owner manual Messages deadline repair only; no public production feature promotion",
+  "allowedPaths": [
+    "server/support-providers/owner-manual-openai-responses.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {},
+    "server/owner-manual-api.mjs": {
+      "server/support-providers/owner-manual-openai-responses.mjs": {
+        "before": "342f7bb1e03e222497b02547e3945a72d11e82b0931ef31ea190032f5d039c29",
+        "after": "15e577866ac87d0e253127b041c07b093376b3649acb9e1695e161c7f0714a9d"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {},
+    "server/owner-beta-ocr-worker.mjs": {}
+  }
+}

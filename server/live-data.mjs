@@ -18,6 +18,7 @@ import { parseLicenseDirectoryQuery } from "./license-directory.mjs";
 import { assertEarningHistoryStore } from "./storage/contract.mjs";
 import { LICENSE_OWNER_REWARDS_ROUTE, OWNER_REWARDS_PAGE_SIZE, parseOwnerRewardsQuery, projectOwnerRewardsPage } from "./license-owner-rewards.mjs";
 import { projectSupportKyc, projectSupportWithdrawals, unknownSupportFact } from "./support-data.mjs";
+import { normalizedWalletAddress } from "./license-pass-policy.mjs";
 
 // Opt-in live mode uses only observed, schema-validated account reads. The
 // research inventory's unverified mutations never become a generic proxy.
@@ -29,6 +30,37 @@ export const SESSION_READ_IDS = Object.freeze([
 ]);
 
 const micros = value => value === undefined || value === null ? null : String(value);
+const PROVIDER_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))(?![\s\S])/;
+function normalizeProviderInstant(value) {
+  const match = typeof value === "string" ? PROVIDER_INSTANT.exec(value) : null;
+  if (!match) throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fraction = "", zone, offsetSign, offsetHourText = "0", offsetMinuteText = "0"] = match;
+  const year = Number(yearText), month = Number(monthText), day = Number(dayText);
+  const hour = Number(hourText), minute = Number(minuteText), second = Number(secondText);
+  const offsetHour = Number(offsetHourText), offsetMinute = Number(offsetMinuteText);
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth[month - 1]
+    || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59
+    || zone === "-00:00") {
+    throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
+  }
+  // D1 stores fixed-width UTC milliseconds. Provider sub-millisecond precision
+  // is truncated (never rounded forward) before crossing that storage boundary.
+  const milliseconds = Number((fraction + "000").slice(0, 3));
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, milliseconds);
+  const offset = (offsetHour * 60 + offsetMinute) * 60_000 * (offsetSign === "+" ? 1 : -1);
+  const timestamp = date.getTime() - offset;
+  if (!Number.isFinite(timestamp)) throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
+  const normalized = new Date(timestamp).toISOString();
+  // The durable store deliberately accepts only four-digit ISO years.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(normalized)) {
+    throw new ProviderError("LICENSE_PASS_LEASE_TIMESTAMP_INVALID", 502);
+  }
+  return normalized;
+}
 // Same identifier alphabet the inbox uses before it puts a conversation or
 // license id into a PostgREST filter. A detail payload can contain any
 // non-empty string; only this alphabet may be interpolated.
@@ -812,14 +844,18 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     for (const licenseId of [...new Set(licenseIds)]) {
       const identity = identities.get(licenseId);
       if (!identity) continue;
-      const { row } = await readOwnedLicenseRow(session, licenseId);
+      const { row, identity: freshIdentity } = await readOwnedLicenseRow(session, licenseId);
       targets.push({
         id: row.id,
         alias: row.alias ?? identity.alias ?? null,
-        isBound: identity.isBound ?? row.isBound ?? null,
-        isLeased: identity.isLeased ?? row.isLeased ?? null,
+        isBound: freshIdentity.isBound === true || row.isBound === true ? true : freshIdentity.isBound ?? row.isBound ?? null,
+        isLeased: freshIdentity.isLeased === true || row.isLeased === true ? true : freshIdentity.isLeased ?? row.isLeased ?? null,
         leaseId: row.leaseId ?? null,
         ownerWalletAddress: row.ownerWalletAddress ?? null,
+        flagged: freshIdentity.flagged === true || row.flagged === true ? true : row.flagged ?? freshIdentity.flagged ?? null,
+        flagReason: row.flagReason ?? null,
+        inTransit: freshIdentity.inTransit === true || row.inTransit === true ? true : row.inTransit ?? freshIdentity.inTransit ?? null,
+        leaseState: row.leaseState ?? null,
       });
     }
     return targets;
@@ -838,8 +874,8 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return {
       licenseId: row.id,
       leaseCode: lease.leaseCode,
-      startAt: lease.startAt,
-      endAt: lease.endAt,
+      startAt: normalizeProviderInstant(lease.startAt),
+      endAt: normalizeProviderInstant(lease.endAt),
       sharePercentage: lease.sharePercentage,
       minUptimePercentage: lease.minUptimePercentage,
     };
@@ -853,9 +889,78 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return normalizeWalletSettings(await readSource("wallet.settings", session));
   }
 
+  async function readLicensePassWalletOptions(session, { assertSession = null } = {}) {
+    const walletAddress = normalizedWalletAddress(session?.walletAddress);
+    if (!walletAddress || typeof session?.subjectId !== "string" || !session.subjectId) throw new ProviderError("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
+    const [groups, walletSettings] = await Promise.all([
+      readSource("licenses.groups", session),
+      readWalletSettings(session),
+    ]);
+    if (typeof assertSession === "function") await assertSession(session);
+    if (!Array.isArray(groups)) throw new ProviderError("LICENSE_PASS_GROUP_MEMBERSHIP_UNAVAILABLE", 503);
+    return {
+      groups,
+      walletSettings,
+      owner: { subjectId: session.subjectId, walletAddress },
+    };
+  }
+
+  async function readLicensePassInventory(session, { background = null, assertSession = null, forceRefresh = false } = {}) {
+    const walletAddress = normalizedWalletAddress(session?.walletAddress);
+    if (!walletAddress || typeof session?.subjectId !== "string" || !session.subjectId) throw new ProviderError("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
+    // Force the supported whole-wallet directory to rebuild. A stale snapshot,
+    // an in-progress replacement, or incomplete details is returned as
+    // unavailable by the pass selector; it is never used as a fallback.
+    let directory = await licenseDirectory.snapshot(session, new URLSearchParams(), { background });
+    const indexedAt = Date.parse(directory?.coverage?.indexedAt ?? "");
+    const fresh = Number.isFinite(indexedAt) && Date.now() >= indexedAt && Date.now() - indexedAt <= 30_000;
+    const mustRefresh = forceRefresh || !fresh || directory.coverage?.state !== "complete" || directory.coverage?.indexing || directory.coverage?.detailsComplete === false;
+    if (mustRefresh) {
+      // The License Pass cannot claim from the general inventory UI's
+      // snapshot-and-refresh response: an old index is not an eligible fallback.
+      // Ask the durable directory to await its bounded replacement segment and
+      // accept it only when the detailed whole-wallet walk completes.
+      directory = await licenseDirectory.snapshot(session, new URLSearchParams("refresh=1"), { background, waitForRefresh: true });
+    }
+    const [groups, walletSettings] = await Promise.all([
+      readSource("licenses.groups", session),
+      readWalletSettings(session),
+    ]);
+    if (typeof assertSession === "function") await assertSession(session);
+    return {
+      snapshot: {
+        state: directory.state === "ready" && directory.coverage?.state === "complete" && !directory.coverage.indexing && directory.coverage.detailsComplete !== false ? "ready" : "building",
+        // The underlying complete licenses.list walk rejects any row whose
+        // ownerWalletAddress does not match this authenticated session. Keep
+        // that identity private to the pass adapter; the general inventory API
+        // projection never receives or emits the wallet field.
+        licenses: Array.isArray(directory.licenses) ? directory.licenses.map(row => ({ ...row, ownerWalletAddress: walletAddress })) : directory.licenses,
+        coverage: directory.coverage,
+      },
+      groups,
+      walletSettings,
+      owner: { subjectId: session.subjectId, walletAddress },
+    };
+  }
+
+  async function validateLicensePassSelection(session, { licenseId, groupId = null, ownerWalletAddress, assertSession = null } = {}) {
+    const sessionWallet = normalizedWalletAddress(session?.walletAddress);
+    if (!sessionWallet || sessionWallet !== normalizedWalletAddress(ownerWalletAddress)) throw new ProviderError("LICENSE_PASS_OWNER_REQUIRED", 403);
+    const [targets, groups, walletSettings] = await Promise.all([
+      readLicensePassTargets(session, [licenseId]),
+      readSource("licenses.groups", session),
+      readWalletSettings(session),
+    ]);
+    if (typeof assertSession === "function") await assertSession(session);
+    const target = targets.find(row => row?.id === licenseId) ?? null;
+    if (!target || normalizedWalletAddress(target.ownerWalletAddress) !== sessionWallet) throw new ProviderError("LICENSE_PASS_TARGET_NOT_OWNED", 403);
+    if (groupId !== null && !groups.some(group => group.id === groupId && group.licenseIds.includes(licenseId))) throw new ProviderError("LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED", 409);
+    return { target, groups, walletSettings, owner: { subjectId: session.subjectId, walletAddress: sessionWallet } };
+  }
+
   async function readMessagingEligibility(session, licenseId) {
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readWalletSettings, readOwnedLicense, readOwnedSupportData, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

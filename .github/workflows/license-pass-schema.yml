@@ -1,0 +1,55 @@
+name: License Pass schema
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [staging, production]
+        required: true
+      expected_head:
+        description: Reviewed full target source SHA for read-only inspection
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+jobs:
+  schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.expected_head }}
+          persist-credentials: false
+      - name: Pin reviewed target source
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Prepare freeze-aware Node rollback artifact
+        run: node scripts/build-frozen-node-rollback.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: frozen-node-rollback-${{ inputs.expected_head }}
+          path: .wrangler/rollback/*
+          if-no-files-found: error
+      # Apply runs locally from the already-authorized beta egress.
+      - name: Inspect reviewed migration 0016 (read-only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PASS_SCHEMA_TARGET: ${{ inputs.target }}
+          PASS_SCHEMA_OPERATION: inspect
+          PASS_SCHEMA_REVIEWED_HEAD: ${{ inputs.expected_head }}
+        run: node scripts/license-pass-schema.mjs

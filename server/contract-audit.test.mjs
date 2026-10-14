@@ -4,6 +4,12 @@ import { runContractAudit } from "./contract-audit.mjs";
 import { SOURCE_ONLY_UPSTREAM_ROUTES } from './source-routes.mjs';
 
 describe("contract registry audit", () => {
+  it("new invoice literals remain disabled and untrusted", () => {
+    for (const id of ["invoice.profile-get", "invoice.profile-save", "invoice.for-withdrawal", "invoice.regenerate"]) {
+      assert.equal(SOURCE_ONLY_UPSTREAM_ROUTES[id].enabled, false);
+      assert.equal(SOURCE_ONLY_UPSTREAM_ROUTES[id].safety, "write-unknown");
+    }
+  });
   it('new UGrid names remain inventory-only write-unknown with no trusted capability',()=>{
     for(const id of ['ugrid.summary','ugrid.list','ugrid.enrolment-end','ugrid.enrol']){
       assert.equal(SOURCE_ONLY_UPSTREAM_ROUTES[id].enabled,false);

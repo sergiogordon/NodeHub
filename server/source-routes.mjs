@@ -55,6 +55,11 @@ const rpcReads = [
 // classify every new entry as write-unknown until request/effect captures exist.
 // They are inventory only: no adapter, enabled route or contract is added.
 const rpcMutations = [
+  // Public portal bundle audit, 2026-10-13. No live calls or authority inferred.
+  ["invoice.profile-get", "invoice_profile_get"],
+  ["invoice.profile-save", "invoice_profile_save"],
+  ["invoice.for-withdrawal", "invoices_for_withdrawal"],
+  ["invoice.regenerate", "invoices_regenerate"],
   ["ugrid.summary", "ugrid_summary"],
   ["ugrid.list", "ugrid_list"],
   ["ugrid.enrolment-end", "ugrid_enrolment_end"],

@@ -68,6 +68,7 @@ export function supportConversationScope(parts) {
 }
 
 function publicRun(run) {
+  if (run?.purpose === 'community_generation' || run?.scopeId?.startsWith('community-budget-')) throw failure('SUPPORT_RUN_NOT_FOUND',404);
   const { tenantId: _tenantId, subjectId: _subjectId, participantId: _participantId, leaseId: _leaseId, conversationId: _conversationId, idempotencyKey: _idempotencyKey, ...publicFields } = run;
   return structuredClone({ ...publicFields, conversationRef: run.scopeId });
 }
@@ -82,12 +83,14 @@ export function createSupportRuns({ store, brain, loadTarget, loadConversation, 
   const clock = () => typeof now === "function" ? now() : now;
   const interrupted = run => ({ ...run, availability: "unavailable", reason: "SUPPORT_RUN_INTERRUPTED", summary: "Reply preparation was interrupted. Review the conversation manually; retrying this reserved run will not make another model call.", customerDraft: null, dataView: null, provenance: null, reviewReasons: [], deliveryPermission: "prohibited", updatedAt: new Date(clock()).toISOString() });
   async function recover(run) {
+    if (run?.purpose === 'community_generation' || run?.scopeId?.startsWith('community-budget-')) throw failure('SUPPORT_RUN_NOT_FOUND',404);
     const expiresAt = Date.parse(run.leaseExpiresAt ?? "") || Date.parse(run.createdAt) + SUPPORT_RUN_LEASE_MS;
     if (run.reason === "RUN_IN_PROGRESS" && clock() >= expiresAt) return store.completeRun(interrupted(run));
     return run;
   }
 
   async function authorized(session, run) {
+    if (run?.purpose === 'community_generation' || run?.scopeId?.startsWith('community-budget-')) throw failure('SUPPORT_RUN_NOT_FOUND',404);
     if (!session?.tenantId && !session?.subjectId || run.tenantId !== (session.tenantId ?? session.subjectId) || run.subjectId !== session.subjectId) {
       throw failure("SUPPORT_RUN_NOT_FOUND", 404);
     }

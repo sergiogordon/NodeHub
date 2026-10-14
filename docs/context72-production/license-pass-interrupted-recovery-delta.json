@@ -1,0 +1,54 @@
+{
+  "baselineSource": "8f20c45ec6c1449cef82982dfa52c4ad4dac4b77",
+  "allowedPaths": [
+    "server/license-pass.mjs",
+    "server/storage/d1-license-pass-store.mjs",
+    "server/source-routes.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "79fdf26bc55a00ed39a634c7f6f9d8f40e089d0071b56aa75a7d896a7ccf81e6",
+        "after": "36aeccce4fada9e071419569b61785db969b5176dd6110735a5fdd72d8d80c8e"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "6824debdcbae926948d4d322c4b4cc4a349fcc9373889c75b9b0508813fcceff",
+        "after": "173671132082e2df9777f3b276355d1e37d3452d6388bcf78d15a9625907b723"
+      },
+      "server/source-routes.mjs": {
+        "before": "abc542bbdbb4717716004d29df201aa5e8d59af6567aa0a16c00ecf05431ad3d",
+        "after": "1a4a6b971d5ee58f6b4561ddc1ffde5409ba18af1333740610132a4f1567c18a"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "79fdf26bc55a00ed39a634c7f6f9d8f40e089d0071b56aa75a7d896a7ccf81e6",
+        "after": "36aeccce4fada9e071419569b61785db969b5176dd6110735a5fdd72d8d80c8e"
+      },
+      "server/source-routes.mjs": {
+        "before": "abc542bbdbb4717716004d29df201aa5e8d59af6567aa0a16c00ecf05431ad3d",
+        "after": "1a4a6b971d5ee58f6b4561ddc1ffde5409ba18af1333740610132a4f1567c18a"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass.mjs": {
+        "before": "79fdf26bc55a00ed39a634c7f6f9d8f40e089d0071b56aa75a7d896a7ccf81e6",
+        "after": "36aeccce4fada9e071419569b61785db969b5176dd6110735a5fdd72d8d80c8e"
+      },
+      "server/source-routes.mjs": {
+        "before": "abc542bbdbb4717716004d29df201aa5e8d59af6567aa0a16c00ecf05431ad3d",
+        "after": "1a4a6b971d5ee58f6b4561ddc1ffde5409ba18af1333740610132a4f1567c18a"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass.mjs": {
+        "before": "79fdf26bc55a00ed39a634c7f6f9d8f40e089d0071b56aa75a7d896a7ccf81e6",
+        "after": "36aeccce4fada9e071419569b61785db969b5176dd6110735a5fdd72d8d80c8e"
+      },
+      "server/source-routes.mjs": {
+        "before": "abc542bbdbb4717716004d29df201aa5e8d59af6567aa0a16c00ecf05431ad3d",
+        "after": "1a4a6b971d5ee58f6b4561ddc1ffde5409ba18af1333740610132a4f1567c18a"
+      }
+    }
+  }
+}

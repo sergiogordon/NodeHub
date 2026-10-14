@@ -5,6 +5,9 @@ import { createLiveData } from "./live-data.mjs";
 import { LICENSE_INVENTORY_ROUTE, LICENSE_INDEX_PROGRESS_ROUTE } from "./license-directory.mjs";
 import { APP_READ_ROUTES } from "./route-registry.mjs";
 import { ProviderError } from "./provider-http.mjs";
+import { createSqliteD1 } from "./storage/d1-sqlite-shim.mjs";
+import { createD1LicenseIndexStore } from "./storage/d1-license-index-store.mjs";
+import { readMigrationSql } from "./storage/migration-fixtures.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url)));
 
@@ -61,10 +64,10 @@ function memoryIndexStore() {
   };
 }
 
-function harness({ listRows = true, licenseIndexStore = null } = {}) {
+function harness({ listRows = true, licenseIndexStore = null, session = ownerA, rowsA = rowsFor("owner-a") } = {}) {
   const calls = [];
-  const state = { session: ownerA, failSummary: false, failGroups: false, flipOnListRead: false };
-  const datasets = { "token-a": rowsFor("owner-a"), "token-b": rowsFor("owner-b") };
+  const state = { session, failSummary: false, failGroups: false, flipOnListRead: false };
+  const datasets = { "token-a": rowsA, "token-b": rowsFor("owner-b") };
   const live = createLiveData({
     sessions: { requireSession: async () => state.session },
     licenseIndexStore,
@@ -85,6 +88,13 @@ function harness({ listRows = true, licenseIndexStore = null } = {}) {
         return rows.slice(skip, skip + take);
       }
       if (path.includes("activation_credits")) return 4;
+      if (path.includes("wallet_settings_get")) return [{
+        walletAddress: options.accessToken === "token-b" ? ownerB.walletAddress : (rows[0]?.ownerWalletAddress ?? ownerA.walletAddress),
+        licenseLeaseDefaultSharePercentage: 45,
+        licenseLeaseDefaultDurationMonths: 12,
+        licenseLeaseDefaultMinUptimePercentage: 50,
+        licenseMarketplaceOn: false,
+      }];
       if (path.includes("all_ids")) return rows.map(({ id, alias, isBound, isLeased, attested }) => ({ id, alias, isBound, isLeased, attested }));
       if (path.includes("uno_licenses_summary")) {
         if (state.failSummary) throw new Error("upstream unavailable");
@@ -232,6 +242,33 @@ test("a second read is served from the account index, and refresh=1 is the only 
   assert.equal(forced.data.coverage.state, "complete");
   assert.equal("indexing" in forced.data.coverage, false);
   assert.ok(listReads() > afterBuild);
+});
+
+test("the License Pass inventory adapter waits for complete production-style D1 refresh", async () => {
+  const db = createSqliteD1();
+  db.exec(readMigrationSql());
+  const indexStore = createD1LicenseIndexStore({ db, storageKey: "7c".repeat(32) });
+  const walletAddress = `0x${"a".repeat(40)}`;
+  const session = { ...ownerA, walletAddress };
+  const { live, listReads } = harness({ licenseIndexStore: indexStore, session, rowsA: rowsFor(walletAddress) });
+  try {
+    // Start from a genuinely empty durable index. The first directory read can
+    // only seed the verified membership skeleton; the private License Pass
+    // adapter must then await the durable detail replacement rather than accept
+    // that skeleton or a stale/indexing response as eligible inventory.
+    const result = await live.readLicensePassInventory(session, { forceRefresh: true });
+    assert.equal(result.snapshot.state, "ready");
+    assert.equal(result.snapshot.coverage.state, "complete");
+    assert.equal(result.snapshot.coverage.detailsComplete, undefined);
+    assert.equal(result.snapshot.coverage.indexing, undefined);
+    assert.equal(result.snapshot.coverage.indexedCount, FLEET);
+    assert.equal(result.snapshot.coverage.providerTotal, FLEET);
+    assert.equal(result.snapshot.licenses.length, FLEET);
+    assert.ok(result.snapshot.licenses.every(row => row.ownerWalletAddress === walletAddress));
+    assert.ok(listReads() > 0, "the D1-backed detail list walk completed before returning ready inventory");
+  } finally {
+    db.close();
+  }
 });
 
 test("a provider read beside the index fails on its own without discarding the rows", async () => {

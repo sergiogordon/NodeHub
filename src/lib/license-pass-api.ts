@@ -1,5 +1,23 @@
 import type { LicensePassProviderTerms } from "./license-pass";
 
+export type LicensePassLeaseTerms = {
+  sharePercentage: number;
+  durationMonths: number;
+  minUptimePercentage: number;
+  marketplaceOn: boolean;
+};
+
+export type LicensePassWalletGroupOverride = {
+  groupId: string;
+  leaseTerms: Partial<LicensePassLeaseTerms>;
+};
+
+export type LicensePassWalletGroupOption = {
+  groupId: string;
+  name: string;
+  licenseCount: number;
+};
+
 export type LicensePassPoolEntry = {
   entryId: string;
   licenseId: string;
@@ -12,6 +30,7 @@ export type LicensePassPoolEntry = {
 };
 
 export type LicensePassConfigData = {
+  maintenance?: { passWritesFrozen: boolean };
   widget: {
     widgetId: string;
     name: string;
@@ -21,27 +40,45 @@ export type LicensePassConfigData = {
     hasToken: boolean;
     scriptUrl: string | null;
     claimUrl: string | null;
+    policyVersion?: number;
+    revision?: number;
+    hardLimit?: number;
+    allowedOrigins?: string[];
+    passExpiresAt?: string | null;
+    scalableMode?: boolean;
+    explicitOptIn?: boolean;
+    inventoryLimit?: number | null;
+    inventoryRevision?: number | null;
+    groupOverrides?: LicensePassWalletGroupOverride[];
+    legacy?: boolean;
   } | null;
   pool: { available: number; reserved: number; assigned: number; disabled: number; total: number };
+  inventory?: { ready: boolean; refreshedAt: string | null; limit: number; availableCount: number } | null;
+  walletModeEnabled?: boolean;
+  walletOptions?: { available: boolean; groups: LicensePassWalletGroupOption[]; defaults: LicensePassLeaseTerms | null };
   poolEntries: LicensePassPoolEntry[];
   defaults: LicensePassProviderTerms;
-  terms: { sharePercentage: number; durationMonths: number; minUptimePercentage: number; marketplaceOn: boolean };
+  terms: LicensePassLeaseTerms & { unoSharePercentage: number; uloSharePercentage: number };
   termBounds: { sharePercentage: { min: number; max: number }; durationMonths: { min: number; max: number }; minUptimePercentage: { min: number; max: number } };
   writeGate: { enabled: boolean; reason: string };
   reservationTtlMs: number;
   actions: string[];
   token?: string | null;
   poolResult?: unknown;
+  admissions?: number | null;
+  passes?: Array<NonNullable<LicensePassConfigData["widget"]> & { uloSharePercentage: number; unoSharePercentage: number }>;
   rejected?: Array<{ licenseId: string; reason: string }>;
 };
 
 export type LicensePassAllocation = {
+  canReconcile?: boolean;
   reservationId: string;
   state: "reserved" | "issued" | "failed_safe" | "ambiguous" | "released";
   reason: string | null;
   leaseStartsAt: string | null;
   leaseEndsAt: string | null;
   uloSharePercentage: number | null;
+  unoSharePercentage: number | null;
   minimumUptimePercentage: number | null;
   createdAt: string;
   updatedAt: string;
@@ -99,11 +136,25 @@ export function updateLicensePass(body: object, fetcher: typeof fetch = fetch) {
   return command<LicensePassConfigData>("/api/license-pass/config", body, fetcher);
 }
 
-export async function getLicensePassActivity(fetcher: typeof fetch = fetch): Promise<LicensePassActivityData> {
+export async function getLicensePasses(widgetId?: string, fetcher: typeof fetch = fetch): Promise<LicensePassConfigData> {
+  const path = "/api/license-pass/passes";
+  const url = widgetId ? `${path}?widgetId=${encodeURIComponent(widgetId)}` : path;
+  const response = await fetcher(url, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } });
+  const payload = await response.json();
+  if (!response.ok) throw new LicensePassApiError(payload?.error?.code ?? "LICENSE_PASS_REQUEST_FAILED", response.status);
+  return assertResponse(path, response, payload).data as LicensePassConfigData;
+}
+
+export function updateScopedLicensePass(body: object, fetcher: typeof fetch = fetch) {
+  return command<LicensePassConfigData>("/api/license-pass/passes", body, fetcher);
+}
+
+export async function getLicensePassActivity(widgetIdOrFetcher?: string | typeof fetch, fetcher: typeof fetch = fetch): Promise<LicensePassActivityData> {
   const path = "/api/license-pass/activity";
-  const response = await fetcher(path, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } });
-  let payload: any = null;
-  try { payload = await response.json(); } catch { throw new LicensePassApiError("LICENSE_PASS_RESPONSE_INVALID", response.status || 502); }
+  const widgetId = typeof widgetIdOrFetcher === "string" ? widgetIdOrFetcher : undefined;
+  if (typeof widgetIdOrFetcher === "function") fetcher = widgetIdOrFetcher;
+  const response = await fetcher(widgetId ? `${path}?widgetId=${encodeURIComponent(widgetId)}` : path, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } });
+  const payload = await response.json();
   if (!response.ok) throw new LicensePassApiError(payload?.error?.code ?? "LICENSE_PASS_REQUEST_FAILED", response.status);
   return assertResponse(path, response, payload).data as LicensePassActivityData;
 }

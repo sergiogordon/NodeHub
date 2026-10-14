@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
+import { isAbsoluteStorageFilePath } from "./storage/file-path.mjs";
 import { assertDurableStoresForPublicHosting } from "./storage/readiness.mjs";
 
 const NODE_DEPLOYMENT = "single-process";
@@ -62,9 +63,9 @@ export function assertProductionConfig(env, config, { durableStores = {} } = {})
       [env.NODEHUB_EARNING_HISTORY_PATH, env.NODEHUB_EARNING_HISTORY_KEY],
       [env.NODEHUB_TENANT_STORE_PATH, env.NODEHUB_TENANT_STORE_KEY],
     ]) {
-      if (typeof path !== "string" || !isAbsolute(path) || !KEY_PATTERN.test(key ?? "")) throw new Error("PRODUCTION_ENCRYPTED_STORAGE_REQUIRED");
+      if (!isAbsoluteStorageFilePath(path) || !KEY_PATTERN.test(key ?? "")) throw new Error("PRODUCTION_ENCRYPTED_STORAGE_REQUIRED");
     }
     const storagePaths = [env.NODEHUB_SESSION_STORE_PATH, env.NODEHUB_EARNING_HISTORY_PATH, env.NODEHUB_TENANT_STORE_PATH];
-    if (new Set(storagePaths.map(path => resolve(path))).size !== storagePaths.length) throw new Error("PRODUCTION_STORAGE_PATH_COLLISION");
+    if (new Set(storagePaths.map(path => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path))).size !== storagePaths.length) throw new Error("PRODUCTION_STORAGE_PATH_COLLISION");
   }
 }

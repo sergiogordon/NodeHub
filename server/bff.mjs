@@ -43,9 +43,10 @@ import { createLicenseDirectory, LICENSE_DIRECTORY_GROUPS_ROUTE, LICENSE_DIRECTO
 import { addPendingAllocation, createPendingUnlockAccumulator, pendingUnlockEntry } from "./pending-rewards.mjs";
 import { DAILY_ALLOCATIONS_ROUTE, fixtureDailyAllocationBatch, parseDailyAllocationsQuery, parseInstant, readDailyAllocationBatch } from "./daily-allocations.mjs";
 import { LICENSE_INVENTORY_BATCH_ROUTE, fixtureLicenseInventoryBatch } from "./license-inventory-batch.mjs";
-import { LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
+import { LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE, LICENSE_PASS_ACTIVATE_ROUTE, LICENSE_PASS_CLAIM_HEADER, LICENSE_PASS_CLAIM_ROUTE, LICENSE_PASS_CONFIG_ROUTE, LICENSE_PASS_PASS_ROUTE_PREFIX, LICENSE_PASS_RECONCILE_ROUTE, LICENSE_PASS_REPLAY_ROUTE, LICENSE_PASS_REQUEST_ROUTE, LICENSE_PASS_WIDGET_ROUTE_PREFIX, createInMemoryLicensePassStore, createLicensePass } from "./license-pass.mjs";
 import { LICENSE_PASS_EMBED_PATH, LICENSE_PASS_WIDGET_ROOT_PATH, isLicensePassWidgetScriptPath, licensePassEmbedContentSecurityPolicy, licensePassEmbedDocument, licensePassWidgetAssetHeaders, licensePassWidgetScript } from "./license-pass-widget.mjs";
 import { LICENSE_PASS_CREATE_LEASE_COMMAND, LICENSE_PASS_SETTINGS_COMMAND, LICENSE_PASS_WRITE_APPROVED, licensePassWriteGate } from "./license-pass-provider.mjs";
+import { cap1PilotIssuingEnabled } from "./license-pass-cap1-pilot.mjs";
 import { createD1LicensePassStore } from "./storage/d1-license-pass-store.mjs";
 import { createD1SupportBrainStore } from "./storage/d1-support-brain-store.mjs";
 import { createD1SupportAISettingsStore } from "./storage/d1-support-ai-settings.mjs";
@@ -73,6 +74,7 @@ import { createBroadcastCommunity } from './broadcast-community.mjs';
 import { communityReviewAccess } from './broadcast-community-access.mjs';
 import { createD1BroadcastCommunityStore } from './storage/d1-broadcast-community-store.mjs';
 import { COMMUNITY_BACKGROUND_ACCEPTED, createBroadcastCommunityPlanner } from './broadcast-community-planner.mjs';
+import { communityProductionExecutor } from './community-production-executor.mjs';
 import { COMMUNITY_DELIVERY_ACCEPTED, createCommunityDelivery } from './broadcast-community-delivery.mjs';
 import { createCommunityKnowledge } from './broadcast-community-knowledge.mjs';
 import { BILLING_MAX_BODY_BYTES } from "./billing-limits.mjs";
@@ -142,9 +144,15 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
  * provider contract has been flipped as part of a reviewed change.
  */
 export function licensePassIssuingEnabledFromEnv(env = {}) {
-  return LICENSE_PASS_WRITE_APPROVED
+  return cap1PilotIssuingEnabled(env) || (LICENSE_PASS_WRITE_APPROVED
     && env.NODEHUB_LICENSE_PASS_ISSUING === "1"
-    && env.UNETWORK_LIVE_MUTATIONS === "1";
+    && env.UNETWORK_LIVE_MUTATIONS === "1");
+}
+
+export function licensePassWritesFrozenFromEnv(env = {}) {
+  const flag = env.NODEHUB_LICENSE_PASS_WRITES_FROZEN;
+  if (flag !== undefined && flag !== "0" && flag !== "1") throw new Error("LICENSE_PASS_FREEZE_CONFIG_INVALID");
+  return flag === "1";
 }
 
 function earningLicenseSnapshotStoreFromEnv(env) {
@@ -224,7 +232,7 @@ function licenseIndexStoreFromEnv(env) {
  */
 function licensePassStoreFromEnv(env) {
   const db = d1DatabaseFromEnv(env);
-  if (db) return createD1LicensePassStore({ db, storageKey: requireStorageKey(env) });
+  if (db) return createD1LicensePassStore({ db, storageKey: requireStorageKey(env), allowLegacyFrozenReads: licensePassWritesFrozenFromEnv(env) });
   return createInMemoryLicensePassStore();
 }
 
@@ -340,6 +348,7 @@ function isPublicLicensePassRequest(pathname) {
     || pathname === LICENSE_PASS_EMBED_PATH
     || pathname === LICENSE_PASS_CLAIM_ROUTE
     || pathname === LICENSE_PASS_REQUEST_ROUTE
+    || pathname === LICENSE_PASS_REPLAY_ROUTE
     || pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
     || pathname.startsWith(LICENSE_PASS_PASS_ROUTE_PREFIX);
 }
@@ -397,7 +406,7 @@ function fixtureLicensePassTargets(licenseIds, fixture = authenticatedFixture) {
   const wanted = new Set(licenseIds);
   const rows = [
     ...fixture.licenses.ids.map(({ id, alias, isBound, isLeased }) => ({ id, alias: alias ?? null, isBound, isLeased })),
-    { id: FIXTURE_LICENSE_PASS_LICENSE_ID, alias: "Fixture pass license", isBound: false, isLeased: false, ownerWalletAddress: DEMO_SESSION_WALLET_ADDRESS },
+    ...[FIXTURE_LICENSE_PASS_LICENSE_ID, "fixture-pass-license-2"].map((id, index) => ({ id, alias: index ? "Fixture pass license 2" : "Fixture pass license", isBound: false, isLeased: false, flagged: false, inTransit: false, ownerWalletAddress: DEMO_SESSION_WALLET_ADDRESS })),
   ];
   return rows.filter((row) => wanted.has(row.id));
 }
@@ -1133,6 +1142,7 @@ function isAuthorizationDenial(error) {
 }
 
 export function createBffRequestHandler({ env = process.env, config = configFromEnv(env), upstreamFetch = globalThis.fetch, bufferedResponse = false } = {}) {
+  const licensePassWritesFrozen = licensePassWritesFrozenFromEnv(env);
   // Checked before any store is constructed: with a D1 binding present, any
   // filesystem store configuration is an ambiguity rather than a preference
   // order. A Worker has no persistent filesystem, so a store left on the
@@ -1324,19 +1334,30 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   const licensePassIssuingEnabled = licensePassIssuingEnabledFromEnv(env);
   const licensePassSettingsCommand = Object.freeze({ ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: licensePassIssuingEnabled });
   const licensePassCreateCommand = Object.freeze({ ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: licensePassIssuingEnabled });
-  // The provider transport is handed over only behind the provider contract's
-  // source approval and both explicit deployment-intent flags. With the current
-  // approval constant false, the gate refuses before any call is made.
+  // General provider approval remains off. The separate cap-one source profile
+  // requires exact runtime pins and is revalidated at both command boundaries.
   const licensePass = createLicensePass({
     store: licensePassStoreFromEnv(env),
     sessions: accountSessions,
     readOwnedLicenses: liveLicensePassTargets,
+    readWalletInventory: liveData.readLicensePassInventory,
+    readWalletPassOptions: liveData.readLicensePassWalletOptions,
+    validateWalletSelection: liveData.validateLicensePassSelection,
     request: providerRequest,
     auditLog,
     env,
     origin: runtimeConfig.allowedOrigins[0],
     widgetScriptPath: LICENSE_PASS_WIDGET_ROOT_PATH,
     providerSessionForTenant: accountSessions.requireTenantSession,
+    // License Pass ownership is pinned to the immutable tenant-directory
+    // owner, not to a caller-supplied tenant or wallet field. The feature
+    // compares both the authenticated session and every provider session to
+    // this normalized source before it can inspect a pool target or write.
+    resolveTenantOwner: async tenantId => {
+      if (typeof tenantDirectory.loadTenant === "function" && !await tenantDirectory.loadTenant(tenantId)) throw new ProviderError("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE", 503);
+      const tenant = tenantDirectory.getTenant(tenantId);
+      return { tenantId: tenant.accountId, subjectId: tenant.owner.subjectId, walletAddress: tenant.owner.walletAddress.toLowerCase() };
+    },
     readLeaseCode: liveData.readLicensePassLease,
     writeGate: ({ env: gateEnv } = {}) => licensePassWriteGate({ approved: licensePassIssuingEnabled, env: gateEnv }),
     settingsCommand: licensePassSettingsCommand,
@@ -1357,6 +1378,9 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     origin: runtimeConfig.allowedOrigins[0],
     widgetScriptPath: LICENSE_PASS_WIDGET_ROOT_PATH,
     providerSessionForTenant: async () => fixtureSession,
+    resolveTenantOwner: async tenantId => tenantId === FIXTURE_LICENSE_PASS_TENANT_ID
+      ? { tenantId, subjectId: fixtureSession.subjectId, walletAddress: fixtureSession.walletAddress.toLowerCase() }
+      : null,
     readLeaseCode: async () => null,
   });
   // Served, not generated per request: the script is a constant, and rebuilding
@@ -1508,10 +1532,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         && (c.unresolvedIssue || c.durableSummary?.unresolvedIssue || c.supportTicketNumber || !['none', 'not_detected', 'resolved', undefined, null].includes(c.durableSummary?.escalationStatus)));
     },
   });
+  const communityExecutor=communityProductionExecutor(env);
   const communityDelivery = createCommunityDelivery({
     store:communityStore,community:broadcastCommunity,
     outbox:communityReviewEnabled?createD1MessagingOutbox({db:env.DB,storageKey:requireStorageKey(env)}):null,
-    accepted:COMMUNITY_DELIVERY_ACCEPTED && communityReviewEnabled,
+    accepted:communityReviewEnabled && (COMMUNITY_DELIVERY_ACCEPTED || communityExecutor.enabled),executor:communityExecutor,
     assertOwner:assertCommunityOwner,requireTenantSession:walletSessions.requireTenantSession,assertTenantSession:walletSessions.assertCurrentTenantSession,
     sessionProof:session=>walletSessions.tenantSessionProof(session.tenantId,session),
     readOwnedMessagingTarget:liveData.readOwnedMessagingTarget,readMessagingConversation:liveData.readMessagingConversation,request:providerRequest,
@@ -1693,7 +1718,8 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
   });
   const communityPlanner = createBroadcastCommunityPlanner({
     store: communityStore, community: broadcastCommunity,
-    accepted: COMMUNITY_BACKGROUND_ACCEPTED && communityReviewEnabled && env.NODEHUB_COMMUNITY_BACKGROUND === '1',
+    accepted: communityReviewEnabled && (COMMUNITY_BACKGROUND_ACCEPTED || communityExecutor.enabled) && env.NODEHUB_COMMUNITY_BACKGROUND === '1',
+    scopedTenant:communityExecutor.tenantId,
     defaultTenant: env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID ?? null,
     requireTenantSession: walletSessions.requireTenantSession,
     scheduleDelivery:communityDelivery.scheduleTenant,
@@ -1749,6 +1775,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // ones allowed to answer a caller the allowlist has never seen.
     const url = new URL(req.url ?? "/", "http://localhost");
     const publicLicensePassRequest = isPublicLicensePassRequest(url.pathname);
+    const publicLicensePassReplay = url.pathname === LICENSE_PASS_REPLAY_ROUTE;
     const hostOrigin = runtimeConfig.allowedOrigins.find(origin => new URL(origin).host === req.headers.host);
     const localDemoSession = runtimeConfig.demoSessionEnabled
       && isLoopbackRequest(req)
@@ -1783,13 +1810,17 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
 
     const sessionContext = { origin: hostOrigin, cookieHeader: req.headers.cookie, clientId: req.socket.remoteAddress };
     let liveSessionPresent = false;
-    if (runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
+    // A replay-only License Pass request is deliberately independent of the
+    // browser's dashboard session. In public demo mode, resolving a second
+    // session cookie here could refresh provider credentials and persist them
+    // before the read-only replay handler runs.
+    if (!publicLicensePassReplay && runtimeConfig.mode === "live" && hostOrigin && (publicDemoSession || url.pathname === "/api/demo/session" && req.method === "GET")) {
       try { await walletSessions.requireSession(sessionContext); liveSessionPresent = true; publicDemoSession = false; }
       catch (error) {
         if (error.status !== 401) { json(res, error.status ?? 503, errorBody(error.code ?? "AUTHENTICATION_UNAVAILABLE"), requestId, allowedOrigin); return; }
       }
     }
-    const demoSessionForRequest = Boolean((localDemoSession || publicDemoSession) && !liveSessionPresent);
+    const demoSessionForRequest = !publicLicensePassReplay && Boolean((localDemoSession || publicDemoSession) && !liveSessionPresent);
     const fixtureRequest = runtimeConfig.mode === "fixture" || demoSessionForRequest;
 
     if (url.pathname === "/api/demo/session") {
@@ -2110,14 +2141,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    if (url.pathname === COMMUNITY_ROUTE || url.pathname === COMMUNITY_ROUTE + '/audience' || url.pathname === COMMUNITY_ROUTE + '/summary') {
+    if (url.pathname === COMMUNITY_ROUTE || url.pathname === COMMUNITY_ROUTE + '/audience' || url.pathname === COMMUNITY_ROUTE + '/summary' || url.pathname === COMMUNITY_ROUTE + '/activation') {
       try {
         if (runtimeConfig.mode !== 'live' || fixtureRequest) throw new ProviderError('LIVE_MODE_REQUIRED', 503);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers['sec-fetch-site'] === 'cross-site'
           || (req.method !== 'GET' && requestOrigin !== hostOrigin)) throw new ProviderError('AUTH_ORIGIN_REQUIRED', 403);
         const session = await walletSessions.requireSession(sessionContext);
         let data;
-        if (url.pathname.endsWith('/summary')) {
+        if (url.pathname.endsWith('/activation')) {
+          if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID',400);
+          if(req.method==='GET') data=await communityDelivery.controlStatus(session);
+          else if(req.method==='POST') {
+            if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED',415);
+            const body=await readJsonBody(req,8192);await flushStorage();
+            data=await communityDelivery.control(session,body,{assertSession:()=>walletSessions.assertCurrentSession(sessionContext,session)});
+          } else throw new ProviderError('METHOD_NOT_ALLOWED',405);
+        } else if (url.pathname.endsWith('/summary')) {
           if (req.method !== 'GET') throw new ProviderError('METHOD_NOT_ALLOWED', 405);
           if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID', 400);
           data = await broadcastCommunity.summary(session);
@@ -2127,7 +2166,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           data = await broadcastCommunity.readAudience(session, sessionContext, url.searchParams.get('cursor'));
         } else {
           if (url.search) throw new ProviderError('COMMUNITY_REQUEST_INVALID', 400);
-          if (req.method === 'GET') data = await broadcastCommunity.status(session);
+          if (req.method === 'GET') data = {...await broadcastCommunity.status(session),generationAvailable:false,executorAvailable:communityExecutor.enabled};
           else if (req.method === 'POST') {
             if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new ProviderError('JSON_CONTENT_TYPE_REQUIRED', 415);
             const body = await readJsonBody(req, 8192);
@@ -2135,6 +2174,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
             data = await broadcastCommunity.command(session, body, { assertSession: () => walletSessions.assertCurrentSession(sessionContext, session) });
           } else throw new ProviderError('METHOD_NOT_ALLOWED', 405);
         }
+        if(url.pathname===COMMUNITY_ROUTE && data?.policy)data={...data,generationAvailable:false,executorAvailable:communityExecutor.enabled};
         walletSessions.assertCurrentSession(sessionContext, session);
         json(res, 200, { version: 1, ok: true, data }, requestId, allowedOrigin);
       } catch (error) {
@@ -2769,10 +2809,27 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       return;
     }
 
-    // The anonymous half of the widget. No session, no cookie, and no origin
-    // allowlist: the tenant's page is a foreign origin by definition, and the
-    // widget token plus the visitor's own request key are the authorization.
-    // Nothing here is cached and no answer carries a provider license id.
+    // The anonymous half of the widget. Pass-scoped token and exact partner
+    // Origin policy govern admission; Origin is not visitor authentication.
+    // This separate replay route above is read-only and never falls through to
+    // admission. Both new-admission routes below obey the issuance gate and rate
+    // limiter; the cap-one request route may read a confirmed same-key result
+    // while frozen. Nothing here is cached and no answer carries a provider id.
+    if (url.pathname === LICENSE_PASS_REPLAY_ROUTE) {
+      try {
+        if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+        if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
+        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+        const feature = fixtureRequest ? fixtureLicensePass : licensePass;
+        const result = await feature.replayAssignedRequest(body, { origin: requestOrigin });
+        publicWidgetJson(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId);
+      } catch (error) {
+        publicWidgetJson(res, error.status ?? 502, errorBody(error.code ?? "LICENSE_PASS_REQUEST_FAILED"), requestId);
+      }
+      return;
+    }
+
     if (url.pathname === LICENSE_PASS_CLAIM_ROUTE
       || url.pathname === LICENSE_PASS_REQUEST_ROUTE
       || url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)
@@ -2782,15 +2839,22 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         let result;
         if (url.pathname === LICENSE_PASS_CLAIM_ROUTE || url.pathname === LICENSE_PASS_REQUEST_ROUTE) {
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (licensePassWritesFrozen && (url.pathname !== LICENSE_PASS_REQUEST_ROUTE || env.NODEHUB_LICENSE_PASS_CAP1_PILOT !== "1")) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
+          if (licensePassWritesFrozen) {
+            result = await feature.recoverAssignedRequest(body, { origin: requestOrigin });
+            if (!result) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
+          } else {
           result = url.pathname === LICENSE_PASS_REQUEST_ROUTE
-            ? await feature.request(body, { clientKey: publicLicensePassClientKey(req) })
-            : await feature.claim(body);
+            ? await feature.request(body, { clientKey: publicLicensePassClientKey(req), origin: requestOrigin })
+            : await feature.claim(body, { origin: requestOrigin, requirePolicy: true, clientKey: publicLicensePassClientKey(req) });
+          }
         } else if (url.pathname.startsWith(LICENSE_PASS_WIDGET_ROUTE_PREFIX)) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
-          result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length));
+          result = await feature.publicWidget(url.pathname.slice(LICENSE_PASS_WIDGET_ROUTE_PREFIX.length), { origin: requestOrigin });
+          if (licensePassWritesFrozen) result = { ...result, data: { ...result.data, available: false, writesFrozen: true } };
         } else {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           result = await feature.readPass(url.pathname.slice(LICENSE_PASS_PASS_ROUTE_PREFIX.length), req.headers[LICENSE_PASS_CLAIM_HEADER]);
@@ -2806,29 +2870,35 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     // account-scoped commands, because these read and change the tenant's own
     // pool. In fixture mode only the demo session may reach them, and it reaches
     // a separate in-memory instance with its own synthetic pool.
-    if (url.pathname === LICENSE_PASS_CONFIG_ROUTE || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE || url.pathname === LICENSE_PASS_RECONCILE_ROUTE) {
+    if (url.pathname === LICENSE_PASS_LIST_ROUTE || url.pathname === LICENSE_PASS_CONFIG_ROUTE || url.pathname === LICENSE_PASS_ACTIVITY_ROUTE || url.pathname === LICENSE_PASS_ACTIVATE_ROUTE || url.pathname === LICENSE_PASS_RECONCILE_ROUTE) {
       const feature = fixtureRequest ? fixtureLicensePass : licensePass;
       try {
         if (!fixtureRequest && runtimeConfig.mode !== "live") throw new ProviderError("LIVE_MODE_REQUIRED", 503);
         if (fixtureRequest && !demoSessionForRequest) throw new ProviderError("DEMO_SESSION_REQUIRED", 503);
         if (!hostOrigin || (requestOrigin && requestOrigin !== hostOrigin) || req.headers["sec-fetch-site"] === "cross-site") throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
-        if ([...url.searchParams.keys()].length) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
-        if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
+        if ([...url.searchParams.keys()].some(key => ![LICENSE_PASS_LIST_ROUTE, LICENSE_PASS_ACTIVITY_ROUTE].includes(url.pathname) || req.method !== "GET" || key !== "widgetId") || url.searchParams.getAll("widgetId").length > 1) throw new ProviderError("LICENSE_PASS_REQUEST_INVALID", 400);
+        if (url.pathname === LICENSE_PASS_LIST_ROUTE && req.method === "GET") {
+          const result = await feature.ownerList(sessionContext, url.searchParams.get("widgetId"));
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, data: { ...result.data, maintenance: { passWritesFrozen: licensePassWritesFrozen } } }, requestId, allowedOrigin);
+        } else if (url.pathname === LICENSE_PASS_ACTIVITY_ROUTE) {
           if (req.method !== "GET") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
           const result = await feature.ownerActivity(sessionContext, url.searchParams);
           json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
         } else if (url.pathname === LICENSE_PASS_CONFIG_ROUTE && req.method === "GET") {
           const result = await feature.ownerConfig(sessionContext);
-          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result }, requestId, allowedOrigin);
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", ...result, maintenance: { passWritesFrozen: licensePassWritesFrozen } }, requestId, allowedOrigin);
         } else {
           // One body read for the two commands. Both are same-origin POSTs from
           // the tenant's own dashboard, so the origin equality is required here
           // rather than merely checked.
           if (req.method !== "POST") throw new ProviderError("METHOD_NOT_ALLOWED", 405);
+          if (licensePassWritesFrozen) throw new ProviderError("LICENSE_PASS_WRITES_FROZEN", 503);
           if (requestOrigin !== hostOrigin) throw new ProviderError("AUTH_ORIGIN_REQUIRED", 403);
           if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] ?? "")) throw new ProviderError("JSON_CONTENT_TYPE_REQUIRED", 415);
           const body = await readJsonBody(req, LICENSE_PASS_MAX_BODY_BYTES);
-          const result = url.pathname === LICENSE_PASS_CONFIG_ROUTE
+          const result = url.pathname === LICENSE_PASS_LIST_ROUTE
+            ? await feature.ownerPassUpdate(sessionContext, body)
+            : url.pathname === LICENSE_PASS_CONFIG_ROUTE
             ? await feature.ownerUpdate(sessionContext, body)
             : url.pathname === LICENSE_PASS_RECONCILE_ROUTE
               ? await feature.ownerReconcile(sessionContext, body)

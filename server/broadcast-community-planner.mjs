@@ -11,11 +11,11 @@ const terminal = new Set(['completed','paused','failed']);
  * No model or delivery dependency. Checkpoints are encrypted/CAS-protected and
  * lost replies may only repeat idempotent preview preparation. */
 export function createBroadcastCommunityPlanner({ store, community, requireTenantSession, audienceForSession, sendQueue, accepted = false,
-  scheduleDelivery, defaultTenant = null, now = Date.now } = {}) {
+  scheduleDelivery, scopedTenant = null, defaultTenant = null, now = Date.now } = {}) {
   async function scheduled() {
     if (!accepted || !store || !sendQueue) return { state:'disabled', queued:0 };
     const cursor = await store.loadRecord('_community_scheduler','plan','tenant-cursor');
-    const tenants = await store.planTenants(defaultTenant,cursor.value?.after ?? null);
+    const tenants = scopedTenant ? [scopedTenant] : await store.planTenants(defaultTenant,cursor.value?.after ?? null);
     let queued = 0, unavailable = 0;
     for (const tenantId of tenants) {
       try {
@@ -46,7 +46,7 @@ export function createBroadcastCommunityPlanner({ store, community, requireTenan
   async function process(workId) {
     if (!accepted || !store) return {state:'disabled'};
     const plan = await store.findPlan(workId);
-    if (!plan || terminal.has(plan.value.state)) return {state:'completed'};
+    if (!plan || scopedTenant && plan.tenantId!==scopedTenant || terminal.has(plan.value.state)) return {state:'completed'};
     if (plan.value.leaseUntil > now()) return {state:'busy'};
     let claimed;
     try { claimed = await store.saveRecord(plan.tenantId,'plan',workId,plan.revision,{...plan.value,state:'running',leaseUntil:now()+60000}); }

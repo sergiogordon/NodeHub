@@ -143,8 +143,8 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
       "automation_work_items", "billing_events", "community_delivery_reservations", "community_jobs", "community_model_reservations", "community_records",
       "dashboard_layouts", "earning_history", "fleet_scan_jobs", "license_index_build_leases",
       "license_index_records",
-      "license_index_state", "license_pass_allocations", "license_pass_configs", "license_pass_jobs",
-      "license_pass_pool", "license_pass_reservations", "luna_guide_budget", "luna_guide_files", "luna_guide_jobs", "luna_guide_pages", "luna_guide_sections", "luna_knowledge", "luna_ocr_reservations", "message_scan_items", "message_scan_runs", "messaging_outbox", "organization_members",
+      "license_index_state", "license_pass_allocations", "license_pass_configs", "license_pass_definitions", "license_pass_inventory_snapshots", "license_pass_jobs",
+      "license_pass_pool", "license_pass_reservations", "license_pass_wallet_pool_facts", "luna_guide_budget", "luna_guide_files", "luna_guide_jobs", "luna_guide_pages", "luna_guide_sections", "luna_knowledge", "luna_ocr_reservations", "message_scan_items", "message_scan_runs", "messaging_outbox", "organization_members",
       "organizations", "reward_review_cases", "reward_review_draft_cases", "reward_review_draft_evidence",
       "reward_review_drafts", "reward_review_evidence", "reward_review_run_licenses", "sessions", "subscriptions", "support_ai_settings", "support_drafts",
       "support_policy_entries", "support_reply_examples", "support_runs", "support_thread_contexts",
@@ -550,4 +550,23 @@ describe("D1 storage against real SQLite", { skip: sqliteUnavailable ? "node:sql
       upgrade.close();
     }
   });
+});
+
+it("frozen full-source BFF reads the real pre0016 schema and refuses all pass writes", { skip: sqliteUnavailable }, async () => {
+  const db = createSqliteD1();
+  try {
+    db.exec(readMigrations().filter(row => !row.name.startsWith("0016_") && !row.name.startsWith("0025_")).map(row => row.sql).join("\n"));
+    const handler = createBffRequestHandler({ env: { NODE_ENV: "development", BFF_MODE: "live", UNETWORK_ALLOWED_ORIGINS: ORIGIN, NODEHUB_STORAGE_KEY: STORAGE_KEY, NODEHUB_LICENSE_PASS_WRITES_FROZEN: "1", DB: db }, upstreamFetch: upstreamFor(firstAccount.address, "freeze-schema-fixture") });
+    const signed = await signIn(handler, firstAccount); assert.equal(signed.status, 200);
+    const cookie = signed.headers.getSetCookie()[0].split(";")[0];
+    for (const path of ["/api/license-pass/config", "/api/license-pass/passes", "/api/license-pass/activity"]) {
+      const response = await call(handler, path, { headers: { cookie, origin: ORIGIN } });
+      assert.equal(response.status, 200, path + ": " + await response.text());
+    }
+    for (const path of ["/api/license-pass/config", "/api/license-pass/passes", "/api/license-pass/activate", "/api/license-pass/reconcile", "/api/public/license-pass/claim", "/api/public/license-pass/request"]) {
+      const response = await call(handler, path, { method: "POST", headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, body: "{}" });
+      assert.equal(response.status, 503, path); assert.equal((await response.json()).error.code, "LICENSE_PASS_WRITES_FROZEN");
+    }
+    assert.equal((await db.prepare("SELECT name FROM sqlite_master WHERE name='license_pass_definitions'").all()).results.length, 0);
+  } finally { db.close(); }
 });

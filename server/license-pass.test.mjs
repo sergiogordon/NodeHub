@@ -23,7 +23,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   LICENSE_PASS_DEFAULT_TERMS_TEXT,
-  LICENSE_PASS_ACTIVATION_GRACE_MS,
   LICENSE_PASS_RESERVATION_TTL_MS,
   createInMemoryLicensePassStore,
   createLicensePass,
@@ -242,158 +241,27 @@ describe("license pass module", () => {
     assert.equal((await state.store.readReservationById(claim.data.passId)).leaseCode, null);
   });
 
-  it("completes one provider write and one readback when a gate is injected, and retires an unconfirmed one", async () => {
+  it("refuses legacy config issuance even when the pilot and provider gate are enabled", async () => {
     const enabled = () => ({ enabled: true, reason: "TEST_GATE_ENABLED" });
     const transport = [];
-    let leased = false;
-    const licenses = {
-      "a-free-0": { id: "a-free-0", alias: "Free 0", isLeased: false, isBound: false },
-      "a-free-1": { id: "a-free-1", alias: "Free 1", isLeased: false, isBound: false },
-    };
     const state = fixture({
+      env: { NODEHUB_LICENSE_PASS_PILOT_TENANT: "acct_aaaa" },
       writeGate: enabled,
       writeCommands: {
         settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
         command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
       },
-      licenses,
-      request: async (path) => {
-        transport.push(path);
-        if (path.endsWith("licenses_create_license_lease")) {
-          // The provider's own state moves, which is what the readback reads.
-          leased = true;
-          licenses["a-free-0"] = { ...licenses["a-free-0"], isLeased: true, leaseId: "lease-from-provider" };
-        }
-        return {};
-      },
+      request: async path => { transport.push(path); return {}; },
     });
     const { widgetId, token } = await published(state, { licenseIds: ["a-free-0"] });
     const claim = await state.feature.claim({ widgetId, token, requestKey: "request-key-activated-aaaa" });
-    leased = false;
-    licenses["a-free-0"] = { id: "a-free-0", alias: "Free 0", isLeased: false, isBound: false };
-
-    const activated = await state.feature.ownerActivate({ session: "a" }, { reservationId: claim.data.passId });
-    assert.equal(activated.data.state, "assigned");
-    assert.equal(activated.data.leaseCode, null);
-    assert.equal(activated.data.license.id, "a-free-0");
-    // Exactly one settings write, one create, and no retry.
-    assert.equal(transport.filter((path) => path.endsWith("licenses_save_license_settings")).length, 1);
-    assert.equal(transport.filter((path) => path.endsWith("licenses_create_license_lease")).length, 1);
-
-    const activity = await state.feature.ownerActivity({ session: "a" }, { limit: 10 });
-    assert.equal(activity.data.jobs[0].state, "completed");
-    assert.equal(activity.data.jobs[0].reason, "READBACK_CONFIRMED");
-    assert.deepEqual((await state.feature.ownerConfig({ session: "a" })).data.pool, { available: 0, reserved: 0, assigned: 1, disabled: 0, total: 1 });
-
-    // The visitor reads the lease code with their own key, and only with it.
-    const read = await state.feature.readPass(claim.data.passId, "request-key-activated-aaaa");
-    assert.equal(read.data.state, "assigned");
-    assert.equal(read.data.leaseCode, null);
-    await assert.rejects(
-      () => state.feature.readPass(claim.data.passId, "request-key-activated-aaab"),
-      (error) => code(error) === "LICENSE_PASS_PASS_TOKEN_INVALID" && error.status === 401,
-    );
-
-    // Unconfirmed: the create is sent but the readback never sees a lease, so
-    // the pass is released, the license leaves the pool, and nothing retries.
-    const rotated = await state.feature.ownerUpdate({ session: "a" }, { action: "publish" });
-    const secondToken = rotated.data.token;
-    assert.equal(rotated.data.widget.widgetId, widgetId);
-    const fresh = await state.feature.ownerUpdate({ session: "a" }, { action: "add-pool", licenseIds: ["a-free-1"] });
-    assert.deepEqual(fresh.data.poolResult[0].outcome, "inserted");
-    const secondClaim = await state.feature.claim({ widgetId, token: secondToken, requestKey: "request-key-unconfirmed-aaaa" });
-    await assert.rejects(
-      () => state.feature.ownerActivate({ session: "a" }, { reservationId: secondClaim.data.passId }),
-      (error) => code(error) === "LICENSE_PASS_GENERATION_UNCONFIRMED" && error.status === 502,
-    );
-    const afterUnconfirmed = await state.feature.ownerActivity({ session: "a" }, { limit: 10 });
-    const refused = afterUnconfirmed.data.jobs.find((job) => job.passId === secondClaim.data.passId);
-    assert.equal(refused.state, "refused");
-    assert.equal(refused.reason, "READBACK_NOT_CONFIRMED");
-    assert.equal((await state.feature.ownerConfig({ session: "a" })).data.pool.disabled, 1);
-  });
-
-  it("holds a reservation through activation so expiry cannot reuse its license", async () => {
-    let clock = START;
-    let createStarted;
-    let continueCreate;
-    const createReady = new Promise((resolve) => { createStarted = resolve; });
-    const allowCreate = new Promise((resolve) => { continueCreate = resolve; });
-    const enabled = () => ({ enabled: true, reason: "TEST_GATE_ENABLED" });
-    const licenses = { "a-free-0": { id: "a-free-0", alias: "Free 0", isLeased: false, isBound: false } };
-    const state = fixture({
-      now: () => clock,
-      writeGate: enabled,
-      writeCommands: {
-        settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
-        command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
-      },
-      licenses,
-      request: async (path) => {
-        if (!path.endsWith("licenses_create_license_lease")) return {};
-        createStarted();
-        await allowCreate;
-        licenses["a-free-0"] = { ...licenses["a-free-0"], isLeased: true, leaseId: "lease-race" };
-        return {};
-      },
-    });
-    const { widgetId, token } = await published(state, { licenseIds: ["a-free-0"] });
-    const first = await state.feature.claim({ widgetId, token, requestKey: "request-key-activation-race" });
-    const activation = state.feature.ownerActivate({ session: "a" }, { reservationId: first.data.passId });
-    await createReady;
-
-    // The activation marker is durable before the provider call. A concurrent
-    // owner request therefore fails closed without starting a second write.
-    await assert.rejects(
-      () => state.feature.ownerActivate({ session: "a" }, { reservationId: first.data.passId }),
-      (error) => code(error) === "LICENSE_PASS_GENERATION_UNCONFIRMED" && error.status === 502,
-    );
-
-    // The original fifteen-minute deadline has passed, but activation renewed
-    // both rows. A second visitor cannot take the license while the provider
-    // request is still in flight.
-    clock = START + LICENSE_PASS_RESERVATION_TTL_MS + 1;
-    await assert.rejects(
-      () => state.feature.claim({ widgetId, token, requestKey: "request-key-activation-race-b" }),
-      (error) => code(error) === "LICENSE_PASS_POOL_EMPTY",
-    );
-    continueCreate();
-    const result = await activation;
-    assert.equal(result.data.state, "assigned");
-    assert.equal(result.data.leaseCode, null);
-    assert.equal((await state.feature.ownerConfig({ session: "a" })).data.pool.assigned, 1);
-  });
-
-  it("retires a stale activation marker without retrying the provider", async () => {
-    let clock = START;
-    const transport = [];
-    const enabled = () => ({ enabled: true, reason: "TEST_GATE_ENABLED" });
-    const state = fixture({
-      now: () => clock,
-      writeGate: enabled,
-      writeCommands: {
-        settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
-        command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
-      },
-      request: async (path) => { transport.push(path); return {}; },
-    });
-    const { widgetId, token } = await published(state, { licenseIds: ["a-free-0"] });
-    const claim = await state.feature.claim({ widgetId, token, requestKey: "request-key-stale-activation" });
-    const reservation = await state.store.readReservationById(claim.data.passId);
-    const marker = new Date(START + 1).toISOString();
-    const markerExpiry = new Date(START + (2 * LICENSE_PASS_ACTIVATION_GRACE_MS)).toISOString();
-    assert.equal(await state.store.renewReservation({ reservationId: reservation.reservationId, expectedExpiresAt: reservation.expiresAt, expiresAt: markerExpiry, updatedAt: marker }), true);
-
-    clock = START + LICENSE_PASS_ACTIVATION_GRACE_MS + 1;
     await assert.rejects(
       () => state.feature.ownerActivate({ session: "a" }, { reservationId: claim.data.passId }),
-      (error) => code(error) === "LICENSE_PASS_GENERATION_UNCONFIRMED" && error.status === 502,
+      error => code(error) === "LICENSE_PASS_POLICY_REQUIRED" && error.status === 403,
     );
     assert.deepEqual(transport, []);
-    assert.equal((await state.store.readReservationById(claim.data.passId)).state, "released");
-    assert.equal((await state.feature.ownerConfig({ session: "a" })).data.pool.disabled, 1);
-    const activity = await state.feature.ownerActivity({ session: "a" }, { limit: 10 });
-    assert.equal(activity.data.jobs[0].reason, "ACTIVATION_STALE");
+    assert.equal((await state.store.readReservationById(claim.data.passId)).state, "reserved");
+    assert.deepEqual((await state.feature.ownerConfig({ session: "a" })).data.pool, { available: 0, reserved: 1, assigned: 0, disabled: 0, total: 1 });
   });
 
   it("keeps anonymous answers free of license ids, tokens, and hashes", async () => {
