@@ -86,18 +86,33 @@ function readCoverage(manifest) {
     if (typeof item.path === "string" && item.path) return `path:${item.path}`;
     return null;
   };
-  const identify = (items, label) => items.map((item, index) => {
-    const id = identity(item);
-    if (!id) fail(`report.manifest.coverage.${label}[${index}] has no item_id or path; cannot verify coverage`);
-    return id;
-  });
+  const identifyBucket = (items, label) => {
+    const bucketSeen = new Set();
+    return items.map((item, index) => {
+      const id = identity(item);
+      if (!id) fail(`report.manifest.coverage.${label}[${index}] has no item_id or path; cannot verify coverage`);
+      if (bucketSeen.has(id)) {
+        fail(`report.manifest.coverage.${label} repeats ${id}; each selected file may appear only once per coverage bucket`);
+      }
+      bucketSeen.add(id);
+      return id;
+    });
+  };
 
-  const selected = identify(lists.selected, "selected");
-  const accounted = new Set([
-    ...identify(lists.completed, "completed"),
-    ...identify(lists.reused, "reused"),
-    ...identify(lists.waived, "waived"),
-  ]);
+  const selected = identifyBucket(lists.selected, "selected");
+  const accounted = new Set();
+  for (const [items, label] of [
+    [lists.completed, "completed"],
+    [lists.reused, "reused"],
+    [lists.waived, "waived"],
+  ]) {
+    for (const id of identifyBucket(items, label)) {
+      if (accounted.has(id)) {
+        fail(`report.manifest.coverage lists ${id} in more than one of completed, reused, and waived`);
+      }
+      accounted.add(id);
+    }
+  }
   const missing = selected.filter(id => !accounted.has(id));
 
   return {
@@ -152,7 +167,12 @@ export function parseCiReport(raw) {
     KNOWN_SEVERITIES.map(severity => [severity, comments.filter(comment => comment.severity === severity).length]),
   );
   const blocking = comments.filter(comment => BLOCKING_SEVERITIES.has(comment.severity));
-  const notReviewed = status === "skipped" || terminalState === "skipped" || filesReviewed === 0;
+  const fullyAccountedCache =
+    coverage !== null && coverage.selected > 0 && !coverage.partial;
+  const notReviewed =
+    status === "skipped" ||
+    terminalState === "skipped" ||
+    (filesReviewed === 0 && !fullyAccountedCache);
   if (
     terminalState &&
     !COMPLETE_TERMINAL_STATES.has(terminalState) &&
