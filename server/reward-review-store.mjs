@@ -5,6 +5,8 @@ const DEFAULT_PREFERENCES = Object.freeze({
   messageTriageEnabled: false,
   uloReplyEnabled: false,
   uloReplyPaused: false,
+  grokBroadcastEnabled: false,
+  grokBroadcastPaused: false,
   uptimeThresholdBasisPoints: 9000,
   rewardThresholdMicros: "10000",
 });

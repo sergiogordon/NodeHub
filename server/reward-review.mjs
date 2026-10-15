@@ -185,13 +185,18 @@ export function validateAutomationPreferences(value = {}) {
   if (typeof value.rewardReviewEnabled !== "boolean" || typeof value.messageTriageEnabled !== "boolean") throw new ProviderError("AUTOMATION_PREFERENCES_INVALID", 400);
   const uloReplyEnabled = value.uloReplyEnabled === undefined ? false : value.uloReplyEnabled;
   const uloReplyPaused = value.uloReplyPaused === undefined ? false : value.uloReplyPaused;
+  const grokBroadcastEnabled = value.grokBroadcastEnabled === undefined ? false : value.grokBroadcastEnabled;
+  const grokBroadcastPaused = value.grokBroadcastPaused === undefined ? false : value.grokBroadcastPaused;
   if (typeof uloReplyEnabled !== "boolean" || typeof uloReplyPaused !== "boolean") throw new ProviderError("AUTOMATION_PREFERENCES_INVALID", 400);
+  if (typeof grokBroadcastEnabled !== "boolean" || typeof grokBroadcastPaused !== "boolean") throw new ProviderError("AUTOMATION_PREFERENCES_INVALID", 400);
   thresholdSettings({ uptimeThresholdBasisPoints, rewardThresholdMicros });
   return Object.freeze({
     rewardReviewEnabled: value.rewardReviewEnabled,
     messageTriageEnabled: value.messageTriageEnabled,
     uloReplyEnabled,
     uloReplyPaused,
+    grokBroadcastEnabled,
+    grokBroadcastPaused,
     uptimeThresholdBasisPoints,
     rewardThresholdMicros,
   });

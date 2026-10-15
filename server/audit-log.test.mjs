@@ -112,6 +112,9 @@ describe("audit boundary", () => {
       "ulo_reply_draft_rejected",
       "ulo_reply_send_verified",
       "ulo_reply_send_failed",
+      "grok_broadcast_draft_created",
+      "grok_broadcast_send_progress",
+      "grok_broadcast_send_completed",
     ]);
     // A name nobody writes is still refused, so the list above is a boundary and
     // not just a description.
