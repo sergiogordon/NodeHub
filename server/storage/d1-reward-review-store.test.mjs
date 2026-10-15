@@ -25,10 +25,14 @@ test("D1 reward review store persists scoped runs, counters, evidence, drafts, a
     assert.equal(defaults.rewardReviewEnabled, false);
     assert.equal(defaults.messageTriageEnabled, false);
     const preferences = await store.updatePreferences({ tenantId: TENANT, value: {
-      rewardReviewEnabled: true, messageTriageEnabled: true,
+      rewardReviewEnabled: true, messageTriageEnabled: true, grokBroadcastEnabled: true, grokBroadcastPaused: true,
       uptimeThresholdBasisPoints: 9050, rewardThresholdMicros: "9500",
     } });
     assert.equal(preferences.uptimeThresholdBasisPoints, 9050);
+    const unrelatedUpdate = await store.updatePreferences({ tenantId: TENANT, value: { rewardReviewEnabled: false, messageTriageEnabled: false } });
+    assert.equal(unrelatedUpdate.grokBroadcastEnabled, true);
+    assert.equal(unrelatedUpdate.grokBroadcastPaused, true);
+    assert.equal(unrelatedUpdate.uptimeThresholdBasisPoints, 9050);
 
     const run = await store.createRun({
       tenantId: TENANT, runId: "run-review-0001", kind: "reward_review", scheduleKey: "daily-reward:2026-09-22",

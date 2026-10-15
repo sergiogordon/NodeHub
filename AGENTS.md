@@ -43,7 +43,7 @@ the `ASSETS` binding (`server/cloudflare-worker.mjs`, `server/runtime/*`).
 - Keep `assets.run_worker_first: true`. Without it the asset server answers `/` and `/assets/*` before the Worker, and the static security headers are never applied.
 - Never put secrets in `wrangler.jsonc`, `.env`, or the repository. Session keys, provider credentials, and the Stripe webhook secret belong in Worker Secrets.
 - Do not weaken the boundary while migrating: host enforcement, HSTS, the CSP and cache policy on static files, the disabled mutation registry, and loopback-only live-mode gating stay as they are.
-- A push to `main` publishes: `.github/workflows/deploy.yml` runs `npm run verify`, deploys `--env staging`, drives a wallet-signed acceptance run against the staging origin, and only then deploys `--env production`. Do not deploy by hand for a normal change; land it on `main` instead. A manual `workflow_dispatch` of that workflow is the way to redeploy the current `main` without a new commit. D1 migrations stay a separate reviewed step and are never applied by the workflow. `docs/cloudflare-migration.md` records verified state and remaining phases.
+- `.github/workflows/deploy.yml` is a manual source-validation workflow: it checks out the supplied beta source SHA and runs `npm ci`, `npm run verify`, and `npm audit --omit=dev --audit-level=high`. It does not deploy. Merging or pushing to `main` does not prove that a Worker build or deployment is live; verify runtime state through the current release evidence and `docs/cloudflare-migration.md`. D1 migrations remain a separate reviewed step and are never applied by this workflow.
 
 ## Pre-production code review
 

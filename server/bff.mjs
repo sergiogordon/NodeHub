@@ -166,6 +166,18 @@ const VERIFIED_PUBLIC_READ_CLIENT_CONTRACTS = Object.freeze({
  * enabled here only after the source-controlled approval boundary in the
  * provider contract has been flipped as part of a reviewed change.
  */
+export function createGrokBroadcastContactCallback({ enabled, communityAccess, broadcastCommunity, readOwnedMessagingTarget }) {
+  if (enabled !== true || typeof communityAccess?.allows !== "function"
+    || typeof broadcastCommunity?.recordContact !== "function" || typeof readOwnedMessagingTarget !== "function") return undefined;
+  return async (session, { licenseId }) => {
+    if (!communityAccess.allows(session)) return;
+    const target = await readOwnedMessagingTarget(session, { licenseId });
+    const uloUserId = target?.eligibility?.uloUserId;
+    if (typeof uloUserId !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(uloUserId)) return;
+    await broadcastCommunity.recordContact(session, target);
+  };
+}
+
 export function licensePassIssuingEnabledFromEnv(env = {}) {
   return cap1PilotIssuingEnabled(env) || (LICENSE_PASS_WRITE_APPROVED
     && env.NODEHUB_LICENSE_PASS_ISSUING === "1"
@@ -1846,14 +1858,14 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       messagingBroadcast,
       messagingForTenantSession: (_session, sessionsAdapter) => tenantMessagingFactory(sessionsAdapter),
       requireTenantSession: walletSessions.requireTenantSession,
+      tenantSessions: walletSessions,
       authorizeAccount,
-      onRecipientDispatched: communityReviewEnabled
-        ? async (session, { licenseId }) => {
-          if (communityAccess.allows(session)) {
-            await broadcastCommunity.recordContact(session, { licenseId });
-          }
-        }
-        : undefined,
+      onRecipientDispatched: createGrokBroadcastContactCallback({
+        enabled: communityReviewEnabled,
+        communityAccess,
+        broadcastCommunity,
+        readOwnedMessagingTarget: liveData.readOwnedMessagingTarget,
+      }),
       auditLog,
       config: grokBroadcastConfig,
     })

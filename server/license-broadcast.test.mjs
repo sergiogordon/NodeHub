@@ -348,6 +348,22 @@ test("the audience read is rate limited per session", async () => {
   await assert.rejects(envelope(service, BOUND), { code: "MESSAGING_BROADCAST_RATE_LIMITED", status: 429 });
 });
 
+test("internal audience pagination does not spend the public per-minute limit", async () => {
+  const identities = Array.from({ length: 64 }, (_, index) => identity(`license-${String(index).padStart(3, "0")}`, `Operator ${index}`));
+  const eligibility = Object.fromEntries(identities.map((row, index) => [row.id, [eligible(`ulo-${index}`)]]));
+  const { service } = harness({ identities, eligibility, rateLimitPerMinute: 1 });
+  let cursor = null;
+  let pages = 0;
+  do {
+    const page = await service.communityAudienceForSession(session, cursor);
+    cursor = page.nextCursor;
+    pages += 1;
+  } while (cursor);
+  assert.equal(pages, 16);
+  await envelope(service, BOUND);
+  await assert.rejects(envelope(service, BOUND), { code: "MESSAGING_BROADCAST_RATE_LIMITED", status: 429 });
+});
+
 test("fixture mode serves the audience and still refuses to send", async (t) => {
   const { createBffServer } = await import("./bff.mjs");
   const origin = "http://localhost:5173";

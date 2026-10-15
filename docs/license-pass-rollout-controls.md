@@ -21,6 +21,21 @@ that already passed its gate in an old isolate.
    and the production freeze responses before starting the drain window.
 2. Follow [local scoped 0016 application](license-pass-local-schema.md) from the existing authorized beta egress. The GitHub workflow is inspect-only; no hosted runner can satisfy beta's exact-IP gate. Pin each target's full reviewed source SHA, retain frozen Worker/Node artifacts and real recovery bookmarks, and observe the ten-minute drain.
 3. Inspect the real ledgers. Preserve production canonical entries through 0024 and beta private additions 0025–0027 and 0029–0034; 0028 was absent in retained evidence. Refresh the actual inventory before apply. Never run a bulk migration command.
+
+The current source also contains the shared runtime migrations
+`0025_wallet_scoped_license_pass_inventory.sql`,
+`0026_license_pass_reservation_license_lookup.sql`,
+`0026_ulo_reply_automation.sql`, `0027_grok_broadcast_automation.sql`, and
+`0028_grok_broadcast_delivery_recovery.sql`. The scoped License Pass procedure
+below still imports only `0016_license_pass_definitions.sql`; its migration
+inventory reports these runtime files as unrelated pending work and must not
+apply them as part of the 0016 step. Coordinate the 0025/0026 License Pass
+schema changes with the runtime release owner, refresh each real target ledger,
+and apply any missing runtime migrations in filename order in a separate
+reviewed migration step. In particular, apply 0027 before publishing code that
+reads its broadcast preference columns, and 0028 before publishing recipient
+claim/reconciliation code. The repository evidence does not establish whether
+any of these files have been applied to a live database.
 4. Apply only pinned 0016 to beta locally. Keep its exclusive success receipt and printed digest. All old pass columns and existing ledger rows must be preserved; failed postflight or already-applied retries cannot mint a replacement success receipt.
 5. Apply production locally with its own frozen version/bookmark/artifact and the exact beta receipt path, digest and beta source hash. The script rereads beta schema/import/integrity/freeze and validates its recorded frozen Worker metadata. Separate source hashes preserve both deployed code graphs.
 6. Approve the reviewed PR39 final head only after both schema receipts pass.

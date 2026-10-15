@@ -82,27 +82,56 @@ function memoryStore() {
         sendConfirmed: false, autoSend: false, lintIssues,
       };
       drafts.set(draftKey(tenantId, draftId), draft);
-      for (const row of rows) recipients.set(`${tenantId}:${draftId}:${row.licenseId}`, { state: "pending" });
+      for (const row of rows) recipients.set(`${tenantId}:${draftId}:${row.licenseId}`, { state: "pending", confirmationId: null, errorCode: null });
       return { draftId, audience, recipientCount: rows.length, state: "pending" };
     },
     async getDraft({ tenantId, draftId }) {
       const draft = drafts.get(draftKey(tenantId, draftId));
       return draft ? { ...draft, body: draft.body } : null;
     },
-    async listPendingRecipients({ tenantId, draftId, limit }) {
-      return [...recipients.entries()]
-        .filter(([k, row]) => k.startsWith(`${tenantId}:${draftId}:`) && row.state === "pending")
-        .map(([k]) => k.split(":").slice(2).join(":"))
+    async claimPendingRecipients({ tenantId, draftId, limit }) {
+      const rows = [...recipients.entries()]
+        .filter(([key, row]) => key.startsWith(`${tenantId}:${draftId}:`) && row.state === "pending")
+        .sort(([left], [right]) => left.localeCompare(right))
         .slice(0, limit);
+      return rows.map(([key, row]) => {
+        row.state = "sending";
+        row.errorCode = null;
+        return { licenseId: key.split(":").slice(2).join(":"), confirmationId: row.confirmationId, state: row.state, errorCode: row.errorCode };
+      });
     },
-    async markRecipient({ tenantId, draftId, licenseId, state }) {
+    async listRecipientsForReconciliation({ tenantId, draftId, limit }) {
+      return [...recipients.entries()]
+        .filter(([key, row]) => key.startsWith(`${tenantId}:${draftId}:`) && (row.state === "unconfirmed" || (row.state === "sending" && row.confirmationId)))
+        .sort(([left], [right]) => left.localeCompare(right))
+        .slice(0, limit)
+        .map(([key, row]) => ({ licenseId: key.split(":").slice(2).join(":"), confirmationId: row.confirmationId, state: row.state, errorCode: row.errorCode }));
+    },
+    async releaseRecipientClaim({ tenantId, draftId, licenseId }) {
       const row = recipients.get(`${tenantId}:${draftId}:${licenseId}`);
-      if (!row || row.state !== "pending") return false;
+      if (!row || row.state !== "sending" || row.confirmationId) return false;
+      row.state = "pending";
+      row.errorCode = null;
+      return true;
+    },
+    async saveRecipientConfirmation({ tenantId, draftId, licenseId, confirmationId }) {
+      const row = recipients.get(`${tenantId}:${draftId}:${licenseId}`);
+      if (!row || row.state !== "sending") return null;
+      if (row.confirmationId && row.confirmationId !== confirmationId) return row.confirmationId;
+      row.confirmationId = confirmationId;
+      return row.confirmationId;
+    },
+    async markRecipient({ tenantId, draftId, licenseId, state, errorCode = null, confirmationId = null }) {
+      const row = recipients.get(`${tenantId}:${draftId}:${licenseId}`);
+      if (!row || !["pending", "sending", "unconfirmed"].includes(row.state)) return false;
       row.state = state;
+      row.errorCode = errorCode;
+      if (confirmationId) row.confirmationId = confirmationId;
       const draft = drafts.get(draftKey(tenantId, draftId));
-      draft.pendingCount -= 1;
-      if (state === "sent") draft.sentCount += 1;
-      else draft.failedCount += 1;
+      const rows = [...recipients.entries()].filter(([key]) => key.startsWith(`${tenantId}:${draftId}:`)).map(([, item]) => item);
+      draft.pendingCount = rows.filter(item => ["pending", "sending", "unconfirmed"].includes(item.state)).length;
+      draft.sentCount = rows.filter(item => item.state === "sent").length;
+      draft.failedCount = rows.filter(item => item.state === "failed").length;
       return true;
     },
     async setDraftState({ tenantId, draftId, state }) {
@@ -124,6 +153,7 @@ function memoryStore() {
       return {
         draftId, state: draft.state, audience: draft.audience, recipientCount: draft.recipientCount,
         sent: draft.sentCount, failed: draft.failedCount, pending: draft.pendingCount,
+        unconfirmed: [...recipients.entries()].filter(([key, row]) => key.startsWith(`${tenantId}:${draftId}:`) && row.state === "unconfirmed").length,
         autoSend: draft.autoSend, sendConfirmed: draft.sendConfirmed,
         updatedAt: new Date(NOW).toISOString(),
       };
@@ -185,10 +215,11 @@ function harness(overrides = {}) {
       preview: async (_ctx, body) => {
         previewCalls.push(body);
         if (overrides.previewError) throw overrides.previewError;
-        return { confirmationId: "conf-" + "y".repeat(39) };
+        return { confirmationId: "y".repeat(43) };
       },
-      confirm: async () => {
+      confirm: async (ctx, args) => {
         sendCount += 1;
+        if (overrides.confirm) return overrides.confirm(ctx, args);
         return { state: "verified", messageId: `msg-${sendCount}` };
       },
     }),
@@ -267,6 +298,51 @@ test("rate limited preview leaves recipient pending", async () => {
   assert.equal(result.sent, 0);
   assert.equal(result.pending, 2);
   assert.equal(store._recipients.get(`${TENANT}:${draft.draftId}:lic-1`).state, "pending");
+});
+
+test("uncertain recipient reuses its confirmation and records dispatch once after a successful state transition", async () => {
+  const callbackCalls = [];
+  const confirmationIds = [];
+  let firstConfirm = true;
+  const pages = {
+    [MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS]: [{
+      total: 1, checkedThisPage: 1, recipients: [{ licenseId: "lic-1" }], nextCursor: null, uloAdds: ["ulo-1"],
+    }],
+    [MESSAGING_BROADCAST_AUDIENCE_BOUND_COMMUNICATIONS_ENABLED]: [],
+  };
+  const { service, store, session, previewCalls } = harness({
+    pages,
+    confirm: async (_ctx, { confirmationId }) => {
+      confirmationIds.push(confirmationId);
+      if (firstConfirm) {
+        firstConfirm = false;
+        throw new ProviderError("MESSAGING_SEND_UNCONFIRMED", 503);
+      }
+      return { state: "verified", messageId: "msg-recovered" };
+    },
+    deps: {
+      onRecipientDispatched: async (actualSession, { licenseId }) => callbackCalls.push({ session: actualSession, licenseId }),
+    },
+  });
+  await service.listAudiences({ tenantId: TENANT });
+  const draft = await service.createDraft({ tenantId: TENANT, audience: MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, body: BODY });
+  const first = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  assert.equal(first.sent, 0);
+  assert.equal(first.pending, 1);
+  assert.equal(first.unconfirmed, 1);
+  assert.deepEqual(callbackCalls, []);
+  const savedConfirmationId = store._recipients.get(`${TENANT}:${draft.draftId}:lic-1`).confirmationId;
+  assert.equal(savedConfirmationId?.length, 43);
+
+  const recovered = await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  assert.equal(recovered.sent, 1);
+  assert.equal(recovered.pending, 0);
+  assert.deepEqual(confirmationIds, [savedConfirmationId, savedConfirmationId]);
+  assert.equal(previewCalls.length, 1, "recovery must not create a second provider confirmation");
+  assert.deepEqual(callbackCalls, [{ session, licenseId: "lic-1" }]);
+
+  await service.sendDraft({ tenantId: TENANT, draftId: draft.draftId, confirm: true });
+  assert.deepEqual(callbackCalls, [{ session, licenseId: "lic-1" }], "an already-sent recipient must not record contact again");
 });
 
 test("listAudiences and createDraft use tenant session without cookie context", async () => {
