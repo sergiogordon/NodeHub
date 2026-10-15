@@ -77,6 +77,7 @@ test("support copy and evidence export retain exact values, basis, and CSV escap
 test("preference and draft API validators reject malformed writes", () => {
   assert.deepEqual(validateAutomationPreferences({ rewardReviewEnabled: false, messageTriageEnabled: true }), {
     rewardReviewEnabled: false, messageTriageEnabled: true, uloReplyEnabled: false, uloReplyPaused: false,
+    grokBroadcastEnabled: false, grokBroadcastPaused: false,
     uptimeThresholdBasisPoints: 9000, rewardThresholdMicros: "10000",
   });
   assert.throws(() => validateAutomationPreferences({ rewardReviewEnabled: true, messageTriageEnabled: false, uptimeThresholdBasisPoints: 10001 }), { code: "REWARD_REVIEW_THRESHOLDS_INVALID" });

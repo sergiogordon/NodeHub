@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { GROK_BROADCAST_STYLE_GUIDE, lintGrokBroadcastBody, polishGrokBroadcastBody } from "./grok-broadcast-style.mjs";
+
+const GOOD = "Hey everyone, we're rolling out a small update today and wanted you to hear it from us first. Thanks for keeping your nodes online, and reach out if anything feels off.";
+
+test("lint accepts warm announcement copy", () => {
+  assert.equal(lintGrokBroadcastBody(GOOD).ok, true);
+  assert.match(GROK_BROADCAST_STYLE_GUIDE.join(" "), /announcement/i);
+});
+
+test("lint rejects dashes semicolons and stiff copy", () => {
+  assert.equal(lintGrokBroadcastBody("Hi; we're here.").ok, false);
+  assert.equal(lintGrokBroadcastBody("Hi — team").ok, false);
+  assert.equal(lintGrokBroadcastBody("One sentence only.").ok, false);
+});
+
+test("polish normalizes punctuation", () => {
+  const polished = polishGrokBroadcastBody("Hi — team; we're on it.");
+  assert.doesNotMatch(polished, /[—;]/);
+  assert.match(polished, /'/);
+});

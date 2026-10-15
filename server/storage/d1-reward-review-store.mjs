@@ -5,6 +5,8 @@ const DEFAULTS = Object.freeze({
   messageTriageEnabled: false,
   uloReplyEnabled: false,
   uloReplyPaused: false,
+  grokBroadcastEnabled: false,
+  grokBroadcastPaused: false,
   uptimeThresholdBasisPoints: 9000,
   rewardThresholdMicros: "10000",
 });
@@ -22,6 +24,8 @@ function preferencesOf(row) {
     messageTriageEnabled: row.message_triage_enabled === 1,
     uloReplyEnabled: row.ulo_reply_enabled === 1,
     uloReplyPaused: row.ulo_reply_paused === 1,
+    grokBroadcastEnabled: row.grok_broadcast_enabled === 1,
+    grokBroadcastPaused: row.grok_broadcast_paused === 1,
     uptimeThresholdBasisPoints: row.uptime_threshold_basis_pts,
     rewardThresholdMicros: String(row.reward_threshold_micros),
     updatedAt: row.updated_at,
@@ -133,11 +137,11 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
       await run(`INSERT OR IGNORE INTO automation_preferences (
         tenant_id, reward_review_enabled, message_triage_enabled,
         uptime_threshold_basis_pts, reward_threshold_micros,
-        ulo_reply_enabled, ulo_reply_paused, updated_at
-      ) VALUES (?, 0, 0, ?, ?, 0, 0, ?)`, tenantId, DEFAULTS.uptimeThresholdBasisPoints, DEFAULTS.rewardThresholdMicros, updatedAt);
+        ulo_reply_enabled, ulo_reply_paused, grok_broadcast_enabled, grok_broadcast_paused, updated_at
+      ) VALUES (?, 0, 0, ?, ?, 0, 0, 0, 0, ?)`, tenantId, DEFAULTS.uptimeThresholdBasisPoints, DEFAULTS.rewardThresholdMicros, updatedAt);
       const row = await first(`SELECT tenant_id, reward_review_enabled, message_triage_enabled,
         uptime_threshold_basis_pts, reward_threshold_micros,
-        ulo_reply_enabled, ulo_reply_paused, updated_at
+        ulo_reply_enabled, ulo_reply_paused, grok_broadcast_enabled, grok_broadcast_paused, updated_at
         FROM automation_preferences WHERE tenant_id = ?`, tenantId);
       if (!row) throw invalid();
       return preferencesOf(row);
@@ -148,18 +152,21 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
       await run(`INSERT INTO automation_preferences (
         tenant_id, reward_review_enabled, message_triage_enabled,
         uptime_threshold_basis_pts, reward_threshold_micros,
-        ulo_reply_enabled, ulo_reply_paused, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET
+        ulo_reply_enabled, ulo_reply_paused, grok_broadcast_enabled, grok_broadcast_paused, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET
         reward_review_enabled = excluded.reward_review_enabled,
         message_triage_enabled = excluded.message_triage_enabled,
         uptime_threshold_basis_pts = excluded.uptime_threshold_basis_pts,
         reward_threshold_micros = excluded.reward_threshold_micros,
         ulo_reply_enabled = excluded.ulo_reply_enabled,
         ulo_reply_paused = excluded.ulo_reply_paused,
+        grok_broadcast_enabled = excluded.grok_broadcast_enabled,
+        grok_broadcast_paused = excluded.grok_broadcast_paused,
         updated_at = excluded.updated_at`,
       tenantId, Number(normalized.rewardReviewEnabled), Number(normalized.messageTriageEnabled),
       normalized.uptimeThresholdBasisPoints, normalized.rewardThresholdMicros,
-      Number(normalized.uloReplyEnabled), Number(normalized.uloReplyPaused), updatedAt);
+      Number(normalized.uloReplyEnabled), Number(normalized.uloReplyPaused),
+      Number(normalized.grokBroadcastEnabled), Number(normalized.grokBroadcastPaused), updatedAt);
       return this.getPreferences({ tenantId });
     },
     async listEnabledTenants({ kind } = {}) {

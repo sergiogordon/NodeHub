@@ -82,6 +82,9 @@ export const AUDIT_METADATA_FIELDS = Object.freeze({
   ulo_reply_draft_rejected: Object.freeze(["state"]),
   ulo_reply_send_verified: Object.freeze(["state"]),
   ulo_reply_send_failed: Object.freeze(["reason"]),
+  grok_broadcast_draft_created: Object.freeze(["state", "quantity"]),
+  grok_broadcast_send_progress: Object.freeze(["state", "quantity"]),
+  grok_broadcast_send_completed: Object.freeze(["state", "quantity"]),
 });
 
 export const AUDIT_EVENT_TYPES = Object.freeze(Object.keys(AUDIT_METADATA_FIELDS));
