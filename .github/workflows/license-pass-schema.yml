@@ -17,12 +17,17 @@ concurrency:
   cancel-in-progress: false
 jobs:
   schema:
+    # This job can see Cloudflare credentials. Keep the dispatch source on the
+    # protected default branch and require a protected environment as a second
+    # gate. Repository-level secret copies must be removed in GitHub settings.
+    if: github.ref == 'refs/heads/main'
+    environment: license-pass-schema
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.expected_head }}
+          ref: main
           persist-credentials: false
       - name: Pin reviewed target source
         env:
@@ -30,7 +35,6 @@ jobs:
         run: |
           [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$GITHUB_SHA" = "$EXPECTED_HEAD"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24

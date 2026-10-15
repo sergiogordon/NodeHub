@@ -78,6 +78,99 @@ function fixture({ store = createInMemoryLicensePassStore(), now = () => START, 
   return { feature, store, calls };
 }
 
+function scalableFixture({ groups, afterSettings, walletLicenses } = {}) {
+  const backingStore = createInMemoryLicensePassStore();
+  const tenantId = "acct_aaaa";
+  const walletAddress = `0x${"a".repeat(40)}`;
+  const owner = { tenantId, subjectId: "owner-a", walletAddress };
+  const session = { ...owner, accessToken: "token-a" };
+  const license = { id: "a-free-0", alias: "Free 0", ownerWalletAddress: walletAddress, isLeased: false, isBound: false, flagged: false, inTransit: false };
+  const providerLicenses = walletLicenses ?? [license];
+  const lockReadCandidates = [];
+  const store = {
+    ...backingStore,
+    async listLockedLicenseIds(id, options) {
+      const candidates = [];
+      const result = await backingStore.listLockedLicenseIds(id, {
+        ...options,
+        licenseIds: (function* captureCandidates() {
+          for (const licenseId of options.licenseIds) {
+            candidates.push(licenseId);
+            yield licenseId;
+          }
+        })(),
+      });
+      lockReadCandidates.push(candidates);
+      return result;
+    },
+  };
+  let memberships = structuredClone(groups ?? []);
+  const writes = [];
+  const leases = new Map();
+  let selectionReads = 0;
+  const walletSettings = {
+    licenseLeaseDefaultSharePercentage: 45,
+    licenseLeaseDefaultDurationMonths: 12,
+    licenseLeaseDefaultMinUptimePercentage: 50,
+    licenseMarketplaceOn: false,
+  };
+  const setGroups = next => { memberships = structuredClone(next); };
+  const feature = createLicensePass({
+    store,
+    sessions: { requireSession: async () => session },
+    readOwnedLicenses: async (_session, licenseIds) => licenseIds.includes(license.id) ? [license] : [],
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+    now: () => START,
+    origin: ORIGIN,
+    resolveTenantOwner: async id => ({ ...owner, tenantId: id }),
+    providerSessionForTenant: async () => session,
+    readWalletInventory: async (_session, { assertSession } = {}) => {
+      if (typeof assertSession === "function") await assertSession(session);
+      return {
+        owner,
+        snapshot: {
+          state: "ready",
+          licenses: providerLicenses,
+          coverage: { state: "complete", indexedCount: providerLicenses.length, providerTotal: providerLicenses.length, indexedAt: new Date(START).toISOString() },
+        },
+        groups: structuredClone(memberships),
+        walletSettings,
+      };
+    },
+    validateWalletSelection: async (_session, { licenseId, groupId = null, ownerWalletAddress, assertSession } = {}) => {
+      selectionReads += 1;
+      const currentGroups = structuredClone(memberships);
+      if (typeof assertSession === "function") await assertSession(session);
+      if (ownerWalletAddress.toLowerCase() !== walletAddress.toLowerCase()) throw Object.assign(new Error("LICENSE_PASS_OWNER_REQUIRED"), { code: "LICENSE_PASS_OWNER_REQUIRED", status: 403 });
+      if (groupId !== null && !currentGroups.some(group => group.id === groupId && group.licenseIds.includes(licenseId))) {
+        throw Object.assign(new Error("LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED"), { code: "LICENSE_PASS_GROUP_MEMBERSHIP_CHANGED", status: 409 });
+      }
+      return { target: licenseId === license.id ? license : null, groups: currentGroups, walletSettings, owner };
+    },
+    request: async (path, options) => {
+      writes.push({ path, body: options?.body });
+      if (path === LICENSE_PASS_SETTINGS_COMMAND.path) await afterSettings?.({ setGroups });
+      if (path === LICENSE_PASS_CREATE_LEASE_COMMAND.path) {
+        const body = options.body;
+        leases.set(body.licenseId, {
+          licenseId: body.licenseId,
+          leaseCode: `CODE-${body.licenseId}`,
+          sharePercentage: body.sharePercentage,
+          minUptimePercentage: body.minUptimePercentage,
+          startAt: new Date(START).toISOString(),
+          endAt: new Date(START + 30 * 86400000).toISOString(),
+        });
+      }
+      return {};
+    },
+    readLeaseCode: async (_session, licenseId) => leases.get(licenseId) ?? null,
+    writeGate: () => ({ enabled: true, reason: "TEST_GATE_ENABLED" }),
+    settingsCommand: { ...LICENSE_PASS_SETTINGS_COMMAND, liveAccepted: true },
+    command: { ...LICENSE_PASS_CREATE_LEASE_COMMAND, liveAccepted: true },
+  });
+  return { feature, store, writes, setGroups, lockReadCandidates, get selectionReads() { return selectionReads; } };
+}
+
 /** Publish, add every eligible license, and hand back the claim credentials. */
 async function published(fixtureState, { name = "Acme pass", licenseIds } = {}) {
   const publish = await fixtureState.feature.ownerUpdate({ session: "a" }, { action: "publish", name, terms: "One pass per visitor." });
@@ -370,6 +463,72 @@ describe("license pass module", () => {
     assert.equal(claimB.data.licenseLabel, "Free 0");
     assert.notEqual(claimB.data.passId, claimA.data.passId);
     assert.equal((await b.ownerActivity({ session: "b" }, { limit: 10 })).data.jobs.length, 1);
+  });
+
+  it("refuses a newly ambiguous wallet group override before provider CREATE", async () => {
+    const originalGroups = [
+      { id: "group-one", name: "Group One", licenseIds: ["a-free-0"] },
+      { id: "group-two", name: "Group Two", licenseIds: [] },
+    ];
+    const state = scalableFixture({
+      groups: originalGroups,
+      afterSettings: async ({ setGroups }) => setGroups([
+        originalGroups[0],
+        { ...originalGroups[1], licenseIds: ["a-free-0"] },
+      ]),
+    });
+    const context = { session: "a" };
+    const created = (await state.feature.ownerPassUpdate(context, {
+      action: "wallet-create",
+      name: "Group override pass",
+      explicitOptIn: true,
+      inventoryLimit: 1,
+      groupOverrides: [
+        { groupId: "group-one", leaseTerms: { sharePercentage: 60 } },
+        { groupId: "group-two", leaseTerms: { sharePercentage: 70 } },
+      ],
+      policy: { hardLimit: 0, allowedOrigins: [ORIGIN], passExpiresAt: null },
+    })).data;
+    const update = async (widgetId, action) => {
+      const widget = (await state.feature.ownerList(context, widgetId)).data.widget;
+      return (await state.feature.ownerPassUpdate(context, { widgetId, expectedRevision: widget.revision, action })).data;
+    };
+    const published = await update(created.widget.widgetId, "publish");
+    await update(created.widget.widgetId, "open");
+
+    await assert.rejects(
+      () => state.feature.request({
+        widgetId: created.widget.widgetId,
+        token: published.token,
+        requestKey: "request-key-group-recheck-aaaa",
+      }, { origin: ORIGIN }),
+      error => code(error) === "LICENSE_PASS_GENERATION_UNCONFIRMED" && error.status === 502,
+    );
+    const [reservation] = await state.store.listReservations("acct_aaaa", { widgetId: created.widget.widgetId, limit: 10 });
+    assert.equal(reservation.selectedGroupId, "group-one");
+    assert.equal(reservation.termsSnapshot.sharePercentage, 60);
+    assert.equal(state.selectionReads, 3, "activation rereads membership for target, settings, and the final CREATE guard");
+    assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_SETTINGS_COMMAND.path).length, 1);
+    assert.equal(state.writes.filter(write => write.path === LICENSE_PASS_CREATE_LEASE_COMMAND.path).length, 0,
+      "the second applicable override makes the final pre-write snapshot ambiguous, so provider CREATE is never sent");
+  });
+
+  it("looks up durable locks only for eligible wallet candidates, before applying the refill ceiling", async () => {
+    const walletAddress = `0x${"a".repeat(40)}`;
+    const state = scalableFixture({ walletLicenses: [
+      { id: "a-free-0", alias: "Free 0", ownerWalletAddress: walletAddress, isLeased: false, isBound: false, flagged: false, inTransit: false },
+      { id: "z-leased", alias: "Leased", ownerWalletAddress: walletAddress, isLeased: true, isBound: false, flagged: false, inTransit: false },
+      { id: "z-bound", alias: "Bound", ownerWalletAddress: walletAddress, isLeased: false, isBound: true, flagged: false, inTransit: false },
+    ] });
+    await state.feature.ownerPassUpdate({ session: "a" }, {
+      action: "wallet-create",
+      name: "Candidate lock scope",
+      explicitOptIn: true,
+      inventoryLimit: 1,
+      groupOverrides: [],
+      policy: { hardLimit: 0, allowedOrigins: [ORIGIN], passExpiresAt: null },
+    });
+    assert.deepEqual(state.lockReadCandidates, [["a-free-0"]]);
   });
 
   it("leaves no path to a pass without the visitor's own key, and the token primitives hold", async () => {

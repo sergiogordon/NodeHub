@@ -40,7 +40,7 @@ test("reconstructed ledgers isolate 0016 and report 0025 wallet inventory as a s
     const privatePending = !betaSource ? [] : ledger.length === productionLedger.length
       ? ["0025_account_acceptance.sql", "0026_beta_workflow_tests.sql", "0027_account_acceptance_action.sql", "0028_owner_beta_executor_cutover.sql", "0029_owner_beta_schedules.sql", "0030_owner_beta_testing.sql", "0031_message_draft_batches.sql", "0033_owner_beta_ocr_receipts.sql"]
       : ["0028_owner_beta_executor_cutover.sql"];
-    const expectedUnrelated = [...privatePending, "0025_wallet_scoped_license_pass_inventory.sql", "0026_ulo_reply_automation.sql"];
+    const expectedUnrelated = [...privatePending, "0025_wallet_scoped_license_pass_inventory.sql", "0026_license_pass_reservation_license_lookup.sql", "0026_ulo_reply_automation.sql"];
     assert.deepEqual(inventory.unrelatedPending, expectedUnrelated, "private pending SQL is reported but never enters the isolated 0016 directory");
     const applied = assertPassMigrationInventory([...ledger, PASS_MIGRATION].map(name => ({ name })), migrations);
     assert.equal(applied.applied, true);
@@ -109,4 +109,15 @@ test("hosted schema workflow is inspect-only and local receipt is emitted after 
   const runner = readFileSync(new URL("./license-pass-schema.mjs", import.meta.url), "utf8");
   assert.ok(runner.indexOf("assertReceiptOutputAvailable(process.env.PASS_SCHEMA_RECEIPT_OUTPUT)") < runner.indexOf('wrangler(config, ["migrations", "apply"'));
   assert.ok(runner.indexOf("writeLocalApplyReceipt(process.env.PASS_SCHEMA_RECEIPT_OUTPUT") > runner.indexOf("assertImported(q); assertPreserved(q, before); checkIntegrity(q); await assertFreeze(target)"));
+});
+
+test("secret-bearing License Pass schema workflow uses trusted main and a protected environment", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/license-pass-schema.yml", import.meta.url), "utf8");
+  const checkout = workflow.match(/- uses: actions\/checkout@[a-f0-9]+\n[ ]{8}with:\n([\s\S]*?)(?=\n[ ]{6}- )/)?.[1] ?? "";
+  assert.match(workflow, /^[ ]{4}if: github\.ref == 'refs\/heads\/main'$/m);
+  assert.match(workflow, /^[ ]{4}environment: license-pass-schema$/m);
+  assert.match(checkout, /^\s+ref: main$/m);
+  assert.doesNotMatch(checkout, /inputs\.expected_head/);
+  assert.match(workflow, /Pin reviewed target source[\s\S]*?test "\$\(git rev-parse HEAD\)" = "\$EXPECTED_HEAD"/);
+  assert.doesNotMatch(workflow, /GITHUB_SHA/);
 });

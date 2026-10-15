@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {localGraph} from './context72-production-preservation.mjs';
@@ -33,6 +34,18 @@ const scalable=JSON.parse(readFileSync(new URL('../docs/context72-production/lic
 assert.equal(scalable.baselineSource,'867571be37c31072c5fc505bc851e864e104830a');
 assert.equal(scalable.baselineTree,'76cd92c3ed10a5b8dbc2530426038ed1b5b4c868');
 assert.deepEqual(scalable.allowedPaths,['server/audit-log.mjs','server/bff.mjs','server/license-directory.mjs','server/license-pass-inventory.mjs','server/license-pass-policy.mjs','server/license-pass.mjs','server/message-assist.mjs','server/live-data.mjs','server/reward-review.mjs','server/reward-review-store.mjs','server/route-registry.mjs','server/storage/d1-license-pass-store.mjs','server/storage/d1-reward-review-store.mjs','server/storage/d1-ulo-reply-store.mjs','server/support-reply-draft.mjs','server/support-reply-policy.mjs','server/support-reply-style.mjs','server/ulo-reply-automation.mjs','server/ulo-reply-brain.mjs','server/ulo-reply-hmac.mjs','server/ulo-reply-policy.mjs','server/ulo-reply-style.mjs','server/ulo-reply-license-metrics.mjs','server/support-target-evidence.mjs','server/support-providers/openai-responses.mjs','server/support-knowledge.mjs','support/knowledge/ccv-2026-09-29.json','support/knowledge/runtime-skill.json']);
+const postPr83=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-post-pr83-review-fixes-delta.json',import.meta.url)));
+assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
+assert.equal(postPr83.baselineTree,'136a391426ffeab2419b88f065f40ac1f23606d1');
+assert.equal(postPr83.scope,'source-and-additive-index-unsealed');
+assert.equal(postPr83.productionPackageSeal,false);
+assert.deepEqual(postPr83.allowedPaths,['migrations/0026_license_pass_reservation_license_lookup.sql','server/license-pass-group-overrides.mjs','server/license-pass-inventory.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
+assert.deepEqual(postPr83.addedRuntimeFiles,['server/license-pass-group-overrides.mjs']);
+assert.deepEqual(postPr83.addedMigrations,[{path:'migrations/0026_license_pass_reservation_license_lookup.sql',sha256:'9498674f0da47a518ada10360ab0607ee3edcb5c9f5fad3939bafd697471bbce'}]);
+for(const migration of postPr83.addedMigrations) {
+ const bytes=readFileSync(new URL('../'+migration.path,import.meta.url));
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),migration.sha256,'the additive lookup index migration is pinned by exact bytes');
+}
 for (const [entry,graph] of Object.entries(manifest.graphs)) {
  test('preserves legacy source graph except the pinned License Pass delta '+entry,()=>{
   const expected={...graph};
@@ -80,7 +93,13 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(scalable.graphs[entry]??{})) {
    assert.ok(scalable.allowedPaths.includes(path),'scalable inventory changes stay within the owner-bound pass runtime');
    assert.equal(expected[path]??null,change.before,'scalable inventory delta starts from the current reviewed replay/main source');
-   assert.equal(change.after,localGraph(root,entry)[path],'scalable delta binds the exact local candidate bytes');
+   assert.match(change.after,/^[0-9a-f]{64}$/,'historical scalable delta records the exact PR83 runtime bytes');
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(postPr83.graphs[entry]??{})) {
+   assert.ok(postPr83.allowedPaths.includes(path),'post-PR83 follow-up delta stays within the reviewed License Pass runtime');
+   assert.equal(expected[path]??null,change.before,'post-PR83 delta binds the exact merged source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'post-PR83 delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
