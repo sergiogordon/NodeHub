@@ -2,8 +2,9 @@ import { createSupportBrain } from "./support-brain.mjs";
 import { createOpenAIResponsesProvider } from "./support-providers/openai-responses.mjs";
 import { createDeterministicDraftProvider } from "./support-brain.mjs";
 import { createSupportDecisionLayer } from "./typesafe-jev.mjs";
-import { polishUloReplyDraft, ULO_REPLY_STYLE_GUIDE } from "./ulo-reply-style.mjs";
+import { lintUloReplyDraft, polishUloReplyDraft } from "./ulo-reply-style.mjs";
 import { uloReplySupportPolicyPack } from "./ulo-reply-policy.mjs";
+import { buildUloReplyEvidenceFromTarget, uloReplyMetricsOperatorGuidance } from "./ulo-reply-license-metrics.mjs";
 
 function draftBodyFromPrepare(result) {
   if (!result?.draft) return null;
@@ -15,7 +16,9 @@ function draftBodyFromPrepare(result) {
 function withPolishedDraft(result) {
   const body = draftBodyFromPrepare(result);
   if (!body) return result;
-  return { ...result, draft: polishUloReplyDraft(body) };
+  const draft = polishUloReplyDraft(body);
+  const lint = lintUloReplyDraft(draft);
+  return { ...result, draft, uloReplyStyleLint: lint };
 }
 
 export function extractUloReplyDraftBody(prepared) {
@@ -36,6 +39,7 @@ export function createUloReplyDraftPreparer({
   openAiApiKey = null,
   decisionLayer = null,
   draftProviderOverride = null,
+  loadLicenseMetrics = null,
   now = Date.now,
 } = {}) {
   if (!store || typeof supportBrainThreadInput !== "function") throw new Error("ULO_REPLY_BRAIN_INVALID");
@@ -75,8 +79,18 @@ export function createUloReplyDraftPreparer({
   }
 
   return async function prepareUloReplyDraft({ session, target, conversation, threadId }) {
-    const input = supportBrainThreadInput(session, target, conversation, { threadId });
-    input.guidance = ULO_REPLY_STYLE_GUIDE.slice(0, 500);
+    let metrics = null;
+    if (typeof loadLicenseMetrics === "function" && target?.licenseId) {
+      try {
+        metrics = await loadLicenseMetrics(session, { licenseId: target.licenseId });
+      } catch {
+        metrics = null;
+      }
+    }
+    const evidence = buildUloReplyEvidenceFromTarget(target, metrics);
+    const metricsGuidance = uloReplyMetricsOperatorGuidance(metrics);
+    const input = supportBrainThreadInput(session, target, conversation, { threadId, evidence });
+    input.guidance = metricsGuidance ? metricsGuidance.slice(0, 1200) : null;
     const { draftProvider, policyPack } = await resolveDraftProvider(session, input.messages);
     const brain = createSupportBrain({
       store,

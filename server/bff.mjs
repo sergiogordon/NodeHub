@@ -1744,6 +1744,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
     ? createUloReplyDraftPreparer({
       store: supportBrainStore,
       supportBrainThreadInput,
+      loadLicenseMetrics: liveData.readOwnedLicenseUloMetrics,
       lunaSettings: selfServiceLuna ? lunaSettings : null,
       lunaKnowledge: knowledgeStore ? lunaKnowledge : null,
       retrieveKnowledge,

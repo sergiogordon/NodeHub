@@ -3,13 +3,14 @@ import test from "node:test";
 import { createUloReplyDraftPreparer, extractUloReplyDraftBody } from "./ulo-reply-brain.mjs";
 import { createInMemorySupportBrainStore } from "./support-brain.mjs";
 import { uloReplySupportPolicyPack, uloReplySupportSkillChunkCount } from "./ulo-reply-policy.mjs";
-import { polishUloReplyDraft } from "./ulo-reply-style.mjs";
+import { lintUloReplyDraft, polishUloReplyDraft } from "./ulo-reply-style.mjs";
+import { uloReplyMetricsOperatorGuidance } from "./ulo-reply-license-metrics.mjs";
 
 const TENANT = "acct_" + "b".repeat(32);
 const SESSION = { tenantId: TENANT, subjectId: "op-1" };
 const NOW = Date.parse("2026-10-15T14:00:00.000Z");
 
-function supportBrainThreadInput(_session, _target, conversation) {
+function supportBrainThreadInput(_session, _target, conversation, { evidence = null } = {}) {
   const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
   return {
     tenantId: TENANT,
@@ -23,7 +24,7 @@ function supportBrainThreadInput(_session, _target, conversation) {
       senderUserId: message.senderUserId ?? "ulo-1",
       isMine: false,
     })),
-    evidence: { accountState: "messaging_eligible" },
+    evidence: evidence ?? { accountState: "messaging_eligible" },
   };
 }
 
@@ -61,7 +62,7 @@ test("fixture draft: uptime shows 0%", async () => {
     supportBrainThreadInput,
     now: () => NOW + 60_000,
     draftProviderOverride: mockModelProvider(
-      "Hey, I hear you — that 0% uptime line is frustrating when you have been keeping the app open. Keep it running in the background, check battery settings, and confirm the license is still bound. I cannot promise a fix timeline.",
+      "Hey, that's frustrating when the app looks open but uptime still shows 0%. Keep it running in the background, turn off battery optimization, and double-check the license is bound on this phone. I can walk you through those steps if you want!",
     ),
   });
   const result = await prepare({
@@ -74,6 +75,7 @@ test("fixture draft: uptime shows 0%", async () => {
   assert.ok(body);
   assert.ok(!body.includes("\u2014"));
   assert.match(body, /uptime|background|battery/i);
+  assert.equal(lintUloReplyDraft(body).ok, true);
 });
 
 test("fixture draft: slow earnings", async () => {
@@ -82,8 +84,14 @@ test("fixture draft: slow earnings", async () => {
     store,
     supportBrainThreadInput,
     now: () => NOW + 60_000,
+    loadLicenseMetrics: async () => ({
+      licenseId: "lic-1",
+      readAt: new Date(NOW).toISOString(),
+      uptime7d: 0.35,
+      ups7dMicros: 900_000,
+    }),
     draftProviderOverride: mockModelProvider(
-      "Thanks for checking in — slow weeks happen when demand is light. Rewards vary with uptime, tasks, and location, so there is no fixed daily amount. Keep stable internet, leave the app running, and tell me which day looked off if you want to narrow it down.",
+      "Hey! I noticed you've been averaging about 35% uptime this past week, and uptime's one of the biggest drivers of rewards. Try keeping the app open in the background on stable Wi-Fi. Want me to help with battery saver settings?",
     ),
   });
   const result = await prepare({
@@ -94,8 +102,10 @@ test("fixture draft: slow earnings", async () => {
   });
   const body = extractUloReplyDraftBody(result);
   assert.ok(body);
-  assert.match(body, /reward|demand|uptime/i);
+  assert.match(body, /35%|uptime|rewards/i);
   assert.ok(!body.includes("\u2014"));
+  assert.equal(lintUloReplyDraft(body).ok, true);
+  assert.match(uloReplyMetricsOperatorGuidance({ licenseId: "lic-1", readAt: "t", uptime7d: 0.35 }), /Never quote 30-day/);
 });
 
 test("fixture draft: greeting", async () => {
@@ -104,7 +114,7 @@ test("fixture draft: greeting", async () => {
     store,
     supportBrainThreadInput,
     now: () => NOW + 60_000,
-    draftProviderOverride: mockModelProvider("Hi! Good to hear from you — what can I help you with today?"),
+    draftProviderOverride: mockModelProvider("Hi! Good to hear from you. What can I help you with today?"),
   });
   const result = await prepare({
     session: SESSION,
