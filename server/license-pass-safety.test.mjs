@@ -204,6 +204,41 @@ for (const kind of ["memory", "d1"]) test(`${kind}: wallet refresh refills newly
   } finally { h.close(); }
 });
 
+for (const kind of ["memory", "d1"]) test(`${kind}: inventory above 10,000 candidates remains usable and refills around an issued lock`, async () => {
+  const h = harness(kind, { licenseCount: 10_001, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
+  try {
+    const p = await walletPass(h, { inventoryLimit: 1 });
+    assert.equal(p.opened.inventory.ready, true);
+    assert.equal(p.opened.inventory.availableCount, 1);
+
+    const issued = await request(h, { widgetId: p.widget.widgetId, token: p.token }, `large-inventory-${kind}`);
+    const [reservation] = await h.store.listReservations(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    const consumedLicenseId = reservation.licenseId;
+    assert.equal(reservation.state, "assigned");
+    assert.equal(issued.data.leaseCode, `SYNTHETIC-CODE-${consumedLicenseId}`);
+
+    // Keep the provider snapshot above the old 10,000-row lock lookup limit,
+    // while making the issued row ineligible and introducing one replacement.
+    for (const row of h.rows.values()) row.isLeased = true;
+    h.rows.set("zz-synthetic-large-refill", {
+      id: "zz-synthetic-large-refill",
+      ownerWalletAddress: OWNER_WALLET,
+      isLeased: false,
+      isBound: false,
+      flagged: false,
+      inTransit: false,
+    });
+
+    const refreshed = await change(h, p.widget, "refresh-pool");
+    assert.equal(refreshed.inventory.ready, true, "complete large lock lookups do not fail closed at 10,000 candidates");
+    assert.equal(refreshed.inventory.availableCount, 1);
+    const pool = await h.store.listPool(ACCOUNT, { widgetId: p.widget.widgetId, limit: 10 });
+    assert.equal(pool.find(row => row.licenseId === consumedLicenseId).state, "assigned", "the issued allocation stays locked after refill");
+    assert.equal(pool.find(row => row.licenseId === "zz-synthetic-large-refill").state, "available");
+    assert.equal(creates(h).length, 1, "read-only refill never creates a second provider lease");
+  } finally { h.close(); }
+});
+
 for (const kind of ["memory", "d1"]) test(`${kind}: consuming a wallet row keeps its allocation locked while refill restores the selection ceiling`, async () => {
   const h = harness(kind, { licenseCount: 2, env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" } });
   try {
@@ -234,6 +269,32 @@ for (const kind of ["memory", "d1"]) test(`${kind}: consuming a wallet row keeps
     assert.equal(pool.filter(row => row.state === "available").length, 2);
     assert.equal(await h.store.countAdmissions(ACCOUNT, p.widget.widgetId), 1, "refill does not turn inventory capacity into a lifetime admission counter");
     assert.equal(creates(h).length, 1, "refresh does not create another provider lease");
+  } finally { h.close(); }
+});
+
+for (const kind of ["memory", "d1"]) test(`${kind}: tenant-wide durable locks are excluded before the wallet inventory ceiling`, async () => {
+  const h = harness(kind, {
+    licenseCount: 2,
+    env: { NODEHUB_LICENSE_PASS_SCALABLE_ENABLED: "1" },
+  });
+  try {
+    const first = await walletPass(h, { name: "First bounded wallet dispenser", inventoryLimit: 1 });
+    await request(h, { widgetId: first.widget.widgetId, token: first.token }, "ceiling-first-widget");
+    const [firstReservation] = await h.store.listReservations(ACCOUNT, { widgetId: first.widget.widgetId, limit: 10 });
+    assert.equal(firstReservation.licenseId, "synthetic-0");
+    assert.equal(firstReservation.state, "assigned");
+
+    // The provider snapshot deliberately still reports synthetic-0 as
+    // unleased. Its durable issued allocation in another widget must be
+    // excluded before limit=1 is applied, otherwise the usable replacement is
+    // crowded out and cannot refill this dispenser.
+    const second = await walletPass(h, { name: "Second bounded wallet dispenser", inventoryLimit: 1 });
+    const secondPool = await h.store.listPool(ACCOUNT, { widgetId: second.widget.widgetId, limit: 10 });
+    assert.deepEqual(secondPool.map(row => row.licenseId), ["synthetic-1"]);
+    await request(h, { widgetId: second.widget.widgetId, token: second.token }, "ceiling-second-widget");
+    const [secondReservation] = await h.store.listReservations(ACCOUNT, { widgetId: second.widget.widgetId, limit: 10 });
+    assert.equal(secondReservation.licenseId, "synthetic-1");
+    assert.equal(creates(h).length, 2);
   } finally { h.close(); }
 });
 

@@ -259,6 +259,239 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.equal(held.reservedUntil, fixedStamp(15 * 60_000));
   });
 
+  it("lists tenant-scoped reserved, issued, and ambiguous license locks, including legacy issued history", async () => {
+    const { db, store } = freshStore();
+    let claimSeed = 200;
+    async function addReservation(tenantId, reservationId, licenseId, state = "reserved") {
+      const suffix = reservationId.slice("reservation_".length);
+      const widgetId = tenantId === TENANT_A ? "widget_alpha_1" : "widget_beta_1";
+      const reservation = reservationOf(tenantId, reservationId, widgetId, {
+        entryId: `entry_${suffix}`,
+        licenseId,
+        claimHash: hex(claimSeed++),
+        state,
+        leaseCode: state === "assigned" ? "legacy-issued-lease-code" : null,
+      });
+      await store.insertReservation({
+        reservation,
+        job: jobOf(tenantId, `job_${suffix}`, reservationId),
+      });
+      return reservation;
+    }
+
+    const reserved = await addReservation(TENANT_A, "reservation_lock_reserved", licenseOf("lock-reserved"));
+    const issued = await addReservation(TENANT_A, "reservation_lock_issued", licenseOf("lock-issued"), "assigned");
+    const ambiguous = await addReservation(TENANT_A, "reservation_lock_ambiguous", licenseOf("lock-ambiguous"));
+    assert.equal(await store.updateAllocation({
+      tenantId: TENANT_A,
+      reservationId: ambiguous.reservationId,
+      state: "ambiguous",
+      reason: "PROVIDER_OUTCOME_AMBIGUOUS",
+      updatedAt: fixedStamp(1000),
+    }), true);
+
+    const safe = await addReservation(TENANT_A, "reservation_lock_safe", licenseOf("lock-safe"));
+    assert.equal(await store.updateReservation({ reservationId: safe.reservationId, state: "released", leaseCode: null, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.updateAllocation({
+      tenantId: TENANT_A,
+      reservationId: safe.reservationId,
+      state: "failed_safe",
+      reason: "TARGET_READ_UNAVAILABLE",
+      updatedAt: fixedStamp(1000),
+    }), true);
+
+    const released = await addReservation(TENANT_A, "reservation_lock_released", licenseOf("lock-released"));
+    assert.equal(await store.updateReservation({ reservationId: released.reservationId, state: "released", leaseCode: null, updatedAt: fixedStamp(1000) }), true);
+    assert.equal(await store.updateAllocation({
+      tenantId: TENANT_A,
+      reservationId: released.reservationId,
+      state: "released",
+      reason: "RESERVATION_RELEASED",
+      updatedAt: fixedStamp(1000),
+    }), true);
+
+    // Assigned reservations from before the allocation sidecar remain locks,
+    // even if there is no allocation row to join yet. Their pool row carries
+    // the durable assigned state and uses the existing tenant/license index.
+    const legacy = await addReservation(TENANT_A, "reservation_lock_legacy", licenseOf("lock-legacy"), "assigned");
+    await store.addPoolEntries([poolEntry("lock-legacy", { entryId: legacy.entryId, licenseId: legacy.licenseId })]);
+    await db.prepare("UPDATE license_pass_pool SET state = 'assigned' WHERE tenant_id = ? AND entry_id = ?")
+      .bind(TENANT_A, legacy.entryId)
+      .run();
+    await db.prepare("DELETE FROM license_pass_allocations WHERE tenant_id = ? AND reservation_id = ?")
+      .bind(TENANT_A, legacy.reservationId)
+      .run();
+
+    const otherTenant = await addReservation(TENANT_B, "reservation_lock_other", licenseOf("lock-other"), "assigned");
+    const candidates = [reserved.licenseId, issued.licenseId, ambiguous.licenseId, safe.licenseId, released.licenseId, legacy.licenseId, otherTenant.licenseId];
+
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), [
+      ambiguous.licenseId,
+      issued.licenseId,
+      legacy.licenseId,
+      reserved.licenseId,
+    ].sort());
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: [otherTenant.licenseId] }), []);
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_B, { licenseIds: [otherTenant.licenseId] }), [otherTenant.licenseId]);
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: [] }), []);
+  });
+
+  it("reads more than 100,000 lock candidates in bounded D1 batches and returns a fresh result after the lock revision changes", async () => {
+    const { db, store } = freshStore();
+    const lock = await store.insertReservation({
+      reservation: reservationOf(TENANT_A, "reservation_revision_lock", "widget_alpha_1", {
+        entryId: "entry-revision-lock",
+        licenseId: licenseOf("revision-lock"),
+        claimHash: hex(230),
+      }),
+      job: jobOf(TENANT_A, "job_revision_lock", "reservation_revision_lock"),
+    });
+    assert.equal(lock.inserted, true);
+
+    // This crosses the 20-statement request batch boundary while executing the
+    // JSON-expanded candidates in real SQLite. D1 sees one JSON bind and two
+    // tenant binds per query.
+    const candidates = Array.from({ length: 100_000 }, (_, index) => licenseOf(index)).concat(licenseOf("revision-lock"));
+    const batchSizes = [];
+    const lockQueryBindingCounts = [];
+    let candidateCount = 0;
+    let maxCandidateGroup = 0;
+    let maxJsonBytes = 0;
+    const encoder = new TextEncoder();
+    const originalBatch = db.batch.bind(db);
+    db.batch = async statements => {
+      batchSizes.push(statements.length);
+      for (const statement of statements) {
+        if (statement.__sql.includes("WITH candidates")) {
+          lockQueryBindingCounts.push(statement.__params.length);
+          const group = JSON.parse(statement.__params[0]);
+          candidateCount += group.length;
+          maxCandidateGroup = Math.max(maxCandidateGroup, group.length);
+          maxJsonBytes = Math.max(maxJsonBytes, encoder.encode(statement.__params[0]).byteLength);
+          assert.deepEqual(statement.__params.slice(1), [TENANT_A, TENANT_A]);
+        }
+      }
+      return originalBatch(statements);
+    };
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), [licenseOf("revision-lock")]);
+    assert.deepEqual(batchSizes, [20, 1], "D1 request batches stay bounded while the complete candidate set is queried");
+    assert.equal(lockQueryBindingCounts.length, 21);
+    assert.ok(lockQueryBindingCounts.every(count => count === 3), "each query binds one JSON list and two tenant IDs");
+    assert.equal(candidateCount, candidates.length);
+    assert.equal(maxCandidateGroup, 5_000);
+    assert.ok(maxJsonBytes <= 1_950_000, "every candidate JSON value stays below D1's string limit with headroom");
+
+    let failedBatchCount = 0;
+    db.batch = async statements => {
+      failedBatchCount += 1;
+      if (failedBatchCount === 2) throw new Error("LOCK_LOOKUP_LATE_BATCH_FAILED");
+      return originalBatch(statements);
+    };
+    await assert.rejects(
+      store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }),
+      { message: "LOCK_LOOKUP_LATE_BATCH_FAILED" },
+      "a later chunk failure rejects the whole lock snapshot rather than returning partial results",
+    );
+    assert.equal(failedBatchCount, 2);
+    db.batch = originalBatch;
+
+    assert.equal(await store.updateReservation({
+      reservationId: "reservation_revision_lock",
+      state: "expired",
+      leaseCode: null,
+      updatedAt: fixedStamp(1000),
+    }), true);
+    assert.equal(await store.updateAllocation({
+      tenantId: TENANT_A,
+      reservationId: "reservation_revision_lock",
+      state: "released",
+      reason: "RESERVATION_EXPIRED",
+      updatedAt: fixedStamp(1000),
+    }), true);
+    batchSizes.length = 0;
+    candidateCount = 0;
+    db.batch = async statements => {
+      batchSizes.push(statements.length);
+      for (const statement of statements) {
+        if (statement.__sql.includes("WITH candidates")) candidateCount += JSON.parse(statement.__params[0]).length;
+      }
+      return originalBatch(statements);
+    };
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), [], "the next lock snapshot exposes the freed inventory slot");
+    assert.deepEqual(batchSizes, [20, 1]);
+    assert.equal(candidateCount, candidates.length);
+  });
+
+  it("prepares only the current D1 batch before the next candidate keys are requested", async () => {
+    const { db, store } = freshStore();
+    let generated = 0;
+    function* candidates() {
+      for (let index = 0; index < 101_001; index += 1) {
+        generated += 1;
+        yield licenseOf(index);
+      }
+    }
+    const generatedAtBatch = [];
+    const originalBatch = db.batch.bind(db);
+    db.batch = async statements => {
+      generatedAtBatch.push(generated);
+      assert.ok(statements.length <= 20);
+      return originalBatch(statements);
+    };
+
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates() }), []);
+    assert.deepEqual(generatedAtBatch, [100_000, 101_001]);
+  });
+
+  it("keeps maximum-length Unicode candidate lists below D1's string bind limit", async () => {
+    const { db, store } = freshStore();
+    const candidates = Array.from({ length: 1_000 }, (_, index) => `${String(index).padStart(3, "0")}-${"界".repeat(120)}`);
+    let candidateJsonBytes = 0;
+    db.batch = async statements => {
+      assert.equal(statements.length, 1);
+      candidateJsonBytes = Math.max(...statements.map(statement => new TextEncoder().encode(statement.__params[0]).byteLength));
+      return [{ results: [] }];
+    };
+
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), []);
+    assert.ok(candidateJsonBytes <= 1_950_000, "every valid candidate JSON bind stays below the configured UTF-8 budget");
+  });
+
+  it("uses candidate-keyed indexes for a 1,000-license lookup with a populated tenant pool", async () => {
+    const { db, store } = freshStore();
+    const unrelated = Array.from({ length: 2_000 }, (_, index) => poolEntry(100_000 + index, {
+      licenseId: licenseOf(100_000 + index),
+    }));
+    await store.addPoolEntries(unrelated);
+    await db.prepare("ANALYZE").run();
+
+    const candidates = Array.from({ length: 1_000 }, (_, index) => licenseOf(200_000 + index));
+    const originalBatch = db.batch.bind(db);
+    let queryPlan = [];
+    db.batch = async statements => {
+      assert.equal(statements.length, 1, "the target 1,000-candidate inventory uses one lookup statement");
+      const statement = statements[0];
+      queryPlan = (await db.prepare(`EXPLAIN QUERY PLAN ${statement.__sql}`).bind(...statement.__params).all())
+        .results.map(row => row.detail);
+      return originalBatch(statements);
+    };
+
+    assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), []);
+    assert.ok(queryPlan.some(detail => /SEARCH p USING INDEX license_pass_pool_license \(tenant_id=\? AND license_id=\?\)/.test(detail)), queryPlan.join("\n"));
+    assert.ok(queryPlan.some(detail => /SEARCH r USING COVERING INDEX license_pass_reservations_license \(tenant_id=\? AND license_id=\?\)/.test(detail)), queryPlan.join("\n"));
+    assert.ok(queryPlan.some(detail => /SEARCH a EXISTS USING INDEX .* \(tenant_id=\? AND reservation_id=\?\)/.test(detail)), queryPlan.join("\n"));
+    assert.equal(queryPlan.some(detail => /SCAN (?:license_pass_pool|license_pass_reservations|license_pass_allocations)/.test(detail)), false, queryPlan.join("\n"));
+  });
+
+  it("surfaces durable-lock query failures so inventory selection can fail closed", async () => {
+    const { db, store } = freshStore();
+    db.batch = async () => { throw new Error("LOCK_LOOKUP_FAILED"); };
+    await assert.rejects(
+      store.listLockedLicenseIds(TENANT_A, { licenseIds: [licenseOf("lock-query-failure")] }),
+      { message: "LOCK_LOOKUP_FAILED" },
+    );
+  });
+
   it("keeps configured membership separate from current allocatability and preserves entry identity", async () => {
     const { store } = freshStore();
     const first = poolEntry("membership", { entryId: "entry-membership-old" });
