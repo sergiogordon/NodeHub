@@ -54,7 +54,7 @@ export function uloReplyMetricsOperatorGuidance(metrics) {
     const pct = formatUptimePercent(metrics.uptime7d);
     parts.push(
       `Verified 7-day uptime for this license only is ${pct} (statistics.license-performance, read ${metrics.readAt}).`,
-      "For earnings or uptime questions, mention that figure naturally in your own words (for example noticing they're around that level this past week and that uptime is a big driver of rewards). Vary the wording every time. Never quote 30-day uptime or any window other than the past week for uptime.",
+      "For earnings or uptime questions, mention that figure naturally in your own words (for example 'Looks like you've been at about 35% uptime this past week' and that uptime is a big driver of rewards). Never say 'The verified uptime reading for your license was…'. Vary the wording every time. Never quote 30-day uptime or any window other than the past week for uptime.",
     );
     const nudge = uloReplyUptimeNudge(metrics.uptime7d);
     if (nudge) parts.push(nudge);

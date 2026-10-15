@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyContractions,
+  draftRepeatsOperatorQuotedPercent,
+  extractPercentFigures,
   isFirstUloOperatorReply,
+  isLightweightInboundIssue,
   lintUloReplyDraft,
   normalizeUloReplyTypography,
+  operatorQuotedPercentsInThread,
   polishUloReplyDraft,
   replaceEmEnDashes,
   sentenceCount,
@@ -65,4 +69,52 @@ test("style guide documents three-part structure", () => {
   assert.match(ULO_REPLY_STYLE_GUIDE, /encouraging close/i);
   assert.match(ULO_REPLY_STYLE_GUIDE, /First operator reply/i);
   assert.match(ULO_REPLY_STYLE_GUIDE, /Follow-up/i);
+});
+
+test("sympathy lint accepts empathy phrasing like a little confusing", () => {
+  const sample =
+    "Thanks for reaching out! Switching phones can be a little confusing. Bind the license on this device and keep the app open. Happy to walk you through it!";
+  assert.equal(lintUloReplyDraft(sample, { isFirstReply: true }).ok, true);
+});
+
+test("lightweight greeting skips sympathy requirement", () => {
+  const greetingReply =
+    "Thanks for saying hi! What can I help you with today? I'm glad to jump in whenever you need.";
+  assert.equal(
+    lintUloReplyDraft(greetingReply, { isFirstReply: true, inboundIssueLightweight: true }).ok,
+    true,
+  );
+  assert.ok(isLightweightInboundIssue("Hi there, can you help me with a quick question?"));
+});
+
+test("follow-up lint flags repeating operator-quoted uptime percent", () => {
+  const thread = [
+    { senderUserId: "ulo-1", body: "Still stuck" },
+    { senderUserId: "op-1", isMine: true, body: "You're around 0% uptime this past week." },
+  ];
+  assert.deepEqual(operatorQuotedPercentsInThread(thread, "op-1"), ["0%"]);
+  const badFollowUp =
+    "Hey! You're still at about 0% uptime. Try Wi-Fi again. You've got this, and I'm here if you need me!";
+  assert.ok(draftRepeatsOperatorQuotedPercent(badFollowUp, ["0%"]));
+  assert.ok(
+    lintUloReplyDraft(badFollowUp, { isFirstReply: false, operatorQuotedPercents: ["0%"] }).issues.includes(
+      "repeats_operator_quoted_figure",
+    ),
+  );
+  const goodFollowUp =
+    "Hey! Good on you for trying those steps. Double-check battery optimization and confirm the license is active on this phone. I'm here if you want to troubleshoot live!";
+  assert.equal(
+    lintUloReplyDraft(goodFollowUp, { isFirstReply: false, operatorQuotedPercents: ["0%"] }).ok,
+    true,
+  );
+});
+
+test("stiff verified uptime reading fails lint", () => {
+  const stiff =
+    "Thanks for reaching out! The verified uptime reading for your license was 0% this past week. Keep the app open. Happy to help!";
+  assert.ok(lintUloReplyDraft(stiff, { isFirstReply: true }).issues.includes("stiff_uptime_phrasing"));
+});
+
+test("extractPercentFigures normalizes spacing", () => {
+  assert.deepEqual(extractPercentFigures("about 35 % and 0%"), ["35%", "0%"]);
 });

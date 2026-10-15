@@ -7,7 +7,7 @@ export const ULO_REPLY_MAX_SENTENCES = 5;
 export const ULO_REPLY_TONE_REVIEW_EXTRA = Object.freeze([
   `ULO reply automation tone_review: the final customerDraft must be at most ${ULO_REPLY_MAX_SENTENCES} short sentences.`,
   "Structure: (1) opener per thread position, (2) helpful answer, (3) always end on an encouraging remark.",
-  "First operator reply in the thread: thank them for reaching out and show sympathy before the answer. Follow-up: skip the thank-you, use only a brief warm opener.",
+  "First operator reply in the thread: thank them for reaching out and show sympathy or empathy before the answer (plain greetings or empty 'quick question?' threads can skip sympathy). Follow-up: skip the thank-you, use only a brief warm opener; do not repeat uptime % figures the operator already quoted.",
   "No semicolons. No cold openers like 'Your uptime was…'. Straight ASCII apostrophes in contractions.",
 ].join(" "));
 
@@ -43,6 +43,28 @@ Reply: Your 30-day uptime average is 35%. Per policy, rewards correlate with upt
 BAD (em dash, corporate):
 Customer: Withdrawal still pending.
 Reply: Thanks for your patience — we are reviewing queue times and will update you accordingly.
+
+BAD (stiff verified uptime reading):
+Customer: Why is my uptime so low?
+Reply: The verified uptime reading for your license was 0% for the past week. Please keep the app running.
+
+GOOD (natural 7-day uptime phrasing):
+Customer: Why is my uptime so low?
+Reply: Thanks for reaching out! I know that's frustrating to see. Looks like you've been at about 35% uptime this past week, and that's a big driver of rewards. Try keeping the app open in the background. Happy to walk through battery settings with you!
+
+GOOD (first reply, empathy without saying sorry):
+Customer: I switched phones and I'm lost.
+Reply: Thanks for reaching out! Switching phones can be a little confusing. Make sure the license is bound on this device and the app stays open in the background. I'm glad to walk you through it step by step!
+
+BAD (follow-up repeats operator's uptime figure):
+Operator earlier: You're around 0% uptime this past week.
+Customer: I did that, still stuck.
+Reply: Hey! You're still at about 0% uptime this week. Try Wi-Fi again. You've got this!
+
+GOOD (follow-up adds a new tip, no repeat %):
+Operator earlier: You're around 0% uptime this past week.
+Customer: I did that, still stuck.
+Reply: Hey! Good on you for sticking with it. Next, double-check battery optimization is off for the app and confirm the license shows active on this phone. I'm here if you want to troubleshoot live.
 `.trim());
 
 export const ULO_REPLY_STYLE_GUIDE = Object.freeze([
@@ -55,7 +77,8 @@ export const ULO_REPLY_STYLE_GUIDE = Object.freeze([
   `About ${ULO_REPLY_MAX_SENTENCES} short sentences max. Never open cold with bare 'Your uptime…' or 'Your withdrawal…'.`,
   "Never use em dashes, en dashes, or semicolons.",
   "No hedgy robot lines, 'please email' checklists, or 'please be advised'.",
-  "Uptime: verified 7-day (past week) only when supplied; never 30-day uptime figures.",
+  "Uptime: verified 7-day (past week) only when supplied; never 30-day uptime figures. Say it like a human ('Looks like you've been at about 35% uptime this past week'), never stiff lines like 'The verified uptime reading for your license was…'.",
+  "Follow-up replies: if the operator already quoted a percentage in the thread, do not repeat that figure; add a new useful troubleshoot tip instead.",
   "Follow CCV support skill boundaries: no guaranteed payouts, fixes, or timelines.",
   ULO_REPLY_STYLE_FEW_SHOTS,
 ].join(" "));
@@ -102,7 +125,13 @@ const STIFF_PHRASES = [
 ];
 
 const THANK_YOU = /\bthank(s| you)\b/i;
-const SYMPATHY = /\b(sorry|understand|hear you|frustrating|frustrated|annoying|rough|tough|wondering|i get why|i know)\b/i;
+const SYMPATHY =
+  /\b(sorry|understand|hear you|frustrating|frustrated|annoying|rough|tough|wondering|i get why|i know|confusing|tricky|can be a little|totally get|makes sense|i get it|a little confusing|bit confusing)\b/i;
+
+const STIFF_UPTIME = /\bverified uptime reading\b/i;
+
+const LIGHT_GREETING_ONLY =
+  /^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening))(?:\s+there)?[!.,?\s]*$/i;
 const ENCOURAGING_CLOSE = /\b(happy to|glad to|want me to|here for you|you've got this|you can do|we can sort|together|rooting|cheer|walk you through|help you|i'm here|let's|you've been patient)\b/i;
 
 const FLAT_OPENER = /^Your (uptime|rewards|withdrawal)\b/i;
@@ -130,11 +159,69 @@ export function isFirstUloOperatorReply(messages, operatorSubjectId) {
   return true;
 }
 
-export function uloReplyThreadStructureGuidance({ isFirstReply } = {}) {
-  if (isFirstReply) {
-    return "Thread position: FIRST operator reply in this conversation. Open with thanks for reaching out plus sympathy, then answer, then an encouraging close.";
+export function extractPercentFigures(text) {
+  if (typeof text !== "string" || !text) return [];
+  const matches = text.match(/\b\d{1,3}(?:\.\d+)?\s*%/g) ?? [];
+  return [...new Set(matches.map(match => match.replace(/\s+/g, "").toLowerCase()))];
+}
+
+export function operatorQuotedPercentsInThread(messages, operatorSubjectId) {
+  const list = Array.isArray(messages) ? messages : [];
+  const percents = new Set();
+  for (const message of list) {
+    const isOperator =
+      message?.isMine === true || (operatorSubjectId && message?.senderUserId === operatorSubjectId);
+    if (!isOperator) continue;
+    for (const figure of extractPercentFigures(message?.body ?? "")) percents.add(figure);
   }
-  return "Thread position: FOLLOW-UP (operator already replied earlier). Do not repeat a formal thank-you for reaching out; use a brief warm opener, then answer, then an encouraging close.";
+  return [...percents];
+}
+
+export function draftRepeatsOperatorQuotedPercent(draft, operatorQuotedPercents) {
+  if (!Array.isArray(operatorQuotedPercents) || !operatorQuotedPercents.length) return false;
+  const quoted = new Set(operatorQuotedPercents.map(p => p.toLowerCase()));
+  return extractPercentFigures(draft).some(figure => quoted.has(figure));
+}
+
+export function latestInboundMessageBody(messages, operatorSubjectId) {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const message = list[index];
+    const isOperator =
+      message?.isMine === true || (operatorSubjectId && message?.senderUserId === operatorSubjectId);
+    if (!isOperator && typeof message?.body === "string") return message.body;
+  }
+  return "";
+}
+
+export function isLightweightInboundIssue(body) {
+  const text = typeof body === "string" ? body.trim() : "";
+  if (!text) return true;
+  if (LIGHT_GREETING_ONLY.test(text)) return true;
+  if (/\bquick question\b/i.test(text) && text.length < 160) {
+    if (!/\b(uptime|withdrawal|earnings|license|reward|payout|0%|percent)\b/i.test(text)) return true;
+  }
+  if (
+    text.length < 100 &&
+    /^(?:hi|hello|hey)\b/i.test(text) &&
+    /\b(help|question)\b/i.test(text) &&
+    !/\b(uptime|withdrawal|earnings|license|reward|payout)\b/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function uloReplyThreadStructureGuidance({ isFirstReply, operatorQuotedPercents = [] } = {}) {
+  if (isFirstReply) {
+    return "Thread position: FIRST operator reply in this conversation. Open with thanks for reaching out plus sympathy or empathy, then answer, then an encouraging close. Plain greetings or vague 'quick question?' messages can skip sympathy if you move straight to a warm helpful answer.";
+  }
+  let guidance =
+    "Thread position: FOLLOW-UP (operator already replied earlier). Do not repeat a formal thank-you for reaching out; use a brief warm opener, then answer, then an encouraging close.";
+  if (operatorQuotedPercents.length) {
+    guidance += ` Do not repeat these figures already quoted in the thread: ${operatorQuotedPercents.join(", ")}. Offer a new useful troubleshoot tip instead.`;
+  }
+  return guidance;
 }
 
 export function normalizeUloReplyTypography(text) {
@@ -203,7 +290,10 @@ function closingText(text) {
   return sentences[sentences.length - 1] ?? "";
 }
 
-export function lintUloReplyDraft(text, { isFirstReply = true } = {}) {
+export function lintUloReplyDraft(
+  text,
+  { isFirstReply = true, inboundIssueLightweight = false, operatorQuotedPercents = [] } = {},
+) {
   const normalized = normalizeUloReplyTypography(text);
   const issues = [];
   if (typeof text !== "string" || !text.trim()) {
@@ -218,9 +308,12 @@ export function lintUloReplyDraft(text, { isFirstReply = true } = {}) {
   if (isFirstReply) {
     const open = openingText(normalized, 2);
     if (!THANK_YOU.test(open)) issues.push("missing_first_reply_thanks");
-    if (!SYMPATHY.test(open)) issues.push("missing_first_reply_sympathy");
+    if (!inboundIssueLightweight && !SYMPATHY.test(open)) issues.push("missing_first_reply_sympathy");
+  } else if (draftRepeatsOperatorQuotedPercent(normalized, operatorQuotedPercents)) {
+    issues.push("repeats_operator_quoted_figure");
   }
   if (!ENCOURAGING_CLOSE.test(closingText(normalized))) issues.push("missing_encouraging_close");
+  if (STIFF_UPTIME.test(normalized)) issues.push("stiff_uptime_phrasing");
   for (const pattern of MISSING_CONTRACTION_PATTERNS) {
     if (pattern.test(normalized)) {
       issues.push("missing_contractions");

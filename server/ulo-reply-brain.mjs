@@ -4,7 +4,10 @@ import { createDeterministicDraftProvider } from "./support-brain.mjs";
 import { createSupportDecisionLayer } from "./typesafe-jev.mjs";
 import {
   isFirstUloOperatorReply,
+  isLightweightInboundIssue,
+  latestInboundMessageBody,
   lintUloReplyDraft,
+  operatorQuotedPercentsInThread,
   polishUloReplyDraft,
   uloReplyThreadStructureGuidance,
   ULO_REPLY_TONE_REVIEW_EXTRA,
@@ -19,11 +22,15 @@ function draftBodyFromPrepare(result) {
   return null;
 }
 
-function withPolishedDraft(result, { isFirstReply = true } = {}) {
+function withPolishedDraft(result, { isFirstReply = true, inboundIssueLightweight = false, operatorQuotedPercents = [] } = {}) {
   const body = draftBodyFromPrepare(result);
   if (!body) return result;
   const draft = polishUloReplyDraft(body);
-  const lint = lintUloReplyDraft(draft, { isFirstReply });
+  const lint = lintUloReplyDraft(draft, {
+    isFirstReply,
+    inboundIssueLightweight,
+    operatorQuotedPercents,
+  });
   return { ...result, draft, uloReplyStyleLint: lint, uloReplyThreadPosition: isFirstReply ? "first" : "follow_up" };
 }
 
@@ -102,10 +109,14 @@ export function createUloReplyDraftPreparer({
       }
     }
     const threadMessages = Array.isArray(conversation?.messages) ? conversation.messages : [];
-    const isFirstReply = isFirstUloOperatorReply(threadMessages, session?.subjectId);
+    const operatorSubjectId = session?.subjectId;
+    const isFirstReply = isFirstUloOperatorReply(threadMessages, operatorSubjectId);
+    const inboundBody = latestInboundMessageBody(threadMessages, operatorSubjectId);
+    const inboundIssueLightweight = isLightweightInboundIssue(inboundBody);
+    const operatorQuotedPercents = operatorQuotedPercentsInThread(threadMessages, operatorSubjectId);
     const evidence = buildUloReplyEvidenceFromTarget(target, metrics);
     const metricsGuidance = uloReplyMetricsOperatorGuidance(metrics);
-    const structureGuidance = uloReplyThreadStructureGuidance({ isFirstReply });
+    const structureGuidance = uloReplyThreadStructureGuidance({ isFirstReply, operatorQuotedPercents });
     const input = supportBrainThreadInput(session, target, conversation, { threadId, evidence });
     input.guidance = [metricsGuidance, structureGuidance].filter(Boolean).join(" ").slice(0, 2000) || null;
     const { draftProvider, policyPack } = await resolveDraftProvider(session, input.messages);
@@ -122,9 +133,12 @@ export function createUloReplyDraftPreparer({
     if (!result.draft && result.provenance?.draftId) {
       const saved = await store.getDraft(input.tenantId, result.provenance.draftId);
       if (typeof saved?.originalDraft === "string" && saved.originalDraft.trim()) {
-        return withPolishedDraft({ ...result, draft: saved.originalDraft }, { isFirstReply });
+        return withPolishedDraft(
+          { ...result, draft: saved.originalDraft },
+          { isFirstReply, inboundIssueLightweight, operatorQuotedPercents },
+        );
       }
     }
-    return withPolishedDraft(result, { isFirstReply });
+    return withPolishedDraft(result, { isFirstReply, inboundIssueLightweight, operatorQuotedPercents });
   };
 }

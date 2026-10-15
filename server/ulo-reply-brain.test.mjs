@@ -22,7 +22,7 @@ function supportBrainThreadInput(_session, _target, conversation, { evidence = n
       body: message.body,
       sentAt: message.sentAt ?? new Date(NOW).toISOString(),
       senderUserId: message.senderUserId ?? "ulo-1",
-      isMine: false,
+      isMine: message.isMine === true,
     })),
     evidence: evidence ?? { accountState: "messaging_eligible" },
   };
@@ -156,6 +156,7 @@ test("fixture draft: greeting", async () => {
   assert.ok(body);
   assert.match(body, /help/i);
   assert.ok(!body.includes("\u2014"));
+  assert.equal(result.uloReplyStyleLint?.ok, true);
 });
 
 test("polish strips dashes from raw model output", () => {
