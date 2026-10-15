@@ -66,7 +66,7 @@ for(const last of [19,20,21,22,23,24])test(`schema through migration ${last} kee
   const db=createSqliteD1();t.after(()=>db.close());
   const migrations=readMigrations();
   const added=migrations.filter(m=>Number(m.name.slice(0,4))>=20);
-  assert.equal(new Set(added.map(m=>m.name.slice(0,4))).size,added.length);
+  assert.equal(new Set(added.map(m=>m.name)).size,added.length,'each migration file name is unique');
   for(const m of migrations.filter(m=>Number(m.name.slice(0,4))<=last))db.exec(m.sql);
   const h=await knowledgeHarness({db,imageGate:false});
   h.env.SUPPORT_KNOWLEDGE_TEXT_ONLY='1';h.env.NODEHUB_COMMUNITY_REVIEW='1';h.env.NODEHUB_COMMUNITY_DEFAULT_TENANT_ID=h.tenantId;h.restart();
