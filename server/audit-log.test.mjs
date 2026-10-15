@@ -115,6 +115,8 @@ describe("audit boundary", () => {
       "grok_broadcast_draft_created",
       "grok_broadcast_send_progress",
       "grok_broadcast_send_completed",
+      "grok_broadcast_mass_audience_verified",
+      "grok_broadcast_mass_audience_mismatch",
     ]);
     // A name nobody writes is still refused, so the list above is a boundary and
     // not just a description.

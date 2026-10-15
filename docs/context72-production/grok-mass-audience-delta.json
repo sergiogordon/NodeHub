@@ -1,0 +1,142 @@
+{
+  "baselineSource": "4237b8b7883644f02530702bab59fd7a8243ba95",
+  "baselineTree": "76cd92c3ed10a5b8dbc2530426038ed1b5b4c868",
+  "scope": "source-and-additive-migration-unsealed",
+  "productionPackageSeal": false,
+  "purpose": "Portal mass-message RPC audience for Grok broadcast and in-app broadcast UI; D1 audience cache; retire resumable scan cron path without dropping scan tables.",
+  "allowedPaths": [
+    "migrations/0029_grok_broadcast_mass_audience_cache.sql",
+    "server/audit-log.mjs",
+    "server/bff.mjs",
+    "server/contract-audit.mjs",
+    "server/fixtures/authenticated-reads.redacted.json",
+    "server/grok-broadcast-automation.mjs",
+    "server/license-broadcast.mjs",
+    "server/live-data.mjs",
+    "server/messaging-mass-recipients.mjs",
+    "server/provider-http.mjs",
+    "server/read-contracts.mjs",
+    "server/route-registry.mjs",
+    "server/schemas.mjs",
+    "server/storage/d1-grok-broadcast-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/messaging-mass-recipients.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0029_grok_broadcast_mass_audience_cache.sql",
+      "sha256": "1e8faa111bce68126dfa88e1a8dd262a442b5ab7e7bed763fca7c276598a7011"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "0f154c175688eafd72820593451510dc7138229a942a1840d7433c64c0b2c77c",
+        "after": "1102d5c51fb6e50c2fe8bf63effe563eb0a12322b51181d5074fa198f4667236"
+      },
+      "server/bff.mjs": {
+        "before": "0bf58ba1d5ef0b8ddb1cf9e52d8d598edc303d6d8f7d502f28ad9d7dd4ad6fa1",
+        "after": "2ba464236e9a74e956fc46c11e535de1a22ebd8913be3dde0064a2c0af807441"
+      },
+      "server/fixtures/authenticated-reads.redacted.json": {
+        "before": "c937d47a2db2b264cf64a34eaae4e8bb2b00af22bca06222b64f0190a6492901",
+        "after": "64f325a183409e403999248362b4fd0463f833dd576c7e23d14a9c7ce4760553"
+      },
+      "server/grok-broadcast-automation.mjs": {
+        "before": "c05964ee66951aa101dbec0b24a6c3fe917d08a893fc87512604f2d82e5dfc2c",
+        "after": "dbc0f6740ddaf790aee4e15132eb5d858a9c1964be17befd05343540d04aff96"
+      },
+      "server/license-broadcast.mjs": {
+        "before": "df290299f95fb9c5248245988c3117f700b100a31a5711914d3c620fafe7a892",
+        "after": "e3abbc844eb115af383cf498282f05e13d33af8322579d4707393a2f3f4b42f5"
+      },
+      "server/live-data.mjs": {
+        "before": "87b61557e312131710f4e1bf07ff0fb052eef9640bd634356d48d5228b24d023",
+        "after": "ed7de051c3ac3db7ea3f7dec54e1bcf1a498f0c4a78c9a16011e914f0ab0afeb"
+      },
+      "server/messaging-mass-recipients.mjs": {
+        "before": null,
+        "after": "500b4dcb73a1689ddef424dc16de97cd96b7199d691009139ed912434178794d"
+      },
+      "server/provider-http.mjs": {
+        "before": "115127a78555a639aaaa947ad3068db2ec5b4f95ddc1a72007a3b6d48f79550e",
+        "after": "11040d923fc83b60bcd4453ac5c5e28a911683ab203510d4866766fefa5e4fe1"
+      },
+      "server/read-contracts.mjs": {
+        "before": "fa861d1e7eadc43971f15c1fa41de9e652b507219d94d0762cee8edd0ea4a1c7",
+        "after": "0156df7b2fd1c292202bad2979e51940ddabf4af7684d3e1867cfa01ea21dd0c"
+      },
+      "server/route-registry.mjs": {
+        "before": "74862f2fed5eeafdc0aacd894cbba4225d19330004e36e9de554c8806841def1",
+        "after": "ae879951012b2ee010763f3ab61911909441a48d8530805f4dc0b9788f527fcd"
+      },
+      "server/schemas.mjs": {
+        "before": "1b8ad039e70f56dafb31e18133a6b0cab489010498211c7ba4b6668465d6c5c3",
+        "after": "4bbdbbf25a8fa71d160e3fda43060e5fba756584e48a501438410ca612d5fafa"
+      },
+      "server/storage/d1-grok-broadcast-store.mjs": {
+        "before": "5f79efff08c066ae7c9040a23a3610c5ed9974e4cc530ba7a8bc56f03dd9b92d",
+        "after": "46ef5e478e02a62e727344e767226ea67f8b47a2a13bc3e81fe61b6121e27be1"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "87b61557e312131710f4e1bf07ff0fb052eef9640bd634356d48d5228b24d023",
+        "after": "ed7de051c3ac3db7ea3f7dec54e1bcf1a498f0c4a78c9a16011e914f0ab0afeb"
+      },
+      "server/provider-http.mjs": {
+        "before": "115127a78555a639aaaa947ad3068db2ec5b4f95ddc1a72007a3b6d48f79550e",
+        "after": "11040d923fc83b60bcd4453ac5c5e28a911683ab203510d4866766fefa5e4fe1"
+      },
+      "server/read-contracts.mjs": {
+        "before": "fa861d1e7eadc43971f15c1fa41de9e652b507219d94d0762cee8edd0ea4a1c7",
+        "after": "0156df7b2fd1c292202bad2979e51940ddabf4af7684d3e1867cfa01ea21dd0c"
+      },
+      "server/route-registry.mjs": {
+        "before": "74862f2fed5eeafdc0aacd894cbba4225d19330004e36e9de554c8806841def1",
+        "after": "ae879951012b2ee010763f3ab61911909441a48d8530805f4dc0b9788f527fcd"
+      },
+      "server/schemas.mjs": {
+        "before": "1b8ad039e70f56dafb31e18133a6b0cab489010498211c7ba4b6668465d6c5c3",
+        "after": "4bbdbbf25a8fa71d160e3fda43060e5fba756584e48a501438410ca612d5fafa"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/provider-http.mjs": {
+        "before": "115127a78555a639aaaa947ad3068db2ec5b4f95ddc1a72007a3b6d48f79550e",
+        "after": "11040d923fc83b60bcd4453ac5c5e28a911683ab203510d4866766fefa5e4fe1"
+      },
+      "server/read-contracts.mjs": {
+        "before": "fa861d1e7eadc43971f15c1fa41de9e652b507219d94d0762cee8edd0ea4a1c7",
+        "after": "0156df7b2fd1c292202bad2979e51940ddabf4af7684d3e1867cfa01ea21dd0c"
+      },
+      "server/route-registry.mjs": {
+        "before": "74862f2fed5eeafdc0aacd894cbba4225d19330004e36e9de554c8806841def1",
+        "after": "ae879951012b2ee010763f3ab61911909441a48d8530805f4dc0b9788f527fcd"
+      },
+      "server/schemas.mjs": {
+        "before": "1b8ad039e70f56dafb31e18133a6b0cab489010498211c7ba4b6668465d6c5c3",
+        "after": "4bbdbbf25a8fa71d160e3fda43060e5fba756584e48a501438410ca612d5fafa"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/provider-http.mjs": {
+        "before": "115127a78555a639aaaa947ad3068db2ec5b4f95ddc1a72007a3b6d48f79550e",
+        "after": "11040d923fc83b60bcd4453ac5c5e28a911683ab203510d4866766fefa5e4fe1"
+      },
+      "server/read-contracts.mjs": {
+        "before": "fa861d1e7eadc43971f15c1fa41de9e652b507219d94d0762cee8edd0ea4a1c7",
+        "after": "0156df7b2fd1c292202bad2979e51940ddabf4af7684d3e1867cfa01ea21dd0c"
+      },
+      "server/route-registry.mjs": {
+        "before": "74862f2fed5eeafdc0aacd894cbba4225d19330004e36e9de554c8806841def1",
+        "after": "ae879951012b2ee010763f3ab61911909441a48d8530805f4dc0b9788f527fcd"
+      },
+      "server/schemas.mjs": {
+        "before": "1b8ad039e70f56dafb31e18133a6b0cab489010498211c7ba4b6668465d6c5c3",
+        "after": "4bbdbbf25a8fa71d160e3fda43060e5fba756584e48a501438410ca612d5fafa"
+      }
+    }
+  }
+}

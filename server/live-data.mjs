@@ -27,7 +27,7 @@ export const SESSION_READ_IDS = Object.freeze([
   "rewards.balance", "rewards.allocations", "rewards.pending-allocations", "rewards.allocations-summary", "rewards.withdrawals", "rewards.daily-statistics",
   "licenses.groups", "licenses.list", "licenses.ids", "licenses.activation-credits", "licenses.uno-summary",
   "statistics.incentives-by-hour", "statistics.withdrawals-summary", "statistics.fleet-summary", "statistics.license-performance", "statistics.license-daily", "licenses.settings", "lease.id-by-license",
-  "kyc.status", "wallet.settings", "messaging.conversations", "messaging.conversation", "messaging.conversation-for-lease", "messaging.eligibility", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
+  "kyc.status", "wallet.settings", "messaging.conversations", "messaging.conversation", "messaging.conversation-for-lease", "messaging.eligibility", "messaging.massMessageRecipients", "messaging.opt-in", "bridge.transit-assets", "bridge.requests",
 ]);
 
 const micros = value => value === undefined || value === null ? null : String(value);
@@ -179,6 +179,7 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       method: contract.method, bridge: route.origin === "bridge",
       accessToken: route.origin === "api" ? session.accessToken : undefined,
       body: built?.body === undefined ? undefined : JSON.parse(built.body),
+      ...(contract.timeoutMs ? { timeoutMs: contract.timeoutMs } : {}),
     });
     // The live zero-license RPC returns JSON null (an empty SQL aggregate).
     // Only this captured source normalizes null to an empty membership list.
@@ -192,6 +193,9 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
       const validated = contract.validate(data);
       if (id === "messaging.conversation-for-lease") data = validated;
     } catch (error) { reportShape(id, data, error?.message); throw new ProviderError("PROVIDER_SCHEMA_INVALID"); }
+    if (id === "messaging.massMessageRecipients" && Array.isArray(data) && data.length > (contract.maxRows ?? 10_000)) {
+      throw new ProviderError("PROVIDER_RESPONSE_TOO_LARGE", 502);
+    }
     if (pagination?.source === id && data.length > pagination.pageSize) throw new ProviderError("PROVIDER_PAGE_SIZE_INVALID");
     // Defense in depth for payloads with explicit owner columns. Missing owner
     // fields fail closed — a row without the binding is not treated as a match.
@@ -994,5 +998,9 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.eligibility", session, undefined, { licenseId, role: "uno" });
   }
 
-  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  async function readMassMessageRecipients(session) {
+    return readSource("messaging.massMessageRecipients", session);
+  }
+
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }
