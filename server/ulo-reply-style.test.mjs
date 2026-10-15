@@ -19,7 +19,7 @@ import {
 } from "./ulo-reply-style.mjs";
 
 const FIRST_SAMPLE =
-  "Thanks for reaching out! I know slow weeks are frustrating. You're around 35% uptime this past week. Try keeping the app open in the background. Happy to walk through battery settings with you!";
+  "Thanks for reaching out! I know slow weeks are frustrating. You're around 35% uptime this past week. Happy to walk through battery settings with you!";
 
 const FOLLOW_UP_SAMPLE =
   "Hey! Good on you for trying those steps. If uptime's still stuck, double-check battery optimization. You've got this, and I'm here if you want to troubleshoot live.";
@@ -91,6 +91,19 @@ test("lightweight greeting skips sympathy requirement", () => {
     true,
   );
   assert.ok(isLightweightInboundIssue("Hi there, can you help me with a quick question?"));
+});
+
+test("lint flags bare Hey, comma opener on follow-ups", () => {
+  const bare = "Hey, try battery settings again. Double-check Wi-Fi. I'm here if you need me!";
+  assert.ok(lintUloReplyDraft(bare, { isFirstReply: false }).issues.includes("bare_hey_comma_opener"));
+  assert.equal(lintUloReplyDraft(FOLLOW_UP_SAMPLE, { isFirstReply: false }).ok, true);
+});
+
+test("lint flags comma splices and very short drafts", () => {
+  const splice = "Hey! You're at 35% uptime, I can help you check battery saver. Turn it off and keep the app open. Happy to help!";
+  assert.ok(lintUloReplyDraft(splice, { isFirstReply: false }).issues.includes("comma_splice"));
+  const one = "Thanks for reaching out, happy to help anytime!";
+  assert.ok(lintUloReplyDraft(one, { isFirstReply: true }).issues.includes("too_few_sentences"));
 });
 
 test("follow-up lint flags repeating operator-quoted uptime percent", () => {

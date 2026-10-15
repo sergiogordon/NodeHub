@@ -62,7 +62,7 @@ test("fixture draft: uptime shows 0%", async () => {
     supportBrainThreadInput,
     now: () => NOW + 60_000,
     draftProviderOverride: mockModelProvider(
-      "Thanks for reaching out, and I'm sorry that's been annoying to see! When the app looks open but uptime still shows 0%, keep it running in the background and turn off battery optimization. Double-check the license is bound on this phone. Happy to walk you through those steps with you!",
+      "Thanks for reaching out! I'm sorry that's been annoying to see. Keep the app running in the background and turn off battery optimization. Happy to walk you through those steps with you!",
     ),
   });
   const result = await prepare({
@@ -91,7 +91,7 @@ test("fixture draft: slow earnings", async () => {
       ups7dMicros: 900_000,
     }),
     draftProviderOverride: mockModelProvider(
-      "Thanks for reaching out! I know slow weeks are frustrating. You're around 35% uptime this past week, and that's a big driver of rewards. Try keeping the app open in the background on stable Wi-Fi. Happy to help with battery saver settings!",
+      "Thanks for reaching out! I know slow weeks are frustrating. You're around 35% uptime this past week and that's a big driver of rewards. Happy to help with battery saver settings!",
     ),
   });
   const result = await prepare({

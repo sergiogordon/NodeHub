@@ -5,6 +5,7 @@ import {
   createUloReplyAutomation,
   uloReplyAutomationAllowed,
   uloReplyGlobalConfig,
+  uloReplyQueuePayload,
   ULO_REPLY_POLL_PROCESS_LIMIT,
   ULO_REPLY_QUEUE_ORIGIN_MANUAL_GROK,
 } from "./ulo-reply-automation.mjs";
@@ -395,6 +396,42 @@ test("follow-up inbound in an answered thread queues pending after prior inbound
   const pending = await service.listPendingPublic({ tenantId: TENANT });
   assert.equal(pending[0].inboundMessageId, "msg-in-2");
   assert.equal(pending[0].inboundPreview, "Follow-up?");
+});
+
+test("uloReplyQueuePayload queues needs_review for any no-draft decision route", () => {
+  assert.deepEqual(uloReplyQueuePayload({ decision: { route: "review" }, summary: "operator review" }), {
+    draftBody: null,
+    draftSummary: "operator review",
+    rejectReason: "needs_review",
+  });
+  assert.deepEqual(uloReplyQueuePayload({ decision: { route: "escalation" }, summary: "escalation case" }), {
+    draftBody: null,
+    draftSummary: "escalation case",
+    rejectReason: "needs_review",
+  });
+  assert.equal(uloReplyQueuePayload({ draft: "Hi there!", decision: { route: "ready" } }).rejectReason, null);
+});
+
+test("escalation routes without a draft body appear in pending with needs_review", async () => {
+  const h = harness({
+    deps: {
+      prepareDraft: async () => ({
+        draft: null,
+        summary: "official support escalation",
+        decision: { route: "escalation" },
+        state: "hold",
+      }),
+    },
+  });
+  const result = await h.service.pollTenant(TENANT);
+  assert.equal(result.drafted, 1);
+  const pending = await h.service.listPendingPublic({ tenantId: TENANT });
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].reason, "needs_review");
+  assert.equal(pending[0].conversationId, "conv-1");
+  assert.equal(pending[0].draftBody, null);
+  assert.equal(pending[0].inboundPreview, "Help?");
+  assert.ok(h.audits.some(event => event.eventType === "ulo_reply_draft_queued" && event.metadata?.conversationId === "conv-1"));
 });
 
 test("review routes without a draft body appear in pending with needs_review", async () => {

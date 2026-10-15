@@ -61,7 +61,7 @@ function queueItemPublicFields(item) {
   };
 }
 
-function uloReplyQueuePayload(prepared) {
+export function uloReplyQueuePayload(prepared) {
   const draftBody = extractUloReplyDraftBody(prepared);
   if (draftBody) {
     return {
@@ -70,14 +70,15 @@ function uloReplyQueuePayload(prepared) {
       rejectReason: null,
     };
   }
-  if (prepared?.decision?.route === "review") {
-    return {
-      draftBody: null,
-      draftSummary: prepared?.summary ?? null,
-      rejectReason: "needs_review",
-    };
-  }
-  return null;
+  const route = typeof prepared?.decision?.route === "string" ? prepared.decision.route : "no_draft";
+  const summary = typeof prepared?.summary === "string" && prepared.summary.trim()
+    ? prepared.summary.trim()
+    : route;
+  return {
+    draftBody: null,
+    draftSummary: summary,
+    rejectReason: "needs_review",
+  };
 }
 
 function tenantMessagingSessions(session) {
@@ -237,19 +238,19 @@ export function createUloReplyAutomation({
         assertMessagingEligible(target);
       } catch (error) {
         skipped += 1;
-        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: error?.code ?? "context_unavailable" });
+        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: error?.code ?? "context_unavailable", conversationId: candidate.conversationId });
         continue;
       }
       const thread = uloReplyThreadState(conversation?.messages ?? [], session.subjectId);
       if (thread.kind === "skip") {
         skipped += 1;
-        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: thread.reason ?? "no_inbound" });
+        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: thread.reason ?? "no_inbound", conversationId: candidate.conversationId });
         continue;
       }
       const inbound = thread.inbound;
       if (await store.hasSeen({ tenantId, conversationId: candidate.conversationId, inboundMessageId: inbound.id })) {
         skipped += 1;
-        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "duplicate" });
+        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "duplicate", conversationId: candidate.conversationId });
         continue;
       }
       const prepared = await prepareDraft({
@@ -260,11 +261,6 @@ export function createUloReplyAutomation({
         unansweredMessageIds: thread.unansweredMessageIds,
       });
       const queuePayload = uloReplyQueuePayload(prepared);
-      if (!queuePayload) {
-        skipped += 1;
-        audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: prepared?.decision?.route ?? "no_draft" });
-        continue;
-      }
       const inboundPreview = thread.inboundPreview;
       const queueId = randomBytes(QUEUE_ID_BYTES).toString("base64url");
       try {
@@ -285,11 +281,11 @@ export function createUloReplyAutomation({
         });
         await store.markSeen({ tenantId, conversationId: candidate.conversationId, inboundMessageId: inbound.id });
         drafted += 1;
-        audit(auditLog, "ulo_reply_draft_queued", tenantId, { state: "pending", quantity: 1 });
+        audit(auditLog, "ulo_reply_draft_queued", tenantId, { state: "pending", conversationId: candidate.conversationId });
       } catch (error) {
         if (error?.code === "ULO_REPLY_QUEUE_DUPLICATE") {
           skipped += 1;
-          audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "duplicate" });
+          audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: "duplicate", conversationId: candidate.conversationId });
         } else throw error;
       }
     }
