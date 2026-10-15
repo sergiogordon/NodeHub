@@ -499,6 +499,15 @@ test("audienceBundle spends one broadcast rate slot for every segment", async ()
   await assert.rejects(() => service.audienceBundle({}), { code: "MESSAGING_BROADCAST_RATE_LIMITED" });
 });
 
+test("grokAudiencePageForSession dedupes operators across pages", async () => {
+  const identities = Array.from({ length: 6 }, (_, index) => identity(`lic-${index + 1}`, `n${index}`));
+  const eligibility = Object.fromEntries(identities.map(row => [row.id, [eligible(`ulo-${row.id}`)]]));
+  const { service } = harness({ identities, eligibility });
+  const first = await service.grokAudiencePageForSession(session, ALL_ULOS, null, []);
+  const second = await service.grokAudiencePageForSession(session, ALL_ULOS, first.nextCursor, first.selectedUloIds);
+  assert.equal(first.recipients.length + second.recipients.length, second.selectedUloIds.length);
+});
+
 test("audienceBundleForSession does not read cookies from context", async () => {
   const identities = [identity("lic-1", "alpha")];
   const eligibility = { "lic-1": [eligible("ulo-1")] };
