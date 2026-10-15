@@ -13,35 +13,43 @@ that already passed its gate in an old isolate.
 ## Reviewable sequence
 
 1. Approve this exact reviewed freeze/schema-preparation PR head after Code
-   Review and exact-head Verify success. Its main merge follows the existing
-   staging→signed acceptance→production deployment workflow. The staging gate
+   Review and exact-head Verify success. The repository's `deploy.yml` workflow
+   is manual source validation only; merging or pushing to main does not trigger
+   or prove a deployment. Staging acceptance and production deployment are
+   separate operational steps and require their own verified receipts. The staging gate
    verifies both pass reads and all five write routes, twice each; any failure
    blocks production. No owner pool, provider lease, real license, payment or
    additional credentials are required. Confirm both deployed revision receipts
    and the production freeze responses before starting the drain window.
 2. Follow [local scoped 0016 application](license-pass-local-schema.md) from the existing authorized beta egress. The GitHub workflow is inspect-only; no hosted runner can satisfy beta's exact-IP gate. Pin each target's full reviewed source SHA, retain frozen Worker/Node artifacts and real recovery bookmarks, and observe the ten-minute drain.
-3. Inspect the real ledgers. Preserve production canonical entries through 0024 and beta private additions 0025–0027 and 0029–0034; 0028 was absent in retained evidence. Refresh the actual inventory before apply. Never run a bulk migration command.
+3. Inspect the real ledgers. Preserve production canonical entries through 0024 and beta private additions 0025–0027 and 0029–0034; neither 0028 migration is established in retained live-ledger evidence. Refresh the actual inventory before apply. Never run a bulk migration command.
 
 The current source also contains the shared runtime migrations
 `0025_wallet_scoped_license_pass_inventory.sql`,
 `0026_license_pass_reservation_license_lookup.sql`,
-`0026_ulo_reply_automation.sql`, `0027_grok_broadcast_automation.sql`, and
-`0028_grok_broadcast_delivery_recovery.sql`. The scoped License Pass procedure
+`0026_ulo_reply_automation.sql`, `0027_grok_broadcast_automation.sql`,
+`0028_grok_broadcast_delivery_recovery.sql`, and
+`0028_grok_broadcast_scale.sql`. The two 0028 files have distinct ledger names;
+their repository filename order does not establish their live ledger order or
+whether either has been applied. The scoped License Pass procedure
 below still imports only `0016_license_pass_definitions.sql`; its migration
 inventory reports these runtime files as unrelated pending work and must not
 apply them as part of the 0016 step. Coordinate the 0025/0026 License Pass
 schema changes with the runtime release owner, refresh each real target ledger,
 and apply any missing runtime migrations in filename order in a separate
-reviewed migration step. In particular, apply 0027 before publishing code that
-reads its broadcast preference columns, and 0028 before publishing recipient
-claim/reconciliation code. The repository evidence does not establish whether
-any of these files have been applied to a live database.
+reviewed migration step after the database owner verifies the live ledger and
+ordered migration plan. In particular, apply 0027 before publishing code that
+reads its broadcast preference columns, and verify/apply each required 0028
+migration before publishing code that depends on its schema. The repository
+evidence does not establish whether any of these files have been applied to a
+live database or the authoritative order for the two 0028 migrations.
 4. Apply only pinned 0016 to beta locally. Keep its exclusive success receipt and printed digest. All old pass columns and existing ledger rows must be preserved; failed postflight or already-applied retries cannot mint a replacement success receipt.
 5. Apply production locally with its own frozen version/bookmark/artifact and the exact beta receipt path, digest and beta source hash. The script rereads beta schema/import/integrity/freeze and validates its recorded frozen Worker metadata. Separate source hashes preserve both deployed code graphs.
 6. Approve the reviewed PR39 final head only after both schema receipts pass.
    Reconcile current main first, retain the freeze in both environments, and
-   require exact-head CI plus staging acceptance before production. PR39 remains
-   the only feature merge path. The preparatory schema file is byte-identical
+   require exact-head CI plus separately run staging acceptance before
+   production. This is an operational release sequence; merge/push does not
+   trigger deployment. PR39 remains the only feature merge path. The preparatory schema file is byte-identical
    to PR39's reviewed file; it is not a second feature implementation.
 7. Prepare a separate reviewed unfreeze/configuration acceptance release after
    PR39 is deployed and preservation checks pass. PR39 implements the synthetic-tested `runPassConfigurationAcceptance` gate
