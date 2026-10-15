@@ -128,6 +128,39 @@ test("public scalable requests dedupe on request key plus email", async () => {
   assert.equal(claimHash.length, 64);
 });
 
+test("bind-token sets hash without minting and matching bind does not rotate", async () => {
+  const feature = featureFor(TENANT_A, WALLET_A, SITE_A);
+  const created = await feature.ownerPassUpdate({ tenantId: TENANT_A }, {
+    action: "wallet-create",
+    name: "Bind token pass",
+    explicitOptIn: true,
+    inventoryLimit: 100,
+    policy: { hardLimit: 0, allowedOrigins: [SITE_A], passExpiresAt: null },
+  });
+  const widgetId = created.data.widget.widgetId;
+  const revision = created.data.widget.revision;
+  const existingToken = "saved-integration-token-from-embed";
+  const bound = await feature.ownerPassUpdate({ tenantId: TENANT_A }, { widgetId, action: "bind-token", token: existingToken, expectedRevision: revision });
+  assert.equal(bound.data.widget.hasToken, true);
+  assert.equal(bound.data.token ?? null, null);
+  const rebound = await feature.ownerPassUpdate({ tenantId: TENANT_A }, { widgetId, action: "bind-token", token: existingToken, expectedRevision: bound.data.widget.revision });
+  assert.equal(rebound.data.widget.hasToken, true);
+  const opened = await feature.ownerPassUpdate({ tenantId: TENANT_A }, { widgetId, action: "open", expectedRevision: rebound.data.widget.revision });
+  const issued = await feature.request({
+    widgetId,
+    token: existingToken,
+    requestKey: "bind-token-claim-key-aaaa",
+    email: "bind-token@example.test",
+  }, { origin: SITE_A, clientKey: "bind-token-client" });
+  assert.match(issued.data.leaseCode, /^CODE-license-acct_wallet_dispenser_a-/);
+  await assert.rejects(() => feature.ownerPassUpdate({ tenantId: TENANT_A }, {
+    widgetId,
+    action: "bind-token",
+    token: "wrong-token-value",
+    expectedRevision: opened.data.widget.revision,
+  }), error => error.code === "LICENSE_PASS_TOKEN_INVALID");
+});
+
 test("owner wallet binding rejects client-supplied owner fields", async () => {
   const feature = featureFor(TENANT_A, WALLET_A, SITE_A);
   await assert.rejects(() => feature.ownerPassUpdate({ tenantId: TENANT_A }, {

@@ -120,7 +120,7 @@ export const LICENSE_PASS_ROUTE_INVENTORY = Object.freeze({
   [LICENSE_PASS_REPLAY_ROUTE]: Object.freeze({ method: "POST", scope: "public", readOnly: true }),
 });
 
-export const LICENSE_PASS_ACTIONS = Object.freeze(["save", "publish", "open", "close", "add-pool", "remove-pool", "wallet-create", "wallet-configure", "refresh-pool"]);
+export const LICENSE_PASS_ACTIONS = Object.freeze(["save", "publish", "open", "close", "add-pool", "remove-pool", "wallet-create", "wallet-configure", "refresh-pool", "bind-token"]);
 export const LICENSE_PASS_JOB_KIND_PROVIDER_GENERATION = "provider_generation";
 export const LICENSE_PASS_MAX_POOL_BATCH = 25;
 export const LICENSE_PASS_MAX_ACTIVITY = 100;
@@ -1641,7 +1641,7 @@ export function createLicensePass({
       if (!LICENSE_PASS_ACTIONS.includes(action)) throw invalid("LICENSE_PASS_ACTION_INVALID");
       const at = stamp();
       let config = creating ? null : await currentConfig(tenantId, widgetId);
-      const scalableAction = action === "wallet-create" || action === "wallet-configure" || action === "refresh-pool"
+      const scalableAction = action === "wallet-create" || action === "wallet-configure" || action === "refresh-pool" || action === "bind-token"
         || config?.scalableMode === true;
       if (scalableAction) await assertWalletOwnerSession(session, tenantId, { requireFeature: action !== "close" });
       else {
@@ -1749,6 +1749,17 @@ export function createLicensePass({
         widgetToken = createLicensePassToken();
         config = { ...config, tokenHash: await hashLicensePassToken(widgetToken), tokenIssuedAt: at, updatedAt: at };
         await writeConfig(config);
+      } else if (action === "bind-token" && config?.scalableMode === true) {
+        if (!config || config.explicitOptIn !== true) throw invalid("LICENSE_PASS_OPT_IN_REQUIRED", 403);
+        await assertWalletOwnerSession(session, tenantId);
+        const presentedToken = body?.token;
+        const presentedHash = await hashLicensePassToken(presentedToken);
+        if (config.tokenHash === null) {
+          config = { ...config, tokenHash: presentedHash, tokenIssuedAt: at, updatedAt: at };
+          await writeConfig(config);
+        } else if (!timingSafeHexEqual(presentedHash, config.tokenHash)) {
+          throw invalid("LICENSE_PASS_TOKEN_INVALID", 401);
+        }
       } else if (action === "save" || action === "publish") {
         if (config?.scalableMode === true) throw invalid("LICENSE_PASS_ACTION_INVALID");
         // `publish` is the action a person takes first, so it has to stand on
