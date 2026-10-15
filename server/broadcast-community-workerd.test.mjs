@@ -4,8 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { readMigrations } from './storage/migration-fixtures.mjs';
-import { DatabaseSync } from 'node:sqlite';
+import { migrationSqlAsStatementList } from './storage/migration-fixtures.mjs';
 import { COMMUNITY_TEMPLATES } from './broadcast-community-policy.mjs';
 
 // Real workerd + disposable D1; every external destination is forbidden.
@@ -167,19 +166,5 @@ test('community delivery and scoped authority/final fences use real workerd D1 a
 });
 
 function readD1MigrationStatements({ excludePrefixes = [] } = {}) {
-  const scratch = new DatabaseSync(':memory:');
-  const output = [];
-  try {
-    for (const migration of readMigrations().filter(m => !excludePrefixes.some(prefix => m.name.startsWith(prefix)))) {
-      let start = 0, lastError;
-      for (let i = 0; i < migration.sql.length; i++) {
-        if (migration.sql[i] !== ';') continue;
-        const candidate = migration.sql.slice(start, i + 1);
-        try { scratch.prepare(candidate); } catch (error) { lastError = error; continue; }
-        scratch.exec(candidate); output.push(candidate); start = i + 1; lastError = null;
-      }
-      if (migration.sql.slice(start).replace(/--[^\n]*/g, '').trim()) throw lastError ?? Error('MIGRATION_SQL_INCOMPLETE');
-    }
-    return output;
-  } finally { scratch.close(); }
+  return migrationSqlAsStatementList({ excludePrefixes });
 }

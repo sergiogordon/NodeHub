@@ -2,6 +2,12 @@ import { ProviderError } from "./provider-http.mjs";
 import { normalizeMessagingConversation } from "./schemas.mjs";
 import { parseMessagingQuery } from "./license-messaging.mjs";
 import { replyContext } from "./message-context.mjs";
+import { formatUptimePercent, uloReplyUptimeNudge } from "./ulo-reply-license-metrics.mjs";
+import {
+  isFirstUloOperatorReply,
+  isLightweightInboundIssue,
+  polishSupportReplyTypographyOnly,
+} from "./support-reply-style.mjs";
 
 export const MESSAGE_ASSIST_DRAFT_ROUTE = "/api/licenses/messaging/assist/draft";
 export const MESSAGE_ASSIST_BATCH_ROUTE = "/api/licenses/messaging/assist/batch";
@@ -426,44 +432,155 @@ function deviceFollowupContext(ordered, unanswered, hasMore) {
   return { messages, truncated: messages.length + unanswered.length + 1 > MAX_CONTEXT_MESSAGES || (hasMore === true && previousOwner < 0) };
 }
 
-function draftBody(target, classification, currentMessages = []) {
-  const alias = displayAlias(target.alias);
+function resolvedWeekUptimeFraction(target) {
+  if (typeof target?.uptime7d === "number" && Number.isFinite(target.uptime7d)) return target.uptime7d;
+  if (typeof target?.status?.uptime7d === "number" && Number.isFinite(target.status.uptime7d)) return target.status.uptime7d;
+  if (target?.uptimeWindow === "7d" && typeof target?.status?.uptime === "number" && Number.isFinite(target.status.uptime)) {
+    return target.status.uptime;
+  }
+  if (typeof target?.status?.uptime === "number" && Number.isFinite(target.status.uptime) && target?.uptimeWindow !== "30d") {
+    return target.status.uptime;
+  }
+  return null;
+}
+
+function weekUptimeSentence(target) {
+  const fraction = resolvedWeekUptimeFraction(target);
+  if (fraction === null) return "";
+  const pct = formatUptimePercent(fraction);
+  const base = `Looks like you're at about ${pct} uptime this past week.`;
+  const nudge = uloReplyUptimeNudge(fraction);
+  if (!nudge) return base;
+  if (fraction < 0.2) {
+    return `${base} Try keeping the app open in the background and turning off battery optimization when you can.`;
+  }
+  if (fraction < 0.5) {
+    return `${base} Leaving the app running in the background and checking battery saver settings can help uptime climb.`;
+  }
+  return base;
+}
+
+function providerNodeStatusPhrase(target) {
+  const status = target.status ?? {};
+  const online = status.isOnline === true ? "online" : status.isOnline === false ? "offline" : "in an unknown online state";
+  const uptimeSentence = weekUptimeSentence(target);
+  return uptimeSentence
+    ? `NodeHub shows the node ${online} right now. ${uptimeSentence}`
+    : `NodeHub shows the node ${online} right now.`;
+}
+
+function leaseWindowSentence(target) {
   const leaseEnd = displayDate(target.leaseEndAt);
-  const leaseWindow = leaseEnd ? ` The active lease is currently reported through ${leaseEnd} UTC.` : " The active lease is present, but its end date was not returned.";
-  const nodeStatus = statusEvidence(target);
+  return leaseEnd
+    ? `The active lease is reported through ${leaseEnd} UTC.`
+    : "The active lease is present, but its end date was not returned.";
+}
+
+function draftOpener({ isFirstReply, inboundLightweight, sympathy = "I know this kind of issue can be frustrating." }) {
+  if (!isFirstReply) return "Hey!";
+  if (inboundLightweight) return "Thanks for reaching out!";
+  return `Thanks for reaching out! ${sympathy}`;
+}
+
+function draftCloser() {
+  return "Happy to keep helping you work through this.";
+}
+
+function assembleDraft(parts) {
+  return polishSupportReplyTypographyOnly(parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim());
+}
+
+function draftBody(target, classification, currentMessages = [], { isFirstReply = true } = {}) {
+  const alias = displayAlias(target.alias);
+  const leaseWindow = leaseWindowSentence(target);
+  const nodeStatus = providerNodeStatusPhrase(target);
   const supplied = currentMessages.map(message => message.body.toLowerCase()).join("\n");
+  const inboundLightweight = isLightweightInboundIssue(currentMessages.at(-1)?.body ?? "");
+  const opener = draftOpener({ isFirstReply, inboundLightweight });
+  const closer = draftCloser();
   switch (classification.intent) {
     case "troubleshooting":
       // Free-form message wording does not prove current app/network status.
-      // Keep a short current check even when the ULO mentioned doing it before.
-      return `For the offline report on ${alias}, compare the current app status with NodeHub's provider-reported status: ${nodeStatus.toLowerCase()} The cause is not verified from these records. Check whether the Unetwork app is open now. Check whether the device is connected to the network now. If the app and provider still disagree, please share the current status or error and when it last reported online. Unetwork support (${MESSAGE_ASSIST_ESCALATION_DESTINATION}) can investigate persistent app or reporting issues.`;
+      return assembleDraft([
+        opener,
+        `For the offline report on ${alias}, please compare what you see in the app with NodeHub's provider read: ${nodeStatus} The cause isn't verified from these records yet.`,
+        "Please check whether the Unetwork app is open now. Please check whether the device is connected to the network now.",
+        `If the app and provider still disagree, share the current status or error and when it last reported online. Unetwork support (${MESSAGE_ASSIST_ESCALATION_DESTINATION}) can investigate persistent app or reporting issues.`,
+        closer,
+      ]);
     case "device_setup": {
       const secondLicense = /\b(?:second|another|two|2nd|additional|extra)\b[\s\S]{0,60}\blicen[cs]e\b/.test(supplied);
       const android = /\bandroid\s*\d+\b/.test(supplied);
-      // A device activity or operating-system statement is not a model name.
-      // Labeled unfamiliar models need an actual model designation.
       const model = /\b(?:tecno|samsung|pixel|redmi|xiaomi|motorola|nokia|oneplus|oppo|vivo|iphone)\b/.test(supplied)
         || /\b(?:model|device|phone)\s*(?:is|:|=)\s*(?!on\b|running\b|android\b)[a-z][a-z0-9 -]*\d[a-z0-9 -]*(?:[,;\n]|$)/.test(supplied)
         || /(?:^|\n)\s*[a-z][a-z0-9 -]{1,60}\d[a-z0-9 -]*[,;]\s*android\s*\d+/.test(supplied);
-      const detail = android && model ? "Thanks for sharing the device model and Android version. " : "";
-      const missing = !model && !android ? "Please share the device model and Android version. " : !model ? "Please share the device model. " : !android ? "Please share the Android version. " : "";
-      // Current main has no approved one-license-per-device policy. Ask for
-      // the intended device and defer compatibility/eligibility to Unetwork;
-      // do not invent an installation entitlement or account action.
-      const question = secondLicense ? `For the second-license question, ${/\b(?:second|another|different)\s+(?:device|phone)\b/.test(supplied) ? "you mentioned a separate device. " : "is it intended for this device or a separate device? "}` : "For the app setup question, please share the current setup step or error. ";
-      return `${detail}${question}${missing}I can't verify device compatibility${secondLicense ? " or second-license eligibility" : ""} from this conversation. Please confirm the current requirements with Unetwork support (${MESSAGE_ASSIST_ESCALATION_DESTINATION}) before changing any binding or activation. No license or account change has been made.`;
+      const detail = android && model ? "Thanks for sharing the device model and Android version." : "";
+      const missing = !model && !android ? "Please share the device model and Android version." : !model ? "Please share the device model." : !android ? "Please share the Android version." : "";
+      const question = secondLicense
+        ? /\b(?:second|another|different)\s+(?:device|phone)\b/.test(supplied)
+          ? "You mentioned a separate device for the second-license question."
+          : "For the second-license question, is it intended for this device or a separate device?"
+        : "For the app setup question, please share the current setup step or error.";
+      return assembleDraft([
+        opener,
+        detail,
+        question,
+        missing,
+        `I can't verify device compatibility${secondLicense ? " or second-license eligibility" : ""} from this conversation.`,
+        `Please confirm the current requirements with Unetwork support (${MESSAGE_ASSIST_ESCALATION_DESTINATION}) before changing any binding or activation. No license or account change has been made.`,
+        closer,
+      ]);
     }
     case "uptime_status":
-      return `Hi — thanks for the update on ${alias}. NodeHub currently reports ${nodeStatus.toLocaleLowerCase()} for this active lease.${leaseWindow} Please share any expected reporting or maintenance impact, and I’ll compare it with the next provider update.`;
+      return assembleDraft([
+        opener,
+        `Thanks for the update on ${alias}. ${nodeStatus} ${leaseWindow}`,
+        "Please share any expected reporting or maintenance impact, and I'll compare it with the next provider update.",
+        closer,
+      ]);
     case "maintenance":
-      return `Thanks for the maintenance update for ${alias}. Please confirm the expected start and end times and whether reporting should be interrupted.${leaseWindow} I’ll keep the lease record unchanged while I review the provider status.`;
-    case "rewards":
-      return `Thanks for the rewards update for ${alias}. NodeHub can confirm the active lease.${leaseEnd ? ` The current lease window is reported through ${leaseEnd} UTC.` : " The lease end date was not returned."} This message context does not include a verified per-license reward amount, so I won’t guess. Please share the reward period or exact record you are referring to and I’ll reconcile it against the provider data. Reward amounts can vary based on uptime, task availability, location, carrier, device eligibility, successful completion, client demand, review, and network adjustments, and a specific amount cannot be guaranteed.`;
+      return assembleDraft([
+        opener,
+        `Thanks for the maintenance update for ${alias}. Please confirm the expected start and end times and whether reporting should be interrupted.`,
+        leaseWindow,
+        "I'll keep the lease record unchanged while I review the provider status.",
+        closer,
+      ]);
+    case "rewards": {
+      const uptimeNote = weekUptimeSentence(target);
+      return assembleDraft([
+        opener,
+        `Thanks for the rewards question about ${alias}. NodeHub can confirm the active lease.`,
+        leaseWindow,
+        "This message context doesn't include a verified per-license reward amount, so I won't guess.",
+        uptimeNote,
+        "Please share the reward period or exact record you're referring to and I'll reconcile it against the provider data.",
+        "Reward amounts can vary based on uptime, task availability, location, carrier, device eligibility, successful completion, client demand, review, and network adjustments, and a specific amount cannot be guaranteed.",
+        closer,
+      ]);
+    }
     case "lease":
-      return `Thanks for the lease update for ${alias}. NodeHub currently reports the active lease.${leaseEnd ? ` The current lease window ends ${leaseEnd} UTC.` : " The lease end date was not returned."} Please confirm the exact proposed dates and terms; I will review any change in NodeHub rather than treating this message as authorization.`;
+      return assembleDraft([
+        opener,
+        `Thanks for the lease update for ${alias}. NodeHub currently reports the active lease.`,
+        leaseEndPhrase(target),
+        "Please confirm the exact proposed dates and terms. I'll review any change in NodeHub rather than treating this message as authorization.",
+        closer,
+      ]);
     default:
-      return `Thanks for the note about ${alias}. I’m reviewing the provider-reported lease and conversation context.${leaseWindow} Please share the specific status, reward period, or maintenance detail you want me to check. I won’t change account or lease settings from a message alone.`;
+      return assembleDraft([
+        opener,
+        `Thanks for the note about ${alias}. I'm reviewing the provider-reported lease and conversation context.`,
+        leaseWindow,
+        "Please share the specific status, reward period, or maintenance detail you want me to check. I won't change account or lease settings from a message alone.",
+        closer,
+      ]);
   }
+}
+
+function leaseEndPhrase(target) {
+  const leaseEnd = displayDate(target.leaseEndAt);
+  return leaseEnd ? `The current lease window is reported through ${leaseEnd} UTC.` : "The lease end date was not returned.";
 }
 
 export function buildMessageAssist({ target, conversation = null, source = "upstream", subjectId, now = Date.now }) {
@@ -477,6 +594,7 @@ export function buildMessageAssist({ target, conversation = null, source = "upst
   const messages = normalized?.messages ?? [];
   const { ordered, latest, recent, unanswered, ambiguous, truncated } = replyContext(messages, MAX_CONTEXT_MESSAGES);
   const contextCount = recent.length;
+  const isFirstReply = isFirstUloOperatorReply(ordered, subjectId);
 
   if (!target.eligibility || typeof target.eligibility !== "object") {
     return unavailableResult({ target, source, reasonCode: "MESSAGING_ELIGIBILITY_UNAVAILABLE", summary: "Messaging eligibility was not returned, so NodeHub cannot prepare a safe draft.", conversation: normalized, latest, now, contextCount });
@@ -528,7 +646,11 @@ export function buildMessageAssist({ target, conversation = null, source = "upst
     risk: target.status?.flagged === true ? "review" : "assist",
     confidence: classification.confidence,
     summary: `Prepared an editable ${classification.intent.replaceAll("_", " ")} reply from the unanswered ULO messages and verified context.${target.status?.flagged === true ? " The provider record marks this license flagged; inspect its record before reviewing any reply." : ""}`,
-    draft: (classification.intents ?? [classification.intent]).map(intent => draftBody(target, { ...classification, intent }, currentMessages)).join("\n\n"),
+    draft: polishSupportReplyTypographyOnly(
+      (classification.intents ?? [classification.intent])
+        .map(intent => draftBody(target, { ...classification, intent }, currentMessages, { isFirstReply }))
+        .join("\n\n"),
+    ),
     ...(target.status?.flagged === true ? { reasonCode: "LICENSE_FLAGGED" } : {}),
     evidence: evidenceFor(target, target.eligibility, latest, contextCount),
     limitations: [...commonLimitations(contextCount), ...(target.status?.flagged === true ? ["The provider flag's cause is not verified. This draft does not approve a license, claim, binding, eligibility, or delivery."] : [])],

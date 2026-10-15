@@ -5,9 +5,8 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { readMigrationSql } from './storage/migration-fixtures.mjs';
+import { readMigrationSql, runMigrationStatements } from './storage/migration-fixtures.mjs';
 import { createD1SupportAISettingsStore } from './storage/d1-support-ai-settings.mjs';
 import { createD1WalletSessionStore } from './storage/d1-session-store.mjs';
 import { ACCOUNT_DISCLOSURE } from './owner-manual-account-disclosure.mjs';
@@ -47,18 +46,8 @@ test('flag-off production wrapper retains the exact default handler and six priv
   assert.notEqual(http.status,200,'Unconfigured default production still rejects invalid runtime');
 });
 
-// SQLite, rather than semicolon splitting, resolves complete migration statements.
 async function migrate(db, sql) {
-  const scratch=new DatabaseSync(':memory:'); let start=0;
-  try {
-    for(let n=0;n<sql.length;n++) {
-      if(sql[n]!==';')continue;
-      const candidate=sql.slice(start,n+1);
-      try{scratch.prepare(candidate);}catch{continue;}
-      scratch.exec(candidate); await db.prepare(candidate).run(); start=n+1;
-    }
-    assert.equal(sql.slice(start).replace(/--[^\n]*/g,'').trim(),'');
-  }finally{scratch.close();}
+  await runMigrationStatements(db, { sql });
 }
 
 test('flag-off enabled production wrapper uses two real local D1 bindings and private snapshot RPC; status never invokes inference and logout revokes it', {timeout:60000}, async t => {

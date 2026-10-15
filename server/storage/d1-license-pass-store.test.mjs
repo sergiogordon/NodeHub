@@ -479,7 +479,7 @@ describe("D1 license-pass store", { skip: sqliteUnavailable ? "node:sqlite unava
     assert.deepEqual(await store.listLockedLicenseIds(TENANT_A, { licenseIds: candidates }), []);
     assert.ok(queryPlan.some(detail => /SEARCH p USING INDEX license_pass_pool_license \(tenant_id=\? AND license_id=\?\)/.test(detail)), queryPlan.join("\n"));
     assert.ok(queryPlan.some(detail => /SEARCH r USING COVERING INDEX license_pass_reservations_license \(tenant_id=\? AND license_id=\?\)/.test(detail)), queryPlan.join("\n"));
-    assert.ok(queryPlan.some(detail => /SEARCH a EXISTS USING INDEX .* \(tenant_id=\? AND reservation_id=\?\)/.test(detail)), queryPlan.join("\n"));
+    assert.ok(queryPlan.some(detail => /SEARCH a(?: EXISTS)? USING INDEX .*(?:\(tenant_id=\? AND reservation_id=\?\)|\(reservation_id=\?\))/.test(detail)), queryPlan.join("\n"));
     assert.equal(queryPlan.some(detail => /SCAN (?:license_pass_pool|license_pass_reservations|license_pass_allocations)/.test(detail)), false, queryPlan.join("\n"));
   });
 

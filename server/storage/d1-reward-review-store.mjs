@@ -3,6 +3,8 @@ import { validateAutomationPreferences } from "../reward-review.mjs";
 const DEFAULTS = Object.freeze({
   rewardReviewEnabled: false,
   messageTriageEnabled: false,
+  uloReplyEnabled: false,
+  uloReplyPaused: false,
   uptimeThresholdBasisPoints: 9000,
   rewardThresholdMicros: "10000",
 });
@@ -18,6 +20,8 @@ function preferencesOf(row) {
     tenantId: row.tenant_id,
     rewardReviewEnabled: row.reward_review_enabled === 1,
     messageTriageEnabled: row.message_triage_enabled === 1,
+    uloReplyEnabled: row.ulo_reply_enabled === 1,
+    uloReplyPaused: row.ulo_reply_paused === 1,
     uptimeThresholdBasisPoints: row.uptime_threshold_basis_pts,
     rewardThresholdMicros: String(row.reward_threshold_micros),
     updatedAt: row.updated_at,
@@ -126,23 +130,45 @@ export function createD1RewardReviewStore({ db, now = Date.now } = {}) {
 
     async getPreferences({ tenantId } = {}) {
       const updatedAt = stamp();
-      await run("INSERT OR IGNORE INTO automation_preferences (tenant_id, reward_review_enabled, message_triage_enabled, uptime_threshold_basis_pts, reward_threshold_micros, updated_at) VALUES (?, 0, 0, ?, ?, ?)", tenantId, DEFAULTS.uptimeThresholdBasisPoints, DEFAULTS.rewardThresholdMicros, updatedAt);
-      const row = await first("SELECT tenant_id, reward_review_enabled, message_triage_enabled, uptime_threshold_basis_pts, reward_threshold_micros, updated_at FROM automation_preferences WHERE tenant_id = ?", tenantId);
+      await run(`INSERT OR IGNORE INTO automation_preferences (
+        tenant_id, reward_review_enabled, message_triage_enabled,
+        uptime_threshold_basis_pts, reward_threshold_micros,
+        ulo_reply_enabled, ulo_reply_paused, updated_at
+      ) VALUES (?, 0, 0, ?, ?, 0, 0, ?)`, tenantId, DEFAULTS.uptimeThresholdBasisPoints, DEFAULTS.rewardThresholdMicros, updatedAt);
+      const row = await first(`SELECT tenant_id, reward_review_enabled, message_triage_enabled,
+        uptime_threshold_basis_pts, reward_threshold_micros,
+        ulo_reply_enabled, ulo_reply_paused, updated_at
+        FROM automation_preferences WHERE tenant_id = ?`, tenantId);
       if (!row) throw invalid();
       return preferencesOf(row);
     },
     async updatePreferences({ tenantId, value } = {}) {
       const normalized = validateAutomationPreferences(value);
       const updatedAt = stamp();
-      await run(`INSERT INTO automation_preferences (tenant_id, reward_review_enabled, message_triage_enabled, uptime_threshold_basis_pts, reward_threshold_micros, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET reward_review_enabled = excluded.reward_review_enabled, message_triage_enabled = excluded.message_triage_enabled, uptime_threshold_basis_pts = excluded.uptime_threshold_basis_pts, reward_threshold_micros = excluded.reward_threshold_micros, updated_at = excluded.updated_at`,
-      tenantId, Number(normalized.rewardReviewEnabled), Number(normalized.messageTriageEnabled), normalized.uptimeThresholdBasisPoints, normalized.rewardThresholdMicros, updatedAt);
+      await run(`INSERT INTO automation_preferences (
+        tenant_id, reward_review_enabled, message_triage_enabled,
+        uptime_threshold_basis_pts, reward_threshold_micros,
+        ulo_reply_enabled, ulo_reply_paused, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id) DO UPDATE SET
+        reward_review_enabled = excluded.reward_review_enabled,
+        message_triage_enabled = excluded.message_triage_enabled,
+        uptime_threshold_basis_pts = excluded.uptime_threshold_basis_pts,
+        reward_threshold_micros = excluded.reward_threshold_micros,
+        ulo_reply_enabled = excluded.ulo_reply_enabled,
+        ulo_reply_paused = excluded.ulo_reply_paused,
+        updated_at = excluded.updated_at`,
+      tenantId, Number(normalized.rewardReviewEnabled), Number(normalized.messageTriageEnabled),
+      normalized.uptimeThresholdBasisPoints, normalized.rewardThresholdMicros,
+      Number(normalized.uloReplyEnabled), Number(normalized.uloReplyPaused), updatedAt);
       return this.getPreferences({ tenantId });
     },
     async listEnabledTenants({ kind } = {}) {
-      const column = kind === "reward_review" ? "reward_review_enabled" : kind === "message_triage" ? "message_triage_enabled" : null;
+      const column = kind === "reward_review" ? "reward_review_enabled"
+        : kind === "message_triage" ? "message_triage_enabled"
+          : kind === "ulo_reply" ? "ulo_reply_enabled" : null;
       if (!column) throw invalid();
-      return (await all(`SELECT tenant_id FROM automation_preferences WHERE ${column} = 1 ORDER BY tenant_id`)).map(row => row.tenant_id);
+      const pausedFilter = kind === "ulo_reply" ? " AND ulo_reply_paused = 0" : "";
+      return (await all(`SELECT tenant_id FROM automation_preferences WHERE ${column} = 1${pausedFilter} ORDER BY tenant_id`)).map(row => row.tenant_id);
     },
 
     async createRun(value = {}) {

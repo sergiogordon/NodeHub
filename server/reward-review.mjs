@@ -183,8 +183,18 @@ export function validateAutomationPreferences(value = {}) {
   const uptimeThresholdBasisPoints = value.uptimeThresholdBasisPoints ?? REWARD_REVIEW_DEFAULT_UPTIME_BASIS_POINTS;
   const rewardThresholdMicros = String(value.rewardThresholdMicros ?? REWARD_REVIEW_DEFAULT_REWARD_MICROS);
   if (typeof value.rewardReviewEnabled !== "boolean" || typeof value.messageTriageEnabled !== "boolean") throw new ProviderError("AUTOMATION_PREFERENCES_INVALID", 400);
+  const uloReplyEnabled = value.uloReplyEnabled === undefined ? false : value.uloReplyEnabled;
+  const uloReplyPaused = value.uloReplyPaused === undefined ? false : value.uloReplyPaused;
+  if (typeof uloReplyEnabled !== "boolean" || typeof uloReplyPaused !== "boolean") throw new ProviderError("AUTOMATION_PREFERENCES_INVALID", 400);
   thresholdSettings({ uptimeThresholdBasisPoints, rewardThresholdMicros });
-  return Object.freeze({ rewardReviewEnabled: value.rewardReviewEnabled, messageTriageEnabled: value.messageTriageEnabled, uptimeThresholdBasisPoints, rewardThresholdMicros });
+  return Object.freeze({
+    rewardReviewEnabled: value.rewardReviewEnabled,
+    messageTriageEnabled: value.messageTriageEnabled,
+    uloReplyEnabled,
+    uloReplyPaused,
+    uptimeThresholdBasisPoints,
+    rewardThresholdMicros,
+  });
 }
 
 export function parseRewardCaseUpdate(value = {}) {

@@ -15,6 +15,7 @@
  * multi-statement string `db.exec()` takes.
  */
 import { readdirSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 
 const MIGRATIONS_DIR = new URL("../../migrations/", import.meta.url);
 
@@ -30,4 +31,49 @@ export function readMigrations() {
 /** The same migrations as one multi-statement SQL string, in filename order. */
 export function readMigrationSql() {
   return readMigrations().map((migration) => migration.sql).join("\n");
+}
+
+/** Strip line comments, then split on `;` only where SQLite accepts a full statement (handles triggers). */
+export function migrationStatementsForD1(sql) {
+  const cleaned = sql.replace(/^[ \t]*--.*$/gm, "");
+  const scratch = new DatabaseSync(":memory:");
+  const statements = [];
+  let start = 0;
+  try {
+    for (let index = 0; index < cleaned.length; index += 1) {
+      if (cleaned[index] !== ";") continue;
+      const candidate = cleaned.slice(start, index + 1);
+      try {
+        scratch.prepare(candidate);
+      } catch {
+        continue;
+      }
+      scratch.exec(candidate);
+      statements.push(candidate);
+      start = index + 1;
+    }
+    const tail = cleaned.slice(start).trim();
+    if (tail) throw new Error(`MIGRATION_SQL_INCOMPLETE:${tail.slice(0, 120)}`);
+    return statements;
+  } finally {
+    scratch.close();
+  }
+}
+
+export async function runMigrationStatements(db, { sql, excludePrefixes = [] } = {}) {
+  const migrationSql = sql ?? readMigrations()
+    .filter(item => !excludePrefixes.some(prefix => item.name.startsWith(prefix)))
+    .map(item => item.sql)
+    .join("\n");
+  for (const candidate of migrationStatementsForD1(migrationSql)) {
+    await db.prepare(candidate).run();
+  }
+}
+
+export function migrationSqlAsStatementList({ excludePrefixes = [] } = {}) {
+  const sql = readMigrations()
+    .filter(item => !excludePrefixes.some(prefix => item.name.startsWith(prefix)))
+    .map(item => item.sql)
+    .join("\n");
+  return migrationStatementsForD1(sql);
 }
