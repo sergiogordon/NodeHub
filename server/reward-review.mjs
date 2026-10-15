@@ -57,6 +57,8 @@ function centralParts(value) {
   return Object.fromEntries(parts.filter(part => part.type !== "literal").map(part => [part.type, part.value]));
 }
 
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+
 /** Cron runs every 15 minutes; a slot key makes delayed or duplicate ticks idempotent. */
 export function dueCentralScheduleSlot(value = Date.now()) {
   const parts = centralParts(value);
@@ -69,6 +71,20 @@ export function dueCentralScheduleSlot(value = Date.now()) {
     rewardScheduleKey: hour === 8 ? `daily-reward:${date}` : null,
     messageScheduleKey: `messages:${date}:${String(hour).padStart(2, "0")}`,
     observedAt: new Date(value).toISOString(),
+  });
+}
+
+/** ULO reply inbox poll runs on every 15-minute cron tick, independent of 8/20 CT reward slots. */
+export function dueUloReplyPollSlot(value = Date.now()) {
+  const instant = new Date(value);
+  if (!Number.isFinite(instant.getTime())) throw new ProviderError("REWARD_REVIEW_TIME_INVALID", 400);
+  const parts = centralParts(instant);
+  const bucket = Math.floor(instant.getTime() / FIFTEEN_MINUTES_MS);
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  return Object.freeze({
+    localDate: date,
+    uloReplyScheduleKey: `ulo-reply:${bucket}`,
+    observedAt: instant.toISOString(),
   });
 }
 

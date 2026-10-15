@@ -65,7 +65,15 @@ import {
   supportReplyPolicyPackWithExtra,
   wrapBrainWithSupportReplyStyle,
 } from "./support-reply-draft.mjs";
-import { createUloReplyAutomation, ULO_REPLY_DECIDE_ROUTE, ULO_REPLY_PENDING_ROUTE, ULO_REPLY_ROUTES, uloReplyGlobalConfig } from "./ulo-reply-automation.mjs";
+import {
+  createUloReplyAutomation,
+  ULO_REPLY_COMPOSE_ROUTE,
+  ULO_REPLY_DECIDE_ROUTE,
+  ULO_REPLY_PENDING_ROUTE,
+  ULO_REPLY_RESOLVE_ROUTE,
+  ULO_REPLY_ROUTES,
+  uloReplyGlobalConfig,
+} from "./ulo-reply-automation.mjs";
 import {
   createGrokBroadcastAutomation,
   GROK_BROADCAST_AUDIENCE_ROUTE,
@@ -1742,11 +1750,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
         };
       }
       try {
-        const page = await liveData.readUnreadMessagingConversationPage(session, { afterId: context?.messageCursor ?? null });
+        const page = await liveData.readUnreadMessagingConversationPage(session);
+        const partial = (page.candidates?.length ?? 0) >= 25;
         return {
-          coverage: { state: page.nextCursor ? "partial" : "complete", source: "messaging.conversations", reason: page.nextCursor ? "MORE_UNREAD_CONVERSATIONS" : null },
+          coverage: { state: partial ? "partial" : "complete", source: "messaging.conversations", reason: partial ? "MORE_UNREAD_CONVERSATIONS" : null },
           candidates: page.candidates,
-          nextCursor: page.nextCursor,
         };
       } catch (cause) {
         return { coverage: { state: "unavailable", source: "messaging.conversations", reason: cause?.code ?? "MESSAGING_ACCOUNT_DISCOVERY_UNAVAILABLE" }, candidates: [] };
@@ -2174,7 +2182,26 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
           return;
         }
-        if (url.pathname === ULO_REPLY_DECIDE_ROUTE) {
+        if (url.pathname === ULO_REPLY_RESOLVE_ROUTE) {
+          if (req.method !== "GET") {
+            json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
+            return;
+          }
+          verifyGrokBotRequest({
+            secret,
+            timestampHeader: req.headers[GROK_TIMESTAMP_HEADER],
+            signatureHeader: req.headers[GROK_SIGNATURE_HEADER],
+            method: "GET",
+            path: signPath,
+            rawBody: "",
+          });
+          const tenantId = assertGrokTenantId(url.searchParams.get("tenantId"));
+          const query = url.searchParams.get("q") ?? url.searchParams.get("query");
+          const data = await uloReplyAutomation.resolveConversationPublic({ tenantId, query });
+          json(res, 200, { version: 1, route: url.pathname, state: "ok", data }, requestId, allowedOrigin);
+          return;
+        }
+        if (url.pathname === ULO_REPLY_COMPOSE_ROUTE || url.pathname === ULO_REPLY_DECIDE_ROUTE) {
           if (req.method !== "POST") {
             json(res, 405, errorBody("METHOD_NOT_ALLOWED"), requestId, allowedOrigin);
             return;
@@ -2196,6 +2223,11 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           }
           if (!body || typeof body !== "object" || Array.isArray(body)) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
           const tenantId = assertGrokTenantId(body.tenantId);
+          if (url.pathname === ULO_REPLY_COMPOSE_ROUTE) {
+            const result = await uloReplyAutomation.composeManualPublic({ tenantId, body });
+            json(res, 200, { version: 1, route: url.pathname, state: "ok", data: result }, requestId, allowedOrigin);
+            return;
+          }
           if (typeof body.queueId !== "string" || !body.queueId) throw new ProviderError("ULO_REPLY_QUEUE_INVALID", 400);
           const result = await uloReplyAutomation.decide({
             tenantId,

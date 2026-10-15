@@ -136,7 +136,8 @@ test("decide approves after tenant refresh lands access expiry in D1 before fenc
     getPreferences: async () => ({ uloReplyEnabled: true, uloReplyPaused: false }),
     listPollTenants: async () => [tenant.accountId],
     liveData: {
-      readUnreadMessagingConversationPage: async () => ({ candidates: [], nextCursor: null }),
+      readUnreadMessagingConversationPage: async () => ({ candidates: [] }),
+      readMessagingConversationDirectory: async () => [],
       readOwnedMessagingTarget: async () => null,
       readMessagingConversation: async () => null,
     },

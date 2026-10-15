@@ -791,6 +791,15 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
    * decides how to represent an unavailable route; this adapter never falls
    * back to walking every license implicitly.
    */
+  async function readMessagingConversationDirectory(session) {
+    const path = "/rest/v1/rpc/messaging_conversations_list?select=id,licenseId,licenseAlias,unoUserId,lastMessageAt,unreadCount,isArchived"
+      + "&order=lastMessageAt.desc&limit=100";
+    const rows = await request(path, { method: "POST", accessToken: session.accessToken, body: {} });
+    try { assertMessagingConversations(rows); } catch { throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502); }
+    if (rows.length > 100) throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502);
+    return rows;
+  }
+
   async function readMessagingConversationSummaries(session) {
     const rows = await readSource("messaging.conversations", session);
     if (!Array.isArray(rows)) throw new ProviderError("MESSAGING_CONVERSATIONS_INVALID", 502);
@@ -807,33 +816,33 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     }));
   }
 
-  async function readUnreadMessagingConversationPage(session, { afterId = null } = {}) {
-    // Project only fields needed for discovery. The unbounded account-wide RPC
-    // exceeds the provider response limit for large inboxes. Four candidates
-    // plus one sentinel leave room for conversation reads in this invocation.
-    if (afterId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(afterId)) throw new ProviderError("MESSAGE_SCAN_CURSOR_INVALID", 400);
+  async function readUnreadMessagingConversationPage(session) {
+    // Newest unread threads first; one snapshot per poll tick (no id cursor).
+    const limit = 25;
     const path = "/rest/v1/rpc/messaging_conversations_list?select=id,licenseId,licenseAlias,lastMessageAt,unreadCount,isArchived"
-      + "&unreadCount=gt.0&order=id.asc&limit=5" + (afterId ? `&id=gt.${afterId}` : "");
+      + `&unreadCount=gt.0&order=lastMessageAt.desc&limit=${limit}`;
     const rows = await request(path, { method: "POST", accessToken: session.accessToken, body: {} });
     try { assertMessagingConversations(rows); } catch { throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502); }
-    if (rows.length > 5) throw new ProviderError("MESSAGE_SCAN_PAGINATION_UNSUPPORTED", 502);
-    let previous = afterId;
+    if (rows.length > limit) throw new ProviderError("MESSAGE_SCAN_PAGINATION_UNSUPPORTED", 502);
+    let previousAt = null;
     for (const row of rows) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(row.id ?? "") || !/^[A-Za-z0-9_-]{1,128}$/.test(row.licenseId ?? "")
-        || !Number.isSafeInteger(row.unreadCount) || row.unreadCount < 1 || previous !== null && row.id <= previous) {
+        || !Number.isSafeInteger(row.unreadCount) || row.unreadCount < 1) {
         throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502);
       }
-      previous = row.id;
+      const lastMessageAt = typeof row.lastMessageAt === "string" ? row.lastMessageAt : null;
+      if (lastMessageAt !== null && previousAt !== null && lastMessageAt > previousAt) {
+        throw new ProviderError("MESSAGE_SCAN_PAGE_INVALID", 502);
+      }
+      previousAt = lastMessageAt ?? previousAt;
     }
-    const page = rows.slice(0, 4);
     return {
-      candidates: page.filter(row => row.isArchived !== true).map(row => ({
+      candidates: rows.filter(row => row.isArchived !== true).map(row => ({
         conversationId: row.id, licenseId: row.licenseId,
         alias: typeof row.licenseAlias === "string" ? row.licenseAlias : null,
         latestActivityAt: typeof row.lastMessageAt === "string" ? row.lastMessageAt : null,
         unreadCount: row.unreadCount,
       })),
-      nextCursor: rows.length === 5 ? page.at(-1).id : null,
     };
   }
 
@@ -1002,5 +1011,5 @@ export function createLiveData({ request, sessions, earningLicenseSnapshots = cr
     return readSource("messaging.massMessageRecipients", session);
   }
 
-  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
+  return { load, readWalletSettings, readLicensePassWalletOptions, readLicensePassInventory, validateLicensePassSelection, readOwnedLicense, readOwnedSupportData, readOwnedLicenseUloMetrics, readOwnedLicenseActionFacts, readOwnedMessagingTarget, readOwnedMessagingPage, readMessagingConversationSummaries, readMessagingConversationDirectory, readUnreadMessagingConversationPage, readMessagingConversation, readLicenseIdentities, readLicenseDailyHistory, readLicensePassTargets, readLicensePassLease, readMessagingOptIn, readMessagingEligibility, readMassMessageRecipients, invalidateLicenseDirectory: session => { licenseLookup.invalidate(session); return licenseDirectory.invalidate(session); } };
 }

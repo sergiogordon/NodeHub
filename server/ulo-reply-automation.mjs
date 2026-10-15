@@ -1,14 +1,26 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
-import { dueCentralScheduleSlot } from "./reward-review.mjs";
+import { dueUloReplyPollSlot } from "./reward-review.mjs";
 import { polishUloReplyDraft } from "./ulo-reply-style.mjs";
 import { extractUloReplyDraftBody } from "./ulo-reply-brain.mjs";
+import { createGrokPreviewPacing, GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE } from "./grok-broadcast-automation.mjs";
+import { assertMessagingEligible, normalizeMessageBody } from "./license-messaging.mjs";
+import { matchMessagingConversationQuery, parseComposeTarget } from "./ulo-reply-resolve.mjs";
 
 export const ULO_REPLY_PENDING_ROUTE = "/api/automation/ulo-reply/pending";
 export const ULO_REPLY_DECIDE_ROUTE = "/api/automation/ulo-reply/decide";
-export const ULO_REPLY_ROUTES = new Set([ULO_REPLY_PENDING_ROUTE, ULO_REPLY_DECIDE_ROUTE]);
+export const ULO_REPLY_COMPOSE_ROUTE = "/api/automation/ulo-reply/compose";
+export const ULO_REPLY_RESOLVE_ROUTE = "/api/automation/ulo-reply/resolve";
+export const ULO_REPLY_ROUTES = new Set([
+  ULO_REPLY_PENDING_ROUTE,
+  ULO_REPLY_DECIDE_ROUTE,
+  ULO_REPLY_COMPOSE_ROUTE,
+  ULO_REPLY_RESOLVE_ROUTE,
+]);
+export const ULO_REPLY_QUEUE_ORIGIN_MANUAL_GROK = "manual_grok";
 
 const QUEUE_ID_BYTES = 32;
+export const ULO_REPLY_POLL_PROCESS_LIMIT = 8;
 
 export function uloReplyGlobalConfig(env = {}) {
   return Object.freeze({
@@ -27,6 +39,44 @@ export function uloReplyAutomationAllowed(config, preferences) {
 
 function audit(auditLog, eventType, accountId, metadata) {
   try { auditLog?.record({ eventType, accountId, metadata }); } catch { /* never blocks */ }
+}
+
+function sendIdempotencyKey(tenantId, queueId) {
+  return createHash("sha256").update(`ulo-reply-send:v1:${tenantId}:${queueId}`).digest("hex");
+}
+
+function queueItemPublicFields(item) {
+  return {
+    queueId: item.queueId,
+    conversationId: item.conversationId,
+    licenseId: item.licenseId,
+    inboundMessageId: item.inboundMessageId,
+    inboundPreview: item.inboundPreview,
+    draftBody: item.draftBody,
+    draftSummary: item.draftSummary,
+    reason: item.rejectReason ?? null,
+    origin: item.queueOrigin ?? null,
+    createdAt: item.createdAt,
+  };
+}
+
+function uloReplyQueuePayload(prepared) {
+  const draftBody = extractUloReplyDraftBody(prepared);
+  if (draftBody) {
+    return {
+      draftBody,
+      draftSummary: prepared?.summary ?? null,
+      rejectReason: null,
+    };
+  }
+  if (prepared?.decision?.route === "review") {
+    return {
+      draftBody: null,
+      draftSummary: prepared?.summary ?? null,
+      rejectReason: "needs_review",
+    };
+  }
+  return null;
 }
 
 function latestInboundMessage(conversation, ownerSubjectId) {
@@ -69,11 +119,39 @@ export function createUloReplyAutomation({
 } = {}) {
   if (!store || typeof store.insertQueue !== "function") throw new Error("ULO_REPLY_STORE_INVALID");
   if (typeof getPreferences !== "function" || typeof listPollTenants !== "function") throw new Error("ULO_REPLY_PREFERENCES_INVALID");
-  if (!liveData || typeof liveData.readUnreadMessagingConversationPage !== "function") throw new Error("ULO_REPLY_LIVE_DATA_INVALID");
+  if (!liveData || typeof liveData.readUnreadMessagingConversationPage !== "function" || typeof liveData.readMessagingConversationDirectory !== "function") throw new Error("ULO_REPLY_LIVE_DATA_INVALID");
   if (typeof prepareDraft !== "function") throw new Error("ULO_REPLY_PREPARE_DRAFT_INVALID");
   if (typeof requireTenantSession !== "function") throw new Error("ULO_REPLY_SESSION_INVALID");
 
   const at = () => new Date(now()).toISOString();
+  const composePacing = createGrokPreviewPacing({ limitPerMinute: GROK_OUTBOX_PREVIEW_LIMIT_PER_MINUTE, now });
+
+  async function requireAutomationSession(tenantId) {
+    const session = await requireTenantSession(tenantId);
+    authorizeAccount(session, "account.read");
+    return session;
+  }
+
+  async function bindMessagingTarget(session, { conversationId, licenseId }) {
+    const target = await liveData.readOwnedMessagingTarget(session, { licenseId, conversationId: conversationId ?? undefined, page: 1 });
+    if (!target?.leaseId || !target.licenseId) throw new ProviderError("ULO_REPLY_TARGET_INVALID", 400);
+    if (conversationId && target.conversationId !== conversationId) throw new ProviderError("MESSAGING_CONVERSATION_MISMATCH", 502);
+    assertMessagingEligible(target);
+    return target;
+  }
+
+  async function resolveComposeBinding(session, target) {
+    if (target.conversationId) {
+      const rows = await liveData.readMessagingConversationDirectory(session);
+      const match = rows.find(row => row.id === target.conversationId && row.unoUserId === session.subjectId);
+      if (!match) throw new ProviderError("ULO_REPLY_RESOLVE_NOT_FOUND", 404);
+      return { conversationId: match.id, licenseId: match.licenseId };
+    }
+    if (target.licenseId) return { conversationId: null, licenseId: target.licenseId };
+    const rows = await liveData.readMessagingConversationDirectory(session);
+    const match = matchMessagingConversationQuery(target.licenseAlias, rows, { subjectId: session.subjectId });
+    return { conversationId: match.conversationId, licenseId: match.licenseId };
+  }
 
   async function pollTenant(tenantId) {
     if (!uloReplyAutomationAllowed(config, await getPreferences({ tenantId }))) {
@@ -91,10 +169,9 @@ export function createUloReplyAutomation({
     }
 
     audit(auditLog, "ulo_reply_poll_started", tenantId, { state: "running" });
-    const cursor = await store.getCursor({ tenantId });
     let page;
     try {
-      page = await liveData.readUnreadMessagingConversationPage(session, { afterId: cursor });
+      page = await liveData.readUnreadMessagingConversationPage(session);
     } catch (error) {
       const code = error?.code ?? "ULO_REPLY_DISCOVERY_FAILED";
       audit(auditLog, "ulo_reply_poll_completed", tenantId, { state: "failed", reason: code });
@@ -103,7 +180,7 @@ export function createUloReplyAutomation({
 
     let drafted = 0;
     let skipped = 0;
-    for (const candidate of page.candidates ?? []) {
+    for (const candidate of (page.candidates ?? []).slice(0, ULO_REPLY_POLL_PROCESS_LIMIT)) {
       if (!candidate.conversationId || !candidate.licenseId) { skipped += 1; continue; }
       let target;
       let conversation;
@@ -134,26 +211,31 @@ export function createUloReplyAutomation({
         conversation,
         threadId: candidate.conversationId,
       });
-      await store.markSeen({ tenantId, conversationId: candidate.conversationId, inboundMessageId: inbound.id });
-      const draftBody = extractUloReplyDraftBody(prepared);
-      if (!draftBody) {
+      const queuePayload = uloReplyQueuePayload(prepared);
+      if (!queuePayload) {
         skipped += 1;
         audit(auditLog, "ulo_reply_message_skipped", tenantId, { reason: prepared?.decision?.route ?? "no_draft" });
         continue;
       }
+      const inboundPreview = typeof inbound.body === "string" ? inbound.body.slice(0, 240) : null;
+      const queueId = randomBytes(QUEUE_ID_BYTES).toString("base64url");
       try {
         await store.insertQueue({
           tenantId,
-          queueId: randomBytes(QUEUE_ID_BYTES).toString("base64url"),
+          queueId,
           conversationId: candidate.conversationId,
           licenseId: candidate.licenseId,
           leaseId: target.leaseId,
           page: 1,
           inboundMessageId: inbound.id,
-          inboundPreview: typeof inbound.body === "string" ? inbound.body.slice(0, 240) : null,
-          draftBody,
-          draftSummary: prepared.summary ?? null,
+          inboundPreview,
+          draftBody: queuePayload.draftBody,
+          draftSummary: queuePayload.draftSummary,
+          rejectReason: queuePayload.rejectReason,
+          queueOrigin: "poll",
+          sendIdempotencyKey: sendIdempotencyKey(tenantId, queueId),
         });
+        await store.markSeen({ tenantId, conversationId: candidate.conversationId, inboundMessageId: inbound.id });
         drafted += 1;
         audit(auditLog, "ulo_reply_draft_queued", tenantId, { state: "pending", quantity: 1 });
       } catch (error) {
@@ -164,15 +246,13 @@ export function createUloReplyAutomation({
       }
     }
 
-    await store.setCursor({ tenantId, messageCursor: page.nextCursor ?? null });
     audit(auditLog, "ulo_reply_poll_completed", tenantId, { state: "ok", quantity: drafted, reason: skipped ? "partial_skips" : null });
-    return { state: "ok", drafted, skipped, nextCursor: page.nextCursor ?? null };
+    return { state: "ok", drafted, skipped };
   }
 
   async function dispatchScheduledPoll({ scheduledTime = now() } = {}) {
     if (!config?.masterEnabled || config.killSwitch) return { state: "disabled", polled: 0 };
-    const slot = dueCentralScheduleSlot(scheduledTime);
-    if (!slot) return { state: "not_due", polled: 0 };
+    const slot = dueUloReplyPollSlot(scheduledTime);
     const tenants = await listPollTenants();
     let polled = 0;
     for (const tenantId of tenants.slice(0, 32)) {
@@ -185,16 +265,50 @@ export function createUloReplyAutomation({
   async function listPendingPublic({ tenantId }) {
     if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
     const items = await store.listPending({ tenantId });
-    return items.map(item => ({
-      queueId: item.queueId,
-      conversationId: item.conversationId,
-      licenseId: item.licenseId,
-      inboundMessageId: item.inboundMessageId,
-      inboundPreview: item.inboundPreview,
-      draftBody: item.draftBody,
-      draftSummary: item.draftSummary,
-      createdAt: item.createdAt,
-    }));
+    return items.map(queueItemPublicFields);
+  }
+
+  async function resolveConversationPublic({ tenantId, query }) {
+    if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
+    if (typeof query !== "string" || !query.trim()) throw new ProviderError("ULO_REPLY_RESOLVE_QUERY_INVALID", 400);
+    const session = await requireAutomationSession(tenantId);
+    const rows = await liveData.readMessagingConversationDirectory(session);
+    const match = matchMessagingConversationQuery(query, rows, { subjectId: session.subjectId });
+    audit(auditLog, "ulo_reply_resolve_completed", tenantId, { state: "ok", reason: match.conversationId });
+    return match;
+  }
+
+  async function composeManualPublic({ tenantId, body }) {
+    if (!config?.grokSecret) throw new ProviderError("ULO_REPLY_GROK_AUTH_DISABLED", 503);
+    if (!uloReplyAutomationAllowed(config, await getPreferences({ tenantId }))) throw new ProviderError("ULO_REPLY_DISABLED", 403);
+    const pacing = composePacing.reserve(tenantId, 1);
+    if (!pacing.allowed) throw new ProviderError("MESSAGING_RATE_LIMITED", 429);
+    const targetSelector = parseComposeTarget(body);
+    if (typeof body.body !== "string" || !body.body.trim()) throw new ProviderError("ULO_REPLY_BODY_INVALID", 400);
+    const draftBody = polishUloReplyDraft(normalizeMessageBody(body.body));
+    const session = await requireAutomationSession(tenantId);
+    const binding = await resolveComposeBinding(session, targetSelector);
+    const target = await bindMessagingTarget(session, binding);
+    const conversationId = target.conversationId ?? binding.conversationId;
+    if (!conversationId) throw new ProviderError("MESSAGING_CONVERSATION_REQUIRED", 409);
+    const queueId = randomBytes(QUEUE_ID_BYTES).toString("base64url");
+    await store.insertQueue({
+      tenantId,
+      queueId,
+      conversationId,
+      licenseId: target.licenseId,
+      leaseId: target.leaseId,
+      page: 1,
+      inboundMessageId: `manual-grok:${queueId}`,
+      inboundPreview: draftBody.slice(0, 240),
+      draftBody,
+      draftSummary: "manual_grok_compose",
+      rejectReason: null,
+      queueOrigin: ULO_REPLY_QUEUE_ORIGIN_MANUAL_GROK,
+      sendIdempotencyKey: sendIdempotencyKey(tenantId, queueId),
+    });
+    audit(auditLog, "ulo_reply_manual_compose_queued", tenantId, { state: "pending", quantity: 1 });
+    return { state: "pending", queueId, origin: ULO_REPLY_QUEUE_ORIGIN_MANUAL_GROK };
   }
 
   async function decide({ tenantId, queueId, decision, body = null }) {
@@ -223,8 +337,13 @@ export function createUloReplyAutomation({
 
     const ctx = tenantMessagingSessions(session);
     const messaging = messagingForTenantSession(session, ctx.sessions);
-    await store.updateQueue({ tenantId, queueId, patch: { state: "sending", draftBody: outbound.trim() } });
-    audit(auditLog, "ulo_reply_draft_approved", tenantId, { state: "sending" });
+    const idempotencyKey = item.sendIdempotencyKey ?? sendIdempotencyKey(tenantId, queueId);
+    await store.updateQueue({
+      tenantId,
+      queueId,
+      patch: { state: "sending", draftBody: outbound.trim(), sendIdempotencyKey: idempotencyKey },
+    });
+    audit(auditLog, "ulo_reply_draft_approved", tenantId, { state: "sending", reason: idempotencyKey });
 
     let preview;
     let confirmed;
@@ -253,8 +372,8 @@ export function createUloReplyAutomation({
         previewConfirmationId: preview.confirmationId,
       },
     });
-    audit(auditLog, "ulo_reply_send_verified", tenantId, { state: "sent" });
-    return { state: "sent", queueId, messageId: confirmed.messageId ?? null };
+    audit(auditLog, "ulo_reply_send_verified", tenantId, { state: "sent", reason: idempotencyKey });
+    return { state: "sent", queueId, messageId: confirmed.messageId ?? null, idempotencyKey };
   }
 
   return Object.freeze({
@@ -262,6 +381,8 @@ export function createUloReplyAutomation({
     pollTenant,
     dispatchScheduledPoll,
     listPendingPublic,
+    resolveConversationPublic,
+    composeManualPublic,
     decide,
     uloReplyAutomationAllowed: (preferences) => uloReplyAutomationAllowed(config, preferences),
   });

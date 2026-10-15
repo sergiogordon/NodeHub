@@ -28,6 +28,8 @@ function queueOf(row) {
     previewConfirmationId: row.preview_confirmation_id ?? null,
     sentMessageId: row.sent_message_id ?? null,
     rejectReason: row.reject_reason ?? null,
+    queueOrigin: row.queue_origin ?? null,
+    sendIdempotencyKey: row.send_idempotency_key ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -90,11 +92,11 @@ export function createD1UloReplyStore({ db, now = Date.now } = {}) {
         `INSERT INTO ulo_reply_queue (
           tenant_id, queue_id, conversation_id, license_id, lease_id, page,
           inbound_message_id, inbound_preview, draft_body, draft_summary, state,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+          reject_reason, queue_origin, send_idempotency_key, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
         item.tenantId, item.queueId, item.conversationId, item.licenseId, item.leaseId, item.page,
         item.inboundMessageId, item.inboundPreview ?? null, item.draftBody ?? null, item.draftSummary ?? null,
-        createdAt, createdAt,
+        item.rejectReason ?? null, item.queueOrigin ?? null, item.sendIdempotencyKey ?? null, createdAt, createdAt,
       );
       if (result?.meta?.changes !== 1) throw invalid("ULO_REPLY_QUEUE_DUPLICATE");
       return queueOf(await first("SELECT * FROM ulo_reply_queue WHERE tenant_id = ? AND queue_id = ?", item.tenantId, item.queueId));
@@ -121,6 +123,8 @@ export function createD1UloReplyStore({ db, now = Date.now } = {}) {
         previewConfirmationId: "preview_confirmation_id",
         sentMessageId: "sent_message_id",
         rejectReason: "reject_reason",
+        queueOrigin: "queue_origin",
+        sendIdempotencyKey: "send_idempotency_key",
       };
       const entries = Object.entries(patch).filter(([key]) => allowed[key]);
       if (!entries.length) return this.getQueue({ tenantId, queueId });
