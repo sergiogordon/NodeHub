@@ -298,7 +298,7 @@ export function DispenserWorkspace({ snapshot, snapshotStatus, handoff = null, o
       setName(next.widget?.name ?? "");
       setPublicTerms(next.widget?.terms ?? "");
       if (next.token) setOneTimeToken(next.token);
-      if (body && "action" in body && body.action === "bind-token" && typeof body.token === "string" && body.token.length > 0) setOneTimeToken(body.token);
+      if (body && "action" in body && body.action === "bind-token" && "token" in body && typeof body.token === "string" && body.token.length > 0) setOneTimeToken(body.token);
       if (body && "action" in body && (body.action === "add-pool" || body.action === "remove-pool")) {
         setSelectedIds(new Set());
         onSelectionChange?.([]);
