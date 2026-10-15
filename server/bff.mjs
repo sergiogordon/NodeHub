@@ -13,6 +13,7 @@ import { assertBridgeConfig, assertKycCountries, assertObservedRouteShape, asser
 import { BffError, createVerifiedReadClient } from "./upstream-client.mjs";
 import { createLocalAuthBroker, LocalAuthError } from "./local-auth.mjs";
 import { createProviderHttp, ProviderError } from "./provider-http.mjs";
+import { automationRouteErrorResponse } from "./automation-route-error.mjs";
 import { createWalletSessions } from "./wallet-session.mjs";
 import { createEncryptedFileWalletSessionStore, createWalletSessionStore } from "./wallet-session-store.mjs";
 import { createD1WalletSessionStore } from "./storage/d1-session-store.mjs";
@@ -2206,7 +2207,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           return;
         }
       } catch (error) {
-        json(res, error.status ?? 500, errorBody(error.code ?? "ULO_REPLY_FAILED"), requestId, allowedOrigin);
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "ULO_REPLY_FAILED",
+          internalCode: "ULO_REPLY_INTERNAL",
+          logEvent: "ulo_reply_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
       }
       return;
     }
@@ -2292,7 +2299,13 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
           return;
         }
       } catch (error) {
-        json(res, error.status ?? 500, errorBody(error.code ?? "GROK_BROADCAST_FAILED"), requestId, allowedOrigin);
+        const resolved = automationRouteErrorResponse(error, {
+          defaultCode: "GROK_BROADCAST_FAILED",
+          internalCode: "GROK_BROADCAST_INTERNAL",
+          logEvent: "grok_broadcast_route_error",
+        });
+        if (resolved.log) console.error(JSON.stringify(resolved.log));
+        json(res, resolved.status, errorBody(resolved.code), requestId, allowedOrigin);
       }
       return;
     }

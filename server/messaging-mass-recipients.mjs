@@ -62,10 +62,14 @@ export function buildBroadcastAudiencesFromMassRows(rows, {
   const allEligible = [];
   const boundEnabled = [];
   const seenUlos = new Set();
+  let boundPortalRows = 0;
 
   for (const row of normalized) {
-    if (bound.has(row.licenseId) && boundEnabled.length < maxRecipients) {
-      boundEnabled.push({ licenseId: row.licenseId, alias: row.alias });
+    if (bound.has(row.licenseId)) {
+      boundPortalRows += 1;
+      if (boundEnabled.length < maxRecipients) {
+        boundEnabled.push({ licenseId: row.licenseId, alias: row.alias });
+      }
     }
     if (!seenUlos.has(row.uloUserId) && allEligible.length < maxRecipients) {
       seenUlos.add(row.uloUserId);
@@ -73,7 +77,11 @@ export function buildBroadcastAudiencesFromMassRows(rows, {
     }
   }
 
-  const checkedLicenses = normalized.length;
+  const checkedLicenses = clampGrokAudienceScanCounts({
+    boundLeasedTotal,
+    checkedLicenses: boundPortalRows,
+  }).checkedLicenses;
+
   const segments = {
     [MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS]: audienceSegment(
       MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS,
@@ -105,12 +113,36 @@ export function buildBroadcastAudiencesFromMassRows(rows, {
   };
 }
 
+function capCount(value, boundLeasedTotal) {
+  const bound = Math.max(0, boundLeasedTotal);
+  return Math.min(Math.max(0, value), bound);
+}
+
+/** Keeps grok_broadcast_audience_scans CHECK (checked_licenses <= bound_leased_total). */
+export function clampGrokAudienceScanCounts({
+  boundLeasedTotal,
+  checkedLicenses,
+  eligibleRecipients = 0,
+  eligibleUlos = 0,
+} = {}) {
+  const bound = Math.max(0, Number(boundLeasedTotal) || 0);
+  const checked = Math.min(Math.max(0, Number(checkedLicenses) || 0), bound);
+  const eligible = Math.min(Math.max(0, Number(eligibleRecipients) || 0), bound);
+  const ulos = Math.min(Math.max(0, Number(eligibleUlos) || 0), bound);
+  return {
+    boundLeasedTotal: bound,
+    checkedLicenses: checked,
+    eligibleRecipients: eligible,
+    eligibleUlos: ulos,
+  };
+}
+
 function audienceSegment(audienceId, recipients, eligibleUlos, boundLeasedTotal, checkedLicenses, maxRecipients) {
   return {
     audienceId,
     recipients,
-    eligibleRecipients: recipients.length,
-    eligibleUlos,
+    eligibleRecipients: capCount(recipients.length, boundLeasedTotal),
+    eligibleUlos: capCount(eligibleUlos, boundLeasedTotal),
     boundLeasedLicenses: boundLeasedTotal,
     checkedLicenses,
     maxRecipients,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildBroadcastAudiencesFromMassRows,
+  clampGrokAudienceScanCounts,
   eligibilityMatchesMassRow,
   normalizeMassMessageRecipientRow,
   pickMassVerificationSample,
@@ -52,6 +53,28 @@ test("eligibilityMatchesMassRow accepts matching eligibility", () => {
     conversationId: "conv-9",
   }];
   assert.equal(eligibilityMatchesMassRow(mass, eligibility, "subject").ok, true);
+});
+
+test("checkedLicenses counts only bound portal rows and satisfies scan CHECK", () => {
+  const bound = new Set(Array.from({ length: 3338 }, (_, index) => `bound-${index}`));
+  const rows = [
+    ...Array.from({ length: 3493 }, (_, index) => row(`extra-${index}`, `ulo-${index}`)),
+    ...Array.from({ length: 100 }, (_, index) => row(`bound-${index}`, `ulo-b-${index}`)),
+  ];
+  const bundle = buildBroadcastAudiencesFromMassRows(rows, { boundLicenseIds: bound, maxRecipients: 5000 });
+  assert.equal(bundle.sourceRowCount, rows.length);
+  assert.equal(bundle.checkedLicenses, 100);
+  for (const audienceId of [MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS, MESSAGING_BROADCAST_AUDIENCE_BOUND_COMMUNICATIONS_ENABLED]) {
+    const segment = bundle.segments[audienceId];
+    assert.ok(segment.checkedLicenses <= segment.boundLeasedLicenses);
+    const clamped = clampGrokAudienceScanCounts({
+      boundLeasedTotal: segment.boundLeasedLicenses,
+      checkedLicenses: segment.checkedLicenses,
+      eligibleRecipients: segment.eligibleRecipients,
+      eligibleUlos: segment.eligibleUlos,
+    });
+    assert.ok(clamped.checkedLicenses <= clamped.boundLeasedTotal);
+  }
 });
 
 test("pickMassVerificationSample returns bounded random sample", () => {
