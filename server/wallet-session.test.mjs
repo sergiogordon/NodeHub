@@ -484,6 +484,147 @@ test("tenant session resolution rechecks a handle revoked during tenant loading"
   await assert.rejects(pending, { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
 });
 
+test("requireTenantSession refreshes an expired access token when the NodeHub session is still live", async () => {
+  const tenantId = `acct_${"f".repeat(32)}`;
+  const handle = "f".repeat(HANDLE_WIDTH);
+  let time = Date.now();
+  let refreshes = 0;
+  const session = {
+    origin,
+    tenantId,
+    accessToken: "stale-access",
+    refreshToken: "tenant-refresh",
+    subjectId: subject,
+    walletAddress: account.address,
+    chainId: 1,
+    expires: time + 30 * 24 * 3600000,
+    accessExpires: time - 1000,
+    refreshing: null,
+  };
+  const store = { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} };
+  const tenantDirectory = {
+    ensureSession: value => ({ changed: false, tenantId: value.tenantId, organizationId: null }),
+    provisionForIdentity: () => { throw new Error("not called"); },
+    resolveSession: value => value,
+    publicSession: () => ({}),
+    authorize: () => true,
+    loadTenant: async () => {},
+  };
+  const broker = createWalletSessions({
+    origins: [origin],
+    now: () => time,
+    store,
+    tenantDirectory,
+    request: async (path, options) => {
+      if (path.includes("refresh_token")) {
+        refreshes += 1;
+        assert.equal(options.body.refresh_token, "tenant-refresh");
+        return { access_token: "rotated-access", refresh_token: "rotated-refresh", expires_in: 3600, token_type: "bearer" };
+      }
+      if (path.includes("/user")) return identity();
+      throw new Error(`unexpected request ${path}`);
+    },
+  });
+  const resolved = await broker.requireTenantSession(tenantId);
+  assert.equal(resolved.accessToken, "rotated-access");
+  assert.equal(resolved.refreshToken, "rotated-refresh");
+  assert.equal(refreshes, 1);
+  assert.ok(resolved.accessExpires > time + 3_500_000);
+});
+
+test("concurrent requireTenantSession calls share one provider refresh", async () => {
+  const tenantId = `acct_${"g".repeat(32)}`;
+  const handle = "g".repeat(HANDLE_WIDTH);
+  let time = Date.now();
+  let refreshes = 0;
+  let releaseRefresh;
+  const refreshGate = new Promise(resolve => { releaseRefresh = resolve; });
+  const session = {
+    origin,
+    tenantId,
+    accessToken: "stale-access",
+    refreshToken: "tenant-refresh",
+    subjectId: subject,
+    walletAddress: account.address,
+    chainId: 1,
+    expires: time + 3600000,
+    accessExpires: time - 1000,
+    refreshing: null,
+  };
+  const store = { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} };
+  const tenantDirectory = {
+    ensureSession: value => ({ changed: false, tenantId: value.tenantId, organizationId: null }),
+    provisionForIdentity: () => { throw new Error("not called"); },
+    resolveSession: value => value,
+    publicSession: () => ({}),
+    authorize: () => true,
+    loadTenant: async () => {},
+  };
+  const broker = createWalletSessions({
+    origins: [origin],
+    now: () => time,
+    store,
+    tenantDirectory,
+    request: async path => {
+      if (path.includes("refresh_token")) {
+        refreshes += 1;
+        await refreshGate;
+        return { access_token: "rotated-access", refresh_token: "rotated-refresh", expires_in: 3600, token_type: "bearer" };
+      }
+      if (path.includes("/user")) return identity();
+      throw new Error(`unexpected request ${path}`);
+    },
+  });
+  const pending = Promise.all([
+    broker.requireTenantSession(tenantId),
+    broker.requireTenantSession(tenantId),
+    broker.requireTenantSession(tenantId),
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(refreshes, 1);
+  releaseRefresh();
+  const results = await pending;
+  assert.equal(results.every(row => row.accessToken === "rotated-access"), true);
+  assert.equal(refreshes, 1);
+});
+
+test("requireTenantSession fails closed when refresh is rejected", async () => {
+  const tenantId = `acct_${"h".repeat(32)}`;
+  const handle = "h".repeat(HANDLE_WIDTH);
+  const session = {
+    origin,
+    tenantId,
+    accessToken: "stale-access",
+    refreshToken: "tenant-refresh",
+    subjectId: subject,
+    walletAddress: account.address,
+    chainId: 1,
+    expires: Date.now() + 3600000,
+    accessExpires: Date.now() - 1000,
+    refreshing: null,
+  };
+  const store = { challenges: new Map(), sessions: new Map([[handle, session]]), persist: () => {} };
+  const tenantDirectory = {
+    ensureSession: value => ({ changed: false, tenantId: value.tenantId, organizationId: null }),
+    provisionForIdentity: () => { throw new Error("not called"); },
+    resolveSession: value => value,
+    publicSession: () => ({}),
+    authorize: () => true,
+    loadTenant: async () => {},
+  };
+  const broker = createWalletSessions({
+    origins: [origin],
+    store,
+    tenantDirectory,
+    request: async path => {
+      if (path.includes("refresh_token")) throw new ProviderError("UPSTREAM_SESSION_INVALID");
+      throw new Error(`unexpected request ${path}`);
+    },
+  });
+  await assert.rejects(broker.requireTenantSession(tenantId), { code: "PROVIDER_SESSION_UNAVAILABLE", status: 503 });
+  assert.equal(store.sessions.has(handle), true, "tenant refresh failure leaves the browser session for requireSession to revoke");
+});
+
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/authenticated-reads.redacted.json", import.meta.url)));
 const bridgeConfig = JSON.parse(readFileSync(new URL("./fixtures/bridge-config.redacted.json", import.meta.url)));
 const fixtureMap = {
