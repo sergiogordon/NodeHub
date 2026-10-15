@@ -1,5 +1,6 @@
 /**
- * ULO reply automation style on top of the CCV runtime skill.
+ * Shared NodeHub support reply style (in-app Luna, suggested replies, ULO automation).
+ * Import via support-reply-style.mjs for new code; ULO-prefixed exports remain for compatibility.
  */
 
 export const ULO_REPLY_MAX_SENTENCES = 5;

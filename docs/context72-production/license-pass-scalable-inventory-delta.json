@@ -37,6 +37,9 @@
     "server/storage/d1-license-pass-store.mjs",
     "server/storage/d1-reward-review-store.mjs",
     "server/storage/d1-ulo-reply-store.mjs",
+    "server/support-reply-draft.mjs",
+    "server/support-reply-policy.mjs",
+    "server/support-reply-style.mjs",
     "server/ulo-reply-automation.mjs",
     "server/ulo-reply-brain.mjs",
     "server/ulo-reply-hmac.mjs",
@@ -57,7 +60,7 @@
       },
       "server/bff.mjs": {
         "before": "73cd3f3e7fba573d8eb2a62c6cef1048c45136ec7fe735d9bf4e4b0ec9900bbb",
-        "after": "889fdf7f38cf17b8d5234aaa614c1804afc8a83c1216cb6715ecf4918bc9e50b"
+        "after": "64adf112650abf2bfcd866bdd6471ebbb5a8d199a0a9918c34913794cf2238a9"
       },
       "server/license-directory.mjs": {
         "before": "4f806aa627824f7fdbf50ca7433d95e5e30ba27c9a434ad89e83a752d6b6a6a4",
@@ -113,15 +116,27 @@
       },
       "server/ulo-reply-brain.mjs": {
         "before": null,
-        "after": "c1b4a982d1accec842b2db7087899608899394bcd22a06303a30d9e1108ec9da"
+        "after": "c4e83c039cf26a45299d9a8b7035e4ff46e6886c0c2619cd9de70b70ae99c0f0"
       },
       "server/ulo-reply-policy.mjs": {
         "before": null,
-        "after": "71ff32c97b4301e3b18212462f117fe3a8fc2b23f1f0f1302c020d487a6958bb"
+        "after": "77805f904562c1c49982e59986454f71f0779bab3f83571043c232857b281869"
       },
       "server/ulo-reply-style.mjs": {
         "before": null,
-        "after": "340d7228bcb710fd69f6347e1b073301f2b0c3893396f0cd3f1ec67f635fcfba"
+        "after": "04b3e07b1c816550d777afd7198caf3b19ffc2ed01eda138fb36729b0f858df6"
+      },
+      "server/support-reply-draft.mjs": {
+        "before": null,
+        "after": "ac7b290c102dc3438da0c1ccce6d55f05372668d99302aa773f1c169188bc5fd"
+      },
+      "server/support-reply-policy.mjs": {
+        "before": null,
+        "after": "4b9ecec40631307964132aacbd7261adeba71488356446fbebc075325ff00e6f"
+      },
+      "server/support-reply-style.mjs": {
+        "before": null,
+        "after": "f8640fa9a1709f4c7adbf75a831f9b75d778cd9a44f2a0b971b568a9942897d8"
       },
       "server/ulo-reply-license-metrics.mjs": {
         "before": null,

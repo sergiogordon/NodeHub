@@ -1,5 +1,5 @@
 import { CCV_SUPPORT_PACK_VERSION, CCV_SUPPORT_POLICIES, CCV_SUPPORT_RUNTIME_SKILL, CCV_SUPPORT_VOICE } from "./support-knowledge.mjs";
-import { ULO_REPLY_STYLE_GUIDE } from "./ulo-reply-style.mjs";
+import { SUPPORT_REPLY_STYLE_GUIDE } from "./support-reply-style.mjs";
 
 const CHUNK = 7500;
 const BASE = Object.freeze({
@@ -28,7 +28,7 @@ const STYLE_POLICY = Object.freeze({
   ...BASE,
   policyId: "ulo-reply-style-guide",
   category: "general",
-  content: `${ULO_REPLY_STYLE_GUIDE} Voice reminders: ${CCV_SUPPORT_VOICE.join(" ")}`,
+  content: `${SUPPORT_REPLY_STYLE_GUIDE} Voice reminders: ${CCV_SUPPORT_VOICE.join(" ")}`,
 });
 
 const RUNTIME_SKILL_POLICIES = Object.freeze(runtimeSkillChunks());
