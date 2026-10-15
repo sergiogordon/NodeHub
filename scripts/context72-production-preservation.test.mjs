@@ -41,6 +41,7 @@ const grokD1BoundParams=JSON.parse(readFileSync(new URL('../docs/context72-produ
 const uloReplyPoll=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-poll-delta.json',import.meta.url)));
 const uloReplyPollerFixes=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-poller-fixes-delta.json',import.meta.url)));
 const walletDispenser=JSON.parse(readFileSync(new URL('../docs/context72-production/license-pass-wallet-dispenser-delta.json',import.meta.url)));
+const uloReplyNeedsReviewTone=JSON.parse(readFileSync(new URL('../docs/context72-production/ulo-reply-needs-review-tone-delta.json',import.meta.url)));
 assert.deepEqual(walletDispenser.allowedPaths,['server/bff.mjs','server/license-pass-policy.mjs','server/license-pass-provider.mjs','server/license-pass.mjs','server/storage/d1-license-pass-store.mjs']);
 assert.equal(postPr83.baselineSource,'0b3d4d7abed939052a016f2f2bb9a92cc03016a5');
 assert.equal(postPr83.baselineTree,'136a391426ffeab2419b88f065f40ac1f23606d1');
@@ -120,7 +121,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(grokMassAudience.graphs[entry]??{})) {
    assert.ok(grokMassAudience.allowedPaths.includes(path) || grokMassAudience.addedRuntimeFiles.includes(path),'grok mass audience delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'grok mass audience delta binds the exact merged source graph');
-   if (!grokAudienceCheckFix.graphs[entry]?.[path] && !grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path]) {
+   if (!grokAudienceCheckFix.graphs[entry]?.[path] && !grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'grok mass audience delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
@@ -128,7 +129,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(grokAudienceCheckFix.graphs[entry]??{})) {
    assert.ok(grokAudienceCheckFix.allowedPaths.includes(path) || grokAudienceCheckFix.addedRuntimeFiles.includes(path),'grok audience check fix delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'grok audience check fix delta binds the exact merged source graph');
-   if (!grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path]) {
+   if (!grokD1BoundParams.graphs[entry]?.[path] && !uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'grok audience check fix delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
@@ -136,7 +137,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(grokD1BoundParams.graphs[entry]??{})) {
    assert.ok(grokD1BoundParams.allowedPaths.includes(path) || grokD1BoundParams.addedRuntimeFiles.includes(path),'grok D1 bound params delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'grok D1 bound params delta binds the exact merged source graph');
-   if (!uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path]) {
+   if (!uloReplyPoll.graphs[entry]?.[path] && !uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'grok D1 bound params delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
@@ -144,7 +145,7 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(uloReplyPoll.graphs[entry]??{})) {
    assert.ok(uloReplyPoll.allowedPaths.includes(path) || uloReplyPoll.addedRuntimeFiles.includes(path),'ulo reply poll delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'ulo reply poll delta binds the exact merged source graph');
-   if (!uloReplyPollerFixes.graphs[entry]?.[path]) {
+   if (!uloReplyPollerFixes.graphs[entry]?.[path] && !uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
     assert.equal(change.after,localGraph(root,entry)[path],'ulo reply poll delta binds the exact local source-only candidate bytes');
    }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
@@ -152,13 +153,23 @@ for (const [entry,graph] of Object.entries(manifest.graphs)) {
   for(const [path,change] of Object.entries(uloReplyPollerFixes.graphs[entry]??{})) {
    assert.ok(uloReplyPollerFixes.allowedPaths.includes(path) || uloReplyPollerFixes.addedRuntimeFiles.includes(path),'ulo reply poller fixes delta stays within its reviewed runtime');
    assert.equal(expected[path]??null,change.before,'ulo reply poller fixes delta binds the exact merged source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'ulo reply poller fixes delta binds the exact local source-only candidate bytes');
+   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
+    assert.equal(change.after,localGraph(root,entry)[path],'ulo reply poller fixes delta binds the exact local source-only candidate bytes');
+   }
+   if(change.after===null)delete expected[path];else expected[path]=change.after;
+  }
+  for(const [path,change] of Object.entries(uloReplyNeedsReviewTone.graphs[entry]??{})) {
+   assert.ok(uloReplyNeedsReviewTone.allowedPaths.includes(path),'ulo reply needs-review tone delta stays within its reviewed runtime');
+   assert.equal(expected[path]??null,change.before,'ulo reply needs-review tone delta binds the exact merged source graph');
+   assert.equal(change.after,localGraph(root,entry)[path],'ulo reply needs-review tone delta binds the exact local source-only candidate bytes');
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   for(const [path,change] of Object.entries(walletDispenser.graphs[entry]??{})) {
    assert.ok(walletDispenser.allowedPaths.includes(path),'wallet dispenser delta stays within the reviewed License Pass runtime');
    assert.equal(expected[path]??null,change.before,'wallet dispenser delta binds the exact merged source graph');
-   assert.equal(change.after,localGraph(root,entry)[path],'wallet dispenser delta binds the exact local source-only candidate bytes');
+   if (!uloReplyNeedsReviewTone.graphs[entry]?.[path]) {
+    assert.equal(change.after,localGraph(root,entry)[path],'wallet dispenser delta binds the exact local source-only candidate bytes');
+   }
    if(change.after===null)delete expected[path];else expected[path]=change.after;
   }
   assert.deepEqual(localGraph(root,entry),expected);
