@@ -247,7 +247,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
    * in-flight refresh per session object; concurrent callers await the same
    * promise. Durable stores compare the prior refresh ciphertext on flush.
    */
-  async function refreshProviderSessionIfNeeded(id, s, origin, { revokeOnFailure = true } = {}) {
+  async function refreshProviderSessionIfNeeded(id, s, origin, { revokeOnFailure = true, flushDurable = false } = {}) {
     if (s.accessExpires > now() + ACCESS_REFRESH_LEAD_MS) return;
     if (!s.refreshing) s.refreshing = (async () => {
       let rotated;
@@ -260,6 +260,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
         tenantDirectory.resolveSession(s);
         await assertActive(id, s, origin);
         persist();
+        if (flushDurable && typeof store.flush === "function") await store.flush();
         auditLog?.record({
           eventType: "session_refreshed",
           accountId: s.tenantId ?? null,
@@ -335,7 +336,7 @@ export function createWalletSessions({ request, origins, now = Date.now, store =
     // Use the same direct durable revocation check as browser requireSession.
     try { await assertActive(candidateId, candidate, candidate.origin); }
     catch (error) { if (error.code === "SIGN_IN_REQUIRED") throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503); throw error; }
-    try { await refreshProviderSessionIfNeeded(candidateId, candidate, candidate.origin, { revokeOnFailure: false }); }
+    try { await refreshProviderSessionIfNeeded(candidateId, candidate, candidate.origin, { revokeOnFailure: false, flushDurable: true }); }
     catch { throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503); }
     await assertActive(candidateId, candidate, candidate.origin).catch(error => {
       if (error.code === "SIGN_IN_REQUIRED") throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
