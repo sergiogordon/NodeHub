@@ -31,6 +31,7 @@
     "server/license-pass-policy.mjs",
     "server/license-pass.mjs",
     "server/message-assist.mjs",
+    "server/license-broadcast.mjs",
     "server/live-data.mjs",
     "server/reward-review.mjs",
     "server/reward-review-store.mjs",
@@ -88,6 +89,10 @@
         "before": "400d33c0826af219219bcce25cf3b49e2b09224cef1ceb825379c2b3518cf484",
         "after": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c"
       },
+      "server/license-broadcast.mjs": {
+        "before": "84891ba9b3657697f06abfaad777b85714a1fed56314a1700cc33064c5a127ed",
+        "after": "5b3032c335ee350f05d8b26892311010842fee79cc7ac4067ba855433ebbd9bb"
+      },
       "server/live-data.mjs": {
         "before": "5afd35fc23df2afdea2de23d696255b62c5814ca887a12b59deef6259b4daef6",
         "after": "87b61557e312131710f4e1bf07ff0fb052eef9640bd634356d48d5228b24d023"
@@ -122,7 +127,7 @@
       },
       "server/grok-broadcast-automation.mjs": {
         "before": null,
-        "after": "208c771e53d65d6fa3431968d9aeed8966c72d8c2ca60877af323a974d88d299"
+        "after": "8160a3589789260ecc6da92ded75d1d82739b8ba3899e1a60d0f4c2f25336bd8"
       },
       "server/grok-broadcast-style.mjs": {
         "before": null,

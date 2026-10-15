@@ -220,9 +220,9 @@ export function createMessagingBroadcast({
    * Every checked license lands in exactly one bucket, so
    * `eligible + excluded + unresolved === checked` always holds.
    */
-  async function resolveAudience(context, audienceId, communityPage = null) {
-    const session = communityPage?.session ?? await currentSession(context);
-    limit(session);
+  async function resolveAudience(context, audienceId, communityPage = null, options = {}) {
+    const session = communityPage?.session ?? options.session ?? await currentSession(context);
+    if (!options.skipLimit) limit(session);
     const optedIn = await readMessagingOptIn(session);
     if (optedIn !== true) throw new ProviderError("MY_OPT_IN_REQUIRED", 409);
     const identities = await readLicenseIdentities(session);
@@ -451,5 +451,49 @@ export function createMessagingBroadcast({
     return { recipients: resolved.recipients, excluded: resolved.excluded, unresolved: resolved.audience.unresolvedLicenses, nextCursor: resolved.nextCursor,
       checked: resolved.audience.checkedLicenses, total: resolved.audience.boundLeasedLicenses };
   }
-  return Object.freeze({ audience, preview, confirm, communityAudience, communityAudienceForSession });
+
+  function segmentFromResolved(resolved, audienceId) {
+    return {
+      audienceId,
+      boundLeasedLicenses: resolved.audience.boundLeasedLicenses,
+      eligibleRecipients: resolved.audience.eligibleLicenses,
+      eligibleUlos: resolved.audience.eligibleUlos,
+      maxRecipients,
+      coverage: resolved.coverage,
+      recipients: resolved.recipients.slice(0, maxRecipients),
+      partial: resolved.partial,
+    };
+  }
+
+  /** One broadcast rate-limit slot resolves every Grok-facing audience segment. */
+  async function audienceBundle(context) {
+    const session = await currentSession(context);
+    limit(session);
+    const segments = [];
+    const snapshots = [];
+    for (const audienceId of MESSAGING_BROADCAST_AUDIENCES) {
+      const resolved = await resolveAudience(context, audienceId, null, { session, skipLimit: true });
+      const snapshot = segmentFromResolved(resolved, audienceId);
+      snapshots.push(snapshot);
+      segments.push({
+        audienceId: snapshot.audienceId,
+        boundLeasedLicenses: snapshot.boundLeasedLicenses,
+        eligibleRecipients: snapshot.eligibleRecipients,
+        eligibleUlos: snapshot.eligibleUlos,
+        maxRecipients: snapshot.maxRecipients,
+        coverage: snapshot.coverage,
+      });
+    }
+    return { segments, snapshots, fetchedAt: now() };
+  }
+
+  async function audienceBundleForSession(session) {
+    return audienceBundle({
+      origin: session.origin,
+      cookieHeader: "",
+      sessions: { requireSession: async () => session },
+    });
+  }
+
+  return Object.freeze({ audience, preview, confirm, communityAudience, communityAudienceForSession, audienceBundle, audienceBundleForSession });
 }

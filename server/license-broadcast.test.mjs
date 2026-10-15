@@ -485,3 +485,16 @@ test("the live BFF resolves the audience from the account, gates it, and never s
   assert.equal(confirm.body.error.code, "LIVE_BROADCAST_NOT_ACCEPTED");
   assert.equal(writeAttempts, 0);
 });
+
+test("audienceBundle spends one broadcast rate slot for every segment", async () => {
+  const identities = [identity("lic-1", "alpha"), identity("lic-2", "beta")];
+  const eligibility = { "lic-1": eligible("ulo-1"), "lic-2": eligible("ulo-2") };
+  let timestamp = 0;
+  const { state, service } = harness({ identities, eligibility, now: () => timestamp });
+  const bundle = await service.audienceBundle({});
+  assert.equal(bundle.segments.length, 2);
+  assert.equal(bundle.snapshots.length, 2);
+  assert.equal(state.identityCalls, 2);
+  for (let index = 0; index < 11; index++) await service.audienceBundle({});
+  await assert.rejects(() => service.audienceBundle({}), { code: "MESSAGING_BROADCAST_RATE_LIMITED" });
+});
