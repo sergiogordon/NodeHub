@@ -4,12 +4,17 @@ import { validatedPassTerms, normalizedWalletAddress } from "./license-pass-poli
 
 const fail = code => { throw new ProviderError(code, 503); };
 
+// Keep lock lookup capacity aligned with the complete authenticated directory
+// snapshot size. `license-pass-inventory.test.mjs` pins this against the
+// directory's exported limit without introducing a runtime import cycle.
+export const LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT = 250_000;
+
 /**
  * Select a bounded, wallet-owned current inventory snapshot for a scalable
  * dispenser. The caller supplies only server-read data; no client license IDs
  * or group membership is accepted by this function.
  */
-export function selectWalletInventory({ owner, snapshot, groups, walletSettings, groupOverrides = [], inventoryLimit = 1000, now = Date.now(), maxAgeMs = 30_000 } = {}) {
+export function selectWalletInventory({ owner, snapshot, groups, walletSettings, groupOverrides = [], durableLockedLicenseIds, inventoryLimit = 1000, now = Date.now(), maxAgeMs = 30_000 } = {}) {
   const ownerWalletAddress = normalizedWalletAddress(owner?.walletAddress);
   if (!owner || typeof owner.subjectId !== "string" || !owner.subjectId || !ownerWalletAddress) fail("LICENSE_PASS_OWNER_IDENTITY_UNAVAILABLE");
   if (!Number.isSafeInteger(inventoryLimit) || inventoryLimit < 1 || inventoryLimit > 1000) fail("LICENSE_PASS_INVENTORY_LIMIT_INVALID");
@@ -74,8 +79,15 @@ export function selectWalletInventory({ owner, snapshot, groups, walletSettings,
       termsSnapshot,
     });
   }
-  eligible.sort((left, right) => left.licenseId.localeCompare(right.licenseId));
-  const selected = eligible.slice(0, inventoryLimit);
+  const selected = selectLicensePassInventory({
+    providerEligibleLicenses: eligible,
+    durableLockedLicenseIds,
+    inventoryLimit,
+    compare: (left, right) => left.licenseId.localeCompare(right.licenseId),
+    licenseIdOf: row => row.licenseId,
+  });
+  const lockedIds = new Set(durableLockedLicenseIds);
+  const unlockedEligible = eligible.filter(row => !lockedIds.has(row.licenseId));
   return Object.freeze({
     snapshotId: snapshot.coverage.indexedAt,
     ownerSubjectId: owner.subjectId,
@@ -90,9 +102,63 @@ export function selectWalletInventory({ owner, snapshot, groups, walletSettings,
       licenseCount: group.licenseIds.length,
     })).sort((left, right) => left.name.localeCompare(right.name) || left.groupId.localeCompare(right.groupId))),
     inventoryLimit,
-    eligibleCount: eligible.length,
+    eligibleCount: unlockedEligible.length,
     selectedCount: selected.length,
-    excludedByCeiling: Math.max(0, eligible.length - selected.length),
+    excludedByCeiling: Math.max(0, unlockedEligible.length - selected.length),
     entries: Object.freeze(selected.map(row => Object.freeze(row))),
   });
+}
+
+const INVALID = "LICENSE_PASS_INVENTORY_INVALID";
+const MAX_INVENTORY_LIMIT = 10_000;
+
+function assertLicenseId(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 128 || /[\u0000-\u001f\u007f]/.test(value)) throw new Error(INVALID);
+  return value;
+}
+
+function assertInventoryLimit(value) {
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_INVENTORY_LIMIT) throw new Error(INVALID);
+  return value;
+}
+
+function defaultLicenseId(row) {
+  return row?.licenseId ?? row?.id;
+}
+
+/**
+ * Select the bounded inventory from a provider-eligible, sortable candidate
+ * list. Durable allocation locks are removed after sorting but before applying
+ * the ceiling, so locked history cannot consume a slot and suppress refill.
+ *
+ * `compare` is the same ordering the inventory lane already uses. The helper
+ * does not mutate the provider result, and returns the original candidate rows
+ * in that order.
+ */
+export function selectLicensePassInventory({
+  providerEligibleLicenses,
+  durableLockedLicenseIds,
+  inventoryLimit,
+  compare,
+  licenseIdOf = defaultLicenseId,
+} = {}) {
+  const limit = assertInventoryLimit(inventoryLimit);
+  if (!Array.isArray(providerEligibleLicenses) || typeof compare !== "function" || typeof licenseIdOf !== "function") throw new Error(INVALID);
+  if (!Array.isArray(durableLockedLicenseIds) && !(durableLockedLicenseIds instanceof Set)) throw new Error(INVALID);
+
+  const lockedIds = new Set();
+  for (const value of durableLockedLicenseIds) lockedIds.add(assertLicenseId(value));
+
+  const ordered = providerEligibleLicenses.map((candidate) => {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) throw new Error(INVALID);
+    return { candidate, licenseId: assertLicenseId(licenseIdOf(candidate)) };
+  }).sort((left, right) => compare(left.candidate, right.candidate));
+
+  const selected = [];
+  for (const { candidate, licenseId } of ordered) {
+    if (lockedIds.has(licenseId)) continue;
+    selected.push(candidate);
+    if (selected.length === limit) break;
+  }
+  return selected;
 }

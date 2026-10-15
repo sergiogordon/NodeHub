@@ -69,11 +69,18 @@
  */
 import { deriveStorageKey, openString, parseStorageKey, sealString } from "./cloudflare-crypto.mjs";
 import { normalizePassPolicy, normalizeWalletInventoryPolicy, validatedPassTerms, normalizedWalletAddress } from "../license-pass-policy.mjs";
+import { LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT } from "../license-pass-inventory.mjs";
 
 const INVALID = "LICENSE_PASS_STORAGE_INVALID";
 
 /** The prior-state read keeps each `IN (...)` list to at most 100 placeholders. */
 const MAX_IN_CLAUSE = 100;
+/** D1 accepts at most 100 bound parameters for each query. */
+const MAX_D1_BOUND_PARAMETERS = 100;
+/** LOCKED_LICENSE_IDS reserves two parameters for the tenant predicates. */
+const MAX_LOCKED_LICENSE_IDS_PER_QUERY = MAX_D1_BOUND_PARAMETERS - 2;
+/** Cap lock lookup batches at half of D1's documented 1,000-statement ceiling. */
+const MAX_LOCKED_LOOKUP_STATEMENTS = 500;
 /** How many expired reservations one sweep settles. */
 const SWEEP_LIMIT = 500;
 /** The owner's list reads are bounded the way the other adapters bound theirs. */
@@ -161,6 +168,24 @@ const POOL_SELECT = `SELECT ${POOL_COLUMNS} FROM license_pass_pool WHERE tenant_
 // membership identity.
 const POOL_PRIOR_STATES = "SELECT license_id, entry_id, state FROM license_pass_pool WHERE tenant_id = ? AND license_id IN (__LIST__)";
 const POOL_COUNT = "SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE tenant_id = ? GROUP BY state";
+// Use the candidate-keyed pool index for live/legacy reserved and issued rows,
+// then the allocation recovery index for durable reserved/issued/ambiguous
+// sidecars. The candidate CTE bounds both lookups without a migration or a
+// scan of every reservation for the tenant.
+const LOCKED_LICENSE_IDS = `WITH candidates(license_id) AS (__CANDIDATES__)
+SELECT p.license_id
+FROM candidates c
+JOIN license_pass_pool p INDEXED BY license_pass_pool_license
+  ON p.tenant_id = ? AND p.license_id = c.license_id
+WHERE p.state IN ('reserved', 'assigned')
+UNION
+SELECT r.license_id
+FROM license_pass_allocations a INDEXED BY license_pass_allocations_recovery
+JOIN license_pass_reservations r
+  ON r.tenant_id = a.tenant_id AND r.reservation_id = a.reservation_id
+WHERE a.tenant_id = ? AND a.state IN ('reserved', 'issued', 'ambiguous')
+  AND r.license_id IN (SELECT license_id FROM candidates)
+ORDER BY license_id`;
 
 /**
  * The add. The conflict target is the `(tenant_id, license_id)` unique index -
@@ -1217,6 +1242,38 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
   }
 
   /**
+   * Return the durable locks that intersect a provider-eligible candidate set.
+   * The complete provider candidate set is bounded by the directory's 250k
+   * record ceiling. Each query binds at most 98 candidate IDs plus two tenant
+   * parameters (100 total), and batches are capped at 500 statements, keeping
+   * both D1 bind and statement limits bounded.
+   * Multiple batches may observe different lock revisions; syncWalletInventory
+   * and the atomic claim predicate independently preserve durable locks if one
+   * is created while this read is in progress. Passing the full candidate set
+   * still lets the selector remove existing locks before applying its ceiling.
+   */
+  async function listLockedLicenseIds(tenantId, { licenseIds } = {}) {
+    const tenant = assertPattern(tenantId, TENANT_ID);
+    if (!Array.isArray(licenseIds) || licenseIds.length > LICENSE_PASS_INVENTORY_CANDIDATE_LIMIT) throw invalid();
+    const candidates = [...new Set(licenseIds.map((licenseId) => assertPattern(licenseId, LICENSE_ID)))];
+    if (candidates.length === 0) return [];
+
+    const statements = chunk(candidates, MAX_LOCKED_LICENSE_IDS_PER_QUERY).map((group) => {
+      const values = group.map(() => "(?)").join(", ");
+      return db.prepare(LOCKED_LICENSE_IDS.replace("__CANDIDATES__", `VALUES ${values}`)).bind(...group, tenant, tenant);
+    });
+    const locked = new Set();
+    for (const statementGroup of chunk(statements, MAX_LOCKED_LOOKUP_STATEMENTS)) {
+      const results = await db.batch(statementGroup);
+      if (!Array.isArray(results) || results.length !== statementGroup.length) throw invalid();
+      for (const result of results) {
+        for (const row of rowsOf(result)) locked.add(assertPattern(row.license_id, LICENSE_ID));
+      }
+    }
+    return [...locked].sort();
+  }
+
+  /**
    * The prior state of every entry in one add, read in one pass per 100
    * placeholders. The outcome has to describe what the database did, and only
    * the prior state says whether a row was inserted, refreshed, revived, or left
@@ -1816,6 +1873,7 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     writeConfig,
     listPool,
     countPool,
+    listLockedLicenseIds,
     readWalletInventoryStatus,
     addPoolEntries,
     syncWalletInventory,

@@ -1,0 +1,78 @@
+{
+  "baselineSource": "0b3d4d7abed939052a016f2f2bb9a92cc03016a5",
+  "baselineTree": "136a391426ffeab2419b88f065f40ac1f23606d1",
+  "scope": "source-only-unsealed",
+  "productionPackageSeal": false,
+  "purpose": "Post-PR83 review fixes for tenant-wide durable inventory locks before the selection ceiling and fresh group-override validation before provider activation.",
+  "allowedPaths": [
+    "server/license-pass-group-overrides.mjs",
+    "server/license-pass-inventory.mjs",
+    "server/license-pass.mjs",
+    "server/storage/d1-license-pass-store.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/license-pass-group-overrides.mjs"
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/license-pass-group-overrides.mjs": {
+        "before": null,
+        "after": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90",
+        "after": "a71370bc493302f25f9861ba9c59f01bcbb32dfac20a1ea166831d1574e30992"
+      },
+      "server/license-pass.mjs": {
+        "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
+        "after": "f7ae8be84b152f63828dfac9c380dfc441bc21f8338be08426f7407ae2064750"
+      },
+      "server/storage/d1-license-pass-store.mjs": {
+        "before": "77a0591dded3ca68fca0dcb230c8c6f2853c4f560769b0db6af6f1715af50ba1",
+        "after": "63e8612d05278a8eb8ca44ffcd19380705659f97558d3e47befc1859147091e0"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/license-pass-group-overrides.mjs": {
+        "before": null,
+        "after": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90",
+        "after": "a71370bc493302f25f9861ba9c59f01bcbb32dfac20a1ea166831d1574e30992"
+      },
+      "server/license-pass.mjs": {
+        "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
+        "after": "f7ae8be84b152f63828dfac9c380dfc441bc21f8338be08426f7407ae2064750"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/license-pass-group-overrides.mjs": {
+        "before": null,
+        "after": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90",
+        "after": "a71370bc493302f25f9861ba9c59f01bcbb32dfac20a1ea166831d1574e30992"
+      },
+      "server/license-pass.mjs": {
+        "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
+        "after": "f7ae8be84b152f63828dfac9c380dfc441bc21f8338be08426f7407ae2064750"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/license-pass-group-overrides.mjs": {
+        "before": null,
+        "after": "6df1607a43df757106c6084bfceb7ef8491b6a78b55903f6ceb37249ad47806e"
+      },
+      "server/license-pass-inventory.mjs": {
+        "before": "adc5c03ea4cb5a5f6108c22e419b279f8d5a58b9c607a3e487a49cf8c2117d90",
+        "after": "a71370bc493302f25f9861ba9c59f01bcbb32dfac20a1ea166831d1574e30992"
+      },
+      "server/license-pass.mjs": {
+        "before": "c1bcbb6fe4967e0e0e7a570759f0b005f32aaf1fc566b3a593bb51a986b2617c",
+        "after": "f7ae8be84b152f63828dfac9c380dfc441bc21f8338be08426f7407ae2064750"
+      }
+    }
+  }
+}

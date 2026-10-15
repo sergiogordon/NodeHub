@@ -110,3 +110,14 @@ test("hosted schema workflow is inspect-only and local receipt is emitted after 
   assert.ok(runner.indexOf("assertReceiptOutputAvailable(process.env.PASS_SCHEMA_RECEIPT_OUTPUT)") < runner.indexOf('wrangler(config, ["migrations", "apply"'));
   assert.ok(runner.indexOf("writeLocalApplyReceipt(process.env.PASS_SCHEMA_RECEIPT_OUTPUT") > runner.indexOf("assertImported(q); assertPreserved(q, before); checkIntegrity(q); await assertFreeze(target)"));
 });
+
+test("secret-bearing License Pass schema workflow uses trusted main and a protected environment", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/license-pass-schema.yml", import.meta.url), "utf8");
+  const checkout = workflow.match(/- uses: actions\/checkout@[a-f0-9]+\n[ ]{8}with:\n([\s\S]*?)(?=\n[ ]{6}- )/)?.[1] ?? "";
+  assert.match(workflow, /^[ ]{4}if: github\.ref == 'refs\/heads\/main'$/m);
+  assert.match(workflow, /^[ ]{4}environment: license-pass-schema$/m);
+  assert.match(checkout, /^\s+ref: main$/m);
+  assert.doesNotMatch(checkout, /inputs\.expected_head/);
+  assert.match(workflow, /Pin reviewed target source[\s\S]*?test "\$\(git rev-parse HEAD\)" = "\$EXPECTED_HEAD"/);
+  assert.doesNotMatch(workflow, /GITHUB_SHA/);
+});
