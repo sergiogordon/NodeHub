@@ -108,6 +108,8 @@ describe("audit boundary", () => {
       "ulo_reply_poll_skipped",
       "ulo_reply_message_skipped",
       "ulo_reply_draft_queued",
+      "ulo_reply_manual_compose_queued",
+      "ulo_reply_resolve_completed",
       "ulo_reply_draft_approved",
       "ulo_reply_draft_rejected",
       "ulo_reply_send_verified",

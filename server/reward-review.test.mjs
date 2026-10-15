@@ -4,6 +4,7 @@ import {
   buildRewardSupportDraft,
   classifyRewardRecord,
   dueCentralScheduleSlot,
+  dueUloReplyPollSlot,
   missedRewardDates,
   microsToUsdExact,
   nextCentralSchedule,
@@ -55,6 +56,13 @@ test("Central schedules remain 8 AM and 8 PM across daylight-saving changes", ()
   assert.equal(slot.messageScheduleKey, "messages:2026-09-23:08");
   assert.equal(dueCentralScheduleSlot("2026-09-23T13:50:00.000Z").rewardScheduleKey, "daily-reward:2026-09-23");
   assert.equal(dueCentralScheduleSlot("2026-09-23T15:00:00.000Z"), null);
+});
+
+test("ULO reply poll slot is due on every cron tick outside reward hours", () => {
+  assert.equal(dueCentralScheduleSlot("2026-09-23T15:00:00.000Z"), null);
+  const slot = dueUloReplyPollSlot("2026-09-23T15:00:00.000Z");
+  assert.ok(slot?.uloReplyScheduleKey?.startsWith("ulo-reply:"));
+  assert.equal(dueUloReplyPollSlot("2026-09-23T13:45:00.000Z").localDate, "2026-09-23");
 });
 
 test("support copy and evidence export retain exact values, basis, and CSV escaping", () => {

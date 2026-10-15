@@ -1,0 +1,85 @@
+{
+  "baselineSource": "88a956e81ed1387813adcee924a79851e6234bd3",
+  "baselineTree": "76cd92c3ed10a5b8dbc2530426038ed1b5b4c868",
+  "scope": "source-and-additive-migration-unsealed",
+  "productionPackageSeal": false,
+  "purpose": "ULO reply 15-minute poll, newest-unread discovery, needs_review pending, Grok compose/resolve manual replies.",
+  "allowedPaths": [
+    "migrations/0030_ulo_reply_manual_grok.sql",
+    "server/audit-log.mjs",
+    "server/bff.mjs",
+    "server/live-data.mjs",
+    "server/reward-review.mjs",
+    "server/route-registry.mjs",
+    "server/storage/d1-ulo-reply-store.mjs",
+    "server/ulo-reply-automation.mjs",
+    "server/ulo-reply-resolve.mjs"
+  ],
+  "addedRuntimeFiles": [
+    "server/ulo-reply-resolve.mjs"
+  ],
+  "addedMigrations": [
+    {
+      "path": "migrations/0030_ulo_reply_manual_grok.sql",
+      "sha256": "90db9afd9e84e8414246ed7f096e27250e057cacbec3195fd2ab866e833bb42a"
+    }
+  ],
+  "graphs": {
+    "server/cloudflare-worker.mjs": {
+      "server/audit-log.mjs": {
+        "before": "1102d5c51fb6e50c2fe8bf63effe563eb0a12322b51181d5074fa198f4667236",
+        "after": "0e348fe797ca84ae8691b67927dcc4b268dd6a0da93b5a430d2bd4f05ffc36cf"
+      },
+      "server/bff.mjs": {
+        "before": "e76727c251abe5ce53f6749b6838ea9e2aa05b95ee2448f5786a30c7cc3e9ea2",
+        "after": "3176d0551e963e1a9d78f7b1886c3e47a6d9785104037e159a2f81c06d45e524"
+      },
+      "server/live-data.mjs": {
+        "before": "ed7de051c3ac3db7ea3f7dec54e1bcf1a498f0c4a78c9a16011e914f0ab0afeb",
+        "after": "621569ae2182b4a62f2d1be649f7c482213aaad67af7685e644770337b405434"
+      },
+      "server/reward-review.mjs": {
+        "before": "08eec44049d6584bf4ca81b61741033f2554e1d3db9140a61ff63aedd7a19312",
+        "after": "d31f613846e300ea28f6258ffca303b96f0b91f5349b8ab5b9a663f61d23511a"
+      },
+      "server/route-registry.mjs": {
+        "before": "ae879951012b2ee010763f3ab61911909441a48d8530805f4dc0b9788f527fcd",
+        "after": "a334c879eeaa2e60f1dd144d7c60771ce45cc1fbf4edae3a174a3295814cdd42"
+      },
+      "server/storage/d1-ulo-reply-store.mjs": {
+        "before": "0291f2d4ad59afef67e56727a4dbfa77b692465886e4ce30d9acbbd6c03a737b",
+        "after": "dce21172159d21e0d65b14a180264a8d0077d5a4f72f47071a7e7fa6716722c9"
+      },
+      "server/ulo-reply-automation.mjs": {
+        "before": "679f29e21a48b5bbcc8dbe9d2189fbbb2932320e513e11756fb6820859c4ada8",
+        "after": "c11cb42ce65e1191f23771414b3b22fe39683a8ea2a59907e3cd417c902e6f3b"
+      },
+      "server/ulo-reply-resolve.mjs": {
+        "before": null,
+        "after": "72364e4fe2dcd9f4c0e6257eba4dfb2c9c763138ecf3723d4a561bf9133ed98e"
+      }
+    },
+    "server/owner-manual-api.mjs": {
+      "server/live-data.mjs": {
+        "before": "ed7de051c3ac3db7ea3f7dec54e1bcf1a498f0c4a78c9a16011e914f0ab0afeb",
+        "after": "621569ae2182b4a62f2d1be649f7c482213aaad67af7685e644770337b405434"
+      },
+      "server/route-registry.mjs": {
+        "before": "ae879951012b2ee010763f3ab61911909441a48d8530805f4dc0b9788f527fcd",
+        "after": "a334c879eeaa2e60f1dd144d7c60771ce45cc1fbf4edae3a174a3295814cdd42"
+      }
+    },
+    "server/broadcast-community-production-api.mjs": {
+      "server/route-registry.mjs": {
+        "before": "ae879951012b2ee010763f3ab61911909441a48d8530805f4dc0b9788f527fcd",
+        "after": "a334c879eeaa2e60f1dd144d7c60771ce45cc1fbf4edae3a174a3295814cdd42"
+      }
+    },
+    "server/owner-beta-ocr-worker.mjs": {
+      "server/route-registry.mjs": {
+        "before": "ae879951012b2ee010763f3ab61911909441a48d8530805f4dc0b9788f527fcd",
+        "after": "a334c879eeaa2e60f1dd144d7c60771ce45cc1fbf4edae3a174a3295814cdd42"
+      }
+    }
+  }
+}
