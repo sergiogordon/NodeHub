@@ -75,12 +75,10 @@ const INVALID = "LICENSE_PASS_STORAGE_INVALID";
 
 /** The prior-state read keeps each `IN (...)` list to at most 100 placeholders. */
 const MAX_IN_CLAUSE = 100;
-/** D1 accepts at most 100 bound parameters for each query. */
-const MAX_D1_BOUND_PARAMETERS = 100;
-/** LOCKED_LICENSE_IDS reserves two parameters for the tenant predicates. */
-const MAX_LOCKED_LICENSE_IDS_PER_QUERY = MAX_D1_BOUND_PARAMETERS - 2;
-/** Cap lock lookup batches at half of D1's documented 1,000-statement ceiling. */
-const MAX_LOCKED_LOOKUP_STATEMENTS = 500;
+/** json_each keeps the 250k-candidate lock lookup below 250 D1 statements. */
+const MAX_LOCKED_LICENSE_IDS_PER_QUERY = 1_000;
+/** Bound response and request size per batch while keeping 250k candidates to 250 statements. */
+const MAX_LOCKED_LOOKUP_STATEMENTS = 100;
 /** How many expired reservations one sweep settles. */
 const SWEEP_LIMIT = 500;
 /** The owner's list reads are bounded the way the other adapters bound theirs. */
@@ -172,7 +170,9 @@ const POOL_COUNT = "SELECT state, COUNT(*) AS count FROM license_pass_pool WHERE
 // then the allocation recovery index for durable reserved/issued/ambiguous
 // sidecars. The candidate CTE bounds both lookups without a migration or a
 // scan of every reservation for the tenant.
-const LOCKED_LICENSE_IDS = `WITH candidates(license_id) AS (__CANDIDATES__)
+const LOCKED_LICENSE_IDS = `WITH candidates(license_id) AS (
+  SELECT value FROM json_each(?)
+)
 SELECT p.license_id
 FROM candidates c
 JOIN license_pass_pool p INDEXED BY license_pass_pool_license
@@ -1244,9 +1244,11 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
   /**
    * Return the durable locks that intersect a provider-eligible candidate set.
    * The complete provider candidate set is bounded by the directory's 250k
-   * record ceiling. Each query binds at most 98 candidate IDs plus two tenant
-   * parameters (100 total), and batches are capped at 500 statements, keeping
-   * both D1 bind and statement limits bounded.
+   * record ceiling. Each query expands up to 1,000 validated IDs from one JSON
+   * bind, so the full candidate set takes at most 250 D1 statements per Worker
+   * invocation (below D1's 1,000-query limit). IDs are at most 128 characters,
+   * keeping each JSON value below 400 KB; each query uses only three binds.
+   * Batches contain at most 100 statements to bound each request and response.
    * Multiple batches may observe different lock revisions; syncWalletInventory
    * and the atomic claim predicate independently preserve durable locks if one
    * is created while this read is in progress. Passing the full candidate set
@@ -1258,10 +1260,8 @@ export function createD1LicensePassStore({ db, storageKey, allowLegacyFrozenRead
     const candidates = [...new Set(licenseIds.map((licenseId) => assertPattern(licenseId, LICENSE_ID)))];
     if (candidates.length === 0) return [];
 
-    const statements = chunk(candidates, MAX_LOCKED_LICENSE_IDS_PER_QUERY).map((group) => {
-      const values = group.map(() => "(?)").join(", ");
-      return db.prepare(LOCKED_LICENSE_IDS.replace("__CANDIDATES__", `VALUES ${values}`)).bind(...group, tenant, tenant);
-    });
+    const statements = chunk(candidates, MAX_LOCKED_LICENSE_IDS_PER_QUERY)
+      .map((group) => db.prepare(LOCKED_LICENSE_IDS).bind(JSON.stringify(group), tenant, tenant));
     const locked = new Set();
     for (const statementGroup of chunk(statements, MAX_LOCKED_LOOKUP_STATEMENTS)) {
       const results = await db.batch(statementGroup);
