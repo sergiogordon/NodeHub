@@ -1846,6 +1846,7 @@ export function createBffRequestHandler({ env = process.env, config = configFrom
       messagingBroadcast,
       messagingForTenantSession: (_session, sessionsAdapter) => tenantMessagingFactory(sessionsAdapter),
       requireTenantSession: walletSessions.requireTenantSession,
+      tenantSessions: walletSessions,
       authorizeAccount,
       onRecipientDispatched: communityReviewEnabled
         ? async (session, { licenseId }) => {

@@ -33,8 +33,12 @@ function statementHandle(database, sql) {
       const result = statement.run(...asBindings(params));
       return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
     },
-    /** Used by `batch()`: the same statement, executed synchronously. */
-    __execute: () => statement.all(...asBindings(params)),
+    /** Used by `batch()`: the statement executes once and returns D1-shaped metadata. */
+    __execute: () => {
+      const results = statement.all(...asBindings(params));
+      const changes = Number(database.prepare("SELECT changes() AS changes").get().changes);
+      return { results, changes };
+    },
   });
   return build([]);
 }
@@ -56,7 +60,8 @@ export function createSqliteD1({ filePath = ":memory:" } = {}) {
       try {
         for (const item of statements) {
           if (typeof item?.__execute !== "function") throw new Error("D1_SHIM_BATCH_ITEM_INVALID");
-          results.push({ success: true, results: item.__execute() });
+          const result = item.__execute();
+          results.push({ success: true, meta: { changes: result.changes }, results: result.results });
         }
         database.exec("COMMIT");
       } catch (error) {

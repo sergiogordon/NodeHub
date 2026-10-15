@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { ProviderError } from "./provider-http.mjs";
 import {
   MESSAGING_BROADCAST_AUDIENCES,
@@ -22,6 +22,7 @@ export const GROK_BROADCAST_ROUTES = new Set([
 
 const BATCH_SIZE = MESSAGING_BROADCAST_CONTRACT.concurrency;
 const MAX_RECIPIENTS = MESSAGING_BROADCAST_CONTRACT.maxRecipients;
+const RECONCILE_AFTER_MS = 5 * 60 * 1000;
 
 export function grokBroadcastGlobalConfig(env = {}) {
   const allowedTenant = typeof env.NODEHUB_GROK_BROADCAST_TENANT_ID === "string" && env.NODEHUB_GROK_BROADCAST_TENANT_ID
@@ -49,11 +50,35 @@ function assertTenant(config, tenantId) {
   if (!config?.allowedTenantId || tenantId !== config.allowedTenantId) throw new ProviderError("GROK_BROADCAST_TENANT_FORBIDDEN", 403);
 }
 
-function tenantContext(session) {
+function tenantContext(session, tenantSessions) {
+  const tenantId = session.tenantId;
+  const requireCurrentSession = async () => {
+    if (typeof tenantSessions?.requireTenantSession !== "function") return session;
+    const current = await tenantSessions.requireTenantSession(tenantId);
+    if (current !== session) throw new ProviderError("PROVIDER_SESSION_UNAVAILABLE", 503);
+    return current;
+  };
+  const assertCurrentSession = (_context, expected) => {
+    if (expected !== session) throw new ProviderError("SIGN_IN_REQUIRED", 401);
+    if (typeof tenantSessions?.assertCurrentTenantSession === "function") {
+      return tenantSessions.assertCurrentTenantSession(tenantId, expected);
+    }
+    return undefined;
+  };
   return {
     origin: session.origin,
     cookieHeader: "",
-    sessions: { requireSession: async () => session },
+    sessions: {
+      requireSession: requireCurrentSession,
+      assertCurrentSession,
+      confirmationSessionKey: (_context, expected) => {
+        assertCurrentSession(null, expected);
+        if (typeof tenantSessions?.tenantConfirmationSessionKey !== "function") {
+          throw new ProviderError("MESSAGING_SESSION_BINDING_UNAVAILABLE", 503);
+        }
+        return tenantSessions.tenantConfirmationSessionKey(tenantId, expected);
+      },
+    },
   };
 }
 
@@ -63,6 +88,7 @@ export function createGrokBroadcastAutomation({
   messagingBroadcast,
   messagingForTenantSession,
   requireTenantSession,
+  tenantSessions = null,
   authorizeAccount,
   onRecipientDispatched,
   auditLog = null,
@@ -71,6 +97,7 @@ export function createGrokBroadcastAutomation({
 } = {}) {
   if (!store || typeof store.insertDraft !== "function") throw new Error("GROK_BROADCAST_STORE_INVALID");
   if (!messagingBroadcast || typeof messagingBroadcast.communityAudienceForSession !== "function") throw new Error("GROK_BROADCAST_MESSAGING_INVALID");
+  if (typeof messagingForTenantSession !== "function") throw new Error("GROK_BROADCAST_MESSAGING_INVALID");
   if (typeof requireTenantSession !== "function") throw new Error("GROK_BROADCAST_SESSION_INVALID");
 
   async function assertOperational(tenantId) {
@@ -79,7 +106,7 @@ export function createGrokBroadcastAutomation({
   }
 
   async function audienceCounts(session, audienceId) {
-    const ctx = tenantContext(session);
+    const ctx = tenantContext(session, tenantSessions);
     if (audienceId === MESSAGING_BROADCAST_AUDIENCE_ALL_ELIGIBLE_ULOS) {
       let eligible = 0;
       let cursor = null;
@@ -125,7 +152,7 @@ export function createGrokBroadcastAutomation({
       } while (cursor && recipients.length < MAX_RECIPIENTS);
       return recipients.slice(0, MAX_RECIPIENTS);
     }
-    const ctx = tenantContext(session);
+    const ctx = tenantContext(session, tenantSessions);
     const result = await messagingBroadcast.audience(ctx, new URLSearchParams({ audience: audienceId }));
     if (result.state === "partial") throw new ProviderError("MESSAGING_BROADCAST_PARTIAL_AUDIENCE", 409);
     return result.data.recipients.slice(0, MAX_RECIPIENTS);
@@ -171,23 +198,45 @@ export function createGrokBroadcastAutomation({
     await store.setDraftState({ tenantId, draftId, state: "sending" });
     const session = await requireTenantSession(tenantId);
     authorizeAccount(session, "account.read");
-    const ctx = tenantContext(session);
+    const ctx = tenantContext(session, tenantSessions);
     const messaging = messagingForTenantSession(session, ctx.sessions);
-    const licenseIds = await store.listPendingRecipients({ tenantId, draftId, limit: BATCH_SIZE });
+    const claimed = await store.claimPendingRecipients({ tenantId, draftId, limit: BATCH_SIZE });
+    const recovering = claimed.length < BATCH_SIZE
+      ? await store.listRecipientsForReconciliation({ tenantId, draftId, limit: BATCH_SIZE - claimed.length, staleBefore: now() - RECONCILE_AFTER_MS })
+      : [];
 
-    for (const licenseId of licenseIds) {
-      try {
-        const preview = await messaging.preview(ctx, { licenseId, page: 1, body: draft.body });
-        const confirmed = await messaging.confirm(ctx, { confirmationId: preview.confirmationId });
-        if (confirmed.state !== "verified") {
-          await store.markRecipient({ tenantId, draftId, licenseId, state: "failed", errorCode: confirmed.state });
-        } else {
-          await store.markRecipient({ tenantId, draftId, licenseId, state: "sent", messageId: confirmed.messageId ?? null });
-          await onRecipientDispatched?.(session, { licenseId });
+    for (const recipient of [...claimed, ...recovering].slice(0, BATCH_SIZE)) {
+      const { licenseId } = recipient;
+      let confirmationId = recipient.confirmationId;
+      if (!confirmationId) {
+        try {
+          const preview = await messaging.preview(ctx, { licenseId, page: 1, body: draft.body });
+          if (typeof preview?.confirmationId !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(preview.confirmationId)) throw new ProviderError("GROK_BROADCAST_PREVIEW_INVALID", 502);
+          confirmationId = await store.saveRecipientConfirmation({ tenantId, draftId, licenseId, confirmationId: preview.confirmationId });
+          if (!confirmationId) throw new ProviderError("GROK_BROADCAST_CONFIRMATION_NOT_SAVED", 503);
+        } catch (error) {
+          // Preview has no provider write. A failure here is safe to classify as
+          // failed; a failure after confirm starts is handled as uncertain below.
+          const code = typeof error?.code === "string" ? error.code : "GROK_BROADCAST_PREVIEW_FAILED";
+          await store.markRecipient({ tenantId, draftId, licenseId, state: "failed", errorCode: code });
+          continue;
         }
+      }
+      let confirmed;
+      try {
+        confirmed = await messaging.confirm(ctx, { confirmationId });
       } catch (error) {
         const code = typeof error?.code === "string" ? error.code : "GROK_BROADCAST_SEND_FAILED";
-        await store.markRecipient({ tenantId, draftId, licenseId, state: "failed", errorCode: code });
+        await store.markRecipient({ tenantId, draftId, licenseId, state: "unconfirmed", confirmationId, errorCode: code });
+        continue;
+      }
+      if (confirmed?.state === "verified") {
+        await store.markRecipient({ tenantId, draftId, licenseId, state: "sent", messageId: confirmed.messageId ?? null, confirmationId });
+        await onRecipientDispatched?.(session, { licenseId });
+      } else {
+        const code = typeof confirmed?.state === "string" && /^[A-Z0-9_]{1,80}$/.test(confirmed.state)
+          ? confirmed.state : "GROK_BROADCAST_SEND_UNCONFIRMED";
+        await store.markRecipient({ tenantId, draftId, licenseId, state: "unconfirmed", confirmationId, errorCode: code });
       }
     }
 
